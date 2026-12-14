@@ -417,10 +417,6 @@ pub struct Dimension {
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
     /// or a click on one not running), for their next tick.
     pub bearing_checks: Vec<[i32; 3]>,
-    /// Structures loaded with a sequenced limit (a bearing's, a piston's, a pulley's, a
-    /// gantry's): the first speed change told of each keeps it, as Create's block entity reads
-    /// its speed with it and no `onSpeedChanged` starts it again.
-    pub loaded_limits: HashSet<[i32; 3]>,
     pub tunnel_fresh: Vec<[i32; 3]>,
     /// Tunnels whose block below changed (`BeltTunnelBlock.neighborChanged` from below, the one
     /// place `canSurvive` is checked).
@@ -463,6 +459,11 @@ pub struct Dimension {
     /// change), and the moving ones with what they carry (the only ones that tick).
     pub piston_checks: Vec<[i32; 3]>,
     pub pistons: HashMap<[i32; 3], Moving>,
+    /// Pistons loaded moving, stalled or going on again: clients see them after their next turn.
+    pub piston_changes: Vec<[i32; 3]>,
+    /// Anchors whose structure was turned round or stopped (`Contraption.stop` in
+    /// `onSpeedChanged`): the host stops its actors before they tick again.
+    pub turned_structures: Vec<[i32; 3]>,
     /// Moving pistons whose block went (`remove` → `disassemble`): their structures go back.
     pub piston_orphans: Vec<([i32; 3], Moving)>,
     /// Super glue areas (`SuperGlueEntity`), saved with the column holding each.
@@ -604,15 +605,62 @@ impl Dimension {
         self.assembly_queue(block).is_some_and(|q| q.contains(&pos))
     }
 
+    /// Whether the contraption anchor `block` at `pos` has anything for the host at its turn: an
+    /// answer to `assembleNextTick`, or a running piston's, pulley's or clock's movement. One
+    /// saved before its kinetic state was waits for its network, as its base tick does.
+    pub fn anchor_ticks(&mut self, block: Block, pos: [i32; 3]) -> bool {
+        if self.kinetics.awaiting_legacy_load(pos) {
+            return false;
+        }
+        if self.waits_for_speed_change(block, pos) {
+            return self.piston_changes.contains(&pos);
+        }
+        self.assembles_next_tick(block, pos)
+            || match block {
+                Block::MechanicalPiston | Block::StickyMechanicalPiston => {
+                    self.pistons.contains_key(&pos)
+                }
+                Block::RopePulley => self.lifts.pulleys.contains_key(&pos),
+                Block::ClockworkBearing => self.lifts.clocks.contains_key(&pos),
+                _ => false,
+            }
+    }
+
+    /// `LinearActuatorBlockEntity.waitingForSpeedChange` of the piston or rope pulley at `pos`:
+    /// its `tick` returns before it looks at `assembleNextTick`.
+    fn waits_for_speed_change(&self, block: Block, pos: [i32; 3]) -> bool {
+        match block {
+            Block::MechanicalPiston | Block::StickyMechanicalPiston => {
+                self.pistons.get(&pos).is_some_and(|m| m.waiting)
+            }
+            Block::RopePulley => self.lifts.pulleys.get(&pos).is_some_and(|p| p.waiting),
+            _ => false,
+        }
+    }
+
     /// The anchor at `pos` answers what [`Dimension::assembles_next_tick`] held for it
-    /// (`assembleNextTick = false`): whether there was anything.
+    /// (`assembleNextTick = false`): whether there was anything. One waiting for a speed change
+    /// keeps its flag.
     pub fn answer_assembly(&mut self, block: Block, pos: [i32; 3]) -> bool {
+        if self.waits_for_speed_change(block, pos) {
+            return false;
+        }
         let Some(q) = self.assembly_queue(block) else {
             return false;
         };
         let before = q.len();
         q.retain(|p| *p != pos);
         q.len() != before
+    }
+
+    /// `assembleNextTick = true` of the anchor `block` at `pos`: an empty-handed click on a
+    /// piston, or a speed change.
+    pub fn request_assembly(&mut self, block: Block, pos: [i32; 3]) {
+        if let Some(q) = self.assembly_queue(block)
+            && !q.contains(&pos)
+        {
+            q.push(pos);
+        }
     }
 
     fn assembly_queue(&mut self, block: Block) -> Option<&mut Vec<[i32; 3]>> {
@@ -692,6 +740,37 @@ impl Dimension {
     /// What waited at `pos` for a deployer that was not placed there.
     pub fn deployer_saved_remove(&mut self, pos: [i32; 3]) -> Option<crate::deployer::Deployer> {
         self.deployer_saved.remove(&pos)
+    }
+
+    /// `LinearActuatorBlockEntity.onSpeedChanged(prevSpeed)` of the piston or rope pulley at
+    /// `pos`: `assembleNextTick`, one kept together by its mode moves again, the offset of a
+    /// structure turned round or stopped drops to a whole block and its actors stop, and its
+    /// sequenced limit starts again from the context it has now.
+    fn actuator_speed_changed(&mut self, pos: [i32; 3], block: Block, previous: f32, speed: f32) {
+        let limit = self.kinetics.sequence_limit(pos, true);
+        let turned = crate::bearing::sign_changed(previous, speed);
+        if block == Block::RopePulley {
+            self.lifts.pulley_checks.push(pos);
+            if let Some(p) = self.lifts.pulleys.get_mut(&pos) {
+                p.speed_changed(previous, speed);
+                p.limit = limit;
+                if turned {
+                    self.turned_structures.push(pos);
+                }
+            }
+            return;
+        }
+        self.piston_checks.push(pos);
+        if let Some(m) = self.pistons.get_mut(&pos) {
+            m.waiting = false;
+            m.limit = limit;
+            if turned {
+                if !m.carried.stalled {
+                    m.offset = crate::piston::whole_offset(m.offset);
+                }
+                self.turned_structures.push(pos);
+            }
+        }
     }
 
     /// `isRunning()` of the mechanical bearing at `pos`, `running` of its clockwork bearing or
@@ -1020,12 +1099,15 @@ pub enum EntityTurn {
     Crusher([i32; 3]),
     /// `MechanicalCrafterBlockEntity.tick`.
     Crafter([i32; 3]),
-    /// A contraption anchor's `assembleNextTick` (or a gantry carriage's, a windmill's queued
-    /// assembly, an elevator's click), answered inside its own tick
-    /// (`LinearActuatorBlockEntity.tick`, `MechanicalBearingBlockEntity.tick`,
-    /// `ClockworkBearingBlockEntity.tick`, `GantryCarriageBlockEntity.tick`): the host assembles
-    /// or stops it before the next entity's turn ([`Dimension::assembles_next_tick`]).
-    Assembly([i32; 3]),
+    /// A contraption anchor's own tick (`LinearActuatorBlockEntity.tick`,
+    /// `MechanicalBearingBlockEntity.tick`, `ClockworkBearingBlockEntity.tick`,
+    /// `GantryCarriageBlockEntity.tick`): the host answers its `assembleNextTick`
+    /// ([`Dimension::answer_assembly`]: a windmill's queued assembly and an elevator's click too),
+    /// or moves a running piston, rope pulley or clock on, before the next entity's turn. A
+    /// bearing with no flag steps its angle in the engine and has no turn.
+    Anchor([i32; 3]),
+    /// `CartAssemblerBlockEntity.tick`.
+    CartAssembler([i32; 3]),
     /// `CrushingWheelBlockEntity.onSpeedChanged` of the wheels whose speed the last base tick
     /// changed: their controllers are looked at (`fixControllers`) before anything else ticks.
     Wheels,
@@ -1268,17 +1350,23 @@ impl BlockEntityTicks {
             Block::MechanicalCrafter => EntityTurn::Crafter(p),
             Block::MechanicalPiston
             | Block::StickyMechanicalPiston
-            | Block::MechanicalBearing
-            | Block::WindmillBearing
             | Block::ClockworkBearing
             | Block::RopePulley
             | Block::ElevatorPulley
             | Block::GantryCarriage => {
-                if !d.assembles_next_tick(block, p) {
+                if !d.anchor_ticks(block, p) {
                     return None;
                 }
-                EntityTurn::Assembly(p)
+                EntityTurn::Anchor(p)
             }
+            Block::MechanicalBearing | Block::WindmillBearing => {
+                if !d.anchor_ticks(block, p) {
+                    world.bearing_ticked(dim, p, self.now as i64);
+                    return None;
+                }
+                EntityTurn::Anchor(p)
+            }
+            Block::CartAssembler => EntityTurn::CartAssembler(p),
             Block::Belt => {
                 if !Self::controller_turn(world, dim, p) {
                     return None;
@@ -3020,7 +3108,11 @@ impl CreateWorld {
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.bearing_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.loaded_limits
+            d.piston_checks
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.piston_changes
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.turned_structures
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.brass_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -3291,18 +3383,8 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         for e in &events[from..] {
             if let Event::Speed { pos, .. } = *e
-                && d.states
-                    .get(&pos)
-                    .and_then(|&s| self.table.get(s))
-                    .is_some_and(|(b, _)| {
-                        matches!(b, Block::MechanicalPiston | Block::StickyMechanicalPiston)
-                    })
-            {
-                d.piston_checks.push(pos);
-            }
-            if let Event::Speed { pos, .. } = *e
                 && let Some(b) = d.states.get(&pos).and_then(|&s| self.table.get(s))
-                && matches!(b.0, Block::RopePulley | Block::ElevatorPulley)
+                && b.0 == Block::ElevatorPulley
             {
                 d.lifts.speed_changed(pos, b.0);
             }
@@ -5483,25 +5565,15 @@ impl CreateWorld {
         Some(w)
     }
 
-    /// The bearings' `MechanicalBearingBlockEntity.tick` at game time `now`: every structure's
-    /// angle steps to this tick ([`crate::bearing::Turn::settle`]). A bearing's
-    /// `assembleNextTick` is answered at its own turn ([`EntityTurn::Assembly`]).
-    pub fn bearings_ticked(&mut self, dim: usize, now: i64) {
-        for m in self.dims[dim].windmills.values_mut() {
+    /// The end of `MechanicalBearingBlockEntity.tick` at game time `now`, the tick that assembled
+    /// it included: the angle of the structure the bearing or windmill at `pos` holds steps at the
+    /// speed it turns at ([`crate::bearing::Turn::settle`]).
+    pub fn bearing_ticked(&mut self, dim: usize, pos: [i32; 3], now: i64) {
+        // An assembling windmill's `updateGeneratedRotation` ran first.
+        self.flush_kinetic_callbacks(dim);
+        if let Some(m) = self.dims[dim].windmills.get_mut(&pos) {
             m.turn.settle(now);
         }
-    }
-
-    /// A structure at `pos` loaded with a sequenced limit: the speed change told of it next
-    /// keeps that limit.
-    pub fn limit_loaded(&mut self, dim: usize, pos: [i32; 3]) {
-        self.dims[dim].loaded_limits.insert(pos);
-    }
-
-    /// Whether the structure at `pos` was just loaded with a sequenced limit, which its speed
-    /// change keeps instead of starting the limit again (once).
-    pub fn keeps_loaded_limit(&mut self, dim: usize, pos: [i32; 3]) -> bool {
-        self.dims[dim].loaded_limits.remove(&pos)
     }
 
     /// Windmills saved with a column, for when their bearings are found.
@@ -7135,6 +7207,14 @@ impl CreateWorld {
             {
                 Some(Block::MechanicalBearing) => d.bearing_checks.push(pos),
                 Some(Block::WindmillBearing) => {}
+                Some(
+                    b @ (Block::MechanicalPiston
+                    | Block::StickyMechanicalPiston
+                    | Block::RopePulley),
+                ) => {
+                    d.actuator_speed_changed(pos, b, previous, speed);
+                    continue;
+                }
                 // `ClockworkBearingBlockEntity.onSpeedChanged`, whose `tick` then decides by
                 // the `speed` field: a change of `getSpeed` alone, as overstress makes, counts.
                 Some(Block::ClockworkBearing) => {
@@ -7153,11 +7233,10 @@ impl CreateWorld {
     /// `MechanicalBearingBlockEntity.onSpeedChanged(prevSpeed)` on the turn of the structure the
     /// bearing at `pos` holds, a windmill's too (`WindmillBearingBlockEntity.onSpeedChanged`
     /// keeps the flag and no more): the angle, as its tick left it ([`crate::bearing::Turn::settle`]),
-    /// is rounded where the speed changed sign from a turning one; the structure turns at the new
-    /// speed from here; its sequenced limit starts again from the context it has now, which a
-    /// structure loaded with one keeps once. Nothing for a bearing holding no structure.
+    /// is rounded where the speed changed sign from a turning one, and its actors stop; the
+    /// structure turns at the new speed from here; its sequenced limit starts again from the context it has now. Nothing for
+    /// a bearing holding no structure.
     fn bearing_speed_changed(&mut self, dim: usize, pos: [i32; 3], previous: f32, speed: f32) {
-        let keeps_limit = self.dims[dim].loaded_limits.remove(&pos);
         let d = &mut self.dims[dim];
         let Some(m) = d.windmills.get_mut(&pos) else {
             return;
@@ -7169,13 +7248,14 @@ impl CreateWorld {
             speed,
         );
         m.turn.speed_changed(previous, speed, angular, m.stalled);
-        if !keeps_limit {
-            m.turn.limit = if windmill {
-                None
-            } else {
-                d.kinetics.sequence_limit(pos, false)
-            };
+        if crate::bearing::sign_changed(previous, speed) {
+            d.turned_structures.push(pos);
         }
+        m.turn.limit = if windmill {
+            None
+        } else {
+            d.kinetics.sequence_limit(pos, false)
+        };
         d.windmill_changes.push(pos);
     }
 
@@ -10370,6 +10450,256 @@ mod tests {
         std::iter::from_fn(|| turns.next(w)).collect()
     }
 
+    const SHAFT_MOTOR: [i32; 3] = [0, 63, 0];
+    const ANCHOR: [i32; 3] = [0, 64, 0];
+
+    /// A creative motor facing up (state 10, 16 rpm) and `anchor` above it (state 11), neither
+    /// placed yet.
+    fn motor_and(anchor: &str, props: &[(&'static str, &'static str)]) -> CreateWorld {
+        let names = [
+            ("create:creative_motor", vec![("facing", "up")]),
+            (anchor, props.to_vec()),
+        ];
+        CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ))
+    }
+
+    const PISTON_PROPS: &[(&str, &str)] = &[
+        ("axis_along_first", "true"),
+        ("facing", "east"),
+        ("state", "retracted"),
+    ];
+
+    fn moving(offset: f32) -> Moving {
+        Moving {
+            anchor: ANCHOR,
+            blocks: vec![([0; 3], 1)],
+            offset,
+            range: 5,
+            facing: Some(crate::kinetics::Dir::East),
+            ..Default::default()
+        }
+    }
+
+    fn motor_rpm(w: &mut CreateWorld, motor_rpm: f32) {
+        let old = w.dims[0]
+            .settings
+            .get(&SHAFT_MOTOR)
+            .copied()
+            .unwrap_or_default();
+        w.set_settings(
+            0,
+            SHAFT_MOTOR,
+            10,
+            crate::parts::Settings { motor_rpm, ..old },
+        );
+        w.flush_kinetic_callbacks(0);
+    }
+
+    /// #663: `onSpeedChanged` runs inside the motor's first tick, so an anchor whose ticker comes
+    /// after the motor's answers `assembleNextTick` in that very tick, one before it in the next.
+    #[test]
+    fn an_anchor_answers_the_motors_first_tick_in_ticker_order() {
+        for (anchor, props) in [
+            ("create:mechanical_piston", PISTON_PROPS),
+            ("create:sticky_mechanical_piston", PISTON_PROPS),
+            ("create:rope_pulley", &[("horizontal_axis", "x")]),
+            ("create:mechanical_bearing", &[("facing", "up")]),
+            ("create:clockwork_bearing", &[("facing", "up")]),
+        ] {
+            for motor_first in [true, false] {
+                let mut w = motor_and(anchor, props);
+                // A pulley turns on x, so its motor stands beside it, not under it: its
+                // network is set by hand.
+                let vertical = anchor != "create:rope_pulley" && props != PISTON_PROPS;
+                let place = |w: &mut CreateWorld, motor: bool| {
+                    let (pos, state) = if motor {
+                        (SHAFT_MOTOR, 10)
+                    } else {
+                        (ANCHOR, 11)
+                    };
+                    w.block_changed(0, pos, 0, state);
+                    if !motor && !vertical {
+                        w.dims[0].kinetics.set(
+                            ANCHOR,
+                            crate::kinetics::Part::shaft(crate::kinetics::Axis::Y),
+                        );
+                    }
+                };
+                place(&mut w, motor_first);
+                place(&mut w, !motor_first);
+                let first = walk_turns(&mut w);
+                assert_eq!(
+                    first.contains(&EntityTurn::Anchor(ANCHOR)),
+                    motor_first,
+                    "{anchor}: motor first {motor_first}"
+                );
+                assert_eq!(w.speed(0, ANCHOR), Some(16.0));
+                w.tick(0, &mut Vec::new());
+                let block = w.block_at(0, ANCHOR).unwrap();
+                assert!(w.dims[0].answer_assembly(block, ANCHOR));
+                // No second flag from the solve that reports the speed.
+                assert!(!w.dims[0].assembles_next_tick(block, ANCHOR), "{anchor}");
+            }
+        }
+    }
+
+    /// `LinearActuatorBlockEntity.tick` and `ClockworkBearingBlockEntity.tick` move a running
+    /// anchor at its own turn; one waiting for a speed change returns first, keeping its flag.
+    #[test]
+    fn a_running_actuator_moves_at_its_own_turn_unless_it_waits() {
+        let mut w = motor_and("create:mechanical_piston", PISTON_PROPS);
+        w.block_changed(0, ANCHOR, 0, 11);
+        assert!(walk_turns(&mut w).is_empty());
+        w.tick(0, &mut Vec::new());
+        w.dims[0].pistons.insert(ANCHOR, moving(1.5));
+        assert_eq!(walk_turns(&mut w), [EntityTurn::Anchor(ANCHOR)]);
+        w.tick(0, &mut Vec::new());
+        w.dims[0].pistons.get_mut(&ANCHOR).unwrap().waiting = true;
+        w.dims[0].piston_checks.push(ANCHOR);
+        assert!(walk_turns(&mut w).is_empty());
+        assert!(!w.dims[0].answer_assembly(Block::MechanicalPiston, ANCHOR));
+        assert_eq!(w.dims[0].piston_checks, [ANCHOR]);
+    }
+
+    /// `LinearActuatorBlockEntity.onSpeedChanged`: a piston or pulley turned round or stopped
+    /// drops to the whole block below (`Math.round(offset * 16) / 16`), not one that speeds up
+    /// from a stop, nor a stalled one; it moves again if it waited, and its limit is read anew.
+    #[test]
+    fn a_turned_piston_or_pulley_drops_to_a_whole_offset() {
+        let part = crate::kinetics::Part::shaft(crate::kinetics::Axis::Y);
+        for pulley in [false, true] {
+            let mut w = if pulley {
+                motor_and("create:rope_pulley", &[("horizontal_axis", "x")])
+            } else {
+                motor_and("create:mechanical_piston", PISTON_PROPS)
+            };
+            w.block_changed(0, SHAFT_MOTOR, 0, 10);
+            w.block_changed(0, ANCHOR, 0, 11);
+            w.dims[0].kinetics.set(ANCHOR, part);
+            w.tick(0, &mut Vec::new());
+            let start = |w: &mut CreateWorld, offset: f32, stalled: bool| {
+                let d = &mut w.dims[0];
+                if pulley {
+                    let mut p = crate::pulley::Pulley::new([0, 60, 0], 0, 20, vec![([0; 3], 1)]);
+                    (p.offset, p.stalled, p.waiting, p.limit) = (offset, stalled, true, Some(9.0));
+                    d.lifts.pulleys.insert(ANCHOR, p);
+                } else {
+                    let mut m = moving(offset);
+                    m.carried.stalled = stalled;
+                    (m.waiting, m.limit) = (true, Some(9.0));
+                    d.pistons.insert(ANCHOR, m);
+                }
+            };
+            let read = |w: &CreateWorld| {
+                let d = &w.dims[0];
+                if pulley {
+                    let p = &d.lifts.pulleys[&ANCHOR];
+                    (p.offset, p.waiting, p.limit)
+                } else {
+                    let m = &d.pistons[&ANCHOR];
+                    (m.offset, m.waiting, m.limit)
+                }
+            };
+            for (offset, stalled, lands) in
+                [(2.75, false, 2.0), (2.98, false, 3.0), (2.75, true, 2.75)]
+            {
+                motor_rpm(&mut w, 16.0);
+                start(&mut w, offset, stalled);
+                motor_rpm(&mut w, -32.0);
+                assert_eq!(read(&w), (lands, false, None), "pulley {pulley}");
+                start(&mut w, offset, stalled);
+                motor_rpm(&mut w, 0.0);
+                assert_eq!(read(&w), (lands, false, None), "pulley {pulley}");
+                start(&mut w, offset, stalled);
+                motor_rpm(&mut w, 16.0);
+                assert_eq!(read(&w), (offset, false, None), "from a stop");
+            }
+        }
+    }
+
+    /// `MechanicalBearingBlockEntity.tick` at the bearing's own turn: the speed its motor gave it
+    /// earlier in the same tick is the one its angle steps at, and a motor ticking after it is
+    /// heard in the next.
+    #[test]
+    fn a_bearings_angle_steps_at_its_turn_with_the_speed_it_has_by_then() {
+        for (motor_first, angle) in [(true, 4.8), (false, 0.0)] {
+            let mut w = motor_and("create:mechanical_bearing", &[("facing", "up")]);
+            let mut order = [(SHAFT_MOTOR, 10), (ANCHOR, 11)];
+            if !motor_first {
+                order.reverse();
+            }
+            for (pos, state) in order {
+                w.block_changed(0, pos, 0, state);
+            }
+            let running = Windmill {
+                blocks: vec![([0, 1, 0], 1)],
+                sails: 0,
+                clockwise: true,
+                kind: BearingKind::Mechanical,
+                turn: crate::bearing::Turn {
+                    since: 9,
+                    ..Default::default()
+                },
+                stalled: false,
+                extras: Default::default(),
+            };
+            w.bearing_assembled(0, ANCHOR, running);
+            let mut turns = w.block_entity_ticks(0, 10);
+            while let Some(turn) = turns.next(&mut w) {
+                if turn == EntityTurn::Anchor(ANCHOR) {
+                    assert!(w.dims[0].answer_assembly(Block::MechanicalBearing, ANCHOR));
+                    w.bearing_ticked(0, ANCHOR, 10);
+                }
+            }
+            let turn = w.dims[0].windmills[&ANCHOR].turn;
+            assert_eq!((turn.since, turn.rpm), (10, 16.0));
+            assert!((turn.angle - angle).abs() < 1e-3, "{turn:?}");
+            w.tick(0, &mut Vec::new());
+            w.dims[0].bearing_checks.clear();
+            // With no flag the engine steps it, with no turn for the host.
+            let mut turns = w.block_entity_ticks(0, 11);
+            assert_eq!(turns.next(&mut w), None);
+            let turn = w.dims[0].windmills[&ANCHOR].turn;
+            assert!((turn.angle - angle - 4.8).abs() < 1e-3, "{turn:?}");
+        }
+    }
+
+    /// `CartAssemblerBlockEntity.tick` in ticker order with the rest.
+    #[test]
+    fn a_cart_assembler_ticks_at_its_own_turn() {
+        let names = [
+            ("create:depot", vec![]),
+            (
+                "create:cart_assembler",
+                vec![
+                    ("backwards", "false"),
+                    ("powered", "false"),
+                    ("rail_type", "powered_rail"),
+                    ("shape", "east_west"),
+                ],
+            ),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (near, at, far) = ([0, 64, 0], [1, 64, 0], [2, 64, 0]);
+        for (pos, state) in [(far, 10), (at, 11), (near, 10)] {
+            w.block_changed(0, pos, 0, state);
+        }
+        assert_eq!(
+            walk_turns(&mut w),
+            [
+                EntityTurn::Depot(far),
+                EntityTurn::CartAssembler(at),
+                EntityTurn::Depot(near)
+            ]
+        );
+    }
+
     #[test]
     fn a_flagged_anchor_assembles_at_its_own_turn_in_ticker_order() {
         // `LinearActuatorBlockEntity.tick`, `MechanicalBearingBlockEntity.tick`,
@@ -10421,12 +10751,12 @@ mod tests {
         d.gantry_assemble.push(at(6));
         let assemblies: Vec<EntityTurn> = walk_turns(&mut w)
             .into_iter()
-            .filter(|t| matches!(t, EntityTurn::Assembly(_)))
+            .filter(|t| matches!(t, EntityTurn::Anchor(_)))
             .collect();
         assert_eq!(
             assemblies,
             (0..7)
-                .map(|i| EntityTurn::Assembly(at(i)))
+                .map(|i| EntityTurn::Anchor(at(i)))
                 .collect::<Vec<_>>()
         );
         assert!(w.dims[0].answer_assembly(Block::MechanicalBearing, at(1)));
@@ -14083,7 +14413,7 @@ mod tests {
             structure(BearingKind::Mechanical, 0, turn(0.0, 90, 16.0, None)),
         );
         for now in 91..=99 {
-            w.bearings_ticked(0, now);
+            w.bearing_ticked(0, bearing, now);
             assert!(w.dims[0].bearing_checks.is_empty());
         }
         assert_eq!(
@@ -14120,20 +14450,15 @@ mod tests {
         );
         assert!(w.dims[0].windmill_changes.contains(&bearing));
         // Its tick at 100 steps the rounded angle on, as Java's does, and uses up the limit.
-        w.bearings_ticked(0, 100);
+        w.bearing_ticked(0, bearing, 100);
         assert_eq!(
             w.dims[0].windmills[&bearing].turn,
             turn(38.2, 100, -16.0, Some(85.2))
         );
-        // A structure loaded with a limit keeps it through the next change told of it, once:
-        // here its motor's removal, whose `onSpeedChanged` finds no context (a reset would
-        // leave none).
-        w.dims[0].windmills.get_mut(&bearing).unwrap().turn.limit = Some(12.5);
-        w.limit_loaded(0, bearing);
+        // Its motor's removal, whose `onSpeedChanged` finds no context, leaves no limit.
         w.block_changed(0, motor, 10, 0);
         w.flush_kinetic_callbacks(0);
-        assert_eq!(w.dims[0].windmills[&bearing].turn.limit, Some(12.5));
-        assert!(!w.keeps_loaded_limit(0, bearing), "kept once");
+        assert_eq!(w.dims[0].windmills[&bearing].turn.limit, None);
         // A stalled structure holds its angle through a reversal, rounded or not.
         w.block_changed(0, motor, 0, 10);
         w.tick(0, &mut Vec::new());
@@ -14196,7 +14521,7 @@ mod tests {
             },
         );
         w.tick(0, &mut Vec::new());
-        w.bearings_ticked(0, 100);
+        w.bearing_ticked(0, windmill, 100);
         assert!(w.dims[0].bearing_checks.is_empty());
         let old = w.dims[0].settings.get(&motor).copied().unwrap_or_default();
         w.set_settings(
@@ -14284,7 +14609,7 @@ mod tests {
         };
         w.bearing_assembled(0, COG_BEARING, structure(turn(0.0, 0, 16.0)));
         for now in 1..=9 {
-            w.bearings_ticked(0, now);
+            w.bearing_ticked(0, COG_BEARING, now);
             assert!(w.dims[0].bearing_checks.is_empty());
         }
         // Overstressed: `getSpeed` is 0 and the field 16. `onSpeedChanged(16)` rounds the angle
@@ -14298,7 +14623,7 @@ mod tests {
         let still = turn(43.0, 9, 0.0);
         assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, still);
         for now in 10..=19 {
-            w.bearings_ticked(0, now);
+            w.bearing_ticked(0, COG_BEARING, now);
             assert!(w.dims[0].bearing_checks.is_empty());
         }
         assert_eq!(
@@ -14315,7 +14640,7 @@ mod tests {
             vec![COG_BEARING]
         );
         assert_eq!(w.dims[0].windmills[&COG_BEARING].turn, turn(43.0, 19, 16.0));
-        w.bearings_ticked(0, 20);
+        w.bearing_ticked(0, COG_BEARING, 20);
         assert!(w.dims[0].bearing_checks.is_empty());
         let angle = w.dims[0].windmills[&COG_BEARING].turn.angle;
         assert!((angle - 47.8).abs() < 1e-3, "{angle}");

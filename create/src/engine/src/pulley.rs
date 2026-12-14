@@ -72,6 +72,8 @@ pub struct Pulley {
     /// `waitingForSpeedChange`: stopped and kept together by its movement mode until its speed
     /// changes.
     pub waiting: bool,
+    /// `AbstractContraptionEntity.isStalled`: an actor holds the structure.
+    pub stalled: bool,
     /// `sequencedOffsetLimit`: how far a sequenced gearshift's turn by distance still lets it
     /// move (none for no limit), saved with it.
     pub limit: Option<f32>,
@@ -101,6 +103,7 @@ impl Pulley {
             up: colliders(&blocks, true),
             blocks,
             waiting: false,
+            stalled: false,
             limit: None,
         }
     }
@@ -114,14 +117,16 @@ impl Pulley {
         }
     }
 
-    /// `LinearActuatorBlockEntity.onSpeedChanged` while it moves: turned the other way, it
-    /// first drops to the whole offset below (`Math.round(offset * 16) / 16`, an integer
-    /// division in Create).
-    pub fn speed_changed(&mut self, rpm: f32) {
-        if self.rpm != 0.0 && self.rpm.signum() != rpm.signum() && !self.blocks.is_empty() {
-            self.offset = ((self.offset * 16.0).round() as i32 / 16) as f32;
+    /// `LinearActuatorBlockEntity.onSpeedChanged(prevSpeed)` while it runs: it moves again if it
+    /// waited, and turned round or stopped, a structure not stalled drops to a whole offset
+    /// ([`crate::piston::whole_offset`]).
+    pub fn speed_changed(&mut self, previous: f32, speed: f32) {
+        self.waiting = false;
+        if !self.blocks.is_empty() && !self.stalled && crate::bearing::sign_changed(previous, speed)
+        {
+            self.offset = crate::piston::whole_offset(self.offset);
         }
-        self.rpm = rpm;
+        self.rpm = speed;
     }
 
     /// `toPosition`: the world y of its anchor's row at `offset`.
@@ -183,11 +188,17 @@ impl Pulley {
             }
         }
         // `moveAndCollideContraption`, then `collided`: back to the whole offset it came from.
-        if !self.blocks.is_empty() && speed != 0.0 && self.collides(new, speed > 0.0, &free) {
+        if !self.stalled
+            && !self.blocks.is_empty()
+            && speed != 0.0
+            && self.collides(new, speed > 0.0, &free)
+        {
             let at = grid_offset(self.offset, self.range) as f32;
             return Step::Stop(grid_offset(at - speed, self.range));
         }
-        self.offset = new;
+        if !self.stalled {
+            self.offset = new;
+        }
         if self.offset <= 0.0 || self.offset >= self.range as f32 {
             let end = if self.offset <= 0.0 {
                 0.0

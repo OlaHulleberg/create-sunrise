@@ -301,6 +301,8 @@ pub(in crate::glue) struct TestServer {
     /// The destroy speed of the states a test gave one (`getDestroySpeed`); every other state
     /// breaks as stone does.
     pub(in crate::glue) destroy_speeds: HashMap<BlockState, f32>,
+    /// The cracks the clients see now (`destroyBlockProgress`), and their stage.
+    pub(in crate::glue) cracks: HashMap<[i32; 3], i32>,
     /// The piston push reaction of the states a test gave one (`getPistonPushReaction`); every
     /// other state's is vanilla's default.
     pub(in crate::glue) push_reactions: HashMap<BlockState, PushReaction>,
@@ -326,7 +328,7 @@ pub(in crate::glue) struct TestServer {
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
     /// The level's game time.
-    pub(super) game_time: i64,
+    pub(in crate::glue) game_time: i64,
     pub(super) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
@@ -412,6 +414,7 @@ impl TestServer {
             destroyed: Vec::new(),
             hollow: HashSet::new(),
             destroy_speeds: HashMap::new(),
+            cracks: HashMap::new(),
             push_reactions: HashMap::new(),
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
@@ -910,6 +913,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_collision,
         level_dimension,
         level_entities,
+        level_signals,
         level_ticking,
         level_time,
         living,
@@ -1193,8 +1197,31 @@ impl LevelEffectsBackendMut for TestServer {
     }
 }
 
+/// Any block with a collision shape conducts redstone; none gives any.
+impl LevelSignalsBackend for TestServer {
+    fn level_is_redstone_conductor(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        let state = self.level_block_state(level, pos)?;
+        Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
+    }
+}
+
 /// A fake level has no neighbours to tell.
 impl LevelBlockUpdatesBackendMut for TestServer {
+    fn level_set_break_progress(
+        &mut self,
+        _: LevelRef,
+        _: i32,
+        pos: [i32; 3],
+        progress: i32,
+    ) -> bool {
+        if (0..10).contains(&progress) {
+            self.cracks.insert(pos, progress);
+        } else {
+            self.cracks.remove(&pos);
+        }
+        true
+    }
+
     fn level_neighbor_changed(
         &mut self,
         _: LevelRef,

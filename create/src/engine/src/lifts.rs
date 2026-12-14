@@ -175,7 +175,6 @@ impl Lifts {
                 {
                     self.clocks.insert(pos, c);
                     self.changes.push(pos);
-                    self.clock_checks.push(pos);
                 }
             }
             Block::RopePulley => {
@@ -334,15 +333,19 @@ impl Lifts {
         }
     }
 
-    /// `ElevatorColumn.target` from a call: the elevators of that column set off.
-    pub fn call(&mut self, key: ColumnKey, y: i32) {
+    /// `ElevatorColumn.target` from a call: the elevators of that column set off. Their pulleys,
+    /// which keep the column's floor call in their saved data.
+    pub fn call(&mut self, key: ColumnKey, y: i32) -> Vec<[i32; 3]> {
         self.columns.entry(key).or_default().target = Some(y);
-        for (pos, e) in &self.elevators {
-            if e.column == key {
-                self.travelling.insert(*pos);
-                self.changes.push(*pos);
-            }
-        }
+        let called: Vec<[i32; 3]> = self
+            .elevators
+            .iter()
+            .filter(|(_, e)| e.column == key)
+            .map(|(pos, _)| *pos)
+            .collect();
+        self.travelling.extend(&called);
+        self.changes.extend(&called);
+        called
     }
 
     /// `scheduleActivation`: a tick next game tick unless one is due.
@@ -352,11 +355,10 @@ impl Lifts {
         }
     }
 
-    /// The bearing's or pulley's speed changed (`onSpeedChanged`).
+    /// The bearing's or elevator's speed changed (`onSpeedChanged`).
     pub fn speed_changed(&mut self, pos: [i32; 3], block: Block) {
         match block {
             Block::ClockworkBearing => self.clock_checks.push(pos),
-            Block::RopePulley => self.pulley_checks.push(pos),
             Block::ElevatorPulley if self.elevators.contains_key(&pos) => {
                 self.travelling.insert(pos);
                 self.changes.push(pos);
@@ -427,12 +429,18 @@ impl Lifts {
         self.contact_held.retain(away);
         self.contacts.retain(|p, _| away(p));
         self.contacts_changed.retain(away);
-        // A column's contacts all lie in one column of blocks: they come back with it.
+        // A column's contacts all lie in one column of blocks: they come back with it. One whose
+        // loaded elevator still waits for its pulley's block keeps its floor call.
+        let saved = &self.saved;
+        let awaited = |key: &ColumnKey| {
+            let mut held = saved.values();
+            held.any(|h| matches!(h, Held::Elevator(e) if e.column == *key))
+        };
         self.columns.retain(|k, c| {
             if (k.x >> 4, k.z >> 4) == (cx, cz) {
                 c.contacts.clear();
             }
-            !c.is_empty()
+            !c.is_empty() || awaited(k)
         });
     }
 }
@@ -507,10 +515,25 @@ mod tests {
         assert_eq!(l.columns[&key].contacts, vec![3, 14]);
         let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)]);
         l.elevators.insert([0, 20, 0], e);
-        l.call(key, 3);
+        assert_eq!(l.call(key, 3), [[0, 20, 0]]);
         assert_eq!(l.columns[&key].target, Some(3));
         assert!(l.travelling.contains(&[0, 20, 0]));
         l.changed([1, 14, 0], Some((Block::ElevatorContact, &west)), None);
         assert_eq!(l.columns[&key].contacts, vec![3]);
+    }
+
+    /// An elevator's floor call waits with it for its pulley's block while other chunks unload.
+    #[test]
+    fn a_loaded_elevators_floor_call_outlasts_another_chunks_unload() {
+        let mut l = Lifts::default();
+        let key = crate::elevator::column_of([-3, 0, 0], Dir::East);
+        let e = Elevator::new(20, [0, 15, 0], 4, 80, key, -1, vec![([0, 0, 0], 1)]);
+        l.columns.entry(key).or_default().target = Some(3);
+        l.load([([0, 20, 0], Held::Elevator(e))].into_iter());
+        l.column_unloaded(-40, 2);
+        l.placed([0, 20, 0], Block::ElevatorPulley, &StateInfo::default());
+        assert_eq!(l.columns[&key].target, Some(3));
+        l.column_unloaded(0, 0);
+        assert!(l.columns.is_empty());
     }
 }

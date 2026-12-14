@@ -9,6 +9,85 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## When contraptions assemble and move (#663, #665, branch `fix/assembly-timing`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`. In Java the contraption entity's actors run first, then each
+anchor's block entity ticks in ticker order: its speed change arrives inside `super.tick()`, then it answers
+`assembleNextTick`, then it moves.
+
+| Upstream | Before | Now |
+|---|---|---|
+| `KineticBlockEntity.tick`, then `assembleNextTick`, in `LinearActuatorBlockEntity.tick` | A piston or rope pulley heard of its speed from the solve after the walk, so it assembled a tick late | It hears of it through `flush_kinetic_callbacks` at its base tick, and assembles in its motor's first tick when the motor ticks first |
+| `LinearActuatorBlockEntity.tick`, `ClockworkBearingBlockEntity.tick`: a flagged tick returns before the movement | They moved in the contraptions' level tick, before the walk, so one told of its speed that tick had already moved | All move at their own turn. On a tick with the flag set a piston, a pulley and a clock's hands stand |
+| `LinearActuatorBlockEntity.onSpeedChanged`: turned round or stopped, the offset becomes `Math.round(offset * 16) / 16`, an integer division | Kept its fraction | Drops to the whole block below, unless stalled |
+| `LinearActuatorBlockEntity.onSpeedChanged`, `MechanicalBearingBlockEntity.onSpeedChanged`: `Contraption.stop` when the speed changes sign | Not ported. With the actors ticking on a structure that waits for its speed to change, a stopped drill went on mining | Every actor stops: a breaker drops its block and the cracks, the stall ends |
+| A floor call is saved with its column (`ColumnTarget`) | A call didn't mark the pulley's chunk, and any chunk unloading while the world loaded dropped a call just read | The call marks the pulley's chunk, and a call just read waits for its pulley |
+| `LinearActuatorBlockEntity.write` at the save | `Offset` and the sequenced limit were up to 10 ticks old, the gearshift's own progress wasn't: the structure ended a block short | Both are written as they are at the save |
+| `MechanicalBearingBlockEntity.tick` doesn't return after `assemble` | The angle stood on the assembling tick | It takes its first step there (4.8° at 16 rpm) |
+| `CartAssemblerBlockEntity.tick` | Ran with the carts' level tick, before the walk | Runs at the assembler's turn; the contraption is solid and sent to clients in the same tick |
+| `ElevatorPulleyBlockEntity.clicked` | A click on a running elevator waited for the next tick | It comes apart inside the click; a click on a still one assembles it at its turn |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `check --locked`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (743). Four came with the timing: the anchors with the motor ticking first and last, a speed change in mid-move, the elevator's click, the cart assembler's turn. Put on main (`3c737af1`) with the small test hooks they need, those four fail and the other 689 of then pass. On this branch, taking out only the bearing's first step, only the clock's hold or only the drop to a whole block fails the assertion for it. Four came with the fixes after the review (stopped drills, a stalled structure turned round, the saved offsets, the saved call): taking out the stop, the call's mark or a pulley's numbers at the save fails its own |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1558 + 1). The new ones use this branch's API, so they can't be built on main. Taking out the wait for the pulley fails the test for it |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo-sunrise-mod-814d486 check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (69) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --release --locked`, on main and on this branch | Pass (173 + 1 on both). `./run.sh fuzz` was not run: there is no JDK 21 or Create build here. Its driver skips contraption anchors and cart assemblers, so it says nothing about this timing |
+
+In game, headless, on a dedicated server with a joined client, stepped under `/tick freeze`. Each structure is stone or
+planks with a chest of 3 diamonds and 2 iron ingots; gearshifts turn the machines round. The motors were placed after
+their anchors, so they tick after them.
+
+| Case | Result |
+|---|---|
+| Motors placed at 411 | At 412 the speeds arrive; at 413 the piston, pulley, bearing and clock assemble: offsets 0, clock hands 0, bearing 4.8° |
+| A bearing placed on a motor already running | Assembles and reads 4.8° in its first tick (815) |
+| Turned round at 465, piston and pulley 1.6 blocks out | At 466 both stand at 1.0, the hands stand, the bearing turns the other way (249.2°); at 467 they move on |
+| Saved in mid-move, server restarted | Piston, pulley, bearing and clock go on assembled, with no set-down. Offsets were then saved every 10 ticks; now as they are at the save |
+| Motors removed in mid-move | All four set down on whole blocks, with their items |
+| Elevator clicked while travelling, frozen at 2417 | The cabin is back in the world at 2417, between floors, with its items. Turned round and reloaded in mid-travel it arrives whole |
+| Minecart over a powered assembler, then an unpowered one, with a restart between | Assembled, carried and set down with its items. The contraption starts turning on the tick after it assembles, as an entity added by a block entity's tick does (`CartAssemblerBlockEntity.java:163`); main turned it one step sooner |
+| A survival player on a descending, then rising pulley platform | Carried both ways |
+
+The first build showed a pulley loaded in mid-move one tick behind to clients; fixed, and read again after a second
+restart (piston and pulley both 1.4375).
+
+After the review: the branch without its fixes against the branch with them, in single player, and the fixed one again on
+a dedicated server with a joined client (a reload is a server restart there).
+
+| Case | Without | With | Server |
+|---|---|---|---|
+| "Never place" piston and pulley, a drill on iron, motors removed while stalled | Both blocks mined, between 167 and 208 ticks later | Both there after 291 ticks | Both there after 352 |
+| Elevator called by a player's button right before quitting, pulley and contact in different chunks | Stays at the old floor, 2 of 2 | Arrives at the called one, 3 of 3; also once with both in one chunk | 2 of 2, read in mid-travel right after the start |
+| Eight pistons and two pulleys turned 3 blocks by sequenced gearshifts, reloaded in mid-move | All ten end at 2 blocks in 4 of 6 reloads | At 3 in 7 of 7, but two pistons that stood retracted | At 3 in 3 of 3, read in mid-move right after the start |
+| A deployer on the still elevator pulley, on a floor's button, on the assembled pulley | Not run | Assembles; is called and arrives; comes apart with its chest | The same |
+| A plain piston, pulley, gantry and cart, once each | Not run | Piston, gantry and cart set their block down; the pulley was still on its way when last read | All four set it down |
+
+A second review found two things worse than on main, both fixed since:
+
+- A piston or pulley saved between a speed change and its next turn never answered after the load (0 of 10 one tick after
+  the trigger, main 10 of 10): `assembleNextTick` is now saved with the block entity, which Create doesn't do. In single
+  player, saved 1, 1, 20 and 51 ticks after the trigger and twice right at it, 59 of 60 machines ended at 3 blocks (the
+  last most likely had a gearshift that hadn't heard its redstone yet, as happens on main); on a dedicated server, 1, 3
+  and 20 ticks after it, 30 of 30.
+- A player on a rope pulley fell when it was turned round within its first block. It goes back to a whole offset at once,
+  and a tick later its blocks were put into the player, who was looked for on its new place alone; now also on the one it
+  had a tick before. In single player 0 of 30 reversals threw them, between 0.56 and 1.75 blocks out, and 0 of 10 stops.
+  On a dedicated server 0 of 30, between 0.38 and 2 blocks out.
+
+Also seen on this branch and on main: a chest riding a cart isn't drawn (a fresh cart on each build; its items are kept); a running clock's hands aren't saved as
+they turn (on main by its code), so after a restart they start from an older angle; a player standing on planks pushed
+sideways by a piston isn't carried along (x stayed 2.5 on both while it extended; turned round, it ended at 2.44 here and
+1.3 on main).
+
+Not tried: Java Create beside it; a windmill or sticky piston; stopping on overstress; several carts or coupled ones; a
+gantry stopped while stalled or reloaded in mid-move; a floor picked at the car's controls before a reload (the car
+ignores clicks on main, #868; a pick calls through the same function as a contact). Not ported: a gantry's `Contraption.stop`; the elevator still moves
+before the walk.
+
 ## The symmetry wand keeps the block you place (branch `fix/symmetry-wand-keeps-block`, #911), in game on Dev `814d486`
 
 The game tells of a placement before it writes the block, and drops the placement if a listener writes to the level. The

@@ -2653,7 +2653,7 @@ pub(super) fn release(
     carried: &mut Carried,
     placed: impl Fn([i32; 3]) -> bool,
 ) {
-    stop_actors(lv, &mut carried.actors);
+    stop_actors(lv, &mut carried.actors, Actor::cancel);
     cancel_deployers(lv, key, carried);
     let at = |o: [i32; 3]| add(origin, o);
     release_storage(lv, key, at, &placed);
@@ -2934,12 +2934,16 @@ fn sawable(lv: &ServerLevel<'_>, state: crate::platform::BlockState, name: &str)
 // ---------------------------------------------------------------------------------------------
 // What actors do
 
-/// Each actor's `stopMoving` (`cancelStall`): a breaker's cracks go, a contact it powered looks
-/// again.
-fn stop_actors(lv: &mut ServerLevel<'_>, list: &mut [Actor]) {
+/// Each actor stops by `stop` (`cancelStall`, or `Contraption.stop`): a breaker's cracks go, a
+/// contact it powered looks again.
+fn stop_actors(
+    lv: &mut ServerLevel<'_>,
+    list: &mut [Actor],
+    stop: impl Fn(&mut Actor, &mut Vec<Effect>),
+) {
     for a in list.iter_mut() {
         let mut effects = Vec::new();
-        a.cancel(&mut effects);
+        stop(a, &mut effects);
         for e in effects {
             match e {
                 Effect::Crack(p, stage) => {
@@ -3108,8 +3112,25 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
 /// A turning contraption's actors stop (`stopMoving`): what they were breaking is left as it
 /// was, its cracks gone.
 pub(crate) fn cancel_actors(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
-    stop_actors(lv, &mut carried.actors);
+    stop_actors(lv, &mut carried.actors, Actor::cancel);
     cancel_deployers(lv, key, carried);
+}
+
+/// `Contraption.stop` of the pistons', pulleys' and bearings' structures turned round or stopped
+/// since their actors last ticked (`LinearActuatorBlockEntity.onSpeedChanged`,
+/// `MechanicalBearingBlockEntity.onSpeedChanged`).
+pub(super) fn stop_turned(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let turned =
+        with_world(|w| std::mem::take(&mut w.dims[dim].turned_structures)).unwrap_or_default();
+    for key in turned {
+        let Some((holder, mut carried, _)) = take_carried(lv, key) else {
+            continue;
+        };
+        stop_actors(lv, &mut carried.actors, Actor::stop);
+        cancel_deployers(lv, key, &carried);
+        put_carried(lv, key, holder, carried);
+    }
 }
 
 /// `DeployerMovementBehaviour.cancelStall` as contraption `key` stops: what its deployers'

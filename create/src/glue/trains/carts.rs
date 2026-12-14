@@ -1465,82 +1465,78 @@ fn place_assembler(
     true
 }
 
-/// `CartAssemblerBlockEntity.tick` for assemblers with a cart or cooling down: at most one cart
-/// every 8 ticks (`assemblyCooldown`), assembled onto or taken off by the rail type and power
-/// (`getActionForCart`), then sent on, braked or left as the action says.
-fn tick_stations(lv: &mut ServerLevel<'_>) {
+/// `CartAssemblerBlockEntity.tick` of the assembler at `pos`, at its turn in the block-entity walk
+/// ([`create_engine::world::EntityTurn::CartAssembler`]); nothing for one with no cart that is not
+/// cooling down. At most one cart every 8 ticks (`assemblyCooldown`), assembled onto or taken off
+/// by the rail type and power (`getActionForCart`), then sent on, braked or left as the action
+/// says.
+pub fn assembler_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let busy: Vec<[i32; 3]> = CARTS.with_borrow(|c| {
-        c.busy
-            .iter()
-            .filter(|(d, _)| *d == dim)
-            .map(|(_, p)| *p)
-            .collect()
-    });
-    for pos in busy {
-        let handle = CARTS.with_borrow_mut(|c| {
-            let s = c.stations.entry((dim, pos)).or_default();
-            let cart = s.cart.take();
-            let act = s.cooldown.tick(cart.is_some());
-            if s.cooldown.since >= cart::COOLDOWN && !act {
-                c.busy.retain(|b| *b != (dim, pos));
-                if s.mode == Mode::Rotate {
-                    c.stations.remove(&(dim, pos));
-                }
+    if !CARTS.with_borrow(|c| c.busy.contains(&(dim, pos))) {
+        return;
+    }
+    let handle = CARTS.with_borrow_mut(|c| {
+        let s = c.stations.entry((dim, pos)).or_default();
+        let cart = s.cart.take();
+        let act = s.cooldown.tick(cart.is_some());
+        if s.cooldown.since >= cart::COOLDOWN && !act {
+            c.busy.retain(|b| *b != (dim, pos));
+            if s.mode == Mode::Rotate {
+                c.stations.remove(&(dim, pos));
             }
-            act.then_some(cart).flatten()
-        });
-        let Some(entity) = handle else { continue };
-        let Some(info) = assembler(lv.block(pos)) else {
-            continue;
-        };
-        let Some(nc) = Cart::read(lv.host, entity) else {
-            continue;
-        };
-        let carrying = rider_of(lv, &nc).is_some();
-        let rail = info.rail_type.unwrap_or(RailType::PoweredRail);
-        let action = cart::action(rail, info.powered, carrying || nc.occupied(&*lv.host));
-        let axis = if info.rail == Some(create_engine::rail::Shape::NorthSouth) {
-            Axis::Z
-        } else {
-            Axis::X
-        };
-        if action.assembles() {
-            assemble(lv, pos, axis, info.backwards, &nc);
         }
-        if action.disassembles() {
-            disassemble_at(lv, axis, info.backwards, &nc);
-        }
-        // `getMotionDirection`: the way the cart moves along the rail.
-        let v = nc.velocity;
-        let facing = if axis == Axis::X {
-            if v[0] < 0.0 { Dir::West } else { Dir::East }
-        } else if v[2] < 0.0 {
-            Dir::North
-        } else {
-            Dir::South
-        };
-        let centre = [
-            f64::from(pos[0]) + 0.5 - nc.pos[0],
-            f64::from(pos[1]) + 0.5 - nc.pos[1],
-            f64::from(pos[2]) + 0.5 - nc.pos[2],
-        ];
-        // `CartAssemblerBlockEntity.tryAssemble`: conductors beside the rail turn the cart.
-        if let Some(motion) = cart::cart_motion(
-            action,
-            axis,
-            info.backwards,
-            v,
-            facing,
-            |d| {
-                let offset = d.offset();
-                let at = [0, 1, 2].map(|i| pos[i] + offset[i]);
-                lv.level.is_redstone_conductor(&*lv.host, at) == Some(true)
-            },
-            centre,
-        ) {
-            let _ = nc.entity.set_delta_movement(lv.host, motion);
-        }
+        act.then_some(cart).flatten()
+    });
+    let Some(entity) = handle else { return };
+    let Some(info) = assembler(lv.block(pos)) else {
+        return;
+    };
+    let Some(nc) = Cart::read(lv.host, entity) else {
+        return;
+    };
+    let carrying = rider_of(lv, &nc).is_some();
+    let rail = info.rail_type.unwrap_or(RailType::PoweredRail);
+    let action = cart::action(rail, info.powered, carrying || nc.occupied(&*lv.host));
+    let axis = if info.rail == Some(create_engine::rail::Shape::NorthSouth) {
+        Axis::Z
+    } else {
+        Axis::X
+    };
+    if action.assembles() {
+        assemble(lv, pos, axis, info.backwards, &nc);
+    }
+    if action.disassembles() {
+        disassemble_at(lv, axis, info.backwards, &nc);
+    }
+    // `getMotionDirection`: the way the cart moves along the rail.
+    let v = nc.velocity;
+    let facing = if axis == Axis::X {
+        if v[0] < 0.0 { Dir::West } else { Dir::East }
+    } else if v[2] < 0.0 {
+        Dir::North
+    } else {
+        Dir::South
+    };
+    let centre = [
+        f64::from(pos[0]) + 0.5 - nc.pos[0],
+        f64::from(pos[1]) + 0.5 - nc.pos[1],
+        f64::from(pos[2]) + 0.5 - nc.pos[2],
+    ];
+    // `CartAssemblerBlockEntity.tryAssemble`: conductors beside the rail turn the cart.
+    if let Some(motion) = cart::cart_motion(
+        action,
+        axis,
+        info.backwards,
+        v,
+        facing,
+        |d| {
+            let offset = d.offset();
+            let at = [0, 1, 2].map(|i| pos[i] + offset[i]);
+            lv.level.is_redstone_conductor(&*lv.host, at) == Some(true)
+        },
+        centre,
+    ) {
+        let _ = nc.entity.set_delta_movement(lv.host, motion);
     }
 }
 
@@ -1924,6 +1920,12 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             },
         );
     });
+    // The carts' own level tick is over: the new contraption stands solid and is drawn from this
+    // tick on, as the entity Create adds here is.
+    if let Some(nc) = Cart::read(lv.host, nc.entity) {
+        place_cart(lv, rider, &nc, &on);
+        show_cart(lv, rider, &nc, &on);
+    }
 }
 
 /// `CartAssemblerBlockEntity.disassemble`: the contraption, turned to the assembler's way, goes
@@ -2811,7 +2813,37 @@ fn tick_selected(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// After a level's tick: assemblers handle their carts, carts not found yet are looked for
+/// The structure `on` of `rider` on the cart `nc` to its clients ([`super::structure_renderer::sync_cart`]).
+fn show_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart) {
+    super::structure_renderer::sync_cart(
+        lv,
+        rider,
+        &super::structure_renderer::CartStructure {
+            pivot: [nc.pos[0], nc.pos[1] + 0.5, nc.pos[2]],
+            initial: mounted::y_rot(on.m.initial),
+            turn: on.m.turn,
+            motion: nc.velocity,
+            blocks: &on.m.blocks,
+            storage: held_key(on.cart),
+            held: on.held.as_ref(),
+        },
+    );
+}
+
+/// The colliding boxes of the structure `on` of `rider`, where the cart `nc` is.
+fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart) {
+    colliders::place(
+        lv,
+        colliders::Owner::Cart(nc.entity.id()),
+        colliders::Carrier::Entity(rider),
+        mounted::pose(nc.pos, on.m.initial, &on.m.turn),
+        colliders::blocks_hash(&on.m.blocks),
+        || on.m.blocks.clone(),
+        super::car_state,
+    );
+}
+
+/// After a level's tick: carts not found yet are looked for
 /// (every second), exact mounted riders advance their contraptions, and coupled carts keep their
 /// length. The overworld saves only ordinary couplings and assembler settings.
 fn level_tick(lv: &mut ServerLevel<'_>) {
@@ -2823,7 +2855,6 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     let mut carts = HashMap::new();
     let mut visuals = Vec::new();
     if !CARTS.with_borrow(State::idle) {
-        tick_stations(lv);
         if opening || lv.game_time() % 20 == 0 {
             find_carts(lv);
         }
@@ -2854,19 +2885,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         let Some(rider) = rider_of(lv, nc) else {
             continue;
         };
-        super::structure_renderer::sync_cart(
-            lv,
-            rider,
-            &super::structure_renderer::CartStructure {
-                pivot: [nc.pos[0], nc.pos[1] + 0.5, nc.pos[2]],
-                initial: mounted::y_rot(on.m.initial),
-                turn: on.m.turn,
-                motion: nc.velocity,
-                blocks: &on.m.blocks,
-                storage: held_key(on.cart),
-                held: on.held.as_ref(),
-            },
-        );
+        show_cart(lv, rider, nc, on);
     }
     super::structure_renderer::prune_carts(lv.dim, lv.game_time());
     // Nothing is saved over data that was not read yet.
@@ -3447,6 +3466,31 @@ mod tests {
         let mut written: Vec<[i32; 3]> = s.writes.iter().map(|&(pos, ..)| pos).collect();
         written.sort_unstable();
         written
+    }
+
+    /// #663: `CartAssemblerBlockEntity.tick` runs at the assembler's own turn among the block
+    /// entities.
+    #[test]
+    fn an_assembler_ticks_in_the_block_entity_walk() {
+        use crate::glue::subsystem::Subsystem as _;
+        isolated_assembly(
+            "glue::trains::carts::tests::an_assembler_ticks_in_the_block_entity_walk",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register_attachments);
+                with_test_world(world, || {
+                    let state = s.state(ASSEMBLER_EAST_WEST);
+                    assert!(s.level().set_state(ASSEMBLER_POS, state, update_all()));
+                    let key = (0, ASSEMBLER_POS);
+                    CARTS.with_borrow_mut(|c| {
+                        c.stations.entry(key).or_default().cooldown.since = 0;
+                        c.busy.push(key);
+                    });
+                    let since = || CARTS.with_borrow(|c| c.stations[&key].cooldown.since);
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    assert_eq!(since(), 1);
+                });
+            },
+        );
     }
 
     #[test]

@@ -174,9 +174,9 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 /// - `Blocks`: sliding doors (postboxes open and shut at their menu, not here).
 /// - `Redstone`: latches, controller rails, diodes, lamps, cuckoo clocks, links, then the
 ///   contents touched since the last tick.
-/// - `Controller` (linked controllers), `Display` (display links), `Contraptions` (bearings,
-///   their actors, gantries, windmills, stickers, pistons, mounted interfaces, lifts; their
-///   assemblies wait for the walk) and its `Drawing`.
+/// - `Controller` (linked controllers), `Display` (display links), `Contraptions` (what Java runs
+///   as entities: every contraption's actors, then gantries, stickers, mounted interfaces and
+///   elevators; the other anchors assemble and move in the walk) and its `Drawing`.
 /// - `Processing`: what comes before the machines' turns (deployers' redstone, nozzles, crushing
 ///   wheel controllers, blaze burners).
 /// - `Fluids`: pipes and pumps, boilers, valves and hoses, tank states, spouts, drains.
@@ -185,8 +185,9 @@ pub(crate) fn unit_f32(v: f32) -> f32 {
 ///   `Level.blockEntityTickers` order, its `KineticBlockEntity.tick` first, then its own turn
 ///   (pipes, tanks, spouts, drains, funnels, tunnels, depots, belts whose machines answer
 ///   `belt_process`, presses, mixers, basins, saws, drills, deployers, millstones, fans,
-///   crushers, crafters, sequenced gearshifts and cranks, contraption anchors answering
-///   `assembleNextTick`); and `Entities`, its part of the kinetic type.
+///   crushers, crafters, sequenced gearshifts and cranks, contraption anchors assembling or
+///   moving, cart assemblers); `Colliders`, the structures where the walk left them; and
+///   `Entities`, its part of the kinetic type.
 /// - `processing::Tools`: what the machines' turns leave for clients, and the entities inside
 ///   turning saws and drills.
 /// - `Arms`: mechanical arms, weighted ejectors.
@@ -219,9 +220,9 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &trains::Carts,
     &trains::Trains,
     &trains::TrainControls,
-    &contraptions::colliders::Colliders,
     &interaction::Interaction,
     &logistics::Logistics,
+    &contraptions::colliders::Colliders,
     &logistics::Entities,
     &processing::Tools,
     &logistics::Arms,

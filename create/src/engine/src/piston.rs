@@ -146,6 +146,12 @@ pub fn grid_offset(offset: f32, range: i32) -> f32 {
     ((offset + 0.5) as i32).clamp(0, range) as f32
 }
 
+/// `LinearActuatorBlockEntity.onSpeedChanged`'s `Math.round(offset * 16) / 16`: an integer
+/// division, so it drops to the whole block below, from less than a 32nd short of the next.
+pub fn whole_offset(offset: f32) -> f32 {
+    ((f64::from(offset * 16.0) + 0.5).floor() as i32 / 16) as f32
+}
+
 /// `Contraption.searchMovedStructure` from `start` with a forced direction: blocks stuck to each
 /// other (slime, honey) and the block ahead in `forced` move together; an unmovable block ahead
 /// refuses the move. Offsets from `start`, and states.

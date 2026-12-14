@@ -98,7 +98,7 @@ mod tracks;
 pub(crate) use cargo::key as cargo_key;
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
 
-pub use carts::{CONTRAPTION, Carts, assembler_mode, set_assembler_mode};
+pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{
     cart_blocks, cart_key_of, cart_states, cart_storage, cart_structure, put_cart_carried,
     set_cart_states, set_cart_storage, take_cart_carried, with_cart_held,
