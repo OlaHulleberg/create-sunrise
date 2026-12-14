@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The symmetry wand keeps the block you place (branch `fix/symmetry-wand-keeps-block`, #911), in game on Dev `814d486`
+
+The game tells of a placement before it writes the block, and drops the placement if a listener writes to the level. The
+mirror images were written right there. They now wait for the level's tick, and are only made if the placed block stands.
+What a mirror image costs is now `BlockHelper.findAndRemoveInInventory`'s: the selected slot first, two slabs for a double
+slab, one item for each candle, egg, pickle or vine side. It is paid for what the image becomes beside its neighbours, so one
+that can't stand there costs nothing and leaves what is there.
+
+Oak stairs placed by hand three blocks beside and one before the mirror, mode chosen in the wand's screen (closed by its
+check mark and by Escape), 20 in hand:
+
+| Mode | Blocks | Left in survival | Left in creative |
+|---|---|---|---|
+| Main `18777dea`, plane | the mirror image only (creative) | | |
+| Plane, along Z and along X | 2 | 18 | 20 |
+| Two planes, straight and diagonal | 4 | 16 | 20 |
+| Three planes | 8 | 12 | 20 |
+
+Each stair was turned as its mirror image should be. That is single player on main `18777dea` with
+this fix; on `df4afbf4` all five gave the same counts on a dedicated server with a joined client.
+
+| Also, single player, survival unless said | Result |
+|---|---|
+| Three stairs, three planes | 3 blocks, none left |
+| The last stair | It is placed, no mirror image |
+| The last stair in hand, 5 more in another slot | Both placed, 4 left there |
+| Stone in the mirror image's place | The stone stays, one stair used |
+| Standing in the mirror image's place | No mirror image there, not paid for |
+| A slab, then a second one onto it | 2 slabs and 2 used; then the placed one is double, its image stays single (not replaceable, as in Create), 1 used |
+| Breaking one of eight | All eight gone; 8 stairs dropped at the broken one. In creative no drops |
+| The wand turned off | One block |
+
+In review, on a dedicated server in survival: a door mirrored onto short grass used two doors and removed the grass, a torch
+mirrored onto water used two torches and removed the source. Neither costs anything now, and the grass and the water stay
+(glue test; not run again in game). A candle, a sponge by water, a press put onto a basin, a frozen server and a working
+deployer beside the player did as in Create.
+
+Not tried in game: eggs, pickles and vines (engine test), two players. Two crossing wands give three blocks where Create
+gives four (#940).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (733 glue tests, on main `df4afbf4`. New: a placed block stays and its mirror image is paid for after it; it fails when the images are written at once) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1545 + 1. New: what a mirrored block costs) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (69) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked`, `--release` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
+
 ## Screens that send what was typed when they close (branch `fix/screen-settings-on-close`, #905), in game on Dev `814d486`
 
 On this build the game tells of a closing game menu after the menu is gone: a logged `ScreenClosingEvent` of a frogport's

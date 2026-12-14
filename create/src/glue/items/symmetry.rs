@@ -17,16 +17,19 @@ use super::super::net;
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::symmetry_screen::{self as screen, Configure};
-use super::{Item, creative, custom, held, is, set_custom, set_held, sneaking};
+use super::{
+    Item, Slot, creative, custom, debit, held, is, refund, set_custom, set_held, sneaking,
+};
 use crate::glue::clients::PerClient;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::Placed;
+use crate::glue::world::level_index;
 use crate::platform::{
     BlockState, BreakBlockEvent, ClientHost, Compound, Hand, Host, HostBlockStates, HostSide,
-    Identifier, InteractionResult, ItemPart, ItemStack, LightCoords, LightLayer, ModelInstance,
-    ModelRef, Overlay, ParticleKey, ParticleOptions, PlayerRef, ServerHost,
+    Identifier, InteractionResult, ItemKey, ItemPart, ItemStack, LightCoords, LightLayer,
+    ModelInstance, ModelRef, Overlay, ParticleKey, ParticleOptions, PlayerRef, ServerHost,
     SubmitCustomGeometryEvent, Tag, UseItemEvent, UseOnEvent,
 };
 use create_engine::symmetry::{self, ENABLE_KEY, Kind, MIRROR_KEY, Wand};
@@ -221,15 +224,41 @@ fn turned(host: &dyn Host, state: BlockState, turns: &[symmetry::Turn]) -> Block
     next
 }
 
-/// `player.getInventory()` giving up one item of `item` (`ItemHelper.extract`'s first match).
-fn take_one(host: &mut dyn ServerHost, player: PlayerRef, item: crate::platform::ItemKey) -> bool {
-    let slots = player.inventory_slots(&*host).unwrap_or_default();
-    let Some((slot, stack)) = slots.into_iter().find(|(_, s)| s.item() == item) else {
-        return false;
-    };
-    player
-        .set_inventory_slot(host, slot, stack.shrink(1))
-        .is_ok()
+/// `BlockHelper.findAndRemoveInInventory`: the items of a block of `state`, the selected slot's
+/// first. None when the player can't pay; what was taken, to give it back.
+fn pay(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    item: ItemKey,
+    state: BlockState,
+) -> Option<Vec<(Slot, ItemStack)>> {
+    let text = host.block_state_string(state)?;
+    let (name, own) = states::split(&text);
+    let props: BTreeMap<String, String> = own
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    let selected = player
+        .selected_slot(&*host)
+        .and_then(|s| u32::try_from(s).ok());
+    let mut stacks = player.inventory_slots(&*host).unwrap_or_default();
+    stacks.retain(|(_, s)| s.item() == item);
+    stacks.sort_by_key(|(i, _)| (Some(*i) != selected, *i));
+    let held = stacks.iter().map(|(_, s)| s.count()).sum();
+    let mut left = symmetry::payment(name, &props, held);
+    if left == 0 {
+        return None;
+    }
+    let mut plan = Vec::new();
+    for (i, stack) in stacks {
+        let take = stack.count().min(left);
+        if take == 0 {
+            break;
+        }
+        left -= take;
+        plan.push((Slot::Inventory(i), stack, take));
+    }
+    debit(host, player, plan)
 }
 
 /// The player a placement or a break is by.
@@ -241,45 +270,99 @@ fn player_of(
     host.player(uuid)
 }
 
-/// `SymmetryHandler.onBlockPlaced` → `SymmetryWandItem.apply`: each enabled wand in the hotbar
-/// copies the placed state, turned, to its mirror images (creative: over anything; survival:
-/// only into replaceable, breakable blocks, paying one of the block's item each).
+/// A block a player placed with enabled wands in the hotbar, whose mirror images wait for it.
+struct Waiting {
+    dim: usize,
+    pos: [i32; 3],
+    state: BlockState,
+    player: u128,
+    creative: bool,
+    wands: Vec<Wand>,
+}
+
+thread_local! {
+    static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `SymmetryHandler.onBlockPlaced`. The game tells of a placement before it writes the block, and
+/// drops the placement if a listener writes to the level: the mirror images wait for [`settle`].
 pub(super) fn placed(host: &mut dyn ServerHost, event: &Placed) -> Option<()> {
+    if event.cancelled {
+        return None;
+    }
     let player = player_of(host, event.placer)?;
-    let wands = hotbar_wands(&*host, player);
+    let pos = [event.pos.x, event.pos.y, event.pos.z];
+    let mut wands = hotbar_wands(&*host, player);
+    wands.retain(|w| !w.copies(pos).is_empty());
     if wands.is_empty() {
         return None;
     }
+    let waiting = Waiting {
+        dim: level_index(&player.dimension(&*host)?.to_string())?,
+        pos,
+        state: event.state,
+        player: player.uuid(),
+        creative: creative(&*host, player),
+        wands,
+    };
+    WAITING.with_borrow_mut(|w| w.push(waiting));
+    Some(())
+}
+
+/// The level's tick: the blocks placed since the last one get their mirror images.
+pub(super) fn settle(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let mine: Vec<Waiting> =
+        WAITING.with_borrow_mut(|w| w.extract_if(.., |p| p.dim == dim).collect());
+    for p in mine {
+        if lv.block_state(p.pos).map(|s| s.block()) == Some(p.state.block()) {
+            mirror(lv, &p);
+        }
+    }
+}
+
+/// `SymmetryWandItem.apply`: each wand copies the placed state, turned, to its mirror images
+/// (creative: over anything; survival: only into replaceable, breakable blocks, each paid for).
+fn mirror(lv: &mut ServerLevel<'_>, placed: &Waiting) -> Option<()> {
+    let player = lv.host.player(placed.player)?;
     // `BlockItem.BY_BLOCK`: the block has an item of its own.
-    let item = host.block_item(event.state.block())?;
-    let dimension = player.dimension(&*host)?.to_string();
-    let creative = creative(&*host, player);
-    let mut lv = ServerLevel::new(host, &dimension)?;
-    let pos = [event.pos.x, event.pos.y, event.pos.z];
-    for w in wands {
-        for copy in w.copies(pos) {
-            let to = turned(&*lv.host, event.state, &copy.turns);
+    lv.host.block_item(placed.state.block())?;
+    for w in &placed.wands {
+        for copy in w.copies(placed.pos) {
+            let to = turned(&*lv.host, placed.state, &copy.turns);
             let p = copy.pos;
             // `world.isUnobstructed(block, position, ..)`: no entity that blocks building stands
             // where the mirrored block would collide.
-            if obstructed(&lv, to, p) {
+            if obstructed(lv, to, p) {
                 continue;
             }
-            if !creative {
+            let Ok(to) = lv.level.update_from_neighbour_shapes(lv.host, p, to) else {
+                continue;
+            };
+            let mut paid = Vec::new();
+            if !placed.creative {
                 let Some(here) = lv.block_state(p) else {
                     continue;
                 };
                 let facts = lv.host.block_states();
                 let replaceable = facts.replaceable(here) == Some(true);
                 let unbreakable = facts.destroy_speed(here).is_some_and(|h| h < 0.0);
-                if !replaceable || unbreakable || !take_one(lv.host, player, item) {
+                if !replaceable || unbreakable {
                     continue;
                 }
+                // What the image became is paid for: air, where it can't stand, has no item.
+                let Some(taken) = lv
+                    .host
+                    .block_item(to.block())
+                    .and_then(|item| pay(lv.host, player, item, to))
+                else {
+                    continue;
+                };
+                paid = taken;
             }
-            let Ok(to) = lv.level.update_from_neighbour_shapes(lv.host, p, to) else {
-                continue;
-            };
-            lv.replace_state(p, to, update_all());
+            if !lv.replace_state(p, to, update_all()) {
+                refund(lv.host, player, paid);
+            }
         }
     }
     Some(())
@@ -497,6 +580,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
 
 pub(super) fn world_closed() {
     SENT.with(PerClient::clear);
+    WAITING.with_borrow_mut(Vec::clear);
 }
 
 /// The mirrors' models (`AllPartialModels.SYMMETRY_*`), registered as standalone models.
@@ -705,5 +789,104 @@ mod tests {
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
         assert!(near(apply([0.0, 0.0, 0.0]), [0.0, 0.0, 1.0]));
         assert!(near(apply([1.0, 0.0, 0.0]), [0.0, 0.0, 0.0]));
+    }
+
+    /// The player's own block is told of, then written, then its mirror images follow.
+    #[test]
+    fn a_placed_block_stays_and_its_mirror_image_is_paid_for_after_it() {
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{AIR, GRASS, STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{BlockPos, GameMode, prelude::PlayersHost as _};
+        const PLAYER: u128 = 7;
+
+        isolated_assembly(
+            "glue::items::symmetry::tests::a_placed_block_stays_and_its_mirror_image_is_paid_for_after_it",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], super::super::resolve_keys);
+                with_test_world(world, || {
+                    let stone = s.state(STONE);
+                    let mut wand = s.stack(symmetry::WAND, 1);
+                    set_wand(
+                        &mut wand,
+                        &Wand {
+                            kind: Kind::Plane,
+                            orientation: 0,
+                            position: [50.0, 64.0, 50.0],
+                            mirror_enable: true,
+                            enabled: true,
+                        },
+                    );
+                    let two = s.stack(STONE, 2);
+                    s.block_items.push((stone.block(), two.item()));
+                    s.join(PLAYER);
+                    let set = |s: &mut TestServer, slot, stack: Option<ItemStack>| {
+                        let player = s.player(PLAYER).unwrap();
+                        player.set_inventory_slot(s, slot, stack).unwrap();
+                    };
+                    let held = |s: &TestServer| {
+                        let slots = s.player(PLAYER).unwrap().inventory_slots(s).unwrap();
+                        slots
+                            .iter()
+                            .find(|(i, _)| *i == 0)
+                            .map_or(0, |(_, s)| s.count())
+                    };
+                    s.act(PLAYER, Some(&two));
+                    set(&mut s, 1, Some(wand));
+                    let place = |s: &mut TestServer, pos: [i32; 3], written: bool| {
+                        let mut event = Placed {
+                            placer: Some(s.player(PLAYER).unwrap().entity()),
+                            pos: BlockPos {
+                                x: pos[0],
+                                y: pos[1],
+                                z: pos[2],
+                            },
+                            state: stone,
+                            cancelled: false,
+                        };
+                        let before = (s.writes.len(), held(s));
+                        let _ = crate::glue::items::Items.entity_place(s, &mut event);
+                        assert_eq!((s.writes.len(), held(s)), before, "nothing yet");
+                        if written {
+                            s.blocks.insert(pos, stone);
+                        }
+                    };
+                    // Two in hand: one placed (the game's), one for the image.
+                    place(&mut s, [50, 64, 52], true);
+                    set(&mut s, 0, two.clone().shrink(1));
+                    crate::glue::items::Items.level_tick(&mut s.level());
+                    assert_eq!(s.blocks.get(&[50, 64, 48]), Some(&stone));
+                    assert_eq!(held(&s), 0);
+                    // The last one in hand is the player's own block: none left for the image.
+                    set(&mut s, 0, two.clone().shrink(1));
+                    place(&mut s, [50, 64, 53], true);
+                    set(&mut s, 0, None);
+                    crate::glue::items::Items.level_tick(&mut s.level());
+                    assert_eq!(s.blocks.get(&[50, 64, 47]), None);
+                    // A placement that did not happen has no image.
+                    set(&mut s, 0, Some(two));
+                    place(&mut s, [50, 64, 54], false);
+                    crate::glue::items::Items.level_tick(&mut s.level());
+                    assert_eq!(s.blocks.get(&[50, 64, 46]), None);
+                    assert_eq!(held(&s), 2);
+                    // An image that can't stand where it would be costs nothing, and what is
+                    // there stays.
+                    let (grass, air) = (s.state(GRASS), s.state(AIR));
+                    s.blocks.insert([50, 64, 46], grass);
+                    s.fitted.push((stone, air));
+                    place(&mut s, [50, 64, 54], true);
+                    crate::glue::items::Items.level_tick(&mut s.level());
+                    assert_eq!(s.blocks.get(&[50, 64, 46]), Some(&grass));
+                    assert_eq!(held(&s), 2);
+                    s.fitted.clear();
+                    // Creative pays nothing.
+                    s.set_game_mode(PLAYER, GameMode::Creative);
+                    place(&mut s, [50, 64, 55], true);
+                    crate::glue::items::Items.level_tick(&mut s.level());
+                    assert_eq!(s.blocks.get(&[50, 64, 45]), Some(&stone));
+                    assert_eq!(held(&s), 2);
+                });
+            },
+        );
     }
 }
