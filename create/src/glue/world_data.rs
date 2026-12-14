@@ -1,8 +1,9 @@
 //! What Create keeps as the overworld's `SavedData` (the railway, the logistics networks, the
 //! station ports, the cart couplings): one gzip NBT file each in the world's own folder
-//! (`<world>/sunrise-mod-data/create/`), written as the server starts a world save. A level's
+//! (`<world>/sunrise-mod-data/create/`), written as the server starts a world save, and read at
+//! the first one, which opens the world before any level ticks or a column loads. A level's
 //! attachments can only be written while the server is in that level, and a save can start in any
-//! of them. Worlds saved before 6.0.11-0.2.1 hold the data in the overworld's attachment, which
+//! of them; the overworld doesn't tick while every player is elsewhere. Worlds saved before 6.0.11-0.2.1 hold the data in the overworld's attachment, which
 //! is read when there is no file.
 
 use super::server::ServerLevel;
@@ -14,16 +15,19 @@ use create_engine::gzip;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+/// How long a file that can't be read is left alone before it is read again.
+const RETRY: Duration = Duration::from_secs(60);
 
 pub(super) struct WorldData {
     /// The attachment older versions kept it in.
     id: &'static str,
     file: &'static str,
     key: RwLock<Option<AttachmentKey<Compound>>>,
-    /// The last read or write failed, and the log says so.
-    failed: AtomicBool,
+    /// The file that couldn't be read, and when.
+    unread: Mutex<Option<(PathBuf, Instant)>>,
 }
 
 impl WorldData {
@@ -32,7 +36,7 @@ impl WorldData {
             id,
             file,
             key: RwLock::new(None),
-            failed: AtomicBool::new(false),
+            unread: Mutex::new(None),
         }
     }
 
@@ -52,25 +56,42 @@ impl WorldData {
         }
     }
 
-    /// What the world holds, read in the overworld's own tick. `None` while it can't be read:
-    /// nothing may be saved over it then, and the caller asks again.
+    /// What the world holds. `None` while it can't be read: nothing may be saved over it then, and
+    /// the caller asks again.
     pub(super) fn load(&self, lv: &mut ServerLevel<'_>) -> Option<Option<Compound>> {
         let dir = folder(&*lv.host)?;
+        let path = dir.join(self.file);
+        let mut unread = self.unread.lock().ok()?;
+        if unread
+            .as_ref()
+            .is_some_and(|(p, at)| *p == path && at.elapsed() < RETRY)
+        {
+            return None;
+        }
         match read(&dir, self.file) {
-            Ok(Some(data)) => {
-                self.failed.store(false, Ordering::Relaxed);
-                return Some(Some(data));
-            }
+            Ok(Some(data)) => return Some(Some(data)),
             Ok(None) => (),
-            Err(e) => return self.fail("reading", &e),
+            Err(e) => {
+                log::error!(
+                    "create: {} can't be read, so what it holds is missing and not saved: {e}",
+                    path.display()
+                );
+                *unread = Some((path, Instant::now()));
+                return None;
+            }
+        }
+        // `Holder::Level` is the level the server is in.
+        if !lv.level.in_place(&*lv.host) {
+            return None;
         }
         let key = self.key.read().ok()?.clone()?;
         match key.get_existing(&mut *lv.host, Holder::Level, |data| data.cloned()) {
-            Ok(data) => {
-                self.failed.store(false, Ordering::Relaxed);
-                Some(data)
+            Ok(data) => Some(data),
+            Err(e) => {
+                log::error!("create: the saved {} can't be read: {e:?}", self.id);
+                *unread = Some((path, Instant::now()));
+                None
             }
-            Err(e) => self.fail("reading", &e),
         }
     }
 
@@ -80,20 +101,14 @@ impl WorldData {
         let Some(dir) = folder(host) else {
             return false;
         };
-        match write(&dir, self.file, data) {
-            Ok(()) => {
-                self.failed.store(false, Ordering::Relaxed);
-                true
-            }
-            Err(e) => self.fail::<()>("saving", &e).is_some(),
-        }
-    }
-
-    fn fail<T>(&self, doing: &str, e: &dyn std::fmt::Debug) -> Option<T> {
-        if !self.failed.swap(true, Ordering::Relaxed) {
-            crate::create_log!("[create] {doing} {}: {e:?}", self.file);
-        }
-        None
+        write(&dir, self.file, data)
+            .inspect_err(|e| {
+                log::error!(
+                    "create: {} can't be saved: {e}",
+                    dir.join(self.file).display()
+                );
+            })
+            .is_ok()
     }
 }
 
@@ -187,8 +202,12 @@ mod tests {
                 let key = DATA.key.read().unwrap().clone().unwrap();
                 key.set(&mut s, Holder::Level, data(1)).unwrap();
                 assert!(DATA.load(&mut s.level()) == Some(Some(data(1))));
+                // The server is in another level, whose attachments these are not.
+                s.parked = true;
+                assert!(DATA.load(&mut s.level()).is_none());
                 assert!(DATA.save(&s, data(2)));
                 assert!(DATA.load(&mut s.level()) == Some(Some(data(2))));
+                s.parked = false;
                 // A damaged file is not passed over for the attachment, which is older.
                 let file = folder(&s).unwrap().join("test.nbt");
                 fs::write(file, b"damaged").unwrap();

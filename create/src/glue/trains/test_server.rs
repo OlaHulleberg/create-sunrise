@@ -326,7 +326,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) refuse_persistent: bool,
     /// The level is parked while another is in place, as every level but the overworld is at a
     /// world save: it is not in place, and its entities' passengers and data cannot be read.
-    pub(super) parked: bool,
+    pub(in crate::glue) parked: bool,
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
     /// The level's game time.

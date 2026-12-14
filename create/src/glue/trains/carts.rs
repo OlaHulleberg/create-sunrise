@@ -759,6 +759,9 @@ impl Subsystem for Carts {
 
     /// Nothing is saved over data that was not read yet.
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        if !CARTS.with_borrow(|c| c.loaded) {
+            load(overworld);
+        }
         if CARTS.with_borrow(|c| c.dirty && c.loaded) {
             save(overworld);
         }

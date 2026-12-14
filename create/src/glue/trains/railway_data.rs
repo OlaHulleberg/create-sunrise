@@ -68,7 +68,8 @@ pub(crate) fn take_unsaved() -> bool {
     DIRTY.replace(false)
 }
 
-/// `GlobalRailwayManager.loadTrackData`, once from the overworld's first tick: puts the saved
+/// `GlobalRailwayManager.loadTrackData`, once as the world opens (its first save, else the
+/// overworld's first tick): puts the saved
 /// railway into the world and sits the trains' riders. Without a saved railway nothing is put;
 /// its file being unreadable leaves the next tick to ask again. True when it loaded, for
 /// the clients to be sent what a player who joined earlier missed.
@@ -348,7 +349,8 @@ mod tests {
                     assert!(stored(&mut lv).is_some(), "not written at the save");
                     with_world(|w| w.railway = Railway::default());
                     forget();
-                    open(&mut lv);
+                    // The save a world opens with comes before any tick.
+                    Trains.world_save_start(&mut lv);
                     let loaded = with_world(|w| {
                         w.ensure_railway();
                         let Railway { trains, net, .. } = &mut w.railway;

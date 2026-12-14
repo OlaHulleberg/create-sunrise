@@ -20,11 +20,19 @@ a villager on a seat) assembled in the overworld after a save, nothing force-loa
 | Single player: quit in the Nether and open the world again | not run | The same |
 | A world main saved from the overworld, opened on this branch | - | The same: read from the overworld's attachment |
 
-A temporary DEBUG log showed that the overworld ticks at least once when a world opens (dedicated server and single player,
-its player in the Nether), which is when the data is read, and that it stops ticking while every player is in the Nether.
-The stock network's file was written in the first case; stock was not counted again after the restart. Station ports and cart
-couplings are saved the same way and were not tried in game. What 0.2.0 saved into the Nether is not brought back: nothing
-says which of the two is newer.
+The overworld doesn't tick while every player is in the Nether, seen with a temporary DEBUG log; on a dedicated server whose
+first players join there, not even once. So the data is read in the save the server starts as a world opens, before any tick.
+
+| Case, dedicated server | Main | This branch |
+|---|---|---|
+| Session started and ended in the Nether: a station named, two carts coupled, a train with 33 potatoes assembled, restart | All gone | All there |
+| A train delivers 7 diamonds to a postbox whose chunk is unloaded; restart, a player joins beside it | The package is gone | In the postbox |
+| Two postboxes joined to stations, one with a delivery waiting, a coupling and an assembler's mode; everyone to the Nether, `/save-all`, `kill -9` | not run | All there |
+| The same world made by main, opened on this branch (before the read was moved to the opening save) | - | All there |
+| `railway.nbt` cut short | - | Left as it is and an error in the log; with the good file back, the train is there |
+
+Not tried: stock counted again after a restart, a full disk, Windows. What 0.2.0 saved into the Nether is not brought back:
+nothing says which of the two is newer.
 
 ## Packages in blocks a moving structure takes (branch `fix/carried-packages`, #863's third point), in game on Dev `814d486`
 

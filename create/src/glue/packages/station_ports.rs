@@ -375,14 +375,20 @@ fn spawn_particles(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .send_particles(&mut *lv.host, &options, None, at, [0.3; 3], 0.0, 5);
 }
 
-/// The level's tick: the joins load with the overworld; each train standing at a station with
+/// Reads the joins once, as the world opens: before the postboxes' columns load, which take what
+/// was delivered meanwhile (`attach`).
+fn open(lv: &mut ServerLevel<'_>) {
+    if lv.dimension == "minecraft:overworld" && !LOADED.get() {
+        LOADED.set(load(lv));
+    }
+}
+
+/// The level's tick: each train standing at a station with
 /// postboxes trades with them on arrival and every 21 ticks after (`ticksSinceLastMailTransfer
 /// > 20`); every second the loaded postboxes' buffers follow them.
 pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    if lv.dimension == "minecraft:overworld" && !LOADED.get() {
-        LOADED.set(load(lv));
-    }
+    open(lv);
     if PORTS.with_borrow(|m| m.keys().any(|k| k.0 == dim)) {
         let standing: Vec<(u32, usize, [i32; 3])> = with_world(|w| {
             w.railway
@@ -448,7 +454,8 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
 }
 
 /// The joins are written when they changed, as the server starts a world save.
-pub(super) fn world_save_start(lv: &ServerLevel<'_>) {
+pub(super) fn world_save_start(lv: &mut ServerLevel<'_>) {
+    open(lv);
     if LOADED.get() && DIRTY.get() {
         save(lv);
     }

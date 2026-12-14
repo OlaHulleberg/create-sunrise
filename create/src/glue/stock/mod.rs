@@ -16,7 +16,7 @@
 //! keeper's screen by its owner) is used by its owner only: keepers, tickers, requesters and
 //! linking items say so to anyone else.
 //!
-//! The saved networks are read at the overworld's first tick: a link whose column loaded before then is not counted as unloaded.
+//! The saved networks are read as the world opens: a link whose column loaded before then is not counted as unloaded.
 
 mod categories;
 mod gauge;
@@ -949,13 +949,12 @@ impl Subsystem for Stock {
         shop::level_tick(lv);
         keeper::advertise_clipboards(lv);
         keeper::check_viewers(lv);
-        if lv.dimension == "minecraft:overworld" && !LOADED.get() {
-            LOADED.set(level_load(lv));
-        }
+        open(lv);
         level_tick(lv);
     }
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
+        open(overworld);
         if LOADED.get() && DIRTY.get() {
             level_save(overworld);
         }
@@ -2765,6 +2764,13 @@ fn rejoin_links(lv: &ServerLevel<'_>) {
 
 fn uuid_tag(id: u128) -> Tag {
     Tag::IntArray(st::network_ints(id).to_vec())
+}
+
+/// Reads the networks once, as the world opens.
+fn open(lv: &mut ServerLevel<'_>) {
+    if lv.dimension == "minecraft:overworld" && !LOADED.get() {
+        LOADED.set(level_load(lv));
+    }
 }
 
 /// `GlobalLogisticsManager.levelLoaded`: the networks back from the overworld's saved data.
