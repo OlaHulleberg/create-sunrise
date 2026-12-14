@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(r.present_in(2).count(), 0);
         // And clients of each level get its pose there, with what shows, or none.
         r.trains[i].cars = vec![vec![([0, 0, 0], 7)]];
-        let [m0, m1, m2] = [0, 1, 2].map(|d| r.trains[i].motion(&r.net, 2, true, d));
+        let [m0, m1, m2] = [0, 1, 2].map(|d| r.trains[i].motion(&r.net, 0, true, d));
         assert_eq!(
             m0.cars[0].unwrap().range,
             LocalRange {

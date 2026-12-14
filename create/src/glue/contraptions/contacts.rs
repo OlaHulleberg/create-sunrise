@@ -1,15 +1,20 @@
-//! What touching a moving structure's blocks does (`ContraptionCollider.collideEntities`, rules in
-//! `create_engine::contact`): after a level's tick the server runs it for the bodies other than
-//! players, and each client after its tick for the bodies it sees but other players, its own
-//! player once, as Create's runs on both sides. A client learns each structure's boxes, its
-//! blocks that bounce, slide or climb, and its turn from attachments on its carrier, and finds the
-//! carriers by a list on the level. A body's own move this tick is noted before the collider
-//! stops it, for the motion it hit with. A client also learns the structure's blocks with a side
-//! open to the air, and kicks up their particles under the bodies it sees sprinting on them
-//! (`EntityContraptionInteractionMixin.create$onSpawnSprintParticle`).
+//! Moving structures and the bodies on them (`ContraptionCollider.collideEntities`, rules in
+//! `create_engine::contact`), as Create runs it on both sides: after a level's tick the server
+//! moves the bodies other than players, and each client after its tick the bodies it sees but other
+//! players, its own player once. A server never moves a player, whose client reports where it stands.
+//! Only a cart's structure has a collider of the game's, which holds and carries its bodies, so
+//! there only the blocks' own effects are added.
+//!
+//! A client takes a structure's place and turn from what it draws (`Source`). It learns each
+//! structure's boxes, its blocks that bounce, slide or climb, and a cart's turn from attachments on
+//! its carrier, and finds the carriers by a list on the level. A body's own move this tick is noted
+//! before a collider stops it, for the motion it hit with. A client also learns the structure's
+//! blocks with a side open to the air, and kicks up their particles under the bodies it sees
+//! sprinting on them (`EntityContraptionInteractionMixin.create$onSpawnSprintParticle`).
 
 use super::super::server::ServerLevel;
 use super::super::states;
+use super::colliders::Source;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{
@@ -19,7 +24,8 @@ use crate::platform::{
     ServerHost, SoundPlay, SoundSource, Tag,
 };
 use create_engine::collider::Aabb;
-use create_engine::contact::{self, Body, Candidate, Contact, Structure, Surface};
+use create_engine::contact::{self, Body, Candidate, Contact, Ridden, Structure, Surface};
+use create_engine::package_entity;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -84,9 +90,9 @@ type Keys = Option<(
     AttachmentKey<Carriers>,
 )>;
 
-/// A level's carriers, by entity id.
+/// A level's carriers, by entity id, with what clients draw their structures by.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Carriers(Vec<u32>);
+pub struct Carriers(Vec<(u32, Source)>);
 
 static KEYS: RwLock<Keys> = RwLock::new(None);
 
@@ -109,18 +115,35 @@ fn encode_carriers(
     let ids = ids
         .0
         .iter()
-        .map(|id| i32::from_ne_bytes(id.to_ne_bytes()))
+        .flat_map(|(id, source)| {
+            let id = id.cast_signed();
+            match *source {
+                Source::Carrier => [id, 0, 0, 0, 0, 0],
+                Source::Anchor([x, y, z], hand) => [id, 1, x, y, z, i32::from(hand)],
+                Source::Carriage(train, car) => [id, 2, train.cast_signed(), car as i32, 0, 0],
+            }
+        })
         .collect();
     Ok(Some(Compound::from([("Ids".into(), Tag::IntArray(ids))])))
 }
 
 fn decode_carriers(c: &Compound, _: &CodecContext) -> Result<Carriers, AttachmentError> {
     match c.get(&"Ids".into()) {
-        Some(Tag::IntArray(ids)) => Ok(Carriers(
-            ids.iter()
-                .map(|id| u32::from_ne_bytes(id.to_ne_bytes()))
-                .collect(),
-        )),
+        Some(Tag::IntArray(ids)) if ids.len() % 6 == 0 => ids
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .map(|&[id, kind, a, b, c, n]| {
+                let source = match kind {
+                    0 => Source::Carrier,
+                    1 => Source::Anchor([a, b, c], n.clamp(0, 255) as u8),
+                    2 => Source::Carriage(a.cast_unsigned(), b.max(0) as usize),
+                    _ => return Err(AttachmentError::Decode),
+                };
+                Ok((id.cast_unsigned(), source))
+            })
+            .collect::<Result<_, _>>()
+            .map(Carriers),
         _ => Err(AttachmentError::Decode),
     }
 }
@@ -363,9 +386,9 @@ pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
 }
 
 /// The carriers of a level's structures, for its clients to find them by: a client's
-/// `visit_entities_in` skips general entities such as the stand-ins (to be reported upstream).
-pub fn publish_carriers(lv: &mut ServerLevel<'_>, mut ids: Vec<u32>) {
-    ids.sort_unstable();
+/// `visit_entities_in` skips general entities such as the stand-ins (sunrise-org/sunrise#8326).
+pub fn publish_carriers(lv: &mut ServerLevel<'_>, mut ids: Vec<(u32, Source)>) {
+    ids.sort_unstable_by_key(|(id, _)| *id);
     let dim = lv.dim;
     if PUBLISHED.with_borrow(|p| p.get(&dim) == Some(&ids)) {
         return;
@@ -382,22 +405,66 @@ pub fn world_closed() {
     PUBLISHED.with_borrow_mut(HashMap::clear);
     KINDS.with_borrow_mut(|k| *k = None);
     SAFE.with_borrow_mut(HashMap::clear);
+    RIDING.with_borrow_mut(HashMap::clear);
     ACTIVE.set(false);
 }
 
 thread_local! {
     /// The server's: the carriers last published in each level.
-    static PUBLISHED: RefCell<HashMap<usize, Vec<u32>>> = RefCell::new(HashMap::new());
+    static PUBLISHED: RefCell<HashMap<usize, Vec<(u32, Source)>>> = RefCell::new(HashMap::new());
     /// What each body moved by in its own move this tick, by side and id.
     static MOVED: RefCell<HashMap<(bool, u32), [f64; 3]>> = RefCell::new(HashMap::new());
-    /// The client's: each carrier's turn at its last tick.
-    static TURNED: RefCell<HashMap<u32, [f32; 4]>> = RefCell::new(HashMap::new());
+    /// The client's: how each carrier's structure stood at its last tick, and its own player on it.
+    static STOOD: RefCell<HashMap<u32, Stood>> = RefCell::new(HashMap::new());
+    /// The client's: where its player last stood on the ground, and the tick.
+    static GROUND: Cell<Option<([f64; 3], i64)>> = const { Cell::new(None) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
     static SAFE: RefCell<HashMap<usize, HashSet<u32>>> = RefCell::new(HashMap::new());
+    /// The server's: the bodies on each structure in each level, by carrier, as in
+    /// `Stood::touching`.
+    static RIDING: RefCell<HashMap<usize, HashMap<u32, Touching>>> =
+        RefCell::new(HashMap::new());
     /// Whether this side has structures near enough to touch anything.
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static KINDS: RefCell<Option<Rc<Kinds>>> = const { RefCell::new(None) };
+}
+
+/// The bodies on a structure's surface, by how many ticks ago they last touched it
+/// (`collidingEntities`).
+type Touching = HashMap<u32, u8>;
+
+/// A structure as the client's last tick left it.
+struct Stood {
+    at: [f64; 3],
+    rotation: [f32; 4],
+    /// The client drew it there. It can have its carrier before its anchor draws it.
+    drawn: bool,
+    shape: Arc<Shape>,
+    touching: Touching,
+    /// How far above it the player stood on it (`safetyLock`).
+    height: Option<f64>,
+}
+
+/// How many ticks a body still counts as on a structure it left.
+const COLLIDING: u8 = 3;
+
+/// The bodies `last` on a structure a tick ago that still count as on it.
+fn still_on(last: Option<&Touching>) -> Touching {
+    last.into_iter()
+        .flatten()
+        .filter(|(_, ago)| **ago < COLLIDING)
+        .map(|(e, ago)| (*e, ago + 1))
+        .collect()
+}
+
+/// Whether body `e` is on the structure `carrier` carries in level `dim` (`collidingEntities`).
+pub fn rides(dim: usize, carrier: EntityRef, e: EntityRef) -> bool {
+    RIDING.with_borrow(|m| {
+        m.get(&dim)
+            .and_then(|m| m.get(&carrier.id())?.get(&e.id()))
+            .is_some()
+    })
 }
 
 /// The entity types the passes tell apart.
@@ -488,8 +555,19 @@ pub struct Placing {
     pub before: ([f64; 3], [f32; 4]),
     /// A cart's (`MountedContraption`): minecarts pass through it.
     pub mounted: bool,
-    /// The server's: where the carrier and its boxes' turn go next tick.
-    pub next: Option<([f64; 3], [f32; 4])>,
+    /// The game holds and moves the bodies on it (a cart's): where its boxes stand as they make
+    /// their next move.
+    pub held: Option<([f64; 3], [f32; 4])>,
+}
+
+impl Placing {
+    pub fn standing<'a>(
+        &'a self,
+        surface: &'a dyn Fn([i32; 3]) -> Option<Surface>,
+    ) -> Structure<'a> {
+        self.shape
+            .structure(self.at, self.rotation, self.before, surface)
+    }
 }
 
 /// The bodies near `p`'s boxes, but its carrier, that it touches (`canCollideWith`).
@@ -580,60 +658,169 @@ fn apply(host: &mut (impl HostSideMut + ?Sized), e: EntityRef, c: &Contact) {
     }
 }
 
+/// `ContraptionCollider.collide`: how far the level's blocks let the box `bounds` go of `delta`.
+fn sweep(host: &dyn Host, level: LevelRef, bounds: Aabb, delta: [f64; 3]) -> [f64; 3] {
+    if delta == [0.0; 3] {
+        return delta;
+    }
+    let swept = [0, 1, 2, 3, 4, 5].map(|i| {
+        let d = delta[i % 3];
+        bounds[i] + if i < 3 { d.min(0.0) } else { d.max(0.0) }
+    });
+    let blocks = crate::glue::collision_boxes(level, host, swept).unwrap_or_default();
+    package_entity::collide(&bounds, delta, &blocks)
+}
+
+/// The writes of a body at `from` that the structure moves itself (`setPos`, `setDeltaMovement`,
+/// `fallDistance = 0`, `setOnGround`).
+fn write(
+    host: &mut (impl HostSideMut + ?Sized),
+    e: EntityRef,
+    from: [f64; 3],
+    b: &Body,
+    r: &Ridden,
+) {
+    if r.position != from {
+        let _ = e.set_pos(&mut *host, r.position);
+    }
+    if r.velocity != b.velocity {
+        let _ = e.set_delta_movement(&mut *host, r.velocity);
+    }
+    if r.surface {
+        let _ = e.reset_fall_distance(&mut *host);
+    }
+    if r.on_ground {
+        let _ = e.set_on_ground(&mut *host, true);
+    }
+}
+
+/// `EntityContraptionInteractionMixin.create$onMove`: after its own tick, the client's player
+/// still stands on a structure it touched with one of its blocks under its feet.
+pub fn stand(host: &mut dyn ClientHost, player: EntityRef) {
+    if !ACTIVE.get()
+        || host.local_player().map(|p| p.entity()) != Some(player)
+        || player.on_ground(&*host) != Some(false)
+        || player.is_passenger(&*host) == Some(true)
+    {
+        return;
+    }
+    let Some(feet) = player.position(&*host) else {
+        return;
+    };
+    let stands = STOOD.with_borrow_mut(|stood| {
+        let mut on = false;
+        for s in stood
+            .values_mut()
+            .filter(|s| s.touching.contains_key(&player.id()))
+        {
+            let here = (s.at, s.rotation);
+            let st = s.shape.structure(s.at, s.rotation, here, &|_| None);
+            if s.shape
+                .looks
+                .contains_key(&contact::under_feet(&st, feet).0)
+            {
+                s.touching.insert(player.id(), 0);
+                on = true;
+            }
+        }
+        on
+    });
+    if stands {
+        let _ = player.set_on_ground(&mut *host, true);
+    }
+}
+
 const SLIME_FALL: &str = "minecraft:block.slime_block.fall";
 
 /// After a server level's tick: the bodies but players touching the structures `placed`.
 pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     let kinds = kinds(&*lv.host);
     let mut safe = HashSet::new();
+    let last = RIDING
+        .with_borrow_mut(|m| m.remove(&lv.dim))
+        .unwrap_or_default();
+    let mut riding = HashMap::new();
     for p in placed {
+        let mut on = still_on(last.get(&p.carrier.id()));
         let surfaces = &p.shape.surfaces;
         let surface = |o: [i32; 3]| surfaces.get(&o).copied();
-        let s = p.shape.structure(p.at, p.rotation, p.before, &surface);
+        let s = p.standing(&surface);
         let after = p
-            .next
+            .held
             .map(|(at, turn)| p.shape.structure(at, turn, (p.at, p.rotation), &surface));
         let projectile = |e, _| lv.host.projectile(e).is_some();
         let near = around(&*lv.host, lv.level, p, &kinds, &projectile);
         for e in near {
             let kind = e.kind(&*lv.host);
-            if (kind.is_some() && kind == kinds.player) || e.is_alive(&*lv.host) != Some(true) {
+            if e.is_alive(&*lv.host) != Some(true) {
+                continue;
+            }
+            // Its client moves a player. The server keeps a velocity of its own for them, which
+            // gravity goes on adding to and which it sends them when they are hurt, as by the
+            // fall that brought them here (`ClientMotionPacket` sets it).
+            if kind.is_some() && kind == kinds.player {
+                let bounds = e.bounding_box(&*lv.host);
+                if bounds.is_some_and(|[a, b]| s.carries([a[0], a[1], a[2], b[0], b[1], b[2]])) {
+                    on.insert(e.id(), 0);
+                    let rise = p.at[1] - p.before.0[1];
+                    if let Some([x, y, z]) = e.delta_movement(&*lv.host)
+                        && y < rise
+                    {
+                        let _ = e.set_delta_movement(&mut *lv.host, [x, rise, z]);
+                    }
+                }
                 continue;
             }
             let Some(mut b) = body(&*lv.host, e, &kinds, false, false) else {
                 continue;
             };
-            let c = contact::touch(&s, &b);
-            if let Some(c) = &c {
-                apply(&mut *lv.host, e, c);
-                if c.velocity.is_some() {
-                    let _ = e.sync_velocity(&mut *lv.host);
+            let (velocity, bounced) = match &after {
+                Some(after) => {
+                    let c = contact::touch(&s, &b);
+                    if let Some(c) = &c {
+                        apply(&mut *lv.host, e, c);
+                    }
+                    let velocity = c.and_then(|c| c.velocity);
+                    b.velocity = velocity.unwrap_or(b.velocity);
+                    b.moved = falling(b.velocity);
+                    let spares = |c: Option<Contact>| c.is_some_and(|c| contact::spares_fall(&c));
+                    if spares(c) || spares(contact::touch(after, &b)) {
+                        safe.insert(e.id());
+                    }
+                    (velocity, c.is_some_and(|c| c.bounced))
                 }
-                if c.bounced {
-                    lv.level.play_sound(
-                        &mut *lv.host,
-                        SLIME_FALL,
-                        b.position,
-                        SoundSource::Blocks,
-                        0.5,
-                        1.0,
-                        None,
-                    );
+                None => {
+                    let (host, level) = (&*lv.host, lv.level);
+                    let Some(r) = contact::ride(&s, &b, &mut |b, d| sweep(host, level, b, d))
+                    else {
+                        continue;
+                    };
+                    write(&mut *lv.host, e, b.position, &b, &r);
+                    if r.surface {
+                        on.insert(e.id(), 0);
+                    }
+                    let velocity = (r.velocity != b.velocity).then_some(r.velocity);
+                    (velocity, r.bounced)
                 }
+            };
+            if velocity.is_some() {
+                let _ = e.sync_velocity(&mut *lv.host);
             }
-            if after.is_some() {
-                let v = c.and_then(|c| c.velocity).unwrap_or(b.velocity);
-                b.velocity = v;
-                b.moved = falling(v);
-            }
-            let lands = after
-                .as_ref()
-                .is_some_and(|a| contact::touch(a, &b).is_some_and(|c| contact::spares_fall(&c)));
-            if c.is_some_and(|c| contact::spares_fall(&c)) || lands {
-                safe.insert(e.id());
+            if bounced {
+                lv.level.play_sound(
+                    &mut *lv.host,
+                    SLIME_FALL,
+                    b.position,
+                    SoundSource::Blocks,
+                    0.5,
+                    1.0,
+                    None,
+                );
             }
         }
+        riding.insert(p.carrier.id(), on);
     }
+    RIDING.with_borrow_mut(|m| m.insert(lv.dim, riding));
     SAFE.with_borrow_mut(|m| m.insert(lv.dim, safe));
     forget_moves(false);
 }
@@ -647,6 +834,9 @@ fn falling(v: [f64; 3]) -> [f64; 3] {
 /// After a client tick: the bodies this client sees but other players touching the structures
 /// whose carriers are near its player.
 pub fn client_pass(host: &mut dyn ClientHost) {
+    if host.is_paused() {
+        return;
+    }
     let Some(player) = host.local_player() else {
         forget_moves(true);
         return;
@@ -665,10 +855,10 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let near: Vec<EntityRef> = ids
+    let near: Vec<(EntityRef, Source)> = ids
         .into_iter()
-        .filter_map(|id| host.entity(id))
-        .filter(|c| {
+        .filter_map(|(id, source)| Some((host.entity(id)?, source)))
+        .filter(|(c, _)| {
             c.position(&*host)
                 .is_some_and(|at| (0..3).all(|i| (at[i] - feet[i]).abs() <= SEARCH))
         })
@@ -677,36 +867,63 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let kinds = kinds(&*host);
     let projectile =
         |_, kind: Option<EntityTypeKey>| kind.is_some_and(|k| kinds.projectiles.contains(&k));
+    let now = level.game_time(&*host).unwrap_or(0);
+    if me.on_ground(&*host) == Some(true) {
+        GROUND.set(Some((feet, now)));
+    }
+    let ground = GROUND.get();
+    let mut stood = STOOD.take();
     let mut seen = HashMap::new();
-    for carrier in near {
+    for (carrier, source) in near {
         let holder = Holder::Entity(carrier.id());
         let Ok(Some(shape)) = shape_key.get_existing(&mut *host, holder, |v| v.cloned().flatten())
         else {
             continue;
         };
-        let rotation = turn_key
-            .get_existing(&mut *host, holder, |v| v.copied().flatten())
-            .ok()
-            .flatten()
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        let (Some(at), Some(was)) = (carrier.position(&*host), carrier.previous_position(&*host))
-        else {
-            continue;
+        let last = stood.remove(&carrier.id());
+        let drawn = source.pose(now, 1.0);
+        let (at, rotation) = match drawn {
+            Some(pose) => (pose.centre, super::colliders::unit(pose.rotation())),
+            None => {
+                let turn = turn_key
+                    .get_existing(&mut *host, holder, |v| v.copied().flatten())
+                    .ok()
+                    .flatten();
+                let Some(at) = carrier.position(&*host) else {
+                    continue;
+                };
+                (at, turn.unwrap_or([0.0, 0.0, 0.0, 1.0]))
+            }
         };
-        let turned = TURNED.with_borrow(|t| t.get(&carrier.id()).copied());
-        seen.insert(carrier.id(), rotation);
+        let left = last.as_ref().map(|l| (l.at, l.rotation));
+        // What the structure moves by in this tick alone: the client's clock skips or repeats a
+        // tick to keep to the server's, and the structure is drawn by it.
+        let before = match source.pose(now, 0.0) {
+            Some(pose) => (pose.centre, super::colliders::unit(pose.rotation())),
+            None => left.unwrap_or((at, rotation)),
+        };
         let p = Placing {
             carrier,
             shape: shape.clone(),
             at,
             rotation,
-            before: (was, turned.unwrap_or(rotation)),
+            before,
             mounted: carrier.vehicle(&*host).is_some(),
-            next: None,
+            held: (source == Source::Carrier).then_some((at, rotation)),
         };
         let surfaces = &shape.surfaces;
         let surface = |o: [i32; 3]| surfaces.get(&o).copied();
-        let s = shape.structure(p.at, p.rotation, p.before, &surface);
+        let s = p.standing(&surface);
+        let set_off = source
+            .set_off()
+            .filter(|_| drawn.is_some() && last.as_ref().is_none_or(|l| !l.drawn));
+        let mut touching = still_on(last.as_ref().map(|l| &l.touching));
+        let mut height = last.as_ref().and_then(|l| l.height);
+        // `TranslatingContraption`.
+        let level_turn = [0.0, 0.0, 0.0, 1.0];
+        let translating = matches!(source, Source::Anchor(..))
+            && rotation == level_turn
+            && before.1 == level_turn;
         let mut skip_me = false;
         for e in around(&*host, level, &p, &kinds, &projectile) {
             kick_up(host, level, &shape, &s, e);
@@ -719,21 +936,68 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 continue;
             }
             skip_me |= mine;
-            let Some(b) = body(&*host, e, &kinds, true, mine) else {
+            let Some(mut b) = body(&*host, e, &kinds, true, mine) else {
                 continue;
             };
-            let Some(c) = contact::touch(&s, &b) else {
-                continue;
+            let bounced = if p.held.is_some() {
+                let Some(c) = contact::touch(&s, &b) else {
+                    continue;
+                };
+                apply(&mut *host, e, &c);
+                c.bounced
+            } else {
+                let from = b.position;
+                let found = set_off.zip(ground).filter(|_| mine);
+                let found = found.and_then(|((tick, pose), (feet, stood))| {
+                    let at = (pose.centre, super::colliders::unit(pose.rotation()));
+                    let start = shape.structure(at.0, at.1, at, &surface);
+                    contact::set_off(&start, now - tick.min(stood), feet, &mut b)
+                });
+                let mut on = found.unwrap_or_else(|| {
+                    let (at, turn) = left.unwrap_or(before);
+                    contact::Stood {
+                        left: (at, turn.map(f64::from)),
+                        touching: touching.get(&e.id()) == Some(&1),
+                        height: height.filter(|_| mine),
+                    }
+                });
+                let carried = contact::carry(&s, &mut b, &mut on, &mut |bounds, delta| {
+                    sweep(&*host, level, bounds, delta)
+                });
+                if mine {
+                    height = on.height;
+                }
+                let Some(r) = carried else {
+                    continue;
+                };
+                write(&mut *host, e, from, &b, &r);
+                if r.surface {
+                    touching.insert(e.id(), 0);
+                }
+                if mine && r.on_ground && translating {
+                    height = Some(r.position[1] - at[1]);
+                }
+                r.bounced
             };
-            apply(&mut *host, e, &c);
-            if c.bounced && mine {
+            if bounced && mine {
                 let sound =
                     SoundPlay::at(SLIME_FALL, SoundSource::Blocks, b.position).with_volume(0.5);
                 host.play_local_sound(&sound, 0);
             }
         }
+        seen.insert(
+            carrier.id(),
+            Stood {
+                at,
+                rotation,
+                drawn: drawn.is_some(),
+                shape,
+                touching,
+                height,
+            },
+        );
     }
-    TURNED.with_borrow_mut(|t| *t = seen);
+    STOOD.set(seen);
     forget_moves(true);
 }
 
@@ -796,7 +1060,8 @@ const SEARCH: f64 = 96.0;
 pub fn client_reset() {
     ACTIVE.set(false);
     KINDS.with_borrow_mut(|k| *k = None);
-    TURNED.with_borrow_mut(HashMap::clear);
+    STOOD.with_borrow_mut(HashMap::clear);
+    GROUND.set(None);
     forget_moves(true);
 }
 
@@ -845,7 +1110,11 @@ mod tests {
         let turn = Some([0.0, 0.38268343, 0.0, 0.9238795]);
         let sent = encode_turn(&turn, &ctx, false).unwrap().unwrap();
         assert_eq!(decode_turn(&sent, &ctx).unwrap(), turn);
-        let carriers = Carriers(vec![3, 4_000_000_000, 17]);
+        let carriers = Carriers(vec![
+            (3, Source::Carrier),
+            (4_000_000_000, Source::Anchor([-5, 64, 7], 1)),
+            (17, Source::Carriage(4_000_000_001, 2)),
+        ]);
         let sent = encode_carriers(&carriers, &ctx, true).unwrap().unwrap();
         assert_eq!(decode_carriers(&sent, &ctx).unwrap(), carriers);
     }

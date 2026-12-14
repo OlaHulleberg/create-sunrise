@@ -1,6 +1,6 @@
 //! The trains a client knows (`CarriageContraptionEntity` on the client): each carriage's
-//! blocks and its pose as the server last sent it, gliding on from there at its velocity and
-//! yaw rate, for clicks on carriages, the train HUD's arrow and the carriage renderer
+//! blocks and where it stands, a step each client tick along the motion the server last sent
+//! (`create_engine::trains::Drawn`), for clicks on carriages, the train HUD's arrow and the carriage renderer
 //! (`structure_renderer`), which poses what it draws from [`carriage_now`].
 
 use super::super::states;
@@ -8,31 +8,33 @@ use super::railway::decode_state_names;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
-use create_engine::trains::{BogeySize, CarPose, LocalRange, Motion, Pose, block_coord};
+use create_engine::trains::{
+    BogeySize, Drawn, LocalRange, Motion, Stance, block_coord, elapsed_since,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
 /// A train a client knows: each carriage's blocks (as assembled, from its leading bogey, in the
-/// server's numbering), the way it faced then, each carriage's last pose in this client's level
-/// with what of it shows (none while it is not in that level), each bogey's size and pose
-/// there, which bogeys each carriage stands on, and when it came (client seconds).
+/// server's numbering), the way it faced then, where each carriage is in this client's level
+/// with what of it shows (none while it is not in that level), each bogey's size and place
+/// there, which bogeys each carriage stands on, and the server's tick its motion is as of, with
+/// the ticks since.
 struct ClientTrain {
     cars: Vec<Vec<([i32; 3], u32)>>,
     heading: [i32; 2],
-    poses: Vec<Option<CarPose>>,
-    bogeys: Vec<Option<(BogeySize, Pose)>>,
+    cars_at: Vec<Option<(Drawn, LocalRange)>>,
+    bogeys: Vec<Option<(BogeySize, Drawn)>>,
     shapes: Vec<(u8, bool)>,
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
-    since: f64,
+    tick: u32,
+    elapsed: f64,
 }
 
-/// The trains and the clock are read by the carriage renderer, whose `submit` the game may call
+/// The trains are read by the carriage renderer, whose `submit` the game may call
 /// off the hook thread.
 static TRAINS: Mutex<BTreeMap<u32, ClientTrain>> = Mutex::new(BTreeMap::new());
-/// The client's clock at its last tick, seconds.
-static CLOCK: Mutex<f64> = Mutex::new(0.0);
 
 fn trains() -> MutexGuard<'static, BTreeMap<u32, ClientTrain>> {
     TRAINS.lock().unwrap_or_else(|e| e.into_inner())
@@ -49,22 +51,19 @@ pub fn reset() {
     STATES.with_borrow_mut(HashMap::clear);
 }
 
-/// The client's clock, seconds.
-fn now(host: &dyn ClientHost) -> f64 {
-    host.millis() as f64 / 1000.0
-}
-
-/// A client tick: the clock the renderer glides from, and the bogeys' wheels turn.
+/// A client tick: the trains move on, and their bogeys' wheels turn.
 pub fn tick(host: &dyn ClientHost) {
-    *CLOCK.lock().unwrap_or_else(|e| e.into_inner()) = now(host);
+    let frozen = |r: crate::platform::ClientTickRate| r.frozen && r.frozen_ticks_to_run <= 0;
+    let stands = host.is_paused() || host.tick_rate().is_some_and(frozen);
     for t in trains().values_mut() {
-        t.roll_wheels();
+        if !stands {
+            t.elapsed += 1.0;
+        }
+        t.step();
+        if !stands {
+            t.roll_wheels();
+        }
     }
-}
-
-/// The client's clock at its last tick, seconds.
-pub fn clock() -> f64 {
-    *CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The way a frame's train runs: `heading` turned and tilted as the frame is.
@@ -75,18 +74,48 @@ fn forward(f: &Frame) -> [f64; 3] {
 }
 
 impl ClientTrain {
+    fn step(&mut self) {
+        let elapsed = self.elapsed;
+        for (car, _) in self.cars_at.iter_mut().flatten() {
+            car.tick(elapsed);
+        }
+        for (_, bogey) in self.bogeys.iter_mut().flatten() {
+            bogey.tick(elapsed);
+        }
+    }
+
+    fn take(&mut self, m: Motion) {
+        let elapsed = elapsed_since(m.tick, self.tick, self.elapsed);
+        (self.tick, self.elapsed) = (m.tick, elapsed);
+        let next = |was: Option<Drawn>, pose| match was {
+            Some(mut d) => {
+                d.correct(pose, elapsed);
+                d
+            }
+            None => Drawn::new(pose, elapsed),
+        };
+        self.cars_at.resize(m.cars.len(), None);
+        for (slot, car) in self.cars_at.iter_mut().zip(m.cars) {
+            *slot = car.map(|c| (next(slot.map(|s| s.0), c.pose), c.range));
+        }
+        self.bogeys.resize(m.bogeys.len(), None);
+        for (slot, bogey) in self.bogeys.iter_mut().zip(m.bogeys) {
+            *slot = bogey.map(|(size, pose)| (size, next(slot.map(|s| s.1), pose)));
+        }
+        self.wheels.resize(self.bogeys.len(), [0.0; 2]);
+        self.shapes = m.shapes;
+    }
+
     /// `CarriageBogey.updateAngles`, a tick: the wheels turn backward by the distance the bogey
-    /// moved forward (`velocity` is blocks a second) over the wheels' circumference.
+    /// moved forward over the wheels' circumference.
     fn roll_wheels(&mut self) {
         for (bogey, wheel) in self.bogeys.iter().zip(&mut self.wheels) {
-            let Some((size, pose)) = bogey else {
+            let Some((size, drawn)) = bogey else {
                 continue;
             };
-            let f = frame(pose, self.heading, 0.0);
-            let ahead = forward(&f);
-            let along: f64 = (0..3)
-                .map(|i| f64::from(pose.velocity[i]) * 0.05 * ahead[i])
-                .sum();
+            let ahead = forward(&frame(&drawn.at(1.0), self.heading));
+            let per_tick = drawn.per_tick();
+            let along: f64 = (0..3).map(|i| per_tick[i] * ahead[i]).sum();
             wheel[0] = wheel[1];
             wheel[1] -= (along / size.wheel_radius()).to_degrees();
             // A whole number of turns, so the angle stays small and its phase does not change.
@@ -118,8 +147,8 @@ pub fn states_from_server(host: &dyn ClientHost, data: &[u8]) {
 
 /// A train's motion from the server (`create_engine::trains::Motion`), or its id alone: it is
 /// gone.
-pub fn trains_from_server(host: &dyn ClientHost, d: &[u8]) {
-    let m = match Motion::decode(d) {
+pub fn trains_from_server(d: &[u8]) {
+    let mut m = match Motion::decode(d) {
         Ok(m) => m,
         Err(id) => {
             if let Some(id) = id {
@@ -128,28 +157,23 @@ pub fn trains_from_server(host: &dyn ClientHost, d: &[u8]) {
             return;
         }
     };
-    let now = now(host);
     let mut trains = trains();
-    if let Some(cars) = m.blocks {
-        trains.insert(
-            m.id,
-            ClientTrain {
-                cars,
-                heading: m.heading,
-                poses: Vec::new(),
-                bogeys: Vec::new(),
-                shapes: Vec::new(),
-                wheels: Vec::new(),
-                since: now,
-            },
-        );
+    if let Some(cars) = m.blocks.take() {
+        let t = trains.entry(m.id).or_insert_with(|| ClientTrain {
+            cars: Vec::new(),
+            heading: m.heading,
+            cars_at: Vec::new(),
+            bogeys: Vec::new(),
+            shapes: Vec::new(),
+            wheels: Vec::new(),
+            tick: m.tick,
+            elapsed: 0.0,
+        });
+        t.cars = cars;
+        t.heading = m.heading;
     }
     if let Some(t) = trains.get_mut(&m.id) {
-        t.poses = m.cars;
-        t.shapes = m.shapes;
-        t.wheels.resize(m.bogeys.len(), [0.0; 2]);
-        t.bogeys = m.bogeys;
-        t.since = now;
+        t.take(m);
     }
 }
 
@@ -158,12 +182,12 @@ pub fn knows_trains() -> bool {
     !trains().is_empty()
 }
 
-/// A carriage's frame now: its last pose glided on for `dt` seconds.
-fn frame(pose: &Pose, heading: [i32; 2], dt: f64) -> Frame {
+/// The frame of a carriage or a bogey that stands at `at`.
+fn frame(at: &Stance, heading: [i32; 2]) -> Frame {
     Frame {
-        pivot: std::array::from_fn(|k| pose.at[k] + f64::from(pose.velocity[k]) * dt),
-        yaw: f64::from(pose.yaw) + f64::from(pose.yaw_rate) * dt,
-        pitch: f64::from(pose.pitch),
+        pivot: at.at,
+        yaw: at.yaw,
+        pitch: at.pitch,
         heading,
     }
 }
@@ -192,25 +216,25 @@ pub struct Standing {
     pub bogeys: [Option<Bogey>; 2],
 }
 
-/// Carriage `car` of train `train` at client time `seconds` and `partial` ticks into the
-/// wheels' tick, none while this client does not know it in its level.
-pub fn carriage_now(train: u32, car: usize, seconds: f64, partial: f32) -> Option<Standing> {
+/// Carriage `car` of train `train` at `partial` into the frames after the client's last tick, none
+/// while this client does not know it in its level.
+pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
     let trains = trains();
     let t = trains.get(&train)?;
-    let dt = seconds - t.since;
-    let CarPose { pose, range } = t.poses.get(car)?.as_ref()?;
-    let frame = frame(pose, t.heading, dt);
-    let per_tick = pose.velocity.map(|v| f64::from(v) * 0.05);
+    let partial = f64::from(partial);
+    let (drawn, range) = t.cars_at.get(car)?.as_ref()?;
+    let frame = frame(&drawn.at(partial), t.heading);
+    let per_tick = drawn.per_tick();
     let ahead = forward(&frame);
     let backwards = (0..3).map(|i| per_tick[i] * ahead[i]).sum::<f64>() < 0.0;
     let (first, two) = *t.shapes.get(car)?;
     let bogey = |i: usize| {
-        let (size, pose) = t.bogeys.get(i)?.as_ref().copied()?;
+        let (size, drawn) = t.bogeys.get(i)?.as_ref()?;
         let [was, is] = *t.wheels.get(i)?;
         Some(Bogey {
-            size,
-            frame: self::frame(&pose, t.heading, dt),
-            wheel: was + (is - was) * f64::from(partial),
+            size: *size,
+            frame: self::frame(&drawn.at(partial), t.heading),
+            wheel: was + (is - was) * partial,
         })
     };
     let first = usize::from(first);
@@ -223,9 +247,17 @@ pub fn carriage_now(train: u32, car: usize, seconds: f64, partial: f32) -> Optio
     })
 }
 
+/// Where carriage `car` of train `train` is drawn at `partial` into the frames after the client's
+/// last tick, none while this client does not know it in its level.
+pub fn standing(train: u32, car: usize, partial: f32) -> Option<create_engine::collider::Pose> {
+    let now = carriage_now(train, car, partial)?;
+    let (centre, turns) = now.frame.actor_pose();
+    Some(create_engine::collider::Pose { centre, turns })
+}
+
 /// `ContraptionHandlerClient.rightClickingOnContraptionsGetsHandledLocally`'s search: the
 /// carriage block of the trains this client knows that the segment from `origin` to `target`
-/// hits first (`rayTraceContraption`, each carriage posed where it glides now, each block by
+/// hits first (`rayTraceContraption`, each carriage where it is drawn at the tick's end, each block by
 /// its outline), with how far along.
 pub fn carriage_hit(
     host: &dyn ClientHost,
@@ -235,7 +267,6 @@ pub fn carriage_hit(
     if !knows_trains() {
         return None;
     }
-    let now = now(host);
     let shape = |s: u32| -> Vec<[f64; 6]> {
         state_of(s)
             .and_then(|st| st.outline(&host.block_states()).map(<[_]>::to_vec))
@@ -244,12 +275,11 @@ pub fn carriage_hit(
     let trains = trains();
     let mut best: Option<(Target, f64)> = None;
     for (&train, t) in trains.iter() {
-        let dt = now - t.since;
-        for (c, (pose, blocks)) in t.poses.iter().zip(&t.cars).enumerate() {
-            let Some(CarPose { pose, range }) = pose else {
+        for (c, (car, blocks)) in t.cars_at.iter().zip(&t.cars).enumerate() {
+            let Some((drawn, range)) = car else {
                 continue;
             };
-            let f = frame(pose, t.heading, dt);
+            let f = frame(&drawn.at(1.0), t.heading);
             // `ContraptionHandlerClient`: a block hidden by the portal is not hit.
             let shown: Vec<([i32; 3], u32)>;
             let blocks = if *range == LocalRange::WHOLE {
@@ -287,15 +317,13 @@ pub fn has_whistle(host: &dyn ClientHost, train: u32) -> bool {
 
 /// The point of train `train` nearest `to` (`CarriageSounds`' sound location: the nearest of
 /// its carriages' pivots, as each glides now).
-pub fn nearest_point(host: &dyn ClientHost, train: u32, to: [f64; 3]) -> Option<[f64; 3]> {
-    let now = now(host);
+pub fn nearest_point(train: u32, to: [f64; 3]) -> Option<[f64; 3]> {
     let trains = trains();
     let t = trains.get(&train)?;
-    let dt = now - t.since;
-    t.poses
+    t.cars_at
         .iter()
         .flatten()
-        .map(|p| frame(&p.pose, t.heading, dt).pivot)
+        .map(|(drawn, _)| drawn.at(1.0).at)
         .min_by(|a, b| {
             let d = |p: &[f64; 3]| (0..3).map(|i| (p[i] - to[i]).powi(2)).sum::<f64>();
             d(a).total_cmp(&d(b))
@@ -305,46 +333,61 @@ pub fn nearest_point(host: &dyn ClientHost, train: u32, to: [f64; 3]) -> Option<
 /// For the train HUD's arrow, the carriage `at` points into as this client has it: its
 /// entity's `yaw` now (`Carriage.alignEntity`: the leading bogey's way, `atan2(dz, dx) + 180`),
 /// the way it faced when assembled, and the block state at the controls.
-pub fn carriage_view(host: &dyn ClientHost, at: Target) -> Option<(f32, [i32; 2], BlockState)> {
-    let now = now(host);
+pub fn carriage_view(at: Target) -> Option<(f32, [i32; 2], BlockState)> {
     let trains = trains();
     let t = trains.get(&at.train)?;
     let car = usize::from(at.car);
-    let pose = &t.poses.get(car)?.as_ref()?.pose;
+    let drawn = &t.cars_at.get(car)?.as_ref()?.0;
     let id = t.cars.get(car)?.iter().find(|(o, _)| *o == at.local)?.1;
     // The pose's yaw turns counterclockwise from the heading; `angle` is the same measure
     // of the heading, and `atan2(dz, dx)` its negative.
     let heading = (-t.heading[1] as f32)
         .atan2(t.heading[0] as f32)
         .to_degrees();
-    let turned = pose.yaw + pose.yaw_rate * (now - t.since) as f32;
+    let turned = drawn.at(1.0).yaw as f32;
     Some((180.0 - (turned + heading), t.heading, state_of(id)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::trains::{CarPose, Pose, Step};
 
-    fn train_with_bogey(velocity: [f32; 3]) -> ClientTrain {
-        let pose = Pose {
-            velocity,
-            ..Pose::default()
-        };
+    fn train(tick: u32) -> ClientTrain {
         ClientTrain {
             cars: Vec::new(),
             heading: [1, 0],
-            poses: Vec::new(),
-            bogeys: vec![Some((BogeySize::Small, pose))],
+            cars_at: Vec::new(),
+            bogeys: Vec::new(),
             shapes: Vec::new(),
+            wheels: Vec::new(),
+            tick,
+            elapsed: 0.0,
+        }
+    }
+
+    fn along(by: [f32; 3]) -> [Step; 2] {
+        [Step {
+            by,
+            ..Step::default()
+        }; 2]
+    }
+
+    fn train_with_bogey(per_tick: [f32; 3]) -> ClientTrain {
+        let pose = Pose {
+            steps: along(per_tick),
+            ..Pose::default()
+        };
+        ClientTrain {
+            bogeys: vec![Some((BogeySize::Small, Drawn::new(pose, 0.0)))],
             wheels: vec![[0.0; 2]],
-            since: 0.0,
+            ..train(0)
         }
     }
 
     #[test]
     fn wheels_turn_backward_by_the_distance_rolled_over_their_circumference() {
-        // Forward along the heading at 20 blocks a second is one block a tick.
-        let mut t = train_with_bogey([20.0, 0.0, 0.0]);
+        let mut t = train_with_bogey([1.0, 0.0, 0.0]);
         t.roll_wheels();
         let expected = -(1.0 / BogeySize::Small.wheel_radius()).to_degrees();
         assert!((t.wheels[0][1] - expected).abs() < 1e-9);
@@ -356,7 +399,7 @@ mod tests {
 
     #[test]
     fn wheels_turn_the_other_way_when_the_bogey_runs_backward() {
-        let mut t = train_with_bogey([-20.0, 0.0, 0.0]);
+        let mut t = train_with_bogey([-1.0, 0.0, 0.0]);
         t.roll_wheels();
         assert!(t.wheels[0][1] > 0.0);
     }
@@ -365,45 +408,48 @@ mod tests {
     fn a_carriage_over_a_portal_stands_with_its_cutoff_and_only_the_bogeys_it_shows() {
         let pose = |x: f64| Pose {
             at: [x, 64.0, 0.0],
-            velocity: [20.0, 0.0, 0.0],
+            steps: along([1.0, 0.0, 0.0]),
             yaw: 90.0,
-            yaw_rate: 0.0,
-            pitch: 0.0,
+            ..Pose::default()
         };
         let range = LocalRange {
             min: i32::MIN,
             max: -1,
         };
         let id = 0x00C0_FFEE;
-        trains().insert(
+        let mut t = train(100);
+        t.take(Motion {
             id,
-            ClientTrain {
-                cars: Vec::new(),
-                heading: [1, 0],
-                poses: vec![Some(CarPose {
-                    pose: pose(10.0),
-                    range,
-                })],
-                // The leading bogey is over the seam and hidden (`CarriageContraptionVisual`),
-                // the trailing one shows.
-                bogeys: vec![None, Some((BogeySize::Large, pose(7.0)))],
-                shapes: vec![(0, true)],
-                wheels: vec![[0.0; 2], [-10.0, -30.0]],
-                since: 100.0,
-            },
-        );
-        // Half a second on, at 20 blocks a second, and halfway through the wheels' tick.
-        let standing = carriage_now(id, 0, 100.5, 0.5);
+            tick: 100,
+            heading: [1, 0],
+            cars: vec![Some(CarPose {
+                pose: pose(10.0),
+                range,
+            })],
+            // The leading bogey is over the seam and hidden (`CarriageContraptionVisual`), the
+            // trailing one shows.
+            bogeys: vec![None, Some((BogeySize::Large, pose(7.0)))],
+            shapes: vec![(0, true)],
+            blocks: None,
+        });
+        t.wheels[1] = [-10.0, -30.0];
+        // Ten ticks on, at a block a tick, and halfway to the last.
+        for _ in 0..10 {
+            t.elapsed += 1.0;
+            t.step();
+        }
+        trains().insert(id, t);
+        let standing = carriage_now(id, 0, 0.5);
         trains().remove(&id);
         let standing = standing.expect("the carriage is known");
         assert_eq!(standing.range, range);
-        assert_eq!(standing.frame.pivot, [20.0, 64.0, 0.0]);
+        assert_eq!(standing.frame.pivot, [19.5, 64.0, 0.0]);
         assert_eq!(standing.per_tick, [1.0, 0.0, 0.0]);
         assert!(!standing.backwards);
         assert!(standing.bogeys[0].is_none());
         let trailing = standing.bogeys[1].expect("the trailing bogey shows");
         assert_eq!(trailing.size, BogeySize::Large);
-        assert_eq!(trailing.frame.pivot, [17.0, 64.0, 0.0]);
+        assert_eq!(trailing.frame.pivot, [16.5, 64.0, 0.0]);
         assert_eq!(trailing.wheel, -20.0);
     }
 }

@@ -328,7 +328,7 @@ mod tests {
         let d = |a: usize, b: usize| distance(t.anchor(g, a), t.anchor(g, b));
         assert!((d(0, 1) - 3.0).abs() < 0.05 && (d(2, 3) - 5.0).abs() < 0.05);
         // Each carriage and bogey is its own part for clients.
-        let m = r.trains[i].motion(&r.net, 2, true, 0);
+        let m = r.trains[i].motion(&r.net, 0, true, 0);
         assert_eq!((m.cars.len(), m.bogeys.len()), (3, 4));
         assert_eq!(Motion::decode(&m.encode()), Ok(m));
     }

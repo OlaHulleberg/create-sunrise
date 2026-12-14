@@ -190,7 +190,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             return false;
         }
         h.ticks -= 1;
-        let Some(at) = super::client::nearest_point(&*host, train, me) else {
+        let Some(at) = super::client::nearest_point(train, me) else {
             return true;
         };
         let pitch = 2f32.powf(h.pitch as f32 / 12.0);

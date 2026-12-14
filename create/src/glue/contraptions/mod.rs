@@ -113,6 +113,7 @@ mod blast;
 pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
+mod footing;
 pub(super) mod lifts;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
