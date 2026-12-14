@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A chassis' range and the blocks on a stock network (branch `feat/range-and-network-outline`), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Before | Now |
+|---|---|---|
+| `ChassisBlockEntity.java:66`: the value box shows `currentlySelectedRange`, which a board's hovered value changes before it is confirmed | An empty box | The range, also while it is picked; with Ctrl on every chassis of the group |
+| `ChassisRangeDisplay`: with the wrench in the main hand, what the chassis looked at holds is outlined for 200 ticks, 20 once the wrench is away; with Ctrl the whole group's. A side that isn't sticky holds nothing | Nothing | The same |
+| `BulkScrollValueBehaviour.setValueSettings`, `ValueSettingsBehaviour.readFromClipboard`: a pick sets the one chassis, with Ctrl its group; a clipboard sets the one clicked, and holds the range less one | Every pick and paste set the group; the clipboard held the range itself | As Create. A clipboard filled by an older version of the port pastes a range one higher |
+| `LogisticallyLinkedClientHandler.tick`: a tuned item in the main hand outlines each block on its network within reach + 64 blocks, in two blues that swap every 8 ticks; a factory gauge by panel, within 64 | Nothing | The same |
+| `LogisticallyLinkedBehaviour.getAllPresent` skips a link at redstone power 15. Create doesn't send clients a power change, so whether such a link is outlined depends on when its data was last sent | (nothing) | A link at 15 isn't outlined, for any client, and is again below 15. This differs from Create on purpose |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (693 glue tests. New: a pick and a Ctrl pick reach the clients of one chassis and of its group; a range loaded with its column or put down by a contraption reaches them; a clipboard sets the one chassis to the same range; the network of links and requesters reaches clients, not at power 15; a client lists links, tickers and gauge panels by the network last told. Seven parts were taken out one at a time (the send at a pick, on load and on put-down, the requesters, the power rule, the single-chassis rule, the clipboard's value), and forgetting a broken link: a test failed each time. How each side draws is checked in game only) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1553 + 1; each display time changed, and the power rule taken out, failed a test) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (67) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked` | Pass (173 + 1) |
+
+In game, headless, every screenshot opened. Single player:
+
+| Check | Result |
+|---|---|
+| Three linear chassis beside each other, no sticky side, wrench in hand | The looked-at one shows 8, with Ctrl all three do; no outline |
+| The same with one side sticky, planks in front | The looked-at chassis' planks are outlined; with Ctrl all three rows as one outline |
+| The range board, plain and with Ctrl | The outline follows the value under the cursor; released, the one chassis or all three have the range (`/data get block`) |
+| The wrench put away | The outline is gone within two seconds |
+| A stack of three radial chassis, range 8 and 1 | The same as the linear ones, alone and as a group |
+| Two networks side by side: links, requesters and a ticker, then factory gauges placed with tuned items | Holding an item of either outlines that network's blocks only; a gauge by its panel |
+| While outlined: a link added, one broken, one powered with a redstone block, and the power taken away | Each appears or disappears at once |
+| The worldshaper, 3×3×3 cuboid, which now draws through the same code | Outlined as before, with Create's line width |
+
+A dedicated server with two clients:
+
+| Check | Result |
+|---|---|
+| One player sets a range to 11 | The other's box shows 11 at once. Their open outline keeps its length until it shows again, as in Create |
+| The players hold items of different networks; a link is added, one broken, two powered, a requester moved to the other network | Both clients follow at once |
+| The second player goes 2000 blocks away and back, to the Nether and back, and quits and rejoins; the server restarts | The range and the outlined blocks are the same each time |
+| The synced range and network taken off saved blocks, so that only what older versions saved is left | The range is told again as the block reads its data, the networks after a server restart |
+| A link, ticker, requester and gauge placed by hand with a tuned item in hand | Each outlined once down |
+| A mechanical piston pushes a chassis with range 5 three blocks | It keeps 5, and the box and outline show it there |
+| A clipboard copies a chassis at 11 and pastes to another of its group | 11 there; the one between keeps 8 |
+
+Not tried in game (#933): a gauge with panels of two networks, the limit of 64 blocks and the mouse wheel on the range
+board (unit tests only). `./run.sh fuzz check` against a running server was not run.
+
 ## Train visuals: the assembly highlight, placed bogeys, the track preview (branch `fix/train-visuals`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837` (#848, #849, #850):

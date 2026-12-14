@@ -181,10 +181,96 @@ fn unique(mut positions: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
 /// `ChassisBlockEntity`'s range when not set (`maxChassisRange / 2`).
 pub const CHASSIS_RANGE: i32 = 8;
 
+/// What joins chassis to one another (`addAttachedChasses`, `sameKind`): a radial one, or a
+/// linear one of either kind, and its axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Joint {
+    pub radial: bool,
+    pub secondary: bool,
+    pub axis: crate::kinetics::Axis,
+}
+
+/// `ChassisBlockEntity.collectChassisGroup`: the chassis joined to the one at `pos`, beside one
+/// another (radial chassis along their axis only). `at` reads the chassis at a position, None
+/// where nothing is loaded.
+pub fn chassis_group(
+    pos: [i32; 3],
+    at: impl Fn([i32; 3]) -> Option<Option<Joint>>,
+) -> Vec<[i32; 3]> {
+    let Some(own) = at(pos).flatten() else {
+        return Vec::new();
+    };
+    let mut group = vec![pos];
+    let mut seen = HashSet::from([pos]);
+    let mut i = 0;
+    while i < group.len() {
+        let p = group[i];
+        i += 1;
+        for d in Dir::ALL {
+            if own.radial && d.axis() != own.axis {
+                continue;
+            }
+            let n = add(p, d.offset());
+            // An unloaded neighbour ends this chassis' search (`level.isLoaded`).
+            let Some(there) = at(n) else {
+                break;
+            };
+            // Each cell is looked at once, whether or not it joins.
+            if seen.insert(n) && there == Some(own) {
+                group.push(n);
+            }
+        }
+    }
+    group
+}
+
+/// `ChassisBlockEntity.getIncludedBlockPositions`: the blocks the chassis at `pos` holds on to.
+/// A linear one (`getIncludedBlockPositionsLinear`) takes from each end, along its axis, up to
+/// its range of blocks that need moving, while that end is glued or is the way the structure
+/// moves (`forced`).
+pub fn chassis_included(
+    pos: [i32; 3],
+    c: Chassis,
+    forced: Option<Dir>,
+    at: &impl Fn([i32; 3]) -> Option<Found>,
+) -> Vec<[i32; 3]> {
+    if let Some(sides) = c.radial {
+        return radial_reach(pos, c, sides, at);
+    }
+    let mut out = Vec::new();
+    for positive in [true, false] {
+        let facing = Dir::ALL
+            .into_iter()
+            .find(|d| d.axis() == c.axis && d.positive() == positive)
+            .unwrap_or(Dir::Up);
+        let sticky = if positive {
+            c.sticky_top
+        } else {
+            c.sticky_bottom
+        };
+        if forced != Some(facing) && !sticky {
+            continue;
+        }
+        let o = facing.offset();
+        for i in 1..=c.range {
+            let Some(current) = checked_add(pos, o.map(|x| x * i)) else {
+                break;
+            };
+            // Up to air, a brittle block, or a face that pushes nothing on.
+            let Some(f) = at(current).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
+                break;
+            };
+            out.push(current);
+            if not_supportive(&f, facing) {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// `Contraption.moveChassis` for the chassis at `pos`: the chassis beside it of its kind on its
-/// axis (`addAttachedChasses`), then `getIncludedBlockPositionsLinear`: from each end, along its
-/// axis, up to its range of blocks that need moving, while that end is glued or is the way the
-/// structure moves.
+/// axis (`addAttachedChasses`), then the blocks it holds on to ([`chassis_included`]).
 pub fn chassis_reach(
     pos: [i32; 3],
     c: Chassis,
@@ -229,34 +315,7 @@ pub fn chassis_reach(
             out.push(next);
         }
     }
-    for positive in [true, false] {
-        let facing = Dir::ALL
-            .into_iter()
-            .find(|d| d.axis() == c.axis && d.positive() == positive)
-            .unwrap_or(Dir::Up);
-        let sticky = if positive {
-            c.sticky_top
-        } else {
-            c.sticky_bottom
-        };
-        if forced != Some(facing) && !sticky {
-            continue;
-        }
-        let o = facing.offset();
-        for i in 1..=c.range {
-            let Some(current) = checked_add(pos, o.map(|x| x * i)) else {
-                break;
-            };
-            // Up to air, a brittle block, or a face that pushes nothing on.
-            let Some(f) = at(current).filter(|f| f.necessary && f.unsupportive != 0x3F) else {
-                break;
-            };
-            out.push(current);
-            if not_supportive(&f, facing) {
-                break;
-            }
-        }
-    }
+    out.extend(chassis_included(pos, c, forced, at));
     unique(out)
 }
 
@@ -719,6 +778,74 @@ mod tests {
             ..chassis
         };
         assert!(!chassis_reach([0, 0, 0], range, None, &at).contains(&[0, 3, 0]));
+    }
+
+    #[test]
+    fn a_chassis_holds_its_blocks_without_the_chassis_beside_it() {
+        use crate::kinetics::Axis;
+        // A chassis on x glued on top at the origin, one of its kind above it, stone along x.
+        let chassis = Chassis {
+            secondary: false,
+            axis: Axis::X,
+            sticky_top: true,
+            sticky_bottom: false,
+            range: 3,
+            radial: None,
+        };
+        let at = |p: [i32; 3]| {
+            let here = p[2] == 0 && (p[1] == 0 || p == [0, 1, 0]);
+            here.then(|| Found {
+                chassis: (p[0] == 0).then_some(chassis),
+                ..Found::default()
+            })
+        };
+        assert_eq!(
+            chassis_included([0; 3], chassis, None, &at),
+            [[1, 0, 0], [2, 0, 0], [3, 0, 0]]
+        );
+        assert!(chassis_reach([0; 3], chassis, None, &at).contains(&[0, 1, 0]));
+    }
+
+    #[test]
+    fn a_group_is_the_chassis_of_one_kind_and_axis_beside_one_another() {
+        use crate::kinetics::Axis;
+        let joint = |radial, secondary, axis| Joint {
+            radial,
+            secondary,
+            axis,
+        };
+        let linear = joint(false, false, Axis::X);
+        let group = |cells: &[([i32; 3], Joint)]| {
+            let mut g = chassis_group([0; 3], |p| {
+                Some(cells.iter().find(|c| c.0 == p).map(|c| c.1))
+            });
+            g.sort_unstable();
+            g
+        };
+        // Round a corner; not another kind, another axis or one a block away.
+        assert_eq!(
+            group(&[
+                ([0, 0, 0], linear),
+                ([0, 1, 0], linear),
+                ([0, 1, 1], linear),
+                ([1, 0, 0], joint(false, true, Axis::X)),
+                ([0, 0, 1], joint(false, false, Axis::Z)),
+                ([0, 3, 0], linear),
+            ]),
+            [[0, 0, 0], [0, 1, 0], [0, 1, 1]]
+        );
+        // Radial chassis join along their axis alone.
+        let radial = joint(true, false, Axis::Y);
+        assert_eq!(
+            group(&[
+                ([0, 0, 0], radial),
+                ([0, 1, 0], radial),
+                ([0, 2, 0], radial),
+                ([1, 0, 0], radial),
+            ]),
+            [[0, 0, 0], [0, 1, 0], [0, 2, 0]]
+        );
+        assert!(chassis_group([0; 3], |_| Some(None)).is_empty());
     }
 
     #[test]

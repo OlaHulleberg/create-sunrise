@@ -102,6 +102,10 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:special/highlighted_checkerboard"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:special/glue"
     },
     {

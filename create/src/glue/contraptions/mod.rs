@@ -110,6 +110,7 @@ pub(crate) fn draw_key() -> &'static str {
     draw::KEY
 }
 mod blast;
+pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
 pub(super) mod lifts;
@@ -128,10 +129,10 @@ use super::world::with_world;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockClick, BlockState, BlockUpdateFlags, Compound, Flow, Host, HostBlockStates, ItemStack,
-    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ServerHost,
+    LeftClickBlockEvent, LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
-use create_engine::contraption::{Chassis, Found, Sticky};
+use create_engine::contraption::{Found, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
@@ -139,8 +140,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 pub use super::kinetics::dir_name;
-// The chassis group a value box scrolls the range of.
-pub use bearings::chassis_group;
 pub(crate) use lifts::{contact_floor, contact_wrenched};
 
 pub struct Contraptions;
@@ -247,6 +246,10 @@ impl Subsystem for Contraptions {
         &SAVED_KEYS
     }
 
+    fn synced_keys(&self) -> &'static [&'static str] {
+        &[chassis::RANGE]
+    }
+
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         actors::glue_chunk_unload(dim, chunk);
     }
@@ -293,6 +296,7 @@ impl Subsystem for Contraptions {
             }
             if let Some(r) = range {
                 d.chassis_range.insert(pos, r.clamp(1, 16));
+                d.chassis_told.push(pos);
             }
         });
     }
@@ -322,6 +326,7 @@ impl Subsystem for Contraptions {
         lifts::tick_lifts(lv);
         superglue::tick(lv);
         mounted_menu::tick(lv);
+        chassis::tell_clients(lv);
     }
 
     /// A click on a block of a moving structure (`CONTROLS_CHANNEL`) or of a cart's
@@ -398,10 +403,12 @@ impl Subsystem for Contraptions {
 
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         superglue::client_tick(host);
+        chassis::client_tick(host);
     }
 
     fn client_reset(&self) {
         superglue::client_reset();
+        chassis::client_reset();
     }
 
     fn submit_custom_geometry(
@@ -410,6 +417,7 @@ impl Subsystem for Contraptions {
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         superglue::render(host, event);
+        chassis::submit(host, event);
         draw::submit_carried_boards(host, event);
     }
 
@@ -419,6 +427,7 @@ impl Subsystem for Contraptions {
         event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         superglue::prepare_render_buffers(host, event);
+        chassis::prepare(event);
     }
 
     /// A right click with super glue in hand picks a corner, not the block hit.
@@ -1229,30 +1238,6 @@ pub(super) fn drop_refused_for(
     actors::return_refused_settings(lv, settings);
 }
 
-/// A radial chassis as the search reads it: its axis, glued sides and range.
-fn radial_chassis(dim: usize, p: [i32; 3], props: &[(String, String)]) -> Chassis {
-    let axis = axis_of(prop(props, "axis"));
-    let sides = Dir::ALL.into_iter().fold(0u8, |acc, d| {
-        let glued =
-            create_engine::contraption::radial_side(axis, d).is_some_and(|k| flag(props, k));
-        if glued { acc | d.bit() } else { acc }
-    });
-    Chassis {
-        secondary: false,
-        axis,
-        sticky_top: false,
-        sticky_bottom: false,
-        range: chassis_range(dim, p),
-        radial: Some(sides),
-    }
-}
-
-fn chassis_range(dim: usize, p: [i32; 3]) -> i32 {
-    with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
-        .flatten()
-        .unwrap_or(create_engine::contraption::CHASSIS_RANGE)
-}
-
 fn sail_facing(name: &str, props: &[(String, String)]) -> Option<Dir> {
     let sail =
         name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
@@ -1269,13 +1254,21 @@ pub(super) fn count_sails(host: &dyn Host, blocks: &[Cell]) -> u32 {
 
 /// What the game says of `state` where it stands at `p`, as `BlockMovementChecks` asks it
 /// (`BlockMovementChecksImpl`'s fallbacks).
-pub(crate) fn facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Facts {
-    let host: &dyn Host = &*lv.host;
+pub(crate) fn server_facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Facts {
+    let block = states::id(state).and_then(create_info).map(|(b, _)| b);
+    let running = with_world(|w| block.and_then(|b| w.dims[lv.dim].assembled(b, p))).flatten();
+    facts(&*lv.host, lv.level, p, state, running)
+}
+
+/// [`server_facts`] in a level of either side, with what the server says of its running.
+fn facts(
+    host: &dyn Host,
+    level: LevelRef,
+    p: [i32; 3],
+    state: BlockState,
+    running: Option<bool>,
+) -> Facts {
     let states = host.block_states();
-    let (dim, block) = (
-        lv.dim,
-        states::id(state).and_then(create_info).map(|(b, _)| b),
-    );
     Facts {
         destroy_speed: states.destroy_speed(state),
         push_reaction: states
@@ -1283,7 +1276,7 @@ pub(crate) fn facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Fac
             .ok()
             .flatten()
             .map(push_reaction),
-        collision_empty: no_collision(lv, p, state),
+        collision_empty: no_collision(host, level, p, state),
         replaceable: states.replaceable(state) == Some(true),
         tags: Tags {
             brittle: in_tag(host, state, "create:brittle"),
@@ -1294,15 +1287,15 @@ pub(crate) fn facts(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> Fac
                 crate::platform::tags::c::blocks::RELOCATION_NOT_SUPPORTED,
             ) == Some(true),
         },
-        running: with_world(|w| block.and_then(|b| w.dims[dim].assembled(b, p))).flatten(),
+        running,
     }
 }
 
 /// `state.getCollisionShape(world, p).isEmpty()`; false where the shape can't be read.
-fn no_collision(lv: &ServerLevel<'_>, p: [i32; 3], state: BlockState) -> bool {
-    lv.level
+fn no_collision(host: &dyn Host, level: LevelRef, p: [i32; 3], state: BlockState) -> bool {
+    level
         .visit_block_shape(
-            &*lv.host,
+            host,
             state,
             p,
             crate::platform::BlockShapeKind::Collision,
@@ -1357,22 +1350,10 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     if is_passable_name(Some(&name)) {
         return None;
     }
-    let facts = facts(lv, p, state);
+    let facts = server_facts(lv, p, state);
     let sail_facing = sail_facing(&name, &props);
     let sticker = sticker_facing(lv, p, &name, &props);
-    let chassis = match name.as_str() {
-        // LinearChassisBlock: its kind, axis and glued ends.
-        "create:linear_chassis" | "create:secondary_linear_chassis" => Some(Chassis {
-            secondary: name == "create:secondary_linear_chassis",
-            axis: axis_of(prop(&props, "axis")),
-            sticky_top: flag(&props, "sticky_top"),
-            sticky_bottom: flag(&props, "sticky_bottom"),
-            range: chassis_range(lv.dim, p),
-            radial: None,
-        }),
-        "create:radial_chassis" => Some(radial_chassis(lv.dim, p, &props)),
-        _ => None,
-    };
+    let chassis = chassis::chassis_of(&name, &props, || chassis::range_at(lv.dim, p));
     Some(Found {
         state: num(captured(&*lv.host, state)),
         sail_facing,
@@ -1915,7 +1896,7 @@ mod tests {
                             &data,
                             create_engine::contraption::Transform::NONE,
                         );
-                        assert_eq!(chassis_range(0, [1, 64, 1]), range, "{carried}");
+                        assert_eq!(chassis::range_at(0, [1, 64, 1]), range, "{carried}");
                     }
                 });
             },

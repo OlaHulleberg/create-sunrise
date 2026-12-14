@@ -446,13 +446,14 @@ pub fn chassis_settings(range: i32) -> Settings {
 /// `between(1, max_range)`; None when nothing is set. The base
 /// `ScrollValueBehaviour.setValueSettings` compares the range picked (`value + 1`) with the
 /// overridden `getValueSettings` (`current - 1`), so picking the range one below the current one
-/// does nothing.
-pub fn chassis_value(s: Settings, current: i32, max_range: i32) -> Option<i32> {
+/// does nothing. With `ctrl` held (`BulkScrollValueBehaviour.setValueSettings`) the whole group
+/// is set, whatever its range was.
+pub fn chassis_value(s: Settings, current: i32, max_range: i32, ctrl: bool) -> Option<i32> {
     let picked = Settings {
         row: s.row,
-        value: s.value + 1,
+        value: s.value.saturating_add(1),
     };
-    (picked != chassis_settings(current)).then(|| picked.value.clamp(1, max_range))
+    (ctrl || picked != chassis_settings(current)).then(|| picked.value.clamp(1, max_range))
 }
 
 /// The chassis board's formatter.
@@ -974,11 +975,12 @@ mod tests {
         assert_eq!(kinetic_text(Settings { row: 0, value: 0 }), "1\u{27f3}");
         assert_eq!(chassis_settings(16), Settings { row: 0, value: 15 });
         let range = |value| Settings { row: 0, value };
-        assert_eq!(chassis_value(range(15), 4, 16), Some(16));
-        assert_eq!(chassis_value(range(0), 4, 16), Some(1));
-        assert_eq!(chassis_value(range(3), 4, 16), Some(4));
+        assert_eq!(chassis_value(range(15), 4, 16, false), Some(16));
+        assert_eq!(chassis_value(range(0), 4, 16, false), Some(1));
+        assert_eq!(chassis_value(range(3), 4, 16, false), Some(4));
         // Create compares range + 1 with current - 1: range 3 on a chassis at 4 does nothing.
-        assert_eq!(chassis_value(range(2), 4, 16), None);
+        assert_eq!(chassis_value(range(2), 4, 16, false), None);
+        assert_eq!(chassis_value(range(2), 4, 16, true), Some(3));
         assert_eq!(chassis_text(Settings { row: 0, value: 0 }), "1");
         assert_eq!(option_value(Settings { row: 0, value: 9 }, 0, 7), Some(6));
         assert_eq!(option_value(Settings { row: 0, value: 2 }, 2, 7), None);

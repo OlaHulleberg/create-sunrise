@@ -31,6 +31,7 @@ pub mod logistics;
 pub mod models;
 pub mod names;
 pub mod net;
+pub mod outline;
 pub mod owned;
 pub mod packages;
 pub mod persist;

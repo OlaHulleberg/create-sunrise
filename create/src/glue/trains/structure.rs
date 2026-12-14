@@ -36,7 +36,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     let state = lv.block_state(p)?;
     let (name, props) = super::state_parts(&*lv.host, state)?;
     let prop = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let facts = crate::glue::contraptions::facts(lv, p, state);
+    let facts = crate::glue::contraptions::server_facts(lv, p, state);
     let sail =
         name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
     let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();

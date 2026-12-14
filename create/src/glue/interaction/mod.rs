@@ -25,6 +25,8 @@ mod placement;
 pub(crate) mod value_text;
 pub(crate) mod values;
 
+pub(crate) use board::is_open as board_open;
+
 use super::subsystem::Subsystem;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
@@ -34,6 +36,12 @@ use crate::platform::{
 use values::VALUE;
 
 pub struct Interaction;
+
+/// Whether the client's player holds the wrench in the main hand.
+pub(crate) fn wrench_in_hand(host: &dyn ClientHost) -> bool {
+    host.local_player()
+        .is_some_and(|p| board::holds_wrench(host, p))
+}
 
 /// A placement helper's target and the properties its transform sets on the held block's
 /// default state (`PlacementOffset.withTransform`), for the ghost.
@@ -164,6 +172,7 @@ impl Subsystem for Interaction {
         event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
     ) {
         hud::value_box_outline(host, event);
+        value_text::chassis_ranges(host, event);
         placement::draw_ghost(host, event);
     }
 

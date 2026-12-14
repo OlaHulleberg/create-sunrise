@@ -19,6 +19,7 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
     "create:special/thin_checkerboard",
+    "create:special/highlighted_checkerboard",
     "create:special/glue",
     "create:gui/icons",
     "create:fluid/milk_still",

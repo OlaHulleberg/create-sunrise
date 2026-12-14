@@ -436,11 +436,13 @@ pub(super) fn value_settings_from_client(
     let w = words(data);
     // A short click's last word: whether the main hand holds a wrench (a guest's hand is the
     // client's to see).
-    let (pos, pick, short) = match w[..] {
-        [x, y, z] if data.len() == 12 => ([x, y, z], None, None),
-        [x, y, z, wrench] if data.len() == 16 => ([x, y, z], None, Some(wrench != 0)),
-        [x, y, z, row, value] if data.len() == 20 => {
-            ([x, y, z], Some(board::Settings { row, value }), None)
+    // A pick's last word: whether Ctrl is held.
+    let (pos, pick, short, ctrl) = match w[..] {
+        [x, y, z] if data.len() == 12 => ([x, y, z], None, None, false),
+        [x, y, z, wrench] if data.len() == 16 => ([x, y, z], None, Some(wrench != 0), false),
+        [x, y, z, row, value, ctrl] if data.len() == 24 => {
+            let pick = board::Settings { row, value };
+            ([x, y, z], Some(pick), None, ctrl != 0)
         }
         _ => return,
     };
@@ -456,7 +458,7 @@ pub(super) fn value_settings_from_client(
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    let Some(value) = settings_at(&mut lv, player, pos, pick, short) else {
+    let Some(value) = settings_at(&mut lv, player, pos, pick, short, ctrl) else {
         return;
     };
     if pick.is_some() {
@@ -514,14 +516,15 @@ pub(crate) fn board_pick(block: B, v: i32) -> board::Settings {
 }
 
 /// The value box of the block at `pos` (`setValueSettings` with `pick`; `onShortInteract` for a
-/// `short` click, with whether a wrench is held): its value after, None when the block has no
-/// box served here.
+/// `short` click, with whether a wrench is held; `ctrl` sets a chassis' whole group): its value
+/// after, None when the block has no box served here.
 pub(crate) fn settings_at(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
     pick: Option<board::Settings>,
     short: Option<bool>,
+    ctrl: bool,
 ) -> Option<i32> {
     let dim = lv.dim;
     let state = lv.block(pos);
@@ -547,19 +550,12 @@ pub(crate) fn settings_at(
             }
             w.dims[dim].arms.arms.get(&pos).map(|a| a.selection.index())
         }),
-        // `ChassisScrollValueBehaviour`: the whole group takes the range picked (1 to 16).
         B::LinearChassis | B::SecondaryLinearChassis | B::RadialChassis => {
-            let now = with_world(|w| w.dims[dim].chassis_range.get(&pos).copied())
-                .flatten()
-                .unwrap_or(create_engine::contraption::CHASSIS_RANGE);
-            match pick.and_then(|s| board::chassis_value(s, now, 16)) {
-                Some(range) => {
-                    let group = crate::glue::contraptions::chassis_group(lv, pos);
-                    with_world(|w| w.set_chassis_range(dim, &group, range));
-                    Some(Some(range))
-                }
-                None => Some(Some(now)),
-            }
+            use crate::glue::contraptions::chassis;
+            Some(Some(match pick {
+                Some(pick) => chassis::set_range(lv, pos, pick, ctrl),
+                None => chassis::range_at(dim, pos),
+            }))
         }
         // `EjectorBlockEntity.maxStackSize` (`between(0, 64)`, row 0).
         B::WeightedEjector => with_world(|w| {

@@ -335,11 +335,6 @@ fn view(host: &dyn ClientHost) -> Option<([f64; 3], [f64; 3])> {
     Some((camera.position, look))
 }
 
-/// `AllKeys.ctrlDown()` and `ACTIVATE_TOOL.isPressed()`: left Ctrl.
-fn ctrl(host: &dyn ClientHost) -> bool {
-    host.is_key_down("key.keyboard.left.control") || host.modifiers().control()
-}
-
 /// `SchematicHandler.tick`.
 pub(super) fn tick(host: &mut dyn ClientHost) {
     for m in OUT.with_borrow_mut(std::mem::take) {
@@ -407,7 +402,7 @@ fn sync_message(h: &Handler) -> bool {
 
 /// The tool's `updateSelection`.
 fn update_selection(host: &dyn ClientHost) {
-    let ctrl = ctrl(host);
+    let ctrl = crate::glue::keys::ctrl(host);
     let view = view(host);
     let hit = host.raycast(75.0).map(|hit| {
         let at = [hit.x, hit.y, hit.z];
@@ -524,7 +519,7 @@ pub(super) fn input_key(host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>
 /// `mouseScrolled`: the focused overlay cycles; with Ctrl the tool takes the wheel.
 pub(super) fn mouse_scrolling(host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
     let delta = event.scroll[1];
-    let ctrl = ctrl(&*host);
+    let ctrl = crate::glue::keys::ctrl(&*host);
     let taken = HANDLER.with_borrow_mut(|h| {
         if !h.active {
             return false;

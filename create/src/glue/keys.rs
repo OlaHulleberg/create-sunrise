@@ -2,6 +2,11 @@
 
 use crate::platform::{ClientHost, MappingError, Text};
 
+/// `AllKeys.ctrlDown`.
+pub fn ctrl(host: &dyn ClientHost) -> bool {
+    host.is_key_down("key.keyboard.left.control") || host.modifiers().control()
+}
+
 /// `KeyMapping.isDown` of vanilla's mapping `name`.
 pub fn down(host: &dyn ClientHost, name: &str) -> bool {
     host.vanilla_key_mapping(name)

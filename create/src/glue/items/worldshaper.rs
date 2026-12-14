@@ -13,17 +13,18 @@ use super::super::states;
 use super::worldshaper_screen::{self as screen, Configure};
 use super::{Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
 use crate::glue::names::Named as _;
+use crate::glue::outline::{Lines, cluster_faces};
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::pipelines::Textured;
 use crate::platform::{
     BlockFace, BlockState, ClientHost, ClipBlock, ClipFluid, ClipOutcome, CollisionContext, Hand,
-    Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LevelRef,
-    PipelineQuad, PlayerRef, ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag,
-    UseItemEvent, UseOnEvent, WorldDepth, WorldLine,
+    Host, HostBlockStates, HostSide, InteractionResult, ItemPart, ItemStack, LevelRef, PlayerRef,
+    ServerHost, SoundSource, SubmitCustomGeometryEvent, SupportType, Tag, UseItemEvent, UseOnEvent,
 };
 use create_engine::kinetics::Dir;
+use create_engine::outline::{Cluster, cluster};
 use create_engine::worldshaper as ws;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 pub(super) struct Shaper;
 
@@ -493,18 +494,18 @@ impl ws::Ground for Ground<'_> {
 
 thread_local! {
     /// `WorldshaperRenderHandler.renderedPositions`, gathered each client tick.
-    static OUTLINED: std::cell::RefCell<Vec<[i32; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OUTLINED: std::cell::RefCell<Cluster> = std::cell::RefCell::default();
 }
 
 pub(super) fn reset() {
-    OUTLINED.with_borrow_mut(Vec::clear);
+    OUTLINED.take();
 }
 
 /// `WorldshaperRenderHandler.gatherSelectedBlocks`: the worldshaper in the main hand, else the
 /// off hand, outlines what its use would reach from the block looked at within 128 blocks.
 pub(super) fn tick(host: &dyn ClientHost) {
     let found = outlined(host).unwrap_or_default();
-    OUTLINED.with_borrow_mut(|o| *o = found);
+    OUTLINED.set(cluster(found));
 }
 
 fn outlined(host: &dyn ClientHost) -> Option<Vec<[i32; 3]>> {
@@ -529,129 +530,19 @@ fn outlined(host: &dyn ClientHost) -> Option<Vec<[i32; 3]>> {
     ))
 }
 
-/// `Outliner.showCluster(..).colored(0xbfbfbf).lineWidth(1 / 32f)`: the outer edges of the
-/// blocks' union (its outer faces are `submit_custom_geometry`'s).
+/// `Outliner.showCluster(..).colored(0xbfbfbf).lineWidth(1 / 32f)`.
 pub(super) fn prepare_render_buffers(event: &mut crate::platform::PrepareRenderBuffersEvent<'_>) {
-    let lines = OUTLINED.with_borrow(|cells| {
-        if cells.is_empty() {
-            return Vec::new();
-        }
-        cluster(cells).0
-    });
-    crate::glue::subsystem::prepare_lines(event, &lines);
+    let mut lines = Lines::default();
+    OUTLINED.with_borrow(|c| lines.cluster(c, 1.0 / 32.0, OUTLINE, 1.0));
+    lines.prepare(event);
 }
 
-/// The blocks' union's outer faces (`Outliner.showCluster`), textured.
+/// `withFaceTexture(AllSpecialTextures.CHECKERED)`.
 pub(super) fn submit_custom_geometry(
     host: &dyn ClientHost,
     event: &mut SubmitCustomGeometryEvent<'_>,
 ) {
-    OUTLINED.with_borrow(|cells| {
-        if cells.is_empty() {
-            return;
-        }
-        let (_, faces, uvs) = cluster(cells);
-        // `withFaceTexture(AllSpecialTextures.CHECKERED)`: each face the checkerboard from the
-        // block atlas, in the outline's colour; without the pipeline the edges alone.
-        if let Some(p) = crate::glue::pipelines::resolve(host, Textured::Checkered) {
-            let faces: Vec<PipelineQuad> = faces
-                .iter()
-                .zip(&uvs)
-                .map(|(q, uv)| PipelineQuad::new(*q, *uv, OUTLINE))
-                .collect();
-            let _ = event.draw.pipeline_quads(p, &faces);
-        }
-    });
+    OUTLINED.with_borrow(|c| cluster_faces(host, event, c, Textured::Checkered, OUTLINE, 1.0));
 }
 
-const OUTLINE: u32 = 0xFFBF_BFBF;
-
-/// `BlockClusterOutline.loadFaceData`: each face's first corner (the texture's `(0, 0)`), in
-/// `Dir::ALL`'s order (down, up, north, south, west, east).
-const FIRST_CORNER: [[i32; 3]; 6] = [
-    [0, 0, 1],
-    [0, 1, 0],
-    [1, 1, 0],
-    [0, 1, 1],
-    [0, 1, 0],
-    [1, 1, 1],
-];
-
-/// A face's four corners.
-type Corners = [[f64; 3]; 4];
-
-/// The faces between a member and a non-member, and the edges of those faces that don't run on
-/// into a flat continuation of the same face; each face's corners with their texture
-/// coordinates (`(0, 0)` at the face's first corner).
-pub(crate) fn cluster(cells: &[[i32; 3]]) -> (Vec<WorldLine>, Vec<Corners>, Vec<[[f32; 2]; 4]>) {
-    let set: HashSet<[i32; 3]> = cells.iter().copied().collect();
-    let add = |a: [i32; 3], b: [i32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-    let exposed = |p: [i32; 3], d: Dir| set.contains(&p) && !set.contains(&add(p, d.offset()));
-    let mut lines = Vec::new();
-    let mut faces = Vec::new();
-    let mut uvs = Vec::new();
-    for &p in &set {
-        for d in Dir::ALL {
-            if !exposed(p, d) {
-                continue;
-            }
-            let n = d.offset();
-            let axis = d.axis() as usize;
-            let (u, v) = match axis {
-                0 => (1, 2),
-                1 => (0, 2),
-                _ => (0, 1),
-            };
-            // The face's plane, 1/128 outside the block (`bufferBlockFace`).
-            let plane = f64::from(p[axis])
-                + if n[axis] > 0 { 1.0 } else { 0.0 }
-                + f64::from(n[axis]) / 128.0;
-            let corner = |a: i32, b: i32| {
-                let mut c = [0.0; 3];
-                c[axis] = plane;
-                c[u] = f64::from(p[u] + a);
-                c[v] = f64::from(p[v] + b);
-                c
-            };
-            // `BlockClusterOutline.bufferBlockFace` with the checkerboard: its `(0, 0)` at the
-            // face's first corner, its `(1, 1)` at the opposite one.
-            let first = FIRST_CORNER[d as usize];
-            let (fu, fv) = (first[u], first[v]);
-            let ends = [(0, 0), (1, 0), (1, 1), (0, 1)];
-            faces.push(ends.map(|(a, b)| corner(a, b)));
-            uvs.push(ends.map(|(a, b)| [(a - fu).abs() as f32, (b - fv).abs() as f32]));
-            // Each edge: (step to the neighbour across it, its two ends).
-            for (step, a, b) in [
-                ((u, -1), corner(0, 0), corner(0, 1)),
-                ((u, 1), corner(1, 0), corner(1, 1)),
-                ((v, -1), corner(0, 0), corner(1, 0)),
-                ((v, 1), corner(0, 1), corner(1, 1)),
-            ] {
-                let mut o = [0; 3];
-                o[step.0] = step.1;
-                let beside = add(p, o);
-                // The same face going on flat: no edge there.
-                if exposed(beside, d) {
-                    continue;
-                }
-                lines.push(WorldLine::new(a, b, OUTLINE, 1.5, WorldDepth::Tested));
-            }
-        }
-    }
-    (lines, faces, uvs)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_cluster_outlines_its_outer_edges_once_per_face() {
-        // One block: 6 faces, 4 edges each.
-        let (lines, faces, uvs) = super::cluster(&[[0, 0, 0]]);
-        assert_eq!((lines.len(), faces.len(), uvs.len()), (24, 6, 6));
-        // Two side by side: 10 faces; the shared face's edges are gone from the four faces
-        // that run on, which keep 3 edges each.
-        let (lines, faces, _) = super::cluster(&[[0, 0, 0], [1, 0, 0]]);
-        assert_eq!(faces.len(), 10);
-        assert_eq!(lines.len(), 2 * 4 + 8 * 3);
-    }
-}
+const OUTLINE: u32 = 0xBF_BFBF;
