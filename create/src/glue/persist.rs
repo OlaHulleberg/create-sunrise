@@ -60,6 +60,12 @@ pub fn mark_pos_unsaved(dim: usize, pos: [i32; 3]) {
     mark_unsaved(dim, [pos[0] >> 4, pos[2] >> 4]);
 }
 
+/// Whether the column holding `pos` is marked.
+#[cfg(test)]
+pub fn marked(dim: usize, pos: [i32; 3]) -> bool {
+    UNSAVED.with_borrow(|u| u.contains(&(dim, [pos[0] >> 4, pos[2] >> 4])))
+}
+
 /// Forgets every mark (the world closed).
 pub fn clear() {
     UNSAVED.with_borrow_mut(BTreeSet::clear);

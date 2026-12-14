@@ -537,8 +537,9 @@ impl Run {
                     continue;
                 }
                 create_engine::world::EntityTurn::Crafter(_) => continue,
-                // The glue's `assembly_turn`: no contraption moves here.
-                create_engine::world::EntityTurn::Assembly(_) => continue,
+                // The glue's `anchor_turn` and `assembler_turn`: no contraption moves here.
+                create_engine::world::EntityTurn::Anchor(_)
+                | create_engine::world::EntityTurn::CartAssembler(_) => continue,
                 // The glue's `basin_turn` (`BasinBlockEntity.tick`: lazy tick, the spout's
                 // hand-off, then the change of contents, at the basin's own turn).
                 create_engine::world::EntityTurn::Basin(p) => {

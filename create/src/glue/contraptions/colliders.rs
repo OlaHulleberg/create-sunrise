@@ -360,14 +360,16 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
             .to_world(o.map(|v| f64::from(v) + 0.5))
             .map(|v| v.floor() as i32)
     });
-    let Some((carrier, frame)) = PLACED.with_borrow(|m| {
+    // Where it stands, and where it stood a tick before: one turned round goes back to a whole
+    // offset at once (`LinearActuatorBlockEntity.onSpeedChanged`), from under its riders.
+    let Some((carrier, frames)) = PLACED.with_borrow(|m| {
         let p = m.get(&(lv.dim, owner))?;
-        let frame = Frame {
-            at: p.at,
-            rotation: p.rotation.map(f64::from),
+        let frame = |(at, rotation): ([f64; 3], [f32; 4])| Frame {
+            at,
+            rotation: rotation.map(f64::from),
             shift: p.shift,
         };
-        Some((p.entity, frame))
+        Some((p.entity, [frame((p.at, p.rotation)), frame(p.before)]))
     }) else {
         return;
     };
@@ -380,8 +382,8 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
         .map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
         .collect();
     let reach = boxes.iter().flatten().fold(0.0_f64, |r, v| r.max(v.abs())) * 3.0_f64.sqrt() + 2.0;
-    let lo = frame.at.map(|v| v - reach);
-    let hi = frame.at.map(|v| v + reach);
+    let lo = frames[0].at.map(|v| v - reach);
+    let hi = frames[0].at.map(|v| v + reach);
     let around = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
     let carriers: Vec<u32> = CARRIERS.with_borrow(|c| c.keys().copied().collect());
     for e in around {
@@ -392,7 +394,10 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
             continue;
         };
         let body = [min[0], min[1], min[2], max[0], max[1], max[2]];
-        if let Some(to) = collider::placed_rider(&boxes, frame, body, &placed) {
+        let onto = frames
+            .iter()
+            .find_map(|f| collider::placed_rider(&boxes, *f, body, &placed));
+        if let Some(to) = onto {
             e.teleport_to(&mut *lv.host, to, None);
         }
     }

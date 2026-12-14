@@ -158,7 +158,11 @@ const STRUCTURES: [(&str, &str); 3] = [
 const CONTACTS: [(&str, &str); 1] = [("create_contacts", "ElevatorContact")];
 /// The packed column arrays (x, y, z, value) an older version kept, and their block entity keys.
 const PACKED: [(&str, &str); 2] = [("modes", CARRIED_OPTION), ("chassis", CARRIED_RANGE)];
-const SAVED_KEYS: [&str; 6] = [
+/// `assembleNextTick` of an anchor saved before its next turn: Create doesn't write it, and the
+/// machine would stay as it is until its speed changes again.
+const ASSEMBLE: &str = "AssembleNextTick";
+const SAVED_KEYS: [&str; 7] = [
+    ASSEMBLE,
     STRUCTURES[0].1,
     STRUCTURES[1].1,
     STRUCTURES[2].1,
@@ -224,7 +228,10 @@ impl Subsystem for Contraptions {
         }
     }
 
-    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        if tag.contains_key(&ASSEMBLE.into()) {
+            with_world(|w| w.dims[lv.dim].request_assembly(block, pos));
+        }
         let mut data = super::entity_data::join(tag, pos, "pos", &STRUCTURES);
         for (list, key) in PACKED {
             if let Some(crate::platform::Tag::Int(v)) = tag.get(&key.into()) {
@@ -240,6 +247,34 @@ impl Subsystem for Contraptions {
         if !contacts.is_empty() {
             lifts::contacts_load(lv, &contacts);
         }
+    }
+
+    /// Where a moving piston, rope pulley or elevator is now, and what is left of its sequenced
+    /// limit (the rest of its record is published now and then while it moves), and whether an
+    /// anchor still has to answer `assembleNextTick`.
+    fn live_fields(
+        &self,
+        dim: usize,
+        _now: i64,
+        pos: [i32; 3],
+        block: Block,
+        fields: &mut Compound,
+    ) {
+        let due = with_world(|w| w.dims[dim].assembles_next_tick(block, pos)) == Some(true);
+        super::put_or_remove(
+            fields,
+            ASSEMBLE,
+            due.then_some(crate::platform::Tag::Byte(1)),
+        );
+        let mut patch = |key: &str, live: fn(usize, [i32; 3], &mut Compound)| {
+            if let Some(crate::platform::Tag::List(l)) = fields.get_mut(&key.into())
+                && let [crate::platform::Tag::Compound(c)] = &mut l[..]
+            {
+                live(dim, pos, c);
+            }
+        };
+        patch(STRUCTURES[1].1, bearings::live_piston);
+        patch(STRUCTURES[2].1, lifts::live_lift);
     }
 
     fn saved_keys(&self, _block: Block) -> &'static [&'static str] {
@@ -310,12 +345,13 @@ impl Subsystem for Contraptions {
     }
 
     /// Before the kinetic solve, in this order: mechanical bearings and their actors,
-    /// gantries, windmills, stickers, pistons, mounted blocks, then clocks, pulleys and
-    /// elevators. Their assemblies and stops wait for their own turns in logistics'
-    /// block-entity walk ([`assembly_turn`]).
+    /// gantries, windmills, stickers, pistons' actors, mounted blocks, then pulleys' actors and
+    /// elevators, as Create's contraption entities tick before its block entities. Assemblies
+    /// and stops, and the movement of bearings, pistons, pulleys and clocks, are the anchors'
+    /// own turns in logistics' block-entity walk ([`anchor_turn`]).
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         actors::settle_arriving_tanks(lv);
-        bearings::tick_bearings(lv);
+        actors::stop_turned(lv);
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
         bearings::gantry_carriages_survive(lv);
@@ -463,24 +499,27 @@ impl Subsystem for Contraptions {
 // ---------------------------------------------------------------------------------------------
 // Value boxes
 
-/// The anchor at `pos` at its turn in the block-entity walk, answering its `assembleNextTick`
-/// inside its own tick as Create does ([`create_engine::world::EntityTurn::Assembly`]).
-pub fn assembly_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+/// The anchor at `pos` at its turn in the block-entity walk
+/// ([`create_engine::world::EntityTurn::Anchor`]): as Create's `tick` does, it answers its
+/// `assembleNextTick` or else moves on.
+pub fn anchor_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(block) = lv.create_block(pos) else {
         return;
     };
-    if with_world(|w| w.dims[dim].answer_assembly(block, pos)) != Some(true) {
-        return;
-    }
-    match block {
-        Block::MechanicalPiston | Block::StickyMechanicalPiston => bearings::piston_turn(lv, pos),
-        Block::MechanicalBearing => bearings::bearing_turn(lv, pos),
-        Block::WindmillBearing => bearings::windmill_turn(lv, pos),
-        Block::GantryCarriage => bearings::gantry_turn(lv, pos),
-        Block::ClockworkBearing => lifts::clock_turn(lv, pos),
-        Block::RopePulley => lifts::pulley_turn(lv, pos),
-        Block::ElevatorPulley => lifts::elevator_turn(lv, pos),
+    let flagged = with_world(|w| w.dims[dim].answer_assembly(block, pos)) == Some(true);
+    match (block, flagged) {
+        (Block::MechanicalPiston | Block::StickyMechanicalPiston, _) => {
+            bearings::piston_turn(lv, pos, flagged);
+        }
+        (Block::MechanicalBearing, true) => bearings::bearing_turn(lv, pos),
+        (Block::WindmillBearing, true) => bearings::windmill_turn(lv, pos),
+        (Block::GantryCarriage, true) => bearings::gantry_turn(lv, pos),
+        (Block::ClockworkBearing, true) => lifts::clock_turn(lv, pos),
+        (Block::ClockworkBearing, false) => lifts::turn_hands(lv, pos),
+        (Block::RopePulley, true) => lifts::pulley_turn(lv, pos),
+        (Block::RopePulley, false) => lifts::move_pulley(lv, pos),
+        (Block::ElevatorPulley, true) => lifts::elevator_turn(lv, pos),
         _ => {}
     }
 }
@@ -503,20 +542,16 @@ const SEQUENCED_LIMIT: &str = "SequencedLimit";
 
 /// What is left of a sequenced limit, into a saved structure's compound.
 fn limit_to_nbt(c: &mut Compound, limit: Option<f32>) {
-    if let Some(l) = limit {
-        c.insert(
-            SEQUENCED_LIMIT.into(),
-            crate::platform::Tag::Float(l.max(0.0).to_bits()),
-        );
-    }
+    let limit = limit.map(|l| crate::platform::Tag::Float(l.max(0.0).to_bits()));
+    super::put_or_remove(c, SEQUENCED_LIMIT, limit);
 }
 
-/// A saved structure's sequenced limit at `pos`; one there is kept by its next speed change
-/// (`CreateWorld::keeps_loaded_limit`).
-fn limit_from_nbt(dim: usize, pos: [i32; 3], c: &Compound) -> Option<f32> {
-    let limit = saved_limit(c)?;
-    with_world(|w| w.limit_loaded(dim, pos));
-    Some(limit)
+/// The anchor at `pos` moved its structure by a sequenced limit: marked for its chunk's next save
+/// each tick, as the gearshift turning it is, so both are saved as of the same tick.
+fn limited_move(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+        let _ = entity.set_changed(&mut *lv.host);
+    }
 }
 
 /// A saved structure's sequenced limit, as [`limit_to_nbt`] wrote it. A limit below 0 is no
@@ -531,9 +566,9 @@ fn saved_limit(c: &Compound) -> Option<f32> {
     }
 }
 
-/// Whether the kinetic part at `pos` (a bearing, piston, pulley or gantry shaft) was just placed
-/// or loaded and has no speed until its network's first solve: a structure it holds waits for
-/// it (Create's block entity loads with its speed, and goes on).
+/// Whether the gantry shaft at `pos` was just placed or loaded and has no speed until its
+/// network's first solve: a gantry on it waits for it (Create's block entity loads with its
+/// speed, and goes on).
 fn unsolved(dim: usize, pos: [i32; 3]) -> bool {
     with_world(|w| w.dims[dim].kinetics.unsolved(pos)).unwrap_or(false)
 }

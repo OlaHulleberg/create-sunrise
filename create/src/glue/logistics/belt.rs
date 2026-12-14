@@ -884,8 +884,8 @@ fn flush_belt_drops(lv: &mut ServerLevel<'_>) {
 
 /// The level's block entities in `Level.blockEntityTickers` order, each at its turn after its
 /// `KineticBlockEntity.tick` ([`create_engine::world::BlockEntityTicks`]): pipes, tanks, spouts,
-/// drains, depots, ejectors, tunnels, funnels, belts, the processing machines and the
-/// contraption anchors' assemblies, each applied before the next entity's turn
+/// drains, depots, ejectors, tunnels, funnels, belts, the processing machines, the
+/// contraption anchors and the cart assemblers, each applied before the next entity's turn
 /// (`BeltBlockEntity.tick`, `DepotBehaviour.tick`), including empty inventories' direction
 /// updates.
 pub fn tick_transport(lv: &mut ServerLevel<'_>) {
@@ -996,8 +996,12 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                 crate::glue::processing::crafter_turn(lv, p);
                 continue;
             }
-            create_engine::world::EntityTurn::Assembly(p) => {
-                crate::glue::contraptions::assembly_turn(lv, p);
+            create_engine::world::EntityTurn::Anchor(p) => {
+                crate::glue::contraptions::anchor_turn(lv, p);
+                continue;
+            }
+            create_engine::world::EntityTurn::CartAssembler(p) => {
+                crate::glue::trains::assembler_turn(lv, p);
                 continue;
             }
             create_engine::world::EntityTurn::Belt(c) => c,

@@ -912,6 +912,30 @@ impl Actor {
         self.timer = 0;
         self.stall = false;
     }
+
+    /// `Contraption.stop` for this actor: its `stopMoving`, then its context forgets where it was
+    /// and how it moved, so it works on nothing until it moves again. A block breaker and a
+    /// deployer leave what they were breaking, a contact the one it powered; an interface keeps
+    /// its connection (`PortableStorageInterfaceMovement.stopMoving` does nothing).
+    pub fn stop(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(b) = self.breaking.take() {
+            effects.push(Effect::Crack(b.pos, -1));
+            self.stall = false;
+        }
+        match self.kind {
+            Kind::Deployer => self.stall = false,
+            Kind::Contact => {
+                if let Some(last) = self.reference.take() {
+                    effects.push(Effect::ContactLeft(last));
+                }
+            }
+            _ => {}
+        }
+        self.position = None;
+        self.motion = [0.0; 3];
+        self.relative_motion = [0.0; 3];
+        self.turns = NO_TURNS;
+    }
 }
 
 /// A plant as the harvester reads it.
@@ -2098,5 +2122,47 @@ mod tests {
             &mut effects,
         );
         assert_eq!(effects.len(), 2);
+    }
+
+    /// `Contraption.stop`: the context forgets where it was and how it moved. A breaker leaves its
+    /// block and works on none until it moves again; an interface keeps its connection.
+    #[test]
+    fn a_stopped_structures_actors_work_on_nothing_until_it_moves() {
+        let world = World(HashMap::from([([1, 0, 0], (1.5, false))]));
+        let mut a = Actor::new([0, 0, 0], Kind::Drill, Dir::East, -1);
+        let mut effects = Vec::new();
+        let mut tick = |a: &mut Actor, x: f64| {
+            let at = [x, 0.5, 0.5];
+            let stall = a.tick(at, Dir::East, CONTROLLED_LOWER, &world, &mut effects);
+            (stall, std::mem::take(&mut effects))
+        };
+        tick(&mut a, 0.9);
+        assert!(tick(&mut a, 1.0).0);
+        let mut stopped = Vec::new();
+        a.stop(&mut stopped);
+        assert_eq!(stopped, [Effect::Crack([1, 0, 0], -1)]);
+        assert_eq!((a.breaking, a.stall, a.position), (None, false, None));
+        assert_eq!((a.motion, a.relative_motion), ([0.0; 3], [0.0; 3]));
+        for _ in 0..300 {
+            assert_eq!(tick(&mut a, 1.0), (false, vec![]));
+        }
+        // Moving on inside the block visits nothing new; reaching it again does.
+        assert!(!tick(&mut a, 1.1).0);
+        assert!(!tick(&mut a, 0.9).0);
+        assert!(tick(&mut a, 1.0).0);
+
+        let mut held = Actor::new([0, 0, 0], Kind::Interface { fluid: false }, Dir::East, -1);
+        held.interface.working = Some([1, 0, 0]);
+        held.stall = true;
+        let mut contact = Actor::new([0, 0, 0], Kind::Contact, Dir::East, -1);
+        contact.reference = Some([2, 0, 0]);
+        let mut effects = Vec::new();
+        held.stop(&mut effects);
+        contact.stop(&mut effects);
+        assert_eq!(
+            (held.interface.working, held.stall),
+            (Some([1, 0, 0]), true)
+        );
+        assert_eq!(effects, [Effect::ContactLeft([2, 0, 0])]);
     }
 }

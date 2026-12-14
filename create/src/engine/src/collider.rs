@@ -333,6 +333,16 @@ mod tests {
         // Seen half a tick behind, sunk into the plank, it still stands on top.
         let to = placed_rider(&boxes, frame, body(152.6), &placed).unwrap();
         assert!(close(to, [6.5, 154.0 + 1.0 / 16.0, 6.5]));
+        // Turned round just short of a block (`whole_offset`), the plank is back 15/16 at once: the
+        // body stands where the plank was a tick before.
+        let before = Frame {
+            at: [at[0], at[1] - 15.0 / 16.0, at[2]],
+            ..frame
+        };
+        let left = body(152.875 - 15.0 / 16.0);
+        assert_eq!(placed_rider(&boxes, frame, left, &placed), None);
+        let to = placed_rider(&boxes, before, left, &placed).unwrap();
+        assert!(close(to, [6.5, 154.0 + 1.0 / 16.0, 6.5]));
         // Beside the plank, or well above it, it is left where it is.
         let beside = [7.5, 152.875, 6.2, 8.1, 154.675, 6.8];
         assert_eq!(placed_rider(&boxes, frame, beside, &placed), None);
