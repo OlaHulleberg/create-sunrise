@@ -4,7 +4,7 @@
 use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
 use super::controls::Manual;
 use super::dimensional::Dimensional;
-use super::geometry::{mid, sub};
+use super::geometry::sub;
 use super::motion::Sent;
 use super::motion::yaw_pitch;
 use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
@@ -32,6 +32,15 @@ pub struct Placed {
     pub at: Vec3,
 }
 
+/// Where a wheel stands: on the track, and a block over it (`TravellingPoint.getPosition`); the
+/// level it is in, and whether it is on a portal's link.
+pub(super) struct Wheel {
+    pub at: Vec3,
+    pub lifted: Vec3,
+    pub dim: usize,
+    pub crossing: bool,
+}
+
 /// A train's motion: its wheel points (two per bogey, the front bogey's first, all facing its
 /// front), its bogeys and carriages and the spacing between carriages (`carriageSpacing`), its
 /// speed (blocks a tick, positive toward its front), where it is going and the station it
@@ -55,7 +64,8 @@ pub struct Train {
     /// them (`reservedSignalBlocks`).
     pub reserved: Vec<Place>,
     /// The points by their nodes, to find them on a graph built anew; `bound` while `points`
-    /// are on the current graph.
+    /// are on the current graph. Off it (`graph` null) the train stands where `placed` has it,
+    /// and `points` are the wheels still over track.
     pub placed: Vec<Placed>,
     pub bound: bool,
     /// A carriage's actor holds it (`Carriage.stalled`, set by its contraption's actors each
@@ -171,13 +181,11 @@ impl Train {
             .collect();
     }
 
-    /// Finds the points on `net` again: on the edge between the same nodes, else at the same
-    /// place in the world. Its path is found again by the caller.
+    /// Finds the points on `net` again (`reattachToTracks`): on the edge between the same nodes,
+    /// else at the same place in the world, all on track that joins. Its path is found again by
+    /// the caller. Not found, it stands where it is (`detachFromTracks`) until it can be.
     pub fn bind(&mut self, net: &Network) -> bool {
         let g = &net.graph;
-        // A train that lost the track and found it again has migrated (`Train.migrate`); one with
-        // no points yet was just loaded.
-        let migrating = !self.bound && !self.points.is_empty();
         let mut points = Vec::with_capacity(self.placed.len());
         for p in &self.placed {
             let same = net.nodes.get(&p.from).and_then(|&a| {
@@ -199,25 +207,56 @@ impl Train {
                     sub(key_position(p.to.key), key_position(p.from.key)),
                 ),
             };
-            match point {
-                Some(q) => points.push(q),
-                None => {
-                    self.bound = false;
-                    return false;
-                }
-            }
+            points.extend(point);
         }
         self.points = points;
-        self.bound = !self.points.is_empty() && self.points.len() == self.bogeys.len() * 2;
-        if self.bound {
-            // A successful migration puts a train back on its graph (`derailed = false`); a
-            // crashed one has none to migrate to.
-            if migrating && !self.crashed {
-                self.derailed = false;
-            }
+        let found = !self.points.is_empty()
+            && self.points.len() == self.bogeys.len() * 2
+            && g.joins(&self.points);
+        if self.bound && !found {
+            self.nav = None;
+            self.manual = None;
+            self.reserved.clear();
+            // Back on track it is derailed no more (`reattachToTracks`), but for a crashed one,
+            // which has no graph to go back to.
+            self.derailed = self.crashed;
+        }
+        self.bound = found;
+        if found || self.placed.len() == self.bogeys.len() * 2 {
             self.manage(g);
         }
-        self.bound
+        found
+    }
+
+    /// Off the track: derailed, or the track under it is gone.
+    pub fn off_track(&self) -> bool {
+        self.derailed || !self.bound
+    }
+
+    /// The speed it really moves at: off the track it stands, whatever `speed` it has left.
+    pub fn running_speed(&self) -> f64 {
+        if self.off_track() { 0.0 } else { self.speed }
+    }
+
+    /// Wheel `i` in the world.
+    pub(super) fn wheel(&self, g: &Graph, i: usize) -> Wheel {
+        if self.bound {
+            let p = self.points[i];
+            Wheel {
+                at: p.at(g),
+                lifted: p.lifted(g),
+                dim: p.dim(g),
+                crossing: g.edges[p.edge].interdimensional,
+            }
+        } else {
+            let p = self.placed[i];
+            Wheel {
+                at: p.at,
+                lifted: [p.at[0], p.at[1] + 1.0, p.at[2]],
+                dim: p.from.dim,
+                crossing: p.from.dim != p.to.dim,
+            }
+        }
     }
 
     /// The leading point the way it moves (`forward`: toward its front), facing that way.
@@ -258,7 +297,7 @@ impl Train {
         self.nav = None;
         self.manual = None;
         self.reserved.clear();
-        if self.derailed {
+        if self.off_track() {
             return;
         }
         self.speed = -self.speed.clamp(-0.5, 0.5);
@@ -399,7 +438,7 @@ impl Train {
         for d in self.presence.iter_mut().flatten() {
             d.range_changed = false;
         }
-        if !self.bound || self.derailed {
+        if self.off_track() {
             return Run::Still;
         }
         // `Train.tick`: a stalled carriage holds the train where it is, its speed kept for when
@@ -643,15 +682,10 @@ impl TrainOnTrack {
 
     /// Where its first carriage is (its leading bogey's anchor).
     pub fn position(&self, net: &Network) -> Vec3 {
-        if self.train.bound {
-            self.train.carriage_pose(&net.graph, 0).0
+        if self.train.bound || self.train.placed.len() > 1 {
+            self.train.anchor(&net.graph, 0)
         } else {
-            let p = &self.train.placed;
-            match (p.first(), p.get(1)) {
-                (Some(a), Some(b)) => mid(a.at, b.at),
-                (Some(a), None) => a.at,
-                _ => [0.0; 3],
-            }
+            [0.0; 3]
         }
     }
 

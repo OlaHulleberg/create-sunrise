@@ -360,12 +360,12 @@ fn inverted(host: &dyn Host, state: BlockState, heading: [i32; 2]) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Server
 
-/// A carriage's pose in level `dim` (`Carriage`'s entity there): its frame, from the train on
-/// the graph; none while it is not in `dim`.
+/// A carriage's pose in level `dim` (`Carriage`'s entity there): its frame, none
+/// while it is not in `dim`.
 fn frame(dim: usize, train: u32, car: u16) -> Option<Frame> {
     with_world(|w| {
         let r = &w.railway;
-        let t = r.trains.iter().find(|t| t.id == train && t.train.bound)?;
+        let t = r.trains.iter().find(|t| t.id == train)?;
         let (pivot, front) = t
             .train
             .level_pose(&r.net.graph, usize::from(car), dim, t.heading)?;
@@ -582,7 +582,10 @@ pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: 
     // `handleSpecialInteractions`: the wrench picks the train to move (`carriageWrenched`).
     if wrench {
         if let Some(p) = host.player(player) {
-            super::relocate::wrenched(host, dim, p, at.train, f.pivot);
+            // `relocatingOrigin`: the block clicked.
+            let middle = std::array::from_fn(|i| f64::from(at.local[i]) + 0.5);
+            let origin = f.to_world(middle).map(|v| v.floor() + 0.5);
+            super::relocate::wrenched(host, dim, p, at.train, origin);
         }
         return;
     }

@@ -4,6 +4,7 @@
 
 use crate::glue::world::{level_id, level_index};
 use crate::platform::{Compound, Host, Tag};
+use create_engine::graph::NodeAt;
 use create_engine::network::{NodeKey, Place, SignalType, Target};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Runtime, Schedule, Stack, State, TimeUnit,
@@ -11,7 +12,8 @@ use create_engine::schedule::{
 use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
 use create_engine::trains::{
-    BogeySize, CarriageShape, Nav, Placed, SavedMotion, SavedStation, Train, TrainOnTrack,
+    BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion, SavedStation, Train,
+    TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
 
@@ -49,7 +51,22 @@ pub fn trains_to_nbt(
                         None => -1,
                     });
                 }
+                // `Pivot` of each `DimensionalCarriageEntity`: the carriage, the level and the
+                // portal's node it crosses by there.
+                let mut pivots = Vec::new();
+                for (car, d) in (0..)
+                    .zip(&t.train.presence)
+                    .flat_map(|(car, l)| l.iter().map(move |d| (car, d)))
+                {
+                    if let Some(pivot) = d.pivot {
+                        pivots.extend([car, palette.index(d.dim)?]);
+                        pivots.extend(pivot.at.map(f));
+                    }
+                }
                 let mut c = Compound::new();
+                if !pivots.is_empty() {
+                    c.insert("pivots".into(), Tag::IntArray(pivots));
+                }
                 c.insert(
                     "points".into(),
                     Tag::IntArray(
@@ -597,6 +614,19 @@ pub fn trains_from_nbt(
             {
                 return None;
             }
+            let mut presence = vec![Vec::new(); carriages.len()];
+            if placed.len() == b.len() * 2 {
+                for v in ints(c, "pivots").map_or(&[][..], |v| v).as_chunks::<5>().0 {
+                    let (Some(car), Some(&dim)) = (
+                        presence.get_mut(v[0] as usize),
+                        usize::try_from(v[1]).ok().and_then(|i| palette.get(i)),
+                    ) else {
+                        continue;
+                    };
+                    let at = [f(v[2]), f(v[3]), f(v[4])];
+                    car.push(Dimensional::across(dim, Some(NodeAt { dim, at })));
+                }
+            }
             let cars: Vec<Vec<([i32; 3], u32)>> = cars
                 .iter()
                 .map(|car| {
@@ -723,7 +753,7 @@ pub fn trains_from_nbt(
                     // derailment did before stress derailments.
                     crashed: derailed && !matches!(c.get(&"crashed".into()), Some(Tag::Byte(0))),
                     backwards: false,
-                    presence: Vec::new(),
+                    presence,
                 },
                 cars,
                 heading: m.heading,
@@ -1143,11 +1173,14 @@ mod tests {
     use super::{trains_from_nbt, trains_to_nbt};
     use crate::glue::world::with_test_world;
     use crate::platform::{Compound, Tag};
+    use create_engine::graph::NodeAt;
     use create_engine::network::{NodeKey, Place};
     use create_engine::schedule::Runtime;
     use create_engine::schedule::{Condition, Entry, Instruction, Schedule, TimeUnit};
     use create_engine::track_curves::Saved;
-    use create_engine::trains::{BogeySize, CarriageShape, Placed, Train, TrainOnTrack};
+    use create_engine::trains::{
+        BogeySize, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
+    };
 
     /// A one-bogey train whose two placed points are in levels `at[0]` and `at[1]`.
     fn train(at: [usize; 2], station: Option<Place>) -> TrainOnTrack {
@@ -1548,5 +1581,30 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].numbers(), s.numbers());
         assert!(back[0].girder);
+    }
+
+    #[test]
+    fn the_portal_a_carriage_crosses_by_reads_back() {
+        isolated_assembly(
+            "glue::trains::saved::tests::the_portal_a_carriage_crosses_by_reads_back",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let mut t = train([0, 1], None);
+                    let nodes = [(0, [41.0, 64.0, 0.5]), (1, [99.0, 64.0, 0.5])];
+                    t.train.presence = vec![
+                        nodes
+                            .map(|(dim, at)| Dimensional::across(dim, Some(NodeAt { dim, at })))
+                            .to_vec(),
+                    ];
+                    let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));
+                    assert_eq!(read[0].0.train.presence, t.train.presence);
+                    let whole = train([0, 0], None);
+                    let read = trains_from_nbt(&*lv.host, 0, &saved(&whole, &*lv.host));
+                    assert!(read[0].0.train.presence.iter().all(Vec::is_empty));
+                });
+            },
+        );
     }
 }

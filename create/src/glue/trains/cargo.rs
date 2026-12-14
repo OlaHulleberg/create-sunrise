@@ -263,7 +263,7 @@ pub fn tick_interfaces(lv: &mut ServerLevel<'_>) {
         let r = &w.railway;
         let mut out = Vec::new();
         for t in r.present_in(dim) {
-            if t.train.speed.abs() > 0.25 {
+            if t.train.running_speed().abs() > 0.25 {
                 continue;
             }
             for (c, car) in t.cars.iter().enumerate() {

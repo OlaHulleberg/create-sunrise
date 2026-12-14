@@ -285,11 +285,12 @@ fn carried(lv: &ServerLevel<'_>, at: Target) -> Option<[f64; 3]> {
 /// its entry goes, as Create's does whether or not it loaded. A player sits down when online, else waits for them to join. A rider saved by UUID
 /// alone (an older save) is found by it anywhere in the level; its entry goes once the
 /// carriage has been back `GRACE_TICKS` ticks without it. Those of a train gone are forgotten.
+/// Whichever level shows the seat has its rider: a train can stand in two.
 fn seat_pending(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let waiting: Vec<Seat> = SEATS.with_borrow(|s| {
         s.iter()
-            .filter(|s| s.dim == dim && s.state == State::Pending)
+            .filter(|s| s.state == State::Pending)
             .cloned()
             .collect()
     });
@@ -517,10 +518,7 @@ pub fn is_seat(host: &dyn ServerHost, state: crate::platform::BlockState) -> boo
 fn frame(dim: usize, at: Target) -> Option<Frame> {
     with_world(|w| {
         let r = &w.railway;
-        let t = r
-            .trains
-            .iter()
-            .find(|t| t.id == at.train && t.train.bound)?;
+        let t = r.trains.iter().find(|t| t.id == at.train)?;
         let c = usize::from(at.car);
         let (pivot, front) = t.train.level_pose(&r.net.graph, c, dim, t.heading)?;
         Some(Frame::new(pivot, front, t.heading))
@@ -1186,6 +1184,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_rider_sits_down_in_the_level_that_shows_its_seat() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_rider_sits_down_in_the_level_that_shows_its_seat",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train_in(&mut world, 1);
+                with_test_world(world, || {
+                    s.mob(VILLAGER, 99, Compound::new());
+                    // Loaded with its train's first wheel in the overworld.
+                    seat_for_test(id, 0, [0, 0, 0], 99, true);
+                    seat_pending(&mut s.level());
+                    assert!(s.mobs[0].vehicle.is_none());
+                    seat_pending(&mut s.level_as(1, "minecraft:the_nether"));
+                    assert!(s.mobs[0].vehicle.is_some(), "seated");
+                    let seats: Vec<_> =
+                        SEATS.with_borrow(|v| v.iter().map(|s| (s.dim, s.state)).collect());
+                    assert!(
+                        matches!(seats[..], [(1, State::Seated { .. })]),
+                        "{seats:?}"
+                    );
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
     fn a_rider_saved_by_uuid_and_not_found_keeps_its_seat_only_for_a_grace() {
         isolated_assembly(
             "glue::trains::riding::tests::a_rider_saved_by_uuid_and_not_found_keeps_its_seat_only_for_a_grace",
@@ -1373,6 +1398,36 @@ pub(super) mod tests {
                     assert_eq!(SEATS.with_borrow(Vec::len), 2);
                     forget();
                     assert!(SEATS.with_borrow(Vec::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_seats_of_a_train_whose_track_is_gone_stay_where_they_are() {
+        isolated_assembly(
+            "glue::trains::riding::tests::the_seats_of_a_train_whose_track_is_gone_stay_where_they_are",
+            || {
+                let (_, mut world) = TestServer::with_carts(&[], |_| {});
+                let at = Target {
+                    train: one_car_train(&mut world),
+                    car: 0,
+                    local: [0, 1, 0],
+                };
+                with_test_world(world, || {
+                    let seat = || frame(0, at).map(|f| f.seat(at.local));
+                    let before = seat();
+                    assert!(before.is_some());
+                    with_world(|w| {
+                        for x in 0..5 {
+                            w.railway.remove(create_engine::network::Place {
+                                dim: 0,
+                                pos: [x, 64, 0],
+                            });
+                        }
+                        w.ensure_railway();
+                    });
+                    assert_eq!(seat(), before);
                 });
             },
         );

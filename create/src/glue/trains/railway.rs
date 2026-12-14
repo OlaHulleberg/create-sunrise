@@ -616,7 +616,7 @@ fn send_trains_to(
         let r = &mut w.railway;
         let mut out = Vec::new();
         for t in r.trains.iter_mut().filter(|t| ids.contains(&t.id)) {
-            if !t.train.bound || !t.train.in_levels().any(|d| d == dim) {
+            if !t.train.in_levels().any(|d| d == dim) {
                 continue;
             }
             let full = full || t.fresh;
@@ -784,13 +784,13 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             }
         }
         let mut fresh: Vec<(usize, u32)> = Vec::new();
-        for t in r.trains.iter().filter(|t| t.fresh && t.train.bound) {
+        for t in r.trains.iter().filter(|t| t.fresh) {
             fresh.extend(t.train.in_levels().map(|d| (d, t.id)));
         }
         // A level a train came into gets it whole, a level it left is told to forget it.
         let mut left: Vec<(usize, u32)> = Vec::new();
         SENT.with_borrow_mut(|sent| {
-            for t in r.trains.iter().filter(|t| t.train.bound) {
+            for t in &r.trains {
                 let known = sent.get(&t.id);
                 if known.is_some_and(|k| {
                     t.train.in_levels().all(|d| k.contains(&d))

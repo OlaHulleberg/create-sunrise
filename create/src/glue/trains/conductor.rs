@@ -573,7 +573,7 @@ pub fn debug_command(
             ));
         }
         for t in &r.trains {
-            let at = t.train.points.first().map(|p| p.at(&r.net.graph));
+            let at = (!t.train.presence.is_empty()).then(|| t.position(&r.net));
             let nav = t
                 .train
                 .nav

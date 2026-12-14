@@ -25,7 +25,7 @@ impl Occupancy {
         if net.signals.is_empty() {
             return;
         }
-        for t in trains.iter().filter(|t| t.train.bound) {
+        for t in trains {
             let sections = t
                 .train
                 .points

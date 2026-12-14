@@ -100,6 +100,42 @@ pub struct Crash {
 }
 
 impl Railway {
+    /// `Train.findCollidingTrain`: the train other than `me` whose carriages, or the gaps between
+    /// them, the stretch from `start` to `end` in level `dim` meets, and where.
+    pub(super) fn meets(
+        &self,
+        me: usize,
+        dim: usize,
+        start: Vec3,
+        end: Vec3,
+    ) -> Option<(usize, Vec3)> {
+        let g = &self.net.graph;
+        'trains: for (j, other) in self.trains.iter().enumerate() {
+            let o = &other.train;
+            if j == me || o.presence.is_empty() {
+                continue;
+            }
+            let mut last: Option<Vec3> = None;
+            for k in 0..o.carriages.len() {
+                if o.ends_dim(g, k) != Some(dim) {
+                    continue;
+                }
+                let (start2, end2) = o.carriage_ends(g, k);
+                let near = distance(start2, start).min(distance(end2, start));
+                if near > f64::from(MAX_ASSEMBLY_LENGTH) {
+                    continue 'trains;
+                }
+                // The gap from the carriage before, then the carriage itself.
+                let gap = last.and_then(|l| stretch_hit(start, end, l, start2));
+                last = Some(end2);
+                if let Some(at) = gap.or_else(|| stretch_hit(start, end, start2, end2)) {
+                    return Some((j, at));
+                }
+            }
+        }
+        None
+    }
+
     /// `Train.collideWithOtherTrains` for each moving train on the track: the stretch of its
     /// carriage at the front of its run (its leading wheel to its trailing one, or the other
     /// way running backwards) against every other train's carriages and the gaps between them;
@@ -110,7 +146,7 @@ impl Railway {
         let mut crashes = Vec::new();
         for i in 0..self.trains.len() {
             let t = &self.trains[i].train;
-            if !t.bound || t.derailed || t.speed == 0.0 || t.carriages.is_empty() {
+            if t.running_speed() == 0.0 || t.carriages.is_empty() {
                 continue;
             }
             let c = if t.speed < 0.0 {
@@ -127,29 +163,8 @@ impl Railway {
             } else {
                 (lead, trail)
             };
-            'trains: for j in 0..self.trains.len() {
-                let o = &self.trains[j].train;
-                if j == i || !o.bound || o.carriages.is_empty() {
-                    continue;
-                }
-                let mut last: Option<Vec3> = None;
-                for k in 0..o.carriages.len() {
-                    if o.ends_dim(g, k) != Some(dim) {
-                        continue;
-                    }
-                    let (start2, end2) = o.carriage_ends(g, k);
-                    let near = distance(start2, start).min(distance(end2, start));
-                    if near > f64::from(MAX_ASSEMBLY_LENGTH) {
-                        continue 'trains;
-                    }
-                    // The gap from the carriage before, then the carriage itself.
-                    let gap = last.and_then(|l| stretch_hit(start, end, l, start2));
-                    last = Some(end2);
-                    if let Some(at) = gap.or_else(|| stretch_hit(start, end, start2, end2)) {
-                        crashes.push((i, j, at, dim));
-                        break 'trains;
-                    }
-                }
+            if let Some((j, at)) = self.meets(i, dim, start, end) {
+                crashes.push((i, j, at, dim));
             }
         }
         for (i, j, at, dim) in crashes {
