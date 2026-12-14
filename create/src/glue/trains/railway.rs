@@ -21,7 +21,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::network::Place;
-use create_engine::trains::{CURVE_UPDATE_TICKS, Event};
+use create_engine::trains::Event;
 use std::cell::RefCell;
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
@@ -355,7 +355,7 @@ impl Subsystem for Trains {
 
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         match channel {
-            TRAIN_CHANNEL => super::client::trains_from_server(&*host, data),
+            TRAIN_CHANNEL => super::client::trains_from_server(data),
             super::carriage_draw::CHANNEL => super::carriage_draw::server_message(data),
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
@@ -579,7 +579,7 @@ fn send_level_trains(host: &mut dyn ServerHost, player: PlayerRef) {
     let dim = lv.dim;
     let ids: Vec<u32> =
         with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-    send_trains_to(&mut lv, &[player], &ids, true);
+    send_trains_to(&mut lv, &[player], &ids, true, false);
 }
 
 /// Sends every train in the players' level, for a load that put trains back after a player
@@ -589,17 +589,23 @@ pub fn send_all_trains(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let ids: Vec<u32> =
         with_world(|w| w.railway.present_in(dim).map(|t| t.id).collect()).unwrap_or_default();
-    send_trains_to(lv, &players, &ids, true);
+    send_trains_to(lv, &players, &ids, true, true);
 }
 
 /// Sends trains `ids` to the players in `lv` as they are (with their blocks when `full`, for
 /// clients that don't know them yet).
 pub fn send_trains(lv: &mut ServerLevel<'_>, ids: &[u32], full: bool) {
     let players = lv.players();
-    send_trains_to(lv, &players, ids, full);
+    send_trains_to(lv, &players, ids, full, true);
 }
 
-fn send_trains_to(lv: &mut ServerLevel<'_>, players: &[PlayerRef], ids: &[u32], full: bool) {
+fn send_trains_to(
+    lv: &mut ServerLevel<'_>,
+    players: &[PlayerRef],
+    ids: &[u32],
+    full: bool,
+    to_all: bool,
+) {
     if players.is_empty() || ids.is_empty() {
         return;
     }
@@ -614,9 +620,11 @@ fn send_trains_to(lv: &mut ServerLevel<'_>, players: &[PlayerRef], ids: &[u32], 
             }
             let full = full || t.fresh;
             t.fresh = false;
-            t.sent_tick = tick;
-            t.sent_edge = t.train.points.first().map_or(0, |p| p.edge);
-            out.push(t.motion(&r.net, CURVE_UPDATE_TICKS, full, dim));
+            let m = t.motion(&r.net, tick, full, dim);
+            if to_all {
+                t.sent(tick, &m);
+            }
+            out.push(m);
         }
         out
     })
@@ -689,9 +697,8 @@ pub fn railway_ready() {
 }
 
 /// The trains and signals: nothing without trains unless track or a signal changed; the graph
-/// is built again first if track changed. Clients are told of a train when it starts, stops or
-/// arrives, every few ticks on a curve, as it passes onto another edge, and every ten ticks
-/// while its speed changes; trains found on the graph again (loaded) are sent whole; signal
+/// is built again first if track changed. Clients are told of a train as it needs
+/// (`TrainOnTrack::due`); trains found on the graph again (loaded) are sent whole; signal
 /// lights only when one turns red or back.
 pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     // `GlobalRailwayManager.tick`: the one railway ticks once, from the overworld.

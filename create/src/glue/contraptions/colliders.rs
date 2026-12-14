@@ -7,9 +7,9 @@
 //! its train, and drawn by `trains::structure_renderer`); a cart's structure is
 //! carried by its rider, so the cart under it passes (`canCollideWith`).
 //!
-//! The game sweeps entities against the boxes and carries the bodies standing on them. It reads a
-//! collider's move within the level's entity phase, so each carrier moves in its own tick to
-//! where its structure is going. What its blocks do to what touches them is `contacts`'.
+//! A cart's boxes are a collider of the game's, which sweeps entities against them and carries the
+//! bodies standing on them. The others `contacts` moves as Create does: each client its own player,
+//! the server everything else.
 
 use super::super::server::ServerLevel;
 use super::super::subsystem::Subsystem;
@@ -22,8 +22,8 @@ use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentError, AttachmentKey, BlockShapeKind,
     BlockState, ClientHost, Collider, ColliderBox, ColliderPose, Compound, EntityJoinLevelEvent,
     EntityPart, EntityRef, EntitySpawn, Flow, GeneralEntityCategory, GeneralEntityTickEvent,
-    GeneralSavePolicy, Holder, Registrar, RegistrationContext, RemovalReason, ServerHost,
-    SpawnBody, Tag,
+    GeneralSavePolicy, Holder, HostSide, PlayerTickPostEvent, Registrar, RegistrationContext,
+    RemovalReason, ServerHost, SpawnBody, Tag,
 };
 use create_engine::collider::{self, Aabb, Frame, Pose};
 use create_engine::kinetics::Dir;
@@ -54,6 +54,37 @@ pub enum Owner {
     Cart(u32),
 }
 
+/// What a client draws a structure by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Its carrier, where the client has that entity (a cart's).
+    Carrier,
+    /// The block entity there, a clock's hands by number (`draw::standing`).
+    Anchor([i32; 3], u8),
+    /// The train's last motion (`trains::carriage_standing`).
+    Carriage(u32, usize),
+}
+
+impl Source {
+    /// Where the client draws the structure at `partial` into the frames after its tick `now`.
+    pub fn pose(self, now: i64, partial: f32) -> Option<Pose> {
+        match self {
+            Source::Carrier => None,
+            Source::Anchor(p, hand) => super::draw::standing(p, hand, now, partial),
+            Source::Carriage(t, c) => crate::glue::trains::carriage_standing(t, c, partial),
+        }
+    }
+
+    /// The tick it set off, and where from, as far as the server last told of its motion.
+    pub fn set_off(self) -> Option<(i64, Pose)> {
+        let Source::Anchor(p, hand) = self else {
+            return None;
+        };
+        let tick = super::draw::set_off(p)?;
+        Some((tick, super::draw::standing(p, hand, tick, 0.0)?))
+    }
+}
+
 /// What carries the boxes.
 #[derive(Clone, Copy, Debug)]
 pub enum Carrier {
@@ -68,11 +99,13 @@ struct Placed {
     own: bool,
     blocks: u64,
     shift: [f64; 3],
-    /// Where its carrier stands and its boxes' turn, and where they go next (`apply_to`).
+    /// Where its boxes stand and how they are turned.
     at: [f64; 3],
     rotation: [f32; 4],
     /// Where its boxes stood a tick before.
     before: ([f64; 3], [f32; 4]),
+    /// Where the carrier goes in its own tick and, for a cart's rider, its boxes' turn with it
+    /// (`apply_to`).
     next: ([f64; 3], [f32; 4]),
     shape: Arc<Shape>,
     /// Where its structure was at the end of the last tick.
@@ -218,10 +251,17 @@ impl Subsystem for Colliders {
             Err(e) => crate::create_log!("[create] declaring carried_structure: {e:?}"),
         }
         contacts::register(r);
+        super::footing::register(r);
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
         contacts::client_pass(host);
+    }
+
+    fn player_tick(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
+        if let HostSide::Client(host) = host {
+            contacts::stand(host, event.player.entity());
+        }
     }
 
     fn client_reset(&self) {
@@ -234,6 +274,7 @@ impl Subsystem for Colliders {
         LOADED.with_borrow_mut(HashMap::clear);
         STRAYS.with_borrow_mut(Vec::clear);
         contacts::world_closed();
+        super::footing::world_closed();
         super::moving_seats::forget();
     }
 
@@ -302,14 +343,43 @@ impl Subsystem for Colliders {
                     rotation: p.rotation,
                     before: p.before,
                     mounted: matches!(k.1, Owner::Cart(_)),
-                    next: Some(p.next),
+                    held: (!p.own).then_some(p.next),
                 })
                 .collect()
         });
-        contacts::publish_carriers(lv, placing.iter().map(|p| p.carrier.id()).collect());
+        contacts::publish_carriers(lv, sources(dim));
         contacts::server_pass(lv, &placing);
+        super::footing::tick(lv, &placing);
         super::moving_seats::tick(lv);
     }
+}
+
+/// The carriers of level `dim`'s structures, by what clients draw each structure by.
+fn sources(dim: usize) -> Vec<(u32, Source)> {
+    PLACED.with_borrow(|m| {
+        m.iter()
+            .filter(|(k, _)| k.0 == dim)
+            .filter_map(|(k, p)| {
+                let source = match k.1 {
+                    Owner::Anchor(at, hand) => Source::Anchor(at, hand),
+                    Owner::Gantry(start) => Source::Anchor(gantry_shaft(dim, start)?, 0),
+                    Owner::Carriage(train, car) => Source::Carriage(train, car),
+                    Owner::Cart(_) => Source::Carrier,
+                };
+                Some((p.entity.id(), source))
+            })
+            .collect()
+    })
+}
+
+/// The shaft the gantry that started at `start` is drawn by.
+fn gantry_shaft(dim: usize, start: [i32; 3]) -> Option<[i32; 3]> {
+    with_world(|w| {
+        let g = w.dims[dim].gantries.iter().find(|g| g.start == start)?;
+        let under = g.carriage_facing.opposite().offset();
+        Some([0, 1, 2].map(|i| start[i] + under[i]))
+    })
+    .flatten()
 }
 
 struct Carrying;
@@ -325,29 +395,31 @@ impl EntityPart for Carrying {
     }
 }
 
-/// In the carrier's tick: its boxes go where its structure moved to in the last level tick. The
-/// game carries the bodies standing on them by that move once the level's entities ticked (it
-/// reads a collider's move from where it stood as the level's tick began, and the structures move
-/// at the tick's end).
+/// In the carrier's tick: it goes where its structure moved to in the last level tick, and a cart's
+/// boxes turn as it did. The game carries the bodies standing on those by that move once the
+/// level's entities ticked (it reads a collider's move from where it stood as the level's tick
+/// began, and the structures move at the tick's end).
 pub fn apply_to(host: &mut dyn ServerHost, entity: EntityRef) {
     let Some(key) = CARRIERS.with_borrow(|c| c.get(&entity.id()).copied()) else {
         return;
     };
-    let Some((at, rotation)) = PLACED.with_borrow_mut(|m| {
+    let Some((own, (at, rotation), turned)) = PLACED.with_borrow_mut(|m| {
         let p = m.get_mut(&key).filter(|p| p.entity == entity)?;
-        let moved = p.own && p.at != p.next.0;
+        if p.own {
+            return Some((true, p.next, false));
+        }
         let turned = p.rotation != p.next.1;
         p.before = (p.at, p.rotation);
         (p.at, p.rotation) = p.next;
-        Some((moved.then_some(p.at), turned.then_some(p.rotation)))
+        Some((false, p.next, turned))
     }) else {
         return;
     };
-    if let Some(rotation) = rotation {
+    if turned {
         let _ = entity.set_collider_pose(host, ColliderPose::new(rotation, [0.0; 3]));
         contacts::set_turn(host, entity, rotation);
     }
-    if let Some(at) = at {
+    if own && entity.position(&*host) != Some(at) {
         entity.teleport_to(host, at, None);
     }
 }
@@ -362,32 +434,26 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
     });
     // Where it stands, and where it stood a tick before: one turned round goes back to a whole
     // offset at once (`LinearActuatorBlockEntity.onSpeedChanged`), from under its riders.
-    let Some((carrier, frames)) = PLACED.with_borrow(|m| {
+    let Some((carrier, shape, frames)) = PLACED.with_borrow(|m| {
         let p = m.get(&(lv.dim, owner))?;
         let frame = |(at, rotation): ([f64; 3], [f32; 4])| Frame {
             at,
             rotation: rotation.map(f64::from),
             shift: p.shift,
         };
-        Some((p.entity, [frame((p.at, p.rotation)), frame(p.before)]))
+        let frames = [frame((p.at, p.rotation)), frame(p.before)];
+        Some((p.entity, p.shape.clone(), frames))
     }) else {
         return;
     };
-    let Some(collider) = carrier.collider(&*lv.host) else {
-        return;
-    };
-    let boxes: Vec<Aabb> = collider
-        .boxes
-        .iter()
-        .map(|b| [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]])
-        .collect();
+    let boxes = &shape.boxes;
     let reach = boxes.iter().flatten().fold(0.0_f64, |r, v| r.max(v.abs())) * 3.0_f64.sqrt() + 2.0;
     let lo = frames[0].at.map(|v| v - reach);
     let hi = frames[0].at.map(|v| v + reach);
     let around = lv.level.entities_in(&*lv.host, lo, hi).unwrap_or_default();
     let carriers: Vec<u32> = CARRIERS.with_borrow(|c| c.keys().copied().collect());
     for e in around {
-        if carriers.contains(&e.id()) || e.is_passenger(&*lv.host) == Some(true) {
+        if e == carrier || carriers.contains(&e.id()) || e.is_passenger(&*lv.host) == Some(true) {
             continue;
         }
         let Some([min, max]) = e.bounding_box(&*lv.host) else {
@@ -396,7 +462,7 @@ pub fn lift_riders(lv: &mut ServerLevel<'_>, owner: Owner, placed: Pose) {
         let body = [min[0], min[1], min[2], max[0], max[1], max[2]];
         let onto = frames
             .iter()
-            .find_map(|f| collider::placed_rider(&boxes, *f, body, &placed));
+            .find_map(|f| collider::placed_rider(boxes, *f, body, &placed));
         if let Some(to) = onto {
             e.teleport_to(&mut *lv.host, to, None);
         }
@@ -607,13 +673,15 @@ pub fn place(
                 contacts::surfaces(&*lv.host, &list, state),
                 contacts::looks(&list, state),
             ));
-            let collider = Collider::new(boxes).with_rotation(was_turned);
-            if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {
-                crate::create_log!("[create] a moving structure's collider was refused: {e:?}");
-                if own {
-                    entity.remove(&mut *lv.host, RemovalReason::Discarded);
+            if own && last.is_none() {
+                let _ = entity.set_collider(&mut *lv.host, None);
+            }
+            if !own {
+                let collider = Collider::new(boxes).with_rotation(was_turned);
+                if let Err(e) = entity.set_collider(&mut *lv.host, Some(collider)) {
+                    crate::create_log!("[create] a moving structure's collider was refused: {e:?}");
+                    return;
                 }
-                return;
             }
             contacts::set_shape(&mut *lv.host, entity, shape.clone());
             if last.is_none() {
@@ -622,12 +690,21 @@ pub fn place(
             shape
         }
     };
-    // The carrier moves in the next tick's entity phase, ahead of its structure's move at that
-    // tick's end, so that what it carries stands where the structure's blocks will be.
+    // Ahead of the structure's move at the next tick's end, so that what rides the carrier stands
+    // where the structure's blocks will be.
     let reported = (at, pose.rotation());
     let (to, turn) = last
         .as_ref()
         .map_or(reported, |p| collider::ahead(p.now, reported));
+    let (at, rotation, before) = if own {
+        if rotation != was_turned {
+            contacts::set_turn(&mut *lv.host, entity, rotation);
+        }
+        (at, rotation, (was_at, was_turned))
+    } else {
+        let before = last.as_ref().map_or((was_at, was_turned), |p| p.before);
+        (was_at, was_turned, before)
+    };
     CARRIERS.with_borrow_mut(|c| c.insert(entity.id(), key));
     PLACED.with_borrow_mut(|m| {
         m.insert(
@@ -637,9 +714,9 @@ pub fn place(
                 own,
                 blocks: hash,
                 shift,
-                at: was_at,
-                rotation: was_turned,
-                before: last.as_ref().map_or((was_at, was_turned), |p| p.before),
+                at,
+                rotation,
+                before,
                 next: (to, unit(turn)),
                 shape,
                 now: reported,
@@ -652,7 +729,7 @@ pub fn place(
 
 /// `q` as a unit quaternion of `f32`s, its `w` never negative: the same turn from tick to tick
 /// is the same four numbers.
-fn unit(q: [f64; 4]) -> [f32; 4] {
+pub(super) fn unit(q: [f64; 4]) -> [f32; 4] {
     let len = q.iter().map(|v| v * v).sum::<f64>().sqrt() * q[3].signum();
     q.map(|v| (v / len) as f32)
 }

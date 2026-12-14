@@ -563,7 +563,7 @@ pub fn client_tick(host: &dyn ClientHost) {
         }
         (std::mem::take(&mut s.queued), stale)
     };
-    let (level, seconds) = (host.level(host.dimension()), client::clock());
+    let level = host.level(host.dimension());
     let game_time = level.as_ref().map_or(0, |l| l.game_time(host).unwrap_or(0));
     let camera = host.camera().map(|c| c.position);
     PARSED.with_borrow_mut(|parsed| {
@@ -591,7 +591,7 @@ pub fn client_tick(host: &dyn ClientHost) {
         for (id, p) in parsed.iter_mut() {
             let (range, heading, pivot, motion) = match p.shown.subject {
                 Subject::Carriage { train, car } => {
-                    let Some(now) = client::carriage_now(train, car, seconds, 0.0) else {
+                    let Some(now) = client::carriage_now(train, car, 0.0) else {
                         continue;
                     };
                     let motion = Motion::Carriage {
@@ -698,7 +698,6 @@ pub fn submit_carried_boards(
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let seconds = client::clock() + f64::from(partial) * 0.05;
     let drawn: Vec<(u32, Option<Stood>)> = {
         let s = shared();
         s.entries
@@ -717,7 +716,7 @@ pub fn submit_carried_boards(
             }
             let (origin, local) = match p.shown.subject {
                 Subject::Carriage { train, car } => {
-                    let Some(standing) = client::carriage_now(train, car, seconds, partial) else {
+                    let Some(standing) = client::carriage_now(train, car, partial) else {
                         continue;
                     };
                     (standing.frame.pivot, carriage_space(&standing.frame))
@@ -920,9 +919,7 @@ impl EntityRenderer for Renderer {
             (Subject::Carriage { train, car }, _) => {
                 // A carriage not in this level, or one whose blocks are not taken up yet, draws
                 // nothing (the bogeys go with it: they are drawn by the same pose).
-                let seconds = client::clock() + f64::from(entity.partial) * 0.05;
-                let Some(standing) = client::carriage_now(train, car, seconds, entity.partial)
-                else {
+                let Some(standing) = client::carriage_now(train, car, entity.partial) else {
                     return Ok(());
                 };
                 if recording && let Some(r) = blocks {

@@ -9,6 +9,122 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Standing, walking and jumping on moving structures (branch `fix/ride-contraptions`, #872), in game on Dev `814d486`
+
+On main a structure is a collider of the game's, and the port's own pass set a touching body's vertical speed to 0. A body
+that doesn't fall onto the collider again each tick isn't carried by it, so the player never stood on a structure that
+moves sideways or turns: hardly ever on the ground (no jump), left behind by all of its way, then off the edge. Going up and down
+the player hopped, as the collider trails what the client draws.
+
+Now the structure alone moves the bodies, by the whole of `ContraptionCollider.collideEntities`
+(`create_engine::contact::ride`): the client its own player, against the structure as it draws it; the server mobs, items
+and the rest. The server moves no player and gives structures no collider. Carts keep the game's collider, as they ride
+on an entity of the game's.
+
+Every tick was logged (player, structure as drawn, the server's copy) while real keys were pressed, the same script on both
+builds. "Create" is the reference the engine's tests walk: Create's Java maths (b62e837) with vanilla's walking, not a
+running Java client. "Drift" is how far the player moves over the structure while standing still.
+
+| Case | Main | This branch | Create |
+|---|---|---|---|
+| Piston sideways, 16 rpm, standing 1.4 blocks of travel: drift | 1.38, not on the ground | 0.0000 | 0 |
+| Same, 128 rpm, 6.5 blocks | 6.25 | 0.0000 | 0 |
+| Gantry, 128 rpm, 6.5 blocks | 7.25 (of 7.25), fell off | 0.0000 | 0 |
+| Flat bearing, 16 rpm, 4 blocks out, 2.3 s | 0.75, up to 0.35 a tick | 0.0000 | 0 |
+| Piston up, 128 rpm: largest change of the step over the structure from one tick to the next | 0.91 | 0.0000 | 0 |
+| Elevator up, 32 rpm: same | 0.52 | 0.0000 | 0 |
+| Pulley down, 128 rpm, after landing: same | 0.27, hovering, on the ground 3 of 26 ticks | 0.0000 | 0 |
+| Cart on powered rails, 0.4 a tick, 17.6 blocks | fell off in the first seconds | 0.00 after landing on it | not worked out |
+| Train on a straight, up to 0.8 a tick, 60 blocks | fell off in the first seconds | 0.0000 | 0 |
+| Walking 0.35 s with the motion, sideways 128 rpm (1.41 on still ground) | -1.94 | 1.41 | as on still ground |
+| Walking 0.35 s against it (-1.40 on still ground) | -3.49 | -1.40 | as on still ground |
+| Walking, piston up 128 rpm | 0.43 | 1.41 | as on still ground |
+| Jump, sideways 16 rpm: height, landing place | no jump | 1.252, 0.28 behind | 1.252, behind by the structure's way in 10 ticks (0.31) |
+| Jump, sideways 128 rpm | no jump from standing | 1.252, 2.5 behind | 1.252, 2.5 behind |
+| Jump, piston up 128 rpm: height over the structure | none | 0.25 | 0.25 |
+| Reversing, sideways 128 rpm: largest step over the structure | 1.97 | 0.0000 | 0 |
+| Reversing from down to up, 128 rpm: same | 1.75 | 0.0000 | 0 |
+| Reversing from up to down, 128 rpm | not run alone | thrown 1.8 over it, lands and rides | thrown, as the player keeps the structure's speed |
+| Walking across, 0.3 s each way, sideways 128 rpm: how far back along the structure | 6.28 | 0.0000 | 0 |
+| Sprinting 0.5 s with the motion, sideways 16 rpm | 1.03 | 2.80 | as on still ground (not run there; 2.80 on an elevator too) |
+| Standing as it starts, sideways, up, gantry, flat | left behind at once, up: hopping | 0.0000 | 0 |
+| Standing as it stops and turns back into blocks, sideways 16 and 128 | 0.34 and 0.49 along, 0.06 up | 0.34 and up to 0.75 along, 0.06 up | not worked out |
+| The camera's turn while standing on a turning bearing | none | none | none |
+
+The jump at 16 rpm is 9 ticks behind instead of 10 because the client's clock repeated a tick in it (logged): the structure
+stood still in that tick.
+Create's jumps do lose the structure's sideways speed, so landing behind is right. So is standing still when you sneak-walk
+on a structure that moves sideways: vanilla's edge check finds no block under you, and Create doesn't change it.
+
+| Also | Result |
+|---|---|
+| Dedicated server, survival: sideways, up, down and flat at 16 rpm, 13 s each over air; down at 128 rpm, 4 s; a train's 100 blocks | No kick, no "moved wrongly" or "moved too quickly" |
+| Pig, villager, item on a piston sideways (32 rpm), up, a pulley down (64) and a flat bearing (8) | Ride along exactly, no damage; items on the fast pulley hop as vanilla only moves a resting item every fourth tick |
+| Train into a pig, a zombie and a player | Pig 200 to 188, player 20 to 12 and thrown along (dedicated: 20 to 13). Nothing falls through |
+| Riding a train against the wall behind you | Not hit, 100 blocks |
+| Dropped 6 blocks onto a moving platform, single player and dedicated | Lands and rides on. An earlier build let the player fall through: the server sends a hurt player its own speed for them. It now keeps that at the structure's |
+| Down 10 blocks at 128 rpm, then stopped | Health 20 |
+| A chest and a seat on a platform moving sideways at 16 rpm, single player and dedicated | The chest opens from the platform with its 5 diamonds; the player sits, rides along, gets off onto the seat and rides on |
+| Merged with #867 (`b5308fe7`) | Sideways at 128 rpm, down at 64, up at 16: no drift, walking as on still ground, jumps 1.252 high and 2.5 behind; reversing 0 down, 0.06 up, sideways the player had jumped off before. Run before the fix for a structure that turned back (below) |
+
+A dedicated server kicks a player it thinks is floating, and no structure is a block to it: without anything it did after
+5 s. Create sets the counter back, a mod can't (API_GAPS.md), so a small collider that no client sees goes into the
+structure under a player who has stood there for a second. One falling faster than 0.03 a tick gets none.
+
+The table is single player. The dedicated server runs looked at where the player is, kicks and warnings, not at each tick.
+Sideways, up and down were run at 16 and 128 rpm, up and down at 16 only on the server and up with #867; the gantry only at 128, the flat bearing at
+16, the elevator at 32, the cart at its rail speed, the train while it sped up. An upright bearing was run at 2 rpm: standing
+for 48 ticks on the tilting platform the player slid 0.17 up and 0.06 across, and walked 1.41 with and 1.62 against it. That
+was not compared with Create.
+
+### After the review of #958
+
+A reviewer lost riders at fast starts and on ramps. "Before" is `a326f77d`; each was logged every tick on both builds.
+"Create" is here its own Java (`ContraptionCollider` and `ContinuousOBBCollider` at b62e837, with a vanilla player's
+standing) run on the poses the server's train went through. Places are blocks behind the train's leading bogey.
+
+| Case | Before | Now | Create |
+|---|---|---|---|
+| Standing as a structure sets off, dedicated server, 10 starts each: piston up at 192 and 256 rpm | 4 and 6 fell through | 0, no drift | not run |
+| Same, up, down and sideways at 64, 128, 192, 256 and a flat bearing at 32 and 256 rpm | sideways up to 1.5 back at 192 and 256, bearing a tick or more of its turn behind | 0 lost, 0.00 | not run |
+| Same, single player, all four at 64, 128, 192, 256 rpm | up 256: 6 of 10 fell through; up 192: 0; sideways 192 and 256: 0.75 and 1 back in 3 of 10 each | 0 lost, 0.00 | not run |
+| Train up a ramp of 4 in 20, standing at 2, 4.5, 7 | all three lost | 4.5, 5.6, lost (on a dedicated server 6.8) | 2 to 4.9, 4 to 6.7, 7 lost |
+| Train down it, from 2, 4.5, 7 | 2.9, 4.5, 7.0 | 1.8 (against a burner), 4.6, 5.5 | 2.1, 4.1 to 4.3, 5.5 |
+| Train up 2 in 20, from 2, 4.5, 7 | 5.5, lost, lost | 4.3, 6.1, 7.3 | 3.5, 4.7 to 5.8, 6.9 |
+| Train that speeds up and slows down, on the level: largest change of the rider's step from one tick to the next | 0.5 to 1.7 | 0.08 to 0.31 | the server's train: 0.05 to 0.11 |
+| A standing driver, W held, 170 blocks and a curve at 1.05 blocks a tick, then back with S: largest change of step, drift | 1.6 to 2.6 (S: 0.6 to 3.3), 0.00 | 0.27 to 0.42, 0.00 (S: 0.03) | the server's train in the curve: 0.28 to 0.39 |
+| Riding a train at more than 0.66 blocks a tick on a dedicated server, where the footing trailed out of reach | kicked for floating in 1 of 3 trips over the ramp and the curve (with the other fixes in), not in 2 of a driver | no kick in 6 trips and 6 of a driver with the way back | never: it sets the count back |
+
+| Also, on a dedicated server with a survival client | Result |
+|---|---|
+| A driver, 6 turns in single player and 6 on the server | Never lost; nor on the build before (5 turns): the loss in 4 of 16 turns seen while #947 was reviewed was not reproduced |
+| Piston up 64 blocks at 256 rpm (130 ticks), twice | No drift, no kick, no "moved wrongly" |
+| Sideways, up, down at 128 rpm, flat bearing at 32, upright at 2, gantry at 128 and 256: standing, a jump, walking, turned round | No drift; jumps 1.25 high (0.25 going up, 3.0 going down), behind by the structure's way; going up and turned round the player is thrown 1.8 over it and lands; walking 1.3 in 0.3 s |
+| Stepping on from the ground beside a piston going sideways at 32 rpm | Stands and rides at once |
+| Rope pulley at 32 rpm turned round or stopped 0.5 to 1.4 s after it set off, 30 times | Nobody fell, no drift |
+| Seats on a piston sideways and up and on a gantry at 16 rpm | Sits, rides along, gets off onto the seat and rides on |
+| A belt on a platform at 64 rpm | Stands, jumps and walks as on any block |
+| Pig, villager and item dropped beside a player with a footing, sideways and up | All ride along; arrows fly through the structure, as Create's `canCollideWith` refuses projectiles |
+| Pig, villager, item and player on a piston up and sideways and a pulley down, starting at 256 rpm, single player too | All stay on; with mobs on the same platform going sideways they and the player push each other up to 0.09 a tick |
+| Elevator at 32 rpm, 30 blocks up and down, single player too: its chest opened on the way up, contraption controls clicked on the way | No drift; the chest opens with its diamonds; the landing doors open on arrival and the player walks out. Choosing another floor with the controls: not tried, as the harness can't scroll |
+| Blocks placed against a wall beside the platform while standing on it with a footing | Placed; an arrow shot through the footing's place flies on |
+
+A client still draws a train a little ahead of where Create's would: it runs on along the two ticks of motion in each message
+and closes what a message corrects over three ticks, where Create's client follows its own track graph three ticks behind.
+A rider of a horse or a boat on a structure is kicked by a dedicated server, as before (API_GAPS.md).
+
+Not tried: two real players at once, high ping, a train faster than 1.1 blocks a tick, a running Java client.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (773 glue tests and 2 doc tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1614 + 1). Taken out one at a time, each fix after the review fails at least one test: the start seen late, the order in `contact::carry`, the two steps and the correction of a train's motion, its updates while the speed changes, and the footing's reach sideways. Main's vertical speed rule fails 3 of the contact tests, not carrying by the point of contact 4, leaving out the structure's vertical speed 1, a footing for a falling player 1 |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (69) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked --release` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
+
 ## Directional blocks face as Create places them, and held keys drive a train (branch `fix/placement-facing`), in game on Dev `814d486`
 
 #852: `create_engine::place::facing` had no case for mechanical pistons, extension poles, gantry shafts, controls and

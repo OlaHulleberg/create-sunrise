@@ -3424,9 +3424,10 @@ pub fn on_vehicle<R>(ids: &[u32], f: impl FnOnce() -> R) -> R {
 /// `damageEntities` passes): the port's own stand-ins and the item displays its seats sit on.
 fn drawing_entity(kind: &str) -> bool {
     use super::colliders::{CARRIAGE, GANTRY, STATIONARY};
+    use super::footing::FOOTING;
     matches!(
         kind,
-        "minecraft:item_display" | STATIONARY | GANTRY | CARRIAGE
+        "minecraft:item_display" | STATIONARY | GANTRY | CARRIAGE | FOOTING
     ) || kind == crate::glue::trains::CONTRAPTION
 }
 

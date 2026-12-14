@@ -5,6 +5,7 @@ use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
 use super::controls::Manual;
 use super::dimensional::Dimensional;
 use super::geometry::{mid, sub};
+use super::motion::Sent;
 use super::motion::yaw_pitch;
 use super::navigation::{ANY_TRAIN, ARRIVING_TRAIN, Control, IDLE_TRAIN, Nav, WAITING_TRAIN};
 use super::signals::Occupancy;
@@ -566,10 +567,8 @@ pub struct TrainOnTrack {
     pub runtime: Runtime,
     /// Ticks since it last arrived (no cargo moves: `IdleCargoCondition` counts them all).
     pub idle: i32,
-    /// For the glue: when clients were last told of it, the leading edge then, and whether
-    /// they must get its blocks.
-    pub sent_tick: u64,
-    pub sent_edge: usize,
+    /// For the glue: what clients were last told of it, and whether they must get its blocks.
+    pub sent: Sent,
     pub fresh: bool,
     /// Its name (`Train.name`; empty: `train.unnamed`) and icon (`TrainIconType`: 0
     /// traditional, 1 electric, 2 modern).
@@ -602,8 +601,7 @@ impl TrainOnTrack {
             schedule: None,
             runtime: Runtime::new(),
             idle: 0,
-            sent_tick: 0,
-            sent_edge: 0,
+            sent: Default::default(),
             fresh: true,
             name: String::new(),
             icon: 0,

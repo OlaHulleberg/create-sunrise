@@ -104,6 +104,7 @@ pub(crate) use carts::{
     cart_blocks, cart_key_of, cart_states, cart_storage, cart_structure, put_cart_carried,
     set_cart_states, set_cart_storage, take_cart_carried, with_cart_held,
 };
+pub(crate) use client::standing as carriage_standing;
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;
 pub use railway::Trains;

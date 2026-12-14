@@ -20,6 +20,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::bearing::Turn;
 use create_engine::client::{self, Draw, Model};
+use create_engine::contact::ticks_turned;
 use create_engine::elevator::{ColumnKey, Elevator};
 use create_engine::kinetics::{Axis, Dir};
 use std::cell::RefCell;
@@ -1267,6 +1268,84 @@ fn turn_at(
     let turned = rate * (now - since) as f32;
     let held = limit.map(|l| turned.clamp(-l, l));
     (turned, held, (angle + held.unwrap_or(turned)) % 360.0)
+}
+
+/// Where the structure the anchor at `pos` holds (a clock's minute hand as `hand` 1) is drawn at
+/// `partial` into the frames after the client's tick `now`. None for one this client doesn't draw.
+pub(super) fn standing(
+    pos: [i32; 3],
+    hand: u8,
+    now: i64,
+    partial: f32,
+) -> Option<create_engine::collider::Pose> {
+    use create_engine::collider::Pose;
+    let now = now as f64 + f64::from(partial);
+    let turned = |axis: [f32; 3], deg: f32| Pose::turned(pos, axis_enum(axis), f64::from(deg));
+    SHOWN.with_borrow(|s| {
+        Some(match &s.get(&pos)?.shape {
+            Shape::Turn {
+                axis,
+                angle,
+                since,
+                rpm,
+                limit,
+                ..
+            } => turned(*axis, turn_at(*angle, *since, rpm * 0.3, *limit, now).2),
+            Shape::Clock {
+                axis,
+                angles,
+                speeds,
+                since,
+                ..
+            } => {
+                let (angle, rate) = match hand {
+                    0 => (angles.0, speeds.0),
+                    _ => (angles.1, speeds.1),
+                };
+                turned(*axis, angle + rate * (now - since) as f32)
+            }
+            Shape::Glide {
+                origin,
+                dir,
+                offset,
+                per_tick,
+                since,
+                clamp,
+                ..
+            } => {
+                let at = glide_at(*offset, *per_tick, *since, *clamp, now).1;
+                Pose::translated(
+                    [0, 1, 2].map(|i| f64::from(pos[i]) + f64::from(origin[i] + dir[i] * at)),
+                )
+            }
+            Shape::Elevator { e, prev_y, .. } => Pose::translated([
+                f64::from(e.anchor[0]),
+                prev_y + (e.y - prev_y) * f64::from(partial),
+                f64::from(e.anchor[2]),
+            ]),
+        })
+    })
+}
+
+/// The tick the structure the anchor at `pos` holds set off, as far as the server last told of its
+/// motion; one that turns starts from no turn. None for an elevator, whose client runs its ticks on.
+pub(super) fn set_off(pos: [i32; 3]) -> Option<i64> {
+    SHOWN.with_borrow(|s| {
+        let (since, ticks) = match &s.get(&pos)?.shape {
+            Shape::Turn {
+                angle, since, rpm, ..
+            } => (since, ticks_turned(*angle, rpm * 0.3)),
+            Shape::Clock {
+                angles,
+                speeds,
+                since,
+                ..
+            } => (since, ticks_turned(angles.0, speeds.0)),
+            Shape::Glide { since, .. } => (since, 0),
+            Shape::Elevator { .. } => return None,
+        };
+        Some(*since as i64 - ticks)
+    })
 }
 
 /// How far a gliding structure has gone at `now`, free and held at the ends of its range.

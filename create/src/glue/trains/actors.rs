@@ -8,7 +8,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::glue::contraptions::{actors, colliders};
+use crate::glue::contraptions::{actors, colliders, contacts};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use create_engine::actors::Carried;
@@ -165,8 +165,7 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 /// blocks a tick (and faster than the entity, by as much) is hurt by 16 times that difference
 /// (twice for a monster; not a creative or spectating player), with a critical hit's sound, and
 /// thrown along the carriage's way and up; one it kills gives the driver `TRAIN_ROADKILL`.
-/// Hurts with Create's `run_over` damage type. The entity is
-/// not stopped by the carriage: that is the moving-collider gap (`ContraptionCollider`).
+/// Hurts with Create's `run_over` damage type. One that rides the carriage is spared.
 fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let dim = lv.dim;
     let key = (dim, train, car);
@@ -175,6 +174,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
+    let carrier = colliders::carrier(dim, colliders::Owner::Carriage(train, car));
     let mut now_touching = Vec::new();
     let mut now_grounded = Vec::new();
     if speed > 0.35 {
@@ -205,8 +205,7 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
         let found = if solid.is_empty() {
             Vec::new()
         } else {
-            // `bounds.inflate(2)`: the game's collider carries an entity out of the
-            // carriage's blocks, so it is flush against them, not inside their box.
+            // `bounds.inflate(2)`.
             lv.level
                 .entities_in(&*lv.host, lo.map(|v| v - 2.0), hi.map(|v| v + 2.0))
                 .unwrap_or_default()
@@ -225,9 +224,8 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 continue;
             };
             // Any corner or the middle of its box, or where it stood a carriage's move ago,
-            // inside one of the carriage's blocks: the game's collider has already carried the
-            // entity out of them, ahead of the carriage, as `ContraptionCollider`'s collision
-            // response does before it calls `handleDamageFromTrain`.
+            // inside one of the carriage's blocks: a client has already pushed its player out of
+            // them, ahead of the carriage.
             let meets = (0..9).any(|c| {
                 let p = if c == 8 {
                     std::array::from_fn(|i| (emin[i] + emax[i]) / 2.0)
@@ -251,9 +249,11 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
                 continue;
             }
             now_touching.push(e.id());
-            // `entity.onGround()` is read before the collision pushes it: the game's collider has
-            // already moved it this tick, so it is on the ground now or was last tick.
-            if touching.contains(&e.id()) || !(on_ground || grounded.contains(&e.id())) {
+            // A player's is what their client last said, maybe from after the carriage met them.
+            if touching.contains(&e.id())
+                || !(on_ground || grounded.contains(&e.id()))
+                || carrier.is_some_and(|c| contacts::rides(dim, c, e))
+            {
                 continue;
             }
             let v = e.delta_movement(host).unwrap_or_default();

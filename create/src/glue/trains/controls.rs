@@ -357,7 +357,7 @@ fn hud(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
     }
     let driving = DRIVER.with_borrow(|d| d.controls.map(|at| (at, d.pressed)));
     if let Some((at, pressed)) = driving
-        && let Some((yaw, heading, state)) = client::carriage_view(host, at)
+        && let Some((yaw, heading, state)) = client::carriage_view(at)
         && let Some([player_yaw, _]) = host.local_player().and_then(|p| p.entity().rotation(host))
     {
         let angle = th::arrow_angle(player_yaw, yaw, inverted(host, state, heading), pressed);

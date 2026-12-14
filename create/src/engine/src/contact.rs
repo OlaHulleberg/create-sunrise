@@ -1,9 +1,9 @@
-//! What touching a moving structure does to a body (`ContraptionCollider.collideEntities`): its
-//! slime and beds bounce it, its slippery blocks on a structure turned off the level slide it,
-//! its climbable blocks lift it, and standing on it keeps it from falling. The game's moving
-//! collider already keeps the body out of the structure's boxes, so the body is found touching
-//! them by the motion it moved with (`ContinuousOBBCollider.collideMany`), and only these effects
-//! are applied: the structure's own push out of its boxes is the collider's.
+//! What a moving structure does to a body it touches (`ContraptionCollider.collideEntities`,
+//! `ContinuousOBBCollider.collideMany`). [`ride`] is all of it, for a body nothing else holds: a
+//! client's own player, pushed out of the boxes, carried by the motion of the point it stands
+//! on and given the structure's vertical speed. [`touch`] is for a body the host's moving collider
+//! already keeps out of the boxes and carries: only what the blocks do to it, the bounce of slime
+//! and beds, the slide of ice on a structure turned off the level, the lift of a ladder.
 
 use crate::collider::Aabb;
 
@@ -372,6 +372,109 @@ impl Structure<'_> {
         let turned = add(self.before.0, Matrix::of(self.rotation).transform(local));
         add(sub(turned, p), sub(self.at, self.before.0))
     }
+
+    /// Whether its boxes keep a player with the box `bounds` from floating, as blocks at their
+    /// place would (`ServerGamePacketListenerImpl.noBlocksAround`).
+    pub fn holds_up(&self, bounds: Aabb) -> bool {
+        self.reaches(bounds, 0.0625, AROUND)
+    }
+
+    /// Whether one of its boxes is under the feet of a body with the box `bounds`.
+    pub fn carries(&self, bounds: Aabb) -> bool {
+        let [x, y, z, to_x, _, to_z] = bounds;
+        self.reaches([x, y, z, to_x, y, to_z], 0.0, 0.25)
+    }
+
+    /// Whether `bounds`, grown by `by` and by `down` downwards, is in its boxes. A client moves its
+    /// player ahead of the structure the server knows, so a tick of its motion counts either way.
+    fn reaches(&self, bounds: Aabb, by: f64, down: f64) -> bool {
+        let feet = [
+            (bounds[0] + bounds[3]) / 2.0,
+            bounds[1],
+            (bounds[2] + bounds[5]) / 2.0,
+        ];
+        let motion = self.contact_point_motion(feet);
+        let mut region = [0, 1, 2, 3, 4, 5].map(|i| {
+            let by = by + motion[i % 3].abs();
+            bounds[i] + if i < 3 { -by } else { by }
+        });
+        region[1] -= down;
+        let body = Body {
+            position: [feet[0], region[1], feet[2]],
+            bounds: region,
+            velocity: [0.0; 3],
+            moved: [0.0; 3],
+            max_step: 0.0,
+            client_player: false,
+            suppress_bounce: false,
+            item: false,
+        };
+        let met = meet(self, &body, sub(self.at, self.before.0));
+        met.hard || met.surface
+    }
+}
+
+/// How far under a player's feet a block keeps them from floating.
+const AROUND: f64 = 0.55;
+
+/// How thick a footing is.
+const THICKNESS: f64 = 0.1;
+
+/// The farthest a footing reaches ahead of a player sideways; one who goes farther in a tick was put
+/// there.
+const FARTHEST_AHEAD: f64 = 4.0;
+
+/// A player on a structure as a dedicated server sees them, from tick to tick.
+#[derive(Clone, Copy, Debug)]
+pub struct Afloat {
+    at: V,
+    ticks: u32,
+    moves: [V; 4],
+}
+
+impl Afloat {
+    pub fn at(at: V) -> Afloat {
+        Afloat {
+            at,
+            ticks: 0,
+            moves: [[0.0; 3]; 4],
+        }
+    }
+
+    /// The footing under their feet, as far down as still counts. It is also in reach where they are
+    /// next: as far up and sideways as they went in any of the last ticks, as their moves may come
+    /// two in one tick and none in the next.
+    pub fn footing(&self) -> Aabb {
+        let most = |i: usize, way: f64| {
+            let moves = self.moves.iter().map(|m| m[i] * way);
+            way * moves.filter(|m| *m <= FARTHEST_AHEAD).fold(0.0, f64::max)
+        };
+        let top = self.at[1] + most(1, 1.0).min(2.0 * AROUND) - AROUND;
+        [
+            self.at[0] + most(0, -1.0) - 0.3,
+            top - THICKNESS,
+            self.at[2] + most(2, -1.0) - 0.3,
+            self.at[0] + most(0, 1.0) + 0.3,
+            top,
+            self.at[2] + most(2, 1.0) + 0.3,
+        ]
+    }
+
+    /// A tick on, at `at`: whether they need a footing. One who falls is not floating, and
+    /// a footing would stand in their way, so they get none until they stopped falling a second
+    /// ago; the server puts up with four.
+    pub fn needs_footing(&mut self, at: V) -> bool {
+        self.moves.rotate_right(1);
+        self.moves[0] = sub(at, self.at);
+        let falls = self.moves[0][1] < -0.03125;
+        self.ticks = if falls {
+            0
+        } else {
+            self.ticks.saturating_add(1)
+        };
+        self.at = at;
+        self.ticks >= 20
+    }
 }
 
 /// What `AbstractContraptionEntity.canCollideWith` reads of a body.
@@ -422,6 +525,13 @@ pub struct Body {
     pub item: bool,
 }
 
+impl Body {
+    fn shift(&mut self, by: V) {
+        self.position = add(self.position, by);
+        self.bounds = [0, 1, 2, 3, 4, 5].map(|i| self.bounds[i] + by[i % 3]);
+    }
+}
+
 /// What the structure does to the body this tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Contact {
@@ -436,9 +546,24 @@ pub struct Contact {
     pub on_ground: bool,
 }
 
-/// `ContraptionCollider.collideEntities` for one body, the effects of touching its blocks. None
-/// when it doesn't touch it.
-pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
+/// A body against a structure (`ContraptionCollider.collideEntities` up to where it writes).
+struct Meeting {
+    /// Pushed out of the structure's boxes, by `response` in the world.
+    hard: bool,
+    response: V,
+    /// Its move meets a box: the vertical part of it up to there.
+    reached: Option<f64>,
+    surface: bool,
+    /// How far a climbable block lifts it.
+    lift: f64,
+    normal: V,
+    bounce: f64,
+    slide: f64,
+    vertical_rotation: bool,
+}
+
+/// The body meeting the structure as it moves by `motion`.
+fn meet(s: &Structure<'_>, body: &Body, motion: V) -> Meeting {
     let m = s.to_local();
     let contraption_motion = sub(s.at, s.before.0);
     let mut bounds = body.bounds;
@@ -460,12 +585,10 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
         extents: [0, 1, 2].map(|i| (local_max[i] - local[i]) / 2.0 + 1.0e-7),
         rotation: m,
     };
-    let motion = m.transform(sub(body.moved, contraption_motion));
-    let vertical = s.vertical_rotation();
-    let result = collide_many(s.boxes, &obb, motion, body.max_step, !vertical);
+    let motion = m.transform(sub(motion, contraption_motion));
+    let vertical_rotation = s.vertical_rotation();
+    let result = collide_many(s.boxes, &obb, motion, body.max_step, !vertical_rotation);
 
-    // Create's `temporalCollision` vertical speed (the body's speed cut to the time of impact) is
-    // left out: the host's collider stops the body's move at the boxes itself.
     let temporal_collision = result.temporal != 1.0;
     let motion_response = if temporal_collision {
         scale(normalize(motion), length(motion) * result.temporal)
@@ -473,13 +596,18 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
         motion
     };
     let motion_response = add(m.transform_transposed(motion_response), contraption_motion);
-    let hard = result.response != [0.0; 3];
-    let normal = normalize(m.transform_transposed(result.normal));
+    let mut meeting = Meeting {
+        hard: result.response != [0.0; 3],
+        response: m.transform_transposed(result.response),
+        reached: temporal_collision.then_some(motion_response[1]),
+        surface: result.surface,
+        lift: 0.0,
+        normal: normalize(m.transform_transposed(result.normal)),
+        bounce: 0.0,
+        slide: 0.0,
+        vertical_rotation,
+    };
     let mut location = m.transform_transposed(result.location);
-    let mut surface = result.surface;
-    let mut lift = [0.0; 3];
-    let mut bounce = 0.0;
-    let mut slide = 0.0;
     if location != [0.0; 3] {
         let centre = [0, 1, 2].map(|i| (body.bounds[i] + body.bounds[i + 3]) / 2.0);
         location = add(location, scale(add(body.position, centre), 0.5));
@@ -487,21 +615,80 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
             location[1] += motion_response[1];
         }
         if (s.surface)(s.block_at(body.position)).is_some_and(|f| f.climbable) {
-            surface = true;
-            lift[1] += f64::from(0.1_f32);
+            meeting.surface = true;
+            meeting.lift = f64::from(0.1_f32);
         }
         if let Some(f) = (s.surface)(s.block_at(location)) {
-            bounce = f.bounce;
-            slide = (f64::from(f.friction) - f64::from(0.6_f32)).max(0.0);
+            meeting.bounce = f.bounce;
+            meeting.slide = (f64::from(f.friction) - f64::from(0.6_f32)).max(0.0);
         }
     }
-    let has_normal = normal != [0.0; 3];
-    let any = hard || temporal_collision;
-    if bounce > 0.0
-        && has_normal
-        && any
-        && let Some(v) = bounced(s, body, normal, bounce)
-    {
+    meeting
+}
+
+impl Meeting {
+    /// Its velocity once the structure threw it off by its `bounce`.
+    fn bounced(&self, s: &Structure<'_>, body: &Body, motion: V) -> Option<V> {
+        let any = self.hard || self.reached.is_some();
+        (self.bounce > 0.0 && self.normal != [0.0; 3] && any)
+            .then(|| bounced(s, body, motion, self.normal, self.bounce))
+            .flatten()
+    }
+
+    /// Whether being pushed by `response` turns `velocity` back on `axis`.
+    fn opposes(&self, velocity: V, response: V, axis: usize) -> bool {
+        let (v, i) = (velocity[axis], response[axis]);
+        let least = if axis == 1 {
+            0.0
+        } else {
+            f64::from(1.0_f32 / 128.0)
+        };
+        self.hard && v != 0.0 && i.abs() > least && (v > 0.0) == (i < 0.0)
+    }
+
+    /// Its velocity as it slides down a slippery block of a structure turned off the level, one
+    /// that came falling by `fall`.
+    fn slid(&self, velocity: V, fall: f64) -> Option<V> {
+        let any = self.hard || self.reached.is_some();
+        if self.bounce != 0.0
+            || self.slide <= 0.0
+            || self.normal == [0.0; 3]
+            || !any
+            || !self.vertical_rotation
+        {
+            return None;
+        }
+        let normal = self.normal;
+        let factor = length([normal[0], 0.0, normal[2]]) * f64::from(1.25_f32);
+        let motion_in = [0.0, fall * 0.9 - f64::from(0.01_f32), 0.0];
+        let along = normalize(cross(normal, cross(motion_in, normal)));
+        let push = scale(
+            along,
+            (f64::from(0.2_f32) + self.slide) * length(motion_in) * factor,
+        );
+        let down = -f64::from(0.1_f32) - normal[1] * f64::from(0.125_f32);
+        Some([
+            velocity[0] * 0.85 + push[0],
+            push[1] + down,
+            velocity[2] * 0.85 + push[2],
+        ])
+    }
+
+    fn can_walk(&self) -> bool {
+        self.bounce != 0.0 || self.slide == 0.0
+    }
+
+    /// Whether the surface slows an item lying on it.
+    fn slows(&self, body: &Body) -> bool {
+        body.item && self.surface && (self.can_walk() || !self.vertical_rotation)
+    }
+}
+
+/// `ContraptionCollider.collideEntities` for one body the host's collider already keeps out of
+/// the boxes and carries: the effects of touching its blocks. None when it doesn't touch it.
+pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
+    let met = meet(s, body, body.moved);
+    if let Some(v) = met.bounced(s, body, body.moved) {
         return Some(Contact {
             velocity: Some(v),
             bounced: true,
@@ -509,69 +696,236 @@ pub fn touch(s: &Structure<'_>, body: &Body) -> Option<Contact> {
         });
     }
     let mut velocity = body.velocity;
-    let mut changed = false;
-    if hard {
-        let total = add(m.transform_transposed(result.response), lift);
-        let opposed = |v: f64, i: f64| v != 0.0 && (v > 0.0) == (i < 0.0);
-        let horizontal = 1.0 / f64::from(128.0_f32);
-        if opposed(velocity[0], total[0]) && total[0].abs() > horizontal {
-            velocity[0] = 0.0;
+    // Create sets its vertical speed to the structure's here, its only carry. The host's collider
+    // carries the body, and only one that falls onto the boxes again each tick.
+    for axis in [0, 2] {
+        if met.opposes(velocity, met.response, axis) {
+            velocity[axis] = 0.0;
         }
-        // Create sets the structure's vertical speed here, its only carry; the host's collider
-        // already carries a body with its boxes, so that speed would carry it twice.
-        if opposed(velocity[1], total[1]) && total[1] != 0.0 {
-            velocity[1] = 0.0;
-        }
-        if opposed(velocity[2], total[2]) && total[2].abs() > horizontal {
-            velocity[2] = 0.0;
-        }
-        changed = velocity != body.velocity;
     }
-    if bounce == 0.0 && slide > 0.0 && has_normal && any && vertical {
-        let slide_factor = length([normal[0], 0.0, normal[2]]) * f64::from(1.25_f32);
-        let motion_in = [0.0, body.moved[1] * 0.9 - f64::from(0.01_f32), 0.0];
-        let slide_normal = normalize(cross(normal, cross(motion_in, normal)));
-        let push = scale(
-            slide_normal,
-            (f64::from(0.2_f32) + slide) * length(motion_in) * slide_factor,
-        );
-        velocity = add(
-            [velocity[0] * 0.85, 0.0, velocity[2] * 0.85],
-            add(
-                push,
-                [
-                    0.0,
-                    -f64::from(0.1_f32) - normal[1] * f64::from(0.125_f32),
-                    0.0,
-                ],
-            ),
-        );
-        changed = true;
+    if let Some(v) = met.slid(velocity, body.moved[1]) {
+        velocity = v;
     }
-    if !hard && !surface {
-        return changed.then_some(Contact {
-            velocity: Some(velocity),
-            ..Contact::default()
-        });
+    if (met.hard || met.surface) && met.slows(body) {
+        velocity = [velocity[0] * 0.5, velocity[1], velocity[2] * 0.5];
     }
-    let mut on_ground = false;
-    if surface {
-        let can_walk = bounce != 0.0 || slide == 0.0;
-        if can_walk || !vertical {
-            on_ground = can_walk;
-            if body.item {
-                velocity = [velocity[0] * 0.5, velocity[1], velocity[2] * 0.5];
-                changed = true;
-            }
-        }
+    let changed = velocity != body.velocity;
+    if !met.hard && !met.surface && !changed {
+        return None;
     }
     Some(Contact {
         velocity: changed.then_some(velocity),
-        lift: (lift != [0.0; 3]).then_some(lift),
+        lift: (met.lift != 0.0).then_some([0.0, met.lift, 0.0]),
         bounced: false,
-        surface,
-        on_ground,
+        surface: met.surface,
+        on_ground: met.surface && met.can_walk(),
     })
+}
+
+/// A body the structure alone moves, after the tick (`ContraptionCollider.collideEntities`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ridden {
+    pub position: V,
+    pub velocity: V,
+    /// Bounced: plays the slime block's fall sound.
+    pub bounced: bool,
+    /// `fallDistance = 0` and `registerColliding`.
+    pub surface: bool,
+    pub on_ground: bool,
+}
+
+/// `ContraptionCollider.collideEntities` for one body no collider of the host's holds: pushed
+/// out of the boxes, carried by its contact point's motion and given the structure's vertical
+/// speed. `sweep` is how far the level's blocks let it go of a move (`Entity.collide`) from a
+/// box. None when it doesn't touch the structure.
+pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V) -> Option<Ridden> {
+    let met = meet(s, body, body.velocity);
+    if let Some(velocity) = met.bounced(s, body, body.velocity) {
+        return Some(Ridden {
+            position: body.position,
+            velocity,
+            bounced: true,
+            surface: false,
+            on_ground: false,
+        });
+    }
+    let mut velocity = body.velocity;
+    if let Some(y) = met.reached {
+        velocity[1] = y;
+    }
+    let response = add(met.response, [0.0, met.lift, 0.0]);
+    let opposed = [0, 1, 2].map(|axis| met.opposes(velocity, response, axis));
+    if opposed[0] {
+        velocity[0] = 0.0;
+    }
+    if opposed[1] {
+        velocity[1] = s.at[1] - s.before.0[1];
+    }
+    if opposed[2] {
+        velocity[2] = 0.0;
+    }
+    if let Some(v) = met.slid(velocity, body.velocity[1]) {
+        velocity = v;
+    }
+    if !met.hard && !met.surface {
+        return (velocity != body.velocity).then_some(Ridden {
+            position: body.position,
+            velocity,
+            bounced: false,
+            surface: false,
+            on_ground: false,
+        });
+    }
+    let pushed = sweep(body.bounds, response);
+    let mut position = add(body.position, pushed);
+    if met.surface {
+        if met.slows(body) {
+            velocity = [velocity[0] * 0.5, velocity[1], velocity[2] * 0.5];
+        }
+        let bounds = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] + pushed[i % 3]);
+        let carried = sweep(bounds, s.contact_point_motion(position));
+        position = add(position, [carried[0], 0.0, carried[2]]);
+    }
+    Some(Ridden {
+        position,
+        velocity,
+        bounced: false,
+        surface: met.surface,
+        on_ground: met.surface && met.can_walk(),
+    })
+}
+
+/// How a structure stood to a body a tick ago, on a client that draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stood {
+    /// Where its carrier was left.
+    pub left: (V, [f64; 4]),
+    /// The body touched it then.
+    pub touching: bool,
+    /// How far above it the client's player stood (`safetyLock`).
+    pub height: Option<f64>,
+}
+
+/// How many ticks after a structure set off its client may first see it, and still find who stood
+/// on it.
+const SETTING_OFF: i64 = 10;
+
+/// How many ticks ago a structure that turns by `rate` degrees a tick and is turned by `angle` had
+/// no turn, or 0 where that is longer ago than anyone still stands where it set off.
+pub fn ticks_turned(angle: f32, rate: f32) -> i64 {
+    let turned = (angle + 180.0).rem_euclid(360.0) - 180.0;
+    let ticks = (turned / rate).round();
+    if (0.0..=SETTING_OFF as f32).contains(&ticks) {
+        ticks as i64
+    } else {
+        0
+    }
+}
+
+/// How a structure first seen on its way, `start` being it as it set off, stood to its client's
+/// player, who last stood on the ground at `ground`: None unless that was on this structure, at
+/// most `ago` ticks ago both. They have been falling since its blocks went, and are put back as
+/// high as they stood.
+pub fn set_off(start: &Structure<'_>, ago: i64, ground: V, body: &mut Body) -> Option<Stood> {
+    let by = sub(ground, body.position);
+    if !(0..=SETTING_OFF).contains(&ago)
+        || by[1] < 0.0
+        || !start.carries([0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] + by[i % 3]))
+    {
+        return None;
+    }
+    body.shift([0.0, by[1], 0.0]);
+    Some(Stood {
+        left: (start.at, start.rotation),
+        touching: true,
+        height: Some(ground[1] - start.at[1]),
+    })
+}
+
+/// A client's tick of a structure on a body no collider of the host's holds: the body goes where
+/// its place on the structure went since the client's last tick, a player is kept from clipping,
+/// and then [`ride`]. `stood` loses its height when nothing is under the player any more. None
+/// when nothing came of it; else `body` is where `ride` took it from.
+pub fn carry(
+    s: &Structure<'_>,
+    body: &mut Body,
+    stood: &mut Stood,
+    sweep: &mut dyn FnMut(Aabb, V) -> V,
+) -> Option<Ridden> {
+    let from = body.position;
+    if stood.touching {
+        let skipped = Structure {
+            at: s.before.0,
+            rotation: s.before.1,
+            before: stood.left,
+            ..*s
+        };
+        let by = skipped.contact_point_motion(from);
+        if by.iter().any(|v| v.abs() > 1.0e-5) {
+            body.shift(sweep(body.bounds, by));
+        }
+    }
+    if let Some(height) = stood.height {
+        match held_on(s, body, height) {
+            Held::Fine => {}
+            Held::Back(y) => body.shift([0.0, y - body.position[1], 0.0]),
+            Held::Lost => stood.height = None,
+        }
+    }
+    ride(s, body, sweep).or_else(|| {
+        (body.position != from).then_some(Ridden {
+            position: body.position,
+            velocity: body.velocity,
+            bounced: false,
+            surface: false,
+            on_ground: false,
+        })
+    })
+}
+
+/// What `savePlayerFromClipping` does about a player who stood on a structure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    /// Still where it stood, or a slow enough structure.
+    Fine,
+    /// Put back on the blocks under it, its feet at this height.
+    Back(f64),
+    /// Nothing is under it any more.
+    Lost,
+}
+
+/// `saveClientPlayerFromClipping`: a player who stood `height` above a structure that only moves,
+/// and that moves fast up or down, is put back on it when the tick left them in it or over it.
+fn held_on(s: &Structure<'_>, body: &Body, height: f64) -> Held {
+    let motion = s.at[1] - s.before.0[1];
+    let trend = signum(body.position[1] - s.at[1] - height);
+    let speed = motion * motion;
+    if trend == 0.0
+        || trend == signum(motion - body.velocity[1])
+        || (trend > 0.0 && speed < 0.1)
+        || speed < 0.05
+    {
+        return Held::Fine;
+    }
+    let b = &body.bounds;
+    let start = body.max_step + s.at[1] + height;
+    let reach = (body.position[1] - start).abs().max(5.0);
+    let under = [b[0] + 0.25, b[3] - 0.25]
+        .into_iter()
+        .flat_map(|x| [b[2] + 0.25, b[5] - 0.25].map(|z| [x, z]))
+        .flat_map(|[x, z]| {
+            s.boxes.iter().filter_map(move |c| {
+                let over = x >= c[0] + s.at[0]
+                    && x <= c[3] + s.at[0]
+                    && z >= c[2] + s.at[2]
+                    && z <= c[5] + s.at[2]
+                    && start >= c[1] + s.at[1];
+                over.then(|| (start - (c[4] + s.at[1])).max(0.0))
+            })
+        })
+        .filter(|down| *down <= reach)
+        .reduce(f64::min);
+    under.map_or(Held::Lost, |down| Held::Back(start - down))
 }
 
 /// Whether the contact spares the body's fall: Create zeroes `fallDistance` only on a surface
@@ -625,18 +979,18 @@ pub fn sprint_particle(position: V, dimensions: [f64; 2], velocity: V, random: [
     (at, [velocity[0] * -4.0, 1.5, velocity[2] * -4.0])
 }
 
-/// `bounceEntity`: the body's motion against the structure's at the contact, mirrored about
+/// `bounceEntity`: the body's `motion` against the structure's at the contact, mirrored about
 /// `normal` and scaled by `factor`; None when it is too slow to bounce.
-fn bounced(s: &Structure<'_>, body: &Body, normal: V, factor: f64) -> Option<V> {
+fn bounced(s: &Structure<'_>, body: &Body, motion: V, normal: V, factor: f64) -> Option<V> {
     if factor == 0.0 || body.suppress_bounce {
         return None;
     }
-    let motion = sub(body.moved, s.contact_point_motion(body.position));
-    let dv = scale(normal, factor * 2.0 * dot(motion, normal));
+    let against = sub(motion, s.contact_point_motion(body.position));
+    let dv = scale(normal, factor * 2.0 * dot(against, normal));
     if dot(dv, dv) < f64::from(0.1_f32) {
         return None;
     }
-    Some(sub(body.moved, dv))
+    Some(sub(motion, dv))
 }
 
 #[cfg(test)]
@@ -760,7 +1114,13 @@ mod tests {
     fn a_body_on_top_is_on_the_ground() {
         let c = touch(&still(&plain), &standing([0.0, -0.0784, 0.0])).unwrap();
         assert!(c.surface && c.on_ground && !c.bounced);
-        assert_eq!(c.velocity, Some([0.0; 3]));
+    }
+
+    /// The host carries only a body that falls onto its collider again each tick.
+    #[test]
+    fn a_held_body_keeps_falling_onto_the_collider() {
+        let c = touch(&still(&plain), &standing([0.0, -0.0784, 0.0])).unwrap();
+        assert_eq!(c.velocity, None);
     }
 
     #[test]
@@ -771,8 +1131,7 @@ mod tests {
         b.position[1] -= 0.25;
         b.bounds[1] -= 0.25;
         b.bounds[4] -= 0.25;
-        let c = touch(&s, &b).unwrap();
-        assert_eq!(c.velocity, Some([0.0, 0.0, 0.0]));
+        assert_eq!(touch(&s, &b).and_then(|c| c.velocity), None);
     }
 
     #[test]
@@ -782,6 +1141,403 @@ mod tests {
         let c = touch(&s, &standing([0.0, -0.0784, 0.0])).unwrap();
         assert!(c.on_ground);
         assert_eq!(c.velocity.map_or(0.0, |v| v[1]), 0.0);
+    }
+
+    /// A player on a 13 by 13 floor over nothing, ticked as vanilla ticks one (`aiStep`, `travel`,
+    /// gravity) and then by `ride`, the floor posed by `floor` at each tick.
+    struct Walker {
+        body: Body,
+        on_ground: bool,
+        /// Ticks since it last touched the floor (`collidingEntities`).
+        left: u32,
+    }
+
+    const WIDE: [Aabb; 1] = [[-6.5, -0.5, -6.5, 6.5, 0.5, 6.5]];
+
+    impl Walker {
+        fn at(position: V) -> Walker {
+            let [x, y, z] = position;
+            let body = Body {
+                position,
+                bounds: [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3],
+                velocity: [0.0, -0.0784, 0.0],
+                ..standing([0.0; 3])
+            };
+            Walker {
+                body,
+                on_ground: true,
+                left: 0,
+            }
+        }
+
+        fn tick(&mut self, input: [f64; 2], jump: bool, floor: &dyn Fn(f64) -> (V, f64), t: u32) {
+            let v = &mut self.body.velocity;
+            if v[0] * v[0] + v[2] * v[2] < 9.0e-6 {
+                (v[0], v[2]) = (0.0, 0.0);
+            }
+            if v[1].abs() < 0.003 {
+                v[1] = 0.0;
+            }
+            if jump && self.on_ground {
+                v[1] = v[1].max(f64::from(0.42_f32));
+            }
+            let (speed, drag) = if self.on_ground {
+                (0.1, 0.6 * 0.91)
+            } else {
+                (0.02, 0.91)
+            };
+            v[0] += input[0] * 0.98 * speed;
+            v[2] += input[1] * 0.98 * speed;
+            let moved = *v;
+            *v = [v[0] * drag, (v[1] - 0.08) * 0.98, v[2] * drag];
+            self.body.shift(moved);
+            self.left += 1;
+            // `create$onMove`.
+            let under = self.on(floor, t)[1] - 0.2;
+            self.on_ground = self.left <= 3 && (-0.5..0.5).contains(&under);
+            let pose = |t: u32| {
+                let (at, deg) = floor(f64::from(t));
+                let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+                (at, [0.0, s, 0.0, c])
+            };
+            let now = pose(t + 1);
+            let s = Structure {
+                boxes: &WIDE,
+                at: now.0,
+                rotation: now.1,
+                before: pose(t),
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            if let Some(r) = ride(&s, &self.body, &mut |_, d| d) {
+                let by = sub(r.position, self.body.position);
+                self.body.shift(by);
+                self.body.velocity = r.velocity;
+                self.on_ground |= r.on_ground;
+                if r.surface {
+                    self.left = 0;
+                }
+            }
+        }
+
+        /// Where it stands on the floor, in the floor's own frame.
+        fn on(&self, floor: &dyn Fn(f64) -> (V, f64), t: u32) -> V {
+            let (at, deg) = floor(f64::from(t));
+            let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+            Matrix::of([0.0, -s, 0.0, c]).transform(sub(self.body.position, at))
+        }
+    }
+
+    /// Floors moving as Create's do: across, up and down, slow and fast, and turning.
+    type Floor = Box<dyn Fn(f64) -> (V, f64)>;
+
+    fn floors() -> Vec<Floor> {
+        vec![
+            Box::new(|t| ([t / 32.0, 0.0, 0.0], 0.0)),
+            Box::new(|t| ([t / 4.0, 0.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0, t / 32.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0, t / 4.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0, -t / 32.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0, -t / 4.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0; 3], 1.2 * t)),
+            Box::new(|t| ([0.0; 3], 9.6 * t)),
+            Box::new(|t| ([0.3 * t, 0.0, 0.0], 2.0 * t)),
+        ]
+    }
+
+    #[test]
+    fn a_player_standing_on_a_moving_floor_stays_where_it_stands() {
+        for (n, floor) in floors().iter().enumerate() {
+            let mut w = Walker::at([2.0, 0.5, 1.0]);
+            // A floor that drops fast is ahead of the fall at first.
+            for t in 0..20 {
+                w.tick([0.0; 2], false, floor, t);
+            }
+            let stood = w.on(floor, 20);
+            assert!(length(sub(stood, [2.0, 0.5, 1.0])) < 0.01, "{n}: {stood:?}");
+            for t in 20..60 {
+                w.tick([0.0; 2], false, floor, t);
+                assert!(w.on_ground, "floor {n} tick {t}");
+                let off = sub(w.on(floor, t + 1), stood);
+                assert!(length(off) < 0.01, "floor {n} tick {t}: {off:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_jumping_on_a_moving_floor_leaves_its_sideways_motion_behind() {
+        for per_tick in [1.0 / 32.0, 0.25] {
+            let floor = move |t: f64| ([t * per_tick, 0.0, 0.0], 0.0);
+            let mut w = Walker::at([2.0, 0.5, 1.0]);
+            w.tick([0.0; 2], false, &floor, 0);
+            let x = w.body.position[0];
+            w.tick([0.0; 2], true, &floor, 1);
+            let mut airborne = 1;
+            while !w.on_ground {
+                assert_eq!(w.body.position[0], x);
+                w.tick([0.0; 2], false, &floor, 1 + airborne);
+                airborne += 1;
+            }
+            // Create stands a body on the floor as its next fall would meet it.
+            assert_eq!(airborne, 11);
+            assert!((w.body.position[0] - x - per_tick).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_player_jumping_on_a_rising_floor_rises_less_above_it() {
+        let peak = |per_tick: f64| {
+            let floor = move |t: f64| ([0.0, t * per_tick, 0.0], 0.0);
+            let mut w = Walker::at([2.0, 0.5, 1.0]);
+            for t in 0..5 {
+                w.tick([0.0; 2], false, &floor, t);
+            }
+            w.tick([0.0; 2], true, &floor, 5);
+            let mut high = 0.0_f64;
+            for t in 6..40 {
+                high = high.max(w.on(&floor, t)[1] - 0.5);
+                w.tick([0.0; 2], false, &floor, t);
+            }
+            assert!(w.on_ground);
+            high
+        };
+        let (still, rising, sinking) = (peak(0.0), peak(0.1), peak(-0.1));
+        assert!((still - 1.2522).abs() < 1e-3, "{still}");
+        assert!(rising < still && still < sinking, "{rising} {sinking}");
+    }
+
+    #[test]
+    fn a_walk_covers_the_same_ground_on_a_moving_floor() {
+        let walked = |floor: &dyn Fn(f64) -> (V, f64)| {
+            let mut w = Walker::at([-3.0, 0.5, 0.0]);
+            for t in 0..20 {
+                w.tick([1.0, 0.0], false, floor, t);
+            }
+            w.on(floor, 20)
+        };
+        let still = walked(&|_| ([0.0; 3], 0.0));
+        for per_tick in [-0.25, -1.0 / 32.0, 1.0 / 32.0, 0.25] {
+            let on = walked(&move |t| ([t * per_tick, 0.0, 0.0], 0.0));
+            assert!((on[0] - still[0]).abs() < 1e-6, "{on:?} {still:?}");
+        }
+    }
+
+    #[test]
+    fn a_structure_holds_up_who_blocks_in_its_place_would() {
+        let box_at = |[x, y, z]: V| [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        let s = still(&plain);
+        for (at, held, carried) in [
+            ([0.5, 1.0, 0.5], true, true),
+            ([0.5, 1.5, 0.5], true, false),
+            ([0.5, 1.7, 0.5], false, false),
+            ([1.35, 0.2, 0.5], true, false),
+            ([1.5, 0.2, 0.5], false, false),
+        ] {
+            assert_eq!(s.holds_up(box_at(at)), held, "{at:?}");
+            assert_eq!(s.carries(box_at(at)), carried, "{at:?}");
+        }
+        let mut moving = still(&plain);
+        moving.before.0[0] -= 0.5;
+        let ahead = box_at([1.6, 1.0, 0.5]);
+        assert!(moving.carries(ahead) && !s.carries(ahead));
+    }
+
+    #[test]
+    fn only_a_player_who_does_not_fall_gets_a_footing() {
+        let y = |y: f64| [0.5, y, 0.5];
+        let mut still = Afloat::at(y(64.0));
+        let given = (0..100).position(|_| still.needs_footing(y(64.0))).unwrap();
+        assert!((1..80).contains(&given), "before the server's 80 ticks");
+        let mut rising = Afloat::at(y(64.0));
+        assert!((1..80).any(|t| rising.needs_footing(y(64.0 + f64::from(t) * 0.5))));
+        let mut sinking = Afloat::at(y(64.0));
+        assert!((1..80).any(|t| sinking.needs_footing(y(64.0 - f64::from(t) * 0.03))));
+        let mut falling = Afloat::at(y(64.0));
+        assert!(!(1..80).any(|t| falling.needs_footing(y(64.0 - f64::from(t) * 0.04))));
+        assert!(!still.needs_footing(y(63.5)));
+    }
+
+    #[test]
+    fn a_footing_is_in_reach_after_the_next_move() {
+        for moves in [
+            [[0.0, 0.125, 0.0]; 2],
+            [[0.0, 0.5, 0.0], [0.0; 3]],
+            [[1.4, 0.0, 0.0]; 2],
+            [[-2.8, 0.0, 0.0], [0.0; 3]],
+            [[-0.8, 0.3, 0.8]; 2],
+        ] {
+            let mut at = [0.5, 64.0, 0.5];
+            let mut on = Afloat::at(at);
+            for t in 0..40 {
+                at = add(at, moves[t % 2]);
+                if !on.needs_footing(at) {
+                    continue;
+                }
+                // `noBlocksAround` looks so far round the player.
+                let next = add(at, moves[(t + 1) % 2]);
+                let (f, r) = (on.footing(), 0.3 + 0.0625);
+                assert!(f[0] < next[0] + r && f[3] > next[0] - r, "{f:?} {next:?}");
+                assert!(f[2] < next[2] + r && f[5] > next[2] - r, "{f:?} {next:?}");
+                assert!(f[4] > next[1] - 0.0625 - AROUND, "{f:?} {next:?}");
+            }
+        }
+        let mut on = Afloat::at([0.5, 64.0, 0.5]);
+        on.needs_footing([500.0, 64.0, 0.5]);
+        assert_eq!(
+            on.footing()[0],
+            499.7,
+            "not back to where they were put from"
+        );
+    }
+
+    #[test]
+    fn a_wall_of_the_level_stops_the_carry() {
+        let mut s = still(&plain);
+        s.before.0[0] -= 0.25;
+        let b = standing([0.0; 3]);
+        let free = ride(&s, &b, &mut |_, d| d).unwrap();
+        assert!((free.position[0] - b.position[0] - 0.25).abs() < 1e-9);
+        let held = ride(&s, &b, &mut |_, d| [0.0, d[1], 0.0]).unwrap();
+        assert_eq!(held.position[0], b.position[0]);
+        assert!(held.on_ground);
+    }
+
+    #[test]
+    fn a_moving_side_pushes_a_player_out_and_stops_it() {
+        let mut s = still(&plain);
+        s.before.0[0] -= 0.25;
+        let mut b = standing([0.0; 3]);
+        b.shift([0.7, -0.9, 0.0]);
+        b.velocity = [-0.1, 0.0, 0.0];
+        let r = ride(&s, &b, &mut |_, d| d).unwrap();
+        assert!(r.position[0] - 0.3 >= 1.0, "{r:?}");
+        assert_eq!(r.velocity[0], 0.0);
+    }
+
+    #[test]
+    fn a_player_a_fast_floor_left_is_put_back_on_it() {
+        let mut s = still(&plain);
+        s.before.0[1] -= 0.5;
+        let mut b = standing([0.0; 3]);
+        assert_eq!(held_on(&s, &b, 0.5), Held::Fine);
+        b.velocity = [0.0, 0.5, 0.0];
+        b.shift([0.0, -0.4, 0.0]);
+        b.velocity[1] = 0.9;
+        assert_eq!(held_on(&s, &b, 0.5), Held::Fine);
+        b.velocity[1] = 0.0;
+        let Held::Back(y) = held_on(&s, &b, 0.5) else {
+            panic!("{:?}", held_on(&s, &b, 0.5));
+        };
+        assert!((y - 1.0).abs() < 1e-9, "{y}");
+        b.shift([3.0, 0.0, 0.0]);
+        assert_eq!(held_on(&s, &b, 0.5), Held::Lost);
+        s.before.0[1] = s.at[1] - 0.125;
+        assert_eq!(held_on(&s, &b, 0.5), Held::Fine);
+    }
+
+    /// A player on a floor that sets off as `floor` has it, `late` ticks before its client sees it.
+    fn left_standing(floor: &dyn Fn(f64) -> (V, f64), late: u32, ago: i64) -> V {
+        let stood = [2.0, 0.5, 1.0];
+        let mut w = Walker::at(stood);
+        for _ in 0..late {
+            let fall = w.body.velocity[1];
+            w.body.shift([0.0, fall, 0.0]);
+            w.body.velocity[1] = (fall - 0.08) * 0.98;
+        }
+        let pose = |t: u32| {
+            let (at, deg) = floor(f64::from(t));
+            let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+            (at, [0.0, s, 0.0, c])
+        };
+        let at = |now: (V, [f64; 4]), before| Structure {
+            boxes: &WIDE,
+            at: now.0,
+            rotation: now.1,
+            before,
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let start = at(pose(0), pose(0));
+        let s = at(pose(late + 1), pose(late));
+        let mut on = set_off(&start, ago, stood, &mut w.body).unwrap_or(Stood {
+            left: pose(late),
+            touching: false,
+            height: None,
+        });
+        if let Some(r) = carry(&s, &mut w.body, &mut on, &mut |_, d| d) {
+            w.body.position = r.position;
+        }
+        w.on(floor, late + 1)
+    }
+
+    #[test]
+    fn a_player_stays_on_a_structure_their_client_sees_late() {
+        let off: [Floor; 6] = [
+            Box::new(|t| ([0.0, t * 0.5, 0.0], 0.0)),
+            Box::new(|t| ([0.0, t * 0.125, 0.0], 0.0)),
+            Box::new(|t| ([0.0, -t * 0.5, 0.0], 0.0)),
+            Box::new(|t| ([t * 0.5, 0.0, 0.0], 0.0)),
+            Box::new(|t| ([0.0; 3], t * 76.8)),
+            Box::new(|t| ([t * 0.5, 0.0, 0.0], t * 4.0)),
+        ];
+        for (n, floor) in off.iter().enumerate() {
+            for late in 1..=4 {
+                let on = left_standing(floor, late, i64::from(late));
+                let off = length(sub(on, [2.0, 0.5, 1.0]));
+                assert!(off < 0.01, "{n}, {late} ticks late: {on:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bearing_set_off_where_it_had_no_turn() {
+        for (angle, rate, ticks) in [
+            (0.0, 76.8, 0),
+            (76.8, 76.8, 1),
+            (283.2, -76.8, 1),
+            (-9.6, -4.8, 2),
+            (4.8, -4.8, 0),
+            (90.0, 4.8, 0),
+            (0.0, 0.0, 0),
+            (5.0, 0.0, 0),
+        ] {
+            assert_eq!(ticks_turned(angle, rate), ticks, "{angle} {rate}");
+        }
+    }
+
+    #[test]
+    fn a_structure_seen_long_after_it_set_off_takes_nobody_along() {
+        let floor = |t: f64| ([t * 0.5, 0.0, 0.0], 0.0);
+        assert!(left_standing(&floor, 2, 200)[0] < 1.01);
+        let start = still(&plain);
+        let mut b = standing([0.0; 3]);
+        assert_eq!(set_off(&start, 2, [1.9, 1.0, 0.5], &mut b), None);
+        // Who jumped as it set off isn't on it.
+        b.shift([0.0, 0.42, 0.0]);
+        assert_eq!(set_off(&start, 2, [0.5, 1.0, 0.5], &mut b), None);
+    }
+
+    /// Its client learns late that a floor sinking by half a block a tick turned back up.
+    #[test]
+    fn a_player_on_a_floor_that_turned_back_is_put_back_on_it_once() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let s = Structure {
+            boxes: &WIDE,
+            at: [0.0, 63.5, 0.0],
+            rotation: level,
+            before: ([0.0, 63.0, 0.0], level),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let mut b = Walker::at([2.0, 62.5, 1.0]).body;
+        b.velocity[1] = -0.5;
+        let mut on = Stood {
+            left: ([0.0, 62.0, 0.0], level),
+            touching: true,
+            height: Some(0.5),
+        };
+        let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+        assert!((r.position[1] - 64.0).abs() < 0.01, "{:?}", r.position);
     }
 
     #[test]
@@ -888,7 +1644,7 @@ mod tests {
     #[test]
     fn ice_slides_only_on_a_structure_turned_off_the_level() {
         let c = touch(&still(&ice), &standing([0.0, -0.0784, 0.0])).unwrap();
-        assert_eq!(c.velocity, Some([0.0; 3]));
+        assert_eq!(c.velocity, None);
         assert!(!c.on_ground && c.surface);
         let s = 1.0_f64.to_radians().sin_cos();
         let mut tilted = still(&ice);

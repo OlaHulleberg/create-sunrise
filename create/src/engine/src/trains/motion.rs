@@ -4,7 +4,7 @@
 use super::carriage::BogeySize;
 use super::dimensional::{LocalRange, bogey_coord};
 use super::navigation::Control;
-use super::train::{CarBlocks, Run, TrainOnTrack};
+use super::train::{CarBlocks, Run, Train, TrainOnTrack};
 use crate::bezier::Vec3;
 use crate::network::Network;
 
@@ -18,9 +18,30 @@ pub struct Event {
     pub accelerating: bool,
 }
 
-/// Ticks between motion updates while a train is on a curve (clients draw it gliding along the
-/// chord, turning at a steady rate, in between).
-pub const CURVE_UPDATE_TICKS: u64 = 2;
+/// Ticks between motion updates while a train turns, climbs or changes speed: as many as a message
+/// has the steps of.
+pub const MOTION_UPDATE_TICKS: u64 = 2;
+
+/// What clients were last told of a train: when, the leading edge and the speed then, and whether
+/// it ran straight on at that speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sent {
+    pub tick: u64,
+    pub edge: usize,
+    pub speed: f64,
+    pub steady: bool,
+}
+
+impl Default for Sent {
+    fn default() -> Self {
+        Sent {
+            tick: 0,
+            edge: usize::MAX,
+            speed: 0.0,
+            steady: false,
+        }
+    }
+}
 
 /// The mod message channels: trains and signal lights, server to client.
 pub const CHANNEL: &str = "create:train";
@@ -39,14 +60,21 @@ pub fn yaw_pitch(front: Vec3, heading: [i32; 2]) -> (f64, f64) {
 }
 
 /// A carriage's or a bogey's motion as clients get it: where it is (a carriage's pivot, its
-/// leading bogey's anchor; a bogey's anchor), its velocity (blocks a second) and yaw rate
-/// (degrees a second) until the next update, and its yaw and pitch from the train's heading.
+/// leading bogey's anchor; a bogey's anchor), its yaw and pitch from the train's heading in degrees,
+/// and its steps along the track until the next update. The last goes on after that.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Pose {
     pub at: Vec3,
-    pub velocity: [f32; 3],
     pub yaw: f32,
-    pub yaw_rate: f32,
+    pub pitch: f32,
+    pub steps: [Step; MOTION_UPDATE_TICKS as usize],
+}
+
+/// How far a carriage or a bogey goes and turns in a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Step {
+    pub by: [f32; 3],
+    pub yaw: f32,
     pub pitch: f32,
 }
 
@@ -66,6 +94,8 @@ pub struct CarPose {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub id: u32,
+    /// The server's tick it is as of.
+    pub tick: u32,
     pub heading: [i32; 2],
     pub cars: Vec<Option<CarPose>>,
     pub bogeys: Vec<Option<(BogeySize, Pose)>>,
@@ -78,37 +108,64 @@ const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /// Blocks a message carries at most (a message stays under 32 KiB).
 const MAX_SENT_BLOCKS: usize = 1800;
 
+const POSE_BYTES: usize = 32 + 20 * MOTION_UPDATE_TICKS as usize;
+
 fn put_pose(out: &mut Vec<u8>, p: &Pose) {
     for v in p.at {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    for v in p.velocity.into_iter().chain([p.yaw, p.yaw_rate, p.pitch]) {
+    let steps = p
+        .steps
+        .iter()
+        .flat_map(|s| s.by.into_iter().chain([s.yaw, s.pitch]));
+    for v in [p.yaw, p.pitch].into_iter().chain(steps) {
         out.extend_from_slice(&v.to_le_bytes());
     }
 }
 
 fn get_pose(d: &[u8], k: usize) -> Option<Pose> {
-    let r = d.get(k..k + 48)?;
+    let r = d.get(k..k + POSE_BYTES)?;
     let float = |i: usize| f64::from_le_bytes(r[i..i + 8].try_into().unwrap_or([0; 8]));
     let single = |i: usize| f32::from_le_bytes(r[i..i + 4].try_into().unwrap_or([0; 4]));
     Some(Pose {
         at: [float(0), float(8), float(16)],
-        velocity: [single(24), single(28), single(32)],
-        yaw: single(36),
-        yaw_rate: single(40),
-        pitch: single(44),
+        yaw: single(24),
+        pitch: single(28),
+        steps: std::array::from_fn(|i| {
+            let at = 32 + 20 * i;
+            Step {
+                by: [single(at), single(at + 4), single(at + 8)],
+                yaw: single(at + 12),
+                pitch: single(at + 16),
+            }
+        }),
     })
 }
 
 impl Motion {
-    /// The message: id, heading, carriage and bogey counts, whether blocks follow; each
+    /// Whether every carriage runs straight on at `speed` blocks a tick.
+    fn steady(&self, speed: f64) -> bool {
+        self.cars.iter().flatten().all(|c| {
+            c.pose.steps.iter().all(|s| {
+                let way: f64 = s.by.iter().map(|v| f64::from(*v).powi(2)).sum();
+                s.yaw.abs() < 1.0e-4
+                    && s.pitch.abs() < 1.0e-4
+                    && (way.sqrt() - speed.abs()).abs() < 1.0e-4
+            })
+        })
+    }
+
+    /// The message: id, tick, heading, carriage and bogey counts, whether blocks follow; each
     /// carriage's presence byte, then (when present) its pose and the range that shows; each
     /// bogey's byte (0 shown nowhere here, 1 small, 2 large), then (when shown) its pose; then
     /// each carriage's first bogey and whether it has a second; then each carriage's block count
     /// and blocks. A message of the id alone clears the train.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + 57 * self.cars.len() + 49 * self.bogeys.len());
+        let mut out = Vec::with_capacity(
+            12 + (POSE_BYTES + 9) * self.cars.len() + (POSE_BYTES + 1) * self.bogeys.len(),
+        );
         out.extend_from_slice(&self.id.to_le_bytes());
+        out.extend_from_slice(&self.tick.to_le_bytes());
         out.push(
             HEADINGS
                 .iter()
@@ -162,12 +219,13 @@ impl Motion {
         let Some(id) = word(0).map(u32::from_le_bytes) else {
             return Err(None);
         };
-        if d.len() < 8 {
+        if d.len() < 12 {
             return Err(Some(id));
         }
-        let heading = HEADINGS[usize::from(d[4]).min(3)];
-        let (n_cars, n_bogeys, with_blocks) = (usize::from(d[5]), usize::from(d[6]), d[7] != 0);
-        let mut k = 8;
+        let tick = word(4).map_or(0, u32::from_le_bytes);
+        let heading = HEADINGS[usize::from(d[8]).min(3)];
+        let (n_cars, n_bogeys, with_blocks) = (usize::from(d[9]), usize::from(d[10]), d[11] != 0);
+        let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
             let here = *d.get(k).ok_or(Some(id))? != 0;
@@ -177,7 +235,7 @@ impl Motion {
                 continue;
             }
             let pose = get_pose(d, k).ok_or(Some(id))?;
-            let range = d.get(k + 48..k + 56).ok_or(Some(id))?;
+            let range = d.get(k + POSE_BYTES..k + POSE_BYTES + 8).ok_or(Some(id))?;
             let i =
                 |j: usize| i32::from_le_bytes([range[j], range[j + 1], range[j + 2], range[j + 3]]);
             cars.push(Some(CarPose {
@@ -187,7 +245,7 @@ impl Motion {
                     max: i(4),
                 },
             }));
-            k += 56;
+            k += POSE_BYTES + 8;
         }
         let mut bogeys = Vec::with_capacity(n_bogeys);
         for _ in 0..n_bogeys {
@@ -201,7 +259,7 @@ impl Motion {
                 _ => BogeySize::Large,
             };
             bogeys.push(Some((size, get_pose(d, k + 1).ok_or(Some(id))?)));
-            k += 49;
+            k += POSE_BYTES + 1;
         }
         let mut shapes = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
@@ -229,6 +287,7 @@ impl Motion {
         };
         Ok(Motion {
             id,
+            tick,
             heading,
             cars,
             bogeys,
@@ -239,10 +298,10 @@ impl Motion {
 }
 
 impl TrainOnTrack {
-    /// Its motion now and as it will be `ticks` later at this speed along its path, for
-    /// clients to draw in between: each carriage turning about its pivot, each bogey about
-    /// its anchor. For the players of level `dim`: a carriage not in it has no pose.
-    pub fn motion(&self, net: &Network, ticks: u64, full: bool, dim: usize) -> Motion {
+    /// Its motion now, at server tick `tick`, and its steps until the next update at this speed along
+    /// its path, for clients to draw in between: each carriage turning about its pivot, each
+    /// bogey about its anchor. For the players of level `dim`: a carriage not in it has no pose.
+    pub fn motion(&self, net: &Network, tick: u64, full: bool, dim: usize) -> Motion {
         let g = &net.graph;
         let mut ahead = self.train.clone();
         let mut path = ahead
@@ -250,34 +309,44 @@ impl TrainOnTrack {
             .as_ref()
             .map(|n| n.path.clone())
             .unwrap_or_default();
-        let distance = self.train.speed * ticks as f64;
         let steer = self.train.manual.map_or(0, |m| m.steer);
         let mut control = if self.train.nav.is_some() {
             Control::Path(&mut path)
         } else {
             Control::Steer(steer)
         };
-        ahead.travel(g, distance, &mut control, false);
-        let seconds = ticks as f64 / 20.0;
-        let pose = |(now, front): (Vec3, Vec3), (then, front_then): (Vec3, Vec3)| {
+        let trains: [Train; MOTION_UPDATE_TICKS as usize] = std::array::from_fn(|_| {
+            ahead.travel(g, self.train.speed, &mut control, false);
+            ahead.clone()
+        });
+        // A carriage across a portal has no anchors ahead: it stands for the update.
+        let pose = |find: &dyn Fn(&Train) -> Option<(Vec3, Vec3)>| {
+            let (at, front) = find(&self.train)?;
             let (yaw, pitch) = yaw_pitch(front, self.heading);
-            let (yaw_then, _) = yaw_pitch(front_then, self.heading);
-            let turn = (yaw_then - yaw + 540.0).rem_euclid(360.0) - 180.0;
-            Pose {
-                at: now,
-                velocity: std::array::from_fn(|k| ((then[k] - now[k]) / seconds) as f32),
+            let mut was = (at, yaw, pitch);
+            let steps = std::array::from_fn(|i| {
+                let Some((at, front)) = find(&trains[i]) else {
+                    return Step::default();
+                };
+                let (yaw, pitch) = yaw_pitch(front, self.heading);
+                let last = std::mem::replace(&mut was, (at, yaw, pitch));
+                Step {
+                    by: std::array::from_fn(|k| (at[k] - last.0[k]) as f32),
+                    yaw: ((yaw - last.1 + 540.0).rem_euclid(360.0) - 180.0) as f32,
+                    pitch: (pitch - last.2) as f32,
+                }
+            });
+            Some(Pose {
+                at,
                 yaw: yaw as f32,
-                yaw_rate: (turn / seconds) as f32,
                 pitch: pitch as f32,
-            }
+                steps,
+            })
         };
         let cars = (0..self.train.carriages.len())
             .map(|c| {
-                let now = self.train.level_pose(g, c, dim, self.heading)?;
-                // A carriage across a portal has no anchors ahead: it stands for the update.
-                let then = ahead.level_pose(g, c, dim, self.heading)?;
                 Some(CarPose {
-                    pose: pose(now, then),
+                    pose: pose(&|t| t.level_pose(g, c, dim, self.heading))?,
                     range: self.train.level_range(c, dim),
                 })
             })
@@ -296,17 +365,13 @@ impl TrainOnTrack {
                 if range.hides(bogey_coord(self.heading, shape.bogey_spacing, leading)) {
                     continue;
                 }
-                let Some(now) = self.train.level_bogey_pose(g, c, b, dim, self.heading) else {
-                    continue;
-                };
-                let then = ahead
-                    .level_bogey_pose(g, c, b, dim, self.heading)
-                    .unwrap_or(now);
-                *slot = Some((self.train.bogeys[b], pose(now, then)));
+                let at = pose(&|t| t.level_bogey_pose(g, c, b, dim, self.heading));
+                *slot = at.map(|p| (self.train.bogeys[b], p));
             }
         }
         Motion {
             id: self.id,
+            tick: tick as u32,
             heading: self.heading,
             cars,
             bogeys,
@@ -320,9 +385,25 @@ impl TrainOnTrack {
         }
     }
 
+    /// Its motion as `m`, at server tick `tick`, goes to all the clients of a level.
+    pub fn sent(&mut self, tick: u64, m: &Motion) {
+        let speed = self.train.speed;
+        let same_speed = if tick == self.sent.tick {
+            self.sent.steady
+        } else {
+            speed == self.sent.speed
+        };
+        self.sent = Sent {
+            tick,
+            edge: self.train.points.first().map_or(0, |p| p.edge),
+            speed,
+            steady: same_speed && m.steady(speed),
+        };
+    }
+
     /// Whether clients must be told of it after a tick (`event`): when it sets off, arrives or
-    /// stops, every few ticks on a curve, when its leading point passes onto another edge, and
-    /// every ten ticks while its speed changes.
+    /// stops, when its leading point passes onto another edge, and every few ticks until it runs
+    /// straight on at one speed, as clients then have it run.
     pub fn due(&self, net: &Network, tick: u64, event: &Event) -> bool {
         let g = &net.graph;
         let lead = self.train.points.first().map_or(0, |p| p.edge);
@@ -334,9 +415,9 @@ impl TrainOnTrack {
         event.started
             || matches!(event.run, Run::Arrived | Run::Blocked | Run::Derailed)
             || self.train.speed == 0.0
-            || (on_turn && tick >= self.sent_tick + CURVE_UPDATE_TICKS)
-            || lead != self.sent_edge
-            || (event.accelerating && tick.is_multiple_of(10))
+            || lead != self.sent.edge
+            || (tick >= self.sent.tick + MOTION_UPDATE_TICKS
+                && (on_turn || !self.sent.steady || self.train.speed != self.sent.speed))
     }
 }
 
@@ -350,10 +431,20 @@ mod tests {
     fn a_motion_carries_which_bogeys_each_carriage_stands_on() {
         let pose = Pose {
             at: [1.0, 2.0, 3.0],
-            velocity: [0.5, 0.0, -0.5],
             yaw: 90.0,
-            yaw_rate: 3.0,
             pitch: -5.0,
+            steps: [
+                Step {
+                    by: [0.5, 0.0, -0.5],
+                    yaw: 3.0,
+                    pitch: 1.5,
+                },
+                Step {
+                    by: [0.25, 1.0, 2.0],
+                    yaw: -4.0,
+                    pitch: 0.5,
+                },
+            ],
         };
         let car = Some(CarPose {
             pose,
@@ -361,6 +452,7 @@ mod tests {
         });
         let motion = Motion {
             id: 9,
+            tick: 1200,
             heading: [0, -1],
             cars: vec![car, None, car],
             bogeys: vec![
@@ -384,9 +476,9 @@ mod tests {
         r.ensure(std::iter::once((0, &l_curves())));
         let i = assemble(&mut r, &[[-30, 64, 0]], [1.0, 0.0, 0.0]);
         r.trains[i].cars = vec![vec![([0, 0, 0], 7), ([0, 1, 0], 9)]];
-        let m = r.trains[i].motion(&r.net, 2, true, 0);
+        let m = r.trains[i].motion(&r.net, 0, true, 0);
         let c = m.cars[0].expect("in level 0").pose;
-        assert_eq!((c.yaw, c.yaw_rate, c.pitch), (0.0, 0.0, 0.0));
+        assert_eq!((c.yaw, c.pitch, c.steps), (0.0, 0.0, Default::default()));
         assert!((c.at[0] + 29.5).abs() < 1e-6 && c.at[2] == 0.5);
         assert_eq!(m.bogeys.len(), 1);
         assert_eq!(m.shapes, [(0, false)]);
@@ -414,10 +506,10 @@ mod tests {
             r.tick(&mut events);
         }
         r.tick(&mut events);
-        let m = r.trains[i].motion(&r.net, 2, false, 0);
+        let m = r.trains[i].motion(&r.net, 0, false, 0);
         let c = m.cars[0].expect("in level 0").pose;
         assert!(c.yaw < 0.0 && c.yaw > -90.0, "{}", c.yaw);
-        assert!(c.yaw_rate < 0.0, "{}", c.yaw_rate);
+        assert!(c.steps.iter().all(|s| s.yaw < 0.0), "{:?}", c.steps);
         assert!(r.trains[i].due(&r.net, 1000, &events[0]));
         // East along x is yaw 0; facing south is a quarter turn clockwise.
         assert_eq!(yaw_pitch([0.0, 0.0, 1.0], [1, 0]).0, -90.0);
