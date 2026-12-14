@@ -5627,6 +5627,56 @@ mod tests {
         );
     }
 
+    /// A block on a rope pulley's or an elevator's structure is in reach beside where the
+    /// structure is now, not where it started or far away.
+    #[test]
+    fn blocks_hanging_from_a_pulley_are_clicked_where_they_are_now() {
+        use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::prelude::PlayersHost as _;
+        use create_engine::elevator::{ColumnKey, Elevator};
+        use create_engine::pulley::Pulley;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::blocks_hanging_from_a_pulley_are_clicked_where_they_are_now",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let stone = super::super::num(s.state(STONE));
+                    let blocks = vec![([0, 0, 0], stone), ([1, 0, 0], stone)];
+                    let (rope, elevator) = ([0, 120, 0], [50, 120, 0]);
+                    let (start, now) = (60, 100);
+                    let mut p = Pulley::new([0, start, 0], 59, 120, blocks.clone());
+                    p.offset = (119 - now) as f32;
+                    let column = ColumnKey {
+                        x: 48,
+                        z: 0,
+                        side: Dir::East,
+                    };
+                    let mut e = Elevator::new(120, [50, start, 0], 59, 120, column, 0, blocks);
+                    e.y = f64::from(now) + 0.5;
+                    with_world(|w| {
+                        w.dims[0].lifts.pulleys.insert(rope, p);
+                        w.dims[0].lifts.elevators.insert(elevator, e);
+                    });
+                    s.fake.join(7, 7);
+                    let mut reaches = |key: [i32; 3], y: i32| {
+                        let feet = [f64::from(key[0]) + 2.0, f64::from(y), 2.0];
+                        s.standing = vec![(7, feet)];
+                        let player = s.player(7).unwrap();
+                        let clicked = Clicked::Anchored { anchor: key, key };
+                        in_click_reach(&mut s.level(), player, clicked, [1, 0, 0])
+                    };
+                    for key in [rope, elevator] {
+                        assert!(reaches(key, now), "{key:?} beside it");
+                        assert!(!reaches(key, start), "{key:?} where it started");
+                        assert!(!reaches(key, 200), "{key:?} far over it");
+                    }
+                });
+            },
+        );
+    }
+
     #[test]
     fn failed_mounted_slot_write_returns_the_exact_stack() {
         let mut calls = Vec::new();

@@ -4663,6 +4663,31 @@ mod tests {
         );
     }
 
+    /// The menu of a container on a cart reads the cart's blocks by the cart's own numbers,
+    /// which are not those of an anchor's structure.
+    #[test]
+    fn a_carts_containers_are_read_as_the_blocks_they_are() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_carts_containers_are_read_as_the_blocks_they_are",
+            || {
+                use crate::glue::contraptions::mounted_menu::{Source, read};
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], BARREL);
+                let (stone, barrel) = (s.state(STONE), s.state(BARREL));
+                crate::glue::contraptions::num(stone);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let (blocks, _) = read(&mut s, Source::Cart { rider }).unwrap();
+                    assert!(blocks.contains(&([0, 1, 0], Some(barrel))), "{blocks:?}");
+                });
+            },
+        );
+    }
+
     #[test]
     fn uuids_keep_their_bits_as_four_ints() {
         let u = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210u128;

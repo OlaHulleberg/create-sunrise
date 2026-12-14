@@ -974,15 +974,18 @@ pub fn floors_of(nbt: &Compound) -> Vec<create_engine::elevator::Floor> {
         .collect()
 }
 
-/// What the running rope pulley or clockwork bearing at `pos` carries (its actors, controls and
-/// the kinds turned off), for a click on its contraption controls, and where each of its blocks
-/// is now; None for anything else (an elevator's controls pick floors).
+/// What the running rope pulley, elevator pulley or clockwork bearing at `pos` carries (its
+/// actors, controls and the kinds turned off), for a click on one of its blocks, and where each
+/// of its blocks is now; None for anything else.
 pub(super) fn take_lift(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Carried, actors::Place)> {
     let dim = lv.dim;
     let origin = with_world(|w| {
         let l = &w.dims[dim].lifts;
         if let Some(p) = l.pulleys.get(&pos) {
             return Some(pulley_origin(p, p.offset).map(|v| v.floor() as i32));
+        }
+        if let Some(e) = l.elevators.get(&pos) {
+            return Some([e.anchor[0], e.y.floor() as i32, e.anchor[2]]);
         }
         l.clocks.contains_key(&pos).then_some(pos)
     })

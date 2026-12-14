@@ -737,11 +737,44 @@ fn client_reset() {
     actor_draw::client_reset();
 }
 
+/// The structure `anchor` drew is no longer drawn. Whether it drew one.
+fn forget_shown(anchor: [i32; 3]) -> bool {
+    let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&anchor)) else {
+        return false;
+    };
+    actor_draw::client_forget(anchor);
+    forget_carried(anchor, shape_blocks(&gone.shape));
+    true
+}
+
+/// The structures whose anchor is broken or left with its chunk go
+/// (`AbstractContraptionEntity.discard`): nothing draws such an anchor again to tell.
+fn forget_gone(host: &dyn Host, level: Option<LevelRef>) {
+    let gone: Vec<[i32; 3]> = SHOWN.with_borrow(|s| {
+        s.keys()
+            .filter(|&&p| level.and_then(|l| host.block_entity(l, p)).is_none())
+            .copied()
+            .collect()
+    });
+    for anchor in gone {
+        forget_shown(anchor);
+    }
+}
+
+/// Whether the block at `anchor` holds a structure on this client.
+fn still_holds(host: &dyn Host, level: Option<LevelRef>, anchor: [i32; 3]) -> bool {
+    level
+        .and_then(|l| host.block_entity(l, anchor))
+        .and_then(|be| be.data(host))
+        .is_some_and(|nbt| holds_structure(&nbt))
+}
+
 /// Each client tick: elevators run on as the server runs them, and the contraption controls on
 /// moving structures run their animations (`ContraptionControlsMovement.tick`): on an elevator
 /// the floor they show (`tickFloorSelection`, set to the floor called when the floors or the
 /// call change, `syncControlDisplays`) and the indicator toward the floor called.
-fn client_tick(_host: &mut dyn ClientHost) {
+fn client_tick(host: &mut dyn ClientHost) {
+    forget_gone(&*host, host.level(host.dimension()));
     SHOWN.with_borrow_mut(|s| {
         for (pos, shown) in s.iter_mut() {
             if let Shape::Elevator {
@@ -1711,13 +1744,25 @@ struct Picked {
     blocks: Vec<([i32; 3], BlockState)>,
 }
 
+/// [`nearest`] on a structure that is still there: one that came apart while its anchor was out
+/// of sight was not drawn since, and goes now.
+fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
+    let level = host.level(host.dimension());
+    loop {
+        let p = nearest(host, controls_only)?;
+        if p.cart.is_some() || still_holds(host, level, p.anchor) || !forget_shown(p.anchor) {
+            return Some(p);
+        }
+    }
+}
+
 /// `ContraptionHandlerClient.getRayInputs` and `rayTraceContraption`: the nearest block on a
 /// structure this client draws (gliding, turning, a clock's hands, an elevator or a cart's)
 /// whose outline shape (`getShape`) the player's ray (as far as they reach, or to the block the
 /// crosshair is on) meets, its ray turned back into the structure's own frame; with
 /// `controls_only`, the nearest contraption controls block of an anchor's structure, as a whole
 /// block. None while the crosshair is on an entity.
-fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
+fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     use crate::platform::CrosshairTarget;
     let (player, camera) = (host.local_player()?, host.camera()?);
     if player.is_spectator(host) == Some(true) {
@@ -2435,10 +2480,7 @@ impl BlockEntityPart for StructurePart {
         let Some(Tag::Compound(structure)) = super::super::kinetics::synced(entity.nbt(), KEY)
         else {
             draw_bearing_top(host, event.draw, top);
-            if let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&event.pos)) {
-                actor_draw::client_forget(event.pos);
-                forget_carried(event.pos, shape_blocks(&gone.shape));
-            } else {
+            if !forget_shown(event.pos) {
                 draw_resting(host, event);
             }
             return;
@@ -2488,6 +2530,65 @@ impl BlockEntityPart for StructurePart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client keeps a structure while its anchor holds one, forgets it with a broken anchor,
+    /// and lets no click meet one that came apart out of sight.
+    #[test]
+    fn a_structure_goes_from_the_client_with_its_anchor() {
+        use crate::glue::trains::test_server::{BARREL, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::draw::tests::a_structure_goes_from_the_client_with_its_anchor",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let anchors @ [held, put_down, broken] = [[0, 70, 0], [4, 70, 0], [8, 70, 0]];
+                    for pos in anchors {
+                        s.place(pos, BARREL);
+                        s.fake.level.block_entity(pos);
+                        let data = Compound::from([(KEY.into(), Tag::Compound(Compound::new()))]);
+                        s.entity_data.insert(pos, data);
+                        let shape = Shape::Glide {
+                            blocks: Vec::new(),
+                            origin: [0.0; 3],
+                            dir: [0.0, -1.0, 0.0],
+                            offset: 0.0,
+                            per_tick: 0.0,
+                            since: 0.0,
+                            clamp: None,
+                            rope: false,
+                        };
+                        let shown = Shown {
+                            rev: 1,
+                            shape,
+                            drawn_at: None,
+                            turned: None,
+                            spun: Vec::new(),
+                            floors: Vec::new(),
+                            synced: None,
+                            carries_board: false,
+                        };
+                        SHOWN.with_borrow_mut(|m| m.insert(pos, shown));
+                    }
+                    let shown = || {
+                        let mut all: Vec<_> = SHOWN.with_borrow(|m| m.keys().copied().collect());
+                        all.sort();
+                        all
+                    };
+                    let level = Some(s.level().level);
+                    forget_gone(&s, level);
+                    assert_eq!(shown(), anchors);
+                    s.entity_data.insert(put_down, Compound::new());
+                    s.fake.level.remove_block_entity(broken);
+                    forget_gone(&s, level);
+                    assert_eq!(shown(), [held, put_down]);
+                    assert!(still_holds(&s, level, held));
+                    assert!(!still_holds(&s, level, put_down));
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_click_carries_the_hand_that_clicked() {
