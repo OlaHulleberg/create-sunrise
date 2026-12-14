@@ -9,6 +9,63 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Issue #930: a broken coupled cart frees its neighbour (branch `fix-minecart-coupling-death`), in game on Dev `814d486`
+
+`CapabilityMinecartController.onEntityDeath` and `handleKilledMinecart`: a cart that is removed, and not merely
+unloaded, lets go of its couplings from both ends; each ordinary coupling drops one coupling item halfway between the
+two carts, a contraption's coupling drops none (`killed` in `create/src/engine/src/coupling.rs`, called from
+`create/src/glue/trains/carts.rs`). The API's `entity_leave_level` names no reason, so the cart's chunk is read: still
+loaded means it was removed, a gone chunk an unload, and `server_stopping` marks the carts a stopping server takes
+with it (`API_GAPS.md`). The cart a coupling held still while its partner was missing now keeps the motion it had
+(`MinecartController.StallData`) and gets it back when the coupling goes, instead of staying frozen.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass: 633 glue tests, 5 new (a cart broken between two drops one item each at both midpoints and the same removal heard again drops nothing; two carts broken in one tick drop one; an unloaded cart and a server stopping keep the coupling; a stalled cart resumes its motion when the coupling goes; a contraption's coupling goes without an item). The four kills and the stall resume fail with the call removed (tried) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass: 1511 + 1. One extended (a chain's end and both ends cut, one item per link, the item's midpoint) |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests, 3674 data overlays, 726 item definitions and 450 visual assets) |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build`, `cargo sunrise-mod check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass (`made for`) |
+
+Single player (creative and survival) and a dedicated server joined by a client in survival, driven with
+`sunrise-ctl` (`HZ_ID=cart930`), the carts coupled by right-clicking each with `create:minecart_coupling` and read back
+with `/create_debug carts list`, `/data get entity … Pos`/`Motion`, `entities` and, on the server, its console:
+
+| Check | Result |
+|---|---|
+| Before the fix, an old build (`origin/main` in the same worktree), two carts coupled, one broken | The survivor's `Motion` stayed `[0,0,0]`, the coupling still listed, no item; a `Motion` written into it moved it 0.15 blocks and the coupling's stall stopped it, then it stood at `-1.663119` for 40 ticks |
+| Two carts coupled, one broken by a creative left click, both from a stand-off | Coupling gone, one `create:minecart_coupling` item at x `-0.531`, the midpoint of the two, the survivor left |
+| The same in survival, punched 12 times | Cart gone, coupling gone, one coupling item dropped at the midpoint (`events`: `create:minecart_coupling` +1 as the player stood on it) |
+| `/kill` of the middle cart of three | Coupling gone, one item each at the two midpoints (`-3.22` and `0.16`), the two outer carts left |
+| Both carts of a pair killed in one tick (`/kill @e[type=minecraft:minecart]`) | One coupling item at the midpoint, the coupling gone |
+| A TNT charge beside the pair | Both carts gone, one coupling item at the midpoint, no second |
+| Chunk unload (player teleported 400 blocks away; the rail read `loaded: false` and `@e` found no carts), then back | The coupling listed on both sides before and after; no item; after the reload `/kill` of one dropped one item at the midpoint |
+| Save, quit and reopen, the coupling kept | The coupling listed and both carts at their places; `/kill` of one dropped one item at the midpoint and freed the other |
+| Dedicated server: `/kill` of a coupled cart | One item at the midpoint, coupling gone, the survivor left |
+| Dedicated server stopped (`stop`) and started again with the world kept | The coupling still listed and no item; both carts back on rejoin; `/kill` then dropped one item at the midpoint |
+| `create_debug carts list` and the logs | No coupling left behind or duplicated in any run; no Create error, panic or crash report in either log |
+
+In review, on a dedicated server: eight pairs across chunk borders kept their coupling through unloads, long jumps and a
+train rolling to the loaded edge; portals and `/execute in` drop one coupling and free the other cart, as Create's source
+does. A player who logged out riding a coupled cart came back to it uncoupled: `player_logged_out` now marks the cart, and
+the coupling stays. The carts could not be coupled while another dimension had loaded chunks, since the other level's tick
+forgot the first cart clicked: a level now only looks at its own players' carts.
+
+Not tried in game: a cart in the void or in lava. Two carts under one contraption can't be assembled yet (#954); in the
+glue test, breaking one puts the structure on the other back into the world, as `removeConnection` does.
+
+With those fixes, in game: on a dedicated server a rider logged out and back in three times, and in single player quit to
+the title and came back, seated again with the coupling kept and no item dropped. Five pairs out of five coupled by real
+clicks with the Nether's chunks loaded and a pair waiting in the overworld, each using one item. Putting the coupling away
+between the two clicks starts the choice over. Breaking one of a pair by hand dropped one coupling, and seven pairs came
+back after a server restart.
+
+A world already saved with one cart of a coupling dead keeps that dangling coupling and its survivor stalled, as
+Create does: from the save alone a missing partner may be dead or unloaded, so the port cannot tell, and it does not
+guess (the same still holds for any removal it is not told of). Breaking the survivor then drops one coupling item
+again, at its own place (the dead partner's last place is unknown), which is how the world was cleaned up after the
+reproduction.
+
 ## Using moving structures, and breaking them (branch `t3/fix-contraption-interaction-cleanup`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837` (#868, #870):

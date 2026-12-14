@@ -23,8 +23,8 @@ use crate::platform::{
     ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
-    ServerHost, ServerStoppedEvent, ShouldCheckWeakPowerEvent, StandaloneModelsEvent,
-    TagsUpdatedEvent, WorldSaveStartEvent,
+    ServerHost, ServerStoppedEvent, ServerStoppingEvent, ShouldCheckWeakPowerEvent,
+    StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -115,6 +115,13 @@ impl Hooks for Create {
             )],
             vec!["create:controller_rail".to_owned()],
         );
+    }
+
+    /// The server is going down: its levels' carts will leave without being removed.
+    fn server_stopping(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        for s in SUBSYSTEMS {
+            s.server_stopping();
+        }
     }
 
     /// The server is gone, after a failed start too: Create's world closes.
@@ -307,11 +314,12 @@ impl Hooks for Create {
         entered_level(host, event.player);
     }
 
-    fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+    fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
         glue::equipment::player_logged_out(event.player);
         glue::logistics::arms::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
         glue::trains::player_logged_out(event.player);
+        glue::trains::rider_logged_out(host, event.player);
     }
 
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {
