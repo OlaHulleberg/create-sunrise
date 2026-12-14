@@ -1158,6 +1158,7 @@ pub(in crate::glue) fn use_observer(
         }
     })
     .flatten();
+    crate::glue::logistics::show_held_filter(&mut lv, pos);
     persist::mark_pos_unsaved(dim, pos);
     filters::return_filter(&mut lv, player, pos, old);
     Some(InteractionResult::Success)

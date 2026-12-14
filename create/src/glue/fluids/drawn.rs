@@ -1,5 +1,5 @@
-//! What clients draw of item drains (`ItemDrainRenderer`): the fluid in the drain's basin and
-//! the stack crossing it, rolling as it goes. The server shows a drain's stack in its block
+//! What clients draw of item drains (`ItemDrainRenderer`): the fluid in the drain's basin, the
+//! stack crossing it, rolling as it goes, and the stream running out of one being emptied. The server shows a drain's stack in its block
 //! entity data (`DRAIN_ITEM`) each tick it changes.
 
 use super::super::server::ServerLevel;
@@ -7,13 +7,16 @@ use super::super::world::with_world;
 use super::TANK;
 use super::client::fluid_box;
 use crate::platform::{ClientHost, Compound, ItemDisplayContext, Tag};
+use create_engine::drain::running_out;
 use create_engine::kinetics::Dir;
-use create_engine::tank::Codes;
+use create_engine::spout::{FILLING_TIME, stream_radius};
+use create_engine::tank::{Codes, Fluid};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The key of a drain's stack in its block entity data: a list of its item, count, position,
-/// position a tick ago and way (`Dir` index); empty while it holds nothing.
+/// position a tick ago and way (`Dir` index), and while it is emptied the fluid's key and the
+/// game time its cycle started; empty while it holds nothing.
 pub const DRAIN_ITEM: &str = "DrainItem";
 
 /// A drain by level and position.
@@ -37,19 +40,29 @@ pub(super) fn forget(dim: usize, pos: [i32; 3]) {
 /// Drains whose stack moved or changed show it again.
 pub(super) fn send(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
+    let time = lv.game_time();
     let now: Vec<([i32; 3], Vec<Tag>)> = with_world(|w| {
         w.dims[dim]
             .drains
             .iter()
             .map(|(p, d)| {
                 let c = d.held.as_ref().map_or_else(Vec::new, |h| {
-                    vec![
+                    let mut c = vec![
                         Tag::String(h.item.as_str().into()),
                         Tag::Int(i32::from(h.count)),
                         Tag::Float(h.position.to_bits()),
                         Tag::Float(h.prev.to_bits()),
                         Tag::Int(h.from as i32),
-                    ]
+                    ];
+                    if d.processing > 0
+                        && let Some((fluid, left)) =
+                            crate::glue::processing::recipes::with(|r| running_out(d, &r.emptying))
+                                .flatten()
+                    {
+                        c.push(Tag::String(fluid.key().as_str().into()));
+                        c.push(Tag::Long(time - i64::from(FILLING_TIME - left)));
+                    }
+                    c
                 });
                 (*p, c)
             })
@@ -88,6 +101,7 @@ fn shown(entity: crate::platform::BlockEntityDataView<'_>) -> Option<(String, u3
         Tag::Float(position),
         Tag::Float(prev),
         Tag::Int(from),
+        ..,
     ] = l.as_slice()
     else {
         return None;
@@ -101,9 +115,20 @@ fn shown(entity: crate::platform::BlockEntityDataView<'_>) -> Option<(String, u3
     ))
 }
 
-/// Whether a drain's stack moves this frame.
+/// The fluid running out of the drain's item, and when its cycle started.
+fn stream(nbt: &Compound) -> Option<(Fluid, i64)> {
+    let Some(Tag::List(l)) = nbt.get(&DRAIN_ITEM.into()) else {
+        return None;
+    };
+    let [.., Tag::String(fluid), Tag::Long(start)] = l.as_slice() else {
+        return None;
+    };
+    Some((Fluid::of_key(&fluid.to_string_lossy())?, *start))
+}
+
+/// Whether a drain's stack or stream moves this frame.
 pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
-    shown(entity).is_some_and(|(_, _, p, q, _)| p != q)
+    stream(entity.nbt()).is_some() || shown(entity).is_some_and(|(_, _, p, q, _)| p != q)
 }
 
 /// `ItemDrainRenderer.renderFluid`: the fluid in the drain's basin, from its block entity data.
@@ -122,9 +147,18 @@ pub(super) fn draw_fluid(draw: &mut dyn crate::platform::BlockEntityDrawContext,
     }
 }
 
-/// `ItemDrainRenderer`: its fluid and the stack crossing it.
+/// `ItemDrainRenderer`: its fluid, the stream into it and the stack crossing it.
 pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     draw_fluid(&mut *event.draw, event.entity.nbt());
+    if let Some((fluid, start)) = stream(event.entity.nbt()) {
+        let draw = &mut *event.draw;
+        let gone = (draw.game_time() - start) as f32 + draw.partial();
+        let r = stream_radius(FILLING_TIME as f32 - gone);
+        if r > 0.0 {
+            let (min, max) = ([0.5 - r, 0.25 + r, 0.5 - r], [0.5 + r, 1.0 - r, 0.5 + r]);
+            fluid_box(draw, fluid, 1, min, max);
+        }
+    }
     let Some((item, count, position, prev, from)) = shown(event.entity) else {
         return;
     };

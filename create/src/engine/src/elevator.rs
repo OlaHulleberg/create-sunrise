@@ -409,6 +409,12 @@ impl Lerped {
         };
     }
 
+    /// `settled`: still, and at what it chases.
+    pub fn settled(&self) -> bool {
+        let (p, v) = (f64::from(self.previous), f64::from(self.value));
+        equal(p, v) && (self.chaser.is_none() || equal(v, f64::from(self.target)))
+    }
+
     /// `getValue(partialTicks)`: linear, or `AngleHelper.angleLerp` for an angular one.
     pub fn at(&self, partial: f32) -> f32 {
         let (p, c, t) = (

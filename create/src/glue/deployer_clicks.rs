@@ -588,3 +588,48 @@ fn a_station_and_its_assembling_track() {
         },
     );
 }
+
+/// `FilteringBehaviour.write` to the client: the filters the world holds for a track observer and
+/// contraption controls are in their block entities' data as they are set and cleared.
+#[test]
+fn a_held_filter_is_shown() {
+    const OBSERVER: &str = "create:track_observer[powered=false,waterlogged=false]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    const AT: [i32; 3] = [POS[0] + 2, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::a_held_filter_is_shown",
+        &[(OBSERVER, 0), (CONTROLS, 1)],
+        &[],
+        |s| {
+            for (pos, name) in [(POS, OBSERVER), (AT, CONTROLS)] {
+                place(s, pos, name);
+                s.fake.level.block_entity(pos);
+                s.entity_data.insert(pos, Default::default());
+            }
+            let shown = |s: &TestServer, pos| {
+                let key = crate::glue::logistics::FILTER_SHOWN.into();
+                match s.entity_data[&pos].get(&key) {
+                    Some(crate::platform::Tag::String(id)) => {
+                        Some(id.to_string_lossy().to_string())
+                    }
+                    _ => None,
+                }
+            };
+            let uses: &[BlockUse] = &[|h, _, c| crate::glue::trains::railway::use_observer(h, c)];
+            let slot = at(Dir::Up, [0.5, 15.5 / 16.0, 0.5]);
+            let held = s.stack(COAL, 2);
+            s.click(PLAYER, Some(&held), slot, uses);
+            assert_eq!(shown(s, POS).as_deref(), Some(COAL));
+            s.click(PLAYER, None, slot, uses);
+            assert_eq!(shown(s, POS).as_deref(), Some(""));
+
+            with_world(|w| {
+                let drill = Some("create:mechanical_drill".to_owned());
+                w.dims[0].controls.entry(AT).or_default().filter = drill;
+            });
+            crate::glue::logistics::show_held_filter(&mut s.level(), AT);
+            assert_eq!(shown(s, AT).as_deref(), Some("create:mechanical_drill"));
+        },
+    );
+}

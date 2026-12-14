@@ -25,6 +25,16 @@ pub enum Heat {
     Seething,
 }
 
+/// `BlazeBurnerBlockEntity.isValidBlockAbove`: whether a burner with `above` over it faces its
+/// front and holds still, a basin or any fluid tank.
+pub fn stands_over_burner(above: crate::Block) -> bool {
+    use crate::Block;
+    matches!(
+        above,
+        Block::Basin | Block::FluidTank | Block::CreativeFluidTank
+    )
+}
+
 impl Heat {
     /// The heat a `blaze` property value names.
     pub fn from_name(name: &str) -> Option<Heat> {
@@ -593,6 +603,15 @@ pub fn decode_seen(data: &[u8]) -> Option<Vec<Seen>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_creative_tank_stands_over_a_burner_as_a_plain_one_does() {
+        use crate::Block;
+        for b in [Block::Basin, Block::FluidTank, Block::CreativeFluidTank] {
+            assert!(stands_over_burner(b));
+        }
+        assert!(!stands_over_burner(Block::Depot));
+    }
 
     #[test]
     fn seen_currents_survive_the_wire() {

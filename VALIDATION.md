@@ -9,6 +9,29 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Placed blocks drawn wrong (#922, branch `fix/block-drawing`), in game on Dev `814d486`
+
+Creative, 2026-12-14, the same scene before and after, by screenshot.
+
+| What | Seen |
+|---|---|
+| Shafts of both pistons, all 6 facings and both shaft axes; riding a bearing | Drawn |
+| Filters on content observer and threshold switch (4 facings, wall, floor, ceiling), roller and contraption controls (4 facings), track observer, creative crate | Drawn. Roller, controls and track observer set and cleared by clicking; content observer, controls and crate also riding a bearing |
+| A save without the new `FilterShown` key (removed by command, server restarted) | Roller, controls and track observer get it on load |
+| Table cloth and shop items, 1 and 4, 4 facings | Stand up and face the camera; blocks lie square |
+| Schedule on a station, laid and taken | Shown, gone |
+| Blaze burner under a creative fluid tank | Bars as under a fluid tank |
+| Hose pulley let down at 16 rpm | Hose joins pulley and nozzle |
+| Item drain emptying a water bucket | Stream |
+| Plain and smart chute under a fan pulling items up | The item shows on its way up. At rest in a smart chute it is hidden, as in Create |
+| Toolbox opened by one player, watched by another | Lid and drawers open and shut |
+
+On a dedicated server with two clients: all rows but the burner and the hose pulley, which were in single player only.
+
+Not told apart by eye: the mixer head's speeds and the small water wheel's turn (unit tests only). Not tried: a package
+in a chute, a clipboard pasting a filter, the filter of a roller riding a structure. Not done: the brackets between
+girders and their neighbours.
+
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
 `create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's

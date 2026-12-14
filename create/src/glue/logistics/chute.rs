@@ -623,23 +623,31 @@ pub const CHUTE_ITEM: &str = "ChuteItem";
 pub const CHUTE_POSITION: &str = "ChutePosition";
 pub const CHUTE_MOTION: &str = "ChuteMotion";
 
-/// Tells the clients of the vertical windowed chute at `pos` what it holds and where
-/// (`CHUTE_ITEM`), when that changed.
+/// Tells the clients of the vertical chute at `pos` what it shows of what it holds
+/// (`create_engine::chute::shows_item`) and where (`CHUTE_ITEM`), when that changed.
 fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if chute_facing(lv, pos) != Some(Dir::Down) {
         return;
     }
-    if chute_shape(lv, pos) != Some(create_engine::chute::Shape::Window) {
+    let Some((block, _)) = chute_at(lv, pos) else {
         return;
-    }
+    };
     let dim = lv.dim;
-    let stack = chute_stack(lv, pos);
+    let moving = with_world(|w| w.dims[dim].chutes.get(&pos).copied()).flatten();
+    let position = moving.unwrap_or(0.5);
+    let smart = block == Block::SmartChute;
+    let window = !smart && chute_shape(lv, pos) == Some(create_engine::chute::Shape::Window);
+    let pull = if smart || window || position > 0.5 {
+        0.0
+    } else {
+        bottom_pull(lv, pos)
+    };
+    let stack = chute_stack(lv, pos)
+        .filter(|_| create_engine::chute::shows_item(smart, window, pull, position));
     let id = stack
         .as_ref()
         .map(|s| items::key_of(&*lv.host, s))
         .unwrap_or_default();
-    let moving = with_world(|w| w.dims[dim].chutes.get(&pos).copied()).flatten();
-    let position = moving.unwrap_or(0.5);
     let motion = if moving.is_some() && stack.is_some() {
         chute_motion(lv, pos)
     } else {
@@ -649,6 +657,13 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let data = e.data(&*lv.host).unwrap_or_default();
+    if id.is_empty() && !window {
+        // Nothing to show, and a chute that never shows anything is told nothing.
+        match data.get(&CHUTE_ITEM.into()) {
+            Some(Tag::String(s)) if !s.to_string_lossy().is_empty() => {}
+            _ => return,
+        }
+    }
     let same = matches!(data.get(&CHUTE_ITEM.into()), Some(Tag::String(s)) if s.to_string_lossy() == id)
         && matches!(data.get(&CHUTE_POSITION.into()), Some(Tag::Float(b)) if f32::from_bits(*b) == position)
         && matches!(data.get(&CHUTE_MOTION.into()), Some(Tag::Float(b)) if f32::from_bits(*b) == motion);

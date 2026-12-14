@@ -297,6 +297,7 @@ pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
         for s in SUBSYSTEMS {
             s.load_entity(lv, pos, record.block, &record.fields);
         }
+        super::logistics::show_saved_filter(lv, pos, record.block, &record.fields);
         RECORDS.with_borrow_mut(|r| r.insert((level, pos), record));
     }
 }
@@ -325,6 +326,13 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         if !marked {
             RECORDS.with_borrow_mut(|r| r.remove(&(lv.level, pos)));
             continue;
+        }
+        let record = RECORDS.with_borrow(|r| {
+            let record = r.get(&(lv.level, pos))?;
+            create_engine::filter_box::shows(record.block).then(|| record.clone())
+        });
+        if let Some(r) = record {
+            super::logistics::show_saved_filter(lv, pos, r.block, &r.fields);
         }
         let copied = RECORDS.with_borrow(|r| {
             let record = r.get(&(lv.level, pos))?;

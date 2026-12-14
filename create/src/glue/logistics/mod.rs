@@ -616,8 +616,73 @@ pub(crate) fn show_filter(
         .and_then(|f| filters::filter_stack(&*lv.host, f))
         .map(|s| items::id_of(&*lv.host, &s))
         .unwrap_or_default();
+    show_filter_id(lv, pos, &id);
+}
+
+/// Shows the filter a content observer, threshold switch or creative crate keeps in its saved
+/// `fields` (any other block's is held by the world: [`show_held_filter`]).
+pub(crate) fn show_saved_filter(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: create_engine::Block,
+    fields: &Compound,
+) {
+    use create_engine::Block;
+    let id = match block {
+        Block::CreativeCrate => fields.get(&"Supply".into()),
+        Block::ContentObserver | Block::StockpileSwitch => match fields.get(&FILTER.into()) {
+            Some(Tag::Compound(c)) => c.get(&"id".into()),
+            _ => None,
+        },
+        _ => return,
+    };
+    let id = match id {
+        Some(Tag::String(s)) => s.to_string_lossy(),
+        _ => Default::default(),
+    };
+    show_changed_filter(lv, pos, &id);
+}
+
+/// Shows the filter of the roller, contraption controls or track observer at `pos`, which the
+/// world holds.
+pub(crate) fn show_held_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    use create_engine::Block;
+    let Some(block) = lv.create_block(pos) else {
+        return;
+    };
+    let dim = lv.dim;
+    let id = match block {
+        Block::MechanicalRoller => with_world(|w| w.dims[dim].rollers.get(&pos)?.0.clone()),
+        Block::ContraptionControls => {
+            with_world(|w| w.dims[dim].controls.get(&pos)?.filter.clone())
+        }
+        Block::TrackObserver => with_world(|w| w.dims[dim].observer_filters.get(&pos).cloned())
+            .map(|f| {
+                let stack = filters::filter_stack(&*lv.host, &f?)?;
+                Some(items::id_of(&*lv.host, &stack))
+            }),
+        _ => return,
+    };
+    show_changed_filter(lv, pos, &id.flatten().unwrap_or_default());
+}
+
+fn show_changed_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
+    let shown = lv
+        .host
+        .block_entity(lv.level, pos)
+        .and_then(|e| e.data(&*lv.host));
+    let same = match shown.as_ref().and_then(|d| d.get(&FILTER_SHOWN.into())) {
+        Some(Tag::String(s)) => s.to_string_lossy() == id,
+        _ => id.is_empty(),
+    };
+    if !same {
+        show_filter_id(lv, pos, id);
+    }
+}
+
+fn show_filter_id(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
     if let Some(entity) = lv.host.block_entity(lv.level, pos) {
-        let data = Compound::from([(FILTER_SHOWN.into(), Tag::String(id.as_str().into()))]);
+        let data = Compound::from([(FILTER_SHOWN.into(), Tag::String(id.into()))]);
         let _ = entity.merge_data(&mut *lv.host, data);
     }
 }

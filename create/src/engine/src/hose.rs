@@ -1188,6 +1188,20 @@ mod tests {
                 Piece::Rope(1, 1.0)
             ]
         );
+        // Between two blocks every piece still hangs from the magnet, a block apart.
+        for down in [1.3f32, 2.5, 4.9] {
+            let ropes: Vec<f32> = pieces(down)
+                .into_iter()
+                .filter_map(|p| match p {
+                    Piece::Rope(i, d) => {
+                        assert!((down - d - f32::from(i) - 1.0).abs() < 1e-5);
+                        Some(d)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(ropes.last().is_some_and(|d| *d <= 1.0), "{down}: {ropes:?}");
+        }
         let all = [([1, -2, 3], Some((2.5, 0.25))), ([4, 5, 6], None)];
         let m = encode(&all);
         assert_eq!(m.len(), 1);

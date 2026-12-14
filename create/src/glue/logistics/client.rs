@@ -445,8 +445,8 @@ pub fn animated(
 ) -> bool {
     match block {
         Block::MechanicalArm | Block::WeightedEjector => true,
-        // A windowed chute's stack moves (`chute::CHUTE_MOTION`).
-        Block::Chute => matches!(
+        // A chute's stack moves (`chute::CHUTE_MOTION`).
+        Block::Chute | Block::SmartChute => matches!(
             entity.nbt().get(&super::chute::CHUTE_MOTION.into()),
             Some(Tag::Float(b)) if crate::glue::finite_f32(f32::from_bits(*b)) != 0.0
         ),
@@ -613,9 +613,14 @@ fn new_flaps(pos: [i32; 3], data: &Compound) {
     });
 }
 
-/// `ChuteRenderer`: a windowed chute's stack at half size, turning as it falls, between where
-/// the server last put it and a tick on (`chute::CHUTE_ITEM`).
-fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: &Compound) {
+/// `ChuteRenderer`: the stack a chute shows at half size, turning as it goes, between where the
+/// server last put it and a tick on (`chute::CHUTE_ITEM`); a `smart` one's only under it.
+fn draw_chute_item(
+    draw: &mut dyn BlockEntityDrawContext,
+    host: &dyn Host,
+    nbt: &Compound,
+    smart: bool,
+) {
     let Some(Tag::String(id)) = nbt.get(&super::chute::CHUTE_ITEM.into()) else {
         return;
     };
@@ -629,7 +634,10 @@ fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: 
     };
     let at = float(super::chute::CHUTE_POSITION);
     let motion = float(super::chute::CHUTE_MOTION);
-    let position = (at + motion * draw.partial()).clamp(0.0, 1.0);
+    let position = (at + motion * draw.partial()).min(1.0);
+    if smart && position > 0.0 {
+        return;
+    }
     let Some(stack) = stack_of(host, &id, 1) else {
         return;
     };
@@ -639,9 +647,13 @@ fn draw_chute_item(draw: &mut dyn BlockEntityDrawContext, host: &dyn Host, nbt: 
     }
     draw.push();
     draw.translate([0.5, position, 0.5]);
-    draw.scale([0.5; 3]);
-    draw.rotate_about([1.0, 0.0, 0.0], position * 180.0, [0.0; 3]);
-    draw.rotate_about(UP, position * 180.0, [0.0; 3]);
+    if package(&id) {
+        draw.scale([1.5; 3]);
+    } else {
+        draw.scale([0.5; 3]);
+        draw.rotate_about([1.0, 0.0, 0.0], position * 180.0, [0.0; 3]);
+        draw.rotate_about(UP, position * 180.0, [0.0; 3]);
+    }
     draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
     draw.pop();
 }
@@ -1239,6 +1251,12 @@ impl BlockEntityPart for LogisticsEntity {
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
         let pos = event.pos;
+        // `ChuteBlockEntity.createRenderBoundingBox`: what it lifts from up to 3 blocks below.
+        if let Some(Tag::Float(at)) = event.entity.nbt().get(&super::chute::CHUTE_POSITION.into())
+            && f32::from_bits(*at) <= 0.0
+        {
+            event.bounds[1] = event.bounds[1].min(-3.0);
+        }
         let Some((seg, length)) = CLIENT.with_borrow(|c| {
             c.belts
                 .get(&pos)
@@ -1264,8 +1282,20 @@ impl LogisticsEntity {
             return;
         };
         new_flaps(event.pos, event.entity.nbt());
-        if block == Block::Chute {
-            draw_chute_item(&mut *event.draw, host, event.entity.nbt());
+        if matches!(block, Block::Chute | Block::SmartChute) {
+            let smart = block == Block::SmartChute;
+            draw_chute_item(&mut *event.draw, host, event.entity.nbt(), smart);
+        }
+        if create_engine::filter_box::shows(block) {
+            draw_filter_boxes(
+                &mut *event.draw,
+                host,
+                block,
+                &info,
+                event.entity.nbt(),
+                0.0,
+            );
+            return;
         }
         draw_block_flaps(&mut *event.draw, host, block, &info, event.pos);
         if matches!(
@@ -1565,7 +1595,7 @@ fn draw_belt_contents(
 
 /// The turn about the vertical (degrees) that faces an item at `at` toward the camera at `eye`
 /// (`atan2(diff.x, diff.z) + PI` of the item less the camera); none without a camera.
-fn facing_camera(at: [f32; 3], eye: Option<[f32; 3]>) -> f32 {
+pub(in crate::glue) fn facing_camera(at: [f32; 3], eye: Option<[f32; 3]>) -> f32 {
     eye.map_or(0.0, |e| {
         ((at[0] - e[0]).atan2(at[2] - e[2]) + std::f32::consts::PI).to_degrees()
     })
@@ -1635,6 +1665,26 @@ fn upright_copies(
         item(draw, host, id);
         draw.pop();
     }
+}
+
+/// `DepotRenderer.renderItemsOf` for one flat item lying in the middle of a block's top, turned
+/// by `angle`.
+pub(in crate::glue) fn draw_resting_item(
+    draw: &mut dyn BlockEntityDrawContext,
+    host: &dyn Host,
+    id: &str,
+    angle: i32,
+) {
+    draw.push();
+    draw.translate([0.5, 15.0 / 16.0, 0.5]);
+    draw.rotate_about(UP, angle as f32, [0.0; 3]);
+    for m in depot::stack_poses(1, false, false, &mut depot::JavaRandom::new(0)) {
+        draw.push();
+        pose(draw, m);
+        item(draw, host, id);
+        draw.pop();
+    }
+    draw.pop();
 }
 
 /// Draws a depot's stacks as Create's `DepotRenderer` does: the held stack at its offset, turned
@@ -1973,11 +2023,6 @@ fn draw_filter(
     if id.is_empty() {
         return;
     }
-    // A slot on the face of a block that occludes (a smart chute here) would take the dark light
-    // inside it; the light outside isn't readable on a client, so it is drawn fully lit.
-    if draw.light() == 0 {
-        draw.set_light(0xF0F0);
-    }
     for side in [Dir::South, Dir::West, Dir::North, Dir::East, Dir::Up] {
         let (slot, tilt) = match block {
             Block::SmartChute => (create_engine::chute::filter_slot(side), 0.0),
@@ -2021,13 +2066,7 @@ fn draw_filter_stack(
     let Some(stack) = stack_of(host, id, 1) else {
         return;
     };
-    let solid = block_item(host, id);
-    let scale = 0.5 * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
-    // A slot on the face of a block that occludes (a smart chute here) would take the dark light
-    // inside it; the light outside isn't readable on a client, so it is drawn fully lit.
-    if draw.light() == 0 {
-        draw.set_light(0xF0F0);
-    }
+    lit_outside(draw);
     {
         // `Sided.rotate`: the side's horizontal angle plus 180°, then 90° up for the top.
         let y_rot = create_engine::decor::horizontal_angle(side) + 180.0;
@@ -2036,11 +2075,77 @@ fn draw_filter_stack(
         draw.translate(slot.map(|v| v as f32));
         draw.rotate_about(UP, y_rot, [0.0; 3]);
         draw.rotate_about([1.0, 0.0, 0.0], x_rot + tilt, [0.0; 3]);
-        draw.scale([scale; 3]);
-        if !solid {
-            draw.translate([0.0, 0.0, -0.15]);
+        draw.scale([0.5; 3]);
+        draw_boxed_item(draw, &stack, id, block_item(host, id));
+        draw.pop();
+    }
+}
+
+/// A slot on the face of a block that occludes would take the dark light inside it; the light
+/// outside isn't readable on a client, so it is drawn fully lit.
+fn lit_outside(draw: &mut dyn BlockEntityDrawContext) {
+    if draw.light() == 0 {
+        draw.set_light(0xF0F0);
+    }
+}
+
+/// `ValueBoxRenderer.renderItemIntoValueBox` in the box `draw` is posed to.
+pub(in crate::glue) fn draw_boxed_item(
+    draw: &mut dyn BlockEntityDrawContext,
+    stack: &crate::platform::ItemStack,
+    id: &str,
+    solid: bool,
+) {
+    let (scale, back) = create_engine::filter_box::item_pose(id, solid);
+    draw.scale([scale; 3]);
+    draw.translate([0.0, 0.0, back]);
+    draw.item(stack, ItemDisplayContext::Fixed, None, 0);
+}
+
+/// `FilteringRenderer` for the blocks `create_engine::filter_box` has the slots of: the filter
+/// (`FILTER_SHOWN`) in each; contraption controls' lies flat in their button (`button`: how far
+/// that is pressed, `renderFlatItemIntoValueBox`).
+pub(in crate::glue) fn draw_filter_boxes(
+    draw: &mut dyn BlockEntityDrawContext,
+    host: &dyn ClientHost,
+    block: Block,
+    info: &create_engine::parts::StateInfo,
+    nbt: &Compound,
+    button: f32,
+) {
+    use create_engine::filter_box;
+    let Some(Tag::String(id)) = nbt.get(&super::FILTER_SHOWN.into()) else {
+        return;
+    };
+    let id = id.to_string_lossy();
+    if id.is_empty() {
+        return;
+    }
+    let Some(stack) = stack_of(host, &id, 1) else {
+        return;
+    };
+    let flat = block == Block::ContraptionControls;
+    let solid = !flat && block_item(host, &id);
+    lit_outside(draw);
+    for pose in filter_box::poses(block, info) {
+        draw.push();
+        if let Some(facing) = info.facing.filter(|_| flat) {
+            let depth = filter_box::CONTROLS_INSET - button / 24.0;
+            draw.translate(filter_box::button_axis(facing).map(|v| v * depth));
         }
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        draw.translate(pose.at);
+        draw.rotate_about(UP, pose.turn[0], [0.0; 3]);
+        draw.rotate_about([1.0, 0.0, 0.0], pose.turn[1], [0.0; 3]);
+        draw.rotate_about([0.0, 0.0, 1.0], pose.turn[2], [0.0; 3]);
+        draw.scale([pose.scale; 3]);
+        if flat {
+            draw.translate([0.0, 0.0, -0.25 + 1.0 / 32.0 + 0.001]);
+            draw.rotate_about(UP, 180.0, [0.0; 3]);
+            draw.scale([0.5, 0.5, 1.0 / 1024.0]);
+            draw.item(&stack, ItemDisplayContext::Gui, None, 0);
+        } else {
+            draw_boxed_item(draw, &stack, &id, solid);
+        }
         draw.pop();
     }
 }
@@ -2068,7 +2173,11 @@ pub(crate) fn draw_carried(
         | Block::SmartChute
         | Block::BrassFunnel
         | Block::BrassBeltFunnel
-        | Block::BrassTunnel => LogisticsEntity.submit(host, event),
+        | Block::BrassTunnel
+        | Block::ContentObserver
+        | Block::StockpileSwitch
+        | Block::TrackObserver
+        | Block::CreativeCrate => LogisticsEntity.submit(host, event),
         // `BeltRenderer` riding: the segment and its casing, still, and the belt's items from
         // the segment that keeps them, laid out from where its controller is.
         Block::Belt => {
@@ -2126,7 +2235,7 @@ fn draw_riding_items(
         }
         Block::Chute | Block::SmartChute => {
             if nbt.contains_key(&super::chute::CHUTE_ITEM.into()) {
-                draw_chute_item(draw, host, nbt);
+                draw_chute_item(draw, host, nbt, block == Block::SmartChute);
                 return;
             }
             // Not shown since it settled: its slot's stack, resting in the middle as the chute
@@ -2147,7 +2256,7 @@ fn draw_riding_items(
                     Tag::Float(0.5f32.to_bits()),
                 ),
             ]);
-            draw_chute_item(draw, host, &shown);
+            draw_chute_item(draw, host, &shown, block == Block::SmartChute);
         }
         Block::Belt => {
             let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
