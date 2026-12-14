@@ -738,15 +738,12 @@ mod tests {
         "train_trapdoor",
     ];
 
-    /// Create turns none of these; the direction is a leftover of the block it is made from, or
-    /// the bogey's default axis.
-    const UNTURNED: [&str; 7] = [
+    /// Create turns none of these; the direction is a leftover of the block it is made from.
+    const UNTURNED: [&str; 5] = [
         "depot",
-        "large_bogey",
         "millstone",
         "package_frogport",
         "schematicannon",
-        "small_bogey",
         "smart_chute",
     ];
 

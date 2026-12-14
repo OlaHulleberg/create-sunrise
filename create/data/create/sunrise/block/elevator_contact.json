@@ -8,6 +8,15 @@
     "light": 0
   },
   "item": true,
+  "state_light": {
+    "properties": [
+      "powering"
+    ],
+    "values": {
+      "false": 0,
+      "true": 10
+    }
+  },
   "state_properties": {
     "calling": {
       "type": "boolean"

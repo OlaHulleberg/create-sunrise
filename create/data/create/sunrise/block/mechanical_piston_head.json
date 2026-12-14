@@ -4,10 +4,7 @@
     "hardness": 1.5,
     "explosion_resistance": 1.5
   },
-  "item": true,
-  "components": {
-    "minecraft:max_stack_size": 1
-  },
+  "item": false,
   "shapes": {
     "properties": [
       "facing"

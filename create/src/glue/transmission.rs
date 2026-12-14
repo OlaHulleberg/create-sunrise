@@ -44,6 +44,14 @@ pub fn register(r: &mut dyn Registrar) {
     let large = r.item_key("create:large_cogwheel");
     r.item_part(large, CogItem(true));
     states::block_part(r, Block::Gearbox, GearboxPick);
+    for block in [
+        Block::SmallBogey,
+        Block::LargeBogey,
+        Block::LitBlazeBurner,
+        Block::MechanicalPistonHead,
+    ] {
+        states::block_part(r, block, NoItemPick);
+    }
 }
 
 /// `GearboxBlock.getCloneItemStack`: a gearbox on a horizontal axis is picked as the vertical
@@ -72,6 +80,36 @@ impl crate::platform::BlockPart for GearboxPick {
         event: &mut crate::platform::CloneItemStackEvent<'_>,
     ) -> Option<ItemStack> {
         pick_gearbox(host, event.state)
+    }
+}
+
+/// `StandardBogeyBlock.getCloneItemStack`, `LitBlazeBurnerBlock.getCloneItemStack` and
+/// `MechanicalPistonHeadBlock.getCloneItemStack`: blocks Create gives no item are picked as the
+/// item their loot gives.
+struct NoItemPick;
+
+fn pick_no_item(
+    host: &dyn crate::platform::Host,
+    state: BlockState,
+    block: &str,
+) -> Option<ItemStack> {
+    let name = match states::aliased(state) {
+        Some(block) => format!("create:{}", block.name()),
+        None => block.to_owned(),
+    };
+    let item = create_engine::block_item::picked_or_dropped(&name)?;
+    let key = host.item_key(&crate::platform::Identifier::parse(item).ok()?)?;
+    ItemStack::new(key, 1)
+}
+
+#[crate::platform::sunrise_part]
+impl crate::platform::BlockPart for NoItemPick {
+    fn clone_item_stack(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::CloneItemStackEvent<'_>,
+    ) -> Option<ItemStack> {
+        pick_no_item(host, event.state, event.block)
     }
 }
 
@@ -652,7 +690,8 @@ pub fn wrench_used(
 
 #[cfg(test)]
 mod tests {
-    use super::{goes_powered, pick_gearbox, simple_shaft_item};
+    use super::{goes_powered, pick_gearbox, pick_no_item, simple_shaft_item};
+    use crate::glue::names::Named as _;
     use crate::glue::states::add_alias;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
@@ -681,6 +720,50 @@ mod tests {
                     assert!(pick_gearbox(&s, s.state("create:gearbox[axis=x]")).is_some());
                     assert!(pick_gearbox(&s, s.state("create:gearbox[axis=y]")).is_none());
                     assert!(pick_gearbox(&s, s.state("mymod:copper_gearbox[axis=x]")).is_none());
+                });
+            },
+        );
+    }
+
+    /// `getCloneItemStack` of the blocks Create gives no item: the item their loot gives.
+    #[test]
+    fn a_block_create_gives_no_item_is_picked_as_its_loot() {
+        isolated_assembly(
+            "glue::transmission::tests::a_block_create_gives_no_item_is_picked_as_its_loot",
+            || {
+                let cases = [
+                    (
+                        "create:small_bogey[axis=x,waterlogged=false]",
+                        "create:railway_casing",
+                    ),
+                    (
+                        "create:large_bogey[axis=x,waterlogged=false]",
+                        "create:railway_casing",
+                    ),
+                    (
+                        "create:lit_blaze_burner[flame_type=regular]",
+                        "create:empty_blaze_burner",
+                    ),
+                    (
+                        "create:mechanical_piston_head[facing=east,type=normal]",
+                        "create:piston_extension_pole",
+                    ),
+                ];
+                let extra: Vec<(&str, u16)> = cases.iter().map(|(state, _)| (*state, 0)).collect();
+                let items = [
+                    "create:railway_casing",
+                    "create:empty_blaze_burner",
+                    "create:piston_extension_pole",
+                ];
+                let (s, world) = TestServer::with_create(&extra, &items);
+                with_test_world(world, || {
+                    for (state, item) in cases {
+                        let block = crate::glue::states::split(state).0;
+                        let stack = pick_no_item(&s, s.state(state), block)
+                            .unwrap_or_else(|| panic!("{state} picked nothing"));
+                        assert_eq!(stack.count(), 1, "{state}");
+                        assert_eq!(stack.item().name(&s), item, "{state}");
+                    }
                 });
             },
         );

@@ -6,10 +6,7 @@
     "requires_tool": true,
     "occludes": false
   },
-  "item": true,
-  "components": {
-    "minecraft:max_stack_size": 1
-  },
+  "item": false,
   "state_properties": {
     "axis": {
       "type": "enum",

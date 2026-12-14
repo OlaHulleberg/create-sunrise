@@ -6,9 +6,15 @@
     "requires_tool": true,
     "sounds": "minecraft:gold_block"
   },
-  "item": true,
-  "components": {
-    "minecraft:max_stack_size": 1
+  "item": false,
+  "state_light": {
+    "properties": [
+      "flame_type"
+    ],
+    "values": {
+      "regular": 12,
+      "soul": 9
+    }
   },
   "shapes": {
     "properties": [

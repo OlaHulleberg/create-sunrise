@@ -795,7 +795,15 @@ impl ServerLevel<'_> {
             crate::glue::logistics::drop_skipped_segment(self, pos);
             return;
         }
-        let Some(item) = self.host.block_item(state.block()) else {
+        let item = self.host.block_item(state.block()).or_else(|| {
+            let name = match states::aliased(state) {
+                Some(block) => format!("create:{}", block.name()),
+                None => state_name_props(&*self.host, state)?.0,
+            };
+            let item = create_engine::block_item::picked_or_dropped(&name)?;
+            crate::glue::packages::body::item_key(&*self.host, item)
+        });
+        let Some(item) = item else {
             return;
         };
         self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);

@@ -9,6 +9,75 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The block sweep's data faults (#941, branch `fix/block-sweep`), in game on Dev `814d486`
+
+`tools/create-data` now emits what Create declares at `b62e837` for four of the five faults of #941:
+
+| What | Create (at `b62e837`) | The port before |
+|---|---|---|
+| Light | `BlazeBurnerBlock.getLight`: 0/8/15 by `blaze`; `LitBlazeBurnerBlock.getLight`: 12 regular, 9 soul; `AllBlocks.EXPERIENCE_BLOCK` 15; `AllBlocks.REFINED_RADIANCE_CASING` 12; `ElevatorContactBlock.getLight`: 10 while `powering` | No light (the elevator contact was forced to 0) |
+| Package names | `PackageItem.getDescriptionId` is `item.create.package` or `item.create.rare_package` (the jar's `en_us`: "Cardboard Package", "Rare Package") | The raw item id, which has no key |
+| Four blocks' items | `LIT_BLAZE_BURNER`, `MECHANICAL_PISTON_HEAD`, `SMALL_BOGEY` and `LARGE_BOGEY` have no `.item()` | A block item with no model |
+| Saw and drill occlusion | Neither the chain nor the class calls `noOcclusion`, so they occlude | `occludes: false` |
+
+The four blocks without an item are picked and dropped as Create gives them: both bogeys as `create:railway_casing`,
+`lit_blaze_burner` as `create:empty_blaze_burner` and `mechanical_piston_head` as `create:piston_extension_pole`
+(`Block.getCloneItemStack` and each loot table). The schematicannon needs one `create:railway_casing` for a bogey
+(`AbstractBogeyBlock.getRequiredItems`), where it refused one before; the other three still cost nothing, as
+`ItemRequirement.defaultOf` refuses them in Create too. One table in the engine (`create/src/engine/src/block_item.rs`)
+serves the pick, the drop and the cannon's requirement.
+
+The crushing wheel controller's outline and collision stay as on `origin/main`: an empty outline and
+`CRUSHING_WHEEL_CONTROLLER_COLLISION` (13 px from the facing side) for items only, cleared by the existing `Passage`
+part (`create/src/glue/processing/crusher.rs`) for the entity the controller holds and the item it let out. A draft had
+declared the cube outline and the plate for every entity; in game one left click in creative deleted the controller and a
+survival player on a running pair was held on the plate, taking damage, instead of being drawn in. The data has no rule
+for a block that is targeted but not attacked or replaced; `BlockPart::destroy_progress` and
+`BlockPart::on_destroyed_by_player` can keep such a block, so `API_GAPS.md` gains nothing.
+
+| Where | Check | Result |
+|---|---|---|
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (73 tests, 4 new: the five light declarations, the saw's and drill's occlusion, the four blocks' missing items, the packages' shared keys; `only_blocks_create_gives_no_shape_have_no_outline` again expects `crushing_wheel_controller`, `fake_track` and `minecart_anchor`) |
+| `tools/create-data/` | `compile --create /root/orch/create-java --out ../..` and `registry --out ../../create` leave `create/data` as committed; `git diff origin/main -- create/data/create/sunrise/block/crushing_wheel_controller.json` | Empty |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (776 glue tests; 3 new: each of the four is picked as its loot, each drops its loot, a bogey costs the cannon a railway casing. Each fails with the table or the requirement taken out) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass (1597 + 1 engine tests; 2 new: the pick and drop table, and the cannon's requirement for a bogey only) |
+| `create/` | `cargo-sunrise-mod-814d486 sunrise-mod check` | Pass |
+
+Single player, a new creative world (cheats on), the mod built and staged by `cargo-sunrise-mod-814d486 run`, on the
+harness's headless Weston with the GPU renderer. Light read with `sunrise-ctl light` in a roofed stone room, one block
+at a time; the elevator contact was powered by a `redstone_contact[facing=south]` at its facing side. The crusher was
+two wheels at (44, 100, 44) and (44, 100, 46) `axis=x`, a creative motor on each outer face turning them +16 and −16
+rpm, the controller between at (44, 100, 45) and a hopper and chest below it. The light, pick, crusher, survival and
+package rows below were read on this build; the belt row was read earlier on this branch, whose data it does not touch.
+
+| Case | Result |
+|---|---|
+| `blaze_burner[blaze=none]`, `[blaze=smouldering]`, fed a coal (`[blaze=kindled]`) | Block light 0, 8 and 15 |
+| `lit_blaze_burner[flame_type=regular]`, `[flame_type=soul]` | 12 and 9 |
+| `experience_block`, `refined_radiance_casing` | 15 and 12 |
+| `elevator_contact[powering=false]`, and `powering=true` (contact beside it) | 0 and 10 |
+| Pick block on `small_bogey`, `large_bogey`, `lit_blaze_burner` and `mechanical_piston_head` in creative | `create:railway_casing` for both bogeys, `create:empty_blaze_burner`, `create:piston_extension_pole` |
+| A bare-hand left click at the running controller's cell, then a right click there with 16 cobblestone | The controller stayed `facing=down,valid=true`, no cobblestone was placed and all 16 stayed in hand; 3 cobblestone summoned above became 3 gravel in the hopper and chest |
+| A survival player teleported above the running controller | Drawn in and crushed: health 20 → 12.83 → 6 → 0 within three seconds at y 99.6875, death "… was processed by Crushing Wheels" (`create:crush`) |
+| A hopper over a 3-long belt at y 102 (16 rpm), its end over a hopper above the controller | 3 gravel in the chest; the same after `save` and reopening the world, with the controller still `facing=down,valid=true` |
+| `give @p create:cardboard_package_12x12` and `create:rare_up_package` | "Gave 1 [Cardboard Package]" and "Gave 1 [Rare Package]", also after reopening |
+
+Removing the four items was checked in a world made on the old build (`origin/main` `d26f39ca`) before the change: one
+of each in the hotbar and in a chest, and one of each block placed. With the new build `/give create:large_bogey`,
+`create:small_bogey`, `create:lit_blaze_burner` and `create:mechanical_piston_head` all answer `unknown item`; the live
+hotbar and chest slots read as air; the saved NBT keeps the four ids in the inventory and the chest across a save and
+reopen; the four placed blocks keep their states. Nothing is deleted, and the ids would come back if the items were.
+
+Not tried in game: `blaze=fading` and `blaze=seething` by natural fuel (kindled read 15; the declaration's 15 for both is
+in the data test), the elevator contact's light after a reload (read before it), the belt ending directly over the
+controller (it feeds a hopper above it instead), a schematicannon printing a bogey (glue test), a contraption of one of
+the four landing on a refused cell (glue test), and multiplayer.
+
+Found on the way, not changed: the controller takes an item at its tick, so a hopper in the block directly below it can
+pull a falling item out of the controller's cell before it is caught (the first rig did, at (44, 99, 45)); with the
+hopper two blocks down, every drop was caught. Create starts the crush in `entityInside`, during the item's move.
+
 ## A fixed portable interface answers hoppers and pipes (branch `fix/interface-hopper-toolbox-count`, #964), in game on Dev `814d486`
 
 Single player, headless. A vault (64 and 10 gold ingots) or a fluid tank (4 buckets of lava) glued to an interface on a

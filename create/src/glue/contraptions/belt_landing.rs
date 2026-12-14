@@ -407,3 +407,50 @@ isolated!(
         assert_eq!(waiting, 0, "nothing waits for a block that won't come");
     }
 );
+
+// `Block.dropResources` of the four blocks Create gives no item: the item their loot gives.
+#[test]
+fn a_block_create_gives_no_item_drops_its_loot() {
+    isolated_assembly(
+        "glue::contraptions::belt_landing::a_block_create_gives_no_item_drops_its_loot",
+        || {
+            let cases = [
+                (
+                    "create:small_bogey[axis=x,waterlogged=false]",
+                    "create:railway_casing",
+                ),
+                (
+                    "create:large_bogey[axis=x,waterlogged=false]",
+                    "create:railway_casing",
+                ),
+                (
+                    "create:lit_blaze_burner[flame_type=regular]",
+                    "create:empty_blaze_burner",
+                ),
+                (
+                    "create:mechanical_piston_head[facing=east,type=normal]",
+                    "create:piston_extension_pole",
+                ),
+            ];
+            let extra: Vec<(&str, u16)> = cases.iter().map(|(state, _)| (*state, 0)).collect();
+            let items = [
+                "create:railway_casing",
+                "create:empty_blaze_burner",
+                "create:piston_extension_pole",
+            ];
+            let (mut s, world) = TestServer::with_create(&extra, &items);
+            with_test_world(world, || {
+                let states: Vec<_> = cases.iter().map(|(state, _)| s.state(state)).collect();
+                {
+                    let mut lv = s.level();
+                    for (i, state) in states.into_iter().enumerate() {
+                        lv.drop_block([i as i32, 64, 0], state);
+                    }
+                }
+                for (i, (_, item)) in cases.iter().enumerate() {
+                    assert_eq!(dropped_at(&s, [i as i32, 64, 0]), [*item]);
+                }
+            });
+        },
+    );
+}

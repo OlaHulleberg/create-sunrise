@@ -7,6 +7,18 @@
     "sounds": "minecraft:gold_block"
   },
   "item": true,
+  "state_light": {
+    "properties": [
+      "blaze"
+    ],
+    "values": {
+      "none": 0,
+      "smouldering": 8,
+      "fading": 15,
+      "kindled": 15,
+      "seething": 15
+    }
+  },
   "shapes": {
     "properties": [
       "blaze"
