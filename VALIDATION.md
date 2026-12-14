@@ -27,14 +27,14 @@ running server was not. Earlier in-game results below are historical, from the b
 
 Left out: feeding Create's own blaze burner (Liquid Fuel's liquid burning sets the burner's heat and burn time
 directly, through an accessor mixin; a draft `try_add_fuel` followed Create's item insertion instead, which no port
-calls). When a boiler asks its heaters is Create's (`updateShape` from below, `evaluate`, never on load): this branch is
-stacked on `fix/boiler-heat-reads`, whose section follows.
+calls). When a boiler asks its heaters is Create's (`updateShape` from below, `evaluate`, never on load), from
+`fix/boiler-heat-reads` (#836), now on main.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main after #833 (`809ec6d3`) with `fix/boiler-heat-reads` (after its review, `58d71249`) below (670 glue tests: new, a heater found and replaced, ids refused, and a registered heater asked with its state and position before the passive tag, whose `lit` is read only on a campfire) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1535 + 1: new, heats summed as Java's float into int) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `d26f39ca` (742 glue tests; 670 before, on main after #833 with `fix/boiler-heat-reads` below. New: a heater found and replaced, ids refused, and a registered heater asked with its state and position before the passive tag, whose `lit` is read only on a campfire) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1568 + 1 on `d26f39ca`: new, heats summed as Java's float into int) |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings`, as CI runs them | Pass |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
@@ -71,6 +71,7 @@ it changed every 100 ticks. Read: the tank's `BoilerState` (`/data get block`), 
 | Server restarted, nothing rebuilt, the client joined again | `ActiveHeat` 6, the engine at 64 rpm on the server and the client, the dial not asked |
 | Review round, rebased on main after #833 with the registry first and in its own module: single player, reopened, dedicated server (port 25874) with a separate client, server restarted and the client joined again | Every read the same as the run before, line for line (`ActiveHeat`, `PassiveHeat`, speed and capacity at each read, and when the dial was asked); 6 and 64 rpm after the reopen and the restart, the dial not asked; the client's shaft at 64 (`run-AH1` to `run-AH3`) |
 | Rebased again on `fix/boiler-heat-reads` after its review (a tank's `update_shape` tells the engine at once, no queue): single player, reopened, dedicated server (port 25598) with a separate client, server restarted and the client joined again (`run-AI1` to `run-AI3`) | Every server read the same as the review round's, line for line; the client the same speeds |
+| Rebased onto main `d26f39ca` (#836 merged as `816301e2`; its own commits dropped, the change the same line for line): single player, reopened, dedicated server (port 25599) with a separate client, server restarted and the client joined again (`run-AJ1` to `run-AJ3`) | Every server read the same as the run before, line for line; 6 and 64 rpm after the reopen and the restart, the dial not asked; the client's shaft at 64 |
 
 Before the `updateShape` fix (the first in-game run of this branch): after the `CLIENTS`-only write the boiler stayed
 at 3, and the stone beside the tank asked the dial again (3). In two runs the pump ran dry (supply 0, the engine
