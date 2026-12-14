@@ -10,9 +10,9 @@ use super::gadget_gui::{
 };
 use crate::glue::net;
 use crate::platform::{
-    ClientHost, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenClosingEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ClientHost, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView,
 };
 use create_engine::symmetry::Kind;
 use std::cell::RefCell;
@@ -327,8 +327,8 @@ pub(super) fn screen_mouse_released(
 }
 
 /// `removed`: the mirror goes to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

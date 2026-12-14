@@ -7,9 +7,9 @@
 
 use crate::glue::net;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, SoundPlay,
+    ClientHost, DrawContext, Flow, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, SoundPlay,
 };
 use create_engine::display::{Config, Source};
 use std::cell::RefCell;
@@ -830,8 +830,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// `onClose`: the settings go to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

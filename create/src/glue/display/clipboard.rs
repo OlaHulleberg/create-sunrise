@@ -16,10 +16,10 @@ use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, HostSide, InteractionResult, ItemPart, ItemStack,
-    PlayerRef, Registrar, RegistrationContext, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
-    UseItemEvent, UseOnEvent,
+    PlayerRef, Registrar, RegistrationContext, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag,
+    Text, UseItemEvent, UseOnEvent,
 };
 use create_engine::clipboard::{self as cb, Content, Editor, Entry, Key, Kind};
 use std::cell::RefCell;
@@ -581,8 +581,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// `removed`: the pages go to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

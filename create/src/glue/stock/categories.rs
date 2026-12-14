@@ -19,8 +19,8 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1013,8 +1013,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// `removed`: an edit still open ends with the screen.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     OPEN.with_borrow_mut(|o| {

@@ -15,9 +15,9 @@ use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, Flow, Host, InteractionResult,
     IsSignalSourceEvent, LevelHost, PlayerRef, Registrar, RegistrationContext,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ServerHost, Tag, UseItemOnEvent, UseWithoutItemEvent,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost, Tag,
+    UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
 use create_engine::network::Place;
@@ -547,9 +547,9 @@ impl Subsystem for Trains {
         super::schedule_screen::screen_char_typed(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        super::station_screen::screen_closing(host, event);
-        super::schedule_screen::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &ScreenView<'_>) {
+        super::station_screen::screen_closing(host, screen);
+        super::schedule_screen::screen_closing(host, screen);
     }
 
     fn player_joined(&self, host: &mut dyn ServerHost, player: PlayerRef) {

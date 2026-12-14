@@ -2050,11 +2050,8 @@ pub(crate) fn screen_key_released(
 }
 
 /// The screen closed some other way (Escape): it acts as `removed`.
-pub(crate) fn screen_closing(
-    host: &dyn ClientHost,
-    event: &mut crate::platform::ScreenClosingEvent<'_>,
-) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(crate) fn screen_closing(host: &dyn ClientHost, screen: &crate::platform::ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if MENU.with_borrow(Option::is_some) {

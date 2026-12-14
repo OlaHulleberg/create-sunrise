@@ -15,9 +15,9 @@ use super::gadget_gui::{
 };
 use crate::glue::net;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, Hand, ItemStack, SceneBlock, SceneView, ScreenClosingEvent,
+    ClientHost, DrawContext, Flow, Hand, ItemStack, SceneBlock, SceneView,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, Text,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, Text,
 };
 use create_engine::worldshaper::{self as ws, Brush, Pattern, Placement, Tool};
 use std::cell::RefCell;
@@ -574,8 +574,8 @@ pub(super) fn screen_mouse_released(
 }
 
 /// `removed`: the settings go to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

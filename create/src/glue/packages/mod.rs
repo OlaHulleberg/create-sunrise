@@ -684,12 +684,8 @@ impl Subsystem for Packages {
         port_screen::screen_char_typed(host, event)
     }
 
-    fn screen_closing(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut crate::platform::ScreenClosingEvent<'_>,
-    ) {
-        port_screen::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &crate::platform::ScreenView<'_>) {
+        port_screen::screen_closing(host, screen);
     }
 
     fn submit_custom_geometry(

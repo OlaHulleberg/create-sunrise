@@ -14,9 +14,9 @@ use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::platform::text::TextStyle;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, PlayerRef, SceneBlock, SceneView, ScreenClosingEvent,
+    ClientHost, DrawContext, Flow, PlayerRef, SceneBlock, SceneView,
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
-    ServerHost, SoundPlay, Text,
+    ScreenView, ServerHost, SoundPlay, Text,
 };
 use create_engine::Block;
 use create_engine::observe;
@@ -948,8 +948,8 @@ pub(super) fn screen_mouse_pressed(
 }
 
 /// `removed`: the settings go to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

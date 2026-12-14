@@ -21,8 +21,8 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Text,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Text,
 };
 use create_engine::factory as fx;
 use create_engine::stock::PanelPos;
@@ -1633,8 +1633,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// `removed`: the settings (or the ghost) go to the server at the next tick.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(o) = OPEN.with_borrow_mut(Option::take)

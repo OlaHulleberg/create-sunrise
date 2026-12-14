@@ -18,9 +18,9 @@ use crate::platform::{
     InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
     LeftClickBlockEvent, LevelSaveEvent, ModContainerViewersEvent, MouseScrollingEvent, PlayerRef,
     PlayerTickPostEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
-    RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    RightClickItemEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
 };
 use std::cell::RefCell;
 
@@ -810,8 +810,9 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
-    /// `Hooks::screen_closing`: the open screen is being replaced or closed.
-    fn screen_closing(&self, _host: &dyn ClientHost, _event: &mut ScreenClosingEvent<'_>) {}
+    /// `Hooks::screen_closing`: the open screen is being replaced or closed. `screen.menu` is the
+    /// menu it showed (`glue::closing`).
+    fn screen_closing(&self, _host: &dyn ClientHost, _screen: &ScreenView<'_>) {}
 }
 
 #[cfg(test)]

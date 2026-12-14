@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Screens that send what was typed when they close (branch `fix/screen-settings-on-close`, #905), in game on Dev `814d486`
+
+On this build the game tells of a closing game menu after the menu is gone: a logged `ScreenClosingEvent` of a frogport's
+screen read `id=inventory`, no mod screen, no menu. Every game menu that sends on close checked for its own menu there, so
+nothing was sent. The port now remembers the menu of the last drawn frame (`create/src/glue/closing.rs`) and gives it to
+every subsystem. Screens that are mod screens were still named and never lost anything.
+
+| Screen | Kind | Main `18777dea` | This branch |
+|---|---|---|---|
+| Frogport: address, "only send" (`PackagePortScreen.removed`) | Game menu | Address lost, by check mark and by Escape (in game) | Kept by check mark, Escape, and Enter then Escape; "only send" on and off; shown again when reopened |
+| Postbox: address | Game menu | Lost (from #905) | Kept, the same three ways |
+| Train schedule closed with Escape | Game menu | Lost (from the code; the new test fails there) | The new stop is on the item and shown when reopened |
+| Stock keeper: address | Game menu | Kept after Escape and `E`, which send before the screen closes (from the code); lost only where the closing event is all there is, which nobody found in game | Kept after Escape (`PreviousAddress`), shown when reopened. Folded categories: unit test only |
+| List filter, package filter | Menu, sends each change at once | Not tried | Deny list and address kept after Escape |
+| Redstone requester, factory gauge, threshold switch, station | Mod screen | Not tried | Address, address, threshold and name kept after Escape |
+
+Not tried in game: the attribute filter's, display link's, clipboard's, sequenced gearshift's, worldshaper's and stock
+keeper categories' screens (mod screens, or sending each change at once).
+
+A package ordered to an address, with a packager, stock link, stock ticker and its villager, two chain conveyors at 16 rpm
+and a frogport at each end, all set by hand through the screens:
+
+| Check | Single player | Dedicated server, joined client |
+|---|---|---|
+| Ordered to `base`: in the barrel under the frogport named `base` | Yes | Yes |
+| After quitting and opening the world again; after a server restart and a rejoin | Addresses kept, the next order arrives | The same |
+| `base` set to "only send" | The package goes round, not caught | Setting kept; not tried with a package |
+| Set back to receive | The package going round is caught | Setting kept, the next order arrives |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `build`, `check target/sunrise-mod/create.smod --build 814d486a73389a36d02a4e5b1e04e43edd13a439` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (736 glue tests, on main `df4afbf4`. New: the frogport's, schedule's and stock keeper's screens send when they close, and a closed menu is not remembered for the next screen. The first three fail without the fix) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1544 + 1) |
+| `create/src/engine/` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --out ../../create --check` | Pass (69) |
+| `tools/create-fuzz/rust/` | fmt, clippy, `test --locked`, `--release` | Pass (173 + 1). `./run.sh fuzz check` against a Java server: not run |
+
+Most of the single player checks ran on main `18777dea` with this fix and #911's. On `df4afbf4` the server run was repeated: frogport
+address and "only send", an order arriving, and the schedule.
+
 ## Cross signals, bogey sizes and fluid conditions (branch `fix/chain-signals-fluid-condition`), in game on Dev `814d486`
 
 Checked against Create's source at the pin, `b62e837`:
