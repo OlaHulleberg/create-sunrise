@@ -379,6 +379,26 @@ impl Structure<'_> {
         self.reaches(bounds, 0.0625, AROUND)
     }
 
+    /// [`Structure::holds_up`] for a player whose client sees the structure some ticks late, so they
+    /// stand where it was: their place is moved on with it, a tick at a time.
+    pub fn held_up(&self, mut bounds: Aabb) -> bool {
+        for _ in 0..=LATE {
+            if self.holds_up(bounds) {
+                return true;
+            }
+            let motion = self.contact_point_motion([
+                (bounds[0] + bounds[3]) / 2.0,
+                bounds[1],
+                (bounds[2] + bounds[5]) / 2.0,
+            ]);
+            if length(motion) < 1.0 / 64.0 {
+                return false;
+            }
+            bounds = [0, 1, 2, 3, 4, 5].map(|i| bounds[i] + motion[i % 3]);
+        }
+        false
+    }
+
     /// Whether one of its boxes is under the feet of a body with the box `bounds`.
     pub fn carries(&self, bounds: Aabb) -> bool {
         let [x, y, z, to_x, _, to_z] = bounds;
@@ -416,6 +436,9 @@ impl Structure<'_> {
 
 /// How far under a player's feet a block keeps them from floating.
 const AROUND: f64 = 0.55;
+
+/// How many ticks late a client may see a structure and still be held up.
+pub const LATE: u32 = 10;
 
 /// How thick a footing is.
 const THICKNESS: f64 = 0.1;
@@ -1340,6 +1363,22 @@ mod tests {
         moving.before.0[0] -= 0.5;
         let ahead = box_at([1.6, 1.0, 0.5]);
         assert!(moving.carries(ahead) && !s.carries(ahead));
+    }
+
+    #[test]
+    fn a_structure_holds_up_who_stands_where_it_was_half_a_second_ago() {
+        let box_at = |[x, y, z]: V| [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        for motion in [[1.4, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, -0.5, 0.0]] {
+            let mut s = still(&plain);
+            s.before.0 = sub(s.before.0, motion);
+            let late = |ticks: f64| box_at(sub([0.5, 1.0, 0.5], scale(motion, ticks)));
+            assert!(!s.holds_up(late(8.0)), "{motion:?}");
+            assert!(s.held_up(late(8.0)), "{motion:?}");
+            assert!(!s.held_up(late(20.0)), "{motion:?}");
+            assert!(!s.held_up(late(-8.0)), "never ahead of it: {motion:?}");
+        }
+        let s = still(&plain);
+        assert!(!s.held_up(box_at([3.0, 1.0, 0.5])));
     }
 
     #[test]
