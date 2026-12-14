@@ -583,7 +583,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
         if !lv.is_loaded(pos) {
             continue;
         }
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let item = item.unwrap_or_default();
@@ -1093,6 +1093,86 @@ pub(super) fn grow_whistle_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Bl
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::TestServer;
+
+    static COPPER_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+    static OTHER_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+        std::sync::OnceLock::new();
+
+    /// A smart pipe's properties.
+    const SMART: crate::glue::states::tests::Props = &[
+        ("face", &["floor", "wall", "ceiling"]),
+        ("facing", &["north", "south", "west", "east"]),
+        ("waterlogged", &["false", "true"]),
+    ];
+
+    /// A copper smart pipe acting as Create's with the type `mymod:copper`, and another type,
+    /// `mymod:other`, that `acts_as` wasn't given.
+    fn copper_smart_pipe_and_another_type(r: &mut dyn crate::platform::Registrar) {
+        let copper = r
+            .block_entity_type("mymod:copper")
+            .blocks(&["mymod:copper_smart_pipe"])
+            .build();
+        let other = r
+            .block_entity_type("mymod:other")
+            .blocks(&["mymod:copper_smart_pipe"])
+            .build();
+        let _ = COPPER_KIND.set(copper);
+        let _ = OTHER_KIND.set(other);
+        assert_eq!(
+            crate::glue::states::add_alias(r, "mymod:copper_smart_pipe", Block::SmartFluidPipe),
+            Ok(())
+        );
+        crate::glue::kinetics::attach_to_alias(r, &copper);
+    }
+
+    /// What Create shows of a pipe (its filter here; its flows and rims alike) goes into the
+    /// block entity of the type given to `acts_as` alone: another type's data is that mod's.
+    #[test]
+    fn a_pipe_s_filter_is_shown_only_by_the_block_entity_type_given_to_acts_as() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::platform::{Compound, Tag};
+        isolated_assembly(
+            "glue::fluids::plumbing::tests::a_pipe_s_filter_is_shown_only_by_the_block_entity_type_given_to_acts_as",
+            || {
+                const PIPE: &str =
+                    "mymod:copper_smart_pipe[face=floor,facing=north,waterlogged=false]";
+                let mut extra =
+                    crate::glue::states::tests::every_state("create:smart_fluid_pipe", SMART, &[]);
+                extra.extend(crate::glue::states::tests::every_state(
+                    "mymod:copper_smart_pipe",
+                    SMART,
+                    &[],
+                ));
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, copper_smart_pipe_and_another_type);
+                let (kept, other) = ([0, 64, 0], [2, 64, 0]);
+                for (pos, kind) in [(kept, &COPPER_KIND), (other, &OTHER_KIND)] {
+                    s.place(pos, PIPE);
+                    s.set_entity_kind(pos, *kind.get().unwrap());
+                    s.entity_data
+                        .insert(pos, Compound::from([("Custom".into(), Tag::Int(1))]));
+                }
+                crate::glue::world::with_test_world(world, || {
+                    {
+                        let mut lv = s.level();
+                        assert!(crate::glue::fluids::shown_entity(&lv, kept).is_some());
+                        assert!(crate::glue::fluids::shown_entity(&lv, other).is_none());
+                        for pos in [kept, other] {
+                            let coal = Some("minecraft:coal".to_owned());
+                            super::super::clicks::set_smart_pipe_filter(&mut lv, pos, coal);
+                        }
+                        send_changes(&mut lv);
+                    }
+                    let shown = |pos| s.entity_data[&pos].get(&FILTER.into()).cloned();
+                    assert_eq!(shown(kept), Some(Tag::String("minecraft:coal".into())));
+                    // The other type keeps its own data only.
+                    assert_eq!(shown(other), None);
+                    assert_eq!(s.entity_data[&other].len(), 1);
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_filled_over_block_drops_its_resources_without_breaking() {

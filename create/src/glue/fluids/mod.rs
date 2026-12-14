@@ -800,6 +800,20 @@ fn tank_in(data: &Compound) -> Option<Multi> {
     })
 }
 
+/// The block entity at `pos` that shows its clients Create's fluid state there (flows, rims, a
+/// smart pipe's filter): none where the block acts as Create's but its block entity is of
+/// another type than the one given to `acts_as`, whose data isn't Create's to write
+/// ([`alias_entity_kept`](super::kinetics::alias_entity_kept)).
+pub(super) fn shown_entity(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+) -> Option<crate::platform::BlockEntityRef> {
+    let entity = lv.host.block_entity(lv.level, pos);
+    if super::states::any_alias() && !super::kinetics::alias_entity_kept(lv, pos, entity) {
+        return None;
+    }
+    entity
+}
 /// The Create block at `pos` and its state's facts.
 fn info_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Block, StateInfo)> {
     let state = lv.block(pos);
