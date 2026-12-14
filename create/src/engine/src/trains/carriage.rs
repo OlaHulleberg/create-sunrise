@@ -41,7 +41,7 @@ pub struct CarriageShape {
 impl Train {
     /// Bogey `i`'s anchor (`getAnchorPosition`: between its wheels).
     pub fn anchor(&self, g: &Graph, i: usize) -> Vec3 {
-        mid(self.points[2 * i].at(g), self.points[2 * i + 1].at(g))
+        mid(self.wheel(g, 2 * i).at, self.wheel(g, 2 * i + 1).at)
     }
 
     /// Carriage `c`'s last bogey (`trailingBogey`).
@@ -64,8 +64,8 @@ impl Train {
             (self.anchor(g, s.first), self.anchor(g, s.first + 1))
         } else {
             (
-                self.points[2 * s.first].at(g),
-                self.points[2 * s.first + 1].at(g),
+                self.wheel(g, 2 * s.first).at,
+                self.wheel(g, 2 * s.first + 1).at,
             )
         };
         (self.anchor(g, s.first), unit(sub(a, b)))
@@ -77,26 +77,22 @@ impl Train {
         let s = self.carriages[c];
         let last = s.first + usize::from(s.two);
         (
-            self.points[2 * s.first].at(g),
-            self.points[2 * last + 1].at(g),
+            self.wheel(g, 2 * s.first).at,
+            self.wheel(g, 2 * last + 1).at,
         )
     }
 
     /// Bogey `b`'s anchor and the way its wheels line up (front first).
     pub fn bogey_pose(&self, g: &Graph, b: usize) -> (Vec3, Vec3) {
-        let (a, c) = (self.points[2 * b].at(g), self.points[2 * b + 1].at(g));
+        let (a, c) = (self.wheel(g, 2 * b).at, self.wheel(g, 2 * b + 1).at);
         (mid(a, c), unit(sub(a, c)))
     }
 
     /// The level bogey `b` is in (`CarriageBogey.getDimension`): none while its wheels are in
     /// two levels or one is on a portal link.
     pub fn bogey_dim(&self, g: &Graph, b: usize) -> Option<usize> {
-        let (lead, trail) = (self.points[2 * b], self.points[2 * b + 1]);
-        if g.edges[lead.edge].interdimensional || g.edges[trail.edge].interdimensional {
-            return None;
-        }
-        let dim = lead.dim(g);
-        (dim == trail.dim(g)).then_some(dim)
+        let (lead, trail) = (self.wheel(g, 2 * b), self.wheel(g, 2 * b + 1));
+        (!lead.crossing && !trail.crossing && lead.dim == trail.dim).then_some(lead.dim)
     }
 
     /// `CarriageBogey.getStress`: the wheel spacing less how far apart the wheels are, none while
@@ -124,8 +120,8 @@ impl Train {
     /// The level both ends of carriage `c` are in (`collideWithOtherTrains`), if they are.
     pub(super) fn ends_dim(&self, g: &Graph, c: usize) -> Option<usize> {
         let (lead, trail) = self.ends(c);
-        let dim = self.points[lead].dim(g);
-        (dim == self.points[trail].dim(g)).then_some(dim)
+        let dim = self.wheel(g, lead).dim;
+        (dim == self.wheel(g, trail).dim).then_some(dim)
     }
 
     /// `Carriage.getAnchorDiff`: how far apart carriage `c`'s bogey anchors are, its bogey spacing

@@ -146,6 +146,12 @@ fn carriage_actors(
     carried
 }
 
+/// Train `train` was put elsewhere: the way there hits nobody (`nonDamageTicks`,
+/// `TrainRelocationPacket.java:74`).
+pub fn relocated(train: u32) {
+    LAST.with_borrow_mut(|m| m.retain(|k, _| k.1 != train));
+}
+
 /// Train `train` comes apart: its actors stop, in every level it was ticked in
 /// (`Contraption.stop`: their cracks go, deployers let go of what they broke).
 pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {

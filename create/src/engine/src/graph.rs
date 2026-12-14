@@ -190,6 +190,35 @@ pub struct Point {
     pub blocked: bool,
 }
 
+impl Graph {
+    /// Whether track joins all of `points` (they are on one `TrackGraph`).
+    pub fn joins(&self, points: &[Point]) -> bool {
+        let Some((first, rest)) = points.split_first() else {
+            return true;
+        };
+        let start = self.edges[first.edge].from;
+        let mut wanted: std::collections::HashSet<usize> = rest
+            .iter()
+            .filter(|p| p.edge != first.edge)
+            .map(|p| self.edges[p.edge].from)
+            .collect();
+        let mut seen = std::collections::HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            wanted.remove(&node);
+            if wanted.is_empty() {
+                return true;
+            }
+            for &e in &self.out[node] {
+                if seen.insert(self.edges[e].to) {
+                    queue.push_back(self.edges[e].to);
+                }
+            }
+        }
+        false
+    }
+}
+
 impl Point {
     /// `ignorePortals`.
     pub fn ignore_portals(_: [NodeAt; 2]) -> bool {

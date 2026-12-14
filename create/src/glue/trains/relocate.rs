@@ -36,7 +36,7 @@ thread_local! {
     static HOVERS: PerClient<[i32; 3]> = PerClient::default();
     /// The client's: the track block it last told of.
     static TOLD: std::cell::Cell<Option<[i32; 3]>> = const { std::cell::Cell::new(None) };
-    /// The client's preview: the wheels' places, front first, and whether the train fits.
+    /// The client's preview: the wheels' places, the rear one first, and whether the train fits.
     static PREVIEW: RefCell<Option<(Vec<[f64; 3]>, bool)>> = const { RefCell::new(None) };
 }
 
@@ -144,10 +144,8 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         railway_ready();
         let shown = aimed.and_then(|(block, way)| {
             with_world(|w| {
-                let r = &w.railway;
-                let t = r.trains.iter().find(|t| t.id == pick.train)?;
-                t.train
-                    .relocation(&r.net, Place { dim, pos: block }, [way[0], 0.0, way[1]])
+                w.railway
+                    .relocation(pick.train, Place { dim, pos: block }, [way[0], 0.0, way[1]])
             })
             .flatten()
         });
@@ -270,7 +268,7 @@ pub fn wrenched(
             .trains
             .iter()
             .find(|t| t.id == train)
-            .map(|t| (!t.train.derailed && t.train.speed != 0.0, t.name.clone()))
+            .map(|t| (t.train.running_speed() != 0.0, t.name.clone()))
     })
     .flatten();
     let Some((moving, name)) = found else {
@@ -351,19 +349,16 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     railway_ready();
     let moved = with_world(|w| {
         let r = &mut w.railway;
-        let net = &r.net;
-        let t = r.trains.iter_mut().find(|t| t.id == pick.train)?;
-        if t.train.speed != 0.0 || !t.train.relocate(net, Place { dim, pos }, look) {
-            return Some(None);
-        }
-        t.runtime.interrupted();
-        t.fresh = true;
-        Some(Some(()))
+        r.trains
+            .iter()
+            .any(|t| t.id == pick.train)
+            .then(|| r.relocate(pick.train, Place { dim, pos }, look))
     })
     .flatten();
     match moved {
-        Some(Some(())) => {
+        Some(true) => {
             PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
+            super::actors::relocated(pick.train);
             super::railway_data::mark_unsaved();
             say(
                 lv.host,
@@ -374,7 +369,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
             );
             send_trains(lv, &[pick.train], true);
         }
-        Some(None) => {
+        Some(false) => {
             say(
                 lv.host,
                 player,

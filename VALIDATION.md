@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Derailed trains stay where they are and can be used (branch `fix/derailed-trains`, #900), in game on Dev `814d486`
+
+`Train.crash` leaves a train its speed and takes its graph, so in Create it stands. The port sent clients that speed, and they
+ran the train on forever; the wrench refused any train with speed left. A train whose track was removed was in no level: not
+sent, no colliders, no chests, its riders let off.
+
+| Create | Before | Now |
+|---|---|---|
+| `Train.tick` with `graph == null`: the carriages stand at their anchors | A crashed train drove out of sight at 0.5 blocks a tick, with no track it was gone | Stands, for who saw it and who joins later |
+| `detachFromTracks`, `reattachToTracks`: the train waits until all its wheels are on one graph again | Only the wheels' places counted, also on two tracks that don't join | One network; navigation is cancelled, the speed kept |
+| `TrainRelocator.relocate`: the rear wheel goes on the clicked track, the rest ahead, not over a portal nor into a train | The front bogey went there, through portals and other trains, and carriages on two bogeys were pushed together | As Create, but never into another train (Create skips those off its own track network) |
+| `findCollidingTrain` hits a train with no graph | Driven through | Crashes |
+
+Played with a train of one carriage on two bogeys (controls, burner, seat with a villager, chest, barrel, comparator, a schedule)
+and a second standing train. "Used" is: both stand on it in survival, open its chest, and the wrench picks it.
+
+| Case | Dedicated server, two clients | Single player |
+|---|---|---|
+| Two trains crash | Both drawn at the server's place and used, the villager still seated | Same |
+| One client leaves and joins | The same for it | - |
+| Server restarted, world reopened | Same place, used by both | Same |
+| Crashed, then the track under both removed, then opened again | A world main had saved that way: both drawn and used | Same place, used |
+| Track removed under a running train (0.78 blocks a tick) | Stands there, used; after a client's rejoin and a restart too | - |
+| That track laid again | Runs on by its schedule; with one block left out it waits for it | - |
+| Derailed by stress, then restarted | Stands, used; placed by the wrench it runs on | - |
+| Wrench, then a track | Put there. Refused into another train, over the end of the track and over 24 blocks away | Put there |
+| The free seat of a crashed train, with track and without | Both sit down on it and sneak off; a player seated as the track goes stays seated | - |
+| Looking at track with the train picked | Green from the clicked track ahead, the last piece red where the track ends | - |
+| Driven with W or by its schedule to a station, taken apart | Chest, barrel and villager as before, nothing on the ground, after each case | Same |
+
+The stress was forced by a command in a test build, as one carriage can't reach it by itself. Not tried in game: a train
+across a portal when its track goes and one of several carriages (tests only), and a running Java client. A seated player who
+leaves and joins again has lost the seat, on a train on the track too.
+
+| Where | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check`, also in `src/engine` | Pass |
+| `create/` | `cargo +1.99.1 clippy --all-targets --locked -- -D warnings`, also in `src/engine` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (776 + 2) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1623 + 1). Taken out one at a time, eight parts of the fix each fail at least one test |
+
 ## Tracks cross, and a curve's end stays a turn (branch `fix/track-crossings`), in game on Dev `814d486`
 
 #962, checked against Create's source at the pin, `b62e837` (`TrackPlacement.placeTracks`, `TrackBlock.overlay`,

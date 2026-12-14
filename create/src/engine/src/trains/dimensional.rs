@@ -36,11 +36,17 @@ pub struct Dimensional {
 
 impl Dimensional {
     fn new(dim: usize) -> Dimensional {
+        Dimensional::across(dim, None)
+    }
+
+    /// As saved (`DimensionalCarriageEntity.read`): the portal's node it crosses by; the rest
+    /// is worked out from the wheels.
+    pub fn across(dim: usize, pivot: Option<NodeAt>) -> Dimensional {
         Dimensional {
             dim,
             position_anchor: None,
             rotation_anchors: [None, None],
-            pivot: None,
+            pivot,
             discard_ticks: 0,
             cutoff: 0.0,
             range_changed: false,
@@ -324,14 +330,11 @@ impl Train {
     /// `Carriage.manageEntities`: a level no point of the carriage is in any more is dropped at
     /// once while it has no display (`entity == null`), else after a few ticks (`discardTicks`).
     pub fn manage_entities(&mut self, g: &Graph) {
-        for (c, shape) in self.carriages.iter().enumerate() {
-            let Some(list) = self.presence.get_mut(c) else {
-                break;
-            };
-            let wheels =
-                &self.points[2 * shape.first..2 * (shape.first + usize::from(shape.two)) + 2];
-            list.retain_mut(|d| {
-                if wheels.iter().any(|p| p.dim(g) == d.dim) {
+        for c in 0..self.carriages.len().min(self.presence.len()) {
+            let (lead, trail) = self.ends(c);
+            let wheels: Vec<usize> = (lead..=trail).map(|i| self.wheel(g, i).dim).collect();
+            self.presence[c].retain_mut(|d| {
+                if wheels.contains(&d.dim) {
                     d.discard_ticks = 0;
                     return true;
                 }
@@ -356,10 +359,7 @@ impl Train {
 
     /// `CarriageBogey.getAnchorPosition`: between its wheels, a block over the track.
     fn lifted_anchor(&self, g: &Graph, b: usize) -> Vec3 {
-        mid(
-            self.points[2 * b].lifted(g),
-            self.points[2 * b + 1].lifted(g),
-        )
+        mid(self.wheel(g, 2 * b).lifted, self.wheel(g, 2 * b + 1).lifted)
     }
 
     /// `Carriage.updateContraptionAnchors`: where carriage `c` is in each level its end points
@@ -387,7 +387,7 @@ impl Train {
             } else {
                 (trail_point, lead_point)
             };
-            let (dim, other_dim) = (self.points[own].dim(g), self.points[other].dim(g));
+            let (dim, other_dim) = (self.wheel(g, own).dim, self.wheel(g, other).dim);
             if dim == other_dim && leading {
                 let d = self.dimensional(c, dim);
                 let before = d.range(shape.bogey_spacing);
@@ -420,11 +420,11 @@ impl Train {
                 [first, second]
             } else if dim == other_dim {
                 [
-                    Some(self.points[lead_point].lifted(g)),
-                    Some(self.points[trail_point].lifted(g)),
+                    Some(self.wheel(g, lead_point).lifted),
+                    Some(self.wheel(g, trail_point).lifted),
                 ]
             } else {
-                let here = Some(self.points[own].lifted(g));
+                let here = Some(self.wheel(g, own).lifted);
                 let across = self.pivoted(g, c, dim, leading, WHEEL_SPACING);
                 if leading {
                     [here, across]
@@ -453,7 +453,9 @@ impl Train {
     ) -> Option<Vec3> {
         let pivot = self.find_pivot(g, c, dim, leading)?;
         let (lead_point, trail_point) = self.ends(c);
-        let start = self.points[if leading { lead_point } else { trail_point }].lifted(g);
+        let start = self
+            .wheel(g, if leading { lead_point } else { trail_point })
+            .lifted;
         let portal = [pivot.at[0], pivot.at[1] + 1.0, pivot.at[2]];
         let t = f64::from((offset / distance(start, portal)) as f32);
         Some(add(start, scale(sub(portal, start), t)))
@@ -466,6 +468,9 @@ impl Train {
     fn find_pivot(&mut self, g: &Graph, c: usize, dim: usize, leading: bool) -> Option<NodeAt> {
         if let Some(pivot) = self.dimensional(c, dim).pivot {
             return Some(pivot);
+        }
+        if !self.bound {
+            return None;
         }
         let (lead_point, trail_point) = self.ends(c);
         let (start, end) = if leading {

@@ -152,7 +152,7 @@ impl Railway {
     pub fn present_in(&self, dim: usize) -> impl Iterator<Item = &TrainOnTrack> {
         self.trains
             .iter()
-            .filter(move |t| t.train.bound && t.train.in_levels().any(|d| d == dim))
+            .filter(move |t| t.train.in_levels().any(|d| d == dim))
     }
 
     /// The trains whose first wheel is in level `dim`, for passes that treat a train once: its
@@ -208,11 +208,15 @@ impl Railway {
         self.occupancy.fill(&self.net, &[]);
         for i in 0..self.trains.len() {
             let was = self.trains[i].train.bound;
+            let navigating = self.trains[i].train.nav.is_some();
             let bound = self.trains[i].train.bind(&self.net);
-            if bound && !was {
+            if bound != was {
                 self.trains[i].fresh = true;
             }
             if !bound {
+                if navigating && self.trains[i].train.nav.is_none() {
+                    self.trains[i].runtime.interrupted();
+                }
                 continue;
             }
             if let Some(station) = self.trains[i].train.nav.as_ref().map(|n| n.station) {
@@ -280,8 +284,11 @@ impl Railway {
         if !self.observers.is_empty() {
             self.tick_observers();
             let trains = &self.trains;
-            self.occupied
-                .retain(|id, _| trains.iter().any(|t| t.id == *id));
+            self.occupied.retain(|id, _| {
+                trains
+                    .iter()
+                    .any(|t| t.id == *id && t.train.bound && !t.train.crashed)
+            });
             for (id, over) in &self.occupied {
                 for p in over {
                     if let Some(o) = self.observers.get_mut(p)
@@ -371,11 +378,9 @@ impl Railway {
         }
         for i in 0..self.trains.len() {
             let t = &mut self.trains[i];
-            let was = t.train.speed;
+            let was = t.train.running_speed();
             let run = t.train.tick(&self.net, &mut self.occupancy, t.id);
-            if t.train.bound
-                && (run != Run::Still || was != 0.0 || t.train.presence.iter().any(|p| p.len() > 1))
-            {
+            if run != Run::Still || was != 0.0 || t.train.presence.iter().any(|p| p.len() > 1) {
                 t.train.manage_entities(&self.net.graph);
             }
             match run {
@@ -392,8 +397,8 @@ impl Railway {
                 events.push(Event {
                     id: t.id,
                     run,
-                    started: was == 0.0 && t.train.speed != 0.0,
-                    accelerating: was != t.train.speed,
+                    started: was == 0.0 && t.train.running_speed() != 0.0,
+                    accelerating: was != t.train.running_speed(),
                 });
             }
         }
@@ -422,8 +427,17 @@ impl Railway {
 mod tests {
     use super::*;
     use crate::schedule::{Condition, Entry, TimeUnit};
+    use crate::trains::assembly::layout;
+    use crate::trains::carriage::BogeySize;
+    use crate::trains::dimensional::Dimensional;
+    use crate::trains::drawn::Drawn;
     use crate::trains::geometry::{length, sub};
-    use crate::trains::test_support::{assemble, at, l_curves, l_shape, portal_railway};
+    use crate::trains::motion::Pose;
+    use crate::trains::navigation::Control;
+    use crate::trains::test_support::{
+        assemble, at, l_curves, l_shape, portal_railway, push, straight, structure,
+    };
+    use crate::trains::train::Train;
 
     #[test]
     fn a_scheduled_train_shuttles_between_stations() {
@@ -669,5 +683,210 @@ mod tests {
             }
             assert_eq!(r.trains[i].train.at_station.is_some(), first);
         }
+    }
+
+    const EAST: [f64; 3] = [1.0, 0.0, 0.0];
+
+    fn ensure(r: &mut Railway) {
+        let none = Curves::default();
+        r.ensure([(0, &none), (1, &none)].into_iter());
+    }
+
+    /// Where the level's clients have each carriage.
+    fn poses(r: &Railway, i: usize, dim: usize) -> Vec<Option<Pose>> {
+        let m = r.trains[i].motion(&r.net, 0, false, dim);
+        m.cars.iter().map(|c| c.map(|c| c.pose)).collect()
+    }
+
+    /// Where they stand and face, to a thousandth.
+    fn stands(r: &Railway, i: usize, dim: usize) -> Vec<Option<[i64; 4]>> {
+        poses(r, i, dim)
+            .into_iter()
+            .map(|p| {
+                let Pose { at, yaw, .. } = p?;
+                Some([at[0], at[1], at[2], yaw.into()].map(|v| (v * 1000.0).round() as i64))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crashed_train_stands_for_its_clients_and_is_not_sent_again() {
+        let mut r = straight(100);
+        ensure(&mut r);
+        let a = assemble(&mut r, &[[20, 64, 0]], EAST);
+        assemble(&mut r, &[[50, 64, 0]], EAST);
+        r.trains[a].train.speed = 1.0;
+        let mut events = Vec::new();
+        let mut drawn = Drawn::new(poses(&r, a, 0)[0].unwrap(), 0.0);
+        let (mut since, mut sends, mut standing) = (0.0, 0, 0);
+        for tick in 1..400 {
+            r.tick(&mut events);
+            since += 1.0;
+            let due = (events.iter()).any(|e| e.id == 1 && r.trains[a].due(&r.net, tick, e));
+            if due {
+                let m = r.trains[a].motion(&r.net, tick, false, 0);
+                r.trains[a].sent(tick, &m);
+                drawn.correct(m.cars[0].unwrap().pose, 0.0);
+                since = 0.0;
+            }
+            drawn.tick(since);
+            if r.trains[a].train.crashed {
+                sends += i32::from(due);
+                standing += 1;
+            }
+        }
+        assert!(standing > 300);
+        assert_eq!(r.trains[a].train.speed, -0.5, "as `Train.crash` leaves it");
+        assert_eq!(sends, 1);
+        let at = r.trains[a].position(&r.net);
+        assert!(length(sub(drawn.at(1.0).at, at)) < 1e-6, "{drawn:?} {at:?}");
+    }
+
+    #[test]
+    fn a_train_whose_track_is_gone_stands_until_it_is_laid_again() {
+        let mut r = straight(100);
+        ensure(&mut r);
+        let a = assemble(&mut r, &[[20, 64, 0], [16, 64, 0]], EAST);
+        r.trains[a].train.speed = 0.5;
+        let stood = stands(&r, a, 0);
+        r.trains[a].fresh = false;
+        for x in 10..30 {
+            r.remove(at([x, 64, 0]));
+        }
+        ensure(&mut r);
+        let t = &r.trains[a];
+        assert!(t.train.off_track() && t.fresh, "its clients are told");
+        assert_eq!(stands(&r, a, 0), stood);
+        assert!(
+            poses(&r, a, 0)[0]
+                .unwrap()
+                .steps
+                .iter()
+                .all(|s| s.by == [0.0; 3])
+        );
+        assert_eq!(r.present_in(0).count(), 1);
+        let mut events = Vec::new();
+        r.tick(&mut events);
+        assert!(events.is_empty());
+        // Saved and loaded without the track.
+        let saved = r.trains_to_save().to_vec();
+        let mut saved = saved[0].clone();
+        saved.train.points.clear();
+        saved.train.presence.clear();
+        r.trains.clear();
+        r.load_trains(vec![saved]);
+        ensure(&mut r);
+        assert_eq!(stands(&r, 0, 0), stood);
+        assert_eq!(r.present_in(0).count(), 1);
+        // Laid again in halves that don't join, then whole.
+        for x in (10..30).filter(|x| *x != 18) {
+            r.set_track(at([x, 64, 0]), TrackShape::Xo);
+        }
+        ensure(&mut r);
+        assert!(r.trains[0].train.off_track());
+        assert_eq!(stands(&r, 0, 0), stood);
+        r.set_track(at([18, 64, 0]), TrackShape::Xo);
+        ensure(&mut r);
+        assert!(!r.trains[0].train.off_track());
+        assert_eq!(stands(&r, 0, 0), stood);
+        r.tick(&mut events);
+        assert!(r.trains[0].train.running_speed() > 0.4, "it runs on");
+    }
+
+    #[test]
+    fn a_train_half_off_the_track_keeps_its_section() {
+        let mut r = straight(200);
+        r.add_signal(at([50, 64, 1]), SignalType::Entry, false);
+        ensure(&mut r);
+        assemble(&mut r, &[[120, 64, 0], [110, 64, 0]], EAST);
+        for x in 116..125 {
+            r.remove(at([x, 64, 0]));
+        }
+        ensure(&mut r);
+        let t = &r.trains[0].train;
+        assert!(t.off_track());
+        let section = r.net.section(t.points[0].edge, t.points[0].position);
+        r.tick(&mut Vec::new());
+        assert!(r.occupancy.occupied_unless(section, 0));
+    }
+
+    #[test]
+    fn a_train_derailed_by_stress_is_on_the_track_again_once_it_is_relaid_and_a_crashed_one_is_not()
+    {
+        for crashed in [false, true] {
+            let mut r = straight(100);
+            ensure(&mut r);
+            let a = assemble(&mut r, &[[20, 64, 0]], EAST);
+            if crashed {
+                r.trains[a].train.crash();
+            } else {
+                assert!(r.trains[a].train.derail_by_stress(5.0));
+            }
+            r.remove(at([20, 64, 0]));
+            ensure(&mut r);
+            assert!(r.trains[a].train.off_track());
+            r.set_track(at([20, 64, 0]), TrackShape::Xo);
+            ensure(&mut r);
+            assert_eq!(r.trains[a].train.off_track(), crashed);
+        }
+    }
+
+    #[test]
+    fn a_train_meets_one_whose_track_is_gone() {
+        let mut r = straight(60);
+        ensure(&mut r);
+        let a = assemble(&mut r, &[[20, 64, 0]], EAST);
+        let b = assemble(&mut r, &[[40, 64, 0]], EAST);
+        // Track laid across it in its place.
+        r.remove(at([40, 64, 0]));
+        ensure(&mut r);
+        assert!(r.trains[b].train.off_track());
+        r.trains[a].train.speed = 0.5;
+        r.trains[b]
+            .train
+            .placed
+            .iter_mut()
+            .for_each(|p| p.at[0] -= 5.0);
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            r.tick(&mut events);
+        }
+        assert!(r.trains[a].train.crashed);
+        // It has no graph to leave (`Train.crash` on a derailed train): it can still go back.
+        assert!(!r.trains[b].train.crashed);
+    }
+
+    #[test]
+    fn a_train_across_a_portal_stands_in_both_levels_once_its_track_is_gone() {
+        let mut r = portal_railway();
+        let l = layout(&[0, 3], |_| structure(6, &[0, 3], true)).unwrap();
+        let west = [-1.0, 0.0, 0.0];
+        let train = Train::assembled(
+            &r.net,
+            0,
+            [30.5, 64.0, 0.5],
+            west,
+            &l,
+            &[BogeySize::Small; 2],
+        );
+        let a = push(&mut r, train.unwrap());
+        let g = r.net.graph.clone();
+        r.trains[a]
+            .train
+            .travel(&g, 12.25, &mut Control::Steer(0), false);
+        let stood = [0, 1].map(|dim| stands(&r, a, dim));
+        r.remove(at([40, 64, 0]));
+        ensure(&mut r);
+        assert!(r.trains[a].train.off_track());
+        assert_eq!([0, 1].map(|dim| stands(&r, a, dim)), stood);
+        // As loaded: the portal it crosses by, and where its wheels stood.
+        let t = &mut r.trains[a].train;
+        for d in t.presence.iter_mut().flatten() {
+            *d = Dimensional::across(d.dim, d.pivot);
+        }
+        let saved = r.trains.remove(a);
+        r.load_trains(vec![saved]);
+        ensure(&mut r);
+        assert_eq!([0, 1].map(|dim| stands(&r, 0, dim)), stood);
     }
 }

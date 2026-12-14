@@ -135,7 +135,7 @@ pub fn trains() -> Option<Vec<Train>> {
             .map(|t| Train {
                 id: t.id,
                 name: t.name.clone(),
-                derailed: t.train.derailed,
+                derailed: t.train.off_track(),
                 speed: if t.train.speed.is_finite() {
                     t.train.speed
                 } else {

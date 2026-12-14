@@ -132,8 +132,8 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
                     return None;
                 }
                 // `canOpen`: standing still (`motion < 1/128`) at a station.
-                let still = t.train.speed.abs() < 1.0 / 128.0;
-                Some((t.id, t.train.at_station.filter(|_| still), cars))
+                let still = t.train.running_speed().abs() < 1.0 / 128.0;
+                Some((t.id, t.train.current_station().filter(|_| still), cars))
             })
             .collect()
     })

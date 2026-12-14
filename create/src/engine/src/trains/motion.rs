@@ -309,6 +309,7 @@ impl TrainOnTrack {
             .as_ref()
             .map(|n| n.path.clone())
             .unwrap_or_default();
+        let speed = self.train.running_speed();
         let steer = self.train.manual.map_or(0, |m| m.steer);
         let mut control = if self.train.nav.is_some() {
             Control::Path(&mut path)
@@ -316,7 +317,9 @@ impl TrainOnTrack {
             Control::Steer(steer)
         };
         let trains: [Train; MOTION_UPDATE_TICKS as usize] = std::array::from_fn(|_| {
-            ahead.travel(g, self.train.speed, &mut control, false);
+            if speed != 0.0 {
+                ahead.travel(g, speed, &mut control, false);
+            }
             ahead.clone()
         });
         // A carriage across a portal has no anchors ahead: it stands for the update.
@@ -387,7 +390,7 @@ impl TrainOnTrack {
 
     /// Its motion as `m`, at server tick `tick`, goes to all the clients of a level.
     pub fn sent(&mut self, tick: u64, m: &Motion) {
-        let speed = self.train.speed;
+        let speed = self.train.running_speed();
         let same_speed = if tick == self.sent.tick {
             self.sent.steady
         } else {
@@ -406,6 +409,7 @@ impl TrainOnTrack {
     /// straight on at one speed, as clients then have it run.
     pub fn due(&self, net: &Network, tick: u64, event: &Event) -> bool {
         let g = &net.graph;
+        let speed = self.train.running_speed();
         let lead = self.train.points.first().map_or(0, |p| p.edge);
         let on_turn = self
             .train
@@ -414,10 +418,10 @@ impl TrainOnTrack {
             .any(|p| g.edges.get(p.edge).is_some_and(|e| e.turn.is_some()));
         event.started
             || matches!(event.run, Run::Arrived | Run::Blocked | Run::Derailed)
-            || self.train.speed == 0.0
+            || speed == 0.0
             || lead != self.sent.edge
             || (tick >= self.sent.tick + MOTION_UPDATE_TICKS
-                && (on_turn || !self.sent.steady || self.train.speed != self.sent.speed))
+                && (on_turn || !self.sent.steady || speed != self.sent.speed))
     }
 }
 
