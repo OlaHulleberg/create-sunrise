@@ -9,6 +9,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A boat falls through a moving structure (branch `fix/boat-on-structure`), in game on Dev `814d486`
+
+A boat standing on the ground has velocity `[0, 0, 0]` after its tick (its tick zeroes it), but it still fell onto
+the structure's boxes by its gravity step (`moved`). `create_engine::contact::ride` met the boxes by velocity
+alone, so a boat met nothing on a structure sinking or rising under it and fell through; `touch` already met by
+`moved`. Since #958 removed the structures' own collider, nothing else held the boat. `ride` now meets by
+`moved` on an axis whose velocity is zero, and by velocity elsewhere, as before.
+
+Checked against Create's source at the pin: a boat is a candidate in Java too (`canCollideWith`: not a rider, push
+reaction normal), same as the port already read it.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (786 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1617 + 1 engine tests: 1 new, `a_boat_whose_tick_zeroed_its_velocity_still_meets_the_floor_it_fell_onto`, which fails with the old motion on a sinking floor) |
+| `create/` | `cargo sunrise-mod check` | Pass (the same warnings as main) |
+
+In game (single player, creative, a mechanical piston facing up at 16 rpm, platform stones carried): a
+zombie-ridden boat and the player standing on the platform, the piston extending under them: with this fix the
+boat rises with the platform (204.8 -> 206.0, the player too); on main it stayed at 204.0 while the platform
+extended through it, and the server log showed `ride` returning nothing for it each tick (`velocity [0, 0, 0]`,
+`moved [0, -0.04, 0]` against the sinking platform). Not tried in game: the piston retracting (the rig would not
+come off its extended end again; the engine test covers a sinking floor), a sideways structure, a player riding
+the boat (a zombie passenger stood in; the player's own boat goes through the client's `carry`, which ends in
+the same `ride`), and a dedicated server.
+
 ## World data saved with everyone in the Nether (branch `fix/world-data`, #981), in game on Dev `814d486`
 
 A train of three carriages (a chest with 10 diamonds and a damaged sword, a barrel with 5 emeralds, a chest with 21 apples,

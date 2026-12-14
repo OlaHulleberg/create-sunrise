@@ -762,8 +762,19 @@ pub struct Ridden {
 /// speed. `sweep` is how far the level's blocks let it go of a move (`Entity.collide`) from a
 /// box. None when it doesn't touch the structure.
 pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V) -> Option<Ridden> {
-    let met = meet(s, body, body.velocity);
-    if let Some(velocity) = met.bounced(s, body, body.velocity) {
+    // The body's motion: its velocity, but on an axis its tick zeroed (a boat standing on the
+    // ground has velocity `[0, 0, 0]`), the move it actually made (`moved`, as `touch` meets
+    // it): by velocity alone that contact is missed and the body is left behind, falling
+    // through a structure sinking or rising under it.
+    let motion = [0, 1, 2].map(|i| {
+        if body.velocity[i] == 0.0 {
+            body.moved[i]
+        } else {
+            body.velocity[i]
+        }
+    });
+    let met = meet(s, body, motion);
+    if let Some(velocity) = met.bounced(s, body, motion) {
         return Some(Ridden {
             position: body.position,
             velocity,
@@ -787,7 +798,7 @@ pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V)
     if opposed[2] {
         velocity[2] = 0.0;
     }
-    if let Some(v) = met.slid(velocity, body.velocity[1]) {
+    if let Some(v) = met.slid(velocity, motion[1]) {
         velocity = v;
     }
     if !met.hard && !met.surface {
@@ -1212,6 +1223,7 @@ mod tests {
             v[0] += input[0] * 0.98 * speed;
             v[2] += input[1] * 0.98 * speed;
             let moved = *v;
+            self.body.moved = moved;
             *v = [v[0] * drag, (v[1] - 0.08) * 0.98, v[2] * drag];
             self.body.shift(moved);
             self.left += 1;
@@ -1626,6 +1638,38 @@ mod tests {
         };
         assert!(can_collide(&cart, false));
         assert!(!can_collide(&cart, true));
+    }
+
+    #[test]
+    fn a_boat_whose_tick_zeroed_its_velocity_still_meets_the_floor_it_fell_onto() {
+        // A boat standing this tick has velocity `[0, 0, 0]` (its tick zeroes it on the
+        // ground) but moved by its gravity step; meeting the floor by velocity alone misses
+        // the contact on a floor sinking away under it, and the boat falls through.
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let boat = |bottom: f64| Body {
+            position: [0.5, bottom, 0.5],
+            bounds: [-0.1875, bottom, -0.1875, 1.1875, bottom + 0.5625, 1.1875],
+            velocity: [0.0, 0.0, 0.0],
+            moved: [0.0, -0.04, 0.0],
+            max_step: 0.0,
+            client_player: false,
+            suppress_bounce: false,
+            item: false,
+        };
+        for (at_y, vy) in [(0.53, 0.03), (0.47, -0.03)] {
+            let floor = Structure {
+                boxes: &FLOOR,
+                at: [0.5, at_y, 0.5],
+                rotation: level,
+                before: ([0.5, 0.5, 0.5], level),
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            let r = ride(&floor, &boat(at_y + 0.5), &mut |_, d| d)
+                .unwrap_or_else(|| panic!("no ride for floor at {at_y}"));
+            assert!(r.surface, "{r:?}");
+            assert!((r.velocity[1] - vy).abs() < 0.01, "{at_y}: {r:?}");
+        }
     }
 
     #[test]
