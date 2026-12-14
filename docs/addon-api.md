@@ -312,11 +312,11 @@ What `acts_as` gives your block automatically:
 | `create:mechanical_pump` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
 | `create:fluid_valve` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `axis_along_first` (`true`, `false`), `enabled` (`true`, `false`), `waterlogged` (`true`, `false`) |
 | `create:spout`, `create:item_drain` | none |
+| `create:hose_pulley` | `facing` (`north`, `south`, `west`, `east`) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
-but keep none in an inventory of their own. The deployer, the saw, the depot, tanks and the hose pulley come in later
-families.
+but keep none in an inventory of their own. The deployer, the saw, the depot and tanks come in later families.
 
 ### Contracts and constraints
 
@@ -366,6 +366,8 @@ families.
   slots, and draws the spout's nozzle and fluid and the drain's fluid and item, so your model leaves them out. A spout
   fills items and accepts fluid except from below. A drain empties items and offers fluid for extraction except from
   above. As in Java, an ordinary block item doesn't inherit the spout item's two-block placement helper.
+- **Hose pulleys:** the shaft connects clockwise from `facing`, the pipe counterclockwise. A pipe draws a drain at
+  your pulley's fluid port. Only Create's own pulley gets a plain rim (`FluidTransportBehaviour.getRenderedRimAttachment`).
 
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 

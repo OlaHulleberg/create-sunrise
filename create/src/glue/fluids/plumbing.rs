@@ -626,7 +626,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
             Some((h.offset, if h.moving { h.movement() } else { 0.0 }))
         })
         .flatten();
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let v = shown.map_or_else(Vec::new, |(offset, per_tick)| {

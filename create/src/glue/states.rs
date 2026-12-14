@@ -1041,7 +1041,12 @@ pub(in crate::glue) mod tests {
     ];
 
     /// The fluid blocks a block may act as, with each one's properties and values.
-    pub(in crate::glue) const FLUID_BLOCKS: [(create_engine::Block, &str, Props); 8] = [
+    pub(in crate::glue) const FLUID_BLOCKS: [(create_engine::Block, &str, Props); 9] = [
+        (
+            create_engine::Block::HosePulley,
+            "hose_pulley",
+            &[("facing", &["north", "south", "west", "east"])],
+        ),
         (create_engine::Block::Spout, "spout", &[]),
         (create_engine::Block::ItemDrain, "item_drain", &[]),
         (create_engine::Block::FluidPipe, "fluid_pipe", PIPE),
