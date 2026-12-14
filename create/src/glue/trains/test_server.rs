@@ -352,6 +352,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
     /// The players a test placed, by UUID, and where they stand: living entities with hands.
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
+    /// Placed players the level's entity searches find too, with a player's box.
+    pub(in crate::glue) in_reach: Vec<EntityRef>,
+    /// Who was hurt, by which damage type and by how much, in order.
+    pub(in crate::glue) hurts: Vec<(EntityRef, String, f32)>,
     /// The players a test made spectators.
     pub(in crate::glue) spectators: Vec<EntityRef>,
     /// The blocks a test put in a block tag; every other tag is the SDK fake's, with no block.
@@ -445,6 +449,8 @@ impl TestServer {
             containers: HashSet::new(),
             held_notices: None,
             standing: Vec::new(),
+            in_reach: Vec::new(),
+            hurts: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
@@ -912,6 +918,7 @@ crate::platform::__mod_api_impl_host_areas!(
         entities,
         block_entities,
         block_states,
+        item_entities,
         items,
         living,
         mobs,
@@ -961,6 +968,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         block_entities,
         level_chunks,
         level_datapacks,
+        entity_damage,
         entity_data,
         entity_identity,
         entity_lifetime,
@@ -1067,6 +1075,13 @@ impl EntitiesHost for TestServer {
         self.fake
             .entity(id)
             .filter(|&e| !self.mobs.iter().any(|m| m.entity == e && m.gone))
+    }
+}
+
+/// The fake level holds no item entities: what it drops is only recorded.
+impl ItemEntitiesHost for TestServer {
+    fn item_entity(&self, _: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+        None
     }
 }
 
@@ -2061,7 +2076,27 @@ impl LevelEntitiesBackend for TestServer {
                 return Ok(ControlFlow::Break(()));
             }
         }
+        for &e in &self.in_reach {
+            let at = self.standing_at(e).unwrap();
+            if (0..3).all(|i| (min[i]..max[i]).contains(&at[i])) && visit(e).is_break() {
+                return Ok(ControlFlow::Break(()));
+            }
+        }
         Ok(ControlFlow::Continue(()))
+    }
+}
+
+impl EntityDamageBackendMut for TestServer {
+    fn entity_hurt(
+        &mut self,
+        entity: EntityRef,
+        damage_type: &str,
+        amount: f32,
+        _: Option<EntityRef>,
+        _: Option<EntityRef>,
+    ) -> Option<bool> {
+        self.hurts.push((entity, damage_type.to_owned(), amount));
+        Some(true)
     }
 }
 
@@ -2175,9 +2210,19 @@ impl EntityPhysicsBackend for TestServer {
     fn entity_delta_movement(&self, _: EntityRef) -> Option<[f64; 3]> {
         Some([0.0; 3])
     }
+
+    fn entity_bounding_box(&self, entity: EntityRef) -> Option<[[f64; 3]; 2]> {
+        let [x, y, z] = self.standing_at(entity)?;
+        Some([[x - 0.3, y, z - 0.3], [x + 0.3, y + 1.8, z + 0.3]])
+    }
 }
 
 impl EntityIdentityBackend for TestServer {
+    /// No monster is in the fake level.
+    fn entity_classification(&self, _: EntityRef) -> Option<crate::platform::MobCategory> {
+        None
+    }
+
     fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
         EntityIdentityBackend::entity_kind(&self.fake, entity)
     }
@@ -2234,6 +2279,10 @@ impl EntityPositionBackend for TestServer {
             .or_else(|| self.standing_at(entity))
     }
 
+    fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
+        self.standing_at(entity).map(|_| true)
+    }
+
     fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
         self.rotations
             .iter()
@@ -2272,6 +2321,10 @@ impl TestServer {
 /// A placed player's hands are their fake inventory's slots; their attributes are the
 /// defaults.
 impl LivingBackend for TestServer {
+    fn living_alive(&self, _: crate::platform::LivingRef) -> Option<bool> {
+        Some(true)
+    }
+
     fn living_attribute_value(&self, _: crate::platform::LivingRef, _: &str) -> Option<f64> {
         None
     }
@@ -2445,11 +2498,19 @@ impl EntityPhysicsBackendMut for TestServer {
         self.motions.push((entity, velocity));
         Ok(())
     }
+
+    fn entity_sync_velocity(&mut self, _: EntityRef) -> Result<(), MoveWriteError> {
+        Ok(())
+    }
 }
 
 impl EntityRidingBackend for TestServer {
     fn entity_is_vehicle(&self, entity: EntityRef) -> Option<bool> {
         Some(self.mounted.is_some_and(|(_, cart)| cart == entity))
+    }
+
+    fn entity_is_passenger(&self, entity: EntityRef) -> Option<bool> {
+        Some(self.entity_vehicle(entity).is_some())
     }
 
     fn entity_vehicle(&self, entity: EntityRef) -> Option<EntityRef> {

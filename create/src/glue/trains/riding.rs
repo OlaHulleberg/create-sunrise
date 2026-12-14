@@ -851,7 +851,7 @@ fn fate(leaves: bool, in_level: bool, across: Option<(usize, [f64; 3])>) -> Fate
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::test_server::{TestServer, VILLAGER, isolated_assembly};
     use super::*;
     use crate::glue::world::with_test_world;
@@ -1094,7 +1094,9 @@ mod tests {
     }
 
     /// A one-carriage train standing on a straight track in the test world: its id.
-    fn one_car_train(world: &mut create_engine::world::CreateWorld) -> u32 {
+    pub(in crate::glue::trains) fn one_car_train(
+        world: &mut create_engine::world::CreateWorld,
+    ) -> u32 {
         one_car_train_in(world, 0)
     }
 

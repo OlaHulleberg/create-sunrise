@@ -217,6 +217,10 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             if lv.host.item_entity(e).is_some() || lv.host.living(e).is_none() {
                 continue;
             }
+            // `canCollideWith`: nothing that rides, the carriage's own passengers first of all.
+            if e.is_passenger(host) == Some(true) {
+                continue;
+            }
             let Some([emin, emax]) = e.bounding_box(host) else {
                 continue;
             };
@@ -306,10 +310,13 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_server::{CONTROLS, ROLLER, TestServer, isolated_assembly};
+    use super::super::test_server::{
+        CONTROLS, ITEM_DISPLAY, ROLLER, STONE, TestServer, isolated_assembly,
+    };
     use super::*;
     use crate::glue::contraptions::num;
     use crate::glue::world::with_test_world;
+    use crate::platform::prelude::PlayersHost as _;
     use create_engine::actors::{Controls, Kind};
 
     #[test]
@@ -349,6 +356,36 @@ mod tests {
                     super::super::cargo::forget();
                     assert!(!enabled(&lv));
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_hurts_who_stands_in_its_way_and_not_who_rides() {
+        isolated_assembly(
+            "glue::trains::actors::tests::a_train_hurts_who_stands_in_its_way_and_not_who_rides",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = super::super::riding::tests::one_car_train(&mut world);
+                let stone = num(s.state(STONE));
+                world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
+                let at = |x: f64| Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0]);
+                let middle = at(21.0).to_world([0.5, 1.2, 0.5]);
+                let people = [1u128, 2].map(|uuid| {
+                    s.fake.join(uuid, 100 + uuid as u32);
+                    s.standing.push((uuid, middle));
+                    s.player(uuid).unwrap().entity()
+                });
+                s.in_reach = people.to_vec();
+                let seat = s.mob(ITEM_DISPLAY, 3, Default::default());
+                s.mounted = Some((people[1], seat));
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    run_over(&mut lv, id, 0, &at(20.0));
+                    run_over(&mut lv, id, 0, &at(21.0));
+                });
+                let hurt: Vec<_> = s.hurts.iter().map(|(e, kind, _)| (*e, &**kind)).collect();
+                assert_eq!(hurt, [(people[0], "create:run_over")]);
             },
         );
     }
