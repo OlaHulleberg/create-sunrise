@@ -12,6 +12,7 @@
 mod assembly;
 mod carriage;
 mod collision;
+mod conductor;
 mod controls;
 mod dimensional;
 mod drawn;
@@ -31,6 +32,7 @@ mod train;
 pub use assembly::*;
 pub use carriage::*;
 pub use collision::*;
+pub use conductor::*;
 pub use controls::*;
 pub use dimensional::*;
 pub use drawn::*;

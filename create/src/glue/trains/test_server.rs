@@ -380,6 +380,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sent: Vec<(u128, String, Vec<u8>)>,
     /// Every player's persistent data.
     pub(in crate::glue) player_data: Compound,
+    /// The action bar messages shown, in order: to whom and the text.
+    pub(in crate::glue) action_bars: Vec<(u128, crate::platform::Text)>,
+    /// The sounds played in the level, in order.
+    pub(in crate::glue) sounds: Vec<String>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -465,6 +469,8 @@ impl TestServer {
             acted: Vec::new(),
             sent: Vec::new(),
             player_data: Compound::new(),
+            action_bars: Vec::new(),
+            sounds: Vec::new(),
         }
     }
 
@@ -1211,9 +1217,10 @@ impl PayloadsBackendMut for TestServer {
 impl PlayerMessagesBackendMut for TestServer {
     fn player_action_bar(
         &mut self,
-        _: PlayerRef,
-        _: crate::platform::Text,
+        player: PlayerRef,
+        text: crate::platform::Text,
     ) -> Result<bool, crate::platform::TextFormError> {
+        self.action_bars.push((player.uuid(), text));
         Ok(true)
     }
 }
@@ -1231,18 +1238,19 @@ impl PlayerProgressBackendMut for TestServer {
     }
 }
 
-/// A fake level has no clients to show a break to; its sounds queue in the SDK fake's.
+/// A fake level has no clients to show a break to; its sounds are recorded by id.
 impl LevelEffectsBackendMut for TestServer {
     fn level_play_sound(
         &mut self,
         _: LevelRef,
-        _: &str,
+        sound: &str,
         _: [f64; 3],
         _: crate::platform::SoundSource,
         _: f32,
         _: f32,
         _: Option<PlayerRef>,
     ) -> bool {
+        self.sounds.push(sound.to_owned());
         true
     }
 

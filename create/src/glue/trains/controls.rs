@@ -582,9 +582,10 @@ fn use_controls(
 
 /// `ContraptionInteractionPacket.handle`: the clicking player within their reach, 10 and the
 /// carriage's widest side of it (Create takes 3 off without a line of sight; not here), then
-/// the carriage's block: its controls (not with a wrench), else a seat to sit on, else carried
-/// storage to open (`handlePlayerStorageInteraction`).
-fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
+/// the carriage's block: a burner that conducts (a wrench is an item in hand like any other),
+/// its controls (not with a wrench), else a seat to sit on, else carried storage to open
+/// (`handlePlayerStorageInteraction`).
+pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
     let (host, dim) = (&mut *lv.host, lv.dim);
     let Some((_, pos, spectator, creative)) = server_player(&*host, player) else {
         return;
@@ -595,6 +596,15 @@ fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: bool) {
     let reach = eye_and_reach(pos, creative).1 + 10.0 + size;
     let d2: f64 = (0..3).map(|i| (f.pivot[i] - pos[i]).powi(2)).sum();
     if d2 > reach * reach {
+        return;
+    }
+    if !spectator
+        && let (Some(p), Some(block)) = (host.player(player), state(id))
+        && let Some(taken) = super::conductor::click_block(host, p, at, block)
+    {
+        if taken && let Some(l) = host.living(p.entity()) {
+            let _ = l.swing(host, Hand::Main, true);
+        }
         return;
     }
     // `handleSpecialInteractions`: the wrench picks the train to move (`carriageWrenched`).
