@@ -966,7 +966,7 @@ crate::platform::__mod_api_impl_host_areas!(
 );
 crate::platform::__mod_api_impl_server_host_areas!(
     TestServer,
-    except(config, minecarts, players, services)
+    except(config, minecarts, players, projectiles, services)
 );
 crate::platform::__mod_api_impl_backend_areas!(
     TestServer,
@@ -1149,6 +1149,13 @@ impl EntitiesHost for TestServer {
 /// The fake level holds no item entities: what it drops is only recorded.
 impl ItemEntitiesHost for TestServer {
     fn item_entity(&self, _: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+        None
+    }
+}
+
+/// The fake level holds no projectiles.
+impl ProjectilesServerHost for TestServer {
+    fn projectile(&self, _: EntityRef) -> Option<crate::platform::ProjectileRef> {
         None
     }
 }
@@ -2345,6 +2352,21 @@ impl EntityPhysicsBackend for TestServer {
         let [x, y, z] = self.standing_at(entity)?;
         Some([[x - 0.3, y, z - 0.3], [x + 0.3, y + 1.8, z + 0.3]])
     }
+
+    fn entity_no_physics(&self, _: EntityRef) -> Option<bool> {
+        Some(false)
+    }
+
+    fn entity_is_hanging(&self, _: EntityRef) -> Result<Option<bool>, LevelReadError> {
+        Ok(Some(false))
+    }
+
+    fn entity_piston_push_reaction(
+        &self,
+        _: EntityRef,
+    ) -> Result<Option<crate::platform::PushReaction>, LevelReadError> {
+        Ok(Some(crate::platform::PushReaction::PushPull))
+    }
 }
 
 impl EntityIdentityBackend for TestServer {
@@ -2731,7 +2753,11 @@ impl EntityRidingBackendMut for TestServer {
 
 impl EntityLifetimeBackend for TestServer {
     fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
-        Some(self.carts.iter().any(|c| c.entity == entity))
+        Some(
+            self.carts.iter().any(|c| c.entity == entity)
+                || self.mobs.iter().any(|m| m.entity == entity && !m.gone)
+                || self.standing_at(entity).is_some(),
+        )
     }
 }
 

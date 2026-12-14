@@ -416,8 +416,12 @@ thread_local! {
     static MOVED: RefCell<HashMap<(bool, u32), [f64; 3]>> = RefCell::new(HashMap::new());
     /// The client's: how each carrier's structure stood at its last tick, and its own player on it.
     static STOOD: RefCell<HashMap<u32, Stood>> = RefCell::new(HashMap::new());
-    /// The client's: where its player last stood on the ground, and the tick.
-    static GROUND: Cell<Option<([f64; 3], i64)>> = const { Cell::new(None) };
+    /// The client's: where its player, or the vehicle they sit in, last stood on the ground, with
+    /// its id and the tick.
+    static GROUND: Cell<Option<(u32, [f64; 3], i64)>> = const { Cell::new(None) };
+    /// The client's: its player's vehicle near a structure, and the velocity it had after the last
+    /// tick.
+    static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
     static SAFE: RefCell<HashMap<usize, HashSet<u32>>> = RefCell::new(HashMap::new());
@@ -749,7 +753,15 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             .held
             .map(|(at, turn)| p.shape.structure(at, turn, (p.at, p.rotation), &surface));
         let projectile = |e, _| lv.host.projectile(e).is_some();
-        let near = around(&*lv.host, lv.level, p, &kinds, &projectile);
+        let mut near = around(&*lv.host, lv.level, p, &kinds, &projectile);
+        // The game goes on looking for a body moved with `set_pos` in the section it came from.
+        let missed = on.keys().filter_map(|id| lv.host.entity(*id));
+        let missed = missed.filter(|e| !near.contains(e)).collect::<Vec<_>>();
+        near.extend(
+            missed
+                .into_iter()
+                .filter(|e| collides(&*lv.host, p, *e, &kinds, &projectile)),
+        );
         for e in near {
             let kind = e.kind(&*lv.host);
             if e.is_alive(&*lv.host) != Some(true) {
@@ -825,6 +837,23 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     forget_moves(false);
 }
 
+/// Before a client's tick: near a structure the vehicle its player steers goes on as the last tick
+/// left it, whatever velocity the server told of since.
+pub fn client_tick_begins(host: &mut dyn ClientHost) {
+    let Some((id, left)) = LEFT.get() else {
+        return;
+    };
+    let Some(e) = host.entity(id) else {
+        return;
+    };
+    if let Some(v) = e.delta_movement(&*host) {
+        let kept = contact::kept_velocity(left, v, host.living(e).is_some());
+        if kept != v {
+            let _ = e.set_delta_movement(&mut *host, kept);
+        }
+    }
+}
+
 /// A living body's next move from velocity `v`: `LivingEntity.travel` takes gravity and drag
 /// before it moves.
 fn falling(v: [f64; 3]) -> [f64; 3] {
@@ -834,6 +863,7 @@ fn falling(v: [f64; 3]) -> [f64; 3] {
 /// After a client tick: the bodies this client sees but other players touching the structures
 /// whose carriers are near its player.
 pub fn client_pass(host: &mut dyn ClientHost) {
+    LEFT.set(None);
     if host.is_paused() {
         return;
     }
@@ -868,10 +898,14 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let projectile =
         |_, kind: Option<EntityTypeKey>| kind.is_some_and(|k| kinds.projectiles.contains(&k));
     let now = level.game_time(&*host).unwrap_or(0);
-    if me.on_ground(&*host) == Some(true) {
-        GROUND.set(Some((feet, now)));
+    let vehicle = me.vehicle(&*host);
+    let own = vehicle.unwrap_or(me);
+    if own.on_ground(&*host) == Some(true)
+        && let Some(at) = own.position(&*host)
+    {
+        GROUND.set(Some((own.id(), at, now)));
     }
-    let ground = GROUND.get();
+    let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
     let mut stood = STOOD.take();
     let mut seen = HashMap::new();
     for (carrier, source) in near {
@@ -947,8 +981,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 c.bounced
             } else {
                 let from = b.position;
-                let found = set_off.zip(ground).filter(|_| mine);
-                let found = found.and_then(|((tick, pose), (feet, stood))| {
+                let found = set_off.zip(ground).filter(|_| e == own);
+                let found = found.and_then(|((tick, pose), (_, feet, stood))| {
                     let at = (pose.centre, super::colliders::unit(pose.rotation()));
                     let start = shape.structure(at.0, at.1, at, &surface);
                     contact::set_off(&start, now - tick.min(stood), feet, &mut b)
@@ -966,6 +1000,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 });
                 if mine {
                     height = on.height;
+                }
+                if vehicle == Some(e) {
+                    LEFT.set(Some((e.id(), carried.map_or(b.velocity, |r| r.velocity))));
                 }
                 let Some(r) = carried else {
                     continue;
@@ -1062,6 +1099,7 @@ pub fn client_reset() {
     KINDS.with_borrow_mut(|k| *k = None);
     STOOD.with_borrow_mut(HashMap::clear);
     GROUND.set(None);
+    LEFT.set(None);
     forget_moves(true);
 }
 
@@ -1117,5 +1155,47 @@ mod tests {
         ]);
         let sent = encode_carriers(&carriers, &ctx, true).unwrap().unwrap();
         assert_eq!(decode_carriers(&sent, &ctx).unwrap(), carriers);
+    }
+
+    #[test]
+    fn a_body_a_structure_carried_out_of_its_section_is_still_on_it() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::prelude::PlayersHost as _;
+        isolated_assembly(
+            "glue::contraptions::contacts::tests::a_body_a_structure_carried_out_of_its_section_is_still_on_it",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                s.fake.join(1, 101);
+                s.fake.join(2, 102);
+                s.standing.push((1, [0.5, 65.0, 0.5]));
+                let on = s.player(1).unwrap().entity();
+                s.in_reach = vec![on];
+                let player = on.kind(&s);
+                KINDS.set(Some(Rc::new(Kinds {
+                    player,
+                    ..Default::default()
+                })));
+                let level = [0.0, 0.0, 0.0, 1.0];
+                let at = [0.5, 64.5, 0.5];
+                let floor = vec![[-1.5, -0.5, -1.5, 1.5, 0.5, 1.5]];
+                let p = Placing {
+                    carrier: s.player(2).unwrap().entity(),
+                    shape: Arc::new(Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new())),
+                    at,
+                    rotation: level,
+                    before: (at, level),
+                    mounted: false,
+                    held: None,
+                };
+                let placed = [p];
+                server_pass(&mut s.level(), &placed);
+                // The level's search no longer finds it.
+                s.in_reach.clear();
+                for _ in 0..=COLLIDING + 1 {
+                    server_pass(&mut s.level(), &placed);
+                }
+                assert!(rides(s.level().dim, placed[0].carrier, on));
+            },
+        );
     }
 }

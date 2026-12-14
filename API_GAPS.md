@@ -35,11 +35,25 @@ API, and remove it once the API has it and the port uses it.
   small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
   structure up to half a second late; Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
-  Someone riding a horse or a boat that stands on a moving structure is kicked after 4 to 9 seconds ("kicked for
-  floating a vehicle too long"), as a collider under the vehicle doesn't stop that count; a minecart's rider isn't. Create zeroes
+  Someone riding a horse that stands on a moving structure is kicked after 4 seconds ("kicked for floating a vehicle
+  too long"), as a collider under the vehicle doesn't stop that count, and someone in a boat on a train. A boat on a
+  piston's platform, an elevator or a flat bearing isn't, nor is a minecart's rider. Create zeroes
   `aboveGroundVehicleTickCount` with the player's motion packet
   ([`ClientMotionPacket.java:36`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/sync/ClientMotionPacket.java#L36)).
   sunrise-org/sunrise#5073.
+- **Moving a vehicle on the server without its velocity going back to the player who steers it**: the server takes the
+  velocity of a ridden boat or mount from its client's moves, measured from where a structure has carried it to by then,
+  and sends it to that client, which takes it up. On a moving structure that is the fall the client had just stopped, and
+  the structure's own motion. No hook sees the message and nothing turns it off, so near a structure the client puts back
+  the speed its own last tick left (`contact::kept_velocity`). What the server really does to the speed of a ridden boat
+  there, such as an explosion's push, is lost with it; a mount keeps it but for a push down. In Create's vanilla a server
+  has no speed for a boat a player steers (`AbstractBoat.tick` zeroes it). sunrise-org/sunrise#8345.
+- **`EntityRef::set_pos` leaves a server body where it was for `visit_entities_in`**: a resting mob moved with it, as a
+  structure carries one, goes on being looked for in the 16 block section it came from (seen on Dev `814d486`: a pig on
+  a train is found only while the box searched reaches its first section; the SDK says crossings are recorded as an
+  entity moves). Vanilla's `Entity.setPos` files it anew each time. A structure keeps who stood on it a tick ago by id,
+  so it carries them on (`contacts::server_pass`); other searches for such a body still miss it.
+  sunrise-org/sunrise#8344.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside

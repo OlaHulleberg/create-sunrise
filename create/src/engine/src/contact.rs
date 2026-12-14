@@ -818,6 +818,21 @@ pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V)
     })
 }
 
+/// The velocity a vehicle its client steers starts a tick with near a structure, where the tick
+/// before left it `left` and the client now has it at `now`. Only the server changed it since. What
+/// that tells is how far the client's last moves went from where it had carried the vehicle itself:
+/// their fall, which the structure stopped, and the structure's motion where the two are a tick
+/// apart. Taken up each time, the fall would grow until the vehicle is through the structure, and
+/// the motion would slide a boat off it. In vanilla a server has no speed for a steered boat
+/// (`AbstractBoat.tick`); a `living` mount's may be a knock.
+pub fn kept_velocity(left: V, now: V, living: bool) -> V {
+    if living {
+        [now[0], now[1].max(left[1]), now[2]]
+    } else {
+        left
+    }
+}
+
 /// How a structure stood to a body a tick ago, on a client that draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stood {
@@ -846,9 +861,9 @@ pub fn ticks_turned(angle: f32, rate: f32) -> i64 {
 }
 
 /// How a structure first seen on its way, `start` being it as it set off, stood to its client's
-/// player, who last stood on the ground at `ground`: None unless that was on this structure, at
-/// most `ago` ticks ago both. They have been falling since its blocks went, and are put back as
-/// high as they stood.
+/// player or the vehicle they steer, who last stood on the ground at `ground`: None unless that was
+/// on this structure, at most `ago` ticks ago both. They have been falling since its blocks went,
+/// and are put back as high as they stood.
 pub fn set_off(start: &Structure<'_>, ago: i64, ground: V, body: &mut Body) -> Option<Stood> {
     let by = sub(ground, body.position);
     if !(0..=SETTING_OFF).contains(&ago)
@@ -1164,6 +1179,120 @@ mod tests {
         let c = touch(&s, &standing([0.0, -0.0784, 0.0])).unwrap();
         assert!(c.on_ground);
         assert_eq!(c.velocity.map_or(0.0, |v| v[1]), 0.0);
+    }
+
+    /// A boat (or a `living` mount) its player steers, on a floor over nothing that moves by `by` a
+    /// tick. It is ticked as vanilla ticks one and then by `carry`, against a server that carries it
+    /// too, takes its velocity from the boat's moves and tells the client of a new one every third
+    /// tick, `late` ticks later. How far it ends from where it stood once it landed from `fall`
+    /// blocks above.
+    fn steered_boat(by: V, late: i32, fall: f64, living: bool) -> V {
+        let boxes = [[-32.5, -0.5, -6.5, 32.5, 0.5, 6.5]];
+        let turn = [0.0, 0.0, 0.0, 1.0];
+        let floor = |t: i32| scale(by, f64::from(t));
+        let pose = |t: i32| Structure {
+            boxes: &boxes,
+            at: floor(t),
+            rotation: turn,
+            before: (floor(t - 1), turn),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let boat = |at: V, velocity: V| Body {
+            position: at,
+            bounds: [
+                at[0] - 0.6875,
+                at[1],
+                at[2] - 0.6875,
+                at[0] + 0.6875,
+                at[1] + 0.5625,
+                at[2] + 0.6875,
+            ],
+            velocity,
+            moved: velocity,
+            max_step: 0.0,
+            client_player: false,
+            suppress_bounce: false,
+            item: false,
+        };
+        let mut client = boat([0.0, 0.5 + fall, 0.0], [0.0; 3]);
+        let mut server = client.position;
+        let drag = if living { 0.546 } else { 0.9 };
+        let mut held = None;
+        let mut touching = false;
+        let mut mail: Vec<(i32, V)> = Vec::new();
+        let mut told = [0.0; 3];
+        let mut landed = [0.0; 3];
+        let mut place = [0.0; 3];
+        for t in 1..400 {
+            // The client sees the floor a tick ahead now and then, as its clock keeps to the server's.
+            let seen = t + i32::from(t % 40 < 20);
+            if let Some((_, v)) = mail.iter().rfind(|(at, _)| *at == t) {
+                client.velocity = *v;
+            }
+            if let Some(left) = held {
+                client.velocity = kept_velocity(left, client.velocity, living);
+            }
+            let [x, y, z] = client.velocity;
+            client.velocity = [x * drag, y - 0.04, z * drag];
+            client.shift(client.velocity);
+            let sent = client.position;
+            let ahead = i32::from((t - 1) % 40 < 20);
+            let mut stood = Stood {
+                left: (floor(t - 1 + ahead), turn),
+                touching,
+                height: None,
+            };
+            // It may not draw the floor where it is in its first ticks.
+            let drawn = fall > 0.0 || by[1] != 0.0 || t > 2;
+            let r = drawn.then(|| carry(&pose(seen), &mut client, &mut stood, &mut |_, d| d));
+            let r = r.flatten();
+            touching = r.is_some_and(|r| r.surface);
+            if let Some(r) = r {
+                client = boat(r.position, r.velocity);
+            }
+            held = Some(client.velocity);
+            place = sub(client.position, add(floor(seen), [0.0, 0.5, 0.0]));
+            if t == 60 {
+                landed = place;
+            }
+            let velocity = sub(sent, server);
+            let on = boat(sent, velocity);
+            let carried = ride(&pose(t), &on, &mut |_, d| d);
+            server = carried.map_or(sent, |r| r.position);
+            if t % 3 == 0 && velocity != told {
+                told = velocity;
+                mail.push((t + 1 + late, velocity));
+            }
+        }
+        let [x, _, z] = landed;
+        sub(place, [x, 0.0, z])
+    }
+
+    #[test]
+    fn a_boat_its_player_steers_stays_on_the_structure_it_stands_on() {
+        for late in 0..8 {
+            for by in [
+                [0.0; 3],
+                [0.25, 0.0, 0.0],
+                [0.0, 0.25, 0.0],
+                [0.0, -0.25, 0.0],
+            ] {
+                for fall in [0.0, 3.0, 10.0] {
+                    let [x, y, z] = steered_boat(by, late, fall, false);
+                    assert!(
+                        (-0.3..1.0).contains(&y) && x.abs() < 0.6 && z == 0.0,
+                        "{by:?} {late} late from {fall}: {:?}",
+                        [x, y, z]
+                    );
+                    let [_, y, _] = steered_boat(by, late, fall, true);
+                    assert!(
+                        (-0.3..1.0).contains(&y),
+                        "a mount, {by:?} {late} late from {fall}: {y}"
+                    );
+                }
+            }
+        }
     }
 
     /// A player on a 13 by 13 floor over nothing, ticked as vanilla ticks one (`aiStep`, `travel`,
@@ -1554,6 +1683,34 @@ mod tests {
         // Who jumped as it set off isn't on it.
         b.shift([0.0, 0.42, 0.0]);
         assert_eq!(set_off(&start, 2, [0.5, 1.0, 0.5], &mut b), None);
+    }
+
+    /// A boat its player sits in has fallen too far to be pushed up again as the client first sees
+    /// the floor on its way.
+    #[test]
+    fn a_boat_is_put_back_on_a_structure_seen_late() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let start = still(&plain);
+        let s = Structure {
+            at: [2.0, 0.5, 0.5],
+            before: ([1.75, 0.5, 0.5], level),
+            ..still(&plain)
+        };
+        let ground = [0.5, 1.0, 0.5];
+        let fallen = || Body {
+            position: [0.5, 0.1, 0.5],
+            bounds: [-0.1875, 0.1, -0.1875, 1.1875, 0.6625, 1.1875],
+            velocity: [0.0, -0.5, 0.0],
+            max_step: 0.0,
+            client_player: false,
+            ..standing([0.0, -0.5, 0.0])
+        };
+        let mut b = fallen();
+        let mut on = set_off(&start, 6, ground, &mut b).unwrap();
+        let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+        assert!((r.position[0] - 2.0).abs() < 1.0e-6, "{:?}", r.position);
+        assert!((r.position[1] - 1.0).abs() < 0.01, "{:?}", r.position);
+        assert!(ride(&s, &fallen(), &mut |_, d| d).is_none_or(|r| r.position[1] < 0.9));
     }
 
     /// Its client learns late that a floor sinking by half a block a tick turned back up.
