@@ -12,6 +12,7 @@ pub mod bezier;
 pub mod big_outline;
 pub mod block_entity;
 mod block_entity_order;
+pub mod block_item;
 pub mod block_use;
 pub mod board;
 pub mod burner;

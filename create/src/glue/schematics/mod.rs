@@ -1348,6 +1348,15 @@ fn resolve_state(
     Some(s)
 }
 
+/// The item a palette state costs: the state's own (`ItemRequirement.defaultOf` special cases),
+/// else the item a schematicannon requires for a block Create gives no item (`ItemRequirement`'s
+/// special block requirement), else the block's item.
+fn requirement_item(host: &dyn Host, name: &str, item: Option<&str>) -> Option<String> {
+    item.map(str::to_owned)
+        .or_else(|| create_engine::block_item::schematic_requirement(name).map(str::to_owned))
+        .or_else(|| body::item_for_block(host, name))
+}
+
 /// A palette entry turned and resolved once per load: what it prints, places and costs.
 fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mirror) -> Entry {
     let host: &dyn Host = &*lv.host;
@@ -1379,15 +1388,10 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
                 Requirement::Items(items)
             }
         }
-        Need::Item { count, item } => {
-            match item
-                .map(str::to_owned)
-                .or_else(|| body::item_for_block(host, &name))
-            {
-                Some(i) => Requirement::Items(vec![(i, *count)]),
-                None => Requirement::Invalid,
-            }
-        }
+        Need::Item { count, item } => match requirement_item(host, &name, *item) {
+            Some(i) => Requirement::Items(vec![(i, *count)]),
+            None => Requirement::Invalid,
+        },
     };
     let valid = requirement != Requirement::Invalid;
     let ignore = sch::ignored(&name, &props, valid.then_some(&need));
@@ -4106,6 +4110,25 @@ mod hardening_tests {
                         let got = extract(host, &coal, 0..1, item, |_| true, asked, simulate);
                         assert_eq!(got, gives, "{asked} asked");
                     }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_schematicannon_needs_railway_casings_for_a_bogey() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_schematicannon_needs_railway_casings_for_a_bogey",
+            || {
+                let (s, _world) =
+                    TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                for name in ["create:small_bogey", "create:large_bogey"] {
+                    assert_eq!(
+                        requirement_item(&s, name, None),
+                        Some("create:railway_casing".to_owned()),
+                        "{name}"
+                    );
                 }
             },
         );

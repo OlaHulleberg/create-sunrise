@@ -428,7 +428,7 @@ fn compile(create: &Path, repo: &Path) {
     // them): `stacksTo(1)`; their address and contents are the native mod's, kept in
     // `minecraft:custom_data`. Throwing and placing them (PackageEntity) are not ported.
     for name in PACKAGES {
-        let doc = json!({ "template": "minecraft:stick", "max_stack_size": 1 });
+        let doc = package_item(name);
         write(&decl_dir.join(format!("item/{name}.json")), &pretty(&doc));
         items.push(name.to_owned());
     }
@@ -623,6 +623,21 @@ fn camel(name: &str) -> String {
     out
 }
 
+/// A package item's declaration: `PackageItem.getDescriptionId` names both kinds from one key,
+/// `item.create.package` or `item.create.rare_package`, which the jar's language provides.
+fn package_item(name: &str) -> Value {
+    let key = if name.starts_with("rare_") {
+        "item.create.rare_package"
+    } else {
+        "item.create.package"
+    };
+    json!({
+        "template": "minecraft:stick",
+        "max_stack_size": 1,
+        "components": { "minecraft:item_name": { "translate": key } }
+    })
+}
+
 /// `PackageStyles.STYLES`' item ids, in Create's order (the engine's `package::STYLES`).
 const PACKAGES: [&str; 14] = [
     "cardboard_package_12x12",
@@ -650,4 +665,34 @@ fn food(name: &str) -> Option<(u32, f32)> {
         "honeyed_apple" => (8, 0.8),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packages_take_create_s_shared_name_keys() {
+        for name in PACKAGES {
+            let doc = package_item(name);
+            let expected = if name.starts_with("rare_") {
+                "item.create.rare_package"
+            } else {
+                "item.create.package"
+            };
+            assert_eq!(
+                doc["components"]["minecraft:item_name"]["translate"],
+                json!(expected),
+                "{name}"
+            );
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../create/data/create/sunrise/item/{name}.json"));
+            let committed: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(
+                committed["components"]["minecraft:item_name"]["translate"],
+                json!(expected),
+                "{name} committed"
+            );
+        }
+    }
 }

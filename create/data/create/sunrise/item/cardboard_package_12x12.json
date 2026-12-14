@@ -2,6 +2,9 @@
   "template": "minecraft:stick",
   "max_stack_size": 1,
   "components": {
+    "minecraft:item_name": {
+      "translate": "item.create.package"
+    },
     "!minecraft:cooking_fuel": {}
   }
 }

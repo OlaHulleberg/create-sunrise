@@ -40,7 +40,7 @@ const LEFT_OUT: &[&str] = &[
     "shadow_steel_casing",
     "refined_radiance_casing",
     "blaze_cake_base",
-    // Blocks Create registers without an item (declared here with one).
+    // Blocks Create registers without an item.
     "lit_blaze_burner",
     "mechanical_piston_head",
     "small_bogey",

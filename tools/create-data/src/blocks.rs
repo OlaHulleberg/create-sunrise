@@ -1305,6 +1305,7 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
         shapes,
         own,
         animated,
+        // Create's registrations without `.item()`: no player holds these.
         item: !matches!(
             b.name.as_str(),
             "belt"
@@ -1317,6 +1318,10 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
                 | "brass_belt_funnel"
                 | "water_wheel_structure"
                 | "metal_girder_encased_shaft"
+                | "large_bogey"
+                | "small_bogey"
+                | "lit_blaze_burner"
+                | "mechanical_piston_head"
         ),
     })
 }
@@ -3946,17 +3951,19 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
     ) {
         props.insert("render_shape".into(), json!("INVISIBLE"));
     }
-    // Declared full cubes whose Create block is a 12 px casing (`CASING_12PX`: saw, drill): they
-    // hide no neighbour's face and let light through, so the floor under a saw shows and the
-    // blade drawn inside it is lit. (A `noOcclusion` block is the general rule below.)
-    if matches!(b.name.as_str(), "mechanical_saw" | "mechanical_drill") {
-        props.insert("occludes".into(), json!(false));
-    }
     // AllBlocks.ROSE_QUARTZ_LAMP: `mapColor(TERRACOTTA_PINK)` (MapColor id 42), and
     // `lightLevel` 15 while `powering` (the state its cluster's activation sets).
     if b.name == "rose_quartz_lamp" {
         props.insert("light".into(), json!(0));
         props.insert("map_color".into(), json!(42));
+    }
+    // AllBlocks.EXPERIENCE_BLOCK: `lightLevel(s -> 15)`.
+    if b.name == "experience_block" {
+        props.insert("light".into(), json!(15));
+    }
+    // AllBlocks.REFINED_RADIANCE_CASING: `lightLevel($ -> 12)`.
+    if b.name == "refined_radiance_casing" {
+        props.insert("light".into(), json!(12));
     }
     // Contacts on glowstone's template: no light of their own (an elevator contact's 10 while
     // powering is per state).
@@ -4000,6 +4007,42 @@ pub fn declaration(b: &CreateBlock, d: &Decision) -> Option<Value> {
             json!({
                 "properties": ["powering"],
                 "values": { "false": 0, "true": 15 }
+            }),
+        );
+    }
+    if b.name == "blaze_burner" {
+        // BlazeBurnerBlock.getLight: 8 smouldering, 15 fading, kindled and seething, else 0.
+        doc.insert(
+            "state_light".into(),
+            json!({
+                "properties": ["blaze"],
+                "values": {
+                    "none": 0,
+                    "smouldering": 8,
+                    "fading": 15,
+                    "kindled": 15,
+                    "seething": 15
+                }
+            }),
+        );
+    }
+    if b.name == "lit_blaze_burner" {
+        // LitBlazeBurnerBlock.getLight: 12 regular, 9 soul.
+        doc.insert(
+            "state_light".into(),
+            json!({
+                "properties": ["flame_type"],
+                "values": { "regular": 12, "soul": 9 }
+            }),
+        );
+    }
+    if b.name == "elevator_contact" {
+        // ElevatorContactBlock.getLight: 10 while powering.
+        doc.insert(
+            "state_light".into(),
+            json!({
+                "properties": ["powering"],
+                "values": { "false": 0, "true": 10 }
             }),
         );
     }
@@ -4576,6 +4619,62 @@ mod tests {
             without,
             ["crushing_wheel_controller", "fake_track", "minecart_anchor"]
         );
+    }
+
+    #[test]
+    fn glowing_blocks_emit_create_s_light() {
+        let light = |name: &str| declare(name, (3.0, 6.0, 64))["properties"]["light"].clone();
+        assert_eq!(light("experience_block"), json!(15));
+        assert_eq!(light("refined_radiance_casing"), json!(12));
+
+        let state_light = |name: &str| declare(name, (3.0, 6.0, 64))["state_light"].clone();
+        assert_eq!(
+            state_light("blaze_burner"),
+            json!({
+                "properties": ["blaze"],
+                "values": {
+                    "none": 0, "smouldering": 8, "fading": 15, "kindled": 15, "seething": 15
+                }
+            })
+        );
+        assert_eq!(
+            state_light("lit_blaze_burner"),
+            json!({
+                "properties": ["flame_type"],
+                "values": { "regular": 12, "soul": 9 }
+            })
+        );
+        assert_eq!(
+            state_light("elevator_contact"),
+            json!({
+                "properties": ["powering"],
+                "values": { "false": 0, "true": 10 }
+            })
+        );
+    }
+
+    #[test]
+    fn create_s_saw_and_drill_occlude_their_neighbours() {
+        for name in ["mechanical_saw", "mechanical_drill"] {
+            let doc = declare(name, (1.5, 6.0, 64));
+            assert_eq!(doc["properties"].get("occludes"), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn blocks_create_registers_without_an_item_have_none() {
+        for name in [
+            "large_bogey",
+            "small_bogey",
+            "lit_blaze_burner",
+            "mechanical_piston_head",
+        ] {
+            assert_eq!(
+                declare(name, (3.0, 6.0, 64))["item"],
+                json!(false),
+                "{name}"
+            );
+        }
     }
 
     #[test]
