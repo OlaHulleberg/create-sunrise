@@ -12,7 +12,9 @@ use create_engine::Block;
 use create_engine::fluids::{self, Cell, Gate};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
-use create_engine::place::{Neighbours, horizontal_direction, ordered_by_nearest};
+use create_engine::place::{
+    Context, Neighbours, horizontal_direction, nearest_looking_directions, ordered_by_nearest,
+};
 use create_engine::steam::Face;
 
 /// The blocks this module places.
@@ -121,10 +123,19 @@ impl BlockPart for Placement {
         let c = event.context;
         let pos = [c.pos.x, c.pos.y, c.pos.z];
         let (yaw, pitch, sneaking) = states::placement_view(c.source);
-        let looking = ordered_by_nearest(yaw, pitch);
-        let nearest = looking[0];
+        let nearest = ordered_by_nearest(yaw, pitch)[0];
         let horizontal = horizontal_direction(yaw);
         let clicked = Dir::ALL[c.face as usize];
+        let looking = nearest_looking_directions(
+            Context {
+                yaw,
+                pitch,
+                sneaking,
+                clicked_face: clicked,
+                operator: false,
+            },
+            c.replace_clicked,
+        );
         let joins = |d: Dir| fluids::connects(cell(level, offset(pos, d), d), d);
         let neighbours = Neighbours(&|p| states::level_info_at(level, p));
         let shaft = |d: Dir| neighbours.has_shaft_towards(offset(pos, d), d.opposite());
@@ -190,9 +201,9 @@ impl BlockPart for Placement {
                     ],
                 )
             }
-            // SmartFluidPipeBlock: on the face looked at, then turned to the pipes around it.
+            // SmartFluidPipeBlock: on the face clicked, then turned to the pipes around it.
             Block::SmartFluidPipe => {
-                let (mut face, mut facing) = match nearest {
+                let (mut face, mut facing) = match looking[0] {
                     Dir::Up => (Face::Ceiling, horizontal),
                     Dir::Down => (Face::Floor, horizontal),
                     d => (Face::Wall, d.opposite()),
@@ -233,11 +244,12 @@ impl BlockPart for Placement {
                     ],
                 )
             }
-            // SteamEngineBlock: on the tank nearest the view, or not at all (`canSurvive`).
+            // SteamEngineBlock: on the tank clicked or nearest the view, or not at all (`canSurvive`).
             Block::SteamEngine => {
                 let tank = |d: Dir| {
-                    create_block(level, offset(pos, d))
-                        .is_some_and(|(b, _, _)| b == Block::FluidTank)
+                    create_block(level, offset(pos, d)).is_some_and(|(b, _, _)| {
+                        matches!(b, Block::FluidTank | Block::CreativeFluidTank)
+                    })
                 };
                 let Some((face, facing)) =
                     create_engine::steam::placement(looking, horizontal, tank)

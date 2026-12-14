@@ -14,14 +14,13 @@ use crate::platform::{
     ClientHost, ClientLevelLoadEvent, ClientLevelUnloadEvent, ClientPlayerLoggingOutEvent,
     ClientTickPostEvent, EnchantedEntityLootEvent, EntityInteractEvent, EntityJoinLevelEvent,
     EntityMountEvent, EntityPlaceEvent, Flow, Hooks, HostSide, InputKeyEvent,
-    InteractionKeyMappingTriggeredEvent, InteractionResult, KeyMappingPreEvent,
-    LeftClickBlockEvent, LevelHost, LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent,
-    LevelWriteHost, LivingDropsEvent, MapDecorationsEvent, ModContainerViewersEvent,
-    MouseScrollingEvent, NeighborChangedEvent, PlayerChangedDimensionEvent, PlayerLoggedInEvent,
-    PlayerLoggedOutEvent, PlayerRespawnedEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, LeftClickBlockEvent, LevelHost,
+    LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent,
+    MapDecorationsEvent, ModContainerViewersEvent, MouseScrollingEvent, NeighborChangedEvent,
+    PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
+    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
+    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ServerStoppingEvent, ShouldCheckWeakPowerEvent,
     StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
@@ -562,14 +561,6 @@ impl Hooks for Create {
         for s in SUBSYSTEMS {
             s.enchanted_entity_loot(host, event);
         }
-    }
-
-    fn key_mapping_pre(
-        &self,
-        host: &mut dyn ClientHost,
-        event: &mut KeyMappingPreEvent<'_>,
-    ) -> Flow {
-        until_cancel(|s| s.key_mapping_pre(host, event))
     }
 
     fn player_container_open(

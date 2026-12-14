@@ -265,6 +265,34 @@ mod tests {
     }
 
     #[test]
+    fn left_and_right_are_the_driver_s_whichever_end_of_the_train_leads() {
+        use crate::train_controls::{Driving, FORWARD, LEFT, RIGHT};
+        // East to the junction: straight on, or the turn to the south, on the driver's right.
+        for (front, inverted) in [(1.0, false), (-1.0, true)] {
+            for (key, south) in [(None, false), (Some(LEFT), false), (Some(RIGHT), true)] {
+                let mut r = l_shape();
+                let mut t = HashMap::new();
+                line(&mut t, [3, 64, 0], [1, 0, 0], 38, TrackShape::Xo);
+                for (p, s) in t {
+                    r.set_track(at(p), s);
+                }
+                r.ensure(std::iter::once((0, &l_curves())));
+                let a = assemble(&mut r, &[[-20, 64, 0]], [front, 0.0, 0.0]);
+                let id = r.trains[a].id;
+                let keys = 1 << FORWARD | key.map_or(0, |k| 1 << k);
+                let (mut d, mut events) = (Driving::default(), Vec::new());
+                for _ in 0..90 {
+                    r.control(id, keys, inverted, &mut d);
+                    r.tick(&mut events);
+                }
+                let t = &r.trains[a].train;
+                let z = t.points[0].at(&r.net.graph)[2];
+                assert_eq!(z > 2.0, south, "{front} {key:?} {z}");
+            }
+        }
+    }
+
+    #[test]
     fn the_hud_s_throttle_caps_the_speed_by_hand() {
         use crate::train_controls::{Driving, FORWARD};
         let mut r = straight(600);

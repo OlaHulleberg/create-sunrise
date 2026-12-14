@@ -24,7 +24,7 @@ use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockPart, ClientHost, Command, CommandArgumentValue, CommandSource, Compound, Flow, Hand,
-    Host, HostSide, InteractionResult, ItemPart, ItemStack, KeyMappingPreEvent, LivingRef,
+    Host, HostSide, InteractionResult, ItemPart, ItemStack, LivingRef, MovementInput,
     OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
     ServerHost, SoundPlay, SoundSource, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
@@ -365,17 +365,20 @@ impl Subsystem for Controller {
         client_tick(host);
     }
 
-    /// While Create captures movement, the six key presses go to the controller or train,
-    /// not to the player (no walking, jumping or sneaking).
-    fn key_mapping_pre(
-        &self,
-        _host: &mut dyn ClientHost,
-        event: &mut KeyMappingPreEvent<'_>,
-    ) -> Flow {
-        if captures(event.mapping, event.pressed) {
-            return Flow::Cancel;
+    /// While the controller or a train's controls are held, the movement keys don't move the
+    /// player, whatever the game sampled between two clears ([`sync_movement_capture`]).
+    fn movement_input_update(&self, _host: &dyn ClientHost, input: &mut MovementInput) {
+        if !movement_captured() {
+            return;
         }
-        Flow::Continue
+        input.move_vector = [0.0, 0.0];
+        let keys = &mut input.key_presses;
+        keys.jump = false;
+        keys.sneak = false;
+        keys.forward = false;
+        keys.backward = false;
+        keys.left = false;
+        keys.right = false;
     }
 
     fn player_tick(&self, host: HostSide, event: &mut PlayerTickPostEvent) {
@@ -482,17 +485,12 @@ pub(crate) fn movement_buttons(host: &dyn ClientHost) -> u8 {
         .fold(0, |buttons, (i, _)| buttons | 1 << i)
 }
 
-/// `ControlsUtil`'s capture: a movement press while the controls are held does not move the
-/// player.
-pub(crate) fn captures(mapping: &str, pressed: bool) -> bool {
-    movement_captured() && pressed && MAPPINGS.contains(&mapping)
-}
-
 fn movement_captured() -> bool {
     ACTIVE.get() || crate::glue::trains::controls::is_driving()
 }
 
-/// Clear logical movement during capture; on reset, hand the still-held keys back to the game.
+/// Clear logical movement during capture (`ControlsHandler.tick`: the presses themselves reach the
+/// game, which would otherwise not know the keys are held); on reset, hand the still-held keys back to the game.
 pub(crate) fn sync_movement_capture(host: &mut dyn ClientHost) {
     let captured = movement_captured();
     for mapping in MAPPINGS {

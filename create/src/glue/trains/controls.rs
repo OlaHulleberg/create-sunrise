@@ -132,25 +132,6 @@ impl Subsystem for TrainControls {
         interaction(host, event)
     }
 
-    fn movement_input_update(
-        &self,
-        _host: &dyn ClientHost,
-        input: &mut crate::platform::MovementInput,
-    ) {
-        // Keep this tick's already sampled input from moving the player between clears.
-        if !DRIVING.get() {
-            return;
-        }
-        input.move_vector = [0.0, 0.0];
-        let keys = &mut input.key_presses;
-        keys.jump = false;
-        keys.sneak = false;
-        keys.forward = false;
-        keys.backward = false;
-        keys.left = false;
-        keys.right = false;
-    }
-
     fn mouse_scrolling(&self, _host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
         // `TrainHUD.onScroll`: while controlling, the wheel sets the train's throttle (a notch
         // is 1/18) and nothing else hears it.
@@ -999,19 +980,30 @@ mod tests {
         }
     }
 
+    /// Issue #853: the game forgets a held key when its press is cancelled, so no press may be
+    /// kept from it; the driver stays put by the sampled input instead.
     #[test]
-    fn a_train_captures_a_movement_press_but_allows_release() {
+    fn held_movement_keys_reach_the_game_but_do_not_move_the_driver() {
+        assert!(!include_str!("../../lib.rs").contains("fn key_mapping_pre"));
         let mut host = Client::default();
+        let sampled = |host: &Client| {
+            let mut input = crate::platform::MovementInput {
+                move_vector: [1.0, 1.0],
+                ..Default::default()
+            };
+            input.key_presses.forward = true;
+            input.key_presses.jump = true;
+            input.key_presses.sneak = true;
+            for s in crate::glue::SUBSYSTEMS {
+                s.movement_input_update(host, &mut input);
+            }
+            input
+        };
+        assert_eq!(sampled(&host).move_vector, [1.0, 1.0]);
         net_from_server(&mut host, &ToClient::Start(TARGET).encode());
-        assert!(crate::glue::contraptions::controller::captures(
-            "key.forward",
-            true
-        ));
-        assert!(!crate::glue::contraptions::controller::captures(
-            "key.forward",
-            false
-        ));
+        assert_eq!(sampled(&host), crate::platform::MovementInput::default());
         TrainControls.client_reset();
+        assert_eq!(sampled(&host).move_vector, [1.0, 1.0]);
     }
 
     #[test]

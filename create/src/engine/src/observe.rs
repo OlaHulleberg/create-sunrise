@@ -48,23 +48,24 @@ pub fn target_pos(pos: [i32; 3], target: Face, facing: Dir) -> [i32; 3] {
 }
 
 /// `SmartObserverBlock.getStateForPlacement` and `ThresholdSwitchBlock`'s: the first of the
-/// player's nearest looking directions with something to look at there (`detects`), else away
-/// from the player's view (toward it when sneaking); a vertical one is a floor or ceiling
+/// player's `looking` directions (the clicked block first,
+/// [`crate::place::nearest_looking_directions`]) with something to look at there (`detects`),
+/// else away from the way the player looks, `nearest` (toward it when sneaking); a vertical one is a floor or ceiling
 /// `target` with the player's horizontal facing.
 pub fn placement(
-    nearest: [Dir; 6],
+    looking: [Dir; 6],
+    nearest: Dir,
     horizontal: Dir,
     sneaking: bool,
     detects: impl Fn(Dir) -> bool,
 ) -> (Face, Dir) {
-    let preferred = nearest
-        .iter()
-        .copied()
+    let preferred = looking
+        .into_iter()
         .find(|&d| detects(d))
         .unwrap_or(if sneaking {
-            nearest[0]
+            nearest
         } else {
-            nearest[0].opposite()
+            nearest.opposite()
         });
     match preferred {
         Dir::Up => (Face::Ceiling, horizontal),
@@ -873,18 +874,30 @@ mod tests {
         ];
         // Nothing to look at: away from the view, toward it when sneaking.
         assert_eq!(
-            placement(nearest, Dir::North, false, |_| false),
+            placement(nearest, nearest[0], Dir::North, false, |_| false),
             (Face::Wall, Dir::South)
         );
         assert_eq!(
-            placement(nearest, Dir::North, true, |_| false),
+            placement(nearest, nearest[0], Dir::North, true, |_| false),
             (Face::Wall, Dir::North)
         );
         // The nearest direction with an inventory wins; below is a floor target.
         assert_eq!(
-            placement(nearest, Dir::North, false, |d| d == Dir::Down
+            placement(nearest, nearest[0], Dir::North, false, |d| d == Dir::Down
                 || d == Dir::East),
             (Face::Floor, Dir::North)
+        );
+        // The clicked block comes before the view, but not in place of it.
+        let mut clicked = nearest;
+        clicked.swap(0, 2);
+        assert_eq!(
+            placement(clicked, Dir::North, Dir::North, false, |d| d == Dir::East
+                || d == Dir::North),
+            (Face::Wall, Dir::East)
+        );
+        assert_eq!(
+            placement(clicked, Dir::North, Dir::North, false, |_| false),
+            (Face::Wall, Dir::South)
         );
         // Filter slots: never on the target's face, always on the back; a wall detector's on
         // top (and the switch's at the bottom too).

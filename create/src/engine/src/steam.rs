@@ -395,8 +395,8 @@ pub fn value_box_slot(face: Face, facing: Dir, side: Dir) -> Option<[f64; 3]> {
 }
 
 /// `FaceAttachedHorizontalDirectionalBlock.getStateForPlacement` with `SteamEngineBlock
-/// .canSurvive`: the first of the directions nearest the player's view (`looking`) with a tank
-/// that way; up or down puts it on the ceiling or floor turned to the player's `horizontal`
+/// .canSurvive`: the first of the player's `looking` directions (the clicked block first,
+/// [`crate::place::nearest_looking_directions`]) with a tank that way; up or down puts it on the ceiling or floor turned to the player's `horizontal`
 /// direction, a side on a wall facing back. None: it can't be placed.
 pub fn placement(
     looking: [Dir; 6],

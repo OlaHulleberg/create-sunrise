@@ -227,7 +227,7 @@ impl Train {
                     to_move,
                     |from, cands| match target {
                         Some(t) => follow(g, t, cands),
-                        None => control.select(g, from, cands),
+                        None => control.select(g, from, cands, to_move < 0.0),
                     },
                     // A carriage in two levels may not go on over a second portal, but over the
                     // one it already crosses by (`Carriage.travel`'s portal listener).
