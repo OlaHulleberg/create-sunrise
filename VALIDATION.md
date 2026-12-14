@@ -9,6 +9,16 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A replaced spout or drain shows its contents (branch `fix/stale-stores`), in game on Dev `814d486`
+
+`/setblock ... create:spout{500 mB} destroy` over a spout holding 500 mB left one drawn empty until its amount changed;
+the same for drains. What clients were shown is now forgotten whenever the block at a place becomes another block,
+with or without an addon's blocks loaded. Single player: both show their 500 mB; `/clone` and an empty replacement are
+as before. An addon's drain that changes a property as its item leaves no longer keeps drawing the item (glue test
+only). Not run on a dedicated server.
+
+`cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
+
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
 `create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's
