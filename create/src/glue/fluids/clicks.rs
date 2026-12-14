@@ -15,7 +15,7 @@ use super::{flag, info_at, state_with};
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockPart, ClientHost, Flow, Hand, HostSide, InteractionResult,
+    BlockClick, BlockPart, BlockState, ClientHost, Flow, Hand, HostSide, InteractionResult,
     ItemAfterVerticalCollisionEvent, ItemStack, PlayerRef, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
@@ -45,38 +45,10 @@ impl BlockPart for Clicks {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let host = match host {
-            HostSide::Server(host) => host,
-            HostSide::Client(host) => return predict(host, event.click),
-        };
-        let click = event.click;
-        let player = crate::glue::clicker(host, click)?;
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let (block, _) = info_at(&lv, click.pos)?;
-        let held = click.stack.filter(|s| s.count() > 0).cloned();
-        let used = match block {
-            Block::FluidTank | Block::CreativeFluidTank => {
-                use_tank(&mut lv, click.pos, block, player, held.as_ref()?)
-            }
-            Block::ItemDrain => use_drain(&mut lv, click.pos, player, click.hand, held.as_ref()),
-            Block::FluidPipe | Block::GlassFluidPipe => {
-                let held = held.as_ref()?;
-                (held.item().name(&*lv.host) == "create:copper_casing")
-                    .then(|| encase(&mut lv, click.pos, block))
-                    .is_some()
-            }
-            Block::SmartFluidPipe => {
-                use_smart_pipe(&mut lv, click.pos, player, held.as_ref(), click.hit.point)
-            }
-            Block::SteamWhistle | Block::SteamWhistleExtension => {
-                let held = held.as_ref()?;
-                held.item().name(&*lv.host) == "create:steam_whistle"
-                    && super::plumbing::grow_whistle_at(&mut lv, click.pos, block)
-            }
-            _ => false,
-        };
-        used.then_some(InteractionResult::Success)
+        match host {
+            HostSide::Server(host) => use_item_on(host, event.click),
+            HostSide::Client(host) => predict(host, event.click),
+        }
     }
 
     /// An item landing on a drain (`ItemDrainBlock.updateEntityAfterFallOn`).
@@ -101,6 +73,41 @@ impl BlockPart for Clicks {
         }
         Flow::Continue
     }
+}
+
+/// `useItemOn` of the fluid block clicked on the server.
+pub(in crate::glue) fn use_item_on(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = crate::glue::clicker(host, click)?;
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let (block, _) = info_at(&lv, click.pos)?;
+    let held = click.stack.filter(|s| s.count() > 0).cloned();
+    let used = match block {
+        Block::FluidTank | Block::CreativeFluidTank => {
+            use_tank(&mut lv, click.pos, block, player, held.as_ref()?)
+        }
+        Block::ItemDrain => use_drain(&mut lv, click.pos, player, click.hand, held.as_ref()),
+        Block::FluidPipe | Block::GlassFluidPipe => {
+            let held = held.as_ref()?;
+            let state = lv.block_state(click.pos)?;
+            (encases(block, state) && held.item().name(&*lv.host) == "create:copper_casing")
+                .then(|| encase(&mut lv, click.pos, block))
+                .is_some()
+        }
+        Block::SmartFluidPipe => {
+            use_smart_pipe(&mut lv, click.pos, player, held.as_ref(), click.hit.point)
+        }
+        Block::SteamWhistle | Block::SteamWhistleExtension => {
+            let held = held.as_ref()?;
+            held.item().name(&*lv.host) == "create:steam_whistle"
+                && super::plumbing::grow_whistle_at(&mut lv, click.pos, block)
+        }
+        _ => false,
+    };
+    used.then_some(InteractionResult::Success)
 }
 
 /// What emptying `item` gives (`GenericItemEmptying.emptyItem`): a `create:emptying` recipe's,
@@ -287,9 +294,18 @@ fn use_drain(
     true
 }
 
-/// `EncasableBlock.tryEncase` with copper casing: a pipe becomes an encased pipe open where it
-/// was (a glass pipe along its axis, `AxisPipeBlock`), the casing kept; the casing's place sound
-/// (`playEncaseSound`).
+/// Whether copper casing encases the pipe `state`, of `block`. A glass pipe's
+/// `AxisPipeBlock.useItemOn` encases any glass pipe, another mod's too. A pipe's
+/// `EncasableBlock.tryEncase` encases only the blocks `EncasingRegistry` lists casings for, and
+/// Create lists them for its own pipe alone (`AllBlocks.FLUID_PIPE`): another mod's pipe acting
+/// as Create's is not encased.
+fn encases(block: Block, state: BlockState) -> bool {
+    block == Block::GlassFluidPipe || super::super::states::aliased(state).is_none()
+}
+
+/// Copper casing on a pipe: it becomes an encased pipe open where it was, the casing kept.
+/// `EncasableBlock.tryEncase` plays the encased pipe's place sound (`playEncaseSound`);
+/// `AxisPipeBlock.useItemOn` encases a glass pipe along its axis with no sound.
 fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) {
     let Some(state) = lv.block_state(pos) else {
         return;
@@ -307,6 +323,9 @@ fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block) {
         .collect();
     if let Some(next) = state_with(lv, "create:encased_fluid_pipe", &props) {
         super::pipes::replace_pipe_state(lv, pos, next);
+    }
+    if block != Block::FluidPipe {
+        return;
     }
     let at = pos.map(|v| f64::from(v) + 0.5);
     lv.level.play_sound(
@@ -447,7 +466,9 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
         Block::CreativeFluidTank => fluid_item,
         Block::FluidTank => fluid_item && items::creative(&*host, player),
         Block::ItemDrain => fluid_item || !id.as_deref().is_some_and(|i| is_block_item(&*host, i)),
-        Block::FluidPipe | Block::GlassFluidPipe => id.as_deref() == Some("create:copper_casing"),
+        Block::FluidPipe | Block::GlassFluidPipe => {
+            encases(block, state) && id.as_deref() == Some("create:copper_casing")
+        }
         Block::SmartFluidPipe => {
             on_filter_slot(&state_info, click.pos, click.hit.point)
                 && !id
@@ -491,7 +512,81 @@ fn is_block_item(host: &dyn crate::platform::Host, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::states::tests::{ENCASED_PIPE, PIPE, every_state};
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// A glass pipe's properties.
+    const GLASS: crate::glue::states::tests::Props = &[
+        ("alt", &["false", "true"]),
+        ("axis", &["x", "y", "z"]),
+        ("waterlogged", &["false", "true"]),
+    ];
+
+    fn copper_pipes(r: &mut dyn crate::platform::Registrar) {
+        use crate::glue::states::add_alias;
+        assert_eq!(add_alias(r, "mymod:copper_pipe", Block::FluidPipe), Ok(()));
+        assert_eq!(
+            add_alias(r, "mymod:copper_glass_pipe", Block::GlassFluidPipe),
+            Ok(())
+        );
+    }
+
+    /// Copper casing on a pipe (`FluidPipeBlock.useItemOn`, `EncasableBlock.tryEncase`) encases
+    /// Create's own alone: `EncasingRegistry` lists casings for `AllBlocks.FLUID_PIPE`, not for
+    /// another mod's pipe acting as it, which takes no click. On a glass pipe
+    /// (`AxisPipeBlock.useItemOn`), any glass pipe, another mod's too, becomes Create's encased
+    /// pipe open along its axis, with no sound.
+    #[test]
+    fn copper_casing_encases_create_s_pipe_and_any_glass_pipe_but_not_another_mod_s_pipe() {
+        const PLAYER: u128 = 0xA11CE;
+        const CASING: &str = "create:copper_casing";
+        const STRAIGHT: &str =
+            "[down=true,east=false,north=false,south=false,up=true,waterlogged=false,west=false]";
+        const ALONG_Y: &str = "[alt=false,axis=y,waterlogged=false]";
+        const ENCASED_Y: &str = "create:encased_fluid_pipe[down=true,east=false,north=false,south=false,up=true,west=false]";
+        isolated_assembly(
+            "glue::fluids::clicks::tests::copper_casing_encases_create_s_pipe_and_any_glass_pipe_but_not_another_mod_s_pipe",
+            || {
+                let mut extra = every_state("create:fluid_pipe", PIPE, &[]);
+                extra.extend(every_state("mymod:copper_pipe", PIPE, &[]));
+                extra.extend(every_state("create:encased_fluid_pipe", ENCASED_PIPE, &[]));
+                extra.extend(every_state("create:glass_fluid_pipe", GLASS, &[]));
+                extra.extend(every_state("mymod:copper_glass_pipe", GLASS, &[]));
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&extra, &[CASING], copper_pipes);
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let casing = s.stack(CASING, 1);
+                    let flags = crate::glue::server::update_all();
+                    let uses: &[crate::glue::trains::test_server::BlockUse] =
+                        &[|host, _, click| use_item_on(host, click)];
+                    for (n, (pipe, encased, sound)) in [
+                        (format!("create:fluid_pipe{STRAIGHT}"), true, true),
+                        (format!("mymod:copper_pipe{STRAIGHT}"), false, false),
+                        (format!("create:glass_fluid_pipe{ALONG_Y}"), true, false),
+                        (format!("mymod:copper_glass_pipe{ALONG_Y}"), true, false),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let pos = [n as i32 * 2, 64, 0];
+                        let placed = s.state(&pipe);
+                        assert!(s.level().set_state(pos, placed, flags));
+                        s.sounds.clear();
+                        let point = [f64::from(pos[0]) + 0.5, 64.5, 0.0];
+                        let result = s.click(PLAYER, Some(&casing), (pos, Dir::North, point), uses);
+                        assert_eq!(result.consumes_action(), encased, "{pipe}");
+                        let now = if encased { s.state(ENCASED_Y) } else { placed };
+                        assert_eq!(s.blocks[&pos], now, "{pipe}");
+                        let played = s.sounds.iter().any(|n| n == "minecraft:block.copper.place");
+                        assert_eq!(played, sound, "{pipe}");
+                        // The casing is kept.
+                        assert_eq!(s.carried(PLAYER), [(CASING.to_owned(), 1)], "{pipe}");
+                    }
+                });
+            },
+        );
+    }
 
     /// `ValueSettingsInputHandler`: a fake player's click off the slot sets the filter, a real
     /// one's doesn't.

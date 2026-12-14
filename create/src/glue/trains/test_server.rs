@@ -531,6 +531,23 @@ impl TestServer {
         )
     }
 
+    /// [`Self::with_extra_states`], in a game with the items `items` too.
+    pub(in crate::glue) fn with_extra_states_and_items(
+        extra: &[(&'static str, u16)],
+        items: &[&str],
+        attachments: fn(&mut dyn Registrar),
+    ) -> (Self, CreateWorld) {
+        Self::with_mods(
+            &[],
+            extra,
+            items,
+            vec![ModEntry::new(
+                "create",
+                Box::new(CartRegistration { attachments }),
+            )],
+        )
+    }
+
     /// The whole mod registered, its hooks and parts answering [`Self::click`], in a game with
     /// the states `extra` ([`Self::with_extra_states`]) and the items `items` too.
     pub(in crate::glue) fn with_create(
@@ -957,6 +974,7 @@ crate::platform::__mod_api_impl_host_areas!(
         block_states,
         item_entities,
         items,
+        keys,
         living,
         mobs,
         mod_state,
@@ -1688,6 +1706,15 @@ impl ItemsHost for TestServer {
         crate::platform::CreativeTabReadError,
     > {
         Ok(None)
+    }
+}
+
+/// The blocks of the states the test server has, by name.
+impl KeysHost for TestServer {
+    fn block_key(&self, id: &str) -> Option<BlockKey> {
+        self.states
+            .iter()
+            .find_map(|&(text, state)| (states::split(text).0 == id).then(|| state.block()))
     }
 }
 

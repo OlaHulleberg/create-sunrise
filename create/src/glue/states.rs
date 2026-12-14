@@ -832,7 +832,7 @@ pub fn placement_view(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::{PARTIALS, map_alias, placement_view, split};
 
     fn props(text: &str) -> Vec<(String, String)> {
@@ -999,9 +999,10 @@ mod tests {
         );
     }
 
-    /// The kinetic machines a block may act as, with each one's properties and values.
-    type Props = &'static [(&'static str, &'static [&'static str])];
+    /// A block's properties, each with its values.
+    pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
+    /// The kinetic machines a block may act as, with each one's properties and values.
     const MACHINES: [(create_engine::Block, &str, Props); 5] = [
         (
             create_engine::Block::MechanicalPress,
@@ -1039,9 +1040,30 @@ mod tests {
         ),
     ];
 
+    const BOOL: &[&str] = &["false", "true"];
+    /// A fluid pipe's properties.
+    pub(in crate::glue) const PIPE: Props = &[
+        ("down", BOOL),
+        ("east", BOOL),
+        ("north", BOOL),
+        ("south", BOOL),
+        ("up", BOOL),
+        ("waterlogged", BOOL),
+        ("west", BOOL),
+    ];
+    /// An encased fluid pipe's properties: a pipe's but `waterlogged`.
+    pub(in crate::glue) const ENCASED_PIPE: Props = &[
+        ("down", BOOL),
+        ("east", BOOL),
+        ("north", BOOL),
+        ("south", BOOL),
+        ("up", BOOL),
+        ("west", BOOL),
+    ];
+
     /// Every state of `name` with `props` (each value of each property), and `extra` given to
     /// each as a property of its own, as `(text, ordinal)`.
-    fn machine_states(
+    pub(in crate::glue) fn every_state(
         name: &str,
         props: Props,
         extra: &[(&str, &str)],
@@ -1102,12 +1124,12 @@ mod tests {
 
         let refusal = |create: &str, theirs: Props| {
             let (_, name, props_of) = MACHINES.iter().find(|(_, n, _)| *n == create).unwrap();
-            let ours: Vec<_> = machine_states(&format!("create:{name}"), props_of, &[])
+            let ours: Vec<_> = every_state(&format!("create:{name}"), props_of, &[])
                 .iter()
                 .map(|(t, _)| props(t))
                 .collect();
             let ours: Vec<&[(String, String)]> = ours.iter().map(Vec::as_slice).collect();
-            let theirs: Vec<_> = machine_states("mymod:copper", theirs, &[])
+            let theirs: Vec<_> = every_state("mymod:copper", theirs, &[])
                 .iter()
                 .map(|(t, _)| props(t))
                 .collect();
@@ -1143,8 +1165,8 @@ mod tests {
             "glue::states::tests::a_machine_with_other_properties_than_create_s_is_refused",
             || {
                 const SIX_WAYS: Props = &[("facing", SIX), ("waterlogged", WET)];
-                let mut extra = machine_states("create:mechanical_harvester", MACHINES[3].2, &[]);
-                extra.extend(machine_states(
+                let mut extra = every_state("create:mechanical_harvester", MACHINES[3].2, &[]);
+                extra.extend(every_state(
                     "mymod:copper_mechanical_harvester",
                     SIX_WAYS,
                     &[],
@@ -1172,8 +1194,8 @@ mod tests {
             || {
                 let mut extra = Vec::new();
                 for (_, name, props) in MACHINES {
-                    extra.extend(machine_states(&format!("create:{name}"), props, &[]));
-                    extra.extend(machine_states(
+                    extra.extend(every_state(&format!("create:{name}"), props, &[]));
+                    extra.extend(every_state(
                         &format!("mymod:copper_{name}"),
                         props,
                         &[("finish", "bare")],
@@ -1182,8 +1204,8 @@ mod tests {
                 let (mut s, world) = TestServer::with_extra_states(&[], &extra, acting_as_machines);
                 with_test_world(world, || {
                     for (n, (block, name, props)) in MACHINES.iter().enumerate() {
-                        let create_states = machine_states(&format!("create:{name}"), props, &[]);
-                        let alias_states = machine_states(
+                        let create_states = every_state(&format!("create:{name}"), props, &[]);
+                        let alias_states = every_state(
                             &format!("mymod:copper_{name}"),
                             props,
                             &[("finish", "bare")],
