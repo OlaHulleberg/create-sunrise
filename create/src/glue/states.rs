@@ -1040,8 +1040,10 @@ pub(in crate::glue) mod tests {
         ),
     ];
 
-    /// The fluid pipes, pump and valve a block may act as, with each one's properties and values.
-    pub(in crate::glue) const FLUID_BLOCKS: [(create_engine::Block, &str, Props); 6] = [
+    /// The fluid blocks a block may act as, with each one's properties and values.
+    pub(in crate::glue) const FLUID_BLOCKS: [(create_engine::Block, &str, Props); 8] = [
+        (create_engine::Block::Spout, "spout", &[]),
+        (create_engine::Block::ItemDrain, "item_drain", &[]),
         (create_engine::Block::FluidPipe, "fluid_pipe", PIPE),
         (
             create_engine::Block::EncasedFluidPipe,
@@ -1237,10 +1239,9 @@ pub(in crate::glue) mod tests {
     }
 
     #[test]
-    fn a_block_acting_as_a_fluid_pipe_pump_or_valve_reads_as_it_and_stays_itself_when_create_writes_it()
-     {
+    fn a_fluid_alias_reads_as_create_and_stays_itself_when_create_writes_it() {
         reads_as_create_and_stays_itself(
-            "glue::states::tests::a_block_acting_as_a_fluid_pipe_pump_or_valve_reads_as_it_and_stays_itself_when_create_writes_it",
+            "glue::states::tests::a_fluid_alias_reads_as_create_and_stays_itself_when_create_writes_it",
             &FLUID_BLOCKS,
             acting_as_fluid_blocks,
         );

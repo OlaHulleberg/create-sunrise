@@ -36,7 +36,7 @@ pub(super) fn reset() {
 }
 
 /// What the block at `p` is to a pipe's pieces.
-fn piped(lv: &ServerLevel<'_>, p: [i32; 3]) -> Piped {
+pub(super) fn piped(lv: &ServerLevel<'_>, p: [i32; 3], side: Option<Dir>) -> Piped {
     let other = |fluid, hose| Piped::Other { fluid, hose };
     let Some((block, info)) = info_at(lv, p) else {
         return other(false, false);
@@ -63,8 +63,11 @@ fn piped(lv: &ServerLevel<'_>, p: [i32; 3]) -> Piped {
         | Block::CreativeFluidTank
         | Block::Spout
         | Block::ItemDrain
-        | Block::Basin
-        | Block::PortableFluidInterface => other(true, false),
+        | Block::Basin => other(
+            create_engine::fluid_handler::answers(block, side, None),
+            false,
+        ),
+        Block::PortableFluidInterface => other(true, false),
         Block::HosePulley => other(true, true),
         _ => other(false, false),
     }
@@ -87,14 +90,15 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
         if !lv.is_loaded(pos) {
             continue;
         }
-        let own = piped(lv, pos);
+        let own = piped(lv, pos, None);
         if !own.draws_rims() {
             continue;
         }
         let mut v: Vec<i32> = Dir::ALL
             .into_iter()
             .map(|d| {
-                let r = fluids::rim(own, d, piped(lv, super::offset(pos, d)));
+                let neighbour = piped(lv, super::offset(pos, d), Some(d.opposite()));
+                let r = fluids::rim(own, d, neighbour);
                 Rim::ALL.iter().position(|x| *x == r).unwrap_or(0) as i32
             })
             .collect();

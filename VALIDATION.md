@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
+
+`create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's
+block as a subclass of `SpoutBlock` or `ItemDrainBlock`), neither with required state properties. The tank and the
+drain's travelling item are Create's state, not an addon inventory. Checked against Create's source at the pin,
+`b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `SpoutBlockEntity.registerCapabilities` excludes the bottom; `ItemDrainBlockEntity.registerCapabilities` excludes the top | Pipe attachments ask about the face touching the pipe, including on Create's own stores: a spout takes no pipe from below, a drain none from above |
+| `ItemDrainBlockEntity` checks the next block entity by class, not by the registered block | Aliases participate: an alias reads as Create's drain (and spout) to the copycat-style checks, as a subclass would |
+| `AssemblyOperatorBlockItem` is an item class | An ordinary addon block item doesn't acquire the spout item's two-block placement helper from the alias |
+| What Create draws in a spout or drain (the tank's contents, the drain's travelling stack) comes from the block entity | Only from the block entity type given to `acts_as`, as for #949's pipes; and a changed block's shown data is forgotten, so a replacement store gets its own contents even when the tank it replaced held the same amount |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `55c4cbe7` (832 glue tests, 831 on main; new: a replacement spout and drain get their contents while an unrelated block entity gets nothing, and a pipe attaches to a spout from every face but below and to a drain from every face but above; the fluid-alias mapping test now covers the spout and the drain too) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+Not rerun in game on this head. On the combined PR4a stack, whose first change this is, the paired probe rows (the
+addon's spout and drain beside Create's, a pump between them at 64 rpm) emptied a water bucket into each drain
+(1,000 mB) and pumped it all into each spout, in single player and on a dedicated server (Dev `814d486`). Between
+that stack's base and merged main `55c4cbe7` the files this change touches differ only in the guide and one blank
+line, so the change is the same. Not tried in game: survival placement, a dedicated-server restart of this head
+alone. `./run.sh fuzz check` wasn't run.
+
 ## Boats and mounts on moving structures (branch `fix/ridden-boat`), in game on Dev `814d486`
 
 A boat a player sat in sank through a moving structure. Logged each tick: the client stopped
