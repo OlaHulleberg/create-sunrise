@@ -1510,8 +1510,9 @@ fn set_speeds(
 /// Whether the block entity at `pos` keeps Create's kinetic state, when the block there acts as
 /// Create's (`create::api::blocks::acts_as`): its type must be the one given to `acts_as`,
 /// which the registrar can't check against the block. A block whose block entity is of another
-/// type (or which has none) still turns, but nothing is saved or drawn for it, so its block
-/// entity is left alone and the game's log warns once for that block. True for other blocks.
+/// type (or which has none) still works (turns, carries fluids), but nothing is saved or drawn
+/// for it, so its block entity is left alone and the game's log warns once for that block. True
+/// for other blocks.
 pub(crate) fn alias_entity_kept(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
@@ -1532,7 +1533,7 @@ pub(crate) fn alias_entity_kept(
         warned.push(state.block());
         log::warn!(
             "create: {} acts as create:{}, but its block entity isn't of the type given to \
-             acts_as: it turns, but its kinetic state isn't saved or drawn",
+             acts_as: it works, but what Create keeps in its block entity isn't saved or drawn",
             crate::glue::names::Named::name(state.block(), &*lv.host),
             create.name()
         );

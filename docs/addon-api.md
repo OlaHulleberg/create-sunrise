@@ -264,8 +264,8 @@ shafts/gearboxes/cogwheels or Copycats+ / Extended Cogwheels)—the equivalent o
 
 Call `acts_as` on **both sides** during `Hooks::register`, after declaring the block and its block entity type. The
 type must list the block: the registrar can't check this when `acts_as` is called. If the block's block entity is of
-another type, or it has none, the block still turns, but its kinetic state isn't saved or drawn, and the game's log
-warns once for that block.
+another type, or it has none, the block still works (it turns, a pipe carries fluids), but what Create keeps in its
+block entity (its kinetic state, a pipe's flows) isn't saved or drawn, and the game's log warns once for that block.
 
 ```rust
 let kind = r
@@ -283,6 +283,9 @@ What `acts_as` gives your block automatically:
     your block's own model turning (set `"render_shape": "ENTITYBLOCK_ANIMATED"` in your block JSON).
   - Encased shafts/cogwheels, gearboxes, clutches, and gearshifts render your block's static casing model with
     Create's turning shafts/cogs inside.
+  - Pipes, pumps, and valves render your block's model with what Create draws on its block entity: the rims where a
+    pipe meets another block, the fluid flowing through a glass pipe, a pump's turning cog, a valve's pointer, and a
+    smart pipe's filter item.
 - When Create updates a property on the block (e.g. a clutch's `powered` or wrenching an axis), it stays your block
   with the updated property and keeps any extra properties of your own. When a Create rule replaces the block with a
   different Create block (e.g. wrenching the casing off an encased shaft), it becomes that Create block
@@ -290,7 +293,7 @@ What `acts_as` gives your block automatically:
 
 ### Supported Create blocks
 
-`acts_as` currently accepts these 17 Create blocks (others return `ActsAsError::Unsupported`):
+`acts_as` currently accepts these 23 Create blocks (others return `ActsAsError::Unsupported`):
 
 | Create block(s) | Required block-state properties |
 |---|---|
@@ -302,10 +305,17 @@ What `acts_as` gives your block automatically:
 | `create:mechanical_mixer` | none |
 | `create:mechanical_drill` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
 | `create:mechanical_harvester`, `create:mechanical_plough` | `facing` (`north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+| `create:fluid_pipe` | `north`, `south`, `west`, `east`, `up`, `down` (`true`, `false`), `waterlogged` (`true`, `false`) |
+| `create:encased_fluid_pipe` | `north`, `south`, `west`, `east`, `up`, `down` (`true`, `false`) |
+| `create:glass_fluid_pipe` | `axis` (`x`, `y`, `z`), `alt` (`true`, `false`), `waterlogged` (`true`, `false`) |
+| `create:smart_fluid_pipe` | `face` (`floor`, `wall`, `ceiling`), `facing` (`north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+| `create:mechanical_pump` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `waterlogged` (`true`, `false`) |
+| `create:fluid_valve` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `axis_along_first` (`true`, `false`), `enabled` (`true`, `false`), `waterlogged` (`true`, `false`) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
-Create never writes another block over them. The machines that hold items or fluids (the deployer, the saw, the depot,
-pipes and tanks) come in later families.
+Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
+but keep none in an inventory of their own. The machines that hold items or fluids (the deployer, the saw, the depot, tanks, the spout,
+the item drain and the hose pulley) come in later families.
 
 ### Contracts and constraints
 
@@ -320,7 +330,11 @@ pipes and tanks) come in later families.
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than
   `create:vertical_gearbox`. A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
-  shaft in front of one stays your block and isn't driven by it.
+  shaft in front of one stays your block and isn't driven by it. Copper casing encases only Create's own fluid pipe
+  (`EncasingRegistry` lists casings for `AllBlocks.FLUID_PIPE` alone): a click on your pipe places the casing as a
+  block, as on any other block.
+- **Picking pipes:** middle-clicking your glass or encased pipe picks your own item. This is a choice of the port:
+  a Java subclass would inherit `getCloneItemStack` and give `create:fluid_pipe`.
 - **Placement helper:** your shaft or cog item extends a line of shafts, as Create's do (`ShaftBlock.PlacementHelper`
   takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
   its line too, but the placement preview shows only on Create's own shafts, as upstream.
@@ -339,6 +353,14 @@ pipes and tanks) come in later families.
     `new ItemStack(block)`. A controls block takes as its filter any item in `#create:contraption_controlled`, and
     any item a mod opted in with `create::api::contraptions::controlled` (below): opt your block's item in so players
     can pick your actor.
+- **Pipes, pumps and valves:** yours connect to and carry fluids with Create's and each other, as a subclass of
+  `FluidPipeBlock`, `PumpBlock` or `FluidValveBlock` does: the pipe rules ask what a block is (`instanceof`), not
+  which. The wrench turns your pump around, whichever face is clicked (`PumpBlock.getRotatedBlockState`). Where Create
+  makes a pipe another kind, it writes its own block, as upstream does with `AllBlocks`:
+  - the wrench on your straight pipe leaves `create:glass_fluid_pipe`, and on your glass pipe `create:fluid_pipe`;
+  - the wrench on your encased pipe takes the casing off, leaving `create:fluid_pipe`;
+  - copper casing on your glass pipe leaves `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`), with no sound,
+    as on Create's own.
 
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 

@@ -101,7 +101,7 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
         v.push(i32::from(
             matches!(own, Piped::Pipe(s) if fluids::draws_casing(s)),
         ));
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let data = Compound::from([(RIMS.into(), Tag::IntArray(v))]);

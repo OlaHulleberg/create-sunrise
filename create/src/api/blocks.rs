@@ -16,9 +16,10 @@ use crate::platform::{BlockEntityTypeKey, Registrar};
 use create_engine::Block;
 
 /// Create's blocks another mod's block may act as: the shafts, cogwheels, their encased forms,
-/// gearboxes, clutches and gearshifts, and the kinetic machines that keep nothing in an
-/// inventory: the press, the mixer, the drill, the harvester and the plough.
-/// Others are left for later; [`acts_as`] refuses them.
+/// gearboxes, clutches and gearshifts, the kinetic machines that keep nothing in an inventory
+/// (the press, the mixer, the drill, the harvester and the plough), and the fluid pipes, pump and
+/// valve: the fluid pipe, its encased, glass and smart forms, the mechanical pump and the fluid
+/// valve. Others are left for later; [`acts_as`] refuses them.
 const SUPPORTED: &[Block] = &[
     Block::Shaft,
     Block::Cogwheel,
@@ -37,6 +38,12 @@ const SUPPORTED: &[Block] = &[
     Block::MechanicalDrill,
     Block::MechanicalHarvester,
     Block::MechanicalPlough,
+    Block::FluidPipe,
+    Block::EncasedFluidPipe,
+    Block::GlassFluidPipe,
+    Block::SmartFluidPipe,
+    Block::MechanicalPump,
+    Block::FluidValve,
 ];
 
 /// Why [`acts_as`] refused a block.
@@ -98,7 +105,8 @@ impl std::error::Error for ActsAsError {}
 /// and one that fails acts as nothing (the game's log warns why).
 ///
 /// `kind` must list `block`; the registrar can't check this here. A block whose block entity is
-/// of another type, or which has none, still turns, but its kinetic state isn't saved or drawn,
+/// of another type, or which has none, still works (it turns, a pipe carries fluids), but what
+/// Create keeps in its block entity (its kinetic state, a pipe's flows) isn't saved or drawn,
 /// and the game's log warns once for that block.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block
@@ -106,7 +114,8 @@ impl std::error::Error for ActsAsError {}
 /// parts Create gives `create_block`. Blocks sharing one type share them. The block keeps its own
 /// look: its model, shape and sounds are its own (bare shafts, cogwheels and large cogwheels draw
 /// their own block model turning; encased blocks, gearboxes, clutches and gearshifts draw Create's
-/// turning shafts and cogs inside their casing).
+/// turning shafts and cogs inside their casing; pipes, pumps and valves draw Create's rims where
+/// they meet other blocks, and the flows, cog, pointer or filter Create draws for its own).
 ///
 /// ```ignore
 /// let kind = r.block_entity_type("mymod:copper_shaft").blocks(&["mymod:copper_shaft"]).build();

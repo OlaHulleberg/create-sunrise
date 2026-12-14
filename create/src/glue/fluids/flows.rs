@@ -97,7 +97,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
                 i32::MAX,
             ]);
         }
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let mut data = super::connections::encode(&b);

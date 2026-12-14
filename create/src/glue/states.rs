@@ -832,7 +832,7 @@ pub fn placement_view(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::{PARTIALS, map_alias, placement_view, split};
 
     fn props(text: &str) -> Vec<(String, String)> {
@@ -999,9 +999,10 @@ mod tests {
         );
     }
 
-    /// The kinetic machines a block may act as, with each one's properties and values.
-    type Props = &'static [(&'static str, &'static [&'static str])];
+    /// A block's properties, each with its values.
+    pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
+    /// The kinetic machines a block may act as, with each one's properties and values.
     const MACHINES: [(create_engine::Block, &str, Props); 5] = [
         (
             create_engine::Block::MechanicalPress,
@@ -1039,9 +1040,75 @@ mod tests {
         ),
     ];
 
+    /// The fluid pipes, pump and valve a block may act as, with each one's properties and values.
+    pub(in crate::glue) const FLUID_BLOCKS: [(create_engine::Block, &str, Props); 6] = [
+        (create_engine::Block::FluidPipe, "fluid_pipe", PIPE),
+        (
+            create_engine::Block::EncasedFluidPipe,
+            "encased_fluid_pipe",
+            ENCASED_PIPE,
+        ),
+        (
+            create_engine::Block::GlassFluidPipe,
+            "glass_fluid_pipe",
+            &[
+                ("alt", BOOL),
+                ("axis", &["x", "y", "z"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::SmartFluidPipe,
+            "smart_fluid_pipe",
+            &[
+                ("face", &["floor", "wall", "ceiling"]),
+                ("facing", &["north", "south", "west", "east"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::MechanicalPump,
+            "mechanical_pump",
+            &[
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::FluidValve,
+            "fluid_valve",
+            &[
+                ("axis_along_first", BOOL),
+                ("enabled", BOOL),
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+    ];
+    const BOOL: &[&str] = &["false", "true"];
+    /// A fluid pipe's properties.
+    pub(in crate::glue) const PIPE: Props = &[
+        ("down", BOOL),
+        ("east", BOOL),
+        ("north", BOOL),
+        ("south", BOOL),
+        ("up", BOOL),
+        ("waterlogged", BOOL),
+        ("west", BOOL),
+    ];
+    /// An encased fluid pipe's properties: a pipe's but `waterlogged`.
+    pub(in crate::glue) const ENCASED_PIPE: Props = &[
+        ("down", BOOL),
+        ("east", BOOL),
+        ("north", BOOL),
+        ("south", BOOL),
+        ("up", BOOL),
+        ("west", BOOL),
+    ];
+
     /// Every state of `name` with `props` (each value of each property), and `extra` given to
     /// each as a property of its own, as `(text, ordinal)`.
-    fn machine_states(
+    pub(in crate::glue) fn every_state(
         name: &str,
         props: Props,
         extra: &[(&str, &str)],
@@ -1102,12 +1169,12 @@ mod tests {
 
         let refusal = |create: &str, theirs: Props| {
             let (_, name, props_of) = MACHINES.iter().find(|(_, n, _)| *n == create).unwrap();
-            let ours: Vec<_> = machine_states(&format!("create:{name}"), props_of, &[])
+            let ours: Vec<_> = every_state(&format!("create:{name}"), props_of, &[])
                 .iter()
                 .map(|(t, _)| props(t))
                 .collect();
             let ours: Vec<&[(String, String)]> = ours.iter().map(Vec::as_slice).collect();
-            let theirs: Vec<_> = machine_states("mymod:copper", theirs, &[])
+            let theirs: Vec<_> = every_state("mymod:copper", theirs, &[])
                 .iter()
                 .map(|(t, _)| props(t))
                 .collect();
@@ -1143,8 +1210,8 @@ mod tests {
             "glue::states::tests::a_machine_with_other_properties_than_create_s_is_refused",
             || {
                 const SIX_WAYS: Props = &[("facing", SIX), ("waterlogged", WET)];
-                let mut extra = machine_states("create:mechanical_harvester", MACHINES[3].2, &[]);
-                extra.extend(machine_states(
+                let mut extra = every_state("create:mechanical_harvester", MACHINES[3].2, &[]);
+                extra.extend(every_state(
                     "mymod:copper_mechanical_harvester",
                     SIX_WAYS,
                     &[],
@@ -1162,81 +1229,111 @@ mod tests {
 
     #[test]
     fn a_block_acting_as_a_kinetic_machine_reads_as_it_and_stays_itself_when_create_writes_it() {
+        reads_as_create_and_stays_itself(
+            "glue::states::tests::a_block_acting_as_a_kinetic_machine_reads_as_it_and_stays_itself_when_create_writes_it",
+            &MACHINES,
+            acting_as_machines,
+        );
+    }
+
+    #[test]
+    fn a_block_acting_as_a_fluid_pipe_pump_or_valve_reads_as_it_and_stays_itself_when_create_writes_it()
+     {
+        reads_as_create_and_stays_itself(
+            "glue::states::tests::a_block_acting_as_a_fluid_pipe_pump_or_valve_reads_as_it_and_stays_itself_when_create_writes_it",
+            &FLUID_BLOCKS,
+            acting_as_fluid_blocks,
+        );
+    }
+
+    fn acting_as_fluid_blocks(r: &mut dyn crate::platform::Registrar) {
+        for (block, name, _) in FLUID_BLOCKS {
+            assert_eq!(
+                super::add_alias(r, &format!("mymod:copper_{name}"), block),
+                Ok(())
+            );
+        }
+    }
+
+    /// Each of `blocks`' copper forms, acting as it (`register`), with a property of its own:
+    /// each of its states reads as Create's with the same values, and Create's writes over it
+    /// keep it, but those that replace a block.
+    fn reads_as_create_and_stays_itself(
+        test: &str,
+        blocks: &'static [(create_engine::Block, &str, Props)],
+        register: fn(&mut dyn crate::platform::Registrar),
+    ) {
         use super::{aliased, as_create, id};
         use crate::glue::server::update_all;
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         use crate::glue::world::{with_test_world, with_world};
 
-        isolated_assembly(
-            "glue::states::tests::a_block_acting_as_a_kinetic_machine_reads_as_it_and_stays_itself_when_create_writes_it",
-            || {
-                let mut extra = Vec::new();
-                for (_, name, props) in MACHINES {
-                    extra.extend(machine_states(&format!("create:{name}"), props, &[]));
-                    extra.extend(machine_states(
+        isolated_assembly(test, || {
+            let mut extra = Vec::new();
+            for (_, name, props) in blocks {
+                extra.extend(every_state(&format!("create:{name}"), props, &[]));
+                extra.extend(every_state(
+                    &format!("mymod:copper_{name}"),
+                    props,
+                    &[("finish", "bare")],
+                ));
+            }
+            let (mut s, world) = TestServer::with_extra_states(&[], &extra, register);
+            with_test_world(world, || {
+                for (n, (block, name, props)) in blocks.iter().enumerate() {
+                    let create_states = every_state(&format!("create:{name}"), props, &[]);
+                    let alias_states = every_state(
                         &format!("mymod:copper_{name}"),
                         props,
                         &[("finish", "bare")],
-                    ));
-                }
-                let (mut s, world) = TestServer::with_extra_states(&[], &extra, acting_as_machines);
-                with_test_world(world, || {
-                    for (n, (block, name, props)) in MACHINES.iter().enumerate() {
-                        let create_states = machine_states(&format!("create:{name}"), props, &[]);
-                        let alias_states = machine_states(
-                            &format!("mymod:copper_{name}"),
-                            props,
-                            &[("finish", "bare")],
-                        );
-                        for (text, _) in &alias_states {
-                            let theirs = s.state(text);
-                            assert_eq!(aliased(theirs), Some(*block), "{text}");
-                            // Create's state with the same values of Create's properties.
-                            let create = as_create(theirs).expect(text);
-                            let facts = |id| {
-                                with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten()
-                            };
-                            let (ours, other) = (id(create).unwrap(), id(theirs).unwrap());
-                            assert_ne!(ours, other, "{text}");
-                            assert_eq!(facts(other), facts(ours), "{text}");
-                            assert_eq!(facts(other).map(|f| f.0), Some(*block), "{text}");
-                        }
-                        // Placed, Create's state written there keeps the block, as its own.
-                        let at = [n as i32 * 2, 64, 0];
-                        let (theirs, create) = (alias_states[0].0, create_states[0].0);
-                        let (theirs, create) = (s.state(theirs), s.state(create));
-                        assert!(s.level().set_state(at, theirs, update_all()));
-                        // The engine holds what it holds for Create's own block: a state, if it keeps
-                        // any for that block (it keeps none for the plough).
-                        let engine_at = |p| with_world(|w| w.state_at(0, p)).flatten();
-                        let first = [at[0], 64, 5];
-                        assert!(s.level().set_state(first, create, update_all()));
-                        let keeps = engine_at(first).is_some();
-                        assert_eq!(engine_at(at), keeps.then(|| id(theirs)).flatten(), "{name}");
-                        if keeps {
-                            assert_eq!(engine_at(first), id(create));
-                        }
-                        // A state of Create's with other values of its properties (a block
-                        // with one state has none): the block stays, with those values.
-                        if create_states.len() > 1 {
-                            let written = s.state(create_states[create_states.len() - 1].0);
-                            assert!(s.level().set_state(at, written, update_all()));
-                            // Its own block, with Create's values of Create's properties.
-                            assert_eq!(aliased(s.blocks[&at]), Some(*block), "{name}");
-                            assert_eq!(as_create(s.blocks[&at]), Some(written), "{name}");
-                            // And over Create's own block, it is Create's as written.
-                            let own = [at[0] + 1, 64, 0];
-                            s.place(own, create_states[0].0);
-                            assert!(s.level().set_state(own, written, update_all()));
-                            assert_eq!(s.blocks[&own], written, "{name}");
-                        }
-                        // The tools that replace a block overwrite it with Create's own.
-                        assert!(s.level().replace_state(at, create, update_all()));
-                        assert_eq!(s.blocks[&at], create, "{name}");
+                    );
+                    for (text, _) in &alias_states {
+                        let theirs = s.state(text);
+                        assert_eq!(aliased(theirs), Some(*block), "{text}");
+                        // Create's state with the same values of Create's properties.
+                        let create = as_create(theirs).expect(text);
+                        let facts =
+                            |id| with_world(|w| w.table.get(id).map(|(b, i)| (b, *i))).flatten();
+                        let (ours, other) = (id(create).unwrap(), id(theirs).unwrap());
+                        assert_ne!(ours, other, "{text}");
+                        assert_eq!(facts(other), facts(ours), "{text}");
+                        assert_eq!(facts(other).map(|f| f.0), Some(*block), "{text}");
                     }
-                });
-            },
-        );
+                    // Placed, Create's state written there keeps the block, as its own.
+                    let at = [n as i32 * 2, 64, 0];
+                    let (theirs, create) = (alias_states[0].0, create_states[0].0);
+                    let (theirs, create) = (s.state(theirs), s.state(create));
+                    assert!(s.level().set_state(at, theirs, update_all()));
+                    // The engine holds what it holds for Create's own block: a state, if it keeps
+                    // any for that block (it keeps none for the plough).
+                    let engine_at = |p| with_world(|w| w.state_at(0, p)).flatten();
+                    let first = [at[0], 64, 5];
+                    assert!(s.level().set_state(first, create, update_all()));
+                    let keeps = engine_at(first).is_some();
+                    assert_eq!(engine_at(at), keeps.then(|| id(theirs)).flatten(), "{name}");
+                    if keeps {
+                        assert_eq!(engine_at(first), id(create));
+                    }
+                    // A state of Create's with other values of its properties (a block
+                    // with one state has none): the block stays, with those values.
+                    if create_states.len() > 1 {
+                        let written = s.state(create_states[create_states.len() - 1].0);
+                        assert!(s.level().set_state(at, written, update_all()));
+                        // Its own block, with Create's values of Create's properties.
+                        assert_eq!(aliased(s.blocks[&at]), Some(*block), "{name}");
+                        assert_eq!(as_create(s.blocks[&at]), Some(written), "{name}");
+                        // And over Create's own block, it is Create's as written.
+                        let own = [at[0] + 1, 64, 0];
+                        s.place(own, create_states[0].0);
+                        assert!(s.level().set_state(own, written, update_all()));
+                        assert_eq!(s.blocks[&own], written, "{name}");
+                    }
+                    // The tools that replace a block overwrite it with Create's own.
+                    assert!(s.level().replace_state(at, create, update_all()));
+                    assert_eq!(s.blocks[&at], create, "{name}");
+                }
+            });
+        });
     }
 
     #[test]
@@ -1337,11 +1434,24 @@ mod tests {
                 create_block: "create:deployer".into()
             })
         );
-        // This game has Create's states but not its kinetic block entity type.
+        // Nor the fluid tank: the pipes, the pump and the valve are a family, the tanks another.
         assert_eq!(
-            acts("mymod:copper_shaft", "create:shaft"),
-            Err(ActsAsError::NoCreate)
+            acts("mymod:copper_tank", "create:fluid_tank"),
+            Err(ActsAsError::Unsupported {
+                create_block: "create:fluid_tank".into()
+            })
         );
+        // This game has Create's states but not its kinetic block entity type: a block may act
+        // as each of these, so the type is what's missing.
+        let named = FLUID_BLOCKS.map(|(_, name, _)| name);
+        for name in ["shaft", "mechanical_press"].into_iter().chain(named) {
+            let create = format!("create:{name}");
+            assert_eq!(
+                acts("mymod:copper_block", &create),
+                Err(ActsAsError::NoCreate),
+                "{create}"
+            );
+        }
 
         // A block registered with its part, or one sharing its block entity type, can't act as
         // Create's: both would attach parts to the type.

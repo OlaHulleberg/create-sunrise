@@ -135,7 +135,7 @@ fn wrenched(
         return InteractionResult::Pass;
     }
     let facing = crate::glue::contraptions::create_info(lv.block(pos)).and_then(|(_, i)| i.facing);
-    if let Some(next) = turned(lv, pos, clicked) {
+    if let Some(next) = turned(lv, pos, block, clicked) {
         // IWrenchable.updateAfterWrenched fits the rotated state before switching it.
         let Ok(next) = lv
             .level
@@ -252,11 +252,13 @@ fn sound(lv: &mut ServerLevel<'_>, name: &str, pos: [i32; 3], volume: f32, pitch
     );
 }
 
-/// `IWrenchable.getRotatedBlockState`: the state at `pos` turned about the clicked face's axis,
-/// or None when it doesn't turn.
+/// `IWrenchable.getRotatedBlockState`: the state at `pos`, of `block` (Create's, or the one
+/// another mod's block acts as), turned about the clicked face's axis, or None when it doesn't
+/// turn.
 fn turned(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
+    block: Block,
     clicked: Dir,
 ) -> Option<crate::platform::BlockState> {
     let state = lv.block_state(pos)?;
@@ -276,8 +278,9 @@ fn turned(
     let facts = lv.host.block_states();
     // A `facing` that never points up is a horizontal one (HORIZONTAL_FACING).
     let horizontal = props.contains_key("facing") && state.with(&facts, "facing", "up").is_err();
-    let turned = if name == "create:mechanical_pump" {
-        // `PumpBlock.getRotatedBlockState`: a pump turns around, whichever face is clicked.
+    let turned = if block == Block::MechanicalPump {
+        // `PumpBlock.getRotatedBlockState`: a pump turns around, whichever face is clicked, and
+        // so does another mod's pump acting as Create's (a class extending `PumpBlock`).
         create_engine::wrench::reversed(&props)
     } else {
         create_engine::wrench::rotated(&props, horizontal, clicked)
@@ -328,9 +331,14 @@ mod tests {
                 with_test_world(world, || {
                     for (from, to) in BOGEYS.into_iter().flat_map(|[s, l]| [(s, l), (l, s)]) {
                         s.place([0, 64, 0], from);
+                        let block = if from.starts_with("create:small_bogey") {
+                            Block::SmallBogey
+                        } else {
+                            Block::LargeBogey
+                        };
                         for clicked in Dir::ALL {
                             let lv = s.level();
-                            let next = turned(&lv, [0, 64, 0], clicked).unwrap();
+                            let next = turned(&lv, [0, 64, 0], block, clicked).unwrap();
                             assert_eq!(lv.host.block_state_string(next).as_deref(), Some(to));
                         }
                     }
@@ -498,6 +506,59 @@ mod tests {
                     let answer = wrenched(&mut lv, AT, piston, Dir::Up);
                     assert!(matches!(answer, InteractionResult::Success));
                     assert_eq!(lv.block_state(AT), Some(south));
+                });
+            },
+        );
+    }
+
+    /// A pump's properties.
+    const PUMP: crate::glue::states::tests::Props = &[
+        ("facing", &["up", "down", "north", "south", "west", "east"]),
+        ("waterlogged", &["false", "true"]),
+    ];
+
+    fn copper_pump(r: &mut dyn crate::platform::Registrar) {
+        assert_eq!(
+            states::add_alias(r, "mymod:copper_pump", Block::MechanicalPump),
+            Ok(())
+        );
+    }
+
+    /// `PumpBlock.getRotatedBlockState`: the wrench turns a pump around whichever face is
+    /// clicked, and another mod's pump acting as Create's (a subclass) too, keeping its block and
+    /// its own properties.
+    #[test]
+    fn the_wrench_turns_a_pump_around_whichever_face_is_clicked_another_mod_s_too() {
+        use crate::glue::states::tests::every_state;
+        isolated_assembly(
+            "glue::items::wrench::tests::the_wrench_turns_a_pump_around_whichever_face_is_clicked_another_mod_s_too",
+            || {
+                let mut extra = every_state("create:mechanical_pump", PUMP, &[]);
+                extra.extend(every_state(
+                    "mymod:copper_pump",
+                    PUMP,
+                    &[("finish", "bare")],
+                ));
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, copper_pump);
+                with_test_world(world, || {
+                    for (pump, back) in [
+                        (
+                            "create:mechanical_pump[facing=north,waterlogged=false]",
+                            "create:mechanical_pump[facing=south,waterlogged=false]",
+                        ),
+                        (
+                            "mymod:copper_pump[facing=north,waterlogged=false,finish=bare]",
+                            "mymod:copper_pump[facing=south,waterlogged=false,finish=bare]",
+                        ),
+                    ] {
+                        let pos = [0, 64, 0];
+                        s.place(pos, pump);
+                        for clicked in Dir::ALL {
+                            let lv = s.level();
+                            let turned = turned(&lv, pos, Block::MechanicalPump, clicked);
+                            assert_eq!(turned, Some(s.state(back)), "{pump} on {clicked:?}");
+                        }
+                    }
                 });
             },
         );
