@@ -225,6 +225,13 @@ fn turned(
     let state = lv.block_state(pos)?;
     let text = lv.host.block_state_string(state)?;
     let (name, own) = states::split(&text);
+    if let Some(next) = name
+        .strip_prefix("create:")
+        .and_then(create_engine::wrench::next_bogey)
+    {
+        let next = lv.host.block_state_id(&format!("create:{next}"))?;
+        return super::super::trains::with_props(&*lv.host, next, &own);
+    }
     let props: BTreeMap<String, String> = own
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -246,4 +253,52 @@ fn turned(
         next = next.with(&facts, k, v).ok()?;
     }
     Some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_wrenched_bogey_changes_size_and_keeps_its_axis() {
+        const BOGEYS: [[&str; 2]; 4] = [
+            [
+                "create:small_bogey[axis=x,waterlogged=false]",
+                "create:large_bogey[axis=x,waterlogged=false]",
+            ],
+            [
+                "create:small_bogey[axis=x,waterlogged=true]",
+                "create:large_bogey[axis=x,waterlogged=true]",
+            ],
+            [
+                "create:small_bogey[axis=z,waterlogged=false]",
+                "create:large_bogey[axis=z,waterlogged=false]",
+            ],
+            [
+                "create:small_bogey[axis=z,waterlogged=true]",
+                "create:large_bogey[axis=z,waterlogged=true]",
+            ],
+        ];
+        isolated_assembly(
+            "glue::items::wrench::tests::a_wrenched_bogey_changes_size_and_keeps_its_axis",
+            || {
+                let extra: Vec<_> = (0..4)
+                    .flat_map(|i| BOGEYS[i].map(|b| (b, i as u16)))
+                    .collect();
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    for (from, to) in BOGEYS.into_iter().flat_map(|[s, l]| [(s, l), (l, s)]) {
+                        s.place([0, 64, 0], from);
+                        for clicked in Dir::ALL {
+                            let lv = s.level();
+                            let next = turned(&lv, [0, 64, 0], clicked).unwrap();
+                            assert_eq!(lv.host.block_state_string(next).as_deref(), Some(to));
+                        }
+                    }
+                });
+            },
+        );
+    }
 }

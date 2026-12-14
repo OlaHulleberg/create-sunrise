@@ -31,7 +31,10 @@ impl Occupancy {
                 .points
                 .iter()
                 .map(|p| net.section(p.edge, p.position))
-                .chain(t.train.reserved.iter().copied());
+                .chain(t.train.reserved.iter().filter_map(|p| {
+                    let (b, side) = net.signal_side(*p)?;
+                    Some(net.beyond(b, side))
+                }));
             for k in sections {
                 let Some(s) = self.slots.get_mut(k) else {
                     continue;
@@ -136,9 +139,16 @@ pub struct SignalBlock {
 
 impl Railway {
     /// A signal block placed or changed: a new one or a new type builds the graph again; power
-    /// only turns its side red or back (`updateBlockEntityPower`).
+    /// only turns its side red or back (`updateBlockEntityPower`). A signal on the graph keeps
+    /// its side's type whatever its block says (`SignalBlockEntity.tick`).
     pub fn add_signal(&mut self, pos: Place, kind: SignalType, powered: bool) {
-        let block = SignalBlock { kind, powered };
+        let mut block = SignalBlock { kind, powered };
+        if let Some(old) = self.signals.get(&pos).filter(|s| s.kind != kind) {
+            self.signal_types_changed.push(pos);
+            if self.net.signal_side(pos).is_some() {
+                block.kind = old.kind;
+            }
+        }
         match self.signals.insert(pos, block) {
             Some(old) if old == block => {}
             Some(old) if old.kind == kind => {
@@ -146,6 +156,34 @@ impl Railway {
                 self.signals_dirty = true;
             }
             _ => self.dirty = true,
+        }
+    }
+
+    /// `SignalBoundary.cycleSignalType`: the side of the signal at `pos` changes between entry
+    /// and cross signal, all its blocks with it. Its new type, None off the graph.
+    pub fn cycle_signal_type(&mut self, pos: Place) -> Option<SignalType> {
+        let (b, side) = self.net.signal_side(pos)?;
+        let kind = match self.net.signals[b].types[side] {
+            SignalType::Entry => SignalType::Cross,
+            SignalType::Cross => SignalType::Entry,
+        };
+        self.net.set_signal_type(b, side, kind);
+        self.follow_signal_types();
+        self.signals_dirty = true;
+        Some(kind)
+    }
+
+    /// `SignalBlockEntity.tick`: each signal takes its side's type (`getTypeFor`).
+    pub(super) fn follow_signal_types(&mut self) {
+        for b in &self.net.signals {
+            for (blocks, kind) in b.blocks.iter().zip(b.types) {
+                for p in blocks {
+                    if let Some(s) = self.signals.get_mut(p).filter(|s| s.kind != kind) {
+                        s.kind = kind;
+                        self.signal_types_changed.push(*p);
+                    }
+                }
+            }
         }
     }
 
@@ -186,6 +224,7 @@ impl Railway {
     /// yellow). The blocks whose light changed are kept for clients.
     pub(super) fn tick_signal_states(&mut self) {
         let net = &self.net;
+        let mut changed = false;
         for b in 0..net.signals.len() {
             for side in 0..2 {
                 let boundary = &net.signals[b];
@@ -219,6 +258,7 @@ impl Railway {
                         SignalState::Yellow
                     }
                 };
+                changed |= self.states[b][side] != state;
                 self.states[b][side] = state;
                 for &p in &boundary.blocks[side] {
                     if self.lights.insert(p, state) != Some(state) {
@@ -226,6 +266,15 @@ impl Railway {
                     }
                 }
             }
+        }
+        // A cross signal reads states set after its own: it looks again next tick.
+        if changed
+            && net
+                .signals
+                .iter()
+                .any(|b| b.chain.iter().any(|c| !c.is_empty()))
+        {
+            self.signals_dirty = true;
         }
     }
 }
@@ -447,6 +496,186 @@ mod tests {
         }
     }
 
+    fn curves() -> impl Iterator<Item = (usize, &'static Curves)> + Clone {
+        static NONE: std::sync::LazyLock<Curves> = std::sync::LazyLock::new(Curves::default);
+        std::iter::once((0, &*NONE))
+    }
+
+    #[test]
+    fn a_signal_switched_to_a_cross_signal_holds_the_next_train() {
+        let mut r = straight(300);
+        for x in [100, 150, 200] {
+            r.add_signal(at([x, 64, 1]), SignalType::Entry, false);
+        }
+        r.add_station(at([280, 64, 1]));
+        let signal = at([100, 64, 1]);
+        assert_eq!(r.cycle_signal_type(signal), None, "not on the graph yet");
+        r.ensure(curves());
+        let a = assemble(&mut r, &[[10, 64, 0]], [1.0, 0.0, 0.0]);
+        assemble(&mut r, &[[175, 64, 0]], [1.0, 0.0, 0.0]);
+        assert_eq!(r.cycle_signal_type(signal), Some(SignalType::Cross));
+        assert_eq!(r.signals[&signal].kind, SignalType::Cross);
+        assert_eq!(r.signal_types_changed, [signal]);
+        let station = r.station_index(at([280, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        let mut run = |r: &mut Railway| {
+            for _ in 0..1500 {
+                r.tick(&mut events);
+            }
+            r.trains[a].train.points[0].at(&r.net.graph)[0]
+        };
+        let x = run(&mut r);
+        assert!(x > 99.0 && x < 100.5, "waits at the cross signal: {x}");
+        assert_eq!(r.cycle_signal_type(signal), Some(SignalType::Entry));
+        let x = run(&mut r);
+        assert!(x > 149.0 && x < 150.5, "goes on to the next signal: {x}");
+    }
+
+    #[test]
+    fn every_signal_of_a_side_has_the_sides_type() {
+        let mut r = straight(40);
+        let (first, joins) = (at([10, 64, 1]), at([9, 64, 1]));
+        r.add_signal(first, SignalType::Entry, false);
+        r.ensure(curves());
+        r.cycle_signal_type(first);
+        // A second signal picks the same track: it becomes a cross signal too.
+        r.set_target(
+            joins,
+            Some(crate::network::Target {
+                track: [10, 64, 0],
+                front: r.net.bound[&first].front,
+                bezier: None,
+            }),
+        );
+        r.add_signal(joins, SignalType::Entry, false);
+        r.signal_types_changed.clear();
+        r.ensure(curves());
+        assert_eq!(r.net.signals.len(), 1);
+        assert_eq!(r.signals[&joins].kind, SignalType::Cross);
+        assert_eq!(r.signal_types_changed, [joins]);
+        r.signal_types_changed.clear();
+        assert_eq!(r.cycle_signal_type(joins), Some(SignalType::Entry));
+        assert_eq!(r.signals[&first].kind, SignalType::Entry);
+        assert_eq!(r.signal_types_changed.len(), 2);
+        // A block that says otherwise is put right.
+        r.signal_types_changed.clear();
+        r.add_signal(first, SignalType::Cross, false);
+        assert_eq!(r.signals[&first].kind, SignalType::Entry);
+        assert_eq!(r.signal_types_changed, [first]);
+    }
+
+    #[test]
+    fn a_train_holds_its_way_out_until_it_gets_there() {
+        let mut r = straight(400);
+        r.add_signal(at([30, 64, 1]), SignalType::Cross, false);
+        r.add_signal(at([250, 64, 1]), SignalType::Entry, false);
+        r.add_station(at([380, 64, 1]));
+        r.ensure(curves());
+        let a = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        let station = r.station_index(at([380, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        let mut inside = 0;
+        loop {
+            r.tick(&mut events);
+            let x = r.trains[a].train.points[0].at(&r.net.graph)[0];
+            if x > 251.0 {
+                break;
+            }
+            if x > 31.0 {
+                inside += 1;
+                // Track laid elsewhere builds the graph again.
+                if inside == 5 {
+                    r.set_track(at([0, 64, 50]), TrackShape::Xo);
+                    assert!(r.ensure(curves()));
+                }
+                let (b, side) = r.net.signal_side(at([250, 64, 1])).unwrap();
+                r.occupancy.fill(&r.net, &r.trains);
+                assert!(
+                    r.occupancy.occupied_unless(r.net.beyond(b, side), u32::MAX),
+                    "the section past the exit is held at x = {x}"
+                );
+            }
+        }
+        assert!(inside > 5);
+        assert!(r.trains[a].train.reserved.is_empty(), "entered");
+    }
+
+    #[test]
+    fn redstone_on_a_chain_frees_what_the_train_held() {
+        let mut r = straight(400);
+        r.add_signal(at([100, 64, 1]), SignalType::Cross, false);
+        r.add_signal(at([250, 64, 1]), SignalType::Entry, false);
+        r.add_station(at([380, 64, 1]));
+        r.ensure(curves());
+        let a = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        let station = r.station_index(at([380, 64, 1])).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        while r.trains[a].train.reserved.is_empty() {
+            r.tick(&mut events);
+        }
+        assert!(r.trains[a].train.points[0].at(&r.net.graph)[0] < 100.0);
+        r.add_signal(at([250, 64, 1]), SignalType::Entry, true);
+        r.tick(&mut events);
+        assert!(r.trains[a].train.reserved.is_empty());
+    }
+
+    #[test]
+    fn a_cross_signal_looks_only_where_a_train_can_go() {
+        // Branches from the east and the south join into the west, signals both ways on each.
+        let mut r = l_shape();
+        let mut t = HashMap::new();
+        line(&mut t, [3, 64, 0], [1, 0, 0], 38, TrackShape::Xo);
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        for p in [
+            [10, 64, -1],
+            [10, 64, 1],
+            [11, 64, 20],
+            [9, 64, 20],
+            [-10, 64, -1],
+            [-10, 64, 1],
+        ] {
+            r.add_signal(at(p), SignalType::Entry, false);
+        }
+        r.ensure(std::iter::once((0, &l_curves())));
+        assert_eq!(r.net.signals.len(), 3);
+        let east = at([10, 64, -1]);
+        r.cycle_signal_type(east);
+        let (b, side) = r.net.signal_side(east).unwrap();
+        let west = r.net.signal_side(at([-10, 64, -1])).unwrap();
+        assert_eq!(r.net.signals[b].chain[side], [west]);
+    }
+
+    #[test]
+    fn a_cross_signal_follows_its_chain_without_trains() {
+        let mut r = straight(40);
+        let (cross, exit) = (at([10, 64, 1]), at([20, 64, 1]));
+        r.add_signal(cross, SignalType::Cross, false);
+        r.add_signal(exit, SignalType::Entry, false);
+        let mut events = Vec::new();
+        let mut settle = |r: &mut Railway| {
+            r.ensure(curves());
+            let mut ticks = 0;
+            while !r.idle(curves()) {
+                r.tick(&mut events);
+                r.lights_changed.clear();
+                r.signal_types_changed.clear();
+                ticks += 1;
+                assert!(ticks < 10, "settles");
+            }
+        };
+        settle(&mut r);
+        assert_eq!(r.lights[&cross], SignalState::Green);
+        r.add_signal(exit, SignalType::Entry, true);
+        settle(&mut r);
+        assert_eq!(r.lights[&exit], SignalState::Red);
+        assert_eq!(r.lights[&cross], SignalState::Red);
+    }
+
     #[test]
     fn a_train_reserves_the_section_it_is_about_to_enter() {
         // Two branches join at x = 3 into the west straight: one along x from the east, the
@@ -499,5 +728,109 @@ mod tests {
             front[2] > 20.5 && front[2] < 22.0,
             "the second waits at its signal: {front:?}"
         );
+    }
+
+    /// The exit signal stands on an edge a block long, which a train at full speed may cross
+    /// between two ticks.
+    #[test]
+    fn a_fast_train_lets_go_of_a_signal_on_a_short_edge() {
+        let (cross, exit, dest) = (at([300, 64, 1]), at([415, 65, 1]), at([580, 65, 1]));
+        for start in 0..10 {
+            let mut r = Railway::default();
+            let mut t = HashMap::new();
+            line(&mut t, [0, 64, 0], [1, 0, 0], 399, TrackShape::Xo);
+            line(&mut t, [415, 65, 0], [1, 0, 0], 185, TrackShape::Xo);
+            let mut c = Curves::default();
+            c.add(crate::track_curves::Saved {
+                from: [398, 64, 0],
+                to: [415, 65, 0],
+                starts: [[399.0, 64.0, 0.5], [415.0, 65.0, 0.5]],
+                axes: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+            });
+            for (p, s) in t {
+                r.set_track(at(p), s);
+            }
+            r.add_signal(cross, SignalType::Cross, false);
+            r.add_signal(exit, SignalType::Entry, false);
+            r.add_station(dest);
+            r.ensure(std::iter::once((0, &c)));
+            let a = assemble(&mut r, &[[10 + start, 64, 0]], [1.0, 0.0, 0.0]);
+            let station = r.station_index(dest).unwrap();
+            assert!(r.navigate(a, &[station]));
+            let mut events = Vec::new();
+            let mut held = false;
+            while r.trains[a].train.points[0].at(&r.net.graph)[0] < 420.0 {
+                r.tick(&mut events);
+                held |= !r.trains[a].train.reserved.is_empty();
+            }
+            assert!(held);
+            assert!(r.trains[a].train.reserved.is_empty(), "from {start}");
+        }
+    }
+
+    #[test]
+    fn a_train_on_a_new_route_lets_go_of_the_old_exit() {
+        let mut r = l_shape();
+        let mut t = HashMap::new();
+        line(&mut t, [3, 64, 0], [1, 0, 0], 80, TrackShape::Xo);
+        line(&mut t, [10, 64, 51], [0, 0, 1], 60, TrackShape::Zo);
+        for (p, s) in t {
+            r.set_track(at(p), s);
+        }
+        let (cross, east, dest) = (at([-25, 64, 1]), at([30, 64, 1]), at([70, 64, 1]));
+        r.add_signal(cross, SignalType::Cross, false);
+        r.add_signal(east, SignalType::Entry, false);
+        r.add_signal(at([9, 64, 20]), SignalType::Entry, false);
+        r.add_station(dest);
+        let c = l_curves();
+        r.ensure(std::iter::once((0, &c)));
+        let a = assemble(&mut r, &[[-35, 64, 0]], [1.0, 0.0, 0.0]);
+        let station = r.station_index(dest).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        while r.trains[a].train.points[0].at(&r.net.graph)[0] < -15.0 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.trains[a].train.reserved, [east]);
+        // The same route after a rebuild keeps it, the station moved to the branch doesn't.
+        r.set_track(at([200, 64, 200]), TrackShape::Xo);
+        assert!(r.ensure(std::iter::once((0, &c))));
+        assert_eq!(r.trains[a].train.reserved, [east]);
+        r.set_target(
+            dest,
+            Some(crate::network::Target {
+                track: [10, 64, 100],
+                front: false,
+                bezier: None,
+            }),
+        );
+        r.ensure(std::iter::once((0, &c)));
+        assert!(r.trains[a].train.nav.is_some());
+        assert!(r.trains[a].train.reserved.is_empty());
+    }
+
+    #[test]
+    fn a_new_trip_lets_go_of_what_the_last_one_held() {
+        let mut r = straight(400);
+        let exit = at([250, 64, 1]);
+        r.add_signal(at([100, 64, 1]), SignalType::Cross, false);
+        r.add_signal(exit, SignalType::Entry, false);
+        let (far, near) = (at([380, 64, 1]), at([200, 64, 1]));
+        r.add_station(far);
+        r.add_station(near);
+        r.ensure(curves());
+        let a = assemble(&mut r, &[[20, 64, 0]], [1.0, 0.0, 0.0]);
+        let station = r.station_index(far).unwrap();
+        assert!(r.navigate(a, &[station]));
+        let mut events = Vec::new();
+        while r.trains[a].train.points[0].at(&r.net.graph)[0] < 120.0 {
+            r.tick(&mut events);
+        }
+        assert_eq!(r.trains[a].train.reserved, [exit]);
+        let station = r.station_index(near).unwrap();
+        assert!(r.navigate(a, &[station]));
+        assert!(r.trains[a].train.reserved.is_empty());
     }
 }

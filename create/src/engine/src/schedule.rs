@@ -934,7 +934,7 @@ impl Runtime {
                         1
                     };
                     let looked = *time % LAZY == 0;
-                    let met = looked && op.test(measure, threshold * unit);
+                    let met = looked && op.test(measure, threshold.wrapping_mul(unit));
                     if !met {
                         *time = if looked { 1 } else { time.wrapping_add(1) };
                     }

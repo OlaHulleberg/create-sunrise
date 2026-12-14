@@ -407,7 +407,7 @@ impl Train {
         let mut waiting: Option<f64> = None;
         let mut tracking: Option<f64> = None;
         let mut chain: Vec<(usize, usize)> = Vec::new();
-        self.reserved.clear();
+        let mut forced_chain = false;
         let (mut edge, mut base, mut cursor) = (lead.edge, -lead.position, 0);
         let limit = nav.distance + 50.0;
         let mut first = true;
@@ -425,13 +425,14 @@ impl Train {
                         let side = side_of(edge);
                         let entering = net.beyond(b, side);
                         let cross = net.signals[b].types[side] == SignalType::Cross;
-                        let occupied = !manual
-                            && (occ.forced_red(b, side) || occ.occupied_unless(entering, me));
+                        let forced = !manual && occ.forced_red(b, side);
+                        let occupied = forced || !manual && occ.occupied_unless(entering, me);
+                        forced_chain |= forced && (cross || tracking.is_some());
                         match tracking {
                             None => {
                                 if cross {
                                     tracking = Some(d);
-                                    chain.push((entering, b));
+                                    chain.push((b, side));
                                 }
                                 if occupied {
                                     waiting = Some(d);
@@ -448,7 +449,7 @@ impl Train {
                                 }
                             }
                             Some(start) => {
-                                chain.push((entering, b));
+                                chain.push((b, side));
                                 if occupied {
                                     waiting = Some(start);
                                     if !cross {
@@ -458,7 +459,7 @@ impl Train {
                                 if !cross {
                                     if d < waiting.unwrap_or(f64::MAX) + 0.25 {
                                         tracking = None;
-                                        self.reserve_chain(occ, &mut chain);
+                                        self.reserve_chain(net, occ, &mut chain);
                                     } else {
                                         break 'walk;
                                     }
@@ -502,7 +503,11 @@ impl Train {
             first = false;
         }
         if tracking.is_some() && waiting.is_none() {
-            self.reserve_chain(occ, &mut chain);
+            self.reserve_chain(net, occ, &mut chain);
+        }
+        // `currentSignalResolved`.
+        if forced_chain && waiting.is_some() {
+            self.reserved.clear();
         }
         Scouted {
             signal: waiting,
@@ -511,11 +516,65 @@ impl Train {
     }
 
     /// `reserveChain`: the train holds the chain's sections, each reserved through its signal.
-    fn reserve_chain(&mut self, occ: &mut Occupancy, chain: &mut Vec<(usize, usize)>) {
-        for (section, b) in chain.drain(..) {
-            self.reserved.push(section);
-            occ.reserve(section, b);
+    fn reserve_chain(
+        &mut self,
+        net: &Network,
+        occ: &mut Occupancy,
+        chain: &mut Vec<(usize, usize)>,
+    ) {
+        for (b, side) in chain.drain(..) {
+            if let Some(&p) = net.signals[b].blocks[side].first()
+                && !self.reserved.contains(&p)
+            {
+                self.reserved.push(p);
+            }
+            occ.reserve(net.beyond(b, side), b);
         }
+    }
+
+    /// Takes back those of `held` whose signal is still on the way to its station.
+    pub(super) fn hold_on_route(&mut self, net: &Network, held: Vec<Place>) {
+        let Some(nav) = self.nav.as_ref().filter(|_| !held.is_empty()) else {
+            return;
+        };
+        let g = &net.graph;
+        let lead = self.leading(g, !nav.behind);
+        let (mut edge, mut base, mut cursor) = (lead.edge, -lead.position, 0);
+        let mut ahead = Vec::new();
+        loop {
+            for &(pos, mark) in &net.marks[edge] {
+                let d = base + pos;
+                if let Mark::Signal(b) = mark
+                    && d > 0.0
+                    && d <= nav.distance
+                {
+                    ahead.push((b, side_of(edge)));
+                }
+            }
+            base += g.length(edge);
+            if base > nav.distance {
+                break;
+            }
+            let mut onward = g.onward_iter(edge);
+            let Some(first) = onward.next() else {
+                break;
+            };
+            let chosen = nav.path.get(cursor).copied();
+            edge = match onward.next() {
+                None => first,
+                Some(second) => {
+                    let found = [first, second]
+                        .into_iter()
+                        .chain(onward)
+                        .find(|c| Some(*c) == chosen);
+                    cursor += usize::from(found.is_some());
+                    found.unwrap_or(first)
+                }
+            };
+        }
+        self.reserved = held;
+        self.reserved
+            .retain(|p| net.signal_side(*p).is_some_and(|s| ahead.contains(&s)));
     }
 
     /// `Navigation.findPathTo`: searched ahead of its front and behind its back (not back
@@ -569,6 +628,7 @@ impl Train {
     /// `startNavigation`.
     pub fn start(&mut self, net: &Network, found: Found) {
         self.manual = None;
+        self.reserved.clear();
         self.nav = Some(Nav {
             station: net.stations[found.station].0,
             distance: found.distance.abs(),
@@ -991,7 +1051,7 @@ mod tests {
         r.trains[a].conductors = vec![[true, false]];
         assert!(r.navigate(a, &[front]));
         r.trains[a].runtime.started();
-        r.trains[a].train.reserved.push(0);
+        r.trains[a].train.reserved.push(at([0, 64, 0]));
         // A conductor at the other end does not keep a forward trip alive.
         r.trains[a].conductors = vec![[false, true]];
         let mut events = Vec::new();

@@ -151,6 +151,16 @@ pub fn reversed(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     out
 }
 
+/// `AbstractBogeyBlock.getRotatedBlockState`: a bogey becomes the next of `BOGEYS` (`name`
+/// without its namespace) whichever face is clicked, keeping `propertiesToCopy`.
+pub fn next_bogey(name: &str) -> Option<&'static str> {
+    match name {
+        "small_bogey" => Some("large_bogey"),
+        "large_bogey" => Some("small_bogey"),
+        _ => None,
+    }
+}
+
 const ALONG_FIRST: &str = "axis_along_first";
 
 /// The palette's stone types (`AllPaletteStoneTypes`), whose cut, polished, brick, layered and

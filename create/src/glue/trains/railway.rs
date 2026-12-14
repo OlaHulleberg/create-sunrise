@@ -99,6 +99,23 @@ impl Subsystem for Trains {
         SENT.with_borrow_mut(std::collections::HashMap::clear);
     }
 
+    fn wrench_used(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        player: PlayerRef,
+        pos: [i32; 3],
+        block: Block,
+        _clicked: create_engine::kinetics::Dir,
+        _point: [f64; 3],
+        sneaking: bool,
+    ) -> bool {
+        let taken = block == Block::TrackSignal && !sneaking;
+        if taken {
+            super::signal::wrenched(lv, player, pos);
+        }
+        taken
+    }
+
     /// A rider getting off a carriage's seat is let off where Create lets them off.
     fn entity_mount(
         &self,
@@ -731,6 +748,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut events = EVENTS.take();
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
+    let mut signal_types = Vec::new();
     let (due, fresh, left, lights) = with_world(|w| {
         if w.ensure_railway() || !w.railway.trains.is_empty() {
             railway_data::mark_unsaved();
@@ -746,6 +764,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             w.dims[p.dim].analog_checks.push(p.pos);
         }
         observed.append(&mut w.railway.observer_changes);
+        signal_types = std::mem::take(&mut w.railway.signal_types_changed);
         let r = &w.railway;
         // Each train goes to the players of every level it is in.
         let mut due: Vec<(usize, u32)> = Vec::new();
@@ -801,6 +820,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         && left.is_empty()
         && lights.is_empty()
         && crashes.is_empty()
+        && signal_types.is_empty()
     {
         return;
     }
@@ -830,6 +850,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             send_train_clear(&mut at, id);
         }
         tracks::lights_changed(&mut at, &lights);
+        super::signal::set_types(&mut at, &signal_types);
         for c in crashes.iter().filter(|c| c.dim == dim) {
             crashed(&mut at, c);
         }
@@ -944,8 +965,16 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                         })
                         .sum()
                 }
-                // Carriages carry no fluid here (tanks keep only their block when moved).
-                Condition::FluidThreshold { .. } => 0,
+                Condition::FluidThreshold { item, .. } => {
+                    let filter = (!item.is_empty())
+                        .then(|| crate::glue::items::filter_screen::stack_of(&*lv.host, item))
+                        .flatten()
+                        .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
+                    super::cargo::fluids(dim, id, cars)
+                        .into_iter()
+                        .filter(|(f, _)| filter.as_ref().is_none_or(|k| k.test_fluid(*f)))
+                        .fold(0i32, |n, (_, amount)| n.wrapping_add(amount as i32))
+                }
                 Condition::RedstoneLink { freq, .. } => {
                     let name = |b: &Vec<u8>| {
                         if b.is_empty() {
@@ -1144,6 +1173,106 @@ mod tests {
                 (3, "minecraft:oak_planks".to_owned()),
                 (7, "minecraft:stone".to_owned())
             ]
+        );
+    }
+
+    #[test]
+    fn a_fluid_condition_reads_every_tank_of_the_train() {
+        use super::super::cargo;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::glue::contraptions::actors;
+        use crate::glue::world::{with_test_world, with_world};
+        use crate::platform::{Compound, Identifier, ItemStack, Tag};
+        use create_engine::network::Place;
+        use create_engine::schedule::{Condition, Entry, Op, Schedule, State};
+        use create_engine::tank::{Codes, Fluid};
+        use create_engine::track::TrackShape;
+        use create_engine::trains::{Train, TrainOnTrack};
+
+        isolated_assembly(
+            "glue::trains::railway::tests::a_fluid_condition_reads_every_tank_of_the_train",
+            || {
+                let (mut s, mut world) = TestServer::with_extra_states(&[], &[], |_| {});
+                let buckets = ["minecraft:water_bucket", "minecraft:lava_bucket"]
+                    .map(|b| Identifier::parse(b).unwrap());
+                let held = |id: &Identifier| {
+                    let key = (&s as &dyn crate::platform::Host).item_key(id).unwrap();
+                    Tag::Compound(ItemStack::of(key).to_nbt(&s).unwrap())
+                        .to_network_bytes()
+                        .unwrap()
+                };
+                let items = [Vec::new(), held(&buckets[0]), held(&buckets[1])];
+                for x in 0..9 {
+                    let pos = [x, 64, 0];
+                    world
+                        .railway
+                        .set_track(Place { dim: 0, pos }, TrackShape::Xo);
+                }
+                world.ensure_railway();
+                let on = [4, 64, 0];
+                let train = Train::on_bogeys(
+                    &world.railway.net,
+                    &[Place { dim: 0, pos: on }],
+                    [1.0, 0.0, 0.0],
+                )
+                .unwrap();
+                let mut train = TrainOnTrack::new(3, train);
+                train.cars = vec![Vec::new(); 2];
+                train.schedule = Some(Schedule {
+                    entries: vec![Entry::station(
+                        "A",
+                        items
+                            .into_iter()
+                            .map(|item| {
+                                vec![Condition::FluidThreshold {
+                                    op: Op::Greater,
+                                    threshold: 4,
+                                    item,
+                                }]
+                            })
+                            .collect(),
+                    )],
+                    cyclic: true,
+                    saved_progress: 0,
+                });
+                train.runtime.state = State::PostTransit;
+                train.runtime.progress = vec![(0, 0); 3];
+                world.railway.trains.push(train);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let carried = [
+                        (0, Fluid::Water, 3000),
+                        (1, Fluid::Water, 1500),
+                        (1, Fluid::Lava, 250),
+                    ];
+                    for car in 0..2 {
+                        let tanks = carried
+                            .iter()
+                            .filter(|c| c.0 == car)
+                            .enumerate()
+                            .map(|(i, &(_, fluid, amount))| {
+                                let code = Codes::default().code(Some(fluid));
+                                let tank = Tag::IntArray(vec![1, 1, 1, code, amount]);
+                                let held = Compound::from([("tank".into(), tank)]);
+                                Tag::Compound(Compound::from([
+                                    ("pos".into(), Tag::IntArray(vec![0, i as i32, 0])),
+                                    ("items".into(), Tag::List(Vec::new())),
+                                    ("held".into(), Tag::Compound(held)),
+                                ]))
+                            })
+                            .collect();
+                        actors::storage_from_nbt(&lv, cargo::key(3, car), Some(&Tag::List(tanks)));
+                    }
+                    let probes = probe_schedules(&mut lv);
+                    assert_eq!(
+                        probes[0].1.measures,
+                        [((0, 0), 4750), ((1, 0), 4500), ((2, 0), 250)],
+                        "any fluid, water, lava"
+                    );
+                    with_world(|w| w.railway.trains.clear());
+                });
+            },
         );
     }
 }

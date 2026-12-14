@@ -164,6 +164,13 @@ pub fn stacks(dim: usize, train: u32, cars: usize) -> Vec<ItemStack> {
         .collect()
 }
 
+/// What every tank of the train's carriages holds, in millibuckets (`storage.getFluids`).
+pub fn fluids(dim: usize, train: u32, cars: usize) -> Vec<(create_engine::tank::Fluid, u32)> {
+    (0..cars)
+        .flat_map(|c| actors::storage_fluids(dim, key(train, c)))
+        .collect()
+}
+
 /// The train's cargo as its save keeps it: each carriage's (`Car`) storage (`Storage`), and
 /// the glue and contraption controls it carries (`Extras`).
 pub fn to_nbt(lv: &ServerLevel<'_>, train: u32, cars: usize) -> Option<Tag> {

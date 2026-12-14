@@ -61,6 +61,8 @@ pub struct Railway {
     pub states: Vec<[SignalState; 2]>,
     pub lights: HashMap<Place, SignalState>,
     pub lights_changed: Vec<(Place, Option<SignalState>)>,
+    /// Signal blocks whose `type` may no longer be their side's, for the glue to set.
+    pub signal_types_changed: Vec<Place>,
     /// Trains that met this tick (`collideWithOtherTrains`), for the glue's blast and awards.
     pub crashes: Vec<Crash>,
     /// Track observers as the world has them, the observers each train stands over as of its
@@ -176,8 +178,10 @@ impl Railway {
         }
         let mut stations: Vec<Place> = self.stations.keys().copied().collect();
         stations.sort_unstable();
-        let signals: Vec<(Place, SignalType)> =
+        let mut signals: Vec<(Place, SignalType)> =
             self.signals.iter().map(|(p, s)| (*p, s.kind)).collect();
+        // A side keeps its type when another signal joins it (`blockEntityAdded`).
+        signals.sort_unstable_by_key(|(p, _)| (self.net.signal_side(*p).is_none(), *p));
         self.net = Network::build_world(
             &self.tracks,
             curves.clone(),
@@ -199,6 +203,7 @@ impl Railway {
             self.curves_seen[dim] = c.revision;
         }
         self.states = vec![[SignalState::Invalid; 2]; self.net.signals.len()];
+        self.follow_signal_types();
         self.refresh_forced();
         self.occupancy.fill(&self.net, &[]);
         for i in 0..self.trains.len() {
@@ -212,7 +217,10 @@ impl Railway {
             }
             if let Some(station) = self.trains[i].train.nav.as_ref().map(|n| n.station) {
                 let target: Vec<usize> = self.station_index(station).into_iter().collect();
-                if !self.navigate(i, &target) {
+                let reserved = std::mem::take(&mut self.trains[i].train.reserved);
+                if self.navigate(i, &target) {
+                    self.trains[i].train.hold_on_route(&self.net, reserved);
+                } else {
                     self.trains[i].train.nav = None;
                     self.trains[i].runtime.interrupted();
                 }
@@ -253,6 +261,7 @@ impl Railway {
             && !self.signals_dirty
             && !self.observers_active
             && self.lights_changed.is_empty()
+            && self.signal_types_changed.is_empty()
             && self.observer_changes.is_empty()
             && (self.signals.is_empty() || (!self.dirty && !self.curves_changed(curves)))
     }

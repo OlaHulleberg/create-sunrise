@@ -237,6 +237,8 @@ pub struct Network {
     pub curve_edges: HashMap<(Place, [i32; 3]), usize>,
     /// Signal boundaries (`SignalBoundary`), each where its track block's centre is.
     pub signals: Vec<Boundary>,
+    /// Each bound signal block's boundary and side.
+    signal_sides: HashMap<Place, (usize, usize)>,
     /// Track observers bound to the graph: their block and where on the piece's even edge.
     pub observers: Vec<(Place, Location)>,
     /// Per edge, what stands on it, by how far along it.
@@ -505,9 +507,7 @@ impl Network {
             net.stations.push((pos, loc));
             net.mark(loc, Mark::Station(i));
         }
-        let mut signals: Vec<(Place, SignalType)> = signals.to_vec();
-        signals.sort_unstable_by_key(|s| s.0);
-        for &(pos, kind) in &signals {
+        for &(pos, kind) in signals {
             let own = targets.get(&pos).copied();
             let Some((target, loc)) = net.bind(tracks, pos, own, PointKind::Signal) else {
                 continue;
@@ -536,6 +536,7 @@ impl Network {
                 boundary.types[side] = kind;
             }
             boundary.blocks[side].push(pos);
+            net.signal_sides.insert(pos, (b, side));
         }
         for m in &mut net.marks {
             m.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -908,31 +909,68 @@ impl Network {
         }
     }
 
-    /// `SignalPropagator.collectChainedSignals` for every cross signal side: the boundaries a
-    /// train leaves the section beyond it by (and the side it passes them from), once per build.
+    /// The boundary the signal block at `pos` stands on, and its side; None off the graph.
+    pub fn signal_side(&self, pos: Place) -> Option<(usize, usize)> {
+        self.signal_sides.get(&pos).copied()
+    }
+
+    /// `SignalBoundary.types.set`: the side's type, and the chain it looks down.
+    pub fn set_signal_type(&mut self, b: usize, side: usize, kind: SignalType) {
+        self.signals[b].types[side] = kind;
+        self.signals[b].chain[side] = match kind {
+            SignalType::Entry => Vec::new(),
+            SignalType::Cross => self.chained_signals(b, side),
+        };
+    }
+
     fn chains(&mut self) {
         for b in 0..self.signals.len() {
             for side in 0..2 {
-                if self.signals[b].types[side] != SignalType::Cross
-                    || self.signals[b].blocks[side].is_empty()
-                {
-                    continue;
+                if !self.signals[b].blocks[side].is_empty() {
+                    self.set_signal_type(b, side, self.signals[b].types[side]);
                 }
-                let inside = self.beyond(b, side);
-                let mut chain = Vec::new();
-                for o in 0..self.signals.len() {
-                    for k in 0..2 {
-                        if (o, k) == (b, 1 - side) {
-                            continue;
-                        }
-                        if self.beyond(o, 1 - k) == inside && self.beyond(o, k) != inside {
-                            chain.push((o, k));
-                        }
-                    }
-                }
-                self.signals[b].chain[side] = chain;
             }
         }
+    }
+
+    /// `SignalPropagator.collectChainedSignals`: the first boundary on each way a train may take
+    /// (`canTravelTo`) past boundary `b` from `side`, and the side it passes it from.
+    fn chained_signals(&self, b: usize, side: usize) -> Vec<(usize, usize)> {
+        let first_signal = |edge: usize, from: f64| {
+            self.marks[edge].iter().find_map(|&(pos, mark)| match mark {
+                Mark::Signal(o) if pos > from => Some((o, side_of(edge))),
+                _ => None,
+            })
+        };
+        let at = self.signals[b].at;
+        let (edge, position) = if side == 0 {
+            (at.edge, at.position)
+        } else {
+            (
+                Graph::reverse(at.edge),
+                self.graph.length(at.edge) - at.position,
+            )
+        };
+        if let Some(next) = first_signal(edge, position) {
+            return vec![next];
+        }
+        let mut chain: Vec<(usize, usize)> = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut frontier = std::collections::VecDeque::from([edge]);
+        while let Some(edge) = frontier.pop_front() {
+            for next in self.graph.onward_iter(edge) {
+                if !visited.insert(next) {
+                    continue;
+                }
+                visited.insert(Graph::reverse(next));
+                match first_signal(next, f64::MIN) {
+                    Some(found) if chain.contains(&found) => {}
+                    Some(found) => chain.push(found),
+                    None => frontier.push_back(next),
+                }
+            }
+        }
+        chain
     }
 
     /// The point on the track of level `dim` nearest `at` (within half a block) facing along

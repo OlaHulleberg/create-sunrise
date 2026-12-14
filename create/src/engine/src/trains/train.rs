@@ -50,8 +50,9 @@ pub struct Train {
     /// The share of its top speed a driver may take (`throttle`, set by the HUD's wheel in
     /// 1/18 steps; 1 at first).
     pub throttle: f64,
-    /// Sections it holds ahead of a cross signal (`reservedSignalBlocks`).
-    pub reserved: Vec<usize>,
+    /// The signals (a block of each) whose sections it holds past a cross signal until it enters
+    /// them (`reservedSignalBlocks`).
+    pub reserved: Vec<Place>,
     /// The points by their nodes, to find them on a graph built anew; `bound` while `points`
     /// are on the current graph.
     pub placed: Vec<Placed>,
@@ -358,15 +359,21 @@ impl Train {
         (first_moved, blocked, max_stress)
     }
 
-    /// `frontSignalListener`: a signal the front passed reserves the section beyond for it.
-    fn passed(net: &Network, occ: &mut Occupancy, before: Point, after: Point) {
+    /// `frontSignalListener`: a signal the front passed reserves the section beyond for it, which
+    /// it now occupies (`occupy`).
+    fn passed(&mut self, net: &Network, occ: &mut Occupancy, before: Point, after: Point) {
         let mut on = |edge: usize, from: f64, to: f64| {
             for &(pos, mark) in &net.marks[edge] {
                 if let Mark::Signal(b) = mark
                     && pos > from
                     && pos <= to
                 {
-                    occ.reserve(net.beyond(b, side_of(edge)), b);
+                    let entered = net.beyond(b, side_of(edge));
+                    occ.reserve(entered, b);
+                    self.reserved.retain(|p| {
+                        net.signal_side(*p)
+                            .is_some_and(|(b, side)| net.beyond(b, side) != entered)
+                    });
                 }
             }
         };
@@ -376,6 +383,12 @@ impl Train {
             on(before.edge, before.position, f64::MAX);
             on(after.edge, f64::MIN, after.position);
         }
+        // A fast train crosses a short edge whole within a tick, its signals with it.
+        let here = net.section(after.edge, after.position);
+        self.reserved.retain(|p| {
+            net.signal_side(*p)
+                .is_some_and(|(b, side)| net.beyond(b, side) != here)
+        });
     }
 
     /// `Train.tick` with `Navigation.tick`: by hand while its controls are held, else the speed
@@ -413,7 +426,7 @@ impl Train {
             let before = self.leading(g, self.speed >= 0.0);
             let (_, blocked, stress) =
                 self.travel(g, self.speed, &mut Control::Steer(steer), false);
-            Self::passed(net, occ, before, self.leading(g, self.speed >= 0.0));
+            self.passed(net, occ, before, self.leading(g, self.speed >= 0.0));
             if blocked {
                 self.speed = 0.0;
                 return Run::Blocked;
@@ -516,7 +529,7 @@ impl Train {
             &mut Control::Path(&mut nav.path),
             approaching,
         );
-        Self::passed(net, occ, before, self.leading(g, !nav.behind));
+        self.passed(net, occ, before, self.leading(g, !nav.behind));
         nav.distance -= moved * dir;
         // The stress check comes before the arrival, which a cancelled navigation does not reach.
         if !blocked && self.derail_by_stress(stress) {
