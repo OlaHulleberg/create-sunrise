@@ -10,7 +10,7 @@ use crate::platform::{
     Collider, ColliderBox, Dist, EntityRef, EntitySpawn, GeneralEntityCategory, GeneralSavePolicy,
     Registrar, RemovalReason, SpawnBody,
 };
-use create_engine::contact::Afloat;
+use create_engine::contact::{Afloat, LATE};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -96,7 +96,14 @@ fn stands(
     let held = structures
         .iter()
         .filter(|p| p.held.is_none())
-        .any(|p| p.standing(&|_| None).holds_up(bounds));
+        .map(|p| (p, p.standing(&|_| None)))
+        .filter(|(p, s)| {
+            let motion = s.contact_point_motion(at);
+            let late = f64::from(LATE) * motion.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            let reach = p.shape.reach + late + 4.0;
+            (0..3).all(|i| (at[i] - p.at[i]).abs() < reach)
+        })
+        .any(|(_, s)| s.held_up(bounds));
     Some((at, held))
 }
 

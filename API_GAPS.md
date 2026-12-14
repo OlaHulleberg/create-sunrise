@@ -32,7 +32,8 @@ API, and remove it once the API has it and the port uses it.
   is on, since the port can't read it. At Dev `814d486` nothing else stops the kick: `player_kicked` is told after it,
   `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
   A player on a moving structure floats to the server as well. They are not kicked, because a dedicated server puts a
-  small collider in the structure under their feet (`contraptions/footing.rs`); Create zeroes `aboveGroundTickCount`
+  small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
+  structure up to half a second late; Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
   Someone riding a horse or a boat that stands on a moving structure is kicked after 4 to 9 seconds ("kicked for
   floating a vehicle too long"), as a collider under the vehicle doesn't stop that count; a minecart's rider isn't. Create zeroes

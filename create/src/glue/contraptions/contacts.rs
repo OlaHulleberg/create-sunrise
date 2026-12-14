@@ -41,7 +41,7 @@ pub struct Shape {
     /// Its blocks with a side open to the air, by block offset: what a body can stand on.
     pub looks: HashMap<[i32; 3], BlockState>,
     /// How far from the carrier its boxes reach, turned any way.
-    reach: f64,
+    pub reach: f64,
 }
 
 impl Shape {
