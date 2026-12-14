@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Packages in blocks a moving structure takes (branch `fix/carried-packages`, #863's third point), in game on Dev `814d486`
+
+A white postbox and a frogport (2 packages in the slots of each), a packager and a re-packager (a held box and 2 queued
+each) and two chain conveyors joined by a chain (1 package going round each): 12 packages, set with `/setblock`, the
+conveyors standing still. Counted with `create_debug packages`, the ports' slots with `/data`, and the packages and items
+on the ground.
+
+| Case | Main | This branch |
+|---|---|---|
+| Dedicated server: train assembled and disassembled, then driven to the next station; mechanical bearing turned a quarter back | The blocks came back empty, without address; 10 packages on the ground, the rest gone | All 12 in their blocks, none on the ground; addresses kept; the chain kept, turned with the bearing |
+| Single player: the same | not run | The same. On the first trip to the next station one entity lay on the ground, not looked at, with all 12 packages in their blocks; two more trips left none |
+| Both: train and bearing saved while riding, world closed and opened, then put back | not run | All 24 in their blocks |
+| Server: riding in a world main saved, put back on this branch | - | The ports' 4 packages of each structure are back; what main had dropped already (10 each) still lay there |
+| Server: put back onto the same six blocks, full | not run | The landed ones kept their 12 |
+| Server: bedrock in all six places | not run | 18 entities on the ground right after, the 12 packages and 6 blocks. Empty packages in bedrock die within a second (they suffocate, as in Create); one holding 5 diamonds left the diamonds |
+| Server: broken with `/setblock .. air destroy` right after landing | not run | 18 on the ground: 12 packages and 6 blocks |
+| Server: `/setblock .. stone` right after landing, then the same blocks again | not run | The new ones are empty |
+| Server: `/clone`, 10 packages set with data | The copy holds 10 too | The same |
+| Server: `/clone .. replace move` | The copy holds 10, and 7 drop at the source | The same: #863's second point, left |
+
+Not played: pistons, gantries, pulleys and carts (they take and land blocks through the same code), moving conveyors, a
+frogport aimed at a chain, a postbox joined to a station, a package halfway through a frogport's animation, and `/clone` of
+a postbox filled by hand. The unit tests (`packages/carried_tests.rs`) cover the targets, the animation, chains to a
+conveyor left behind, and notices that come late.
+
 ## Standing, walking and jumping on moving structures (branch `fix/ride-contraptions`, #872), in game on Dev `814d486`
 
 On main a structure is a collider of the game's, and the port's own pass set a touching body's vertical speed to 0. A body

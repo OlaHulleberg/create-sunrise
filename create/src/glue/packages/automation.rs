@@ -193,6 +193,37 @@ pub(super) fn port_unmirrored(dim: usize, pos: [i32; 3], items: Vec<ItemStack>) 
         .collect()
 }
 
+/// The port at `pos` rides a moving structure with its packages: its slots keep no copy of them.
+pub(super) fn port_taken(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    PORTS.with_borrow_mut(|m| m.remove(&(lv.dim, pos)));
+    if let Some(e) = lv.host.block_entity(lv.level, pos) {
+        let _ = lv.host.transaction(|h, tx| {
+            for i in 0..PORT_SLOTS {
+                e.set_item_slot(h, tx, i as u32, None).map_err(|_| ())?;
+            }
+            Ok::<(), ()>(())
+        });
+    }
+}
+
+/// A port new at `pos` holds what its slots came with: a copy's (`/clone`), or those a moving
+/// structure saved by 0.2.0 put back.
+pub(super) fn adopt(lv: &ServerLevel<'_>, pos: [i32; 3]) {
+    let Some(e) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let items: Vec<Option<ItemStack>> = (0..PORT_SLOTS)
+        .map(|i| e.item_slot(&*lv.host, i as u32).ok().flatten())
+        .collect();
+    with(lv.dim, |pk| {
+        if let Some(port) = pk.ports.get_mut(&pos) {
+            for (slot, s) in port.items.iter_mut().zip(items) {
+                *slot = s.map(super::parcel);
+            }
+        }
+    });
+}
+
 fn same(a: Option<&ItemStack>, b: Option<&ItemStack>) -> bool {
     match (a, b) {
         (None, None) => true,

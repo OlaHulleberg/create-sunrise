@@ -441,6 +441,55 @@ impl<P: Clone> Chains<P> {
         }
     }
 
+    /// A moving structure takes the conveyor with its packages: the conveyors it joined let go of
+    /// it, dropping what travelled to it, but for those that `ride` along. Returns them.
+    pub fn leave(
+        &mut self,
+        pos: [i32; 3],
+        rides: impl Fn([i32; 3]) -> bool,
+        drops: &mut Vec<Event<P>>,
+    ) -> Vec<[i32; 3]> {
+        let mut left: Vec<[i32; 3]> = self.conveyors.get(&pos).map_or_else(Vec::new, |c| {
+            c.connections.iter().map(|k| offset(pos, *k)).collect()
+        });
+        left.retain(|p| !rides(*p));
+        for p in &left {
+            self.disconnect_one(*p, pos, drops);
+        }
+        self.unload(pos);
+        left
+    }
+
+    /// `removeInvalidConnections`: the chains of the conveyor at `pos` to a `loaded` place
+    /// without a conveyor joined back to it go, dropping what hung on them. Whether any did.
+    pub fn check(
+        &mut self,
+        pos: [i32; 3],
+        loaded: impl Fn([i32; 3]) -> bool,
+        drops: &mut Vec<Event<P>>,
+    ) -> bool {
+        let Some(c) = self.conveyors.get(&pos) else {
+            return false;
+        };
+        let invalid: Vec<[i32; 3]> = c
+            .connections
+            .iter()
+            .map(|k| (offset(pos, *k), neg(*k)))
+            .filter(|(p, back)| {
+                let joined = self
+                    .conveyors
+                    .get(p)
+                    .is_some_and(|c| c.connections.contains(back));
+                loaded(*p) && !joined
+            })
+            .map(|(p, _)| p)
+            .collect();
+        for p in &invalid {
+            self.disconnect_one(pos, *p, drops);
+        }
+        !invalid.is_empty()
+    }
+
     /// `ChainConveyorConnectionPacket` / `addConnectionTo` on both: a chain between `a` and `b`.
     /// False when either is not a conveyor or they are the same.
     pub fn connect(&mut self, a: [i32; 3], b: [i32; 3]) -> bool {
