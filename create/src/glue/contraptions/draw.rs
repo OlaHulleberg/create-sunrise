@@ -1835,39 +1835,38 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     }
 }
 
-/// `ContraptionHandlerClient.getRayInputs` and `rayTraceContraption`: the nearest block on a
-/// structure this client draws (gliding, turning, a clock's hands, an elevator or a cart's)
-/// whose outline shape (`getShape`) the player's ray (as far as they reach, or to the block the
-/// crosshair is on) meets, its ray turned back into the structure's own frame; with
-/// `controls_only`, the nearest contraption controls block of an anchor's structure, as a whole
-/// block. None while the crosshair is on an entity.
-fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
+/// `ContraptionHandlerClient.getRayInputs`: a player who isn't a spectator, their eyes and where
+/// their use click ends (`moving_use::ray_target`).
+pub(crate) fn ray_inputs(
+    host: &dyn ClientHost,
+) -> Option<(crate::platform::PlayerRef, [f64; 3], [f64; 3])> {
     use crate::platform::CrosshairTarget;
     let (player, camera) = (host.local_player()?, host.camera()?);
     if player.is_spectator(host) == Some(true) {
         return None;
     }
-    let eye = camera.position;
-    let (yaw, pitch) = (camera.yaw.to_radians(), camera.pitch.to_radians());
-    let look = [
-        f64::from(-yaw.sin() * pitch.cos()),
-        f64::from(-pitch.sin()),
-        f64::from(yaw.cos() * pitch.cos()),
-    ];
-    let mut reach: f64 = if player.is_creative(host) == Some(true) {
+    let reach = if player.is_creative(host) == Some(true) {
         5.0
     } else {
         4.5
     };
-    match host.crosshair_target() {
-        Some(CrosshairTarget::Block { hit, .. }) => {
-            let d: f64 = (0..3).map(|i| (hit.point[i] - eye[i]).powi(2)).sum();
-            reach = d.sqrt().min(reach);
-        }
-        Some(CrosshairTarget::Entity { .. }) => return None,
-        _ => {}
-    }
-    let target: [f64; 3] = std::array::from_fn(|i| eye[i] + look[i] * reach);
+    let hit = host.crosshair_target().and_then(|t| match t {
+        CrosshairTarget::Block { hit, .. } => Some(hit.point),
+        CrosshairTarget::Entity { point, .. } => Some(point),
+        _ => None,
+    });
+    let eye = camera.position;
+    let target = create_engine::moving_use::ray_target(eye, (camera.yaw, camera.pitch), reach, hit);
+    Some((player, eye, target))
+}
+
+/// `rayTraceContraption`: the nearest block on a structure this client draws (gliding, turning, a
+/// clock's hands, an elevator or a cart's) whose outline shape (`getShape`) the player's ray
+/// (`ray_inputs`) meets, its ray turned back into the structure's own frame; with
+/// `controls_only`, the nearest contraption controls block of an anchor's structure, as a whole
+/// block.
+fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
+    let (player, eye, target) = ray_inputs(host)?;
     let level = player.level(host);
     let now = level.and_then(|l| l.game_time(host)).map(|t| t as f64);
     let mut best: Option<(f64, Picked)> = None;
@@ -2746,5 +2745,60 @@ mod world_light_tests {
         let p = WorldPose::translated([0, 64, 0], [-1.1, -3.2, 0.0]);
         assert_eq!(p.cell([0.0; 3]), [-1, 61, 0]);
         assert_eq!(p.cell([4.0, 1.0, -2.0]), [3, 62, -2]);
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use crate::platform::{Camera, CrosshairTarget, PlayerRef, prelude::*};
+
+    struct Client(PlayerRef, Option<CrosshairTarget>);
+
+    crate::platform::__mod_api_impl_host_areas!(Client);
+    crate::platform::__mod_api_impl_client_host_areas!(Client, except(client_view, menus));
+    impl crate::platform::Host for Client {}
+    impl ClientHost for Client {}
+    impl MenusClientHost for Client {
+        fn local_player(&self) -> Option<PlayerRef> {
+            Some(self.0)
+        }
+    }
+    impl ClientViewClientHost for Client {
+        fn camera(&self) -> Option<Camera> {
+            Some(Camera {
+                position: [0.5, 71.5, 0.5],
+                eye_height: 1.62,
+                partial_tick: 0.0,
+                yaw: 0.0,
+                pitch: 0.0,
+                roll: 0.0,
+                fov_degrees: 70.0,
+                near: 0.05,
+                far: 128.0,
+                view: [0.0; 16],
+                projection: [0.0; 16],
+                dimension: "minecraft:overworld".into(),
+            })
+        }
+        fn crosshair_target(&self) -> Option<CrosshairTarget> {
+            self.1
+        }
+    }
+
+    /// Issue #956: someone standing behind a chest on a moving structure does not stop the click
+    /// on the chest; it ends at them.
+    #[test]
+    fn a_click_ends_at_the_entity_under_the_crosshair() {
+        let mut fake = crate::platform::testing::FakeHost::new();
+        fake.join(1, 1);
+        let player = fake.player(1).unwrap();
+        let end = |target| ray_inputs(&Client(player, target)).unwrap().2[2];
+        assert_eq!(end(None), 5.0);
+        let behind = CrosshairTarget::Entity {
+            entity: player.entity(),
+            point: [0.5, 71.5, 3.0],
+        };
+        assert_eq!(end(Some(behind)), 3.0);
     }
 }

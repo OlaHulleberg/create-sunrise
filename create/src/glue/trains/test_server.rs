@@ -351,6 +351,9 @@ pub(in crate::glue) struct TestServer {
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
+    /// The blocks that stand with a block entity of their own, as they are written too
+    /// ([`Self::with_entity`]).
+    entity_blocks: HashMap<BlockKey, crate::platform::BlockEntityTypeKey>,
     /// The block entities whose own item slots read as their container's ([`Self::container`]).
     containers: HashSet<[i32; 3]>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
@@ -457,6 +460,7 @@ impl TestServer {
             criteria: Vec::new(),
             entity_data: HashMap::new(),
             entity_kinds: HashMap::new(),
+            entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             held_notices: None,
             standing: Vec::new(),
@@ -691,6 +695,21 @@ impl TestServer {
     ) {
         self.fake.level.block_entity(pos);
         self.entity_kinds.insert(pos, kind);
+    }
+
+    /// The block of state `name` at `pos` with a block entity of kind `kind` holding `data`; one
+    /// written into the level later stands with an empty one.
+    pub(in crate::glue) fn with_entity(
+        &mut self,
+        pos: [i32; 3],
+        name: &str,
+        kind: crate::platform::BlockEntityTypeKey,
+        data: Compound,
+    ) {
+        self.place(pos, name);
+        self.set_entity_kind(pos, kind);
+        self.entity_data.insert(pos, data);
+        self.entity_blocks.insert(self.state(name).block(), kind);
     }
 
     /// A barrel block with a block entity that exposes no item handler.
@@ -1997,6 +2016,10 @@ impl LevelBlocksBackendMut for TestServer {
             }
             self.fake.level.remove_block_entity(pos);
             self.entity_data.remove(&pos);
+            if let Some(&kind) = self.entity_blocks.get(&state.block()) {
+                self.set_entity_kind(pos, kind);
+                self.entity_data.insert(pos, Compound::new());
+            }
             if let Some(id) = states::id(state)
                 && with_world(|w| w.table.belt_segment(id).is_some()) == Some(true)
             {

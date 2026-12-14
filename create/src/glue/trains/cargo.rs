@@ -5,9 +5,10 @@
 //! moving slower than a quarter block a tick connects to a stationary one facing it
 //! (`PortableStorageInterfaceMovement` on a carriage: it never stalls the train), so funnels,
 //! chutes and hoppers at a station reach the carriage's storage; every transfer counts as cargo
-//! moving (`IdleCargoCondition`). A carriage also carries the super glue that held it and its
-//! contraption controls' settings (`Contraption.superglue`, `blockEntityData`), saved with the
-//! train and put back with its blocks.
+//! moving (`IdleCargoCondition`). A carriage also carries the super glue that held it, its
+//! contraption controls' settings and what its other blocks' block entities hold, as signs and
+//! copycats do (`Contraption.superglue`, `blockEntityData`), saved with the train, shown to
+//! clients and put back with its blocks.
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;

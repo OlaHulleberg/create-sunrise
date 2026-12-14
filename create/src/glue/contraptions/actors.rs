@@ -257,16 +257,6 @@ pub(crate) fn vanilla_storage(
     })
 }
 
-/// Whether the block `state` named `name`, if it has a block entity, is a storage block a
-/// contraption carries.
-pub(crate) fn is_storage_block(
-    host: &dyn crate::platform::Host,
-    name: &str,
-    state: crate::platform::BlockState,
-) -> bool {
-    slot_storage(name).is_some() || vanilla_storage(host, state).is_some()
-}
-
 /// The block entity slots of Create's storage blocks that ride as mounted storage
 /// (`ItemVaultMountedStorage`: each vault block's 20 stacks; `ToolboxMountedStorage`: a
 /// toolbox's compartments and filters), read and written straight in their block entity.
@@ -7005,7 +6995,6 @@ mod tests {
                 assert_eq!(vanilla_storage(&s, stone), None);
                 s.tag_block(CHEST_TAG, STONE);
                 assert_eq!(vanilla_storage(&s, stone), Some(Storage::Chest));
-                assert!(is_storage_block(&s, "minecraft:stone", stone));
             },
         );
     }

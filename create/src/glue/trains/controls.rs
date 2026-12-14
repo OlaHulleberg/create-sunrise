@@ -19,9 +19,8 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
-    BlockState, ClientHost, CrosshairTarget, Flow, Hand, Host, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, RenderGuiPostEvent,
-    ServerHost, Text,
+    BlockState, ClientHost, Flow, Hand, Host, InteractionKey, InteractionKeyMappingTriggeredEvent,
+    MouseScrollingEvent, PlayerRef, RenderGuiPostEvent, ServerHost, Text,
 };
 use create_engine::Block;
 use create_engine::train_controls::{
@@ -57,9 +56,7 @@ thread_local! {
     static DRIVING: Cell<bool> = const { Cell::new(false) };
     static HUD: RefCell<Hud> = RefCell::new(Hud::default());
     static PROMPT: RefCell<Option<(Text, bool)>> = const { RefCell::new(None) };
-    /// The server's: clicks on carriages waiting for the level's tick (player, level, the
-    /// block, a wrench in hand), every player's keys by level, and the controls held.
-    static CLICKS: RefCell<Vec<(u128, usize, Target, bool)>> = const { RefCell::new(Vec::new()) };
+    /// The server's: every player's keys by level, and the controls held.
     static INPUTS: RefCell<Vec<(usize, Inputs)>> = const { RefCell::new(Vec::new()) };
     static CONTROLLING: RefCell<Vec<Controlling>> = const { RefCell::new(Vec::new()) };
 }
@@ -76,7 +73,6 @@ pub(crate) fn drivers(train: u32) -> Vec<u128> {
 
 impl Subsystem for TrainControls {
     fn world_closed(&self) {
-        CLICKS.with_borrow_mut(Vec::clear);
         INPUTS.with_borrow_mut(Vec::clear);
         CONTROLLING.with_borrow_mut(Vec::clear);
     }
@@ -170,38 +166,9 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     {
         return Flow::Continue;
     }
-    let (Some(player), Some(camera)) = (host.local_player(), host.camera()) else {
+    let Some((player, eye, target)) = crate::glue::contraptions::draw::ray_inputs(&*host) else {
         return Flow::Continue;
     };
-    if player.is_spectator(&*host) == Some(true) {
-        return Flow::Continue;
-    }
-    let eye = camera.position;
-    let (yaw, pitch) = (camera.yaw.to_radians(), camera.pitch.to_radians());
-    let look = [
-        f64::from(-yaw.sin() * pitch.cos()),
-        f64::from(-pitch.sin()),
-        f64::from(yaw.cos() * pitch.cos()),
-    ];
-    let mut reach: f64 = if player.is_creative(&*host) == Some(true) {
-        5.0
-    } else {
-        4.5
-    };
-    // `getRayInputs`: no further than what the crosshair is on, a block or an entity (a mob on
-    // a carriage seat is clicked, not the seat).
-    let point = match host.crosshair_target() {
-        Some(CrosshairTarget::Block { hit, .. }) => Some(hit.point),
-        // An entity under the crosshair (a conductor on a carriage seat) is what is clicked:
-        // it stands before the carriage's blocks behind it.
-        Some(CrosshairTarget::Entity { .. }) => return Flow::Continue,
-        _ => None,
-    };
-    if let Some(point) = point {
-        let d: f64 = (0..3).map(|i| (point[i] - eye[i]).powi(2)).sum();
-        reach = d.sqrt().min(reach);
-    }
-    let target = std::array::from_fn(|i| eye[i] + look[i] * reach);
     let Some((at, _)) = client::carriage_hit(&*host, eye, target) else {
         return Flow::Continue;
     };
@@ -444,9 +411,9 @@ fn eye_and_reach(at: [f64; 3], creative: bool) -> ([f64; 3], f64) {
     )
 }
 
-/// A player's message: a click on a carriage waits for the level's tick; keys go to the
-/// player's controls (`ControlsInputPacket.handle`: a spectator presses nothing; the controls
-/// within 16 past their reach), or let them go.
+/// A player's message: a click on a carriage is handled at once, as Create's packet is; keys go
+/// to the player's controls (`ControlsInputPacket.handle`: a spectator presses nothing; the
+/// controls within 16 past their reach), or let them go.
 fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     let Some(message) = ToServer::decode(data) else {
         return;
@@ -457,7 +424,12 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     };
     match message {
         ToServer::Click { target, wrench } => {
-            CLICKS.with_borrow_mut(|c| c.push((uuid, dim, target, wrench)));
+            let level = player
+                .level(&*host)
+                .and_then(|l| l.dimension().id(&*host).map(str::to_owned));
+            if let Some(mut lv) = level.as_deref().and_then(|id| ServerLevel::new(host, id)) {
+                click(&mut lv, uuid, target, wrench);
+            }
         }
         ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
@@ -703,24 +675,13 @@ pub fn after_trains(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// Before the trains move in a server level's tick: the clicks on carriages, then
-/// `ControlsServerHandler.tick`: each player's keys count down; a player gone lets go; else
-/// the train is driven by the keys still held (`control`), and the controls are let go when it
-/// says so (a spectator, out of reach (8 past theirs), sneak held, the train gone); keys all
-/// released end the word, and the train runs on by itself. Nothing without clicks or keys.
+/// Before the trains move in a server level's tick, `ControlsServerHandler.tick`: each player's
+/// keys count down; a player gone lets go; else the train is driven by the keys still held
+/// (`control`), and the controls are let go when it says so (a spectator, out of reach (8 past
+/// theirs), sneak held, the train gone); keys all released end the word, and the train runs on
+/// by itself. Nothing without keys.
 pub fn before_trains(lv: &mut ServerLevel<'_>) {
-    if CLICKS.with_borrow(Vec::is_empty) && INPUTS.with_borrow(Vec::is_empty) {
-        return;
-    }
     let dim = lv.dim;
-    let clicks: Vec<(u128, usize, Target, bool)> = CLICKS.with_borrow_mut(|c| {
-        let (here, rest) = std::mem::take(c).into_iter().partition(|c| c.1 == dim);
-        *c = rest;
-        here
-    });
-    for (player, _, at, wrench) in clicks {
-        click(lv, player, at, wrench);
-    }
     let Some(mut inputs) = INPUTS.with_borrow_mut(|all| {
         let i = all.iter().position(|(d, _)| *d == dim)?;
         Some(all.swap_remove(i).1)
@@ -1014,6 +975,44 @@ mod tests {
         assert_eq!(sampled(&host), crate::platform::MovementInput::default());
         TrainControls.client_reset();
         assert_eq!(sampled(&host).move_vector, [1.0, 1.0]);
+    }
+
+    /// Issue #956: a click is done when its message is, as Create's packet does it.
+    #[test]
+    fn a_click_on_a_carriage_does_not_wait_for_a_tick() {
+        use crate::glue::trains::{riding::tests::one_car_train, test_server};
+        use crate::glue::world::with_test_world;
+        test_server::isolated_assembly(
+            "glue::trains::controls::tests::a_click_on_a_carriage_does_not_wait_for_a_tick",
+            || {
+                const CONTROLS: &str =
+                    "create:controls[facing=east,open=false,virtual=false,waterlogged=false]";
+                let (mut s, mut world) =
+                    test_server::TestServer::with_extra_states(&[], &[(CONTROLS, 0)], |_| {});
+                s.join(7);
+                s.standing.push((7, [2.5, 65.0, 1.5]));
+                let train = one_car_train(&mut world);
+                with_test_world(world, || {
+                    let controls = super::super::car_of_text(&s, CONTROLS).unwrap();
+                    with_world(|w| {
+                        w.railway.trains[0].cars[0].push(([0, 1, 0], controls));
+                    });
+                    let target = Target {
+                        train,
+                        car: 0,
+                        local: [0, 1, 0],
+                    };
+                    let click = ToServer::Click {
+                        target,
+                        wrench: false,
+                    };
+                    let player = s.player(7).unwrap();
+                    net_from_client(&mut s, player, &click.encode());
+                    let held = CONTROLLING.with_borrow(|c| c.iter().any(|c| c.at == target));
+                    assert!(held);
+                });
+            },
+        );
     }
 
     #[test]

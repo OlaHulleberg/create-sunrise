@@ -1,118 +1,17 @@
 //! A structure's blocks as a train's or a cart's assembly reads them (`Contraption.moveBlock`'s
 //! tests), and blocks turned as they go back (`StructureTransform`).
 
-use super::super::kinetics;
 use super::super::server::ServerLevel;
-use super::super::world::with_world;
 use crate::platform::{BlockState, Host};
-use create_engine::contraption::{CHASSIS_RANGE, Chassis, Found, Sticky, radial_side};
-use create_engine::kinetics::{Axis, Dir};
+use create_engine::contraption::Found;
+use create_engine::kinetics::Axis;
 
-fn dir_named(name: &str) -> Option<Dir> {
-    Dir::ALL
-        .into_iter()
-        .find(|d| super::super::kinetics::dir_name(*d) == name)
-}
-
-fn axis_named(name: Option<&str>) -> Axis {
-    match name {
-        Some("x") => Axis::X,
-        Some("z") => Axis::Z,
-        _ => Axis::Y,
-    }
-}
-
-/// The block at `p` as a structure search reads it (`contraptions::found`): nothing for air and
-/// fluids, skipped where it stands for what else needn't move; unmovable for what Create can't
-/// move, and for a block whose block entity is not Create's own (moving a block entity's
-/// contents isn't ported: refused rather than emptied); its stickiness, glue (the glue the
-/// world keeps), an extended sticker and a chassis.
-/// For a train's carriages: carried storage blocks (`cargo`) and sliding doors move too.
+/// What a carriage's search finds at `p`: `contraptions::found`, on this side's state numbers.
 pub fn found_carrying(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
-    found_with(lv, p, true)
-}
-
-fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found> {
-    let state = lv.block_state(p)?;
-    let (name, props) = super::state_parts(&*lv.host, state)?;
-    let prop = |k: &str| props.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let facts = crate::glue::contraptions::server_facts(lv, p, state);
-    let sail =
-        name == "create:sail_frame" || (name.starts_with("create:") && name.ends_with("_sail"));
-    let sail_facing = sail.then(|| prop("facing").and_then(dir_named)).flatten();
-    // A storage block's items ride with it (`MountedStorageManager`, `cargo`).
-    let foreign_entity = lv.host.block_entity(lv.level, p).is_some_and(|e| {
-        !(kinetics::is_kind(e.kind(&*lv.host)) && lv.create_block(p).is_some())
-            && !(storage
-                && (crate::glue::contraptions::actors::is_storage_block(&*lv.host, &name, state)
-                    // A sliding door's block entity holds only its animation (`SlidingDoorBlockEntity`).
-                    || super::doors::is_sliding_door(&name)))
-            // A bogey's holds nothing: the carriage draws its wheels.
-            && !lv.create_block(p).is_some_and(super::bogey::is_bogey)
-    });
-    let movable = !foreign_entity && create_engine::movement_checks::allowed(&name, &props, &facts);
-    let dim = lv.dim;
-    let range = with_world(|w| w.dims[dim].chassis_range.get(&p).copied())
-        .flatten()
-        .unwrap_or(CHASSIS_RANGE);
-    let chassis = match name.as_str() {
-        // LinearChassisBlock: its kind, axis and glued ends.
-        "create:linear_chassis" | "create:secondary_linear_chassis" => Some(Chassis {
-            secondary: name == "create:secondary_linear_chassis",
-            axis: axis_named(prop("axis")),
-            sticky_top: prop("sticky_top") == Some("true"),
-            sticky_bottom: prop("sticky_bottom") == Some("true"),
-            range,
-            radial: None,
-        }),
-        // RadialChassisBlock: its axis and glued sides.
-        "create:radial_chassis" => {
-            let axis = axis_named(prop("axis"));
-            let sides = Dir::ALL.into_iter().fold(0u8, |acc, d| {
-                let glued = radial_side(axis, d).and_then(prop) == Some("true");
-                if glued { acc | d.bit() } else { acc }
-            });
-            Some(Chassis {
-                secondary: false,
-                axis,
-                sticky_top: false,
-                sticky_bottom: false,
-                range,
-                radial: Some(sides),
-            })
-        }
-        _ => None,
-    };
-    let id = super::car_id(crate::glue::contraptions::captured(&*lv.host, state));
-    Some(Found {
-        state: id,
-        sail: false,
-        sail_facing,
-        sticky: match name.as_str() {
-            "minecraft:slime_block" => Some(Sticky::Slime),
-            "minecraft:honey_block" => Some(Sticky::Honey),
-            _ => None,
-        },
-        glued: with_world(|w| create_engine::glue::glued_faces(&w.dims[dim].glue, p)).unwrap_or(0),
-        sticker: crate::glue::contraptions::sticker_facing(lv, p, &name, &props),
-        necessary: create_engine::movement_checks::necessary(&name, &props, &facts),
-        movable,
-        push_only: facts.push_reaction
-            == Some(create_engine::movement_checks::PushReaction::PushOnly),
-        chassis,
-        attached: create_engine::movement_checks::attached(
-            crate::glue::contraptions::class_name(state, &name),
-            &props,
-        ) | crate::glue::contraptions::joined_sides(dim, p, &name),
-        unsupportive: create_engine::movement_checks::unsupportive(
-            crate::glue::contraptions::class_name(state, &name),
-            &props,
-            || facts.tags.brittle,
-        ),
-        belt: (name == "create:belt")
-            .then(|| crate::glue::contraptions::create_info(id).and_then(|(_, i)| i.belt))
-            .flatten(),
-    })
+    use crate::glue::contraptions;
+    let found = contraptions::found(lv, p)?;
+    let state = super::car_id(contraptions::unnum(found.state)?);
+    Some(Found { state, ..found })
 }
 
 /// A block state turned `quarter`° about `axis`: `contraptions::turned_state`
@@ -134,6 +33,7 @@ mod tests {
     use super::*;
     use crate::glue::{states, world::with_test_world};
     use create_engine::contraption::Refused;
+    use create_engine::kinetics::Dir;
     use create_engine::world::{CreateWorld, StateTable};
 
     const AIR: &str = "minecraft:air";
@@ -243,6 +143,29 @@ mod tests {
                     let _ = KIND.set(kind);
                 });
                 s.place([0, 64, 0], BOGEY);
+                s.set_entity_kind([0, 64, 0], *KIND.get().unwrap());
+                with_test_world(world, || {
+                    assert!(found_carrying(&s.level(), [0, 64, 0]).unwrap().movable);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_takes_a_block_with_another_mods_or_the_games_block_entity() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::structure::tests::a_train_takes_a_block_with_another_mods_or_the_games_block_entity",
+            || {
+                const SIGN: &str = "minecraft:oak_sign";
+                static KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
+                    std::sync::OnceLock::new();
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(SIGN, 0)], |r| {
+                    r.block_key(SIGN);
+                    let kind = r.block_entity_type("mymod:sign").blocks(&[SIGN]).build();
+                    let _ = KIND.set(kind);
+                });
+                s.place([0, 64, 0], SIGN);
                 s.set_entity_kind([0, 64, 0], *KIND.get().unwrap());
                 with_test_world(world, || {
                     assert!(found_carrying(&s.level(), [0, 64, 0]).unwrap().movable);
