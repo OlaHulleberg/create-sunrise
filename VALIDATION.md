@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Boats and mounts on moving structures (branch `fix/ridden-boat`), in game on Dev `814d486`
+
+A boat a player sat in sank through a moving structure. Logged each tick: the client stopped
+its fall, the server read that fall from the client's last move and sent it back as the boat's velocity, and the client
+went on falling from it: 0.08, 0.12, 0.16 a tick and so on. Near a structure the client now goes on from the speed its
+own last tick left its vehicle (`contact::kept_velocity`). Second, the server lost a mob a train had carried out of the
+map section it came from (API_GAPS.md): after 17 to 22 blocks it fell through the floor, with a rider (pig, strider) or
+without (pig, horse). It now keeps who stood on the structure by id.
+
+Survival and creative, 2026-12-14, single player and a dedicated server on one machine. Drift is sideways, against the
+structure; "there" and "back" are 20 blocks. The server ran with `allow-flight` on, but for the rows that say so.
+
+| Case | Result |
+|---|---|
+| Boat, chest boat, raft, horse, pig, strider on a piston at 4, 16, 64 and 128 rpm, there and back; 4 rounds on both | Nobody fell or was hurt. Drift to 0.4 up to 64 rpm and to 0.75 at 128, as on foot; once each on a busy server 1.0 (raft, 64) and 2.0 (raft, 128), and 1.75 on foot |
+| Back at 128 and 256 rpm, 10 times each with a boat, on both; a chest boat at 128 | 0 of 50 lost. Before the last change 5 of 24 slid off the trailing edge at 128 |
+| The same six on an elevator at 32 rpm, parked, 30 blocks up and down, and on a flat bearing at 8 rpm | No drift |
+| Boat, chest boat, raft, horse, pig, strider on a train, 90 blocks each way, 3 times in single player, 2 or 3 on the server | Stay on; 0.7 at most along the train, from where it stopped |
+| Getting in and out while it moves; driving on it and off its end | In and out onto the platform; drives 1.5 to 1.9 further than the platform in half a second; falls off the end unhurt |
+| Two players in a boat on the server: piston at 16, 64 and 128 rpm, elevator | Both ride along, the same on both clients |
+| On foot: piston at 16 and 128, elevator, flat bearing, train | As before: no drift at 16, to 0.5 at 128 |
+| `allow-flight` off, survival: on foot, all of the above; boats, chest boats and rafts on the piston and the flat bearing, a boat on the elevator, 8 to 40 s | No kick, no "moved wrongly" or "moved too quickly" |
+| `allow-flight` off: a horse on a piston and an elevator; a boat on a train | Carried until the known kick, unhurt; the horse's after 4 s |
+| Boat on ground, water and blue ice, far from a moving platform and beside one | The same: 3.0; 11.5 to 12.6; 38 to 43 blocks |
+
+A pig or a strider without its stick wanders with its rider, on plain ground as on a structure, so the last rounds used
+ones that can't walk. A camel sat down on the train and stayed on it; it was not run elsewhere. Not tried: high ping on the
+final build (an earlier one, 240 ms: nobody fell), mounts driven about, an explosion's push on a ridden boat.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass |
+| `create/` | fmt, clippy, `test --locked` | Pass (787 glue tests and 2 doc tests) |
+| `create/` | `test --locked -p create-engine` | Pass (1618 + 1). Without `kept_velocity` the boat test fails, without its part for mounts too; without the search by id the glue test fails |
+
 ## Derailed trains stay where they are and can be used (branch `fix/derailed-trains`, #900), in game on Dev `814d486`
 
 `Train.crash` leaves a train its speed and takes its graph, so in Create it stands. The port sent clients that speed, and they
@@ -466,7 +501,8 @@ standing) run on the poses the server's train went through. Places are blocks be
 
 A client still draws a train a little ahead of where Create's would: it runs on along the two ticks of motion in each message
 and closes what a message corrects over three ticks, where Create's client follows its own track graph three ticks behind.
-A rider of a horse or a boat on a structure is kicked by a dedicated server, as before (API_GAPS.md).
+A rider of a horse on a structure, or of a boat on a train, is kicked by a dedicated server (API_GAPS.md). Boats fell
+through structures here; see "Boats and mounts on moving structures".
 
 Not tried: two real players at once, high ping, a train faster than 1.1 blocks a tick, a running Java client.
 

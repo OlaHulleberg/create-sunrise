@@ -252,8 +252,12 @@ impl Hooks for Create {
     }
 
     fn level_tick_pre(&self, host: HostSide, event: &mut crate::platform::LevelTickPreEvent) {
-        let HostSide::Server(host) = host else {
-            return;
+        let host = match host {
+            HostSide::Server(host) => host,
+            HostSide::Client(host) => {
+                glue::contraptions::contacts::client_tick_begins(host);
+                return;
+            }
         };
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
             return;
