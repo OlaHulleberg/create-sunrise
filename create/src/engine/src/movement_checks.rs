@@ -141,6 +141,12 @@ fn unmovable_by_setting(name: &str) -> bool {
     )
 }
 
+/// `ContraptionMovementSetting.get(state) == NO_PICKUP` (the same defaults): a cart's structure
+/// holding one can't be picked up.
+pub fn no_pickup(name: &str) -> bool {
+    matches!(name, "minecraft:spawner" | "minecraft:budding_amethyst")
+}
+
 /// `BlockMovementChecksImpl.isMovementAllowedFallback`.
 pub fn allowed(name: &str, props: &impl Properties, facts: &Facts) -> bool {
     if chassis(name) {
@@ -425,7 +431,9 @@ mod tests {
         // `movableReinforcedDeepslate` to `UNMOVABLE`.
         for name in ["minecraft:spawner", "minecraft:budding_amethyst"] {
             assert!(allowed_with(name, Facts::default()), "{name}");
+            assert!(no_pickup(name), "{name}");
         }
+        assert!(!no_pickup("minecraft:stone"));
         for name in [
             "minecraft:obsidian",
             "minecraft:crying_obsidian",

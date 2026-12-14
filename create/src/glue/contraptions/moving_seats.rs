@@ -334,18 +334,29 @@ pub(crate) fn seats_among(
         .collect()
 }
 
-/// `addPassengersToWorld`: structure `owner` was put back, each of its blocks at `place(offset)`.
-/// A rider whose seat landed on a free seat block sits there; the others get off.
-pub(crate) fn landed(lv: &mut ServerLevel<'_>, owner: Owner, place: impl Fn([i32; 3]) -> [i32; 3]) {
-    let dim = lv.dim;
-    let riders: Vec<Seated> = SEATED.with_borrow_mut(|s| {
+/// The riders of structure `owner`, no longer its own.
+fn take_seated(dim: usize, owner: Owner) -> Vec<Seated> {
+    SEATED.with_borrow_mut(|s| {
         let (mine, rest) = std::mem::take(s)
             .into_iter()
             .partition(|s| s.dim == dim && s.owner == owner);
         *s = rest;
         mine
-    });
-    for s in riders {
+    })
+}
+
+/// Structure `owner` goes without being put back: whoever rides it gets off.
+pub(crate) fn gone(lv: &mut ServerLevel<'_>, owner: Owner) {
+    for s in take_seated(lv.dim, owner) {
+        let_off(lv, s);
+    }
+}
+
+/// `addPassengersToWorld`: structure `owner` was put back, each of its blocks at `place(offset)`.
+/// A rider whose seat landed on a free seat block sits there; the others get off.
+pub(crate) fn landed(lv: &mut ServerLevel<'_>, owner: Owner, place: impl Fn([i32; 3]) -> [i32; 3]) {
+    let dim = lv.dim;
+    for s in take_seated(dim, owner) {
         let rider = s.rider;
         let_off(lv, s);
         let at = place(s.local);

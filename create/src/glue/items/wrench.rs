@@ -48,11 +48,28 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
         return (sneaking(&*host, player) && pickup(&*host, state))
             .then_some(InteractionResult::Success);
     }
-    Some(if block == Block::Nozzle && !sneaking(&*host, player) {
+    let back = sneaking(&*host, player);
+    Some(if block == Block::Nozzle && !back {
         InteractionResult::Fail
+    } else if !back && held_by_head(&*host, block, state) {
+        InteractionResult::Pass
     } else {
         InteractionResult::Success
     })
+}
+
+/// `MechanicalPistonBlock.onWrenched` answering PASS: the piston's head is out.
+fn held_by_head(
+    host: &dyn crate::platform::Host,
+    block: Block,
+    state: crate::platform::BlockState,
+) -> bool {
+    let text = host.block_state_string(state);
+    let piston = text.as_deref().and_then(|t| {
+        let props = states::split(t).1;
+        props.iter().find(|(k, _)| *k == "state").map(|(_, v)| *v)
+    });
+    create_engine::wrench::held_by_head(block.name(), piston)
 }
 
 fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
@@ -93,31 +110,51 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
         remove(&mut lv, player, target, event.stack);
         return Some(InteractionResult::Success);
     }
+    Some(wrenched(&mut lv, pos, block, clicked))
+}
+
+/// `IWrenchable.onWrenched` of `block` at `pos`, clicked on its face `clicked`.
+fn wrenched(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: Block,
+    clicked: Dir,
+) -> InteractionResult {
     // `NozzleBlock.onWrenched`: FAIL (it is only picked up).
     if block == Block::Nozzle {
-        return Some(InteractionResult::Fail);
+        return InteractionResult::Fail;
     }
     // `LargeWaterWheelBlock.onWrenched` and `WaterWheelStructuralBlock.onWrenched`: PASS.
     if !create_engine::wrench::turns(block.name()) {
-        return Some(InteractionResult::Pass);
+        return InteractionResult::Pass;
     }
-    if let Some(next) = turned(&lv, pos, clicked) {
+    if lv
+        .block_state(pos)
+        .is_some_and(|state| held_by_head(&*lv.host, block, state))
+    {
+        return InteractionResult::Pass;
+    }
+    let facing = crate::glue::contraptions::create_info(lv.block(pos)).and_then(|(_, i)| i.facing);
+    if let Some(next) = turned(lv, pos, clicked) {
         // IWrenchable.updateAfterWrenched fits the rotated state before switching it.
         let Ok(next) = lv
             .level
             .update_from_neighbour_shapes(&mut *lv.host, pos, next)
         else {
-            return Some(InteractionResult::Pass);
+            return InteractionResult::Pass;
         };
-        if !switch_state(&mut lv, pos, next) {
-            return Some(InteractionResult::Pass);
+        if !switch_state(lv, pos, next) {
+            return InteractionResult::Pass;
         }
-        rotate_sound(&mut lv, pos);
+        rotate_sound(lv, pos);
         if matches!(block, Block::RedstoneContact | Block::ElevatorContact) {
-            crate::glue::contraptions::contact_wrenched(&mut lv, pos);
+            crate::glue::contraptions::contact_wrenched(lv, pos);
         }
     }
-    Some(InteractionResult::Success)
+    if let Some(facing) = facing {
+        crate::glue::contraptions::bearing_wrenched(lv, pos, block, facing);
+    }
+    InteractionResult::Success
 }
 
 /// `KineticBlockEntity.switchToBlockState`, shared by block interactions and wrench overrides.
@@ -297,6 +334,170 @@ mod tests {
                             assert_eq!(lv.host.block_state_string(next).as_deref(), Some(to));
                         }
                     }
+                });
+            },
+        );
+    }
+
+    const AT: [i32; 3] = [10, 65, 20];
+    /// Up first, the ordinal the test server has `BEARING_UP` at.
+    const FACINGS: [&str; 6] = ["up", "down", "east", "north", "south", "west"];
+
+    /// A wrench on the side of a running bearing facing up, then on one's own face (which leaves
+    /// its state): where the two stones it had turned a quarter stand after each.
+    fn stones_after_a_wrench(kind: &'static str, block: Block, stones: [[i32; 3]; 2]) {
+        use crate::glue::contraptions::num;
+        use crate::glue::trains::test_server::STONE;
+        use create_engine::world::{BearingKind, Windmill};
+
+        let states = FACINGS.map(|f| &*format!("create:{kind}[facing={f}]").leak());
+        let extra: Vec<_> = states.iter().zip(0..).map(|(s, i)| (*s, i)).collect();
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+        with_test_world(world, || {
+            for clicked in [Dir::North, Dir::Up] {
+                let up = s.state(states[0]);
+                let stone_state = s.state(STONE);
+                let stone = num(stone_state);
+                s.place(AT, states[0]);
+                with_world(|w| {
+                    w.apply_block_change(0, AT, 0, num(up), false);
+                    let blocks = vec![([0, 1, 0], stone), ([1, 1, 0], stone)];
+                    if block == Block::ClockworkBearing {
+                        w.dims[0].lifts.clocks.insert(
+                            AT,
+                            create_engine::lifts::RunningClock {
+                                clock: create_engine::clock::Clock {
+                                    hour: 90.0,
+                                    ..Default::default()
+                                },
+                                facing: Dir::Up,
+                                rpm: 16.0,
+                                hour: blocks,
+                                minute: None,
+                            },
+                        );
+                        return;
+                    }
+                    let turning = Windmill {
+                        extras: Default::default(),
+                        blocks,
+                        sails: 0,
+                        clockwise: true,
+                        kind: if block == Block::WindmillBearing {
+                            BearingKind::Windmill
+                        } else {
+                            BearingKind::Mechanical
+                        },
+                        turn: create_engine::bearing::Turn {
+                            angle: 90.0,
+                            since: 0,
+                            rpm: 16.0,
+                            limit: None,
+                        },
+                        stalled: false,
+                    };
+                    w.dims[0].windmills.insert(AT, turning);
+                });
+                let mut lv = s.level();
+                let answer = wrenched(&mut lv, AT, block, clicked);
+                assert!(matches!(answer, InteractionResult::Success));
+                assert_eq!(lv.block_state(AT) == Some(up), clicked == Dir::Up);
+                for p in stones {
+                    let p = std::array::from_fn(|i| AT[i] + p[i]);
+                    assert_eq!(
+                        lv.block_state(p),
+                        Some(stone_state),
+                        "{kind} {clicked:?} {p:?}"
+                    );
+                    assert!(lv.destroy_block(p, false));
+                }
+                let running = with_world(|w| {
+                    let d = &w.dims[0];
+                    d.windmills.contains_key(&AT) || d.lifts.clocks.contains_key(&AT)
+                });
+                assert_eq!(running, Some(false));
+            }
+        });
+    }
+
+    /// `BearingBlock.onWrenched`: turned about the axis it assembled on, not its new one.
+    #[test]
+    fn a_wrenched_bearing_puts_its_structure_back() {
+        isolated_assembly(
+            "glue::items::wrench::tests::a_wrenched_bearing_puts_its_structure_back",
+            || {
+                stones_after_a_wrench(
+                    "mechanical_bearing",
+                    Block::MechanicalBearing,
+                    [[0, 1, 0], [0, 1, -1]],
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_wrenched_windmill_bearing_puts_its_sails_back() {
+        isolated_assembly(
+            "glue::items::wrench::tests::a_wrenched_windmill_bearing_puts_its_sails_back",
+            || {
+                stones_after_a_wrench(
+                    "windmill_bearing",
+                    Block::WindmillBearing,
+                    [[0, 1, 0], [1, 1, 0]],
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_wrenched_clockwork_bearing_puts_its_hands_back() {
+        isolated_assembly(
+            "glue::items::wrench::tests::a_wrenched_clockwork_bearing_puts_its_hands_back",
+            || {
+                stones_after_a_wrench(
+                    "clockwork_bearing",
+                    Block::ClockworkBearing,
+                    [[0, 1, 0], [1, 1, 0]],
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_wrench_turns_only_a_retracted_piston() {
+        use crate::glue::trains::test_server::{
+            PISTON_EAST, PISTON_EAST_EXTENDED, PISTON_EAST_MOVING,
+        };
+        const SOUTH: &str =
+            "create:mechanical_piston[axis_along_first=false,facing=south,state=retracted]";
+        // Facing up (so its `facing` is no horizontal one), and between the turn's two properties.
+        const OTHERS: [&str; 2] = [
+            "create:mechanical_piston[axis_along_first=true,facing=up,state=retracted]",
+            "create:mechanical_piston[axis_along_first=false,facing=east,state=retracted]",
+        ];
+        isolated_assembly(
+            "glue::items::wrench::tests::a_wrench_turns_only_a_retracted_piston",
+            || {
+                let (mut s, world) = {
+                    let extra = [(SOUTH, 3), (OTHERS[0], 4), (OTHERS[1], 5)];
+                    TestServer::with_extra_states(&[], &extra, |_| {})
+                };
+                with_test_world(world, || {
+                    let piston = Block::MechanicalPiston;
+                    for out in [PISTON_EAST_MOVING, PISTON_EAST_EXTENDED] {
+                        s.place(AT, out);
+                        let state = s.state(out);
+                        let mut lv = s.level();
+                        let answer = wrenched(&mut lv, AT, piston, Dir::Up);
+                        assert!(matches!(answer, InteractionResult::Pass), "{out}");
+                        assert_eq!(lv.block_state(AT), Some(state));
+                    }
+                    s.place(AT, PISTON_EAST);
+                    let south = s.state(SOUTH);
+                    let mut lv = s.level();
+                    let answer = wrenched(&mut lv, AT, piston, Dir::Up);
+                    assert!(matches!(answer, InteractionResult::Success));
+                    assert_eq!(lv.block_state(AT), Some(south));
                 });
             },
         );

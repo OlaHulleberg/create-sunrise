@@ -479,10 +479,8 @@ fn use_hatch(
             continue;
         };
         let id = stack.item().name(&*host);
-        // `canFitInsideContainerItems`: not shulker boxes, nor toolboxes
-        // (`UncontainableBlockItem`).
-        if id.ends_with("shulker_box")
-            || (id.starts_with("create:") && id.ends_with("_toolbox"))
+        if !(create_engine::toolbox::fits_inside_container_items(&id)
+            || create_engine::package::is_package(&id))
             || !crate::glue::items::filters::passes(&*host, filter.as_ref(), stack)
         {
             continue;

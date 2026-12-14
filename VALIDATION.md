@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Wool sails, the wrench on bearings and pistons, and picking up a cart contraption (branch `fix/sails-wrench-carts`, #943, #912, #875), in game on Dev `814d486`
+
+Single player; the windmill, bearing and piston rows, the cart's save and reload (the server stopped and started), the
+load that is too big and the panels were also run on a dedicated server, with the same results. The cart contraption is two planks, a drill and a chest with 37 diamonds,
+64 iron and a worn, enchanted sword, on a cart named "Digger".
+
+| Case | Result |
+|---|---|
+| Windmill of 8, 16 and 32 wool | 1, 2 and 4 rpm, 512, 1024 and 2048 su; the same as with white sails |
+| Windmill of 8 copycat panels holding wool (dedicated server) | 1 rpm, 512 su; wrenched, 8 panels back with their wool |
+| Wrench on the side of a running windmill, mechanical and clockwork bearing | the bearing turns, the blocks are back, nothing dropped |
+| Wrench on an extended piston; on a retracted one | nothing changes; it turns |
+| Cart picked up, thrown, picked up off the ground, game closed and opened, placed, taken apart | 1 item, then 5 blocks, 37 diamonds, 64 iron, the sword with its wear and enchantment, the name |
+| Full inventory, survival and creative | the item lies on the ground, once; a second click gives nothing |
+| Creative with room; four quick clicks | 1 item each |
+| Two alike, placed one after the other | a stack of 2, then 1, then none; each cart with its whole load |
+| A chest cart with 5 emeralds of its own, four times | 1 item and 1 cart fewer each time; the emeralds on the ground |
+| A coupled cart | the first click uncouples it and gives the coupling back, the next picks it up |
+| A pig, then the player, on a seat of it | 1 item, the rider off on the ground |
+| A spawner in it; a load of 2.4 MB (1.6 MB is picked up) | refused with Create's message; the big load, refused twice and taken apart, was all there |
+| The item shift-clicked into a shulker box | stays with the player; a wrench goes in. A hopper still puts it in, as the game doesn't ask the item then |
+| An item whose data can't be read, used on a rail | stays in the hand, no cart |
+| Dedicated server, two players clicking together, 32 times (one 200 ms ahead to 10 ms behind the other) | always 1 item with one load; each player won some |
+| Dedicated server, one has the chest open with 19 diamonds on the cursor, the other picks the cart up | 18 in the item, 19 back with the first, whose screen closes |
+
+In the review, with the 37 diamonds counted after every run: the cart killed, taken apart by a rail or sent to an unloaded
+area around the click, the game or server quit, stopped or killed right after it, and a storage interface connected: one
+item or one cart each time, nothing lost or doubled. A furnace cart and a deployer holding the wrench work; budding
+amethyst is refused.
+
+A packager packs each cart contraption alone (a barrel of iron, two contraptions, gold and a shulker box gave four
+packages), and a sneaking click on an item hatch leaves contraptions, toolboxes and shulker boxes with the player but puts
+dirt and a package in.
+
+A wrench in the off hand doesn't pick a cart up. Create's `survivalContraptionPickup` setting isn't read: picking up in survival is always on, its default. The contraption item can't be placed by a dispenser yet.
+
 ## A blaze burner conducts a train (branch `fix/burner-conductor`), in game on Dev `814d486`
 
 #963, checked against Create's source at the pin, `b62e837` (`ConductorBlockInteractionBehavior.handlePlayerInteraction`,

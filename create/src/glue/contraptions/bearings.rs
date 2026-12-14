@@ -410,11 +410,8 @@ pub(in crate::glue) fn use_windmill(
     let pos = click.pos;
     in_click_level(host, click, |lv| {
         let dim = lv.dim;
-        let running = with_world(|w| w.dims[dim].windmills.contains_key(&pos))?;
-        if running {
-            let w = disassemble_bearing(lv, pos)?;
-            put_back(lv, pos, w);
-        } else {
+        let facing = facing_of(lv, pos, Block::WindmillBearing)?;
+        if !take_apart(lv, pos, facing) {
             with_world(|w| {
                 if !w.dims[dim].windmill_assemble.contains(&pos) {
                     w.dims[dim].windmill_assemble.push(pos);
@@ -460,15 +457,9 @@ pub(in crate::glue) fn use_bearing(
     let pos = click.pos;
     in_click_level(host, click, |lv| {
         let dim = lv.dim;
-        let turn = with_world(|w| w.dims[dim].windmills.get(&pos).map(|m| m.turn))?;
-        match turn {
-            Some(turn) => {
-                let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
-                let quarter = contraption::quarter(turn.angle);
-                let w = disassemble_bearing(lv, pos)?;
-                put_back_turned(lv, pos, facing, quarter, w);
-            }
-            None => with_world(|w| w.dims[dim].bearing_checks.push(pos))?,
+        let facing = facing_of(lv, pos, Block::MechanicalBearing)?;
+        if !take_apart(lv, pos, facing) {
+            with_world(|w| w.dims[dim].bearing_checks.push(pos))?;
         }
         Some(InteractionResult::Success)
     })?
@@ -493,6 +484,35 @@ fn disassemble_bearing(
     cancel_bearing_actors(lv, pos);
     let (dim, state) = (lv.dim, lv.block(pos));
     with_world(|w| w.windmill_disassembled(dim, pos, state)).flatten()
+}
+
+/// `MechanicalBearingBlockEntity.disassemble`: what the bearing at `pos`, which faced `facing` as
+/// it assembled, turns goes back, a windmill's at angle 0. False where it turns nothing.
+fn take_apart(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
+    let Some(w) = disassemble_bearing(lv, pos) else {
+        return false;
+    };
+    match w.kind {
+        BearingKind::Windmill => put_back(lv, pos, w),
+        BearingKind::Mechanical => {
+            let quarter = contraption::quarter(w.turn.angle);
+            put_back_turned(lv, pos, facing, quarter, w);
+        }
+    }
+    true
+}
+
+/// `BearingBlock.onWrenched` and `ClockworkBearingBlock.onWrenched` after the turn, which may
+/// have left the state as it was: the bearing at `pos`, which faced `facing` before it, comes
+/// apart.
+pub(crate) fn bearing_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, facing: Dir) {
+    match block {
+        Block::MechanicalBearing | Block::WindmillBearing => {
+            take_apart(lv, pos, facing);
+        }
+        Block::ClockworkBearing => super::lifts::disassemble_clock(lv, pos),
+        _ => {}
+    }
 }
 
 /// `ControlledContraptionEntity.disassemble` at angle 0 (a windmill turns back first): each
@@ -690,9 +710,7 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         actors::return_original_glue(lv, &mut extras, original_glue);
         return;
     }
-    if !refused.is_empty() {
-        sails = super::count_sails(&*lv.host, &blocks);
-    }
+    sails = sails.saturating_sub(super::sails_standing(lv, &refused));
     crate::glue::advancements::windmill_assembled(lv, pos, &blocks, sails);
     // `RotationDirection` on its value box: clockwise unless set otherwise.
     let clockwise = super::option_at(dim, pos) == 0;
@@ -924,9 +942,7 @@ fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f
         actors::return_original_glue(lv, &mut extras, original_glue);
         return;
     }
-    if !refused.is_empty() {
-        sails = super::count_sails(&*lv.host, &blocks);
-    }
+    sails = sails.saturating_sub(super::sails_standing(lv, &refused));
     crate::glue::advancements::assembled(lv, pos, &blocks);
     let w = create_engine::world::Windmill {
         extras,

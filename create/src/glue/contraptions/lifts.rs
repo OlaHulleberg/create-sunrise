@@ -526,7 +526,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
 }
 
 /// `ClockworkBearingBlockEntity.disassemble`: the hands turn back to 0 and go back.
-fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(c) = with_world(|w| w.dims[dim].lifts.clocks.remove(&pos)).flatten() else {
         return;

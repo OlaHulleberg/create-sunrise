@@ -6,12 +6,14 @@ use crate::kinetics::Dir;
 use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
 use std::collections::{HashSet, VecDeque};
 
-/// A block as the search reads it: its id, whether it is in `create:windmill_sails` (and so a
-/// `SailBlock` and its `facing`), whether it is slime or honey, whether it needs moving at all
-/// and whether it can move.
+/// A block as the search reads it: its id, whether it counts as a sail, a `SailBlock`'s `facing`,
+/// whether it is slime or honey, whether it needs moving at all and whether it can move.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub state: u32,
+    /// `BearingContraption.addBlock`: in `create:windmill_sails` (wool too; a copycat panel by its
+    /// material).
+    pub sail: bool,
     pub sail_facing: Option<Dir>,
     pub sticky: Option<Sticky>,
     /// `BlockMovementChecks.isMovementNecessary`: false for a block a structure passes through
@@ -54,6 +56,7 @@ impl Default for Found {
     fn default() -> Self {
         Found {
             state: 0,
+            sail: false,
             sail_facing: None,
             sticky: None,
             necessary: true,
@@ -491,7 +494,7 @@ pub(crate) fn search(
                 frontier.push_back(next);
             }
         }
-        if found.sail_facing.is_some() {
+        if found.sail {
             sails += 1;
         }
         blocks.push((saturating_sub(pos, origin), found.state));
@@ -885,6 +888,7 @@ mod tests {
     fn sail() -> Found {
         Found {
             state: 7,
+            sail: true,
             sail_facing: Some(Dir::North),
             sticky: None,
             movable: true,
@@ -920,6 +924,25 @@ mod tests {
         assert_eq!(windmill_speed(sails, true), 2.0);
         assert_eq!(windmill_speed(200, false), -16.0);
         assert_eq!(windmill_speed(3, true), 1.0);
+    }
+
+    #[test]
+    fn a_wool_block_counts_as_a_sail_and_holds_on_to_nothing() {
+        // Glued wool at z = -1, with a wool block beside it that no glue holds.
+        let wool = |glued| Found {
+            state: 3,
+            sail: true,
+            glued,
+            ..Default::default()
+        };
+        let at = |p: [i32; 3]| match p {
+            [x @ 0..=15, 0, -1] => Some(wool(if x < 15 { Dir::East.bit() } else { 0 })),
+            [0, 1, -1] => Some(wool(0)),
+            _ => None,
+        };
+        let (blocks, sails) = gather_windmill([0, 0, 0], Dir::North, at).unwrap();
+        assert_eq!((blocks.len(), sails), (16, 16));
+        assert_eq!(windmill_speed(sails, true), 2.0);
     }
 
     #[test]

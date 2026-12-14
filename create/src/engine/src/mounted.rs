@@ -402,6 +402,19 @@ pub fn view_turns(
 /// `AllDataComponents.MINECRAFT_CONTRAPTION_DATA`, kept in `minecraft:custom_data`.
 pub const DATA_KEY: &str = "create:minecart_contraption_data";
 
+/// `ContraptionPickupLimiting.LIMIT`: the most a picked-up contraption's whole item may take of
+/// the client's NBT quota (`FriendlyByteBuf.readNbt`'s, less room for the rest of the packet).
+pub const PICKUP_NBT_LIMIT: u64 = 2_097_152 - 20_000;
+
+/// The messages a pickup is refused with, on the action bar in red.
+pub const ILLEGAL_PICKUP: &str = "create.contraption.minecart_contraption_illegal_pickup";
+pub const TOO_BIG: &str = "create.contraption.minecart_contraption_too_big";
+
+/// Whether picking up a contraption of `blocks` blocks awards `cart_pickup`.
+pub fn pickup_awards(blocks: usize) -> bool {
+    blocks > 200
+}
+
 /// What clients last heard of a contraption's motion, and when (game ticks).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sent {

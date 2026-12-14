@@ -3134,10 +3134,15 @@ pub(super) fn stop_turned(lv: &mut ServerLevel<'_>) {
         let Some((holder, mut carried, _)) = take_carried(lv, key) else {
             continue;
         };
-        stop_actors(lv, &mut carried.actors, Actor::stop);
-        cancel_deployers(lv, key, &carried);
+        stop(lv, key, &mut carried);
         put_carried(lv, key, holder, carried);
     }
+}
+
+/// `Contraption.stop`: its actors stop where they are and go on once it moves again.
+pub(crate) fn stop(lv: &mut ServerLevel<'_>, key: [i32; 3], carried: &mut Carried) {
+    stop_actors(lv, &mut carried.actors, Actor::stop);
+    cancel_deployers(lv, key, carried);
 }
 
 /// `DeployerMovementBehaviour.cancelStall` as contraption `key` stops: what its deployers'
@@ -3425,6 +3430,11 @@ pub fn on_vehicle<R>(ids: &[u32], f: impl FnOnce() -> R) -> R {
     ON_VEHICLE.set(was);
     EXEMPT.with_borrow_mut(|e| e.truncate(e.len().saturating_sub(ids.len())));
     r
+}
+
+/// Whether the actors ticking now ride a cart (`DeployerFakePlayer.onMinecartContraption`).
+pub(crate) fn on_minecart() -> bool {
+    EXEMPT.with_borrow(|e| !e.is_empty())
 }
 
 /// The entities that stand for moving structures and seats (`AbstractContraptionEntity`, which

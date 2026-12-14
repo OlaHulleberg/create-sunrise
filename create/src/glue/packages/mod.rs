@@ -1200,11 +1200,6 @@ impl PartialEq for Same<'_> {
     }
 }
 
-/// `!canFitInsideContainerItems`: packages and shulker boxes.
-fn bulky(item: &str) -> bool {
-    package::is_package(item) || item.ends_with("shulker_box")
-}
-
 /// The packing view of an inventory's slots.
 fn slots_of<'a, K>(
     lv: &ServerLevel<'_>,
@@ -1219,7 +1214,7 @@ fn slots_of<'a, K>(
                     key: key(s),
                     count: s.count(),
                     max: body::stack_limit(&*lv.host, s),
-                    bulky: bulky(&id),
+                    bulky: !create_engine::toolbox::fits_inside_container_items(&id),
                     package: package::is_package(&id),
                 }
             })

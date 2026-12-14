@@ -86,6 +86,7 @@ fn found_with(lv: &ServerLevel<'_>, p: [i32; 3], storage: bool) -> Option<Found>
     let id = super::car_id(crate::glue::contraptions::captured(&*lv.host, state));
     Some(Found {
         state: id,
+        sail: false,
         sail_facing,
         sticky: match name.as_str() {
             "minecraft:slime_block" => Some(Sticky::Slime),
