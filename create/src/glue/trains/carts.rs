@@ -688,6 +688,15 @@ struct State {
     told: HashMap<usize, (Vec<(u32, u32)>, i64)>,
     /// Riders whose storage is lent to interfaces until `write_entities`: level, cart, rider.
     lent: Vec<(usize, u128, EntityRef)>,
+    /// The motion each cart had when its coupling's other cart went missing
+    /// (`MinecartController.StallData`), given back when it comes back.
+    stalled: HashMap<u128, [f64; 3]>,
+    /// The server is stopping: its levels' carts all leave without being removed
+    /// (`server_stopping`).
+    closing: bool,
+    /// The carts that leave with the player logging out on them, until the next tick: they come
+    /// back with the player.
+    leaving: HashSet<u128>,
     /// The saved data was read.
     loaded: bool,
     dirty: bool,
@@ -758,6 +767,10 @@ impl Subsystem for Carts {
     fn world_closed(&self) {
         CARTS.with_borrow_mut(|c| *c = State::default());
         RAILS.with_borrow_mut(HashMap::clear);
+    }
+
+    fn server_stopping(&self) {
+        CARTS.with_borrow_mut(|c| c.closing = true);
     }
 
     fn register_commands(
@@ -886,6 +899,22 @@ impl Subsystem for Carts {
             });
         }
         Flow::Continue
+    }
+
+    /// `CapabilityMinecartController.onEntityDeath`: a cart that left its level really gone
+    /// lets go of its couplings.
+    fn entity_leave_level(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::EntityLeaveLevelEvent<'_>,
+    ) {
+        if !event.kind.ends_with("minecart") {
+            return;
+        }
+        let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
+            return;
+        };
+        cart_left(&mut lv, event.entity);
     }
 
     /// A column left the level: its carts are no longer followed until admission.
@@ -2797,6 +2826,10 @@ fn tick_selected(lv: &mut ServerLevel<'_>) {
     let selected: Vec<(u128, crate::platform::PlayerRef, EntityRef)> =
         CARTS.with_borrow(|c| c.selected.iter().map(|(u, (p, e))| (*u, *p, *e)).collect());
     for (uuid, player, cart) in selected {
+        // Another level's tick can't read the player or the cart.
+        if player.entity().level(&*lv.host) != Some(lv.level) {
+            continue;
+        }
         let holds = [crate::platform::Hand::Main, crate::platform::Hand::Off]
             .into_iter()
             .any(|h| {
@@ -2847,6 +2880,7 @@ fn place_cart(lv: &mut ServerLevel<'_>, rider: EntityRef, nc: &Cart, on: &OnCart
 /// (every second), exact mounted riders advance their contraptions, and coupled carts keep their
 /// length. The overworld saves only ordinary couplings and assembler settings.
 fn level_tick(lv: &mut ServerLevel<'_>) {
+    CARTS.with_borrow_mut(|c| c.leaving.clear());
     let overworld = lv.dimension == "minecraft:overworld";
     let opening = overworld && !CARTS.with_borrow(|c| c.loaded);
     if opening {
@@ -3139,6 +3173,91 @@ fn can_add_motion(nc: &Cart) -> bool {
         || (nc.push[0].abs() < 1.0e-5 && nc.push[2].abs() < 1.0e-5)
 }
 
+/// `onEntityDeath` (with `onCartRemoved`'s `queuedUnloads` guard): a cart that left its level
+/// for good lets go of its neighbours. A cart whose chunk is gone, one leaving as the server
+/// stops or with a player who logs out on it was not removed and keeps its couplings for when
+/// it comes back; the API's leave hook names no reason, so that is what tells them apart.
+fn cart_left(lv: &mut ServerLevel<'_>, entity: u32) {
+    let found = CARTS.with_borrow(|c| {
+        c.known
+            .iter()
+            .find(|(_, k)| k.dim == lv.dim && k.entity.id() == entity)
+            .map(|(uuid, k)| (*uuid, k.pos))
+    });
+    let Some((uuid, pos)) = found else {
+        return;
+    };
+    let kept = CARTS.with_borrow_mut(|c| c.leaving.remove(&uuid) || c.closing);
+    if kept || !lv.is_loaded(pos.map(|v| v.floor() as i32)) {
+        CARTS.with_borrow_mut(|c| {
+            c.known.remove(&uuid);
+        });
+        return;
+    }
+    killed_cart(lv, uuid, pos);
+}
+
+/// A player logs out: the cart they ride, if any, leaves the level with them, not broken.
+pub(crate) fn rider_logged_out(host: &mut dyn ServerHost, player: u128) {
+    let Some(mut at) = host.player(player).map(|p| p.entity()) else {
+        return;
+    };
+    while let Some(vehicle) = at.vehicle(&*host) {
+        at = vehicle;
+        if let Some(uuid) = at.uuid(host)
+            && CARTS.with_borrow(|c| c.known.contains_key(&uuid))
+        {
+            CARTS.with_borrow_mut(|c| c.leaving.insert(uuid));
+        }
+    }
+}
+
+/// `handleKilledMinecart`: the cart `dead`, last at `pos`, is gone. Each ordinary coupling
+/// goes from both ends and drops a coupling item halfway to the cart it held; a coupling a
+/// contraption made goes without one, and the contraption on the other cart puts its blocks back
+/// (`removeConnection`).
+fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
+    let drops = CARTS.with_borrow_mut(|c| {
+        let coupled = !c.couplings.get(dead).is_empty();
+        let drops = c.couplings.killed(dead);
+        c.dirty |= coupled;
+        c.stalled.remove(&dead);
+        c.known.remove(&dead);
+        drops
+    });
+    let mut freed = drops.clone();
+    for (rider, on, _) in live_links(lv)
+        .into_iter()
+        .filter(|(_, on, link)| on.cart != dead && (link.main == dead || link.connected == dead))
+    {
+        freed.push(on.cart);
+        let cart = lv.level.entity_by_uuid(&*lv.host, EntityUuid(on.cart));
+        if let Some(at) = cart.and_then(|c| c.position(&*lv.host)) {
+            put_back(lv, rider, at, (*on).clone());
+        }
+    }
+    for other in drops {
+        let at = CARTS
+            .with_borrow(|c| c.known.get(&other).map(|k| k.pos))
+            .map_or(pos, |p| coupling::killed_item_pos(pos, p));
+        let Some(stack) = item_stack(&*lv.host, "create:minecart_coupling", 1) else {
+            continue;
+        };
+        let _ = lv
+            .level
+            .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+    }
+    // `StallData.release` for carts this coupling held still, before any tick would.
+    for uuid in freed {
+        let Some(motion) = CARTS.with_borrow_mut(|c| c.stalled.remove(&uuid)) else {
+            continue;
+        };
+        if let Some(entity) = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid)) {
+            let _ = entity.set_delta_movement(lv.host, motion);
+        }
+    }
+}
+
 /// `CouplingPhysics.tick`: each coupling whose carts are both here runs the soft step on their
 /// motion, then the hard step pulls their positions back to the coupling's length; a cart whose
 /// partner isn't loaded holds still (`MinecartController.tick`'s internal stall).
@@ -3152,13 +3271,19 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
     });
     pairs.extend(riders.iter().filter_map(|on| on.link));
     pairs.sort_by_key(|l| (l.main, l.connected));
+    let mut stalled = HashSet::new();
     for link in pairs {
         let (a, b, length) = (link.main, link.connected, link.length);
         let (Some(ca), Some(cb)) = (carts.get(&a), carts.get(&b)) else {
-            // `internalStall`: the loaded cart stops while the other is missing.
+            // `internalStall`: the loaded cart stops while the other is missing, and keeps the
+            // motion it had (`StallData`).
             for u in [a, b] {
                 if let Some(nc) = carts.get(&u) {
+                    CARTS.with_borrow_mut(|c| {
+                        c.stalled.entry(u).or_insert(nc.velocity);
+                    });
                     let _ = nc.entity.set_delta_movement(lv.host, [0.0; 3]);
+                    stalled.insert(u);
                 }
             }
             continue;
@@ -3193,6 +3318,23 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
             motion,
         };
         coupling::hard_step(bodies, f64::from(length), &mut moves);
+    }
+    // `StallData.release`: a cart a coupling no longer waits for goes on at the motion it had.
+    let resume = CARTS.with_borrow_mut(|c| {
+        let done: Vec<u128> = c
+            .stalled
+            .keys()
+            .copied()
+            .filter(|u| !stalled.contains(u) && carts.contains_key(u))
+            .collect();
+        done.into_iter()
+            .filter_map(|u| c.stalled.remove(&u).map(|m| (u, m)))
+            .collect::<Vec<_>>()
+    });
+    for (uuid, motion) in resume {
+        if let Some(nc) = carts.get(&uuid) {
+            let _ = nc.entity.set_delta_movement(lv.host, motion);
+        }
     }
 }
 
@@ -4321,6 +4463,194 @@ mod tests {
         assert!(read_link(&tag, Some(23)).is_none());
         tag.insert("Length".into(), Tag::Double(f64::NAN.to_bits()));
         assert!(read_link(&tag, Some(12)).is_none());
+    }
+
+    /// Follows `nc`, as one that came into its level.
+    fn follow_cart(nc: &Cart) {
+        CARTS.with_borrow_mut(|c| {
+            c.known.insert(
+                nc.uuid,
+                Known {
+                    dim: 0,
+                    entity: nc.entity,
+                    rider: None,
+                    pos: nc.pos,
+                    prev: nc.pos,
+                },
+            );
+        });
+    }
+
+    /// Couples two of the fake level's carts and follows both, as a link made with a coupling.
+    fn couple(a: &Cart, b: &Cart, distance: f64) {
+        CARTS.with_borrow_mut(|c| {
+            c.couplings
+                .try_couple(a.uuid, b.uuid, distance, false, |_| true)
+                .unwrap();
+        });
+        for nc in [a, b] {
+            follow_cart(nc);
+        }
+    }
+
+    #[test]
+    fn breaking_a_coupled_cart_drops_one_coupling_halfway_and_frees_both_neighbours() {
+        let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5], [7.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let carts: Vec<Cart> = (0..3).map(|i| cart(&s, i)).collect();
+        with_test_world(world, || {
+            couple(&carts[0], &carts[1], 3.0);
+            couple(&carts[1], &carts[2], 3.0);
+            let middle = carts[1].entity.id();
+            cart_left(&mut s.level(), middle);
+            assert_eq!(
+                s.dropped_items,
+                [
+                    ([6.0, 64.0, 0.5], "create:minecart_coupling".to_owned()),
+                    ([3.0, 64.0, 0.5], "create:minecart_coupling".to_owned()),
+                ]
+            );
+            assert!(CARTS.with_borrow(|c| c.couplings.is_empty()));
+            assert!(!CARTS.with_borrow(|c| c.known.contains_key(&carts[1].uuid)));
+            // The same removal heard again drops nothing more.
+            cart_left(&mut s.level(), middle);
+            assert_eq!(s.dropped_items.len(), 2);
+        });
+    }
+
+    #[test]
+    fn two_coupled_carts_broken_in_one_tick_drop_one_coupling() {
+        let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let carts: Vec<Cart> = (0..2).map(|i| cart(&s, i)).collect();
+        with_test_world(world, || {
+            couple(&carts[0], &carts[1], 3.0);
+            cart_left(&mut s.level(), carts[0].entity.id());
+            cart_left(&mut s.level(), carts[1].entity.id());
+            assert_eq!(
+                s.dropped_items,
+                [([3.0, 64.0, 0.5], "create:minecart_coupling".to_owned())]
+            );
+            assert!(CARTS.with_borrow(|c| c.couplings.is_empty()));
+        });
+    }
+
+    #[test]
+    fn a_cart_that_only_unloaded_or_left_a_stopping_server_keeps_its_coupling() {
+        let positions = [[1.5, 64.0, 0.5], [20.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let carts: Vec<Cart> = (0..2).map(|i| cart(&s, i)).collect();
+        with_test_world(world, || {
+            couple(&carts[0], &carts[1], 19.0);
+            // The far cart's chunk unloads: it leaves, but its coupling stays on both sides.
+            s.unloaded.insert([1, 0]);
+            cart_left(&mut s.level(), carts[1].entity.id());
+            assert!(s.dropped_items.is_empty());
+            assert_eq!(
+                CARTS.with_borrow(|c| c.couplings.pairs()),
+                vec![(1, 2, 19.0f32)]
+            );
+            assert!(!CARTS.with_borrow(|c| c.known.contains_key(&carts[1].uuid)));
+            // So does one that leaves with the player riding it.
+            const PLAYER: u128 = 7;
+            s.join(PLAYER);
+            let rider = s.player(PLAYER).unwrap().entity();
+            s.mounted = Some((rider, carts[0].entity));
+            rider_logged_out(&mut s, PLAYER);
+            cart_left(&mut s.level(), carts[0].entity.id());
+            assert!(s.dropped_items.is_empty());
+            assert_eq!(
+                CARTS.with_borrow(|c| c.couplings.pairs()),
+                vec![(1, 2, 19.0f32)]
+            );
+            follow_cart(&carts[0]);
+            // The server stopping takes every cart with it, none of them removed.
+            CARTS.with_borrow_mut(|c| c.closing = true);
+            cart_left(&mut s.level(), carts[0].entity.id());
+            assert!(s.dropped_items.is_empty());
+            assert_eq!(
+                CARTS.with_borrow(|c| c.couplings.pairs()),
+                vec![(1, 2, 19.0f32)]
+            );
+        });
+    }
+
+    #[test]
+    fn a_cart_held_still_for_its_missing_partner_goes_on_when_the_coupling_goes() {
+        let positions = [[1.5, 64.0, 0.5], [20.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let near = Cart {
+            velocity: [0.3, 0.0, 0.0],
+            ..cart(&s, 0)
+        };
+        let far = cart(&s, 1);
+        with_test_world(world, || {
+            couple(&near, &far, 19.0);
+            let mut here = HashMap::new();
+            here.insert(near.uuid, near.clone());
+            // The far cart is not here: the near one waits, its motion kept on the side.
+            tick_couplings(&mut s.level(), &here, &[]);
+            assert_eq!(
+                CARTS.with_borrow(|c| c.stalled.get(&near.uuid).copied()),
+                Some([0.3, 0.0, 0.0])
+            );
+            assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.0; 3]));
+            // The coupling goes: it rolls on at the motion it had.
+            CARTS.with_borrow_mut(|c| {
+                c.couplings.killed(far.uuid);
+                c.known.remove(&far.uuid);
+            });
+            tick_couplings(&mut s.level(), &here, &[]);
+            assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.3, 0.0, 0.0]));
+            assert!(CARTS.with_borrow(|c| c.stalled.is_empty()));
+        });
+    }
+
+    #[test]
+    fn a_contraptions_coupling_goes_without_an_item() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_contraptions_coupling_goes_without_an_item",
+            || {
+                let positions = [[0.25, 64.0, 0.5], [2.75, 64.0, 0.5]];
+                let (mut s, world) = TestServer::with_carts(&positions, register_attachments);
+                let head = cart(&s, 0);
+                let tail = cart(&s, 1);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place([0, 65, 0], STONE);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &head);
+                    let rider = s.rider.expect("the assembler makes a rider");
+                    // A contraption's coupling spends no coupling item: its link rides the
+                    // contraption, and only that side has to let go.
+                    let link = prepare_coupling(&mut s.level(), head.uuid, tail.uuid, 2.0, true)
+                        .unwrap()
+                        .apply(&mut s);
+                    let mut on = (*payload(&mut s, rider).unwrap()).clone();
+                    on.link = Some(link);
+                    assert!(save_rider(&mut s, rider, Arc::new(on)));
+                    CARTS.with_borrow_mut(|c| {
+                        c.known.insert(
+                            tail.uuid,
+                            Known {
+                                dim: 0,
+                                entity: tail.entity,
+                                rider: None,
+                                pos: tail.pos,
+                                prev: tail.pos,
+                            },
+                        );
+                    });
+                    cart_left(&mut s.level(), tail.entity.id());
+                    assert!(
+                        s.dropped_items.is_empty(),
+                        "a contraption's coupling drops no item"
+                    );
+                    assert!(CARTS.with_borrow(|c| c.couplings.is_empty()));
+                    // The structure on the cart that is left goes back into the world.
+                    assert_eq!(s.blocks.get(&[0, 65, 0]), Some(&s.state(STONE)));
+                });
+            },
+        );
     }
 
     #[test]

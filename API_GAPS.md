@@ -16,6 +16,12 @@ API, and remove it once the API has it and the port uses it.
 
 ## Entities and movement
 
+- **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
+  entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
+  apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from
+  `server_stopping`, and one leaving with the player who rides it from `player_logged_out`. A removal in the same tick as its column's
+  unload would read as an unload and keep the coupling, where Create drops it (`onEntityDeath` reads `isAlive`).
+  `onCartRemoved`'s queued unloads come from NeoForge's `ChunkEvent.Unload`, which the port does receive. sunrise-org/sunrise#8342.
 - **Resetting a server player's floating counters** (`ServerGamePacketListenerImpl.aboveGroundTickCount`,
   `aboveGroundVehicleTickCount`), and **reading the server's `allow-flight`**: a player hanging from a chain conveyor
   floats, and a dedicated server kicks a player who can't fly a few seconds into it ("kicked for floating too

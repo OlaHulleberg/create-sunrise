@@ -144,6 +144,10 @@ pub trait Subsystem: Sync {
     /// The world closed: drop everything kept for it.
     fn world_closed(&self) {}
 
+    /// The server is stopping (`Hooks::server_stopping`), before its levels close and their
+    /// entities leave: they are not removed, and what they hold must survive.
+    fn server_stopping(&self) {}
+
     /// `Hooks::tags_updated` for the server's data load: its recipes and tags are published (first open and
     /// each data reload). Caches of recipes are rebuilt here.
     fn tags_updated(&self, _cx: &dyn crate::platform::ReloadContext) {}

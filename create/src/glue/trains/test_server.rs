@@ -12,10 +12,10 @@ use crate::platform::{
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
     Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidKey,
     FluidState, Hand, Hooks, Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost,
-    LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry, NeighbourUpdate, PlayerRef,
-    PushReaction, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost,
-    SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, TagKey, TagMembers, Tags,
-    TransactionContext, TransactionScopeError, TriggerCriterionError,
+    LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry, MoveWriteError,
+    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryName,
+    RemovalReason, ServerHost, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint,
+    TagKey, TagMembers, Tags, TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -333,6 +333,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) rider: Option<EntityRef>,
     pub(super) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
+    /// The motion each entity was given, in order.
+    pub(super) motions: Vec<(EntityRef, [f64; 3])>,
     pub(super) teleports: Vec<EntityRef>,
     /// The entities sent to another level: which, the level's id, where and the look they were given.
     pub(super) level_teleports: Vec<Teleport>,
@@ -431,6 +433,7 @@ impl TestServer {
             rider: None,
             mounted: None,
             removed: Vec::new(),
+            motions: Vec::new(),
             teleports: Vec::new(),
             level_teleports: Vec::new(),
             rotations: Vec::new(),
@@ -553,6 +556,7 @@ impl TestServer {
             "create:goggles",
             "minecraft:water_bucket",
             "minecraft:lava_bucket",
+            "create:minecart_coupling",
             STONE,
             PACKAGE,
         ]
@@ -935,6 +939,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_data,
         entity_identity,
         entity_lifetime,
+        entity_physics,
         entity_position,
         entity_riding,
         level_block_updates,
@@ -2335,13 +2340,26 @@ impl EntityPositionBackendMut for TestServer {
     }
 }
 
+impl EntityPhysicsBackendMut for TestServer {
+    fn entity_set_delta_movement(
+        &mut self,
+        entity: EntityRef,
+        velocity: [f64; 3],
+    ) -> Result<(), MoveWriteError> {
+        self.motions.push((entity, velocity));
+        Ok(())
+    }
+}
+
 impl EntityRidingBackend for TestServer {
     fn entity_is_vehicle(&self, entity: EntityRef) -> Option<bool> {
         Some(self.mounted.is_some_and(|(_, cart)| cart == entity))
     }
 
     fn entity_vehicle(&self, entity: EntityRef) -> Option<EntityRef> {
-        self.live_mob(entity)?.vehicle
+        self.mounted
+            .and_then(|(rider, cart)| (rider == entity).then_some(cart))
+            .or_else(|| self.live_mob(entity)?.vehicle)
     }
 
     fn entity_visit_passengers(

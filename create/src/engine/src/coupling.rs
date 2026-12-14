@@ -242,7 +242,8 @@ impl Couplings {
 
     /// `handleKilledMinecart`: a cart that died lets go of its neighbours, each of which
     /// drops a coupling item halfway between them unless a contraption made it. The
-    /// neighbours that drop one.
+    /// neighbours that drop one, seen from the dead cart's last position
+    /// ([`killed_item_pos`]).
     pub fn killed(&mut self, cart: u128) -> Vec<u128> {
         let c = self.get(cart);
         let mut drops = Vec::new();
@@ -269,6 +270,12 @@ impl Couplings {
         out.sort_by_key(|p| (p.0, p.1));
         out
     }
+}
+
+/// `handleKilledMinecart`'s item position: halfway between the removed cart at `removed` and
+/// the cart it was coupled to at `other`.
+pub fn killed_item_pos(removed: [f64; 3], other: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|k| (removed[k] + other[k]) / 2.0)
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -972,6 +979,20 @@ mod tests {
         c.try_couple(2, 3, 3.0, false, loaded).unwrap();
         assert_eq!(c.killed(2), vec![3, 1]);
         assert!(c.is_empty());
+        // The end of a chain of three: one link goes, the middle one keeps the other.
+        c.try_couple(1, 2, 2.0, false, loaded).unwrap();
+        c.try_couple(2, 3, 2.0, false, loaded).unwrap();
+        assert_eq!(c.killed(1), vec![2]);
+        assert_eq!(c.pairs(), vec![(2, 3, 2.0)]);
+        // Both ends broken in one tick: the first link goes with the first cart, and the
+        // middle keeps the other until it is cut, one item per link.
+        assert_eq!(c.killed(3), vec![2]);
+        assert!(c.is_empty());
+        // The item lands halfway between the two carts.
+        assert_eq!(
+            killed_item_pos([1.0, 64.0, 2.0], [4.0, 64.0, 2.0]),
+            [2.5, 64.0, 2.0]
+        );
     }
 
     #[test]
