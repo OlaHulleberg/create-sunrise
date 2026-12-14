@@ -439,6 +439,8 @@ pub struct Dimension {
     pub basin_changes: Vec<[i32; 3]>,
     /// Linear chassis ranges set with the wrench (`ChassisScrollValueBehaviour`; others 8).
     pub chassis_range: HashMap<[i32; 3], i32>,
+    /// Chassis whose clients are to be told their range.
+    pub chassis_told: Vec<[i32; 3]>,
     /// The option picked on a contraption anchor's value box (`ScrollOptionBehaviour`): a
     /// bearing's or piston's movement mode, a windmill's direction, a clock's hands; 0 (the
     /// first option) when none is kept.
@@ -5734,6 +5736,7 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         for p in group {
             d.chassis_range.insert(*p, range);
+            d.chassis_told.push(*p);
             d.unsaved.push((p[0] >> 4, p[2] >> 4));
         }
     }

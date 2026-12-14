@@ -163,6 +163,26 @@ pub(super) fn shown_of(host: &dyn Host, nbt: &Compound) -> Vec<Shown> {
         .collect()
 }
 
+/// The network each panel of a gauge is on, from its block entity's data.
+pub(super) fn panel_networks(nbt: &Compound) -> impl Iterator<Item = (u8, super::Network)> {
+    let list = match nbt.get(&PANELS.into()) {
+        Some(Tag::List(list)) => list.as_slice(),
+        _ => &[],
+    };
+    list.iter().filter_map(|t| {
+        let Tag::Compound(c) = t else { return None };
+        let network = super::ints(c.get(&"Freq".into()));
+        let network = create_engine::stock::network_from_ints(&network)?;
+        Some((int(c, "Slot").clamp(0, 3) as u8, network))
+    })
+}
+
+/// `FactoryPanelConnectionHandler.getBB` of a panel on this client.
+pub(super) fn panel_bounds(host: &dyn ClientHost, pp: PanelPos) -> Option<([f64; 3], [f64; 3])> {
+    let (face, facing) = orientation(host, pp.0)?;
+    Some(panel_bb(face, facing, pp))
+}
+
 /// The panels of the gauge at `pos` on this client.
 pub(super) fn panels(host: &dyn ClientHost, pos: [i32; 3]) -> Vec<Shown> {
     host.level(host.dimension())

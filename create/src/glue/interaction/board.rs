@@ -42,6 +42,8 @@ struct OpenBoard {
     /// when drawn first (None), moved by the mouse's turn, picking the nearest row and column.
     cursor: Option<[f32; 2]>,
     cursor_moved: bool,
+    /// The pick last told to what it would set (`newSettingHovered`).
+    hovered: Option<Settings>,
 }
 
 /// GUI pixels the board's cursor moves for a degree the mouse would turn the view (vanilla's
@@ -406,6 +408,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
         frozen: None,
         cursor: None,
         cursor_moved: false,
+        hovered: None,
     })
 }
 
@@ -494,11 +497,13 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
             return;
         }
         let [x, y, z] = open.pos;
-        let data = values::encode(&[x, y, z, open.pick.row, open.pick.value]);
+        let ctrl = i32::from(crate::glue::keys::ctrl(&*host));
+        let data = values::encode(&[x, y, z, open.pick.row, open.pick.value, ctrl]);
         net::send_to_server(host, VALUE_SETTINGS, &data);
         return;
     }
     if BOARD.with_borrow(Option::is_some) {
+        tell_hovered(host);
         return;
     }
     let player = host.local_player();
@@ -542,6 +547,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                     frozen: None,
                     cursor: None,
                     cursor_moved: false,
+                    hovered: None,
                 };
                 BOARD.with_borrow_mut(|b| *b = Some(open));
             } else if let Some(open) = board_of(&*host, pos, known) {
@@ -562,6 +568,27 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         }
         // The press is off the box.
         None => HOLD.with_borrow_mut(|h| *h = None),
+    }
+}
+
+/// Whether a value board is open.
+pub(crate) fn is_open() -> bool {
+    BOARD.with_borrow(Option::is_some)
+}
+
+/// `ValueSettingsScreen.onHover` of a chassis' board, for each pick once its setting is known.
+fn tell_hovered(host: &dyn ClientHost) {
+    let hovered = BOARD.with_borrow_mut(|b| {
+        let open = b.as_mut()?;
+        let chassis = open.board == CHASSIS || open.board == RADIAL_CHASSIS;
+        if !chassis || !(open.known || open.moved) || open.hovered == Some(open.pick) {
+            return None;
+        }
+        open.hovered = Some(open.pick);
+        Some((open.pos, open.pick.value))
+    });
+    if let Some((pos, value)) = hovered {
+        crate::glue::contraptions::chassis::setting_hovered(host, pos, value);
     }
 }
 

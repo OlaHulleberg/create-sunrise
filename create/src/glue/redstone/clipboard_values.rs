@@ -22,6 +22,7 @@
 //! slot's (`TableClothFilteringBehaviour`: the payment item, `stock::shop`).
 
 use super::block_at;
+use crate::glue::contraptions::chassis;
 use crate::glue::display::clipboard;
 use crate::glue::interaction::values;
 use crate::glue::items::{self, filters};
@@ -444,20 +445,15 @@ fn write(
         match b {
             // ValueSettingsBehaviour.writeToClipboard: its board's row and value.
             Behaviour::Value(key) => {
-                if let Some(v) = values::settings_at(lv, player, pos, None, None) {
+                if let Some(v) = values::settings_at(lv, player, pos, None, None, false) {
                     tag.insert(key.into(), row_value(values::board_pick(block, v)));
                 }
             }
             Behaviour::Chassis => {
-                let range = with_world(|w| w.dims[dim].chassis_range.get(&pos).copied())
-                    .flatten()
-                    .unwrap_or(create_engine::contraption::CHASSIS_RANGE);
+                let range = chassis::range_at(dim, pos);
                 tag.insert(
                     "Chassis".into(),
-                    row_value(create_engine::board::Settings {
-                        row: 0,
-                        value: range,
-                    }),
+                    row_value(create_engine::board::chassis_settings(range)),
                 );
             }
             // BrassDiodeBlockEntity: `Inverted`; BrassDiodeScrollValueBehaviour (`Timings`).
@@ -529,15 +525,13 @@ fn read(
             // ValueSettingsBehaviour.readFromClipboard: `setValueSettings` with the row and value.
             Behaviour::Value(key) => {
                 if let Some(pick) = sub(tag, key).and_then(settings_in) {
-                    any |= values::settings_at(lv, player, pos, Some(pick), None).is_some();
+                    any |= values::settings_at(lv, player, pos, Some(pick), None, false).is_some();
                 }
             }
-            // ChassisScrollValueBehaviour: the whole group takes the range, 1 to 16.
+            // `readFromClipboard` sets as a pick without Ctrl does.
             Behaviour::Chassis => {
                 if let Some(pick) = sub(tag, "Chassis").and_then(settings_in) {
-                    let group = crate::glue::contraptions::chassis_group(lv, pos);
-                    let range = pick.value.clamp(1, 16);
-                    with_world(|w| w.set_chassis_range(dim, &group, range));
+                    chassis::set_range(lv, pos, pick, false);
                     any = true;
                 }
             }
@@ -908,4 +902,35 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         tip.push(line("create.clipboard.to_paste", Some("key.attack")));
     }
     Some((pos, tip))
+}
+
+#[cfg(test)]
+mod chassis_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_chassis_range_is_copied_to_the_one_chassis_clicked() {
+        const CHASSIS: &str = "create:linear_chassis[axis=z,sticky_bottom=false,sticky_top=true]";
+        isolated_assembly(
+            "glue::redstone::clipboard_values::chassis_tests::a_chassis_range_is_copied_to_the_one_chassis_clicked",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(CHASSIS, 0)], |_| {});
+                with_test_world(world, || {
+                    let row = [[0, 64, 0], [1, 64, 0], [2, 64, 0]];
+                    for pos in row {
+                        s.container(pos, CHASSIS, 0);
+                    }
+                    with_world(|w| w.set_chassis_range(0, &row[..1], 11));
+                    let lv = &mut s.level();
+                    let player = lv.host.fake_player(lv.level, 7, "Player").unwrap();
+                    let side = Dir::North;
+                    let tag = write(lv, player, row[0], side).expect("copied");
+                    assert!(read(lv, player, row[2], side, &tag));
+                    assert_eq!(row.map(|p| chassis::range_at(0, p)), [11, 8, 11]);
+                });
+            },
+        );
+    }
 }

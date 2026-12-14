@@ -25,6 +25,7 @@ mod gauge;
 pub(crate) mod gauge_client;
 mod gauge_screen;
 pub(crate) mod keeper;
+mod linked;
 mod package_filter;
 mod requester;
 #[cfg(test)]
@@ -315,6 +316,9 @@ impl Net {
 /// (`StockTickerBlockEntity.behaviour.freqId`, which Create's client reads to match a shopping
 /// list to the ticker its keeper serves: `TableClothOverlayRenderer.tick`).
 pub(super) const TICKER_NETWORK: &str = "TickerFreq";
+
+/// The network a stock link or redstone requester is listed on, for its clients (`linked`).
+const LINK_NETWORK: &str = "LinkFreq";
 
 /// Tells the clients of the ticker at `pos` its network.
 fn sync_ticker_network(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
@@ -611,11 +615,14 @@ impl Subsystem for Stock {
             if let Err(e) = r.block_entity_part(kind, gauge_client::GaugeDraw) {
                 crate::create_log!("[create] the factory gauge's drawing part was refused: {e:?}");
             }
+            if let Err(e) = r.block_entity_part(kind, linked::Listed) {
+                crate::create_log!("[create] the linked blocks' client part was refused: {e:?}");
+            }
         });
     }
 
     fn synced_keys(&self) -> &'static [&'static str] {
-        &[gauge::PANELS, TICKER_NETWORK]
+        &[gauge::PANELS, TICKER_NETWORK, LINK_NETWORK]
     }
 
     fn standalone_models(&self, models: &mut Vec<String>) {
@@ -630,6 +637,7 @@ impl Subsystem for Stock {
         event: &mut crate::platform::PrepareRenderBuffersEvent<'_>,
     ) {
         gauge_client::prepare_render_buffers(host, event);
+        linked::prepare(event);
     }
 
     /// A shop's trade overlay (`TableClothOverlayRenderer`).
@@ -723,6 +731,7 @@ impl Subsystem for Stock {
         requester::tick(host);
         gauge_screen::tick(host);
         gauge_client::tick(host);
+        linked::client_tick(host);
     }
 
     fn client_reset(&self) {
@@ -733,6 +742,7 @@ impl Subsystem for Stock {
         requester::reset();
         gauge_screen::reset();
         gauge_client::reset();
+        linked::reset();
     }
 
     fn screen_render_post(
@@ -883,6 +893,7 @@ impl Subsystem for Stock {
     }
 
     fn world_closed(&self) {
+        linked::forget();
         STOCK.with_borrow_mut(|s| *s = None);
         shop::reset();
         keeper::world_closed();
@@ -1379,6 +1390,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         }
     }
     gauge::send_redraws(lv);
+    linked::tell_clients(lv);
     let unsaved = with(dim, |n| {
         let mut u = std::mem::take(&mut n.unsaved);
         u.sort_unstable();

@@ -5,7 +5,7 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
-    actors, add, axis_of, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
+    actors, add, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
     put_back_blocks, state_of_text, state_text, state_with, take_blocks, turned_state,
 };
 use crate::glue::names::Named as _;
@@ -58,47 +58,6 @@ pub(super) fn register(r: &mut dyn Registrar) {
 
 // ---------------------------------------------------------------------------------------------
 // Chassis
-
-/// `ChassisBlockEntity.collectChassisGroup` (ChassisBlockEntity.java:101-166): the chassis joined to `pos`, of its kind and axis
-/// (a radial chassis' group: the radial chassis on its axis either side). For the value box's
-/// range (`ChassisScrollValueBehaviour`, `World::set_chassis_range`).
-pub fn chassis_group(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<[i32; 3]> {
-    let kind = |p: [i32; 3]| {
-        let (name, props) = lv.name_props(p)?;
-        matches!(
-            name.as_str(),
-            "create:linear_chassis" | "create:secondary_linear_chassis" | "create:radial_chassis"
-        )
-        .then(|| (name, prop(&props, "axis").map(str::to_owned)))
-    };
-    let Some(own) = kind(pos) else {
-        return Vec::new();
-    };
-    let radial = own.0 == "create:radial_chassis";
-    let axis = axis_of(own.1.as_deref());
-    let mut group = vec![pos];
-    let mut seen = HashSet::from([pos]);
-    let mut i = 0;
-    while i < group.len() {
-        let p = group[i];
-        i += 1;
-        for d in Dir::ALL {
-            if radial && d.axis() != axis {
-                continue;
-            }
-            let n = add(p, d.offset());
-            // An unloaded neighbour ends this chassis' search (`level.isLoaded`).
-            if !lv.is_loaded(n) {
-                break;
-            }
-            // Each cell is looked at once, whether or not it joins.
-            if seen.insert(n) && kind(n).as_ref() == Some(&own) {
-                group.push(n);
-            }
-        }
-    }
-    group
-}
 
 struct ChassisPart;
 
@@ -1654,6 +1613,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             w.read_windmill(dim, p, m);
         }
         let d = &mut w.dims[dim];
+        d.chassis_told.extend(ranges.iter().map(|r| r.0));
         d.chassis_range.extend(ranges);
         d.scroll_options.extend(modes);
         for g in gantries {
@@ -3313,7 +3273,10 @@ mod assembly_order_tests {
                     for x in 0..300 {
                         place(&mut s, [x, 64, 0], LINEAR_CHASSIS_X);
                     }
-                    let group = super::chassis_group(&s.level(), [0, 64, 0]);
+                    let group = {
+                        let lv = s.level();
+                        super::super::chassis::chassis_group(&*lv.host, lv.level, [0, 64, 0])
+                    };
                     assert_eq!(group.len(), 300);
                 });
             },

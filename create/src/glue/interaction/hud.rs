@@ -674,14 +674,19 @@ fn icon_quad(at: impl Fn(f64, f64) -> [f64; 3], cell: [f32; 2]) -> crate::platfo
 
 /// A value box's frame (`ValueBoxTransform.Sided.transform`): the box's centre, turned
 /// `yaw` about y and `pitch` about x, at the transform's scale (0.5).
-struct BoxFrame {
+pub(super) struct BoxFrame {
     centre: [f64; 3],
     yaw: f64,
     pitch: f64,
 }
 
 impl BoxFrame {
-    fn of(host: &dyn ClientHost, pos: [i32; 3], side: Dir, slot: [f64; 3]) -> Option<BoxFrame> {
+    pub(super) fn of(
+        host: &dyn ClientHost,
+        pos: [i32; 3],
+        side: Dir,
+        slot: [f64; 3],
+    ) -> Option<BoxFrame> {
         let (block, facing) = super::super::client_table(host, |t| {
             t.get(super::board::block_at(host, pos))
                 .map(|(b, i)| (b, i.facing))
@@ -720,7 +725,7 @@ impl BoxFrame {
     }
 
     /// A point of the box's own space (before the transform's scale) in the world.
-    fn world(&self, local: [f64; 3]) -> [f64; 3] {
+    pub(super) fn world(&self, local: [f64; 3]) -> [f64; 3] {
         let [x, y, z] = local.map(|v| v * 0.5);
         let (sp, cp) = self.pitch.to_radians().sin_cos();
         let (y1, z1) = (y * cp - z * sp, y * sp + z * cp);

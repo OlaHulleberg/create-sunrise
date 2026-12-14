@@ -17,6 +17,8 @@ pub enum Textured {
     Checkered,
     /// `AllSpecialTextures.THIN_CHECKERED`: the ground a track's second end could go on.
     ThinCheckered,
+    /// `AllSpecialTextures.HIGHLIGHT_CHECKERED`: the faces of what a chassis holds.
+    HighlightCheckered,
     /// `AllSpecialTextures.GLUE`: super glue areas' faces.
     Glue,
     /// `AllIcons.ICON_ATLAS` (`textures/gui/icons.png`): value boxes' frames and icons.
@@ -32,9 +34,10 @@ pub enum Textured {
 }
 
 impl Textured {
-    const ALL: [Textured; 8] = [
+    const ALL: [Textured; 9] = [
         Textured::Checkered,
         Textured::ThinCheckered,
+        Textured::HighlightCheckered,
         Textured::Glue,
         Textured::Icons,
         Textured::LinkGlow,
@@ -47,6 +50,7 @@ impl Textured {
         match self {
             Textured::Checkered => "create:checkered",
             Textured::ThinCheckered => "create:thin_checkered",
+            Textured::HighlightCheckered => "create:highlight_checkered",
             Textured::Glue => "create:glue",
             Textured::Icons => "create:icons",
             Textured::LinkGlow => "create:link_glow",
@@ -60,6 +64,7 @@ impl Textured {
         match self {
             Textured::Checkered => "create:special/checkerboard",
             Textured::ThinCheckered => "create:special/thin_checkerboard",
+            Textured::HighlightCheckered => "create:special/highlighted_checkerboard",
             Textured::Glue => "create:special/glue",
             Textured::Icons => "create:gui/icons",
             Textured::LinkGlow => "create:block/link_details",

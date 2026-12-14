@@ -6,6 +6,7 @@
 
 use super::curve_pick::look;
 use super::tracks::{self, Join, Second};
+use crate::glue::outline::cluster_faces;
 use crate::glue::pipelines::{self, Textured};
 use crate::glue::{items, keys, packages, states};
 use crate::platform::{
@@ -13,6 +14,7 @@ use crate::platform::{
     ItemStack, LevelRef, PipelineQuad, PlayerRef, SubmitCustomGeometryEvent, Text, text::TextStyle,
 };
 use create_engine::Block;
+use create_engine::outline::cluster;
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{End, Failure};
 use create_engine::track_preview::{self as rules, Line};
@@ -305,20 +307,12 @@ fn draw_hints(
     if hints.valid.is_empty() || hints.invalid.is_empty() {
         return;
     }
-    let Some(pipeline) = pipelines::resolve(host, Textured::ThinCheckered) else {
-        return;
-    };
     for (cells, color) in [
         (&hints.valid, rules::VALID),
         (&hints.invalid, rules::INVALID),
     ] {
-        let (_, faces, uvs) = items::worldshaper::cluster(cells);
-        let faces: Vec<PipelineQuad> = faces
-            .into_iter()
-            .zip(uvs)
-            .map(|(q, uv)| PipelineQuad::new(q, uv, argb(color, alpha)))
-            .collect();
-        let _ = event.draw.pipeline_quads(pipeline, &faces);
+        let cells = cluster(cells.iter().copied());
+        cluster_faces(host, event, &cells, Textured::ThinCheckered, color, alpha);
     }
 }
 
