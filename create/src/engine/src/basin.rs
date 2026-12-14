@@ -13,6 +13,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// `BasinBlockEntity`'s fluid tanks: two inputs and two outputs of a bucket each.
 pub const TANK: u32 = 1000;
 
+/// `BasinBlock.isBasin`: the block at a position is a basin, by its block entity (`below` is
+/// the Create block there, None for anything else).
+pub fn is_basin(below: Option<crate::Block>) -> bool {
+    below == Some(crate::Block::Basin)
+}
+
+/// `MechanicalPressBlock.canSurvive` and `MechanicalMixerBlock.canSurvive`: a press or mixer
+/// over a basin works nothing, so it never stands on one.
+pub fn fits_over(below: Option<crate::Block>) -> bool {
+    !is_basin(below)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tanks {
     pub input: [Option<(Fluid, u32)>; 2],
@@ -666,6 +678,13 @@ pub fn head_offset(running: bool, ticks: i32, partial: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_or_mixer_never_stands_on_a_basin() {
+        assert!(!fits_over(Some(crate::Block::Basin)));
+        assert!(fits_over(Some(crate::Block::Depot)));
+        assert!(fits_over(None), "on anything else it stands");
+    }
 
     #[test]
     fn the_shown_head_goes_down_waits_and_comes_up() {

@@ -309,6 +309,9 @@ impl Subsystem for Processing {
             super::states::block_part(r, block, saw::Blades);
         }
         super::states::block_part(r, Block::BlazeBurner, BurnerPlacement);
+        for block in [Block::MechanicalPress, Block::MechanicalMixer] {
+            super::states::block_part(r, block, OverBasin);
+        }
         super::states::block_part(r, Block::MechanicalCrafter, CrafterUse);
         toolbelt::register(r);
         operator::register(r);
@@ -885,6 +888,33 @@ fn landing_take(
         Some(Block::Millstone) => millstone::millstone_take(lv, pos, stack),
         _ => {}
     }
+}
+
+/// `MechanicalPressBlock.canSurvive` and `MechanicalMixerBlock.canSurvive`: a press or a mixer
+/// never stands on a basin, where it would work nothing.
+struct OverBasin;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for OverBasin {
+    fn can_survive(
+        &self,
+        level: crate::platform::LevelSide<'_>,
+        event: &mut crate::platform::CanSurviveEvent,
+    ) -> Option<bool> {
+        let (level, _) = super::states::level_view(level);
+        Some(fits_over(level, [event.pos.x, event.pos.y, event.pos.z]))
+    }
+}
+
+/// Whether a press or mixer survives at `pos`: over anything but a basin.
+fn fits_over(level: &dyn crate::platform::LevelHost, pos: [i32; 3]) -> bool {
+    let below = pos[1].checked_sub(1).and_then(|y| {
+        level
+            .block_state([pos[0], y, pos[2]])
+            .and_then(|s| super::states::level_info(level, s))
+            .map(|(b, _)| b)
+    });
+    create_engine::basin::fits_over(below)
 }
 
 /// `BlazeBurnerBlock.getStateForPlacement` for its own item (the empty burner's is decor's):
@@ -1519,5 +1549,38 @@ mod tests {
         // A click of neither: nobody else's is taken for it.
         assert_eq!(clicker(&mut s, FAKE, PLAYER), None);
         assert_eq!(clicker(&mut s, PLAYER, FAKE), Some(PLAYER));
+    }
+}
+
+#[cfg(test)]
+mod over_basin_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{BASIN, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    const PRESS: &str = "create:mechanical_press[facing=north]";
+    const MIXER: &str = "create:mechanical_mixer";
+
+    /// `MechanicalPressBlock.canSurvive` and `MechanicalMixerBlock.canSurvive`: neither stands on
+    /// a basin, and both stand on anything else.
+    #[test]
+    fn a_press_or_mixer_does_not_stand_on_a_basin() {
+        isolated_assembly(
+            "glue::processing::over_basin_tests::a_press_or_mixer_does_not_stand_on_a_basin",
+            || {
+                let extra = [(PRESS, 0), (MIXER, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    s.place([0, 64, 0], BASIN);
+                    s.place([4, 64, 0], "minecraft:stone");
+                    let view = s.level_view();
+                    for block in [PRESS, MIXER] {
+                        assert!(!fits_over(&view, [0, 65, 0]), "{block} on a basin");
+                        assert!(fits_over(&view, [4, 65, 0]), "{block} on stone");
+                        assert!(fits_over(&view, [8, 65, 0]), "{block} on air");
+                    }
+                });
+            },
+        );
     }
 }

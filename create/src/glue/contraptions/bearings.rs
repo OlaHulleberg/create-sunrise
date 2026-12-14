@@ -28,6 +28,9 @@ use std::collections::{HashMap, HashSet};
 /// A turning structure's actors.
 type Blocks = Vec<([i32; 3], u32)>;
 
+/// `minecraft:item_slime`, for a slime ball pressed onto a piston's head.
+static ITEM_SLIME: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
+
 thread_local! {
     /// The actors of bearings' turning structures (mechanical and windmill bearings), by
     /// dimension and bearing; only structures that have any. The structure's turn is the
@@ -54,6 +57,10 @@ pub(super) fn register(r: &mut dyn Registrar) {
     super::super::states::block_part(r, Block::WindmillBearing, WindmillPart);
     super::super::states::block_part(r, Block::MechanicalBearing, MechanicalBearingPart);
     super::super::states::block_part(r, Block::GantryCarriage, CarriagePart);
+    for b in [Block::MechanicalPiston, Block::StickyMechanicalPiston] {
+        super::super::states::block_part(r, b, PistonPart);
+    }
+    let _ = ITEM_SLIME.set(r.particle_key("minecraft:item_slime"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -201,6 +208,142 @@ fn glued_props(
         return None;
     }
     Some(props)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mechanical pistons
+
+/// `MechanicalPistonBlock.useItemOn`: an empty hand assembles the piston at its next turn
+/// (`assembleNextTick`), and a slime ball on the front of a retracted piston makes it sticky,
+/// with the slime's sound and one ball used outside creative. A deployer's click is the same.
+struct PistonPart;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for PistonPart {
+    fn use_item_on(
+        &self,
+        host: crate::platform::HostSide<'_>,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let click = event.click;
+        match host {
+            crate::platform::HostSide::Client(host) => predict_piston(host, event),
+            crate::platform::HostSide::Server(host) => {
+                let c = clicker(&*host, click);
+                in_click_level(host, click, |lv| use_piston(lv, &c, click))?
+            }
+        }
+    }
+}
+
+/// The piston at `pos`: `create:mechanical_piston` or `create:sticky_mechanical_piston`,
+/// whether it is sticky, its facing, whether it is retracted and its `axis_along_first`.
+fn piston_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(bool, Dir, bool, bool)> {
+    let (name, props) = lv.name_props(pos)?;
+    let sticky = match name.as_str() {
+        "create:mechanical_piston" => false,
+        "create:sticky_mechanical_piston" => true,
+        _ => return None,
+    };
+    Some((
+        sticky,
+        dir_of(prop(&props, "facing")?)?,
+        prop(&props, "state") == Some("retracted"),
+        prop(&props, "axis_along_first") == Some("true"),
+    ))
+}
+
+fn use_piston(
+    lv: &mut ServerLevel<'_>,
+    c: &super::Clicker,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let pos = click.pos;
+    let (sticky, facing, retracted, along) = piston_at(lv, pos)?;
+    let may_build = c
+        .player
+        .is_some_and(|p| p.may_build(&*lv.host) == Some(true));
+    let on_front = Dir::from_offset(click.hit.face) == Some(facing);
+    match create_engine::piston::click(
+        may_build,
+        c.sneaking,
+        c.held.as_deref(),
+        retracted,
+        on_front,
+        sticky,
+    ) {
+        create_engine::piston::Click::Pass => None,
+        create_engine::piston::Click::Assemble => {
+            let block = lv.create_block(pos)?;
+            let dim = lv.dim;
+            with_world(|w| w.dims[dim].request_assembly(block, pos));
+            Some(InteractionResult::Success)
+        }
+        create_engine::piston::Click::MakeSticky => {
+            // `AllSoundEvents.SLIME_ADDED.playOnServer(level, pos, .5f, 1)`.
+            lv.level.play_sound(
+                &mut *lv.host,
+                "create:slime_added",
+                pos.map(|v| f64::from(v) + 0.5),
+                crate::platform::SoundSource::Blocks,
+                0.5,
+                1.0,
+                None,
+            );
+            if let Some(player) = c.player
+                && !crate::glue::items::creative(&*lv.host, player)
+            {
+                let _ = crate::glue::items::shrink_held(&mut *lv.host, player, click.hand, 1);
+            }
+            let next = state_with(
+                &*lv.host,
+                "create:sticky_mechanical_piston",
+                &[
+                    ("facing", dir_name(facing)),
+                    ("axis_along_first", if along { "true" } else { "false" }),
+                ],
+            )?;
+            lv.set_num(pos, next, update_all());
+            Some(InteractionResult::Success)
+        }
+    }
+}
+
+/// The piston's `useItemOn` on the client: the click is taken where the server would act.
+fn predict_piston(
+    host: &mut dyn ClientHost,
+    event: &UseItemOnEvent<'_>,
+) -> Option<InteractionResult> {
+    let click = event.click;
+    let player = host.player(click.player)?;
+    let (name, props) = super::state_name_props(&*host, event.state)?;
+    if name != "create:mechanical_piston" && name != "create:sticky_mechanical_piston" {
+        return None;
+    }
+    let facing = dir_of(prop(&props, "facing")?)?;
+    let sticky = name == "create:sticky_mechanical_piston";
+    let held = click.stack.map(|s| s.item().name(&*host));
+    let answer = create_engine::piston::click(
+        player.may_build(&*host) == Some(true),
+        crate::glue::items::sneaking(&*host, player),
+        held.as_deref(),
+        prop(&props, "state") == Some("retracted"),
+        Dir::from_offset(click.hit.face) == Some(facing),
+        sticky,
+    );
+    if answer == create_engine::piston::Click::Pass {
+        return None;
+    }
+    if answer == create_engine::piston::Click::MakeSticky
+        && let Some(&key) = ITEM_SLIME.get()
+    {
+        host.add_particle(
+            &crate::platform::ParticleOptions::simple(key),
+            click.hit.point,
+            [0.0; 3],
+        );
+    }
+    Some(InteractionResult::Success)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2169,6 +2312,114 @@ mod gantry_tests {
                     let mut offsets: Vec<[i32; 3]> = loaded[0].blocks.iter().map(|b| b.0).collect();
                     offsets.sort();
                     assert_eq!(offsets, [[0, 0, 0], [0, 1, 0]]);
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{PISTON_EAST, TestServer, isolated_assembly};
+    use crate::glue::world::{with_test_world, with_world};
+    use crate::platform::prelude::PlayersHost as _;
+    use crate::platform::{BlockHit, Hand, ItemStack, LevelDimension, LogicalSide};
+
+    /// The player clicking, not sneaking, with what their hand shows.
+    fn clicker_with(
+        player: crate::platform::PlayerRef,
+        held: Option<&str>,
+    ) -> super::super::Clicker {
+        super::super::Clicker {
+            player: Some(player),
+            fake: false,
+            sneaking: false,
+            held: held.map(str::to_owned),
+        }
+    }
+
+    const PLAYER: u128 = 0xA11CE;
+    const AT: [i32; 3] = [0, 64, 0];
+    /// The state `state_with` builds for the sticky piston (`state` left at its default).
+    const STICKY_PISTON_EAST: &str =
+        "create:sticky_mechanical_piston[facing=east,axis_along_first=true]";
+
+    fn click_at(pos: [i32; 3], stack: Option<&ItemStack>, face: Dir) -> BlockClick<'_> {
+        crate::platform::__private::parts_installation::block_click(
+            LogicalSide::Server,
+            LevelDimension::Overworld,
+            pos,
+            BlockHit::new(
+                [
+                    f64::from(pos[0]) + 0.5,
+                    f64::from(pos[1]) + 0.5,
+                    f64::from(pos[2]) + 0.5,
+                ],
+                face.offset(),
+                false,
+            ),
+            Hand::Main,
+            stack,
+            (PLAYER, 0),
+        )
+    }
+
+    /// `MechanicalPistonBlock.useItemOn`: an empty hand queues the piston's assembly, and a slime
+    /// ball on its front makes a retracted one sticky, using one ball.
+    #[test]
+    fn a_pistons_empty_hand_assembles_and_a_slime_ball_makes_it_sticky() {
+        isolated_assembly(
+            "glue::contraptions::bearings::click_tests::a_pistons_empty_hand_assembles_and_a_slime_ball_makes_it_sticky",
+            || {
+                let extra = [(STICKY_PISTON_EAST, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.standing = vec![(PLAYER, [0.5, 64.0, 0.5])];
+                    s.place(AT, PISTON_EAST);
+                    let player = s.player(PLAYER).unwrap();
+
+                    let empty = click_at(AT, None, Dir::East);
+                    let c = clicker_with(player, None);
+                    assert_eq!(
+                        use_piston(&mut s.level(), &c, &empty),
+                        Some(InteractionResult::Success)
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0].piston_checks.contains(&AT)),
+                        Some(true),
+                        "the piston assembles at its next turn"
+                    );
+
+                    let ball = s.stack_of("minecraft:slime_ball", 2);
+                    assert!(crate::glue::items::set_held(
+                        &mut s,
+                        player,
+                        Hand::Main,
+                        Some(ball.clone())
+                    ));
+                    let slime = click_at(AT, Some(&ball), Dir::East);
+                    let c = clicker_with(player, Some("minecraft:slime_ball"));
+                    assert_eq!(
+                        use_piston(&mut s.level(), &c, &slime),
+                        Some(InteractionResult::Success)
+                    );
+                    let (name, _) = s.level().name_props(AT).unwrap();
+                    assert_eq!(name, "create:sticky_mechanical_piston");
+                    assert_eq!(
+                        crate::glue::items::held(&s, player, Hand::Main).map(|s| s.count()),
+                        Some(1),
+                        "one ball is used"
+                    );
+
+                    // Off the front of a retracted piston, the ball is no click it takes.
+                    s.place(AT, PISTON_EAST);
+                    let top = click_at(AT, Some(&ball), Dir::Up);
+                    let c = clicker_with(player, Some("minecraft:slime_ball"));
+                    assert_eq!(use_piston(&mut s.level(), &c, &top), None);
+                    let (name, _) = s.level().name_props(AT).unwrap();
+                    assert_eq!(name, "create:mechanical_piston");
                 });
             },
         );

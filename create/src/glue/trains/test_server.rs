@@ -358,6 +358,8 @@ pub(in crate::glue) struct TestServer {
     block_tags: HashMap<TagKey<BlockKey>, HashSet<BlockKey>>,
     /// The items a test put in an item tag, beside the SDK fake's.
     item_tags: HashMap<TagKey<ItemKey>, HashSet<ItemKey>>,
+    /// The positions a test powers, as a redstone signal there.
+    pub(in crate::glue) signals: HashSet<[i32; 3]>,
     /// The engine's index of the level the fake one stands for: where the mod is told of writes.
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
@@ -446,6 +448,7 @@ impl TestServer {
             spectators: Vec::new(),
             block_tags: HashMap::new(),
             item_tags: HashMap::new(),
+            signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
             sneaking: false,
@@ -552,11 +555,13 @@ impl TestServer {
             "create:belt_connector",
             "create:vertical_gearbox",
             "create:filter",
+            "create:package_filter",
             "create:clipboard",
             "create:goggles",
             "minecraft:water_bucket",
             "minecraft:lava_bucket",
             "create:minecart_coupling",
+            "minecraft:slime_ball",
             STONE,
             PACKAGE,
         ]
@@ -637,6 +642,26 @@ impl TestServer {
     pub(in crate::glue) fn place(&mut self, pos: [i32; 3], name: &str) {
         self.blocks.insert(pos, self.state(name));
         self.fake.level.set_block(pos, states::split(name).0);
+    }
+
+    /// A stack of `count` of one of the items [`Self::with_extra_states`] resolved.
+    pub(in crate::glue) fn stack_of(&self, id: &str, count: u32) -> ItemStack {
+        let key = self.item_key(&Identifier::parse(id).unwrap()).unwrap();
+        ItemStack::new(key, count).unwrap()
+    }
+
+    /// The level a hook is handed: this test's states and tables as the game's level view.
+    pub(in crate::glue) fn level_view(&self) -> LevelView<'_> {
+        LevelView(self)
+    }
+
+    /// Powers `pos` with a redstone signal of 15 (`hasNeighborSignal`) until told otherwise.
+    pub(in crate::glue) fn power(&mut self, pos: [i32; 3], on: bool) {
+        if on {
+            self.signals.insert(pos);
+        } else {
+            self.signals.remove(&pos);
+        }
     }
 
     pub(in crate::glue) fn set_entity_kind(
@@ -1182,7 +1207,7 @@ impl PlayerProgressBackendMut for TestServer {
     }
 }
 
-/// A fake level has no clients to show a break to.
+/// A fake level has no clients to show a break to; its sounds queue in the SDK fake's.
 impl LevelEffectsBackendMut for TestServer {
     fn level_play_sound(
         &mut self,
@@ -1202,11 +1227,42 @@ impl LevelEffectsBackendMut for TestServer {
     }
 }
 
-/// Any block with a collision shape conducts redstone; none gives any.
+/// Any block with a collision shape conducts redstone; only the positions a test powers give a
+/// signal, of 15.
 impl LevelSignalsBackend for TestServer {
     fn level_is_redstone_conductor(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
         let state = self.level_block_state(level, pos)?;
         Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
+    }
+
+    fn level_signal(
+        &self,
+        _: LevelRef,
+        pos: [i32; 3],
+        _: crate::platform::Direction,
+    ) -> Option<i32> {
+        Some(if self.signals.contains(&pos) { 15 } else { 0 })
+    }
+
+    fn level_direct_signal(
+        &self,
+        _: LevelRef,
+        pos: [i32; 3],
+        _: crate::platform::Direction,
+    ) -> Option<i32> {
+        Some(if self.signals.contains(&pos) { 15 } else { 0 })
+    }
+
+    fn level_direct_signal_to(&self, _: LevelRef, pos: [i32; 3]) -> Option<i32> {
+        Some(if self.signals.contains(&pos) { 15 } else { 0 })
+    }
+
+    fn level_best_neighbor_signal(&self, _: LevelRef, pos: [i32; 3]) -> Option<i32> {
+        Some(if self.signals.contains(&pos) { 15 } else { 0 })
+    }
+
+    fn level_has_neighbor_signal(&self, _: LevelRef, pos: [i32; 3]) -> bool {
+        self.signals.contains(&pos)
     }
 }
 
@@ -1444,6 +1500,46 @@ impl BlockStatesBackend for TestServer {
 impl BlockEntitiesHost for TestServer {
     fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
         BlockEntitiesHost::block_entity(&self.fake, level, pos)
+    }
+}
+
+/// The level a hook is handed in these tests: the states a test placed, and its tables, as the
+/// game's level view answers them. A wrapper, since [`TestServer`] answers the block-state facts
+/// itself ([`BlockStatesHost`]).
+pub(in crate::glue) struct LevelView<'a>(pub(in crate::glue) &'a TestServer);
+
+impl LevelHost for LevelView<'_> {
+    fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
+        None
+    }
+
+    fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef> {
+        BlockEntitiesHost::block_entity(self.0, self.0.fake.level.level(), pos)
+    }
+
+    fn block_state(&self, pos: [i32; 3]) -> Option<BlockState> {
+        self.0.blocks.get(&pos).copied().or(self.0.fill)
+    }
+
+    fn state_block(&self, state: BlockState) -> Option<&str> {
+        let text = self
+            .0
+            .states
+            .iter()
+            .find_map(|&(text, s)| (s == state).then_some(text))?;
+        Some(states::split(text).0)
+    }
+
+    fn state_string(&self, state: BlockState) -> Option<String> {
+        BlockStatesHost::block_state_string(self.0, state)
+    }
+
+    fn block_states(&self) -> crate::platform::BlockStates<'_> {
+        crate::platform::HostBlockStates::block_states(self.0)
+    }
+
+    fn has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
+        Some(self.0.signals.contains(&pos))
     }
 }
 

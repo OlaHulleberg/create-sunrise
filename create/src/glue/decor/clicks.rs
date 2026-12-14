@@ -11,6 +11,7 @@ use super::{
     Timer, add, block_of, dir, flag, girders, player_dimension, sneaking, stack_of, use_one, with,
     with_props,
 };
+use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
@@ -268,8 +269,17 @@ fn use_placard(
     let dim = lv.dim;
     let held = click.stack;
     let shown = with(dim, |d| d.placards.get(&pos).cloned());
+    // `PlacardBlock.useItemOn`: a filter item tests anything the filter lets through, else the
+    // item and its components must be the same.
     let same = match (&held, &shown) {
-        (Some(a), Some(b)) => a.is_stackable_with(b),
+        (Some(a), Some(b)) => {
+            if create_engine::filter::FilterItem::of(&b.item().name(&*lv.host)).is_some() {
+                let f = filters::filter_of(&*lv.host, b);
+                filters::passes(&*lv.host, Some(&f), a)
+            } else {
+                a.is_stackable_with(b)
+            }
+        }
         _ => false,
     };
     let may_build = player.may_build(&*lv.host) == Some(true);
@@ -1071,6 +1081,103 @@ mod deployer_tests {
                         ]
                     );
                 }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::prelude::PlayersHost as _;
+    use crate::platform::{BlockHit, LevelDimension, LogicalSide};
+
+    const PLAYER: u128 = 0xA11CE;
+    const AT: [i32; 3] = [0, 64, 0];
+    const PLACARD: &str = "create:placard[face=wall,facing=north,powered=false,waterlogged=false]";
+    const PLACARD_ON: &str =
+        "create:placard[face=wall,facing=north,powered=true,waterlogged=false]";
+    const PACKAGE_FILTER: &str = "create:package_filter";
+    const PACKAGE: &str = "create:cardboard_package_12x12";
+    const COAL: &str = "minecraft:coal";
+
+    fn addressed(s: &TestServer, id: &str, address: &str) -> ItemStack {
+        let mut stack = s.stack_of(id, 1);
+        crate::glue::items::set_custom(
+            &mut stack,
+            &[(
+                create_engine::package::ADDRESS_KEY,
+                Some(crate::platform::Tag::String(address.into())),
+            )],
+        );
+        stack
+    }
+
+    fn click_at(stack: &ItemStack) -> BlockClick<'_> {
+        crate::platform::__private::parts_installation::block_click(
+            LogicalSide::Server,
+            LevelDimension::Overworld,
+            AT,
+            BlockHit::new([0.5, 64.5, 0.5], [0, 0, -1], false),
+            Hand::Main,
+            Some(stack),
+            (PLAYER, 0),
+        )
+    }
+
+    /// `PlacardBlock.useItemOn`: the item on a placard is tested, a filter item through what it
+    /// lets through and anything else by its item and components.
+    #[test]
+    fn a_placard_takes_what_the_filter_it_holds_lets_through() {
+        isolated_assembly(
+            "glue::decor::clicks::tests::a_placard_takes_what_the_filter_it_holds_lets_through",
+            || {
+                let extra = [(PLACARD, 0), (PLACARD_ON, 1)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.standing = vec![(PLAYER, [0.5, 64.0, 0.5])];
+                    s.place(AT, PLACARD);
+                    let player = s.player(PLAYER).unwrap();
+                    let on = s.state(PLACARD_ON);
+
+                    // A package filter for A1 takes a package addressed A1 ...
+                    let filter = addressed(&s, PACKAGE_FILTER, "A1");
+                    let wanted = addressed(&s, PACKAGE, "A1");
+                    with(0, |d| {
+                        d.placards.insert(AT, filter.clone());
+                    });
+                    let click = click_at(&wanted);
+                    assert_eq!(
+                        use_placard(&mut s.level(), player, &click, false),
+                        InteractionResult::Success
+                    );
+                    assert_eq!(s.level().block_state(AT), Some(on));
+
+                    // ... and denies one addressed elsewhere.
+                    s.place(AT, PLACARD);
+                    let other = addressed(&s, PACKAGE, "B2");
+                    let click = click_at(&other);
+                    assert_eq!(
+                        use_placard(&mut s.level(), player, &click, false),
+                        InteractionResult::Success
+                    );
+                    assert_eq!(s.level().block_state(AT), Some(s.state(PLACARD)));
+
+                    // Anything else is the same item and components, as before.
+                    with(0, |d| {
+                        d.placards.insert(AT, s.stack_of(COAL, 1));
+                    });
+                    let coal = s.stack_of(COAL, 1);
+                    let click = click_at(&coal);
+                    assert_eq!(
+                        use_placard(&mut s.level(), player, &click, false),
+                        InteractionResult::Success
+                    );
+                    assert_eq!(s.level().block_state(AT), Some(on));
+                });
             },
         );
     }
