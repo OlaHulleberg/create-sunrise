@@ -5,6 +5,32 @@
 
 use crate::kinetics::Dir;
 
+/// `GantryShaftBlock.neighborChanged` and `shouldBePowered`: the shafts of the line through
+/// `start`, all facing the same way along their axis, and whether the line is powered — a shaft
+/// of it has a redstone signal, and only then. A position with no shaft of that facing (`shaft`)
+/// ends the line, as Java's `isLoaded` stop and its checks do.
+pub fn line_power(
+    start: [i32; 3],
+    facing: Dir,
+    shaft: impl Fn([i32; 3]) -> Option<(Dir, bool)>,
+    signal: impl Fn([i32; 3]) -> bool,
+) -> (Vec<[i32; 3]>, bool) {
+    let mut line = vec![start];
+    for d in [facing, facing.opposite()] {
+        let o = d.offset();
+        let mut at = start;
+        loop {
+            at = [at[0] + o[0], at[1] + o[1], at[2] + o[2]];
+            match shaft(at) {
+                Some((f, _)) if f == facing => line.push(at),
+                _ => break,
+            }
+        }
+    }
+    let powered = line.iter().any(|p| signal(*p));
+    (line, powered)
+}
+
 /// `GantryShaftBlock.Part`: where a shaft is in its line, along its facing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -161,6 +187,37 @@ impl Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signal_powers_the_whole_line_and_only_a_signal_keeps_it_powered() {
+        // Six shafts along east at x 0..=5, the far one facing the other way on the same axis.
+        let facing = |x: i32| match x {
+            6 => Some((Dir::West, false)),
+            0..=5 => Some((Dir::East, false)),
+            _ => None,
+        };
+        let signal = |x: i32| x == 0;
+        let (line, powered) = line_power([0, 0, 0], Dir::East, |p| facing(p[0]), |p| signal(p[0]));
+        assert_eq!(line, (0..=5).map(|x| [x, 0, 0]).collect::<Vec<_>>());
+        assert!(powered, "the lever at one end powers every shaft");
+        // Lifting the lever leaves the line unpowered, the second shaft's own signal aside.
+        let (line, powered) = line_power([0, 0, 0], Dir::East, |p| facing(p[0]), |p| p[0] == 5);
+        assert_eq!(line.len(), 6);
+        assert!(powered, "a signal anywhere in the line keeps it powered");
+        let (_, powered) = line_power([3, 0, 0], Dir::East, |p| facing(p[0]), |_| false);
+        assert!(!powered);
+        // A shaft facing the other way ends the line.
+        let (line, _) = line_power([6, 0, 0], Dir::West, |p| facing(p[0]), |_| false);
+        assert_eq!(line, [[6, 0, 0]]);
+        // So does a gap: nothing of the line past it hears of the change.
+        let (line, _) = line_power(
+            [0, 0, 0],
+            Dir::East,
+            |p| facing(p[0]).filter(|_| p[0] != 2),
+            |_| false,
+        );
+        assert_eq!(line, [[0, 0, 0], [1, 0, 0]]);
+    }
 
     #[test]
     fn a_carriage_survives_only_on_a_shaft_across_its_facing() {

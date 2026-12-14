@@ -135,6 +135,30 @@ pub fn use_belt_with(
     }
 }
 
+/// `BeltBlock.useItemOn` with a package: it goes onto the belt's segment from above
+/// (`ItemHandlerBeltSegment.insertItem`), one of the stack used. False where the click passes:
+/// a belt that carries no items, or no room at that segment.
+pub fn use_belt_package(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    player: u128,
+    hand: crate::platform::Hand,
+    key: &str,
+) -> bool {
+    let Some(p) = crate::glue::player_of(&*lv.host, player) else {
+        return false;
+    };
+    if crate::glue::items::sneaking(&*lv.host, p) || p.may_build(&*lv.host) != Some(true) {
+        return false;
+    }
+    if put_on_from_above(lv, pos, key, 1, None, false) != Some(0) {
+        return false;
+    }
+    // `stack.shrink(1)`, creative included.
+    let _ = crate::glue::items::shrink_held(&mut *lv.host, p, hand, 1);
+    true
+}
+
 /// The dye of the belt segment at `pos` (`BeltBlockEntity.color`), None when undyed.
 pub fn belt_color(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
     let e = lv.host.block_entity(lv.level, pos)?;

@@ -175,6 +175,40 @@ pub fn gather(
 /// `kinetics.maxChassisRange`: how far ahead an extending piston pushes a line of blocks.
 pub const MAX_CHASSIS_RANGE: i32 = 16;
 
+/// What a right click on a mechanical piston does (`MechanicalPistonBlock.useItemOn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// The click passes on (`PASS_TO_DEFAULT_BLOCK_INTERACTION`).
+    Pass,
+    /// An empty hand: the piston assembles at its next turn (`assembleNextTick = true`), if
+    /// it turns by then (`LinearActuatorBlockEntity.tick`).
+    Assemble,
+    /// A slime ball on the front of a retracted piston: it becomes sticky, and the ball is
+    /// used outside creative.
+    MakeSticky,
+}
+
+/// `MechanicalPistonBlock.useItemOn`, not sneaking and with the build permission. `held` is
+/// what the clicking hand holds, and `on_front` whether the click landed on the face the
+/// piston extends toward.
+pub fn click(
+    may_build: bool,
+    sneaking: bool,
+    held: Option<&str>,
+    retracted: bool,
+    on_front: bool,
+    sticky: bool,
+) -> Click {
+    if !may_build || sneaking {
+        return Click::Pass;
+    }
+    match held {
+        None => Click::Assemble,
+        Some("minecraft:slime_ball") if retracted && on_front && !sticky => Click::MakeSticky,
+        _ => Click::Pass,
+    }
+}
+
 /// `PistonContraption.assemble` (`searchMovedStructure` from the anchor in front of the head,
 /// forced along `facing` while it extends, none while it retracts) with its
 /// `addToInitialFrontier`: extending, the line of blocks ahead (up to `maxChassisDistance`)
@@ -242,6 +276,52 @@ pub fn movement(speed: f32, facing: Dir, offset: f32, range: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_hand_assembles_and_a_slime_ball_makes_a_retracted_piston_sticky() {
+        assert_eq!(
+            click(true, false, None, false, false, false),
+            Click::Assemble
+        );
+        assert_eq!(
+            click(true, false, Some("minecraft:slime_ball"), true, true, false),
+            Click::MakeSticky
+        );
+        // A sticky piston, one moving or extended, and a click off its front: the click passes.
+        assert_eq!(
+            click(true, false, Some("minecraft:slime_ball"), true, true, true),
+            Click::Pass
+        );
+        assert_eq!(
+            click(
+                true,
+                false,
+                Some("minecraft:slime_ball"),
+                false,
+                true,
+                false
+            ),
+            Click::Pass
+        );
+        assert_eq!(
+            click(
+                true,
+                false,
+                Some("minecraft:slime_ball"),
+                true,
+                false,
+                false
+            ),
+            Click::Pass
+        );
+        // Anything else, and a player who may not build or sneaks, passes.
+        assert_eq!(
+            click(true, false, Some("minecraft:stone"), true, true, false),
+            Click::Pass
+        );
+        assert_eq!(click(false, false, None, false, false, false), Click::Pass);
+        assert_eq!(click(true, true, None, false, false, false), Click::Pass);
+    }
 
     #[test]
     fn a_moving_structure_meets_the_cells_its_leading_blocks_enter() {

@@ -1075,6 +1075,12 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
         let Some(was) = with_world(|w| w.powered(state)).flatten() else {
             continue;
         };
+        // `GantryShaftBlock.neighborChanged`: a signal powers its whole line, and the line
+        // stays powered while any shaft in it has one.
+        if lv.info(pos).is_some_and(|(b, _)| b == Block::GantryShaft) {
+            power_gantry_line(lv, pos);
+            continue;
+        }
         let reads_signal = with_world(|w| w.reads_signal(state)) == Some(true);
         let now = lv.has_neighbor_signal(pos);
         if now != was {
@@ -1116,6 +1122,36 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
     apply_chain_shapes(lv);
     tick_sequencers(lv);
     tick_brackets(lv);
+}
+
+/// `GantryShaftBlock.neighborChanged`: the signal at `pos` sets the power of every shaft in its
+/// line, and clears it only when no shaft in the line has a signal.
+fn power_gantry_line(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let Some(facing) = lv
+        .info(pos)
+        .filter(|(b, _)| *b == Block::GantryShaft)
+        .and_then(|(_, i)| i.facing)
+    else {
+        return;
+    };
+    let (line, powered) = create_engine::gantry::line_power(
+        pos,
+        facing,
+        |p| {
+            let (b, i) = lv.info(p)?;
+            (b == Block::GantryShaft).then_some((i.facing?, i.powered))
+        },
+        |p| lv.has_neighbor_signal(p),
+    );
+    let value = if powered { "true" } else { "false" };
+    for p in line {
+        if lv.info(p).is_some_and(|(_, i)| i.powered == powered) {
+            continue;
+        }
+        if !lv.set_property(p, "powered", value, super::server::UPDATE_CLIENTS) {
+            crate::create_log!("[create] the gantry shaft's power at {p:?} was not written");
+        }
+    }
 }
 
 /// ChainDriveBlock.updateShape runs as part of the block change, including kinetic breaks.
@@ -1940,6 +1976,76 @@ fn draw_turning_colored(
         draw.block(drawn);
     }
     draw.still();
+}
+
+#[cfg(test)]
+mod redstone_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{
+        GANTRY_END, GANTRY_MIDDLE, GANTRY_START, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+
+    fn powered(s: &mut TestServer, pos: [i32; 3]) -> Option<bool> {
+        let lv = s.level();
+        let (_, props) = lv.name_props(pos)?;
+        props
+            .iter()
+            .find(|(k, _)| k == "powered")
+            .map(|(_, v)| v == "true")
+    }
+
+    /// `GantryShaftBlock.neighborChanged`: a signal at either end of a line powers every shaft
+    /// of it, and the line lets go only when no shaft in it has a signal.
+    #[test]
+    fn a_signal_powers_every_shaft_of_the_gantry_line() {
+        isolated_assembly(
+            "glue::kinetics::redstone_tests::a_signal_powers_every_shaft_of_the_gantry_line",
+            || {
+                let extra = [
+                    (
+                        "create:gantry_shaft[facing=east,part=start,powered=true]",
+                        3,
+                    ),
+                    (
+                        "create:gantry_shaft[facing=east,part=middle,powered=true]",
+                        4,
+                    ),
+                    ("create:gantry_shaft[facing=east,part=end,powered=true]", 5),
+                ];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    let line = [[0, 64, 0], [1, 64, 0], [2, 64, 0]];
+                    s.place(line[0], GANTRY_START);
+                    s.place(line[1], GANTRY_MIDDLE);
+                    s.place(line[2], GANTRY_END);
+                    let end = states::id(s.state(GANTRY_END)).unwrap();
+                    // A lever at the far end of the line: every shaft hears of the change.
+                    s.power(line[2], true);
+                    with_world(|w| w.neighbor_changed(0, line[2], end));
+                    tick_inputs(&mut s.level());
+                    for p in line {
+                        assert_eq!(powered(&mut s, p), Some(true), "{p:?}");
+                    }
+                    // Lifted, no shaft of the line has a signal: all let go.
+                    s.power(line[2], false);
+                    with_world(|w| w.neighbor_changed(0, line[2], end));
+                    tick_inputs(&mut s.level());
+                    for p in line {
+                        assert_eq!(powered(&mut s, p), Some(false), "{p:?}");
+                    }
+                    // A signal on a middle shaft keeps the line powered as another goes.
+                    s.power(line[1], true);
+                    let start = states::id(s.state(GANTRY_START)).unwrap();
+                    with_world(|w| w.neighbor_changed(0, line[0], start));
+                    tick_inputs(&mut s.level());
+                    for p in line {
+                        assert_eq!(powered(&mut s, p), Some(true), "{p:?}");
+                    }
+                });
+            },
+        );
+    }
 }
 
 #[cfg(test)]

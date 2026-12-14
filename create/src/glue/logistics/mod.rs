@@ -776,19 +776,29 @@ pub(super) fn use_block(
                 || main && tunnel::grab_stacks(&mut lv, pos, click.player)
         }
         Block::Belt => {
-            // A potion named with its contents: a water bottle washes the belt as water does.
-            let potion = click
+            // `BeltBlock.useItemOn`: a package goes onto the belt's segment from above
+            // (`ItemHandlerBeltSegment.insertItem`).
+            let package = click
                 .stack
                 .map(|s| items::key_of(&*lv.host, s))
-                .filter(|k| create_engine::tank::split_potion_item(k).is_some());
-            belt::use_belt_with(
-                &mut lv,
-                pos,
-                click.player,
-                click.hand,
-                potion.or(held).as_deref(),
-                (Dir::ALL[face as usize], click.hit.point),
-            )
+                .filter(|k| create_engine::package::is_package(create_engine::arm::item_id(k)));
+            if let Some(key) = package {
+                belt::use_belt_package(&mut lv, pos, click.player, click.hand, &key)
+            } else {
+                // A potion named with its contents: a water bottle washes the belt as water does.
+                let potion = click
+                    .stack
+                    .map(|s| items::key_of(&*lv.host, s))
+                    .filter(|k| create_engine::tank::split_potion_item(k).is_some());
+                belt::use_belt_with(
+                    &mut lv,
+                    pos,
+                    click.player,
+                    click.hand,
+                    potion.or(held).as_deref(),
+                    (Dir::ALL[face as usize], click.hit.point),
+                )
+            }
         }
         _ => false,
     };
@@ -1952,5 +1962,89 @@ mod belt_save_tests {
         };
         let data = Compound::from([("brass".into(), brass_to_nbt(&[([0, 9, 2], saved.clone())]))]);
         assert_eq!(brass_from_nbt(&data), vec![([0, 9, 2], saved)]);
+    }
+}
+
+#[cfg(test)]
+mod package_click_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{
+        BELT, BELT_END, BELT_MIDDLE, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+    use crate::platform::{BlockHit, Hand, InteractionResult, LevelDimension, LogicalSide};
+
+    const PLAYER: u128 = 0xA11CE;
+    const FAKE: u128 = create_engine::deployer::FAKE_UUID;
+    const PACKAGE: &str = "create:cardboard_package_12x12";
+
+    fn carried() -> usize {
+        with_world(|w| {
+            let belts = w.dims[0].belts.values();
+            belts.map(|b| b.items.items.len()).sum()
+        })
+        .unwrap()
+    }
+
+    /// `BeltBlock.useItemOn` with a package: it goes onto the segment from above, one used, by a
+    /// player and by a deployer.
+    #[test]
+    fn a_package_used_on_a_belt_goes_onto_it() {
+        isolated_assembly(
+            "glue::logistics::package_click_tests::a_package_used_on_a_belt_goes_onto_it",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], |_| {});
+                with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.standing = vec![(PLAYER, [0.5, 64.0, 1.5])];
+                    let cells = [[0, 64, 0], [0, 64, 1], [0, 64, 2]];
+                    for (pos, name) in cells.iter().zip([BELT, BELT_MIDDLE, BELT_END]) {
+                        let state = s.state(name);
+                        assert!(s.level().set_state(
+                            *pos,
+                            state,
+                            crate::glue::server::update_all()
+                        ));
+                    }
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    assert_eq!(
+                        with_world(|w| w.dims[0].belt_of.contains_key(&cells[1])),
+                        Some(true),
+                        "the three segments are one belt"
+                    );
+
+                    let lv = s.level();
+                    lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+                    let package = s.stack_of(PACKAGE, 2);
+                    for (uuid, cell) in [(PLAYER, cells[1]), (FAKE, cells[2])] {
+                        let before = carried();
+                        s.act(uuid, Some(&package));
+                        let player = crate::glue::player_of(&s, uuid).unwrap();
+                        let click = crate::platform::__private::parts_installation::block_click(
+                            LogicalSide::Server,
+                            LevelDimension::Overworld,
+                            cell,
+                            BlockHit::new([0.5, 64.5, 1.5], [0, 1, 0], false),
+                            Hand::Main,
+                            Some(&package),
+                            (uuid, 0),
+                        );
+                        let state = s.level().block_state(cell).unwrap();
+                        assert_eq!(
+                            use_block(&mut s, state, &click),
+                            Some(InteractionResult::Success)
+                        );
+                        // The belt takes what it is given at its own turn (`Inventory.to_insert`).
+                        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                        assert_eq!(carried(), before + 1, "the package is on the belt");
+                        assert_eq!(
+                            crate::glue::items::held(&s, player, Hand::Main).map(|s| s.count()),
+                            Some(1),
+                            "one package is used"
+                        );
+                    }
+                });
+            },
+        );
     }
 }

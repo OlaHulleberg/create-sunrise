@@ -9,6 +9,53 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Gantry power, piston clicks, placards, packages and basins (#913, #903, #915), in game on Dev `814d486`
+
+Checked against Create's source at the pin, `b62e837` (`GantryShaftBlock.neighborChanged` and `shouldBePowered`, `MechanicalPistonBlock.useItemOn`,
+`PlacardBlock.useItemOn`, `BeltBlock.useItemOn`'s package branch, `MechanicalPressBlock.canSurvive`,
+`MechanicalMixerBlock.canSurvive`).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `cargo +1.99.1 clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 634 glue tests: 4 new (a gantry line powered through `tick_inputs`, a piston's empty-hand and slime-ball clicks, a placard holding a package filter, a package on a belt, a press or mixer over a basin), each fails when its fix is undone |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, `src/engine/` fmt and clippy | Pass, 1514 + 1 tests: 3 new (the gantry line's power, the piston's click table, a press or mixer over a basin) |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets -- -D warnings`, `test --locked`, `registry --out ../../create --check` | Pass (65 tests) |
+| `create/` | `cargo sunrise-mod check`, `cargo sunrise-mod build` | Pass (`made for`) |
+
+Single player, headless (`hz814.sh` with this branch's `create/`), as a player with real clicks, read back with
+`sunrise-ctl block`:
+
+| Check | Result |
+|---|---|
+| A gauge lines up with its shaft, as it did before this branch (#914 was no bug): a speedometer on the top of a vertical shaft, looking down from the side (yaw 161.6°) | `create:speedometer[axis=y,axis_along_first=false,facing=south]`, as `GaugeBlock`: the shaft runs on through it, it faces the player |
+| A speedometer on the east end of an x shaft, looking west | `[axis_along_first=true,facing=south]` |
+| A speedometer on the south end of a z shaft, looking north | `[axis_along_first=false,facing=east]` |
+| A stressometer on a plain stone block, looking down with the player facing north | `[axis_along_first=true,facing=up]` |
+| A speedometer on the top of an x shaft (no shaft through that face), and on the north face of a vertical shaft | `[axis_along_first=true,facing=up]` and `[axis_along_first=true,facing=north]`, the clicked face |
+| Six gantry shafts along x (start, four middles, end), a creative motor at one end and a carriage with a stone on a middle shaft | The motor turns the line; the carriage takes the stone out of the world and carries it |
+| A redstone block beside the far end shaft | All six shafts read `powered=true` (before: only the shaft beside it) and the carriage puts its stone back at x 110 rather than running on to x 115 |
+| A second signal on a middle shaft, then the end one taken away, then that one too | The line stays `powered=true` while the middle shaft has a signal, and all six let go only when none has |
+
+Dedicated server with a survival client (`hz814.sh`, the staged build as the server's engine):
+
+| Check | Result |
+|---|---|
+| A slime ball on the front of a retracted piston, in survival | `create:sticky_mechanical_piston`, one ball used (`slime_ball: -1`, 3 → 2) |
+| The same click while sneaking | No change, no ball used |
+| A slime ball on any face but the piston's front | No change (a plain piston stays) |
+| An empty-hand click on a retracted piston turned by a creative motor at 16 rpm | `state=moving`, then `extended`; the pole behind and the stone in front leave the world with the structure |
+| A mechanical press placed on stone, then on a basin | Placed at `create:mechanical_press[facing=south]`; over the basin it is refused and the block above stays air (the same for a mixer) |
+
+In review, by real clicks in single player and on a dedicated server: a list filter and a package filter on a placard each
+let their own item through and use nothing up. On a belt made with the connector, a package from a survival hand goes onto
+the belt, rides it and ends as a package, and one refused by a busy segment stands on the belt as a package; none was lost
+or doubled. A deployer could not put a package on a belt, because its fake player was not found: fixed, seen to work in
+game, and in the package test.
+
+Not tried in game: the slime's sound (the headless client has no sound device), a gantry line across an unloaded chunk,
+and a press put over a basin by a schematic or contraption. Smaller finds: #957.
+
 ## Issue #930: a broken coupled cart frees its neighbour (branch `fix-minecart-coupling-death`), in game on Dev `814d486`
 
 `CapabilityMinecartController.onEntityDeath` and `handleKilledMinecart`: a cart that is removed, and not merely
