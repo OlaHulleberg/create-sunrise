@@ -19,10 +19,11 @@ on the ground.
 | Case | Main | This branch |
 |---|---|---|
 | Dedicated server: train assembled and disassembled, then driven to the next station; mechanical bearing turned a quarter back | The blocks came back empty, without address; 10 packages on the ground, the rest gone | All 12 in their blocks, none on the ground; addresses kept; the chain kept, turned with the bearing |
-| Single player: the same | not run | The same. On the first trip to the next station one entity lay on the ground, not looked at, with all 12 packages in their blocks; two more trips left none |
+| Single player: the same | not run | The same, also on 12 more trips; items found on the ground were kelp from the sea under the rig |
 | Both: train and bearing saved while riding, world closed and opened, then put back | not run | All 24 in their blocks |
+| Both: the train taken and put back 60 times | not run | 12 packages each time, never one on the ground |
 | Server: riding in a world main saved, put back on this branch | - | The ports' 4 packages of each structure are back; what main had dropped already (10 each) still lay there |
-| Server: put back onto the same six blocks, full | not run | The landed ones kept their 12 |
+| Server: put back onto the same six blocks, full | not run | The landed ones kept their 12, and the other 12 dropped. The 2 that fell from the conveyors died inside the conveyors that landed there |
 | Server: bedrock in all six places | not run | 18 entities on the ground right after, the 12 packages and 6 blocks. Empty packages in bedrock die within a second (they suffocate, as in Create); one holding 5 diamonds left the diamonds |
 | Server: broken with `/setblock .. air destroy` right after landing | not run | 18 on the ground: 12 packages and 6 blocks |
 | Server: `/setblock .. stone` right after landing, then the same blocks again | not run | The new ones are empty |
@@ -31,7 +32,7 @@ on the ground.
 
 Not played: pistons, gantries, pulleys and carts (they take and land blocks through the same code), moving conveyors, a
 frogport aimed at a chain, a postbox joined to a station, a package halfway through a frogport's animation, and `/clone` of
-a postbox filled by hand. The unit tests (`packages/carried_tests.rs`) cover the targets, the animation, chains to a
+a postbox filled by hand. The unit tests (`packages/carried_tests.rs`) cover the targets, the animation, a postbox's station, chains to a
 conveyor left behind, and notices that come late.
 
 ## Standing, walking and jumping on moving structures (branch `fix/ride-contraptions`, #872), in game on Dev `814d486`

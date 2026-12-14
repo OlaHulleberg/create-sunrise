@@ -700,4 +700,39 @@ mod tests {
             },
         );
     }
+
+    /// Its station's copy of what a postbox holds (`offlineBuffer`) goes with the postbox: a
+    /// train standing there while it rides takes nothing.
+    #[test]
+    fn a_postbox_taken_leaves_no_copy_at_its_station() {
+        use crate::glue::subsystem::Subsystem as _;
+        use create_engine::Block;
+        use create_engine::contraption::Transform;
+        isolated_assembly(
+            "glue::packages::station_ports::tests::a_postbox_taken_leaves_no_copy_at_its_station",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    let package = s.package();
+                    with(0, |pk| {
+                        let port = pk.port(POSTBOX, false);
+                        port.items[0] = Some(parcel(package.clone()));
+                        port.station = Some(STATION);
+                    });
+                    attach(0, POSTBOX);
+                    save_buffer(0, POSTBOX, &[Some(package)]);
+                    let mut data = Compound::new();
+                    let (packages, block) = (super::super::Packages, Block::WhitePostbox);
+                    packages.carry_out(&mut s.level(), POSTBOX, block, &mut data);
+                    assert!(PORTS.with_borrow(HashMap::is_empty));
+                    packages.carry_in(&mut s.level(), POSTBOX, block, &data, Transform::NONE);
+                    let joined = PORTS.with_borrow(|m| m[&(0, STATION)].clone());
+                    assert_eq!(joined.len(), 1);
+                    assert!(!joined[0].primed && joined[0].buffer.iter().all(Option::is_none));
+                    let held = with(0, |pk| pk.ports[&POSTBOX].items.iter().flatten().count());
+                    assert_eq!(held, 1);
+                });
+            },
+        );
+    }
 }
