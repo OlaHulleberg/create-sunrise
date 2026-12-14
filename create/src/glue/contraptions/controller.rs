@@ -319,6 +319,10 @@ impl Subsystem for Controller {
         level_tick(lv);
     }
 
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        with_world(|w| w.tick_controllers(lv.dim));
+    }
+
     fn client_message(
         &self,
         host: &mut dyn ServerHost,

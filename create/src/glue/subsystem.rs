@@ -338,6 +338,11 @@ pub trait Subsystem: Sync {
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 
+    /// Instead of `level_tick` in a server tick in which the game doesn't tick the level (nobody
+    /// is there and nothing is force-loaded): what Create runs from `LevelTickEvent.Post`, which
+    /// vanilla posts for every level all the same. The level can be read, not written.
+    fn idle_tick(&self, _lv: &mut ServerLevel<'_>) {}
+
     /// `Hooks::world_save_start`, with the overworld: `SavedData` written in this save.
     fn world_save_start(&self, _overworld: &mut ServerLevel<'_>) {}
 

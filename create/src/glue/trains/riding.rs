@@ -16,7 +16,8 @@
 //! down again on the same seat once they are there and the carriage shows it. Create saves a mob
 //! as the seat's passenger data and spawns it again; here the game moves the mob itself
 //! (`EntityRef::teleport_to_level`), which recreates it under a new handle that is found by its
-//! UUID.
+//! UUID. While the game ticks only one of the two levels (nobody is in the other) the mob goes
+//! along as data, as in Create.
 //!
 //! A carriage whose entity would stand in a chunk that does not tick entities has none in
 //! Create (`leftTickingChunks`, `removeAndSaveEntity`): a mob on its seat is saved with the
@@ -92,7 +93,7 @@ pub type Rider = (u16, [i32; 3], u128, Option<Compound>);
 const GRACE_TICKS: u8 = 40;
 
 /// Ticks between reads of a seated mob's data, kept in case its stand-in goes with its chunk
-/// before the mob could be put away.
+/// before the mob could be put away, or its carriage leaves a level that doesn't tick.
 const SNAPSHOT_TICKS: i64 = 20;
 
 /// The level the railway is saved from (`world_save_start`), whose seated mobs are read then.
@@ -101,11 +102,14 @@ const SAVED_FROM: &str = "minecraft:overworld";
 thread_local! {
     static SEATS: RefCell<Vec<Seat>> = const { RefCell::new(Vec::new()) };
     static JOINED: RefCell<Vec<Joined>> = const { RefCell::new(Vec::new()) };
+    /// The stand-ins by level whose mobs went on without them (`idle_tick`).
+    static LEFT_BEHIND: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn forget() {
     SEATS.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
+    LEFT_BEHIND.with_borrow_mut(Vec::clear);
 }
 
 /// A seat for tests of other modules: `rider` sits on carriage `car` (or waits for it,
@@ -499,10 +503,21 @@ pub fn for_each_seat(
 }
 
 /// The players seated on each train (`countPlayerPassengers`).
-pub fn passengers() -> std::collections::HashMap<u32, i32> {
+pub fn passengers(host: &dyn ServerHost) -> std::collections::HashMap<u32, i32> {
+    // A player who left the level is off the seat before the level ticks again and frees it.
+    let here = |s: &Seat| {
+        let level = level_id(s.dim).and_then(|id| host.level(&id));
+        level.is_some()
+            && host
+                .player(s.rider)
+                .is_some_and(|p| p.entity().level(host) == level)
+    };
     let mut out = std::collections::HashMap::new();
     SEATS.with_borrow(|s| {
-        for s in s.iter().filter(|s| matches!(s.state, State::Seated { .. })) {
+        for s in s
+            .iter()
+            .filter(|s| matches!(s.state, State::Seated { .. }) && here(s))
+        {
             *out.entry(s.at.train).or_insert(0) += 1;
         }
     });
@@ -663,10 +678,85 @@ pub fn train_gone(lv: &mut ServerLevel<'_>, train: u32) {
     super::railway_data::mark_unsaved();
 }
 
+/// The trains moved while the game doesn't tick this level: a mob whose carriage crossed into
+/// another level goes on with it, from the data its seat last kept, as the game neither reads
+/// nor removes the mob itself now (`leave_behind` does).
+pub fn idle_tick(lv: &ServerLevel<'_>) {
+    let dim = lv.dim;
+    let crossed: Vec<u32> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.dim == dim && s.data.is_some() && lv.host.player(s.rider).is_none())
+            .filter_map(|s| match s.state {
+                State::Seated { stand } => Some((stand, s.at)),
+                _ => None,
+            })
+            .filter(|&(_, at)| {
+                let (leaves, across) = crossing(dim, at);
+                matches!(
+                    fate(leaves, frame(dim, at).is_some(), across),
+                    Fate::Cross(_)
+                )
+            })
+            .map(|(stand, _)| stand)
+            .collect()
+    });
+    if crossed.is_empty() {
+        return;
+    }
+    SEATS.with_borrow_mut(|v| {
+        for s in v.iter_mut() {
+            if matches!(s.state, State::Seated { stand } if crossed.contains(&stand)) {
+                s.state = State::Pending;
+                s.misses = 0;
+            }
+        }
+    });
+    LEFT_BEHIND.with_borrow_mut(|l| l.extend(crossed.into_iter().map(|stand| (dim, stand))));
+    super::railway_data::mark_unsaved();
+}
+
+/// The level ticks again: the stand-ins whose mobs went on with their carriages (`idle_tick`) go,
+/// and what sits on them.
+fn leave_behind(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let left: Vec<u32> = LEFT_BEHIND.with_borrow_mut(|l| {
+        let here = l.iter().filter(|l| l.0 == dim).map(|l| l.1).collect();
+        l.retain(|l| l.0 != dim);
+        here
+    });
+    for stand in left {
+        let Some(stand) = lv.host.entity(stand) else {
+            continue;
+        };
+        for mob in crate::glue::passengers(stand, &*lv.host).unwrap_or_default() {
+            mob.stop_riding(lv.host);
+            mob.discard(lv.host);
+        }
+        stand.discard(lv.host);
+    }
+}
+
+/// Whether seat `at` is out of level `dim`'s part of its carriage, and where the carriage is in
+/// another level.
+fn crossing(dim: usize, at: Target) -> (bool, Option<(usize, [f64; 3])>) {
+    with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
+        let c = usize::from(at.car);
+        Some((
+            t.train
+                .rider_leaves(c, dim, block_coord(t.heading, at.local)),
+            t.train.across_to(c, dim),
+        ))
+    })
+    .flatten()
+    .unwrap_or((false, None))
+}
+
 /// The level's tick, after the trains moved: stand-ins and displays that came back go, each seat in
 /// use
 /// moves to its seat, and goes when it has no rider or its train is gone.
 pub fn tick(lv: &mut ServerLevel<'_>) {
+    leave_behind(lv);
     // An older version's displays (saved with their chunk and back with it) are discarded.
     if lv.game_time() % SWEEP_TICKS == 0 {
         for kind in ["block_display", "item_display", "text_display"] {
@@ -701,17 +791,7 @@ fn follow(lv: &mut ServerLevel<'_>) {
             .and_then(|p| p.first().copied());
         let f = frame(dim, s.at);
         let (leaves, across) = match rider {
-            Some(_) => with_world(|w| {
-                let t = w.railway.trains.iter().find(|t| t.id == s.at.train)?;
-                let c = usize::from(s.at.car);
-                Some((
-                    t.train
-                        .rider_leaves(c, dim, block_coord(t.heading, s.at.local)),
-                    t.train.across_to(c, dim),
-                ))
-            })
-            .flatten()
-            .unwrap_or((false, None)),
+            Some(_) => crossing(dim, s.at),
             None => (false, None),
         };
         match (stand, f, rider, fate(leaves, f.is_some(), across)) {
@@ -731,6 +811,13 @@ fn follow(lv: &mut ServerLevel<'_>) {
                 {
                     snapshot(lv.host, id, rider);
                 }
+            }
+            // Nothing would seat a mob again in a level that doesn't tick: it goes along as data
+            // until the carriage shows its seat in one that does.
+            (Some(e), _, Some(rider), Fate::Cross((to, _)))
+                if lv.host.player(s.rider).is_none() && !crate::glue::world::ticking(to) =>
+            {
+                put_away(lv, &s, e, rider);
             }
             (Some(_), _, Some(rider), Fate::Cross(to)) => dismount_rider(lv, s, id, rider, to),
             (_, _, Some(_), Fate::Wait) => {}
@@ -906,7 +993,7 @@ pub(super) mod tests {
                         )]
                     );
                     assert_eq!(s.criteria, [(7, "create:train_portal_builtin".to_owned())]);
-                    assert!(passengers().is_empty());
+                    assert!(passengers(&s).is_empty());
                     assert_eq!(riders_of(3), [(0, [0, 0, 1], 7, None)]);
                     forget();
                 });
@@ -1390,11 +1477,13 @@ pub(super) mod tests {
                         ]
                     );
                     assert_eq!(riders_of(4), [(1, [0, 0, 2], 9, None)]);
-                    assert_eq!(passengers(), std::collections::HashMap::from([(3, 1)]));
+                    assert!(passengers(&s).is_empty(), "a mob's seat");
+                    s.join(7);
+                    assert_eq!(passengers(&s), std::collections::HashMap::from([(3, 1)]));
                     train_gone(&mut s.level(), 3);
                     // Only the one waiting stays, for `seat_pending` to forget.
                     assert_eq!(riders_of(3), [(0, [0, 0, 1], 10, None)]);
-                    assert!(passengers().is_empty());
+                    assert!(passengers(&s).is_empty());
                     assert_eq!(SEATS.with_borrow(Vec::len), 2);
                     forget();
                     assert!(SEATS.with_borrow(Vec::is_empty));
@@ -1619,6 +1708,77 @@ pub(super) mod tests {
                     assert!(super::super::railway_data::take_unsaved());
                     forget();
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_whose_carriage_leaves_a_level_that_does_not_tick_goes_along() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_whose_carriage_leaves_a_level_that_does_not_tick_goes_along",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train(&mut world);
+                let at = Target {
+                    train: id,
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                with_test_world(world, || {
+                    let name = Compound::from([("CustomName".into(), Tag::String("Bob".into()))]);
+                    let mob = s.mob(VILLAGER, 99, name);
+                    assert!(sit_entity(&mut s, 0, mob, at));
+                    let state = || SEATS.with_borrow(|v| v[0].state);
+                    s.parked = true;
+                    idle_tick(&s.level());
+                    assert!(matches!(state(), State::Seated { .. }), "still here");
+                    with_world(|w| w.railway.trains[0].train.presence[0][0].dim = 1);
+                    idle_tick(&s.level());
+                    assert_eq!(state(), State::Pending, "for the carriage to show its seat");
+                    let saved = riders_of(id);
+                    assert!(saved.len() == 1 && saved[0].3.is_some(), "with its data");
+                    assert!(s.mobs.iter().all(|m| !m.gone));
+                    s.parked = false;
+                    tick(&mut s.level());
+                    assert!(s.mobs.iter().all(|m| m.gone), "the one left here goes");
+                    assert_eq!(riders_of(id).len(), 1);
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_mob_whose_carriage_enters_a_level_that_does_not_tick_goes_along() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_whose_carriage_enters_a_level_that_does_not_tick_goes_along",
+            || {
+                for ticks in [false, true] {
+                    let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                    let id = one_car_train(&mut world);
+                    let at = Target {
+                        train: id,
+                        car: 0,
+                        local: [0, 0, 0],
+                    };
+                    with_test_world(world, || {
+                        crate::glue::world::begin_tick();
+                        crate::glue::world::begin_tick();
+                        if ticks {
+                            crate::glue::world::note_ticked(1);
+                        }
+                        let mob = s.mob(VILLAGER, 99, Compound::new());
+                        assert!(sit_entity(&mut s, 0, mob, at));
+                        with_world(|w| w.railway.trains[0].train.presence[0][0].dim = 1);
+                        follow(&mut s.level());
+                        assert_eq!(s.level_teleports.len(), usize::from(ticks));
+                        assert_eq!(s.mobs[0].gone, !ticks);
+                        let state = SEATS.with_borrow(|v| v[0].state);
+                        assert_eq!(state == State::Pending, !ticks);
+                        assert_eq!(riders_of(id)[0].3.is_some(), !ticks);
+                        forget();
+                    });
+                }
             },
         );
     }

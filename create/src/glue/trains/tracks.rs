@@ -1074,6 +1074,9 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                     .and_then(|d| data_target(pos, &d));
                 let place = Place { dim, pos };
                 with_world(|w| w.railway.set_target(place, target));
+                if block == Block::TrackObserver {
+                    with_world(|w| w.railway.show_observer(place));
+                }
                 if block != Block::TrackSignal {
                     continue;
                 }

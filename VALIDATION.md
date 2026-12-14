@@ -9,6 +9,54 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains run on while everyone is in the Nether (branch `fix/trains-nether`, #982), in game on Dev `814d486`
+
+The port moved every train in the overworld's level tick. Vanilla ticks the overworld always; this build doesn't while nobody is
+there and nothing is force-loaded (seen with temporary DEBUG logs: its chunks stay loaded, can be read and not written, and game
+time goes on). The railway now takes the overworld's turn in such a tick without it. The same held for mail between trains and
+postboxes and mobs on a train's seats, and by reading the code for contraption controls, a count of who hit what and the
+schematic settings' answers, which were not tried in game.
+
+One player on a dedicated server, then single player. A train with a schedule between two stations in the overworld, one in the
+Nether, and one of three carriages (10 diamonds and a damaged sword, 5 emeralds, 21 apples, a villager) through a portal. No
+chunk was force-loaded while measuring.
+
+| Case | Before | This branch |
+|---|---|---|
+| Everyone in the Nether for 14 s, server: the two trains on schedules | Both stand where they were | Both go back and forth, as with the player in the overworld |
+| The same in single player | not run | The same |
+| Overworld to a station in the Nether, player in the Nether | not run | 14.0 s, as with the player in the overworld; 14.5 s in single player |
+| `/save-all` and `kill -9` of the server from the Nether | not run | All three trains on the first tick where the save left them, and they go on |
+| Restart of the server, or quit and open again, from the Nether, the train with the villager across | not run | All three go on; the villager is on its seat |
+| Back to the overworld with the player in the Nether, then the player follows | not run | At its station; taken apart, all items there, the villager too |
+| The whole trip with the player in the overworld, who then goes to the Nether | The villager waited at the portal (seen on this branch before its last change) | The villager is on its seat |
+| The villager leaves the overworld while it doesn't tick, then the player goes back: the train still in the Nether, or back too | not run | One villager in both, on its seat: the one left behind is removed as the overworld ticks |
+| A package for a postbox at an overworld station, the player in the Nether; also with a restart there | not run | In the postbox, not on the train |
+| Two signals facing each other on the overworld's line, a player beside them | not run | Red and green as the train passes |
+| A track observer lit as the player leaves, its train then gone | not run | Dark when they come back; lights for the next train |
+
+Counted with a temporary DEBUG log, 200 server ticks each, on the server: the railway ran once in every one with only the
+overworld ticking, both (the overworld force-loaded), only the Nether, only the Nether at `/tick rate 40`, `/tick freeze` with
+either, and nobody online before the server pauses; not at all in the pause. With both ticking the overworld was first.
+
+Most rows were played with temporary DEBUG logs in the build; the counts, the first server run and the restarts with the trains
+only are from builds before the last changes to passengers. The commit itself was built again and run once: a trip to the Nether
+with nobody in the overworld, a restart, and back, all items and the villager there.
+
+A mob that leaves a level that doesn't tick is the one its seat last read, up to a second old, and the first one stands in
+that level until it ticks (API_GAPS.md): a rename or a trade in that second is undone. A crash's blast in a level that doesn't
+tick is dropped. The review ran it again on a server: about 8,300 ticks with one railway turn each, also in `/tick step`
+and `sprint` and while hopping between levels; the villager and all cargo came through `kill -9` with and without a save
+and a clean stop. It found that at a postbox that isn't loaded a train with storage in two carriages lost one package
+and doubled another, as before this branch; fixed, with a test. Not tried: two players in different levels, a signal's light or a crash in a level that
+doesn't tick, the End.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass |
+| `create/` | fmt, clippy, `test --locked` | Pass (839 glue tests and 2 doc tests). Without the calls to `idle_tick` the tests of the trains and of the mail fail |
+| `create/` | `test --locked -p create-engine` | Pass (1637 + 1) |
+
 ## A replaced spout or drain shows its contents (branch `fix/stale-stores`), in game on Dev `814d486`
 
 `/setblock ... create:spout{500 mB} destroy` over a spout holding 500 mB left one drawn empty until its amount changed;
