@@ -13,8 +13,8 @@ use super::{body, mark_unsaved, with};
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, MenuContainer, MenuPart, MenuScreen, MenuScreenFrame,
     MenuScreenLayout, MenuScreenOpen, MenuSlotRulesEvent, PlayerRef, Registrar,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenSlot, ServerHost, SoundPlay, Text,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenSlot, ScreenView, ServerHost, SoundPlay, Text,
 };
 use create_engine::package;
 use create_engine::port::SLOTS;
@@ -544,8 +544,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// `removed`: the address and mode go to the server at the next tick.
-pub(super) fn screen_closing(_host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.menu != Some(MENU) {
+pub(super) fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.menu != Some(MENU) {
         return;
     }
     if let Some(o) = OPEN.with_borrow_mut(Option::take) {
@@ -581,6 +581,29 @@ mod tests {
             Some(([1, -2, 3], "ab".to_owned(), true))
         );
         assert_eq!(read_settings(&wire[..wire.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_closed_screen_sends_its_settings_once() {
+        use crate::glue::closing::tests::close;
+        reset();
+        OPEN.set(Some(Open {
+            pos: [1, 64, -3],
+            frog: true,
+            filter: "base".to_owned(),
+            editing: true,
+            accepts: false,
+            target: true,
+            origin: [0.0, 0.0],
+        }));
+        close("minecraft:generic_9x3");
+        assert!(LATER.take().0.is_empty());
+        close(MENU);
+        let (sent, _) = LATER.take();
+        let sent: Vec<_> = sent.iter().map(|m| read_settings(m)).collect();
+        assert_eq!(sent, [Some(([1, 64, -3], "base".to_owned(), false))]);
+        close(MENU);
+        assert!(LATER.take().0.is_empty());
     }
 
     #[test]

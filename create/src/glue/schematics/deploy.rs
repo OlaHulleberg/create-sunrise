@@ -4,9 +4,9 @@
 
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionAttempt, InteractionKey,
-    InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, SoundPlay,
+    InteractionKeyMappingTriggeredEvent, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, SoundPlay,
 };
 use create_engine::schematic::{Mirror, Rotation};
 use std::cell::{Cell, RefCell};
@@ -370,8 +370,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// Escape closes it as Create's `onClose` does: the edit is kept.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || !ours(host) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || !ours(host) {
         return;
     }
     confirm();

@@ -14,8 +14,8 @@ use super::gui::{
     tr, wide_button, word_wrap,
 };
 use crate::platform::{
-    ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost,
+    ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
 };
 use create_engine::network::Place;
 use std::cell::RefCell;
@@ -1352,8 +1352,8 @@ pub fn screen_char_typed(host: &dyn ClientHost, event: &mut ScreenCharTypedPreEv
 }
 
 /// `removed`: what the screen sends as it goes, at the next tick.
-pub fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

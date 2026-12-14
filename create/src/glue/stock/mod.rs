@@ -827,13 +827,13 @@ impl Subsystem for Stock {
     fn screen_closing(
         &self,
         host: &dyn crate::platform::ClientHost,
-        event: &mut crate::platform::ScreenClosingEvent<'_>,
+        screen: &crate::platform::ScreenView<'_>,
     ) {
-        keeper::screen_closing(host, event);
-        categories::screen_closing(host, event);
-        package_filter::screen_closing(host, event);
-        requester::screen_closing(host, event);
-        gauge_screen::screen_closing(host, event);
+        keeper::screen_closing(host, screen);
+        categories::screen_closing(host, screen);
+        package_filter::screen_closing(host, screen);
+        requester::screen_closing(host, screen);
+        gauge_screen::screen_closing(host, screen);
     }
 
     /// `StockTickerInteractionHandler.interactWithLogisticsManager`: a mob seated beside a

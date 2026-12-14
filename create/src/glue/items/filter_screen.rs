@@ -13,9 +13,9 @@ use super::super::net;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
-    ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SoundPlay, Tag, Text,
+    ClientHost, DrawContext, Flow, Hand, Host, ItemStack, MenuPart, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, SoundPlay, Tag, Text,
 };
 use std::cell::RefCell;
 
@@ -773,8 +773,8 @@ pub(crate) fn screen_key_pressed(
     })
 }
 
-pub(crate) fn screen_closing(_host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if ours(event.screen.menu).is_some() {
+pub(crate) fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if ours(screen.menu).is_some() {
         OPEN.with_borrow_mut(|o| *o = None);
     }
 }

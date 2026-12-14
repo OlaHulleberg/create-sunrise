@@ -428,11 +428,11 @@ impl Subsystem for Schematics {
     fn screen_closing(
         &self,
         host: &dyn crate::platform::ClientHost,
-        event: &mut crate::platform::ScreenClosingEvent<'_>,
+        screen: &crate::platform::ScreenView<'_>,
     ) {
         TABLE_OPEN.set(false);
-        quill::screen_closing(host, event);
-        deploy::screen_closing(host, event);
+        quill::screen_closing(host, screen);
+        deploy::screen_closing(host, screen);
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {

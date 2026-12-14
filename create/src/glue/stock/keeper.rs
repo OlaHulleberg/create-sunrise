@@ -36,9 +36,8 @@ use crate::glue::owned::OwnedInventory as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Host, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ServerHost, SoundPlay, Tag,
-    Text,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenView, ServerHost, SoundPlay, Tag, Text,
 };
 use create_engine::Block;
 use create_engine::stock::{INF, Order, RequestType};
@@ -712,6 +711,49 @@ fn ours(screen: &crate::platform::ScreenView<'_>) -> bool {
     screen.menu == Some(MENU) && OPEN.with_borrow(Option::is_some)
 }
 
+/// What the server opened the menu with (`StockKeeperRequestMenu.createOnClient`).
+fn opened(host: &dyn ClientHost, extra: &[u8]) -> Option<Open> {
+    let mut r = Reader(extra);
+    let pos = r.pos()?;
+    let encode = r.u8().unwrap_or(0) != 0;
+    let admin = r.u8().unwrap_or(0) != 0;
+    let locked = r.u8().unwrap_or(0) != 0;
+    let address = r.str().unwrap_or_default();
+    let hidden = (0..r.u8().unwrap_or(0)).filter_map(|_| r.i32()).collect();
+    let list: Vec<(ItemStack, u32)> = (0..r.u8().unwrap_or(0))
+        .filter_map(|_| r.stack(host))
+        .collect();
+    let keeper = r.i32().and_then(|id| u32::try_from(id).ok());
+    Some(Open {
+        pos,
+        encode,
+        admin,
+        locked,
+        address: address.chars().take(25).collect(),
+        search: String::new(),
+        focus: Focus::None,
+        cat_names: Vec::new(),
+        hidden,
+        stock: None,
+        incoming: None,
+        links: 0,
+        order: Vec::new(),
+        forced: Vec::new(),
+        list: (!list.is_empty()).then_some(list),
+        keeper,
+        scroll: 0.0,
+        scroll_prev: 0.0,
+        scroll_to: 0.0,
+        chase: 0.5,
+        dragging: false,
+        since_update: 15,
+        empty_ticks: 0,
+        sent: 0,
+        suggestion: 0,
+        size: [0.0, 0.0],
+    })
+}
+
 /// `StockKeeperRequestMenu.createOnClient` and the screen's constructor: what the server opened
 /// the menu with (the ticker, whether the held item is programmed, the lock, the address it last
 /// sent to, the player's folded categories, the categories' names, the clipboard's items and the
@@ -723,47 +765,8 @@ pub(super) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let mut r = Reader(open.extra);
-    let pos = r.pos()?;
-    let encode = r.u8().unwrap_or(0) != 0;
-    let admin = r.u8().unwrap_or(0) != 0;
-    let locked = r.u8().unwrap_or(0) != 0;
-    let address = r.str().unwrap_or_default();
-    let hidden = (0..r.u8().unwrap_or(0)).filter_map(|_| r.i32()).collect();
-    let list: Vec<(ItemStack, u32)> = (0..r.u8().unwrap_or(0))
-        .filter_map(|_| r.stack(host))
-        .collect();
-    let keeper = r.i32().and_then(|id| u32::try_from(id).ok());
-    OPEN.with_borrow_mut(|o| {
-        *o = Some(Open {
-            pos,
-            encode,
-            admin,
-            locked,
-            address: address.chars().take(25).collect(),
-            search: String::new(),
-            focus: Focus::None,
-            cat_names: Vec::new(),
-            hidden,
-            stock: None,
-            incoming: None,
-            links: 0,
-            order: Vec::new(),
-            forced: Vec::new(),
-            list: (!list.is_empty()).then_some(list),
-            keeper,
-            scroll: 0.0,
-            scroll_prev: 0.0,
-            scroll_to: 0.0,
-            chase: 0.5,
-            dragging: false,
-            since_update: 15,
-            empty_ticks: 0,
-            sent: 0,
-            suggestion: 0,
-            size: [0.0, 0.0],
-        })
-    });
+    let opened = opened(host, open.extra)?;
+    OPEN.set(Some(opened));
     // `init`'s first opening.
     ui_sound(host, "minecraft:block.wood.hit", 0.5, 1.5);
     ui_sound(host, "minecraft:item.book.page_turn", 1.0, 1.0);
@@ -2504,8 +2507,8 @@ pub(super) fn screen_char_typed(
 
 /// `removed`: the address and folded categories go to the server at the next tick, also when
 /// another screen (the game's JEI view) takes the menu's place.
-pub(super) fn screen_closing(_host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if !ours(event.screen) {
+pub(super) fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if !ours(screen) {
         return;
     }
     if let Some(msgs) = OPEN.with_borrow(|o| o.as_ref().map(closing_messages)) {
@@ -2576,5 +2579,28 @@ mod tests {
         // 5 rows of items, one for the list and 2 more: 160 px against a 136 px window, plus 50.
         assert_eq!(max_scroll(&groups, &[], 220.0), 3);
         assert_eq!(max_scroll(&[(0..9).collect()], &[], 220.0), 0);
+    }
+
+    #[test]
+    fn a_closed_request_screen_sends_its_address_and_folded_categories() {
+        use crate::glue::closing::tests::close;
+        reset();
+        let mut extra = Vec::new();
+        for v in [1, 64, -3] {
+            put_i32(&mut extra, v);
+        }
+        extra.extend([0, 0, 0]);
+        put_str(&mut extra, "");
+        let host = crate::platform::testing::FakeHost::new();
+        let mut open = opened(&host, &extra).unwrap();
+        open.address = "base".to_owned();
+        open.hidden = vec![2];
+        let sent = closing_messages(&open);
+        OPEN.set(Some(open));
+        close("create:package_port");
+        assert!(LATER.take().0.is_empty());
+        close(MENU);
+        assert_eq!(LATER.take(), (sent, false));
+        reset();
     }
 }

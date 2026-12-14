@@ -279,12 +279,8 @@ impl Subsystem for Kinetics {
         super::sequencer::screen_mouse_scrolled(host, event)
     }
 
-    fn screen_closing(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut crate::platform::ScreenClosingEvent<'_>,
-    ) {
-        super::sequencer::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &crate::platform::ScreenView<'_>) {
+        super::sequencer::screen_closing(host, screen);
     }
 
     fn wrench_used(

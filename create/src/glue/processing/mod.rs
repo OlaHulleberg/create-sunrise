@@ -665,12 +665,8 @@ impl Subsystem for Processing {
         toolbelt::screen_key_pressed(host, event)
     }
 
-    fn screen_closing(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut crate::platform::ScreenClosingEvent<'_>,
-    ) {
-        toolbelt::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &crate::platform::ScreenView<'_>) {
+        toolbelt::screen_closing(host, screen);
     }
 
     fn screen_key_released(

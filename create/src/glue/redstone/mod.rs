@@ -50,8 +50,8 @@ use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockState, ClientHost, Compound, Direction, Flow, HostBlockStates, PlayerRef, Registrar,
-    RegistrationContext, ScreenClosingEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost,
+    RegistrationContext, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -389,8 +389,8 @@ impl Subsystem for Redstone {
         switch_screen::screen_mouse_scrolled(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        switch_screen::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &ScreenView<'_>) {
+        switch_screen::screen_closing(host, screen);
     }
 
     fn register_commands(

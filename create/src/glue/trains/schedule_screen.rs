@@ -20,9 +20,9 @@ use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult, ItemPart,
-    ItemStack, MenuPart, PlayerRef, Registrar, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ServerHost, Tag, Text, UseItemEvent,
+    ItemStack, MenuPart, PlayerRef, Registrar, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost, Tag, Text, UseItemEvent,
 };
 use create_engine::schedule::{Condition, Entry, Instruction, Op, Schedule, Stack, TimeUnit};
 use std::cell::RefCell;
@@ -2380,8 +2380,8 @@ pub fn screen_char_typed(_host: &dyn ClientHost, event: &mut ScreenCharTypedPreE
 }
 
 /// `removed`: the schedule goes to the server (`ScheduleEditPacket`), at the next tick.
-pub fn screen_closing(_host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.menu != Some(MENU) {
+pub fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.menu != Some(MENU) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {
@@ -2427,5 +2427,25 @@ mod tests {
             saved_progress: 1,
         };
         assert_eq!(decode(&encode(3, &s)), Some((3, s)));
+    }
+
+    #[test]
+    fn a_closed_schedule_is_sent_as_edited() {
+        use crate::glue::closing::tests::{close, opening};
+        reset();
+        let s = Schedule {
+            entries: vec![Entry::station("Mine", Vec::new())],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let extra = encode(3, &s);
+        let host = crate::platform::testing::FakeHost::new();
+        assert!(open_screen(&host, opening(MENU, &extra)).is_some());
+        OPEN.with_borrow_mut(|o| o.as_mut().unwrap().schedule.cyclic = false);
+        close(MENU);
+        let (sent, _) = LATER.take();
+        let edited = Schedule { cyclic: false, ..s };
+        assert_eq!(sent.len(), 1);
+        assert_eq!(decode(&sent[0]), Some((3, edited)));
     }
 }

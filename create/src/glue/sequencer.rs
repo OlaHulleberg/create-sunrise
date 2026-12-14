@@ -17,9 +17,8 @@ use crate::glue::names::Named as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
     BlockEntityRef, ClientHost, Compound, DrawContext, Flow, Host, HostSide, InteractionResult,
-    PlayerRef, Registrar, ScreenClosingEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
-    UseItemOnEvent,
+    PlayerRef, Registrar, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::block_use;
@@ -646,8 +645,8 @@ pub fn screen_mouse_pressed(
 }
 
 /// `removed`: the instructions go to the server at the next tick.
-pub fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {

@@ -944,6 +944,7 @@ impl Hooks for Create {
     }
 
     fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        glue::closing::drawn(event.screen.menu);
         for s in SUBSYSTEMS {
             s.screen_render_post(host, event);
         }
@@ -998,9 +999,7 @@ impl Hooks for Create {
     }
 
     fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        for s in SUBSYSTEMS {
-            s.screen_closing(host, event);
-        }
+        glue::closing::closing(host, event.screen);
     }
 
     fn client_level_load(&self, _host: &mut dyn ClientHost, _event: &mut ClientLevelLoadEvent<'_>) {

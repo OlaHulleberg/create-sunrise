@@ -48,10 +48,9 @@ use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, ClientHost, Command, CommandArgumentValue, Compound, Flow,
     Host, HostSide, InteractionResult, ItemStack, PlayerRef, Registrar, RegistrationContext,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, StateForPlacementEvent, Tag,
-    Text, UseItemOnEvent, UseWithoutItemEvent,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost, StateForPlacementEvent, Tag, Text, UseItemOnEvent, UseWithoutItemEvent,
 };
 use create_engine::Block;
 use create_engine::block_use;
@@ -304,10 +303,10 @@ impl Subsystem for Display {
         clipboard::screen_char_typed(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        clipboard::screen_closing(host, event);
-        contact_screen::screen_closing(host, event);
-        link_screen::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &ScreenView<'_>) {
+        clipboard::screen_closing(host, screen);
+        contact_screen::screen_closing(host, screen);
+        link_screen::screen_closing(host, screen);
     }
 
     fn client_reset(&self) {

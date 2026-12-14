@@ -15,9 +15,9 @@ use crate::glue::trains::gui::{
 use crate::glue::world::with_world;
 use crate::platform::text::TextStyle;
 use crate::platform::{
-    ClientHost, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent,
-    ScreenRenderPostEvent, ServerHost, Text,
+    ClientHost, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
+    ScreenView, ServerHost, Text,
 };
 use create_engine::Block;
 use create_engine::lifts::DOOR_CONTROLS;
@@ -542,8 +542,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// Closing by Escape sends nothing (`onClose` without `confirm`).
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || host.mod_screen().is_some_and(|m| m != MOD) {
         return;
     }
     OPEN.with_borrow_mut(|o| *o = None);

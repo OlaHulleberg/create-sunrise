@@ -14,9 +14,9 @@ use crate::platform::text::TextStyle;
 use crate::platform::{
     ClientHost, DrawContext, Flow, Hand, Identifier, InteractionKey,
     InteractionKeyMappingTriggeredEvent, MouseScrollingEvent, PlayerRef, PrepareRenderBuffersEvent,
-    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost, SoundPlay, Tag, Text,
-    WorldDepth, WorldLine, WorldQuad,
+    ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenRenderPostEvent, ScreenView, ServerHost, SoundPlay, Tag, Text, WorldDepth, WorldLine,
+    WorldQuad,
 };
 use create_engine::kinetics::Dir;
 use create_engine::schematic::{Nbt, Structure};
@@ -644,8 +644,8 @@ pub(super) fn screen_char_typed(
 }
 
 /// The prompt closed (Escape, or a button): forgotten unless a save waits.
-pub(super) fn screen_closing(host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-    if event.screen.id != "mod" || !ours(host) {
+pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
+    if screen.id != "mod" || !ours(host) {
         return;
     }
     if LATER.with_borrow(|l| l.save.is_none()) {

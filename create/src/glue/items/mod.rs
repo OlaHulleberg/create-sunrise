@@ -49,10 +49,10 @@ use crate::glue::subsystem::CommandCall;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
     AttackEntityEvent, BreakBlockEvent, ClientHost, Compound, Flow, Hand, Host, ItemKey, ItemStack,
-    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerHost, SubmitCustomGeometryEvent, Tag,
-    Text,
+    LeftClickBlockEvent, PlayerRef, Registrar, RegistrationContext, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
+    SubmitCustomGeometryEvent, Tag, Text,
 };
 use std::sync::OnceLock;
 
@@ -534,10 +534,10 @@ impl Subsystem for Items {
         filter_screen::screen_key_pressed(host, event)
     }
 
-    fn screen_closing(&self, host: &dyn ClientHost, event: &mut ScreenClosingEvent<'_>) {
-        symmetry_screen::screen_closing(host, event);
-        worldshaper_screen::screen_closing(host, event);
-        filter_screen::screen_closing(host, event);
+    fn screen_closing(&self, host: &dyn ClientHost, screen: &ScreenView<'_>) {
+        symmetry_screen::screen_closing(host, screen);
+        worldshaper_screen::screen_closing(host, screen);
+        filter_screen::screen_closing(host, screen);
     }
 
     /// `SandPaperItem.finishUsingItem`.
