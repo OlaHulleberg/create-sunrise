@@ -3890,6 +3890,53 @@ mod assembly_order_tests {
         );
     }
 
+    #[test]
+    fn cocoa_ahead_of_a_gantry_does_not_stop_it_starting() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::cocoa_ahead_of_a_gantry_does_not_stop_it_starting",
+            || {
+                use crate::glue::trains::test_server::{
+                    GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START,
+                };
+                const COCOA: &str = "minecraft:cocoa[age=0,facing=north]";
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(COCOA, 0)], |r| {
+                    r.block_key("minecraft:cocoa");
+                });
+                with_test_world(world, || {
+                    let cells = [
+                        ([9, 64, 20], MOTOR_EAST),
+                        ([10, 64, 20], GANTRY_START),
+                        ([11, 64, 20], GANTRY_MIDDLE),
+                        ([12, 64, 20], GANTRY_MIDDLE),
+                        ([13, 64, 20], GANTRY_END),
+                        ([12, 65, 20], GANTRY_CARRIAGE),
+                        ([12, 66, 20], STONE),
+                        ([11, 66, 20], COCOA),
+                        ([13, 66, 20], COCOA),
+                    ];
+                    for (pos, name) in cells {
+                        s.place(pos, name);
+                    }
+                    let ids = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                    with_world(|w| {
+                        for (pos, id) in ids {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let (carriage, shaft) = ([12, 65, 20], [12, 64, 20]);
+                    let mut lv = s.level();
+                    super::gantry_carriages_on(&lv, shaft);
+                    crate::glue::contraptions::anchor_turn(&mut lv, carriage);
+                    super::tick_gantries(&mut lv);
+                    drop(lv);
+                    assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(1));
+                    assert_eq!(sounds(&s, "create:contraption_assemble"), 1);
+                });
+            },
+        );
+    }
+
     /// A piston whose structure would run into a block a step on doesn't start
     /// (`MechanicalPistonBlockEntity.assemble`'s `isCollidingWithWorld`): an extended piston with
     /// a block behind it, where its poles would go, stays out and silent until that block goes.

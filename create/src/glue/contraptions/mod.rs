@@ -1181,7 +1181,7 @@ fn breaker_at(
 
 /// `ContraptionCollider.isCollidingWithWorld` before a structure of `blocks` (offsets from
 /// `anchor`) starts going `dir`: a cell its leading blocks would enter is unloaded, or holds a
-/// block it can't pass that none of its breakers there can break.
+/// block it can't pass that none of its breakers there can break. Cocoa never stops it.
 pub(super) fn collides_at_start(
     lv: &ServerLevel<'_>,
     anchor: [i32; 3],
@@ -1192,7 +1192,9 @@ pub(super) fn collides_at_start(
         .into_iter()
         .any(|(cell, local)| {
             !lv.is_loaded(cell)
-                || (!lv.moved_through(cell) && !breaker_at(lv, blocks, anchor, local, cell))
+                || (lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
+                    && !lv.moved_through(cell)
+                    && !breaker_at(lv, blocks, anchor, local, cell))
         })
 }
 

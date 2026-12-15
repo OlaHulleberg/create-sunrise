@@ -105,6 +105,8 @@ elevator floor arrival and clockwork bearing, and the slime sounds for a chassis
 each of these fails with its fix reverted: a bearing at the top of the world, a sticky piston pulling back from the top
 (engine), the gantry's stop sound where it stops, a bare rope's silent stop, and a blocked gantry and a blocked piston
 staying still and silent until the way is free (the gantry started ten times in twenty rounds, the piston once).
+After the second review, cocoa ahead of a gantry no longer stops it starting (`isCollidingWithWorld` skips cocoa);
+the test fails with the fix reverted.
 
 In game, headless, single player and a dedicated server with a client; the text was read with a temporary WARN line in
 the client's overlay and the sound calls with one in the sound helper, both removed before this commit:
