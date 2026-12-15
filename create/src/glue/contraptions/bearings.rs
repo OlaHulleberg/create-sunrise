@@ -3925,11 +3925,12 @@ mod assembly_order_tests {
                         w.tick(0, &mut Vec::new());
                     });
                     let (carriage, shaft) = ([12, 65, 20], [12, 64, 20]);
-                    let mut lv = s.level();
-                    super::gantry_carriages_on(&lv, shaft);
-                    crate::glue::contraptions::anchor_turn(&mut lv, carriage);
-                    super::tick_gantries(&mut lv);
-                    drop(lv);
+                    {
+                        let mut lv = s.level();
+                        super::gantry_carriages_on(&lv, shaft);
+                        crate::glue::contraptions::anchor_turn(&mut lv, carriage);
+                        super::tick_gantries(&mut lv);
+                    }
                     assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(1));
                     assert_eq!(sounds(&s, "create:contraption_assemble"), 1);
                 });
