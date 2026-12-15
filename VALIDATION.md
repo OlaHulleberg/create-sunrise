@@ -217,6 +217,41 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+## A chain conveyor gives its chains back (#1005, branch `fix/chain-conveyor-drops`), in game on Dev `814d486`
+
+Two conveyors 20 blocks apart (8 chains), one package going round each. Each case was played on the unfixed main
+(`f3a993b2`) and on the fix, in single player and on a dedicated server with a joined client, with Create's conveyors
+and with a probe add-on's acting as them (`acts_as`): the two kinds came out the same. Counted with `/data` on the
+items and the player's inventory; every mined or wrenched case is a real break or click by the client.
+
+| Case | Before | After |
+|---|---|---|
+| Mined in survival; then the other end | No chains | 8 on the ground along where the chain hung; then none |
+| Mined in creative | None | None, its package drops |
+| Sneak-wrenched in survival; with a full inventory | No chains | 8 in the inventory with the conveyor; 8 on the ground |
+| Sneak-wrenched in creative | None | None |
+| TNT, `/setblock ... destroy` | No chains | 8 |
+| One chain cut with the wrench | 8 to the player | The same |
+| `/setblock ... air` (`Clearable`) | No chains, its package drops | No chains, its own package goes with it |
+| Create's replaced by the add-on's with `/setblock`, and back | The new one keeps the chain and package | A new conveyor, not joined |
+| Six packages on both sides of a turning pair, one end mined | 3 fall, 3 stay | The same, and 8 chains |
+| A piston takes one end | The chain is gone, no items | The same: Create's `removeInvalidConnections` gives none back |
+| Saved, quit and loaded again | Joined | Joined; 8 chains when then broken |
+| One end broken with the other's column not loaded (31 blocks, 12 chains; single player) | The other end comes back still joined | 12 chains; the other end comes back free and gives no more |
+
+An add-on conveyor whose block entity is of another type than the one named (dedicated server) gives its chains back
+too; after a restart it has forgotten them, and the conveyor it was joined to gives them when broken.
+
+`create/`: `cargo sunrise-mod check`, and `fmt`, `clippy` and `test` for the mod, the engine and
+`tools/create-data` pass. The new tests fail with each part of the fix taken out in turn (nine ways).
+
+A temporary log showed the far column loading at the break, its conveyor freed and saved so: loaded again on the
+player's return, it had no connection left. Unlike Create, a conveyor emptied by `/setblock` frees the other end at
+once; Create leaves that end joined to nothing until it loads again.
+
+Not tried: a drill or deployer breaking a conveyor, a schematic printing one. The chain's break particles as a joined
+conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not drawn.
+
 ## Addon API: conveyors, boards and interfaces for `acts_as` (branch `addon-api-logistics`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:chain_conveyor`, `create:display_board`,

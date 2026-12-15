@@ -27,7 +27,11 @@ const FLAGS: BlockUpdateFlags = BlockUpdateFlags::NEIGHBORS;
 fn in_world(test: &str, run: impl FnOnce(&mut TestServer)) {
     isolated_assembly(&format!("glue::packages::carried_tests::{test}"), || {
         let extra = BLOCKS.map(|(name, _)| (name, 0));
-        let (mut s, world) = TestServer::with_extra_states(&[], &extra, register_kinetics);
+        let (mut s, world) = TestServer::with_extra_states_and_items(
+            &extra,
+            &["minecraft:iron_chain"],
+            register_kinetics,
+        );
         with_test_world(world, || {
             note_level(s.level().level, 0);
             run(&mut s);
@@ -304,6 +308,8 @@ fn conveyors_riding_together_keep_their_chain() {
         tick(s);
         // What was on its way to the one that stayed.
         assert_eq!(s.dropped.len(), 2);
+        // `removeInvalidConnections` gives no chains back.
+        assert!(s.dropped_items.iter().all(|x| !x.1.ends_with("_chain")));
         with(0, |pk| {
             let c = &pk.chains.conveyors[&B];
             assert_eq!(c.connections, [turned]);

@@ -433,6 +433,26 @@ impl<P: Clone> Chains<P> {
         self.routes_dirty = true;
     }
 
+    /// Where the chains of the conveyor at `pos` fall as it is destroyed (`chainDestroyed`): one to
+    /// a point, as many along each connection as it cost.
+    pub fn chain_drops(&self, pos: [i32; 3]) -> Vec<[f64; 3]> {
+        let Some(c) = self.conveyors.get(&pos) else {
+            return Vec::new();
+        };
+        c.stats
+            .iter()
+            .flat_map(|(k, s)| points_along_chains(pos, s, chain_cost(*k) as usize))
+            .collect()
+    }
+
+    /// `clearContent`: the packages of the conveyor at `pos` are gone.
+    pub fn clear_packages(&mut self, pos: [i32; 3]) {
+        if let Some(c) = self.conveyors.get_mut(&pos) {
+            c.looping.clear();
+            c.travelling.clear();
+        }
+    }
+
     /// The conveyor is unloaded with its column: forgotten, its neighbours untouched.
     pub fn unload(&mut self, pos: [i32; 3]) {
         if self.conveyors.remove(&pos).is_some() {
@@ -460,12 +480,12 @@ impl<P: Clone> Chains<P> {
         left
     }
 
-    /// `removeInvalidConnections`: the chains of the conveyor at `pos` to a `loaded` place
-    /// without a conveyor joined back to it go, dropping what hung on them. Whether any did.
+    /// `removeInvalidConnections`: the chains of the conveyor at `pos` to a place whose conveyor
+    /// is `gone`, or isn't joined back to it, go, dropping what hung on them. Whether any did.
     pub fn check(
         &mut self,
         pos: [i32; 3],
-        loaded: impl Fn([i32; 3]) -> bool,
+        gone: impl Fn([i32; 3]) -> bool,
         drops: &mut Vec<Event<P>>,
     ) -> bool {
         let Some(c) = self.conveyors.get(&pos) else {
@@ -475,12 +495,9 @@ impl<P: Clone> Chains<P> {
             .connections
             .iter()
             .map(|k| (offset(pos, *k), neg(*k)))
-            .filter(|(p, back)| {
-                let joined = self
-                    .conveyors
-                    .get(p)
-                    .is_some_and(|c| c.connections.contains(back));
-                loaded(*p) && !joined
+            .filter(|(p, back)| match self.conveyors.get(p) {
+                Some(c) => !c.connections.contains(back),
+                None => gone(*p),
             })
             .map(|(p, _)| p)
             .collect();
