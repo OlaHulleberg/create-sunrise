@@ -1071,6 +1071,28 @@ struct CarriagePart;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for CarriagePart {
+    /// `GantryCarriageBlock.useItemOn`: an empty hand's click, not sneaking, of a player who may
+    /// build has the carriage look for its shaft and try to start again (`checkValidGantryShaft`).
+    fn use_item_on(
+        &self,
+        host: crate::platform::HostSide<'_>,
+        event: &mut UseItemOnEvent<'_>,
+    ) -> Option<InteractionResult> {
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                let player = host.player(event.click.player)?;
+                return block_use::gantry_carriage(
+                    player.may_build(&*host) == Some(true),
+                    crate::glue::items::sneaking(&*host, player),
+                    event.click.stack.is_none(),
+                )
+                .map(crate::glue::click_result);
+            }
+        };
+        use_gantry_carriage(host, event.click)
+    }
+
     /// `GantryCarriageBlock.canSurvive`.
     fn can_survive(
         &self,
@@ -1088,6 +1110,38 @@ impl BlockPart for CarriagePart {
                 .and_then(|(_, i)| i.facing);
         Some(create_engine::gantry::carriage_survives(facing, shaft))
     }
+}
+
+/// `GantryCarriageBlockEntity.checkValidGantryShaft`: a carriage on a shaft it may start from
+/// tries to start on its next turn (`queueAssembly`), where a speed change would have it try.
+fn check_gantry_shaft(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let Some(facing) = facing_of(lv, pos, Block::GantryCarriage) else {
+        return;
+    };
+    let shaft = add(pos, facing.opposite().offset());
+    let Some((_, part, powered)) = gantry_shaft(lv, shaft) else {
+        return;
+    };
+    let v = create_engine::gantry::pinion_speed(speed(lv.dim, shaft));
+    if !create_engine::gantry::can_assemble_on(part, powered, v) {
+        return;
+    }
+    with_world(|w| w.dims[lv.dim].request_assembly(Block::GantryCarriage, pos));
+}
+
+/// `GantryCarriageBlock.useItemOn` on the server.
+pub(in crate::glue) fn use_gantry_carriage(
+    host: &mut dyn crate::platform::ServerHost,
+    click: &BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let c = clicker(&*host, click);
+    let may_build = c.player.is_some_and(|p| p.may_build(&*host) == Some(true));
+    block_use::gantry_carriage(may_build, c.sneaking, c.held.is_none())?;
+    let pos = click.pos;
+    in_click_level(host, click, |lv| {
+        check_gantry_shaft(lv, pos);
+        Some(InteractionResult::Success)
+    })?
 }
 
 /// `GantryCarriageBlock.neighborChanged` and `GantryCarriageBlockEntity.initialize`: a carriage
@@ -3690,6 +3744,87 @@ mod assembly_order_tests {
                         "the structure comes apart"
                     );
                     assert_eq!(sounds(&s, "create:contraption_disassemble"), 1);
+                });
+            },
+        );
+    }
+
+    /// Issue #997: `GantryCarriageBlock.useItemOn` — an empty hand's click has a carriage that
+    /// could not start look for its shaft and try again on its next turn; a held item and a
+    /// sneaking click pass.
+    #[test]
+    fn a_click_has_a_blocked_gantry_carriage_try_to_start_again() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_click_has_a_blocked_gantry_carriage_try_to_start_again",
+            || {
+                use crate::glue::trains::test_server::{
+                    GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START,
+                };
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let cells = [
+                        ([9, 64, 20], MOTOR_EAST),
+                        ([10, 64, 20], GANTRY_START),
+                        ([11, 64, 20], GANTRY_MIDDLE),
+                        ([12, 64, 20], GANTRY_END),
+                        ([11, 65, 20], GANTRY_CARRIAGE),
+                        ([11, 66, 20], STONE),
+                        // The blocks the structure would run into, either way.
+                        ([12, 65, 20], STONE),
+                        ([12, 66, 20], STONE),
+                        ([10, 65, 20], STONE),
+                        ([10, 66, 20], STONE),
+                    ];
+                    for (pos, name) in cells {
+                        place(&mut s, pos, name);
+                    }
+                    let ids = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                    with_world(|w| {
+                        for (pos, id) in ids {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let carriage = [11, 65, 20];
+                    // Its turn comes; it cannot start with the block in the way.
+                    {
+                        let mut lv = s.level();
+                        crate::glue::contraptions::anchor_turn(&mut lv, carriage);
+                    }
+                    assert!(
+                        with_world(|w| w.dims[0].gantry_assemble.is_empty()).unwrap(),
+                        "it could not start, so nothing is queued"
+                    );
+                    assert!(
+                        with_world(|w| w.dims[0].gantries.is_empty()).unwrap(),
+                        "still a block in the world"
+                    );
+                    // The click's work (`checkValidGantryShaft`): the carriage looks for its
+                    // shaft again, and tries to start on its next turn.
+                    {
+                        let mut lv = s.level();
+                        super::check_gantry_shaft(&mut lv, carriage);
+                    }
+                    assert!(
+                        with_world(|w| w.dims[0].gantry_assemble.contains(&carriage)).unwrap(),
+                        "the click queued the start"
+                    );
+                    // A shaft with no speed has none to start at: the click queues nothing.
+                    let air = s.state(AIR);
+                    assert!(s.level().set_state([9, 64, 20], air, update_all()));
+                    with_world(|w| {
+                        w.flush_kinetic_callbacks(0);
+                        w.tick(0, &mut Vec::new());
+                        w.dims[0].gantry_assemble.clear();
+                    });
+                    {
+                        let mut lv = s.level();
+                        super::check_gantry_shaft(&mut lv, carriage);
+                    }
+                    assert!(
+                        with_world(|w| w.dims[0].gantry_assemble.is_empty()).unwrap(),
+                        "no speed, nothing to try"
+                    );
                 });
             },
         );
