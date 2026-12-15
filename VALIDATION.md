@@ -71,6 +71,20 @@ Played afterwards on `a287edd2`, in single player and on a dedicated server with
 
 Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
+## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. Nothing was lost, before this branch or now: the
+report gave Create's saw a top-level `Items`, which Create's saw doesn't have (`SawBlockEntity.write` keeps `Inventory`),
+so the saw never held them (a debug log showed an empty saw taken). An addon's saw without slots keeps that key as data of
+its own, so it showed there again. The unit test is new; no code changed.
+
+- Four saws with items in `Inventory`, on a bearing, piston, train and minecart: 42 of 42 gold landed on each.
+- A log and a gold ingot thrown on a turning saw, taken by a bearing in mid-cut: both landed with it.
+- Millstone, basin, mechanical crafter, deployer (hand and overflow), toolbox, chute, smart chute, depot, vault, weighted
+  ejector, mechanical arm, frogport, postbox and packager on a bearing: each landed with what it held. An item drain's
+  stack ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
+  can't be taken, as in Create.
+
 ## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a client, with Create's blocks and an addon's that `acts_as`
@@ -100,9 +114,8 @@ subsystem has ticked, and the belts' tick had forgotten the landing by then. The
 
 Differs from Create: a content observer found lit with no countdown goes dark; Create leaves it.
 
-Not right yet, seen here and the same before: Create's mechanical saw loses the items in it when a structure takes it. A
-depot, vault, saw or vanilla chest that one of its own kind lands on loses what the standing one held. No package was seen
-to drop from a chain conveyor a block landed on. A smart pipe is brittle, so it drops where a block stands, as in Create.
+A smart pipe is brittle, so it drops where a block stands, as in Create. What a standing depot, vault or chest loses to one
+of its own kind, and the saw's items, are in the sections above.
 
 Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
 changed data. Not run: a train or cart landing these on each other.

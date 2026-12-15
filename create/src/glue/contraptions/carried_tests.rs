@@ -124,6 +124,25 @@ const CASES: &[Case] = &[
         },
         drops: &[],
     },
+    // `SawBlockEntity.write`'s `Inventory`.
+    Case {
+        name: "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let s = w.dims[0].saws.entry(pos).or_default();
+                s.slots = vec![("minecraft:stone".into(), 9)];
+                s.remaining = 20.0;
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let s = w.dims[0].saws.get(&pos)?;
+                Some(format!("{:?} {}", s.slots, s.remaining))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
 ];
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
