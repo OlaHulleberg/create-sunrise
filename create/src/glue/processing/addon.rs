@@ -1,4 +1,4 @@
-//! Other mods' machines over a belt segment or depot
+//! Other mods' machines above or below a belt segment or depot
 //! (`create::api::processing::register_belt_processing`): Create's own dispatch
 //! (`Subsystem::belt_process`, `DepotBehaviour`'s processing) asks them after its own machines.
 //!
@@ -14,24 +14,42 @@ use super::super::world::with_world;
 use crate::api::processing::{Process, ProcessFn, ProcessingQuery};
 use crate::glue::names::Named as _;
 use crate::platform::ItemStack;
+use create_engine::belt::ProcessorSide;
 use create_engine::{belt, depot};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Each registered block (`mymod:energiser`) and what it does with an item below it.
-static PROCESSORS: RwLock<Vec<(String, ProcessFn)>> = RwLock::new(Vec::new());
+static PROCESSORS: RwLock<Vec<(String, ProcessorSide, ProcessFn)>> = RwLock::new(Vec::new());
+static ABOVE: AtomicBool = AtomicBool::new(false);
+static BELOW: AtomicBool = AtomicBool::new(false);
 /// Whether any block is registered, so a belt with none asks nothing more of the level.
 static ANY: AtomicBool = AtomicBool::new(false);
 
 /// Registers `block`'s processing, replacing any earlier function for it.
-pub fn register(block: &str, process: ProcessFn) {
+pub fn register(block: &str, side: ProcessorSide, process: ProcessFn) {
     let mut processors = PROCESSORS.write().unwrap_or_else(|e| e.into_inner());
-    processors.retain(|(b, _)| b != block);
-    processors.push((block.to_owned(), process));
+    processors.retain(|(name, ..)| name != block);
+    processors.push((block.to_owned(), side, process));
+    ABOVE.store(
+        processors
+            .iter()
+            .any(|entry| entry.1 == ProcessorSide::Above),
+        Ordering::Release,
+    );
+    BELOW.store(
+        processors
+            .iter()
+            .any(|entry| entry.1 == ProcessorSide::Below),
+        Ordering::Release,
+    );
     ANY.store(true, Ordering::Release);
 }
 
 pub(crate) fn process_fn(block: &str) -> Option<ProcessFn> {
+    registration(block).map(|(_, process)| process)
+}
+
+fn registration(block: &str) -> Option<(ProcessorSide, ProcessFn)> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
@@ -39,39 +57,46 @@ pub(crate) fn process_fn(block: &str) -> Option<ProcessFn> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(b, _)| b == block)
-        .map(|(_, f)| *f)
+        .find(|(name, ..)| name == block)
+        .map(|(_, side, process)| (*side, *process))
 }
 
-/// The registered function of the block at `pos`, if any.
-fn processor_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ProcessFn> {
+pub(crate) struct Processor {
+    pos: [i32; 3],
+    process: ProcessFn,
+}
+
+pub(crate) fn processor(lv: &ServerLevel<'_>, space: [i32; 3]) -> Option<Processor> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
-    let id = lv.block_state(pos)?.block().name(&*lv.host);
-    process_fn(&id)
+    let find = |side: ProcessorSide| {
+        let pos = side.position(space)?;
+        let id = lv.block_state(pos)?.block().name(&*lv.host);
+        let (registered, process) = registration(&id)?;
+        (side == registered).then_some(Processor { pos, process })
+    };
+    ABOVE
+        .load(Ordering::Acquire)
+        .then(|| find(ProcessorSide::Above))
+        .flatten()
+        .or_else(|| {
+            BELOW
+                .load(Ordering::Acquire)
+                .then(|| find(ProcessorSide::Below))
+                .flatten()
+        })
 }
 
-/// Whether another mod's registered machine stands at `pos` (two above a belt segment or
-/// depot), so the item below it is offered to it.
-pub fn is_processing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    processor_at(lv, pos).is_some()
-}
-
-/// Asks the registered block at `above` about `stack` on the space at `pos`: the item as the
-/// game holds it, and whether it is held there (`handleHeldItem`) or arriving
-/// (`handleReceivedItem`). `None` when no block is registered there. The function may change
-/// the level (its block entity, as Create's callbacks change their machine's state).
 fn ask(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    above: [i32; 3],
+    machine: Processor,
     stack: ItemStack,
     locked: bool,
-) -> Option<Process> {
-    let f = processor_at(lv, above)?;
-    let mut query = ProcessingQuery::new(&mut *lv.host, lv.level, pos, above, stack, locked);
-    Some(f(&mut query))
+) -> Process {
+    let mut query = ProcessingQuery::new(&mut *lv.host, lv.level, pos, machine.pos, stack, locked);
+    (machine.process)(&mut query)
 }
 
 /// `stack` in pieces of at most `most` (the whole stack when it fits).
@@ -116,15 +141,12 @@ fn belt_copy(lv: &ServerLevel<'_>, base: &belt::Item, stack: &ItemStack) -> belt
 pub fn belt_process(
     lv: &mut ServerLevel<'_>,
     at: [i32; 3],
-    above: [i32; 3],
+    machine: Processor,
     item: &belt::Item,
     locked: bool,
 ) -> Option<belt::Process> {
-    if !ANY.load(Ordering::Acquire) {
-        return None;
-    }
     let stack = logistics::belt_stack(lv, item)?;
-    Some(match ask(lv, at, above, stack.clone(), locked)? {
+    Some(match ask(lv, at, machine, stack.clone(), locked) {
         Process::Pass => belt::Process::Pass,
         Process::Hold => belt::Process::Hold,
         Process::Remove => belt::Process::Remove,
@@ -164,11 +186,11 @@ pub fn belt_process(
 
 /// The depot at `pos` under another mod's registered block (`DepotBehaviour.tick`): its answer
 /// for the held stack. Called after Create's own machines, for a stack that has arrived.
-pub fn depot_process(lv: &mut ServerLevel<'_>, pos: [i32; 3], above: [i32; 3]) {
+pub fn depot_process(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    if !is_processing(lv, above) {
+    let Some(machine) = processor(lv, pos) else {
         return;
-    }
+    };
     let Some(held) = with_world(|w| w.dims[dim].depots.get(&pos).copied().flatten()).flatten()
     else {
         return;
@@ -181,9 +203,7 @@ pub fn depot_process(lv: &mut ServerLevel<'_>, pos: [i32; 3], above: [i32; 3]) {
         return;
     };
     let state = lv.block_state(pos);
-    let Some(answer) = ask(lv, pos, above, stack.clone(), held.locked) else {
-        return;
-    };
+    let answer = ask(lv, pos, machine, stack.clone(), held.locked);
     // The function may have changed the level: its answer is for the depot and stack it was
     // asked about, and is not applied to another.
     let unchanged = lv.block_state(pos) == state
@@ -306,7 +326,7 @@ fn convert_on_depot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::processing::register_belt_processing;
+    use crate::api::processing::{register_belt_processing, register_belt_processing_below};
     use crate::glue::server::update_all;
     use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
@@ -326,9 +346,15 @@ mod tests {
     /// The level: `mymod:energiser`, doing `f`, at [`MACHINE`] over [`DEPOT`]; there, a depot
     /// holding `count` diamonds, unlocked.
     fn machine(f: ProcessFn, count: u32, test: impl FnOnce(&mut TestServer)) {
-        let extra = [("create:depot", 0), (IDLE, 0), (LIT, 1)];
+        let extra = [
+            ("create:depot", 0),
+            (IDLE, 0),
+            (LIT, 1),
+            ("mymod:cutter", 0),
+        ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key("mymod:energiser");
+            r.block_key("mymod:cutter");
         });
         with_test_world(world, || {
             register_belt_processing("mymod:energiser", f).unwrap();
@@ -369,7 +395,7 @@ mod tests {
             || {
                 machine(light_up, 1, |s| {
                     WRITES.set(s.state(LIT)).unwrap();
-                    depot_process(&mut s.level(), DEPOT, MACHINE);
+                    depot_process(&mut s.level(), DEPOT);
                     assert_eq!(s.blocks[&MACHINE], s.state(LIT));
                     // Its answer is applied after: the stack is held.
                     let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
@@ -398,12 +424,80 @@ mod tests {
             "glue::processing::addon::tests::an_answer_is_not_applied_to_a_stack_the_machine_took",
             || {
                 machine(take_it, 1, |s| {
-                    depot_process(&mut s.level(), DEPOT, MACHINE);
+                    depot_process(&mut s.level(), DEPOT);
                     assert_eq!(items::slot(&s.level(), DEPOT, 0), None);
                     // The `Hold` was for the diamond: nothing it held is locked.
                     let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
                     assert!(!held.unwrap().locked);
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn below_respects_priority_and_arrival_blockage() {
+        isolated_assembly(
+            "glue::processing::addon::tests::below_respects_priority_and_arrival_blockage",
+            || {
+                machine(
+                    |_| Process::Pass,
+                    1,
+                    |server| {
+                        server.whole_transactions = true;
+                        let locked = || {
+                            with_world(|world| world.dims[0].depots[&DEPOT])
+                                .flatten()
+                                .unwrap()
+                                .locked
+                        };
+                        server.place([0, 63, 0], "mymod:cutter");
+                        register_belt_processing_below("mymod:cutter", |query| {
+                            assert_eq!(query.block_pos(), [0, 63, 0]);
+                            if query.locked() {
+                                Process::Remove
+                            } else {
+                                Process::Hold
+                            }
+                        })
+                        .unwrap();
+                        depot_process(&mut server.level(), DEPOT);
+                        assert!(!locked());
+                        server.place(MACHINE, AIR);
+                        server.place([0, 65, 0], IDLE);
+                        depot_process(&mut server.level(), DEPOT);
+                        assert!(!locked());
+                        server.place([0, 65, 0], AIR);
+                        depot_process(&mut server.level(), DEPOT);
+                        assert!(locked());
+                        server.place([0, 65, 0], IDLE);
+                        depot_process(&mut server.level(), DEPOT);
+                        assert_eq!(items::slot(&server.level(), DEPOT, 0), None);
+                    },
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn registration_replaces_the_side_too() {
+        isolated_assembly(
+            "glue::processing::addon::tests::registration_replaces_the_side_too",
+            || {
+                machine(
+                    |_| Process::Pass,
+                    1,
+                    |server| {
+                        register_belt_processing_below("mymod:energiser", |_| Process::Remove)
+                            .unwrap();
+                        assert!(processor(&server.level(), DEPOT).is_none());
+                        server.place([0, 63, 0], IDLE);
+                        assert_eq!(processor(&server.level(), DEPOT).unwrap().pos, [0, 63, 0]);
+                        register_belt_processing("mymod:energiser", |_| Process::Hold).unwrap();
+                        assert_eq!(processor(&server.level(), DEPOT).unwrap().pos, MACHINE);
+                        server.place(MACHINE, AIR);
+                        assert!(processor(&server.level(), DEPOT).is_none());
+                    },
+                );
             },
         );
     }
@@ -424,6 +518,7 @@ mod tests {
     /// once more (with `held`, the notices of the machine's writes held until after each tick, as
     /// the game holds them); then `then` with the belt's controller.
     fn belt_under_machine(
+        side: ProcessorSide,
         f: crate::api::processing::ProcessFn,
         held: bool,
         asked: &std::sync::atomic::AtomicBool,
@@ -437,7 +532,11 @@ mod tests {
             r.block_key("mymod:energiser");
         });
         with_test_world(world, || {
-            register_belt_processing("mymod:energiser", f).unwrap();
+            match side {
+                ProcessorSide::Above => register_belt_processing("mymod:energiser", f),
+                ProcessorSide::Below => register_belt_processing_below("mymod:energiser", f),
+            }
+            .unwrap();
             s.hollow.insert(s.state(AIR));
             WRITES.set(s.state(AIR)).unwrap();
             let start = [0, 64, 0];
@@ -450,7 +549,7 @@ mod tests {
                 let state = s.state(name);
                 assert!(s.level().set_state(p, state, update_all()));
             }
-            s.place([0, 66, 1], IDLE);
+            s.place(side.position([0, 64, 1]).unwrap(), IDLE);
             let tick = |s: &mut TestServer| {
                 if held {
                     s.held_notices = Some(Vec::new());
@@ -482,12 +581,47 @@ mod tests {
         });
     }
 
+    #[test]
+    fn lower_machine_holds_then_consumes_on_a_moving_belt() {
+        isolated_assembly(
+            "glue::processing::addon::tests::lower_machine_holds_then_consumes_on_a_moving_belt",
+            || {
+                static ARRIVED: AtomicBool = AtomicBool::new(false);
+                belt_under_machine(
+                    ProcessorSide::Below,
+                    |query| {
+                        assert_eq!(query.block_pos(), [0, 63, 1]);
+                        assert_eq!(query.pos(), [0, 64, 1]);
+                        assert_eq!(query.locked(), ARRIVED.swap(true, Ordering::Relaxed));
+                        if query.locked() {
+                            Process::Remove
+                        } else {
+                            Process::Hold
+                        }
+                    },
+                    true,
+                    &ARRIVED,
+                    |_, start| {
+                        assert!(
+                            with_world(|world| world.dims[0].belts[&start]
+                                .items
+                                .to_save()
+                                .items
+                                .is_empty())
+                            .unwrap()
+                        );
+                    },
+                );
+            },
+        );
+    }
+
     /// A belt carrying two diamonds, its machine breaking the segment under it as it holds them:
     /// they drop, as `BeltBlockEntity.destroy`'s `ejectAll` drops them. With `held`, the game
     /// tells Create of the break after the belt's turn, as it holds the notices of a mod's own
     /// writes (in game, so); else at once, during the turn.
     fn belt_broken_by_its_machine(held: bool) {
-        belt_under_machine(break_belt, held, &BROKE, |s, _| {
+        belt_under_machine(ProcessorSide::Above, break_belt, held, &BROKE, |s, _| {
             assert_eq!(s.blocks[&[0, 64, 1]], s.state(AIR));
             // Only the diamonds are spawned items; the belt's connector is a block's loot.
             let diamonds: Vec<_> = s
@@ -526,20 +660,27 @@ mod tests {
         isolated_assembly(
             "glue::processing::addon::tests::a_stack_its_machine_puts_on_the_belt_in_its_turn_waits_to_go_on",
             || {
-                belt_under_machine(put_on, true, &PUT_THRICE, |_, start| {
-                    // `canInsertAt` on the live belt: the first is put on; the next ones find it
-                    // still where it went on, held up behind the diamonds.
-                    let put = PUT_ON.lock().unwrap().clone();
-                    assert_eq!(put[..3], [1, 0, 0], "{put:?}");
-                    let on: Vec<_> = with_world(|w| w.dims[0].belts[&start].items.to_save().items)
-                        .unwrap()
-                        .into_iter()
-                        .map(|i| (i.item, i.count))
-                        .collect();
-                    let mut on = on;
-                    on.sort();
-                    assert_eq!(on, [(DIAMOND.to_owned(), 1), (DIAMOND.to_owned(), 2)]);
-                });
+                belt_under_machine(
+                    ProcessorSide::Above,
+                    put_on,
+                    true,
+                    &PUT_THRICE,
+                    |_, start| {
+                        // `canInsertAt` on the live belt: the first is put on; the next ones find it
+                        // still where it went on, held up behind the diamonds.
+                        let put = PUT_ON.lock().unwrap().clone();
+                        assert_eq!(put[..3], [1, 0, 0], "{put:?}");
+                        let on: Vec<_> =
+                            with_world(|w| w.dims[0].belts[&start].items.to_save().items)
+                                .unwrap()
+                                .into_iter()
+                                .map(|i| (i.item, i.count))
+                                .collect();
+                        let mut on = on;
+                        on.sort();
+                        assert_eq!(on, [(DIAMOND.to_owned(), 1), (DIAMOND.to_owned(), 2)]);
+                    },
+                );
             },
         );
     }
@@ -575,7 +716,8 @@ mod tests {
                 machine(heap, 1, |s| {
                     let item = belt::Item::new(DIAMOND, 1, 90, false);
                     let at = [0, 64, 0];
-                    let answer = belt_process(&mut s.level(), at, MACHINE, &item, true);
+                    let machine = processor(&s.level(), at).unwrap();
+                    let answer = belt_process(&mut s.level(), at, machine, &item, true);
                     let Some(belt::Process::Convert { held, outputs }) = answer else {
                         panic!("{answer:?}");
                     };
@@ -611,5 +753,250 @@ mod tests {
             assert_eq!(counts(256), [255, 1]);
             assert_eq!(counts(600), [255, 255, 90]);
         });
+    }
+
+    #[test]
+    fn below_registration_refuses_block_acting_as_create() {
+        isolated_assembly(
+            "glue::processing::addon::tests::below_registration_refuses_block_acting_as_create",
+            || {
+                use crate::api::processing::RegisterProcessingError;
+                let _ = TestServer::with_carts(&[], |registrar| {
+                    assert_eq!(
+                        crate::glue::states::add_alias(
+                            registrar,
+                            "mymod:copper_shaft",
+                            create_engine::Block::Shaft
+                        ),
+                        Ok(())
+                    );
+                });
+                assert_eq!(
+                    register_belt_processing_below("mymod:copper_shaft", |_| Process::Pass),
+                    Err(RegisterProcessingError::ActsAsCreate {
+                        block: "mymod:copper_shaft".into()
+                    })
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn above_and_below_flags_update_on_side_switch() {
+        isolated_assembly(
+            "glue::processing::addon::tests::above_and_below_flags_update_on_side_switch",
+            || {
+                assert!(!ANY.load(Ordering::Acquire));
+                assert!(!ABOVE.load(Ordering::Acquire));
+                assert!(!BELOW.load(Ordering::Acquire));
+
+                register_belt_processing_below("mymod:energiser", |_| Process::Hold).unwrap();
+                assert!(ANY.load(Ordering::Acquire));
+                assert!(!ABOVE.load(Ordering::Acquire));
+                assert!(BELOW.load(Ordering::Acquire));
+
+                register_belt_processing("mymod:energiser", |_| Process::Hold).unwrap();
+                assert!(ABOVE.load(Ordering::Acquire));
+                assert!(!BELOW.load(Ordering::Acquire));
+
+                register_belt_processing_below("mymod:cutter", |_| Process::Pass).unwrap();
+                assert!(ABOVE.load(Ordering::Acquire));
+                assert!(BELOW.load(Ordering::Acquire));
+
+                register_belt_processing_below("mymod:energiser", |_| Process::Hold).unwrap();
+                assert!(!ABOVE.load(Ordering::Acquire));
+                assert!(BELOW.load(Ordering::Acquire));
+            },
+        );
+    }
+
+    fn run_belt_priority_probe(upper_block: &str) {
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{BELT, BELT_END, BELT_MIDDLE, MOTOR};
+        use std::sync::atomic::Ordering::Relaxed;
+        static BELOW_ASKED: AtomicBool = AtomicBool::new(false);
+        let extra = [(IDLE, 0), ("mymod:cutter", 0)];
+        let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+            r.block_key("mymod:energiser");
+            r.block_key("mymod:cutter");
+        });
+        with_test_world(world, || {
+            register_belt_processing_below("mymod:cutter", |_| {
+                BELOW_ASKED.store(true, Relaxed);
+                Process::Hold
+            })
+            .unwrap();
+            s.hollow.insert(s.state(AIR));
+            let start = [0, 64, 0];
+            for (p, name) in [
+                ([-1, 64, 0], MOTOR),
+                (start, BELT),
+                ([0, 64, 1], BELT_MIDDLE),
+                ([0, 64, 2], BELT_END),
+            ] {
+                let state = s.state(name);
+                assert!(s.level().set_state(p, state, update_all()));
+            }
+            s.place([0, 66, 1], upper_block);
+            s.place([0, 63, 1], "mymod:cutter");
+            let tick = |s: &mut TestServer| {
+                with_world(|w| w.tick(0, &mut Vec::new()));
+                crate::glue::logistics::Logistics.level_tick(&mut s.level());
+            };
+            tick(&mut s);
+            tick(&mut s);
+            let speed = with_world(|w| {
+                let facing = w.dims[0].belts[&start].segment.facing;
+                belt::direction_aware_speed(w.speed(0, start).unwrap_or(0.0), facing)
+            })
+            .unwrap();
+            let mut diamonds = belt::Item::new(DIAMOND, 2, 0, false);
+            diamonds.position = if speed > 0.0 { 0.3 } else { 2.7 };
+            with_world(|w| w.read_belt_items(0, start, belt::Inventory::fresh(vec![diamonds])));
+            for _ in 0..40 {
+                tick(&mut s);
+            }
+            assert!(!BELOW_ASKED.load(Relaxed));
+            assert!(
+                with_world(|w| w.dims[0].belts[&start]
+                    .items
+                    .items
+                    .iter()
+                    .all(|item| !item.locked))
+                .unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn upper_addon_pass_takes_priority_over_below_belt_on_a_belt() {
+        isolated_assembly(
+            "glue::processing::addon::tests::upper_addon_pass_takes_priority_over_below_belt_on_a_belt",
+            || {
+                static ABOVE_ASKED: AtomicBool = AtomicBool::new(false);
+                register_belt_processing("mymod:energiser", |_| {
+                    ABOVE_ASKED.store(true, Ordering::Relaxed);
+                    Process::Pass
+                })
+                .unwrap();
+                run_belt_priority_probe(IDLE);
+                assert!(ABOVE_ASKED.load(Ordering::Relaxed));
+            },
+        );
+    }
+
+    #[test]
+    fn create_upper_machine_takes_priority_over_below_belt() {
+        isolated_assembly(
+            "glue::processing::addon::tests::create_upper_machine_takes_priority_over_below_belt",
+            || {
+                run_belt_priority_probe(crate::glue::trains::test_server::DEPLOYER);
+            },
+        );
+    }
+
+    #[test]
+    fn breaking_below_belt_machine_unlocks_held_belt_item() {
+        isolated_assembly(
+            "glue::processing::addon::tests::breaking_below_belt_machine_unlocks_held_belt_item",
+            || {
+                use crate::glue::subsystem::Subsystem as _;
+                static HELD: AtomicBool = AtomicBool::new(false);
+                belt_under_machine(
+                    ProcessorSide::Below,
+                    |_| {
+                        HELD.store(true, Ordering::Relaxed);
+                        Process::Hold
+                    },
+                    true,
+                    &HELD,
+                    |server, start| {
+                        let locked = || {
+                            with_world(|w| w.dims[0].belts[&start].items.items[0].locked).unwrap()
+                        };
+                        assert!(locked());
+                        server.place([0, 63, 1], AIR);
+                        with_world(|w| w.tick(0, &mut Vec::new()));
+                        crate::glue::logistics::Logistics.level_tick(&mut server.level());
+                        assert!(!locked());
+                    },
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn lower_machine_converts_on_a_moving_belt() {
+        isolated_assembly(
+            "glue::processing::addon::tests::lower_machine_converts_on_a_moving_belt",
+            || {
+                static CONVERTED: AtomicBool = AtomicBool::new(false);
+                fn convert_below(query: &mut ProcessingQuery<'_>) -> Process {
+                    if query.item().item().name(query.host()) != DIAMOND {
+                        return Process::Pass;
+                    }
+                    if !query.locked() {
+                        return Process::Hold;
+                    }
+                    CONVERTED.store(true, Ordering::Relaxed);
+                    Process::convert(
+                        None,
+                        items::stack_of(query.host(), COAL, 1).into_iter().collect(),
+                    )
+                }
+                belt_under_machine(
+                    ProcessorSide::Below,
+                    convert_below,
+                    true,
+                    &CONVERTED,
+                    |_, start| {
+                        let items: Vec<_> =
+                            with_world(|w| w.dims[0].belts[&start].items.to_save().items)
+                                .unwrap()
+                                .into_iter()
+                                .map(|item| (item.item, item.count, item.locked))
+                                .collect();
+                        assert_eq!(items, [(COAL.to_owned(), 1, false)]);
+                    },
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn lower_machine_converts_on_a_depot() {
+        isolated_assembly(
+            "glue::processing::addon::tests::lower_machine_converts_on_a_depot",
+            || {
+                let extra = [("create:depot", 0), ("mymod:cutter", 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("mymod:cutter");
+                });
+                s.whole_transactions = true;
+                with_test_world(world, || {
+                    register_belt_processing_below("mymod:cutter", |query| {
+                        let held = items::stack_of(query.host(), DIAMOND, 1);
+                        let out = items::stack_of(query.host(), COAL, 1).into_iter().collect();
+                        Process::convert(held, out)
+                    })
+                    .unwrap();
+                    s.hollow.insert(s.state(AIR));
+                    s.place([0, 63, 0], "mymod:cutter");
+                    s.container(DEPOT, "create:depot", depot::SLOTS);
+                    s.put_slot(DEPOT, 0, Some(s.stack(DIAMOND, 2)));
+                    with_world(|w| {
+                        w.dims[0]
+                            .depots
+                            .insert(DEPOT, Some(depot::Held::new(0, false)))
+                    });
+                    depot_process(&mut s.level(), DEPOT);
+                    assert_eq!(items::slot(&s.level(), DEPOT, 0), Some(s.stack(DIAMOND, 1)));
+                    assert_eq!(
+                        items::slot(&s.level(), DEPOT, depot::OUTPUTS.start as u32),
+                        Some(s.stack(COAL, 1))
+                    );
+                });
+            },
+        );
     }
 }

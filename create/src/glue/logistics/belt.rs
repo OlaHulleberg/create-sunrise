@@ -1361,21 +1361,20 @@ impl belt::Surroundings for BeltSide<'_, '_> {
     ) -> Option<belt::Process> {
         let at = self.at(segment);
         // `getBeltProcessingAtSegment`: none, and nothing acts.
-        let above_pos = [at[0], at[1] + 2, at[2]];
-        let above = self.lv.info(above_pos).map(|(b, _)| b);
-        if !above.is_some_and(belt::processes_below)
-            && !crate::glue::processing::addon::is_processing(self.lv, above_pos)
-        {
-            return None;
+        let above = belt::ProcessorSide::Above
+            .position(at)
+            .and_then(|pos| self.lv.info(pos));
+        if above.is_some_and(|(block, _)| belt::processes_below(block)) {
+            if !locked && self.lv.processing_blocked(at) {
+                return None;
+            }
+            return super::super::SUBSYSTEMS
+                .iter()
+                .find_map(|subsystem| subsystem.belt_process(self.lv, at, item, locked));
         }
+        let machine = crate::glue::processing::addon::processor(self.lv, at)?;
         if !locked && self.lv.processing_blocked(at) {
             return None;
-        }
-        let found = super::super::SUBSYSTEMS
-            .iter()
-            .find_map(|s| s.belt_process(self.lv, at, item, locked));
-        if found.is_some() {
-            return found;
         }
         // Another mod's machine may put a stack on this belt as it answers, through `ITEMS`: it
         // checks against the belt as it stands, its items being out of the world for the turn.
@@ -1383,7 +1382,7 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         let turn = (self.controller, live.inventory(item));
         with_world(|w| w.set_belt_turn(dim, Some(turn)));
         let answer =
-            crate::glue::processing::addon::belt_process(self.lv, at, above_pos, item, locked);
+            crate::glue::processing::addon::belt_process(self.lv, at, machine, item, locked);
         with_world(|w| w.set_belt_turn(dim, None));
         answer
     }
