@@ -340,3 +340,86 @@ fn a_new_port_keeps_what_its_slots_came_with() {
         }
     });
 }
+
+/// `/data modify`: a block reads its saved data in place of what it has.
+#[test]
+fn saved_data_read_into_a_block_replaces_what_it_has() {
+    in_world("saved_data_read_into_a_block_replaces_what_it_has", |s| {
+        let (near, far) = ([7, 0, 0], [0, 0, 7]);
+        for k in [near, far] {
+            write(s, add(A, k), AIR, CONVEYOR);
+        }
+        for (name, block) in BLOCKS {
+            let data = |s: &mut TestServer| own_data(&s.level(), &|p| *p == A).unwrap();
+            let read = |s: &mut TestServer, data: &Compound| {
+                let mut split = crate::glue::entity_data::Entities::default();
+                crate::glue::entity_data::split(data, "Pos", &SAVED, &mut split);
+                Packages.load_entity(&mut s.level(), A, block, &split[&A]);
+            };
+            write(s, A, AIR, name);
+            tick(s);
+            let at = |conveyor| Target {
+                conveyor: add(A, conveyor),
+                chain_pos: 10.0,
+                connection: None,
+                flipped: false,
+            };
+            let p = boxed(s, "far");
+            let chained = |to| {
+                with(0, |pk| {
+                    if block == Block::ChainConveyor {
+                        assert!(pk.chains.connect(A, add(A, to)));
+                        let on = vec![(to, vec![(2.0, p.clone())])];
+                        pk.chains.load_packages(A, Vec::new(), on);
+                    } else if block == Block::PackageFrogport {
+                        let port = pk.ports.get_mut(&A).unwrap();
+                        (port.target, port.accepts) = (Some(at(to)), true);
+                        pk.register(A);
+                    }
+                });
+            };
+            chained(near);
+            let before = data(s);
+            let n = held(A) + fill(s, A, block);
+            let full = data(s);
+            assert_ne!(full, before, "{name}");
+            for _ in 0..2 {
+                read(s, &full);
+                assert_eq!(data(s), full, "{name}");
+                assert_eq!(held(A), n, "{name}");
+            }
+            if block == Block::ChainConveyor {
+                with(0, |pk| {
+                    pk.chains.disconnect(A, add(A, near), &mut Vec::new())
+                });
+            }
+            chained(far);
+            read(s, &before);
+            assert_eq!(data(s), before, "{name}");
+            with(0, |pk| {
+                let ports = |k| pk.chains.conveyors[&add(A, k)].loop_ports.len();
+                assert_eq!(ports(far), 0, "{name}");
+                let on_near = block == Block::PackageFrogport;
+                assert_eq!(ports(near), usize::from(on_near), "{name}");
+            });
+            write(s, A, name, AIR);
+            tick(s);
+        }
+    });
+}
+
+#[test]
+fn a_postbox_read_without_its_station_leaves_it() {
+    in_world("a_postbox_read_without_its_station_leaves_it", |s| {
+        placed_full(s, A, POSTBOX, Block::WhitePostbox);
+        let apart = own_data(&s.level(), &|p| *p == A).unwrap();
+        with(0, |pk| pk.ports.get_mut(&A).unwrap().station = Some(B));
+        station_ports::attach(0, A);
+        let joined = own_data(&s.level(), &|p| *p == A).unwrap();
+        chunk_load(&mut s.level(), &joined);
+        assert!(station_ports::joined(0, B).contains(&A));
+        chunk_load(&mut s.level(), &apart);
+        assert!(!station_ports::joined(0, B).contains(&A));
+        assert_eq!(with(0, |pk| pk.ports[&A].station), None);
+    });
+}

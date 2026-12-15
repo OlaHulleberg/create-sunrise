@@ -76,6 +76,7 @@ pub(crate) use millstone::millstone_turn;
 pub(crate) use press::{depot_turn as press_depot_turn, press_turn};
 pub(crate) use saw::{drill_turn, saw_turn};
 pub(crate) use spoutput::turn as basin_turn;
+pub(crate) use spoutput::{route as put_spout, take_spout};
 // What the other subsystems call: fluids (the spout on a belt
 // or depot runs a sequenced assembly's filling step, pumps reach basins' tanks), logistics (a
 // stack's sequenced progress onto and off a belt).
@@ -451,6 +452,35 @@ impl Subsystem for Processing {
         };
         deployer::placed_by(dim, [event.pos.x, event.pos.y, event.pos.z], uuid);
         crate::platform::Flow::Continue
+    }
+
+    /// The stacks of the machine broken there drop now ([`spill_removed`]): the host runs no side
+    /// effects of a removal when the same block stands there again.
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        let state = super::states::state(old);
+        match state.and_then(|s| machine_spill(s, Some(lv.dim), pos)) {
+            Some(Spill::Throw { eyes, stacks }) => {
+                for st in stacks {
+                    let draws = [lv.random_float(), lv.random_float()];
+                    let (at, motion) =
+                        create_engine::deployer::thrown_drop(eyes, draws[0], draws[1]);
+                    if let Some(stack) =
+                        deployer::item_stack(&st, |id, n| stacks::stack(&*lv.host, id, n))
+                    {
+                        lv.drop_stack(at, motion, stack, THROWN_PICKUP_DELAY as u32);
+                    }
+                }
+            }
+            Some(Spill::Slots(slots)) => {
+                for slot in slots {
+                    if let Some(stack) = stacks::from_slot(&*lv.host, &slot) {
+                        lv.drop_stack(pos.map(|v| f64::from(v) + 0.5), [0.0; 3], stack, 10);
+                    }
+                }
+            }
+            Some(Spill::Basin) | None => {}
+        }
+        false
     }
 
     fn block_changed(

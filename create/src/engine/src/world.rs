@@ -2703,7 +2703,9 @@ impl CreateWorld {
         d.wheels.remove(&pos);
         d.millstones.remove(&pos);
         d.basins.remove(&pos);
-        d.backtanks.remove(&pos);
+        if d.backtanks.remove(&pos).is_some() {
+            d.unsaved.push(column);
+        }
         if d.gauges.remove(&pos).is_some() {
             d.kinetics.watch(pos, false);
         }
@@ -17875,5 +17877,21 @@ mod tests {
             assert!(!kept(&w.dims[0], pos), "{name} is replaced by a shaft");
             assert_eq!(w.state_at(0, pos), Some(11));
         }
+    }
+    /// An empty backtank saves nothing, so one that goes has its column written without it: the
+    /// next there would load its air.
+    #[test]
+    fn a_backtank_that_goes_has_its_column_saved() {
+        let names = [("create:copper_backtank", Vec::new())];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let pos = [17, 8, 1];
+        w.block_changed(0, pos, 0, 10);
+        w.take_unsaved(0);
+        w.block_changed(0, pos, 10, 0);
+        assert_eq!(w.take_unsaved(0), [(1, 0)]);
+        assert!(w.column_backtanks(0, 1, 0).is_empty());
     }
 }

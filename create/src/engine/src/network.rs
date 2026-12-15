@@ -50,7 +50,7 @@ fn add(a: Vec3, b: Vec3) -> Vec3 {
 fn scale(a: Vec3, s: f64) -> Vec3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
-fn dot(a: Vec3, b: Vec3) -> f64 {
+pub(crate) fn dot(a: Vec3, b: Vec3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn length(a: Vec3) -> f64 {
@@ -685,6 +685,23 @@ impl Network {
                 position: self.graph.length(loc.edge) - loc.position,
             }
         })
+    }
+
+    /// Which way `target` points along its track (`TrackTargetingBehaviour.prevDirection`:
+    /// `TrackEdge.getDirectionAt`, turned around for a `POSITIVE` pick); none off the graph.
+    pub fn pick_direction(
+        &self,
+        tracks: &HashMap<Place, TrackShape>,
+        dim: usize,
+        target: &Target,
+    ) -> Option<Vec3> {
+        let loc = self.target_location(tracks, dim, target)?;
+        let length = self.graph.length(loc.edge);
+        let (t, step) = (loc.position / length, 0.5 / length);
+        let ahead = self.graph.position(loc.edge, (t + step).min(1.0));
+        let behind = self.graph.position(loc.edge, (t - step).max(0.0));
+        let way = normalize(sub(ahead, behind));
+        Some(scale(way, if target.front { -1.0 } else { 1.0 }))
     }
 
     /// `TrackTargetingBlockItem.withGraphLocation`: what a `kind` picked at `target` (on track

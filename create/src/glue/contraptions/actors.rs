@@ -374,7 +374,7 @@ pub(crate) fn is_storage(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// The slots of the vault or toolbox block entity `e`, taken out of it (left empty, so it
 /// spills nothing when its block goes). A slot that cannot be read or emptied fails the whole
 /// take, which leaves every slot as it was.
-fn take_slots(
+pub(super) fn take_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,
@@ -396,7 +396,7 @@ fn take_slots(
 
 /// Writes `stored` into up to `size` slots of block entity `e`, each stack to its own slot;
 /// the stacks it refused (and any past `size`).
-fn put_slots(
+pub(super) fn put_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,
@@ -2092,12 +2092,21 @@ enum Back {
 /// the held data itself. Returns the stacks to drop and where.
 fn held_list_drops(
     lv: &mut ServerLevel<'_>,
-    list: Vec<([i32; 3], BlockData)>,
+    mut list: Vec<([i32; 3], BlockData)>,
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
     back: Back,
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
+    if turn.turns() {
+        for (_, d) in &mut list {
+            if let (Some(Block::TrackSignal | Block::TrackObserver), Some(own)) =
+                (d.block, &mut d.own)
+            {
+                crate::glue::trains::tracks::turn_pick(own, d.engine.as_ref(), turn);
+            }
+        }
+    }
     let mut drops = restore_engine_data(lv, &list, &place, turn, &placed);
     let belts: Vec<crate::glue::logistics::carried::CarriedBelt<'_>> = list
         .iter()

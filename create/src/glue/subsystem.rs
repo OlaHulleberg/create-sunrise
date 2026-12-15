@@ -165,6 +165,14 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// A moving structure broke the Create block `old` at `pos` to land there. True when what
+    /// this subsystem kept for it is gone now, so that what lands can be given back its own:
+    /// [`block_changed`](Self::block_changed), which comes later, then tells only of the landing
+    /// block.
+    fn broken_for_landing(&self, _lv: &mut ServerLevel<'_>, _pos: [i32; 3], _old: u32) -> bool {
+        false
+    }
+
     /// A neighbour of the Create block `state` at `pos` changed. Inside the write, as above.
     fn neighbor_changed(&self, _dim: usize, _pos: [i32; 3], _state: u32) {}
 

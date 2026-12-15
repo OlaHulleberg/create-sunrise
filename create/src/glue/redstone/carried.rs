@@ -1,7 +1,7 @@
 //! What the redstone blocks keep for a block that rides a moving structure
 //! (`Subsystem::carry_out`, Create's block entity NBT): a redstone link's frequencies and what
 //! it transmits (`LinkBehaviour.write`), a brass diode's `State` and delay, an analog lever's
-//! `State`, a smart observer's filter and a threshold switch's settings and filter. Each leaves
+//! `State`, a smart observer's filter and `TurnOff` and a threshold switch's settings and filter. Each leaves
 //! its network or table as it goes and waits where it goes back as a saved one does.
 
 use crate::glue::items::filters;
@@ -17,6 +17,7 @@ const LINK_TRANSMIT: &str = "LinkTransmit";
 const DIODE: &str = "Diode";
 const LEVER: &str = "Lever";
 const OBSERVER: &str = "ObserverFilter";
+const OBSERVER_OFF: &str = "ObserverTurnOff";
 const SWITCH: &str = "Switch";
 const SWITCH_FILTER: &str = "SwitchFilter";
 
@@ -75,18 +76,13 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             }
         }
         Block::ContentObserver | Block::StockpileSwitch => {
-            let taken = with_world(|w| {
-                let d = &mut w.dims[dim].detectors;
-                let o = d.observers.get(&pos).cloned();
-                let s = d.switches.get(&pos).cloned();
-                // Gone from its target's watchers; its filter does not drop.
-                d.removed(pos);
-                d.dropped.retain(|(p, _)| *p != pos);
-                (o, s)
-            });
-            let Some((o, s)) = taken else {
+            let Some((o, s)) = with_world(|w| w.dims[dim].detectors.take(pos)) else {
                 return;
             };
+            let left = o.as_ref().map_or(0, |o| super::saved::turn_off(o, now));
+            if left > 0 {
+                out.insert(OBSERVER_OFF.into(), Tag::Int(left));
+            }
             if let Some(f) = o.and_then(|o| o.filter).as_ref().and_then(filter_tag) {
                 out.insert(OBSERVER.into(), f);
             }
@@ -108,16 +104,18 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
-/// A smart observer from the filter it carried, or none when it carried nothing: a block that
-/// rode without a filter keeps what it has where it lands (as the switch and the link do). It
-/// carries no countdown, so it is read as the save loader reads one with `TurnOff` 0.
+/// A smart observer from the filter and countdown it carried, or none when it carried nothing.
 fn observer_from(
     data: &Compound,
     now: i64,
     filter: impl Fn(&Tag) -> Option<Filter>,
 ) -> Option<Observer> {
-    let tag = data.get(&OBSERVER.into())?;
-    Some(super::saved::observer(filter(tag), 0, now))
+    let tag = data.get(&OBSERVER.into());
+    let left = match data.get(&OBSERVER_OFF.into()) {
+        Some(Tag::Int(left)) => *left,
+        _ => 0,
+    };
+    (tag.is_some() || left > 0).then(|| super::saved::observer(tag.and_then(filter), left, now))
 }
 
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
@@ -196,6 +194,8 @@ mod tests {
         let data = Compound::from([(OBSERVER.into(), Tag::Byte(0))]);
         assert!(observer_from(&data, 0, stub).is_some_and(|o| o.filter.is_some()));
         assert!(observer_from(&data, 0, |_| None).is_some_and(|o| o.filter.is_none()));
+        let lit = Compound::from([(OBSERVER_OFF.into(), Tag::Int(4))]);
+        assert_eq!(observer_from(&lit, 10, stub).unwrap().off_at, Some(14));
     }
 
     fn legacy(redstone: Compound, now: i64) -> super::super::saved::Saved {

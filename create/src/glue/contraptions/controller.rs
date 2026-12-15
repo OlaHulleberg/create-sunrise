@@ -260,6 +260,13 @@ impl Subsystem for Controller {
         ACTIVE.set(false);
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        if create_info(old).map(|(b, _)| b) == Some(Block::LecternController) {
+            lectern_broken(lv, pos, old);
+        }
+        true
+    }
+
     /// A committed change on the server: a lectern controller placed or removed.
     fn block_changed(
         &self,
@@ -1080,6 +1087,14 @@ fn take_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<(Lectern, boo
     Some((l, user.is_some()))
 }
 
+/// Broken (`onRemove`): the lectern drops by its loot table, the controller here.
+fn lectern_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) {
+    let facing = name_props(&*lv.host, old)
+        .and_then(|(_, p)| prop(&p, "facing").map(str::to_owned))
+        .unwrap_or_default();
+    drop_controller(lv, pos, &facing);
+}
+
 /// `dropController`: the lectern's user stops, its controller drops a quarter block toward its
 /// facing, one block up; the lectern is forgotten.
 fn drop_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str) {
@@ -1129,11 +1144,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
                 w.dims[dim].lecterns.entry(pos).or_default();
             });
         } else if !placed && !here {
-            // Broken (`onRemove`): the lectern drops by its loot table, the controller here.
-            let facing = name_props(&*lv.host, old)
-                .and_then(|(_, p)| prop(&p, "facing").map(str::to_owned))
-                .unwrap_or_default();
-            drop_controller(lv, pos, &facing);
+            lectern_broken(lv, pos, old);
         }
     }
     let users: Vec<([i32; 3], u128)> = with_world(|w| {

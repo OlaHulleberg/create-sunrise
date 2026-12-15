@@ -84,7 +84,10 @@ pub(super) fn change_timer(l: &create_engine::lever::Lever, now: i64) -> i32 {
 }
 
 /// `SmartObserverBlockEntity.write`'s `TurnOff` at game time `now`.
-fn turn_off(o: &create_engine::observe::Observer, now: i64) -> i32 {
+pub(super) fn turn_off(o: &create_engine::observe::Observer, now: i64) -> i32 {
+    if let Some(n) = o.sustained {
+        return i32::from(n);
+    }
     o.off_at.map_or(0, |t| {
         t.saturating_sub(now).clamp(0, i64::from(OBSERVER_TIMER)) as i32
     })

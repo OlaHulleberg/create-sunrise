@@ -208,6 +208,99 @@ Played afterwards on `a287edd2`, in single player and on a dedicated server with
 
 Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
+## Landing on a block of the same kind (branch `fix/landing-items`, #1031), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. The host drops nothing where a block was broken and
+the same block stands again after the tick, in any state (a chest turned another way too), with a new block entity. It takes one copper chest for another as the same.
+
+| Case | Before | Now |
+|---|---|---|
+| A double chest, depot and barrel landing on a double chest, depot and barrel, from a bearing, piston and minecart | The 18 dirt in the standing ones gone | All 18 drop, the 42 gold carried lands |
+| The same from a train taken apart by `/create_debug station` (outside the level's tick) | 18 dropped | 18 drop |
+| On one in the same state, and on one turned (bearing): chest, trapped chest, copper chest, barrel, hopper, dispenser, dropper, furnace, brewing stand, crafter, campfire, lectern, jukebox, chiseled bookshelf, unopened loot chest; depot, vault, basin and its waiting items, millstone, mechanical crafter, chute, smart chute, ejector, deployer's overflow, schematicannon, frogport, postbox | Contents gone | What breaking it by command drops, once; a hopper or basin that lands takes up the stack that falls in it |
+| The same: shulker box, toolbox, saw, deployer's hand, packager, arm, stock ticker's payments, chain conveyor, content observer, table cloth | Right | The same |
+| A copper chest landing on another of the copper chests (single player) | Contents gone | Drop once |
+| Oak planks landing on each of the blocks above; another block of the same block entity type landing (a depot on a vault, millstone on a basin, chute on a smart chute, postbox on one of another colour, trapped chest on a chest and others; single player) | Planks: right; the others not run | Right |
+| A single chest landing on half of a double one (single player) | Not run | That half's items drop, the other half keeps its own |
+
+A chain conveyor's package does drop when something lands on it. Where that is inside a block, the package breaks there and
+its contents drop, as Create's does; the one seen to vanish had been empty.
+
+Turned ones on the server were only 16 of those. An addon's depot and Create's landing on each other, and the addon's on its own (single player), drop once too. Not run:
+belts landing on belts, and a furnace's stored experience, which
+is still lost (API_GAPS.md). What an item drain
+holds is in its own section (#1036).
+
+## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. Nothing was lost, before this branch or now: the
+report gave Create's saw a top-level `Items`, which Create's saw doesn't have (`SawBlockEntity.write` keeps `Inventory`),
+so the saw never held them (a debug log showed an empty saw taken). An addon's saw without slots keeps that key as data of
+its own, so it showed there again. The unit test is new; no code changed.
+
+- Four saws with items in `Inventory`, on a bearing, piston, train and minecart: 42 of 42 gold landed on each.
+- A log and a gold ingot thrown on a turning saw, taken by a bearing in mid-cut: both landed with it.
+- Millstone, basin, mechanical crafter, deployer (hand and overflow), toolbox, chute, smart chute, depot, vault, weighted
+  ejector, mechanical arm, frogport, postbox and packager on a bearing: each landed with what it held. An item drain's
+  stack rode, then ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
+  can't be taken, as in Create.
+
+## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022, #1038), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client, with Create's blocks and an addon's that `acts_as`
+them (`probe:`).
+
+| Case | Before | Now |
+|---|---|---|
+| A content observer, with and without a filter, taken by a piston while lit, landed with nothing before it | Lit 10 s later | Dark within its 6 ticks |
+| The same left lit in a world an earlier build saved (single player) | Lit | Dark |
+| A track signal and track observer on a bearing, landed a quarter turn on | No track | On the track they were turned to |
+| The same slid by a piston | Kept their track | The same |
+| A hose pulley, spout, item drain or fluid tank landing on one of the other kind (Create's on the addon's, the addon's on Create's) | Landed empty | Lands with what it carried |
+| A fluid tank landing on one of its kind | Landed with the other's fluid | Lands with its own |
+| A deployer landing on one of either kind | Landed without its item (single player) | Lands with it; the one standing there drops its own |
+| A depot, vault or chain conveyor landing on one of either kind | Depot: kept; the others not all run | Land with what they carried |
+| A lectern, copycat step and bracketed shaft landing on one of their kind | Not run | Each lands with its own; the other's controller and material drop |
+| Any of 21 kinds landing on its own kind in the same state, and gone before the next tick | Left its contents, speed or settings in the empty cell, for the next block put there (12 kinds) | Nothing left, and its contents drop |
+| A redstone link, content observer, analog lever, threshold switch, speed controller, backtank, pulse repeater, pulse extender, creative motor and weighted ejector landing on air, then the game or server opened again | Settings or air lost, at once or when reopened | Kept |
+| A copper backtank placed where one with air was taken away | Sometimes had the old one's air | Empty |
+| An item drain or brass funnel landing on one that `/setblock` put there with data in the same tick | Now and then (drain 2 of 5) landed with the standing one's fluid or filter, its own lost | 10 of 10 kept their own (20 of 20 with the server) |
+| `/data merge` of another field on a chain conveyor with two packages | 4 packages, then 8 | 2 |
+| `/data remove` of a packager's queue, or a slot of a frogport or postbox | The queue came back, the slot stayed | Gone |
+
+The signal, the track observer and the observers were also kept riding while the game, and the server, was closed and opened
+again. A track station can't be taken by a structure, in Create or here.
+
+Hose pulleys, deployers, tanks and spouts were landed on each other by a player's click on the bearing too, the same.
+
+Landing with the other kind passed the unit test and failed in game at first: the host tells of a block change once every
+subsystem has ticked, and the belts' tick had forgotten the landing by then. The test now ticks between the two.
+
+Differs from Create: a content observer found lit with no countdown goes dark; Create leaves it.
+
+Every block with settings that a structure takes (67 kinds) was landed on air and on stone by a bearing, and its data read
+before, after and once the game or server was opened again. On air all kept their settings; on stone all that landed did, and
+nine dropped (below). What differed: clocks and positions, which are made again; a display link's source, as nothing there
+gave it one; and a toolbox's id, which is a new one (Create keeps it). 32 kinds were landed on their own kind by a train and by
+a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emerald on it landed on air and ran again.
+
+Not right yet, seen here and the same before:
+
+- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+  timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
+  `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
+  lever on stone should.
+- A creative crate that a train lands on another loses its item, and a paused schematicannon starts over and takes a
+  gunpowder. On a cart both keep theirs.
+- An item vault three long lands turned a quarter as three vaults; its items stay.
+- A track signal already riding in a world an earlier build saved has no direction saved, and lands without turning it.
+
+What a standing depot, vault or chest loses to one of its own kind, and the saw's items, are in the sections above.
+
+Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
+changed data. A train and a cart landing Create's blocks on an addon's,
+and the reverse, were played afterwards on the merged branch, in single player and on the server: nothing was lost.
+
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 
 What the engine keeps for a block apart from its own data was left behind when a structure took it. The lectern's linked
@@ -232,9 +325,8 @@ The bedrock case found another loss: a block Create gives no item (lectern with 
 head) dropped nothing where it couldn't land, as the game answers air for its item. The first three were seen dropping
 `minecraft:lectern`, `create:railway_casing` and `create:empty_blaze_burner` now; the piston head has a unit test only.
 
-Still lost, seen on a server: a content observer taken while lit lands lit and stays so with nothing before it, as its
-countdown doesn't ride. A millstone, press and drill start their work over, and a chute's item its way down; ones beside
-them that stayed put did not.
+Still lost, seen on a server: a millstone, press and drill start their work over, and a chute's item its way down; ones
+beside them that stayed put did not. A content observer taken while lit stayed lit, since fixed (#1021, above).
 
 Differs from Create: a lectern or observer that can't land drops its controller or filter too. Create drops the block alone
 there (`Block.dropResources` without its block entity) and the rest is lost.

@@ -3,7 +3,6 @@
 
 use super::actors;
 use super::controller::Controller;
-use crate::glue::SUBSYSTEMS;
 use crate::glue::items::filters;
 use crate::glue::kinetics;
 use crate::glue::states;
@@ -16,7 +15,9 @@ use create_engine::elevator::column_of;
 use create_engine::kinetics::Dir;
 use create_engine::lifts::ContactNames;
 use create_engine::network::Place;
+use create_engine::observe::Observer;
 use create_engine::pos::saturating_add as add;
+use create_engine::tank::{CAPACITY, Fluid, Tank};
 use std::collections::HashSet;
 
 const A: [i32; 3] = [4, 64, 4];
@@ -135,6 +136,48 @@ const CASES: &[Case] = &[
         drops: &["create:filter"],
     },
     Case {
+        name: "create:content_observer[facing=north,powered=true,target=wall]",
+        fill: |s, pos| {
+            // Lit by what it looks at, which stays behind.
+            let now = s.level().game_time();
+            with_world(|w| w.dims[0].detectors.observer_look(pos, Some(4), now, true));
+        },
+        held: |s, pos| {
+            let now = s.level().game_time();
+            let left = |o: &Observer| {
+                o.sustained
+                    .map_or(o.off_at.map(|t| t - now), |n| Some(n.into()))
+            };
+            with_world(|w| {
+                Some(format!(
+                    "{:?}",
+                    left(w.dims[0].detectors.observers.get(&pos)?)
+                ))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
+    // `SawBlockEntity.write`'s `Inventory`.
+    Case {
+        name: "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let s = w.dims[0].saws.entry(pos).or_default();
+                s.slots = vec![("minecraft:stone".into(), 9)];
+                s.remaining = 20.0;
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let s = w.dims[0].saws.get(&pos)?;
+                Some(format!("{:?} {}", s.slots, s.remaining))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
+    Case {
         name: "create:brass_tunnel[axis=x,shape=straight]",
         fill: |s, pos| {
             // Only a filter item was the player's to give back; the diamond never left them.
@@ -186,13 +229,12 @@ fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
 
 fn notice(s: &TestServer, pos: [i32; 3], was: &str, is: &str) {
     let [was, is] = [was, is].map(|n| states::id_or_none(s.state(n)));
-    for sub in SUBSYSTEMS {
-        sub.block_changed(0, pos, was, is, BlockUpdateFlags::NEIGHBORS);
-    }
+    crate::glue::block_changed(0, pos, was, is, BlockUpdateFlags::NEIGHBORS);
 }
 
 fn tick(s: &mut TestServer) {
     Controller.level_tick(&mut s.level());
+    crate::glue::copycat::Copycats.level_tick(&mut s.level());
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
     crate::glue::fluids::drop_drained(&mut s.level());
@@ -210,10 +252,14 @@ fn stand(s: &mut TestServer, case: &Case, pos: [i32; 3]) -> Option<String> {
 }
 
 fn clear(s: &mut TestServer, case: &Case, pos: [i32; 3]) {
+    clear_at(s, case.name, pos);
+}
+
+fn clear_at(s: &mut TestServer, name: &str, pos: [i32; 3]) {
     actors::carry_storage(&mut s.level(), KEY, pos, &[([0; 3], 0)]);
     actors::retain_storage(0, |_| false);
     s.place(pos, AIR);
-    notice(s, pos, case.name, AIR);
+    notice(s, pos, name, AIR);
     tick(s);
     s.dropped_items.clear();
 }
@@ -333,6 +379,462 @@ fn a_cart_brings_back_what_its_blocks_held() {
             }
         }
     });
+}
+
+/// A block a structure carries and those that may stand where it lands.
+struct Over {
+    name: &'static str,
+    /// Another mod's block acting as it, else another of Create's keeping its state with it.
+    other: &'static str,
+    /// Fills it with the `n`th thing it can hold.
+    fill: fn(&mut TestServer, [i32; 3], u32),
+    held: fn(&mut TestServer, [i32; 3]) -> Option<String>,
+    /// What falls of the block that stood there.
+    drops: &'static [&'static str],
+}
+
+const LANDING: &[Over] = &[
+    Over {
+        name: "create:hose_pulley[facing=north]",
+        other: "mymod:pulley[facing=north]",
+        fill: |_, pos, n| {
+            let tank = Tank {
+                fluid: Some(Fluid::Lava),
+                amount: n * 100,
+            };
+            with_world(|w| w.read_hose(0, pos, n as f32, tank));
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let h = w.dims[0].plumbing.hoses.get(&pos)?;
+                Some(format!("{} {:?}", h.offset, h.tank))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:spout",
+        other: "mymod:spout",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].spouts.get_mut(&pos).unwrap().fluid = Some((Fluid::Lava, n * 100))
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].spouts.get(&pos)?.fluid))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:item_drain",
+        other: "mymod:drain",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].drains.get_mut(&pos).unwrap().fluid = Some((Fluid::Lava, n * 100))
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].drains.get(&pos)?.fluid))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:fluid_tank[bottom=true,shape=window,top=true]",
+        other: "mymod:tank[bottom=true,shape=window,top=true]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                let (_, m) = w.dims[0].tanks.get_mut(pos).unwrap();
+                m.tank.fill_amount(Fluid::Lava, n * 100, CAPACITY);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].tanks.get(pos)?.1.tank))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:deployer[axis_along_first=true,facing=north]",
+        other: "mymod:deployer[axis_along_first=true,facing=north]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                let d = w.dims[0].deployers.get_mut(&pos).unwrap();
+                d.held = Some(("create:filter".into(), n as u8));
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].deployers.get(&pos)?.held))).flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Over {
+        name: "create:copycat_panel[facing=up,waterlogged=false]",
+        other: "create:copycat_step[facing=north,half=bottom,waterlogged=false]",
+        fill: |s, pos, n| {
+            let item = ["create:filter", "create:linked_controller"][n as usize - 1];
+            crate::glue::copycat::fill_copycat(pos, s.stack_of(item, 1));
+        },
+        held: |s, pos| {
+            use crate::glue::names::Named as _;
+            Some(crate::glue::copycat::copycat_item(pos)?.item().name(s))
+        },
+        drops: &["create:filter"],
+    },
+    Over {
+        name: "create:lectern_controller[facing=north,has_book=true,powered=false]",
+        other: "create:lectern_controller[facing=south,has_book=true,powered=false]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].lecterns.entry(pos).or_default().items = vec!["a".repeat(n as usize)]
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].lecterns.get(&pos)?.items))).flatten()
+        },
+        drops: &["create:linked_controller"],
+    },
+];
+
+/// `Contraption.addBlocksToWorld` breaks what stands there and only then loads what the block
+/// carried, though the host tells of both in one notice after the tick, or in none where the
+/// same state stood there.
+#[test]
+fn what_lands_where_a_block_stood_keeps_what_it_brings() {
+    use crate::glue::states::add_alias;
+    use create_engine::Block;
+    isolated_assembly(
+        "glue::contraptions::carried_tests::what_lands_where_a_block_stood_keeps_what_it_brings",
+        || {
+            let extra: Vec<_> = (LANDING.iter())
+                .flat_map(|c| [(c.name, 0), (c.other, 0)])
+                .collect();
+            let known = ["create:linked_controller", "create:filter"];
+            let (mut s, world) = TestServer::with_extra_states_and_items(&extra, &known, |r| {
+                kinetics::register_kinetics(r);
+                for (id, block) in [
+                    ("mymod:pulley", Block::HosePulley),
+                    ("mymod:spout", Block::Spout),
+                    ("mymod:drain", Block::ItemDrain),
+                    ("mymod:tank", Block::FluidTank),
+                    ("mymod:deployer", Block::Deployer),
+                ] {
+                    add_alias(r, id, block).unwrap();
+                }
+            });
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                for case in LANDING {
+                    let both = [case.name, case.other];
+                    for (name, stood) in both.iter().flat_map(|a| both.map(|b| (*a, b))) {
+                        let what = format!("{name} on {stood}");
+                        for (pos, name, n) in [(A, name, 2), (B, stood, 1)] {
+                            s.place(pos, name);
+                            notice(&s, pos, AIR, name);
+                            tick(&mut s);
+                            (case.fill)(&mut s, pos, n);
+                        }
+                        let held = (case.held)(&mut s, A);
+                        assert!(held.is_some() && held != (case.held)(&mut s, B), "{what}");
+
+                        actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                        s.place(A, AIR);
+                        notice(&s, A, name, AIR);
+                        tick(&mut s);
+                        s.dropped_items.clear();
+
+                        s.held_notices = Some(Vec::new());
+                        let at = |o| add(B, o);
+                        actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                        let land = [(B, super::num(s.state(name)))];
+                        let written = super::put_back_blocks(&mut s.level(), &land);
+                        assert!(written.contains(&B), "{what}");
+                        actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                        // The other subsystems tick between a landing and the notices.
+                        crate::glue::processing::Processing.level_tick(&mut s.level());
+                        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                        s.release_notices();
+                        tick(&mut s);
+                        assert_eq!((case.held)(&mut s, B), held, "{what}");
+                        let mut fell = items(&s);
+                        fell.retain(|i| known.contains(i));
+                        assert_eq!(fell, case.drops, "{what}");
+                        clear_at(&mut s, name, B);
+                        crate::glue::settle_unheard(&mut s.level());
+                    }
+                }
+            });
+        },
+    );
+}
+
+/// The settings of a block landed on air are its column's to save at once, and still after the
+/// host tells of it.
+#[test]
+fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
+    /// A block, the key its setting is saved under, and the setting.
+    type Setting = (&'static str, &'static str, fn(&TestServer) -> Tag);
+    const SETTINGS: &[Setting] = &[
+        (
+            "create:content_observer[facing=north,powered=false,target=wall]",
+            "Filter",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:redstone_link[facing=up,powered=false,receiver=false]",
+            "FrequencyFirst",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:analog_lever[face=floor,facing=north,powered=false]",
+            "State",
+            |_| Tag::Int(7),
+        ),
+        (
+            "create:stockpile_switch[facing=north,level=0,target=wall]",
+            "OnAboveAmount",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:rotation_speed_controller[axis=x]",
+            "ScrollValue",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:copper_backtank[facing=north,waterlogged=false]",
+            "Air",
+            |_| Tag::Int(500),
+        ),
+    ];
+    fn filter_tag(s: &TestServer) -> Tag {
+        let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+        filters::filter_to_nbt(s, &filter).unwrap()
+    }
+    isolated_assembly(
+        "glue::contraptions::carried_tests::settings_landed_on_air_are_saved_before_and_after_the_notice",
+        || {
+            let extra: Vec<_> = SETTINGS.iter().map(|c| (c.0, 0)).collect();
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &extra,
+                &["create:filter"],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let saved = |s: &mut TestServer, pos: [i32; 3], key: &str| {
+                    let mut out = crate::glue::entity_data::Entities::default();
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
+                    }
+                    out.remove(&pos)?.remove(&key.into())
+                };
+                for &(name, key, value) in SETTINGS {
+                    s.place(A, name);
+                    notice(&s, A, AIR, name);
+                    let block = s.level().create_block(A).unwrap();
+                    let data = Compound::from([(key.into(), value(&s))]);
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.load_entity(&mut s.level(), A, block, &data);
+                    }
+                    let was = saved(&mut s, A, key);
+                    assert!(was.is_some(), "{name}");
+                    actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                    s.place(A, AIR);
+                    notice(&s, A, name, AIR);
+
+                    s.held_notices = Some(Vec::new());
+                    let at = |o| add(B, o);
+                    actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                    let land = [(B, super::num(s.state(name)))];
+                    super::put_back_blocks(&mut s.level(), &land);
+                    actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                    assert_eq!(saved(&mut s, B, key), was, "{name}");
+                    s.release_notices();
+                    assert_eq!(saved(&mut s, B, key), was, "{name}, told");
+                    clear_at(&mut s, name, B);
+                }
+            });
+        },
+    );
+}
+
+/// Data loaded into a block (`/setblock`, a placement) that a structure breaks before it is read
+/// goes with that block.
+#[test]
+fn data_loaded_into_a_broken_block_stays_out_of_what_lands() {
+    const NAME: &str = "create:item_drain";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::data_loaded_into_a_broken_block_stays_out_of_what_lands",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(NAME, 0)],
+                &[],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                crate::glue::load_entities(&mut s.level());
+                let fluid = |pos| with_world(|w| w.dims[0].drains.get(&pos)?.fluid).flatten();
+                for pos in [A, B] {
+                    s.place(pos, NAME);
+                    notice(&s, pos, AIR, NAME);
+                }
+                let fill = |n| {
+                    with_world(|w| {
+                        w.dims[0].drains.get_mut(&A).unwrap().fluid = Some((Fluid::Lava, n));
+                    });
+                };
+                let drain = create_engine::Block::ItemDrain;
+                fill(300);
+                let mut saved = crate::glue::entity_data::Entities::default();
+                for system in crate::glue::SUBSYSTEMS {
+                    system.save_entities(&s.level(), [A[0] >> 4, A[2] >> 4], &mut saved);
+                }
+                let data = saved.remove(&A).unwrap();
+                fill(900);
+                let brought = fluid(A);
+                let level = s.level().level;
+                crate::glue::entity_data::note_loaded(level, B, drain, data);
+
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(&s, A, NAME, AIR);
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(NAME)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                crate::glue::load_entities(&mut s.level());
+                assert_eq!(fluid(B), brought);
+            });
+        },
+    );
+}
+
+/// What landed is told of as gone, whether the host tells of it (what stood there was something
+/// else) or not (the same stood there, or nothing did and nothing does again).
+#[test]
+fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
+    in_world(
+        "what_lands_and_goes_before_the_next_pass_leaves_nothing",
+        |s, case| {
+            let name = case.name;
+            for (stood, gone_before_the_notice) in
+                [(name, false), (name, true), (AIR, false), (AIR, true)]
+            {
+                let what = format!("{name} on {stood}, {gone_before_the_notice}");
+                stand(s, case, A);
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(s, A, name, AIR);
+                if stood != AIR {
+                    s.place(B, stood);
+                    notice(s, B, AIR, stood);
+                }
+                tick(s);
+
+                s.held_notices = Some(Vec::new());
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(name)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                if !gone_before_the_notice {
+                    s.release_notices();
+                    s.held_notices = Some(Vec::new());
+                }
+                assert!((case.held)(s, B).is_some(), "{what}");
+                // What stood there has dropped its own.
+                tick(s);
+                s.dropped_items.clear();
+                let air = s.state(AIR);
+                assert!(
+                    s.level()
+                        .set_state(B, air, crate::glue::server::update_all())
+                );
+                s.release_notices();
+                crate::glue::settle_unheard(&mut s.level());
+                tick(s);
+                crate::glue::items::Items.level_tick(&mut s.level());
+                assert_eq!((case.held)(s, B), None, "{what}");
+                let engine = with_world(|w| w.block_at(0, B));
+                assert_eq!(engine, Some(None), "{what}");
+                assert_eq!(items(s), case.drops, "{what}");
+                s.dropped_items.clear();
+            }
+        },
+    );
+}
+
+/// `TrackTargetingBehaviour.transform`: a pick is from the block, so it turns with it.
+#[test]
+fn a_turned_track_observer_finds_the_track_it_was_turned_to() {
+    use crate::glue::trains::tracks;
+    use create_engine::network::Target;
+    use create_engine::track::TrackShape;
+    in_world(
+        "a_turned_track_observer_finds_the_track_it_was_turned_to",
+        |s, case| {
+            if !case.name.starts_with("create:track_observer") {
+                return;
+            }
+            let here = |pos| Place { dim: 0, pos };
+            let ensure = || with_world(|w| w.railway.ensure(std::iter::empty()));
+            let turned = |o: [i32; 3]| [B[0] - o[0], B[1] + o[1], B[2] - o[2]];
+            let ints = |p: [i32; 3]| Tag::IntArray(p.to_vec());
+            with_world(|w| {
+                for x in 0..20 {
+                    w.railway.set_track(here([x, 63, 6]), TrackShape::Xo);
+                    w.railway.set_track(here([x, 63, 2]), TrackShape::Xo);
+                }
+            });
+            stand(s, case, A);
+            s.set_entity_kind(A, kinetics::kind().unwrap());
+            let own = [
+                ("TargetTrack".into(), ints([1, -1, 2])),
+                ("TargetDirection".into(), Tag::Byte(1)),
+            ];
+            s.entity_data.insert(A, Compound::from(own));
+            tracks::note_loaded(0, A);
+            tracks::sync(&mut s.level());
+            ensure();
+            actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+            s.place(A, AIR);
+            notice(s, A, case.name, AIR);
+            let saved = actors::storage_to_nbt(&s.level(), KEY);
+            actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+            s.place(B, case.name);
+            s.set_entity_kind(B, kinetics::kind().unwrap());
+            s.entity_data.insert(B, Compound::new());
+            actors::release_storage(&mut s.level(), KEY, turned, |_| true);
+            notice(s, B, AIR, case.name);
+            // Twice: the world saved and loaded before its block entity was written.
+            for _ in 0..2 {
+                tracks::note_loaded(0, B);
+                tracks::sync(&mut s.level());
+                ensure();
+                let target = Target {
+                    track: [B[0] - 1, 63, 2],
+                    front: false,
+                    bezier: None,
+                };
+                with_world(|w| {
+                    assert_eq!(w.railway.targets[&here(B)], target);
+                    w.railway.turned_settled.clear();
+                });
+            }
+            tracks::note_loaded(0, B);
+            tracks::sync(&mut s.level());
+            ensure();
+            tracks::sync(&mut s.level());
+            let data = &s.entity_data[&B];
+            assert_eq!(data.get(&"TargetTrack".into()), Some(&ints([-1, -1, -2])));
+            assert_eq!(data.get(&"TargetDirection".into()), Some(&Tag::Byte(0)));
+            assert_eq!(
+                data.get(&"RotatedAxis".into()),
+                Some(&Tag::List(Vec::new()))
+            );
+        },
+    );
 }
 
 /// A lectern taken while a player uses it: they stop, and it doesn't land looking used.

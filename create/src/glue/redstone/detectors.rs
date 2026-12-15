@@ -554,6 +554,11 @@ fn look(lv: &mut ServerLevel<'_>, pos: [i32; 3], now: i64) {
     let filter = with_world(|w| w.dims[dim].detectors.filter(pos).cloned()).flatten();
     match block {
         Block::ContentObserver => {
+            if !lv.is_loaded(target) {
+                // It stays as it is until its target is there to look at, which no notice tells.
+                with_world(|w| w.dims[dim].detectors.watch(pos, Watch::Lazy, now));
+                return;
+            }
             let (seen, watch) = seen_at(lv, target, filter.is_some());
             let passes = filters::Detector {
                 host: &*lv.host,
@@ -951,6 +956,41 @@ mod tests {
                         let (_, watch) = switch_seen(&mut s.level(), [5, 64, 5]);
                         assert!(matches!(watch, Watch::Lazy), "{interface}");
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_observer_looks_again_at_a_target_that_is_not_loaded() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::redstone::detectors::tests::an_observer_looks_again_at_a_target_that_is_not_loaded",
+            || {
+                let name = "create:content_observer[facing=north,powered=true,target=wall]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(name, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [5, 64, 0];
+                    s.place(pos, name);
+                    let (_, info) = block_at(&s.level(), pos).unwrap();
+                    let target =
+                        observe::target_pos(pos, info.target.unwrap(), info.facing.unwrap());
+                    s.unloaded.insert([target[0] >> 4, target[2] >> 4]);
+                    with_world(|w| w.dims[0].detectors.placed(pos, false, target));
+                    let again = |s: &mut TestServer| {
+                        look(&mut s.level(), pos, 0);
+                        with_world(|w| {
+                            let d = &mut w.dims[0].detectors;
+                            d.take_checks(0);
+                            (1..=100).any(|t| !d.take_checks(t).is_empty())
+                        })
+                        .unwrap()
+                    };
+                    assert!(!s.level().is_loaded(target) && again(&mut s));
                 });
             },
         );

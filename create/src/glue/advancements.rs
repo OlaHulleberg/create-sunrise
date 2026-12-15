@@ -892,6 +892,11 @@ impl Subsystem for Owners {
         Flow::Continue
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _old: u32) -> bool {
+        set_owner(lv.dim, pos, None);
+        true
+    }
+
     /// A placed block takes its placer; a block replaced by another (its block entity gone)
     /// forgets its owner.
     fn block_changed(

@@ -724,6 +724,12 @@ impl Transform {
         Some([row(&self.m[0])?, row(&self.m[1])?, row(&self.m[2])?])
     }
 
+    /// Vector `v` turned.
+    pub fn way(&self, v: [f64; 3]) -> [f64; 3] {
+        self.m
+            .map(|r| (0..3).map(|i| f64::from(r[i]) * v[i]).sum::<f64>())
+    }
+
     /// Direction `d` turned.
     pub fn dir(&self, d: crate::kinetics::Dir) -> crate::kinetics::Dir {
         let v = self.vec(d.offset());
