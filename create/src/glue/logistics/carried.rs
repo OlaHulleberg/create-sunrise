@@ -1,6 +1,6 @@
 //! What logistics keeps for a block that rides a moving structure (`Subsystem::carry_out`,
 //! Create's block entity NBT): the filter slot (`FilteringBehaviour`: `Filter`, `FilterAmount`,
-//! `UpTo`) of a smart chute, a brass funnel, a basin, a saw or a deployer; a brass tunnel's side
+//! `UpTo`) of a smart chute, a brass funnel, a basin, a saw, a deployer or a track observer; a brass tunnel's side
 //! filters (`SidedFilteringBehaviour`, by side: no `transform` turns them in Create either),
 //! its selection mode and the stack it distributes; a belt's items (`BeltBlockEntity.write`'s
 //! `Inventory`: the whole belt moves with any of its segments, `Contraption.moveBelt`), kept by
@@ -40,7 +40,10 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
         if let Some(Some(h)) = d.depots.get(&pos) {
             out.insert(DEPOT_ANGLE.into(), Tag::Int(h.angle));
         }
-        let filter = d.chute_filters.remove(&pos);
+        let filter = match block {
+            Block::TrackObserver => d.observer_filters.remove(&pos),
+            _ => d.chute_filters.remove(&pos),
+        };
         let amount = d.filter_amounts.remove(&pos);
         let sides: Vec<_> = create_engine::kinetics::Dir::ALL
             .into_iter()
@@ -98,7 +101,13 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
     with_world(|w| {
         let d = &mut w.dims[dim];
         if let Some(f) = filter {
-            d.chute_filters.insert(pos, f);
+            if block == Block::TrackObserver {
+                d.observer_filters.insert(pos, f);
+                let at = create_engine::network::Place { dim, pos };
+                w.railway.set_observer_filtered(at, true);
+            } else {
+                d.chute_filters.insert(pos, f);
+            }
         }
         if let Some(a) = amount {
             d.filter_amounts.insert(pos, a);
@@ -110,6 +119,18 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             w.read_brass(dim, pos, b);
         }
     });
+}
+
+/// The filter item a block that could not go back leaves, as a broken one does
+/// (`FilteringBehaviour.destroy`); Create loses it there.
+pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+    let host = &*lv.host;
+    data.get(&FILTER.into())
+        .and_then(|t| filters::filter_from_nbt(host, t))
+        .filter(create_engine::filter::Filter::is_filter_item)
+        .and_then(|f| filters::filter_stack(host, &f))
+        .into_iter()
+        .collect()
 }
 
 /// A belt segment a moving structure carried, landing (`Contraption.addBlocksToWorld`): where

@@ -297,9 +297,14 @@ impl Subsystem for Contraptions {
 
     /// The option on a contraption block's value box (`ScrollOptionBehaviour`: a bearing's or
     /// piston's movement mode, a windmill's direction, a clock's hands) and a chassis' range
-    /// (`ChassisScrollValueBehaviour`) ride with it.
-    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _b: Block, out: &mut Compound) {
+    /// (`ChassisScrollValueBehaviour`) ride with it, and an elevator contact's names and doors.
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {
         let dim = lv.dim;
+        if b == Block::ElevatorContact
+            && let Some(contact) = lifts::carry_contact(dim, pos)
+        {
+            out.insert(CONTACTS[0].1.into(), contact);
+        }
         let (option, range) = with_world(|w| {
             let d = &mut w.dims[dim];
             (d.scroll_options.remove(&pos), d.chassis_range.remove(&pos))
@@ -320,11 +325,15 @@ impl Subsystem for Contraptions {
         &self,
         lv: &mut ServerLevel<'_>,
         pos: [i32; 3],
-        _b: Block,
+        b: Block,
         data: &Compound,
         _turn: create_engine::contraption::Transform,
     ) {
         let dim = lv.dim;
+        if b == Block::ElevatorContact && data.contains_key(&CONTACTS[0].1.into()) {
+            lifts::contacts_load(lv, &super::entity_data::join(data, pos, "Pos", &CONTACTS));
+            with_world(|w| w.dims[dim].lifts.contacts_changed.push(pos));
+        }
         let int = |k: &str| match data.get(&k.into()) {
             Some(crate::platform::Tag::Int(v)) => Some(*v),
             _ => None,
@@ -839,18 +848,22 @@ impl ServerLevel<'_> {
             crate::glue::logistics::drop_skipped_segment(self, pos);
             return;
         }
-        let item = self.host.block_item(state.block()).or_else(|| {
+        if let Some(item) = self.dropped_item(state) {
+            self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);
+        }
+    }
+
+    /// The item the block of `state` drops as: its own, or what the loot of a block Create gives
+    /// no item gives.
+    pub(crate) fn dropped_item(&self, state: BlockState) -> Option<crate::platform::ItemKey> {
+        own_item(&*self.host, state).or_else(|| {
             let name = match states::aliased(state) {
                 Some(block) => format!("create:{}", block.name()),
                 None => state_name_props(&*self.host, state)?.0,
             };
             let item = create_engine::block_item::picked_or_dropped(&name)?;
             crate::glue::packages::body::item_key(&*self.host, item)
-        });
-        let Some(item) = item else {
-            return;
-        };
-        self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);
+        })
     }
 
     /// An item entity at `at` with `motion` (`new ItemEntity(..)`, `setDeltaMovement`), picked
@@ -873,6 +886,12 @@ impl ServerLevel<'_> {
             .with_random(&mut *self.host, |r| r.next_float())
             .unwrap_or(0.5)
     }
+}
+
+/// The item of the block of `state`; the game answers air for a block with none (`Block.asItem`).
+fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
+    host.block_item(state.block())
+        .filter(|i| i.name(host) != "minecraft:air")
 }
 
 /// Whether the block of state `id` is brittle (`BlockMovementChecks.isBrittle`): it hangs on to
@@ -1815,6 +1834,8 @@ fn in_click_level<R>(
 
 #[cfg(test)]
 mod belt_landing;
+#[cfg(test)]
+mod carried_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

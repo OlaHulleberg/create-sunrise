@@ -47,6 +47,7 @@ pub fn register(r: &mut dyn Registrar) {
     for block in [
         Block::SmallBogey,
         Block::LargeBogey,
+        Block::LecternController,
         Block::LitBlazeBurner,
         Block::MechanicalPistonHead,
     ] {
@@ -83,8 +84,8 @@ impl crate::platform::BlockPart for GearboxPick {
     }
 }
 
-/// `StandardBogeyBlock.getCloneItemStack`, `LitBlazeBurnerBlock.getCloneItemStack` and
-/// `MechanicalPistonHeadBlock.getCloneItemStack`: blocks Create gives no item are picked as the
+/// `getCloneItemStack` of `StandardBogeyBlock`, `LecternControllerBlock`, `LitBlazeBurnerBlock`
+/// and `MechanicalPistonHeadBlock`: blocks Create gives no item are picked as the
 /// item their loot gives.
 struct NoItemPick;
 
@@ -741,6 +742,10 @@ mod tests {
                         "create:railway_casing",
                     ),
                     (
+                        "create:lectern_controller[facing=north,has_book=true,powered=false]",
+                        "minecraft:lectern",
+                    ),
+                    (
                         "create:lit_blaze_burner[flame_type=regular]",
                         "create:empty_blaze_burner",
                     ),
@@ -754,6 +759,7 @@ mod tests {
                     "create:railway_casing",
                     "create:empty_blaze_burner",
                     "create:piston_extension_pole",
+                    "minecraft:lectern",
                 ];
                 let (s, world) = TestServer::with_create(&extra, &items);
                 with_test_world(world, || {

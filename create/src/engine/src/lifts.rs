@@ -254,9 +254,7 @@ impl Lifts {
                     self.leave_column(pos, f);
                 }
                 // Its block entity goes with it.
-                if self.contacts.remove(&pos).is_some() {
-                    self.contacts_changed.push(pos);
-                }
+                self.take_contact(pos);
                 None
             }
             _ => None,
@@ -265,6 +263,13 @@ impl Lifts {
             self.orphans.push((pos, h));
             self.changes.push(pos);
         }
+    }
+
+    /// What the contact at `pos` holds, taken away.
+    pub fn take_contact(&mut self, pos: [i32; 3]) -> Option<ContactNames> {
+        let names = self.contacts.remove(&pos)?;
+        self.contacts_changed.push(pos);
+        Some(names)
     }
 
     fn leave_column(&mut self, pos: [i32; 3], facing: crate::kinetics::Dir) {

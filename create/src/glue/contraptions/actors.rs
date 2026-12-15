@@ -3237,7 +3237,7 @@ fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) ->
         let mut actor = Actor::new(o, kind, facing, next_breaker());
         if states::aliased(state).is_some() {
             actor.item = Some(
-                host.block_item(state.block())
+                super::own_item(host, state)
                     .map(|i| i.name(host).to_string())
                     .unwrap_or_default(),
             );

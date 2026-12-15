@@ -631,6 +631,7 @@ impl TestServer {
             "create:minecart_coupling",
             "create:minecart_contraption",
             "minecraft:slime_ball",
+            "minecraft:lectern",
             STONE,
             PACKAGE,
         ]
@@ -1557,17 +1558,13 @@ impl BlockStatesHost for TestServer {
             .find_map(|&(_, state)| (state.block() == block).then_some(state))
     }
 
-    /// The item a test gave the block (`block_items`); `create:belt` has none, so the game
-    /// answers air (`Block.asItem`).
+    /// The item a test gave the block (`block_items`), else air, as the game answers for a block
+    /// with none (`Block.asItem`).
     fn block_item(&self, block: BlockKey) -> Option<ItemKey> {
         self.block_items
             .iter()
             .find_map(|&(b, item)| (b == block).then_some(item))
-            .or_else(|| {
-                (block == states::key(create_engine::Block::Belt))
-                    .then(|| self.item_key(&Identifier::parse(AIR).ok()?))
-                    .flatten()
-            })
+            .or_else(|| self.item_key(&Identifier::parse(AIR).ok()?))
     }
 
     /// The block a test gave an item (`block_items`); an item with none places no block.
