@@ -51,6 +51,10 @@ const SUPPORTED: &[Block] = &[
     Block::MechanicalRoller,
     Block::EncasedFan,
     Block::CrushingWheel,
+    Block::ChainConveyor,
+    Block::DisplayBoard,
+    Block::PortableFluidInterface,
+    Block::PortableStorageInterface,
 ];
 
 /// Why [`acts_as`] refused a block.
@@ -115,8 +119,8 @@ impl std::error::Error for ActsAsError {}
 /// of another type, or which has none, can still turn or carry fluids, but what
 /// Create keeps in its block entity (its kinetic state, a pipe's flows) isn't saved or drawn,
 /// and the game's log warns once for that block. A depot needs its block entity to hold items.
-/// Without the specified type, breaking a deployer loses its held item and breaking a saw
-/// loses its processing inventory.
+/// Without the specified type, breaking a deployer loses its held item, breaking a saw loses its
+/// processing inventory, and a chain conveyor draws no chains and loses its connections on reload.
 /// This call also registers a depot's slots or a deployer's overflow; don't register a second container.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block

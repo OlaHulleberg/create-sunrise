@@ -217,6 +217,45 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+## Addon API: conveyors, boards and interfaces for `acts_as` (branch `addon-api-logistics`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:chain_conveyor`, `create:display_board`,
+`create:portable_fluid_interface` and `create:portable_storage_interface`. Checked against Create's source at the
+pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `ChainConveyorConnectionHandler` requires the original block (`AllBlocks.CHAIN_CONVEYOR`) | The port lets an opted-in conveyor connect (drawing and bounds both read the mapped state, on a type shared with unrelated blocks alike), beyond a Java subclass |
+| `PortableStorageInterfaceRenderer` requires the original block | The port renders the fluid interface as fluid from its mapped state, distinguishing it from the item interface, beyond a Java subclass |
+| The stock display-board item and its placement helper | Separate from block registration, as upstream: the item still places Create's board |
+| Display link sources and targets | Not registered for custom logic by this change |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `546793b6` (886 glue tests; the machine mapping now covers the conveyor, board and both interfaces, extra properties kept; new: beside an addon board the item places Create's with the same facing, a girder holds an addon board above and below, and both conveyor drawing guards accept an addon conveyor) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1657 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its four blocks beside Create's own, placed by command), queried state and block entity
+data, not a visual review:
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Placement and identity | All four placed; the probe's keep their own property, the conveyor and board carry Create's block entity data (chains, shown texts) | The same |
+| Server restarted, nothing rebuilt | Not tried | Conveyor chains and interface block entities retained |
+
+Review round, in game in single player: clicking an addon board facing east with Create's board item placed
+`create:display_board[facing=east]` beside it (the addon board untouched), and a metal girder placed above an
+addon board and above Create's own came out the same (`axis=y`, held top and bottom) on both rows. The board and
+girder placement uses are item-use interactions, so they were not repeated on the dedicated server (console
+only); the conveyor and interface placements there are unchanged by the review fixes except the drawing-guard
+predicate extraction.
+
+Not tried in game: parcel routing on the conveyor, fluid or item transfer through the interfaces, what the board
+draws, moving contraptions. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: processing machines for `acts_as` (branch `addon-api-machines`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes five more Create blocks: `create:deployer`, `create:mechanical_saw`,

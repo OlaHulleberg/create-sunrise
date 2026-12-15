@@ -30,13 +30,20 @@ pub(super) fn side(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> Side {
         .level
         .block_face_sturdy(host, p, face_of(d.opposite()), SupportType::Full)
         == Some(true);
-    side_of(d, &text, empty, bracket, full_face)
+    side_of(d, state, &text, empty, bracket, full_face)
 }
 
 /// A girder side from the neighbour's state text and what the level says of it: `empty` (its
 /// shape has no box), `bracket` (a bracket on it facing `d`) and `full_face` (a full face
 /// toward `pos`).
-fn side_of(d: Dir, text: &str, empty: bool, bracket: bool, full_face: bool) -> Side {
+fn side_of(
+    d: Dir,
+    state: BlockState,
+    text: &str,
+    empty: bool,
+    bracket: bool,
+    full_face: bool,
+) -> Side {
     let (name, props) = states::split(text);
     let get = |k: &str| props.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
     let placard_toward = name == "create:placard"
@@ -46,7 +53,7 @@ fn side_of(d: Dir, text: &str, empty: bool, bracket: bool, full_face: bool) -> S
             == Some(d);
     let holds = d.axis() == Axis::Y
         && (get("up") == Some("true")
-            || name == "create:display_board"
+            || states::acts_as(state, Block::DisplayBoard)
             || (name.ends_with("lantern")
                 && get("hanging").is_some_and(|h| (h == "true") == (d == Dir::Down)))
             || (name.ends_with("chain") && get("axis") == Some("y"))
@@ -81,7 +88,7 @@ fn side_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3], d: Dir) -> Option<S
     let empty = level.collision_shape(p)?.is_empty();
     let full_face = level.block_face_sturdy(p, face_of(d.opposite()), SupportType::Full)?;
     let bracket = with(dim, |x| x.brackets.get(&p).copied()).is_some_and(|b| b.facing == d);
-    Some(side_of(d, &text, empty, bracket, full_face))
+    Some(side_of(d, state, &text, empty, bracket, full_face))
 }
 
 /// A girdable track (`create:track`) above beside `pos` across `d`'s axis, running along it
@@ -559,4 +566,51 @@ pub(crate) fn helper_target(
         ("bottom", flag(g.bottom)),
     ];
     Some((at, props.map(|(k, v)| (k, v.to_owned())).to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    #[test]
+    fn a_girder_holds_an_addon_display_board_above_and_below() {
+        isolated_assembly(
+            "glue::decor::girders::tests::a_girder_holds_an_addon_display_board_above_and_below",
+            || {
+                let extra = [
+                    (
+                        "create:display_board[down=false,facing=north,up=false,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "addon:display_board[down=false,facing=north,up=false,waterlogged=false,finish=bare]",
+                        0,
+                    ),
+                    (
+                        "addon:other[down=false,facing=north,up=false,waterlogged=false]",
+                        0,
+                    ),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    let _ = registrar.block_key("addon:other");
+                    states::add_alias(registrar, "addon:display_board", Block::DisplayBoard)
+                        .unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    for (board, expected) in
+                        [(extra[0].0, true), (extra[1].0, true), (extra[2].0, false)]
+                    {
+                        for d in [Dir::Up, Dir::Down] {
+                            server.place(add(pos, d), board);
+                            assert_eq!(side(&server.level(), pos, d).holds, expected);
+                        }
+                        server.place(add(pos, Dir::North), board);
+                        assert!(!side(&server.level(), pos, Dir::North).holds);
+                    }
+                });
+            },
+        );
+    }
 }

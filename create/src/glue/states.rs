@@ -1011,7 +1011,32 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 11] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 15] = [
+        (
+            create_engine::Block::ChainConveyor,
+            "chain_conveyor",
+            &[("waterlogged", BOOL)],
+        ),
+        (
+            create_engine::Block::DisplayBoard,
+            "display_board",
+            &[
+                ("down", BOOL),
+                ("facing", &["north", "south", "west", "east"]),
+                ("up", BOOL),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::PortableFluidInterface,
+            "portable_fluid_interface",
+            &[("facing", &["down", "up", "north", "south", "west", "east"])],
+        ),
+        (
+            create_engine::Block::PortableStorageInterface,
+            "portable_storage_interface",
+            &[("facing", &["down", "up", "north", "south", "west", "east"])],
+        ),
         (
             create_engine::Block::Deployer,
             "deployer",
