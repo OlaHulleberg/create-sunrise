@@ -359,7 +359,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) unreadable: bool,
     /// The level's game time.
     pub(in crate::glue) game_time: i64,
-    pub(super) spawned: Vec<String>,
+    pub(in crate::glue) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
@@ -691,6 +691,10 @@ impl TestServer {
         // The kinds seat tests put in the level, declared before the table is frozen.
         server.fake.level.entity(SEAT_KINDS_FROM, VILLAGER);
         server.fake.level.entity(SEAT_KINDS_FROM + 1, ITEM_DISPLAY);
+        server.fake.level.entity(
+            SEAT_KINDS_FROM + 2,
+            crate::glue::contraptions::seats::ENTITY_TYPE,
+        );
         server.fake.resolve_entity_types().unwrap();
         let world = CreateWorld::new(states::open(&server).unwrap());
         (server, world)
@@ -698,7 +702,7 @@ impl TestServer {
 
     /// A mob of kind `kind` with UUID `uuid` and data `nbt` in the level, riding nothing.
     pub(super) fn mob(&mut self, kind: &str, uuid: u128, nbt: Compound) -> EntityRef {
-        let id = SEAT_KINDS_FROM + 2 + self.mobs.len() as u32;
+        let id = SEAT_KINDS_FROM + 3 + self.mobs.len() as u32;
         self.fake.level.entity(id, kind).uuid = uuid;
         let entity = self.fake.entity(id).unwrap();
         self.mobs.push(FakeMob {
@@ -1723,6 +1727,10 @@ impl BlockStatesBackend for TestServer {
         None
     }
 
+    fn block_state_friction(&self, _: BlockState) -> Option<f32> {
+        Some(0.6)
+    }
+
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)
@@ -1949,6 +1957,10 @@ impl ItemsHost for TestServer {
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
     fn entity_type_keys(&self) -> Vec<EntityTypeKey> {
+        Vec::new()
+    }
+
+    fn menu_keys(&self) -> Vec<crate::platform::MenuKey> {
         Vec::new()
     }
 
@@ -3011,6 +3023,22 @@ impl EntityPositionBackendMut for TestServer {
 }
 
 impl EntityPhysicsBackendMut for TestServer {
+    fn entity_set_collider(
+        &mut self,
+        _: EntityRef,
+        _: Option<crate::platform::Collider>,
+    ) -> Result<(), crate::platform::ColliderError> {
+        Ok(())
+    }
+
+    fn entity_set_collider_pose(
+        &mut self,
+        _: EntityRef,
+        _: crate::platform::ColliderPose,
+    ) -> Result<(), crate::platform::ColliderError> {
+        Ok(())
+    }
+
     fn entity_set_delta_movement(
         &mut self,
         entity: EntityRef,

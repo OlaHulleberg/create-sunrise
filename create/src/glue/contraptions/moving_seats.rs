@@ -317,6 +317,7 @@ pub(crate) fn is_seat(
     state: crate::platform::BlockState,
 ) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), SEATS) == Some(true)
+        || super::addon::of(host, state).seat
 }
 
 /// `AllBlockTags.SEATS`.
@@ -437,6 +438,109 @@ mod tests {
                 assert!(!is_seat(&s, barrel));
                 let blocks = [([0, 0, 0], Some(stone)), ([1, 0, 0], Some(barrel))];
                 assert_eq!(seats_among(&s, blocks), vec![[0, 0, 0]]);
+            },
+        );
+    }
+
+    #[test]
+    fn addon_seat_boards_moves_and_lands() {
+        use super::super::colliders::{self, Carrier, Owner};
+        use super::super::seats;
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::collider::Pose;
+
+        isolated_assembly(
+            "glue::contraptions::moving_seats::tests::addon_seat_boards_moves_and_lands",
+            || {
+                const BENCH: &str = "example:bench";
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[[5.0, 63.0, 5.0]], &[(BENCH, 0)], |r| {
+                        r.block_key(BENCH);
+                        api::register_seat(r, BENCH).unwrap();
+                    });
+                let bench_state = s.state(BENCH);
+                let origin = [5, 64, 5];
+                let destination = [8, 64, 5];
+                let local = [0, 1, 0];
+                s.place(origin, BENCH);
+                let cart_entity = (&s as &dyn crate::platform::ServerHost).entity(1).unwrap();
+                let owner = Owner::Cart(cart_entity.id());
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    assert!(seats::is_seat(&lv, origin));
+                    assert!(is_seat(&*lv.host, bench_state));
+                    let rider = lv
+                        .level
+                        .summon(
+                            &mut *lv.host,
+                            "minecraft:villager",
+                            [5.5, 64.0, 5.5],
+                            Compound::new(),
+                        )
+                        .unwrap()
+                        .unwrap();
+                    let world_seat = lv
+                        .level
+                        .summon(
+                            &mut *lv.host,
+                            seats::ENTITY_TYPE,
+                            [5.5, 64.0, 5.5],
+                            Compound::new(),
+                        )
+                        .unwrap()
+                        .unwrap();
+                    rider.start_riding(&mut *lv.host, world_seat, true).unwrap();
+                    seats::seat_for_test(0, origin, world_seat, false);
+                    assert_eq!(seats::rider_on(&lv, origin), Some(rider));
+
+                    let num_bench = super::super::num(bench_state);
+                    let seats = seats_among(&*lv.host, [(local, Some(bench_state))]);
+                    assert_eq!(seats, vec![local]);
+                    boarding(&lv, Boarding::Owner(owner), [5, 63, 5], seats);
+                    colliders::place(
+                        &mut lv,
+                        owner,
+                        Carrier::Entity(cart_entity),
+                        Pose::translated([5.0, 63.0, 5.0]),
+                        1,
+                        || vec![(local, num_bench)],
+                        super::super::unnum,
+                    );
+                    tick(&mut lv);
+
+                    let stand = rider.vehicle(&*lv.host).expect("rider boarded moving seat");
+                    assert_ne!(stand, world_seat);
+                    assert!(
+                        SEATED.with_borrow(
+                            |seated| seated.len() == 1 && seated[0].stand == stand.id()
+                        )
+                    );
+
+                    cart_entity.teleport_to(&mut *lv.host, [8.0, 63.0, 5.0], None);
+                    colliders::place(
+                        &mut lv,
+                        owner,
+                        Carrier::Entity(cart_entity),
+                        Pose::translated([8.0, 63.0, 5.0]),
+                        1,
+                        || vec![(local, num_bench)],
+                        super::super::unnum,
+                    );
+                    tick(&mut lv);
+                    assert!(s.teleports.contains(&stand));
+                    assert_eq!(rider.vehicle(&s), Some(stand));
+
+                    s.place(destination, BENCH);
+                    landed(&mut s.level(), owner, |o| [8 + o[0], 63 + o[1], 5 + o[2]]);
+                    assert!(SEATED.with_borrow(Vec::is_empty));
+                    assert_eq!(stand.is_alive(&s), Some(false));
+                    assert!(seats::occupied(0, destination));
+                    assert_eq!(s.spawned, vec![seats::ENTITY_TYPE]);
+                    assert!(rider.vehicle(&s).is_some());
+                });
             },
         );
     }

@@ -252,7 +252,11 @@ pub(crate) fn vanilla_storage(
     state: crate::platform::BlockState,
 ) -> Option<create_engine::mounted_menu::Storage> {
     let text = host.block_state_string(state)?;
-    create_engine::mounted_menu::storage(states::split(&text).0, |tag| {
+    let name = states::split(&text).0;
+    if super::addon::entry(name).storage {
+        return Some(create_engine::mounted_menu::Storage::Simple);
+    }
+    create_engine::mounted_menu::storage(name, |tag| {
         crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
     })
 }
@@ -342,7 +346,7 @@ pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted,
 /// toolbox, with its entity and slot count) or a vanilla container at pos, with its type.
 enum StorageTarget {
     Slots(crate::platform::BlockEntityRef, usize),
-    Container([i32; 3], create_engine::mounted_menu::Storage),
+    Container([i32; 3], create_engine::mounted_menu::Storage, bool),
 }
 
 /// The storage block at `pos`, resolved once: one block name lookup, and one block entity lookup
@@ -360,8 +364,9 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
         return Some(StorageTarget::Slots(entity, size));
     }
     let kind = vanilla_storage(&*lv.host, state)?;
+    let addon = super::addon::of(&*lv.host, state).storage;
     if lv.host.block_entity(lv.level, pos).is_some() {
-        return Some(StorageTarget::Container(pos, kind));
+        return Some(StorageTarget::Container(pos, kind, addon));
     }
     None
 }
@@ -466,19 +471,20 @@ fn extract_exactly<R>(
 /// then untouched and must not be handled as any other block. (A vanilla container's slots are
 /// not a mod block entity's own item slots.)
 fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored, ()>> {
-    let (pos, kind) = match storage_at(lv, pos)? {
+    let (pos, kind, addon) = match storage_at(lv, pos)? {
         StorageTarget::Slots(e, size) => return Some(take_slots(lv, e, size).map(Stored::from)),
-        StorageTarget::Container(pos, kind) => (pos, kind),
+        StorageTarget::Container(pos, kind, addon) => (pos, kind, addon),
     };
-    Some(take_container(lv, pos, kind))
+    Some(take_container(lv, pos, kind, addon))
 }
 
 /// [`take_storage`] of the container at `pos`, of type `kind`: its slots as its handler has them
-/// (`copyToItemStackHandler`), a chest's or barrel's at least [`STORAGE_SLOTS`].
+/// (`copyToItemStackHandler`), a vanilla chest's or barrel's at least [`STORAGE_SLOTS`].
 fn take_container(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     kind: create_engine::mounted_menu::Storage,
+    addon: bool,
 ) -> Result<Stored, ()> {
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
@@ -503,7 +509,7 @@ fn take_container(
         )
     });
     let mut slots = taken.map_err(|_| ())?;
-    if !kind.internal() {
+    if !kind.internal() && !addon {
         slots.resize(slots.len().max(STORAGE_SLOTS as usize), None);
     }
     Ok(Stored {
@@ -550,7 +556,7 @@ fn restore_storage_to(
 ) -> Vec<ItemStack> {
     let pos = match target {
         StorageTarget::Slots(e, size) => return put_slots(lv, e, size, stored),
-        StorageTarget::Container(pos, _) => pos,
+        StorageTarget::Container(pos, _, _) => pos,
     };
     let Some(items) = items_at(lv, pos) else {
         return stored.into_iter().flatten().collect();
@@ -566,7 +572,10 @@ fn restore_storage_to(
                 let Some(stack) = s else {
                     continue;
                 };
-                let i = own.get(j).copied().unwrap_or(j);
+                let Some(&i) = own.get(j) else {
+                    left.push(stack.clone());
+                    continue;
+                };
                 let resource = crate::platform::ItemResource::of(stack);
                 let refused = insert_all(stack.count(), i, |at, n| {
                     match at {
@@ -3093,6 +3102,7 @@ fn stop_actors(
     stop: impl Fn(&mut Actor, &mut Vec<Effect>),
 ) {
     for a in list.iter_mut() {
+        super::addon::stop(lv, a);
         let mut effects = Vec::new();
         stop(a, &mut effects);
         for e in effects {
@@ -3242,22 +3252,31 @@ pub(crate) fn structure_actors(
 /// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`);
 /// one with no item has the empty stack, so only controls without a filter turn it off.
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
-    if let Some((block, info)) = states::id(state).and_then(create_info) {
-        let (kind, facing) = (Kind::of(block)?, info.facing?);
-        let mut actor = Actor::new(o, kind, facing, next_breaker());
-        if states::aliased(state).is_some() {
-            actor.item = Some(
-                super::own_item(host, state)
-                    .map(|i| i.name(host).to_string())
-                    .unwrap_or_default(),
-            );
-        }
-        return Some(actor);
+    let (kind, facing) = if let Some((block, info)) = states::id(state).and_then(create_info)
+        && let Some(kind) = Kind::of(block)
+    {
+        (kind, info.facing?)
+    } else if super::addon::of(host, state).movement.is_some() {
+        (
+            Kind::Addon {
+                state: super::num(state),
+            },
+            Dir::Up,
+        )
+    } else {
+        let text = host.block_state_string(state)?;
+        let (name, props) = states::split(&text);
+        (Kind::of_vanilla(name, &props)?, Dir::Up)
+    };
+    let mut actor = Actor::new(o, kind, facing, next_breaker());
+    if matches!(kind, Kind::Addon { .. }) || states::aliased(state).is_some() {
+        actor.item = Some(
+            super::own_item(host, state)
+                .map(|item| item.name(host))
+                .unwrap_or_default(),
+        );
     }
-    let text = host.block_state_string(state)?;
-    let (name, props) = states::split(&text);
-    let kind = Kind::of_vanilla(name, &props)?;
-    Some(Actor::new(o, kind, Dir::Up, next_breaker()))
+    Some(actor)
 }
 
 /// A turning contraption's actors stop (`stopMoving`): what they were breaking is left as it
@@ -3426,6 +3445,10 @@ fn tick_each(
         let mut effects = Vec::new();
         let a = &mut carried.actors[i];
         let (position, facing) = pose(a);
+        if matches!(a.kind, Kind::Addon { .. }) {
+            super::addon::tick(lv, a, position);
+            continue;
+        }
         if let Kind::Interface { fluid } = a.kind {
             stalled |= tick_interface(lv, key, a, position, fluid);
             continue;
@@ -4334,6 +4357,7 @@ pub(crate) fn add_controlled(item: &str) {
 
 /// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
 pub(crate) fn reset_controlled() {
+    super::addon::reset();
     CONTROLLED
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -4873,6 +4897,9 @@ fn click_moving(
         }
         return;
     }
+    if super::addon::interact(lv, player, hand, state, local) {
+        return;
+    }
     let tags = lv.host.tags();
     let kind = mu::interactor(name, block, |tag| {
         crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)
@@ -5366,8 +5393,12 @@ fn toggle_controls(
     let kinds: Vec<&str> = carried.actors.iter().map(Actor::disabled_via).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
     for a in &mut carried.actors {
+        let was_active = !a.disabled;
         let mut own = Vec::new();
         actors::set_active(std::slice::from_mut(a), &filter, !disable, &mut own);
+        if was_active && a.disabled {
+            super::addon::stop(lv, a);
+        }
         effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
     }
     put_carried(lv, key, holder, carried);
@@ -7974,6 +8005,311 @@ mod tests {
                     assert_eq!(slime(&s), 2, "it pulls back");
                     let (_, p) = s.level().name_props(at).unwrap();
                     assert_eq!(prop(&p, "extended"), Some("false"));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_simple_storage_keeps_nine_slots_and_drops_overflow_without_rollback() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::mounted_menu::{Menu, Storage};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::addon_simple_storage_keeps_nine_slots_and_drops_overflow_without_rollback",
+            || {
+                const CRATE: &str = "example:crate9";
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(CRATE, 0)], |r| {
+                    r.block_key(CRATE);
+                    api::register_simple_storage(r, CRATE).unwrap();
+                });
+                let state = s.state(CRATE);
+                let (key, origin, dest) = ([5, 64, 5], [5, 64, 5], [7, 64, 5]);
+                let diamond = s.stack("minecraft:diamond", 3);
+                let coal = s.stack("minecraft:coal", 2);
+                s.container(origin, CRATE, 9);
+                s.put_slot(origin, 0, Some(diamond.clone()));
+                s.put_slot(origin, 8, Some(coal.clone()));
+                s.container(dest, CRATE, 9);
+
+                with_test_world(world, || {
+                    let blocks = [([0, 0, 0], super::super::num(state))];
+                    let (_, failed) = carry_storage(&mut s.level(), key, origin, &blocks);
+                    assert!(failed.is_empty());
+                    let carried = lent_back(0, key);
+                    assert_eq!(carried.len(), 1);
+                    let stored = carried.into_iter().next().unwrap().1;
+                    assert_eq!(stored.len(), 9, "addon simple storage must not pad to 27");
+                    assert!(stored.exposed());
+                    assert_eq!(stored[0], Some(diamond.clone()));
+                    assert_eq!(stored[8], Some(coal.clone()));
+                    assert!(
+                        s.fake
+                            .level
+                            .block_entity_at(origin)
+                            .unwrap()
+                            .items
+                            .as_ref()
+                            .unwrap()
+                            .slots
+                            .iter()
+                            .all(Option::is_none)
+                    );
+
+                    assert_eq!(vanilla_storage(&s, state), Some(Storage::Simple));
+                    assert_eq!(Storage::Simple.menu(stored.len()), Some(Menu::Rows(1)));
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.to_vec(),
+                        offset: 0.0,
+                        range: 2,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+                    set_carried_storage(0, key, vec![([0, 0, 0], stored.clone())]);
+                    let (read_blocks, read_storage) = super::super::mounted_menu::read(
+                        &mut s,
+                        super::super::carried::Source::Anchored { dim: 0, key },
+                    )
+                    .unwrap();
+                    assert_eq!(read_blocks, vec![([0, 0, 0], Some(state))]);
+                    assert_eq!(read_storage[0].1.len(), 9);
+
+                    let refused = restore_storage(&mut s.level(), origin, stored.slots);
+                    assert!(refused.is_empty());
+                    let restored = &s
+                        .fake
+                        .level
+                        .block_entity_at(origin)
+                        .unwrap()
+                        .items
+                        .as_ref()
+                        .unwrap()
+                        .slots;
+                    assert_eq!(restored[0], Some(diamond.clone()));
+                    assert_eq!(restored[8], Some(coal.clone()));
+
+                    let mut overflow = vec![None; 11];
+                    overflow[0] = Some(diamond.clone());
+                    overflow[10] = Some(coal.clone());
+                    let dropped = restore_storage(&mut s.level(), dest, overflow);
+                    assert_eq!(dropped, vec![coal]);
+                    assert_eq!(
+                        s.fake
+                            .level
+                            .block_entity_at(dest)
+                            .unwrap()
+                            .items
+                            .as_ref()
+                            .unwrap()
+                            .slots[0],
+                        Some(diamond)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn toggle_controls_does_not_double_stop_already_disabled_addon_actor() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::cell::RefCell;
+
+        thread_local! {
+            static STOPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::toggle_controls_does_not_double_stop_already_disabled_addon_actor",
+            || {
+                const A: &str = "example:actor_a";
+                const B: &str = "example:actor_b";
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&[(A, 0), (B, 0)], &[A, B], |r| {
+                        r.block_key(A);
+                        r.block_key(B);
+                        api::register_movement_behaviour(r, A, |_, _, event| {
+                            if event == MovementEvent::StopMoving {
+                                STOPS.with_borrow_mut(|v| v.push(A.to_owned()));
+                            }
+                        })
+                        .unwrap();
+                        api::register_movement_behaviour(r, B, |_, _, event| {
+                            if event == MovementEvent::StopMoving {
+                                STOPS.with_borrow_mut(|v| v.push(B.to_owned()));
+                            }
+                        })
+                        .unwrap();
+                        api::controlled(r, A).unwrap();
+                        api::controlled(r, B).unwrap();
+                    });
+                let (state_a, state_b) = (s.state(A), s.state(B));
+                let item_a = s.stack(A, 1).item();
+                let item_b = s.stack(B, 1).item();
+                s.block_items.push((state_a.block(), item_a));
+                s.block_items.push((state_b.block(), item_b));
+                let key = [5, 64, 5];
+                let blocks = [
+                    ([0, 0, 0], super::super::num(state_a)),
+                    ([1, 0, 0], super::super::num(state_b)),
+                ];
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let mut carried = structure_actors(&*lv.host, &blocks, super::super::unnum);
+                    tick_actors(&mut lv, key, &mut carried, key.map(f64::from));
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.to_vec(),
+                        offset: 0.0,
+                        range: 2,
+                        carried,
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+
+                    toggle_controls(&mut lv, None, key, Some(Some(A.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A]));
+
+                    with_world(|w| {
+                        let a = &mut w.dims[0].pistons.get_mut(&key).unwrap().carried.actors[0];
+                        assert!(a.disabled);
+                        a.position = Some(key.map(f64::from));
+                    });
+                    toggle_controls(&mut lv, None, key, Some(Some(B.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A, B]));
+
+                    toggle_controls(&mut lv, None, key, Some(Some(A.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A, B]));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn click_moving_dispatches_addon_interaction_and_falls_through_on_false() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::collider::Pose;
+        use std::cell::{Cell, RefCell};
+
+        thread_local! {
+            static CONSUME: Cell<bool> = const { Cell::new(true) };
+            static CALLS: RefCell<Vec<(Hand, [i32; 3], bool)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::click_moving_dispatches_addon_interaction_and_falls_through_on_false",
+            || {
+                const CABINET: &str = "example:cabinet";
+                const GATE: &str = "example:gate";
+                const GATE_CLOSED: &str = "example:gate[open=false]";
+                const GATE_OPEN: &str = "example:gate[open=true]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[[5.0, 63.0, 5.0]],
+                    &[(CABINET, 0), (GATE_CLOSED, 0), (GATE_OPEN, 1)],
+                    |r| {
+                        r.block_key(CABINET);
+                        r.block_key(GATE);
+                        let interact = |_: &mut dyn ServerHost, q: &api::MovingInteraction| {
+                            let consume = CONSUME.get();
+                            CALLS.with_borrow_mut(|c| c.push((q.hand, q.local, consume)));
+                            consume
+                        };
+                        api::register_simple_storage(r, CABINET).unwrap();
+                        api::register_moving_interaction(r, CABINET, interact).unwrap();
+                        api::register_moving_interaction(r, GATE, interact).unwrap();
+                    },
+                );
+                s.tag_block("minecraft:fence_gates", GATE_CLOSED);
+                let cabinet = s.state(CABINET);
+                let gate_closed = s.state(GATE_CLOSED);
+                let gate_open = s.state(GATE_OPEN);
+                let key = [5, 63, 5];
+                let cab_local = [0, 1, 0];
+                let gate_local = [1, 1, 0];
+                let blocks = vec![
+                    (cab_local, super::super::num(cabinet)),
+                    (gate_local, super::super::num(gate_closed)),
+                ];
+                let cart_entity = (&s as &dyn crate::platform::ServerHost).entity(1).unwrap();
+                let diamond = s.stack("minecraft:diamond", 1);
+                s.join(42);
+                s.standing = vec![(42, [5.0, 64.0, 7.0])];
+                let player = (&s as &dyn crate::platform::ServerHost)
+                    .players()
+                    .server_players()[0];
+
+                with_test_world(world, || {
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.clone(),
+                        offset: 0.0,
+                        range: 2,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+                    set_carried_storage(0, key, vec![(cab_local, vec![Some(diamond); 27].into())]);
+
+                    let mut lv = s.level();
+                    super::super::colliders::place(
+                        &mut lv,
+                        super::super::colliders::Owner::Anchor(key, 0),
+                        super::super::colliders::Carrier::Entity(cart_entity),
+                        Pose::translated([5.0, 63.0, 5.0]),
+                        1,
+                        || blocks.clone(),
+                        super::super::unnum,
+                    );
+
+                    CONSUME.set(true);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, cab_local, None);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, gate_local, None);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons[&key].blocks[1].1),
+                        Some(super::super::num(gate_closed))
+                    );
+
+                    CONSUME.set(false);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, cab_local, None);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, gate_local, None);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons[&key].blocks[1].1),
+                        Some(super::super::num(gate_open))
+                    );
+                    CALLS.with_borrow(|calls| {
+                        assert_eq!(
+                            *calls,
+                            [
+                                (Hand::Main, cab_local, true),
+                                (Hand::Main, gate_local, true),
+                                (Hand::Main, cab_local, false),
+                                (Hand::Main, gate_local, false),
+                            ]
+                        );
+                    });
+                    let (_, storage) = super::super::mounted_menu::read(
+                        &mut s,
+                        super::super::carried::Source::Anchored { dim: 0, key },
+                    )
+                    .unwrap();
+                    assert_eq!(storage[0].1.len(), 27);
                 });
             },
         );

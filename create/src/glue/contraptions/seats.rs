@@ -197,6 +197,9 @@ pub(crate) fn rider_on(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<EntityRef>
 
 pub(crate) fn is_seat(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     lv.create_block(pos).is_some_and(dye::is_seat)
+        || lv
+            .block_state(pos)
+            .is_some_and(|state| super::addon::of(&*lv.host, state).seat)
 }
 
 fn kind_of(lv: &ServerLevel<'_>, e: EntityRef) -> String {
@@ -635,4 +638,17 @@ pub(in crate::glue) fn use_seat(
         SITS.with_borrow_mut(|s| s.push((dim, pos, player)));
         Some(InteractionResult::Success)
     })?
+}
+
+#[cfg(test)]
+pub(super) fn seat_for_test(dim: usize, pos: [i32; 3], stand: EntityRef, player: bool) {
+    SEATS.with_borrow_mut(|s| {
+        s.insert(
+            (dim, pos),
+            Seat {
+                id: stand.id(),
+                player,
+            },
+        )
+    });
 }

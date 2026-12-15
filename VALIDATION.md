@@ -884,6 +884,45 @@ Two changes to Create's own arms are kept on purpose: a pickup that comes back e
 Not tried in game on this head: the claw's centre aim and the simulated-insert acceptance (unit tests
 cover both). `./run.sh fuzz check` wasn't run.
 
+## Addon API: addon blocks on moving contraptions (branch `addon-api-contraptions`)
+
+An addon block need not `acts_as` a Create block to travel on a moving structure.
+`create::api::contraptions` registers each behaviour separately in `Hooks::register` on both sides by
+full block id, a second registration replacing only that callback: movement behaviour (`MovementEvent`
+visits and ticks, with the actor's centre position and motion), `controlled`, a moving interaction for
+use while riding, attachment faces toward the support, seats, and simple mounted storage over an unsided
+`ITEMS` handler. Bearings, linear structures, minecart contraptions and carriages share the actor path;
+clockwork bearings do not tick actors, matching Create's own actors. See `docs/addon-contraptions.md`.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MovementBehaviour` lifecycle: `startMoving`, `tick`, `visitNewPosition`, `stopMoving`, with `canBeDisabledVia` naming the item that disables it | `MovementEvent` StartMoving/Tick/VisitNewPosition/StopMoving on the same actor path (bearings, linear structures, minecart contraptions and carriages; clockwork bearings do not tick actors, as Create's); `controlled(item)` takes that disabling item id as its filter |
+| `MovingInteractionBehaviour.handlePlayerInteraction` returns whether the use was handled | `use_panel` receives level, player, hand, local offset and state after reach and spectator checks; true consumes the click and swings the hand, false allows normal handling |
+| `SimpleMountedStorageType` mounts a block's unsided item-handler capability (modifiable) | `register_simple_storage` uses the existing simple mounted storage path over an unsided `ITEMS` handler allowing exact extraction and reinsertion; stacks join the structure's shared inventory, and refused stacks drop on landing rather than disappearing |
+| Seat actors seat passengers on moving structures (`SeatMovementBehaviour`) | Seats use the same moving passenger and landing rules; no stationary click handler or dyeing is installed |
+| (Java behaviours are classes on the actor's block entity) | Extension: behaviours register separately by full block id in `Hooks::register` on both sides, without the block acting as a Create block; a second registration replaces only that callback, actors are rebuilt from the structure's blocks rather than saved callback numbers, and ids must be outside `minecraft:` and `create:` |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `044df649` (986 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1687 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`; the contraptions files this change touches are the same there and on this branch apart from
+main's later landing fixes in two glue files, which this rig does not exercise — it never lands): the
+probe's bearing rig — a mechanical bearing with planks, the probe's actor block and its seat glued on
+top, placed by command. The actor logs StartMoving when the bearing starts, VisitNewPosition as it
+turns (visit count 5, 11, 22, 27 at ticks 60–320), and StopMoving when the motor is taken away, in
+single player and on a dedicated server (console only), the same readings in both.
+
+Not tried in game here: a passenger seated on the probe seat, use of the moving panel, a controlled
+actor stopped or reversed by its item, clockwork bearings, and linear, minecart and carriage structures
+(unit tests cover the actor paths). `./run.sh fuzz check` wasn't run.
+
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.
