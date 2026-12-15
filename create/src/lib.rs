@@ -223,9 +223,7 @@ impl Hooks for Create {
                 }
             });
         } else {
-            for s in SUBSYSTEMS {
-                s.block_changed(dim, pos, old, new, event.flags);
-            }
+            glue::block_changed(dim, pos, old, new, event.flags);
         }
         glue::addon_parts::placed(level, dim, pos, event.old, event.new, event.flags);
     }
@@ -304,6 +302,7 @@ impl Hooks for Create {
         // tick goes on (`CommonEvents.onServerWorldTick`: the railways).
         let running = world::running();
         glue::kinetics::show_freeze(&mut lv);
+        glue::forget_unheard(lv.dim);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);

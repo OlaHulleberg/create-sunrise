@@ -462,6 +462,11 @@ impl Subsystem for Decor {
         bells::client_forget();
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        tick::changed(lv, pos, old, 0);
+        true
+    }
+
     /// A Create block changed: ours are looked at after the level's tick. Shafts, cogs and pipes
     /// only when they hold a bracket.
     fn block_changed(

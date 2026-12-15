@@ -3,7 +3,6 @@
 
 use super::actors;
 use super::controller::Controller;
-use crate::glue::SUBSYSTEMS;
 use crate::glue::items::filters;
 use crate::glue::kinetics;
 use crate::glue::states;
@@ -18,6 +17,7 @@ use create_engine::lifts::ContactNames;
 use create_engine::network::Place;
 use create_engine::observe::Observer;
 use create_engine::pos::saturating_add as add;
+use create_engine::tank::{CAPACITY, Fluid, Tank};
 use std::collections::HashSet;
 
 const A: [i32; 3] = [4, 64, 4];
@@ -149,13 +149,12 @@ fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
 
 fn notice(s: &TestServer, pos: [i32; 3], was: &str, is: &str) {
     let [was, is] = [was, is].map(|n| states::id_or_none(s.state(n)));
-    for sub in SUBSYSTEMS {
-        sub.block_changed(0, pos, was, is, BlockUpdateFlags::NEIGHBORS);
-    }
+    crate::glue::block_changed(0, pos, was, is, BlockUpdateFlags::NEIGHBORS);
 }
 
 fn tick(s: &mut TestServer) {
     Controller.level_tick(&mut s.level());
+    crate::glue::copycat::Copycats.level_tick(&mut s.level());
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
 }
@@ -172,10 +171,14 @@ fn stand(s: &mut TestServer, case: &Case, pos: [i32; 3]) -> Option<String> {
 }
 
 fn clear(s: &mut TestServer, case: &Case, pos: [i32; 3]) {
+    clear_at(s, case.name, pos);
+}
+
+fn clear_at(s: &mut TestServer, name: &str, pos: [i32; 3]) {
     actors::carry_storage(&mut s.level(), KEY, pos, &[([0; 3], 0)]);
     actors::retain_storage(0, |_| false);
     s.place(pos, AIR);
-    notice(s, pos, case.name, AIR);
+    notice(s, pos, name, AIR);
     tick(s);
     s.dropped_items.clear();
 }
@@ -295,6 +298,192 @@ fn a_cart_brings_back_what_its_blocks_held() {
             }
         }
     });
+}
+
+/// A block a structure carries and those that may stand where it lands.
+struct Over {
+    name: &'static str,
+    /// Another mod's block acting as it, else another of Create's keeping its state with it.
+    other: &'static str,
+    /// Fills it with the `n`th thing it can hold.
+    fill: fn(&mut TestServer, [i32; 3], u32),
+    held: fn(&mut TestServer, [i32; 3]) -> Option<String>,
+    /// What falls of the block that stood there.
+    drops: &'static [&'static str],
+}
+
+const LANDING: &[Over] = &[
+    Over {
+        name: "create:hose_pulley[facing=north]",
+        other: "mymod:pulley[facing=north]",
+        fill: |_, pos, n| {
+            let tank = Tank {
+                fluid: Some(Fluid::Lava),
+                amount: n * 100,
+            };
+            with_world(|w| w.read_hose(0, pos, n as f32, tank));
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let h = w.dims[0].plumbing.hoses.get(&pos)?;
+                Some(format!("{} {:?}", h.offset, h.tank))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:spout",
+        other: "mymod:spout",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].spouts.get_mut(&pos).unwrap().fluid = Some((Fluid::Lava, n * 100))
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].spouts.get(&pos)?.fluid))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:item_drain",
+        other: "mymod:drain",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].drains.get_mut(&pos).unwrap().fluid = Some((Fluid::Lava, n * 100))
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].drains.get(&pos)?.fluid))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:fluid_tank[bottom=true,shape=window,top=true]",
+        other: "mymod:tank[bottom=true,shape=window,top=true]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                let (_, m) = w.dims[0].tanks.get_mut(pos).unwrap();
+                m.tank.fill_amount(Fluid::Lava, n * 100, CAPACITY);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].tanks.get(pos)?.1.tank))).flatten()
+        },
+        drops: &[],
+    },
+    Over {
+        name: "create:deployer[axis_along_first=true,facing=north]",
+        other: "mymod:deployer[axis_along_first=true,facing=north]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                let d = w.dims[0].deployers.get_mut(&pos).unwrap();
+                d.held = Some(("create:filter".into(), n as u8));
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].deployers.get(&pos)?.held))).flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Over {
+        name: "create:copycat_panel[facing=up,waterlogged=false]",
+        other: "create:copycat_step[facing=north,half=bottom,waterlogged=false]",
+        fill: |s, pos, n| {
+            let item = ["create:filter", "create:linked_controller"][n as usize - 1];
+            crate::glue::copycat::fill_copycat(pos, s.stack_of(item, 1));
+        },
+        held: |s, pos| {
+            use crate::glue::names::Named as _;
+            Some(crate::glue::copycat::copycat_item(pos)?.item().name(s))
+        },
+        drops: &["create:filter"],
+    },
+    Over {
+        name: "create:lectern_controller[facing=north,has_book=true,powered=false]",
+        other: "create:lectern_controller[facing=south,has_book=true,powered=false]",
+        fill: |_, pos, n| {
+            with_world(|w| {
+                w.dims[0].lecterns.entry(pos).or_default().items = vec!["a".repeat(n as usize)]
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].lecterns.get(&pos)?.items))).flatten()
+        },
+        drops: &["create:linked_controller"],
+    },
+];
+
+/// `Contraption.addBlocksToWorld` breaks what stands there and only then loads what the block
+/// carried, though the host tells of both in one notice after the tick, or in none where the
+/// same state stood there.
+#[test]
+fn what_lands_where_a_block_stood_keeps_what_it_brings() {
+    use crate::glue::states::add_alias;
+    use create_engine::Block;
+    isolated_assembly(
+        "glue::contraptions::carried_tests::what_lands_where_a_block_stood_keeps_what_it_brings",
+        || {
+            let extra: Vec<_> = (LANDING.iter())
+                .flat_map(|c| [(c.name, 0), (c.other, 0)])
+                .collect();
+            let known = ["create:linked_controller", "create:filter"];
+            let (mut s, world) = TestServer::with_extra_states_and_items(&extra, &known, |r| {
+                kinetics::register_kinetics(r);
+                for (id, block) in [
+                    ("mymod:pulley", Block::HosePulley),
+                    ("mymod:spout", Block::Spout),
+                    ("mymod:drain", Block::ItemDrain),
+                    ("mymod:tank", Block::FluidTank),
+                    ("mymod:deployer", Block::Deployer),
+                ] {
+                    add_alias(r, id, block).unwrap();
+                }
+            });
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                for case in LANDING {
+                    let both = [case.name, case.other];
+                    for (name, stood) in both.iter().flat_map(|a| both.map(|b| (*a, b))) {
+                        let what = format!("{name} on {stood}");
+                        for (pos, name, n) in [(A, name, 2), (B, stood, 1)] {
+                            s.place(pos, name);
+                            notice(&s, pos, AIR, name);
+                            tick(&mut s);
+                            (case.fill)(&mut s, pos, n);
+                        }
+                        let held = (case.held)(&mut s, A);
+                        assert!(held.is_some() && held != (case.held)(&mut s, B), "{what}");
+
+                        actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                        s.place(A, AIR);
+                        notice(&s, A, name, AIR);
+                        tick(&mut s);
+                        s.dropped_items.clear();
+
+                        s.held_notices = Some(Vec::new());
+                        let at = |o| add(B, o);
+                        actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                        let land = [(B, super::num(s.state(name)))];
+                        let written = super::put_back_blocks(&mut s.level(), &land);
+                        assert!(written.contains(&B), "{what}");
+                        actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                        // The other subsystems tick between a landing and the notices.
+                        crate::glue::processing::Processing.level_tick(&mut s.level());
+                        crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                        s.release_notices();
+                        tick(&mut s);
+                        assert_eq!((case.held)(&mut s, B), held, "{what}");
+                        let mut fell = items(&s);
+                        fell.retain(|i| known.contains(i));
+                        assert_eq!(fell, case.drops, "{what}");
+                        clear_at(&mut s, name, B);
+                        crate::glue::forget_unheard(0);
+                    }
+                }
+            });
+        },
+    );
 }
 
 /// `TrackTargetingBehaviour.transform`: a pick is from the block, so it turns with it.

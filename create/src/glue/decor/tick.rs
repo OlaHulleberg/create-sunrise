@@ -166,7 +166,7 @@ fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
 }
 
 /// A block of ours placed, changed or removed.
-fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u32) {
+pub(super) fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u32) {
     let dim = lv.dim;
     let (was, is) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
     // `AbstractSimpleShaftBlock.onRemove`: any other state but a waterlogging change drops its

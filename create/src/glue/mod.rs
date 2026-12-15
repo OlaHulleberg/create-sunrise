@@ -60,7 +60,7 @@ use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Te
 use create_engine::world::StateTable;
 use server::ServerLevel;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use subsystem::Subsystem;
 
 /// Resolve a stack's hover name in the caller's language for plain labels and search.
@@ -243,6 +243,48 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &advancements::Owners,
     &debug_info::DebugInfo,
 ];
+
+thread_local! {
+    /// The subsystems that took what stood at a cell as gone when a structure landed there
+    /// (`Subsystem::broken_for_landing`), by level and cell, until the notice of it.
+    static BROKEN: RefCell<Broken> = RefCell::new(HashMap::new());
+}
+
+/// By level and cell, subsystems by their place in [`SUBSYSTEMS`].
+type Broken = HashMap<(usize, [i32; 3]), Vec<usize>>;
+
+/// A moving structure broke the Create block `old` at `pos` to land there.
+pub(crate) fn broken_for_landing(lv: &mut server::ServerLevel<'_>, pos: [i32; 3], old: u32) {
+    let took: Vec<usize> = (0..SUBSYSTEMS.len())
+        .filter(|&i| SUBSYSTEMS[i].broken_for_landing(lv, pos, old))
+        .collect();
+    BROKEN.with_borrow_mut(|b| b.insert((lv.dim, pos), took));
+}
+
+/// Level `dim`'s pass begins: forgets the writes and landings before it whose notice never came.
+/// The host sends that of one made in the pass once every subsystem has ticked.
+pub fn forget_unheard(dim: usize) {
+    kinetics::forget_written_now(dim);
+    BROKEN.with_borrow_mut(|b| b.retain(|(d, _), _| *d != dim));
+}
+
+/// A committed change of a Create block, told to every subsystem (`Subsystem::block_changed`).
+pub fn block_changed(
+    dim: usize,
+    pos: [i32; 3],
+    old: u32,
+    new: u32,
+    flags: crate::platform::BlockUpdateFlags,
+) {
+    let took = BROKEN.with_borrow_mut(|b| b.remove(&(dim, pos)));
+    for (i, s) in SUBSYSTEMS.iter().enumerate() {
+        let gone = took.as_ref().is_some_and(|t| t.contains(&i));
+        let old = if gone { 0 } else { old };
+        if (old, new) != (0, 0) {
+            s.block_changed(dim, pos, old, new, flags);
+        }
+    }
+}
 
 /// `LevelTickEvent.Post` for level `dim` if the game doesn't tick it in this server tick.
 pub fn idle_tick(host: &mut dyn ServerHost, dim: usize) {

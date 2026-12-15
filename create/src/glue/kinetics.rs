@@ -67,7 +67,7 @@ thread_local! {
     static BRACKETS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// Writes of the mod's own that the engine takes as they are made ([`write_now`]), by level
-    /// and cell: the state each replaced, and whether the engine has the change yet.
+    /// and cell: the state the first of them replaced, and whether the engine has the change yet.
     static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -77,9 +77,9 @@ type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, bool)>;
 
 /// A write that Create makes inside another block's `setBlock` or tick, where what follows reads
 /// it at once (`BeltBlock.onRemove`'s cascade, `initBelt`'s `destroyBlock`). The host tells the
-/// mod of its own writes after the block-entity walk, so the engine takes this one as it is
-/// made, and the host's notice of it, whenever it comes, is not applied again. False when the
-/// host refused the write.
+/// mod of its own writes after the block-entity walk, once for a cell however often it was
+/// written, so the engine takes this one as it is made, and the host's notice of it, whenever it
+/// comes, is not applied again. False when the host refused the write.
 pub(crate) fn write_now(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -87,21 +87,30 @@ pub(crate) fn write_now(
 ) -> bool {
     let dim = lv.dim;
     let old = lv.block_state(pos).map_or(0, states::id_or_none);
-    WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
+    let earlier = WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
     let written = write(lv);
     let pending = WRITTEN_NOW.with_borrow_mut(|m| {
         let pending = m.get(&(dim, pos)).is_some_and(|(_, taken)| !taken);
         if pending && !written {
-            m.remove(&(dim, pos));
+            match earlier {
+                Some(e) => m.insert((dim, pos), e),
+                None => m.remove(&(dim, pos)),
+            };
         }
         pending
     });
     if written && pending {
         let new = lv.block_state(pos).map_or(0, states::id_or_none);
-        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, true)));
+        let first = earlier.map_or(old, |(first, _)| first);
+        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, true)));
         with_world(|w| apply_change(w, dim, pos, old, new, false));
     }
     written
+}
+
+/// Whether the engine has a write at `pos` whose notice is still to come.
+pub(crate) fn was_written_now(dim: usize, pos: [i32; 3]) -> bool {
+    WRITTEN_NOW.with_borrow(|m| m.contains_key(&(dim, pos)))
 }
 
 /// Applies a block change to the engine. Replacing a block with a different Minecraft block
@@ -130,9 +139,8 @@ fn apply_change(
     }
 }
 
-/// Forgets the writes [`write_now`] gave the engine whose notice never came (the host sends it
-/// within the tick).
-pub(crate) fn forget_written_now(dim: usize) {
+/// Forgets the writes [`write_now`] gave the engine whose notice never came.
+pub(super) fn forget_written_now(dim: usize) {
     WRITTEN_NOW.with_borrow_mut(|m| m.retain(|(d, _), _| *d != dim));
 }
 

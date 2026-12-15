@@ -958,7 +958,11 @@ impl TestServer {
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
-            Some(held) => held.push((pos, old, new, flags)),
+            // One for a cell, from what stood there before the first write to what does now.
+            Some(held) => match held.iter_mut().find(|n| n.0 == pos) {
+                Some(n) => (n.2, n.3) = (new, flags),
+                None => held.push((pos, old, new, flags)),
+            },
             None => {
                 use crate::glue::subsystem::Subsystem as _;
                 crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
@@ -968,9 +972,9 @@ impl TestServer {
 
     /// The held `block_changed` notices go out, in the order of their writes.
     pub(in crate::glue) fn release_notices(&mut self) {
-        use crate::glue::subsystem::Subsystem as _;
-        for (pos, old, new, flags) in self.held_notices.take().unwrap_or_default() {
-            crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
+        let held = self.held_notices.take().unwrap_or_default();
+        for (pos, old, new, flags) in held.into_iter().filter(|n| n.1 != n.2) {
+            crate::glue::block_changed(self.dim, pos, old, new, flags);
         }
     }
 

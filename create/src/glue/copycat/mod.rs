@@ -315,6 +315,15 @@ impl Subsystem for Copycats {
         }
     }
 
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        if is_copycat_id(old)
+            && let Some(item) = with(lv.dim, |d| d.copycats.remove(&pos)?.item)
+        {
+            drop_item(lv, pos, item);
+        }
+        true
+    }
+
     /// One state lookup for each Create block changed. A copycat replaced by another block goes
     /// at once (`onRemove`), so data given to the new one is not taken for its own.
     fn block_changed(
@@ -445,6 +454,28 @@ impl Subsystem for Copycats {
     }
 }
 
+#[cfg(test)]
+pub(super) fn fill_copycat(pos: [i32; 3], item: ItemStack) {
+    with(0, |d| {
+        let item = Some(item);
+        let material = None;
+        d.copycats.insert(pos, Copycat { material, item });
+    });
+}
+
+#[cfg(test)]
+pub(super) fn copycat_item(pos: [i32; 3]) -> Option<ItemStack> {
+    with(0, |d| d.copycats.get(&pos)?.item.clone())
+}
+
+fn drop_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: ItemStack) {
+    let [x, y, z] = center(pos);
+    let _ = lv
+        .level
+        .spawn_item_with_motion(&mut *lv.host, x, y, z, item, [0.0; 3], 10);
+    persist::mark_pos_unsaved(lv.dim, pos);
+}
+
 /// Copycats placed (an empty one, unless the placement gave it a material), changed or broken
 /// (`onRemove` with another block: its item drops); then each block entity whose copycat
 /// changed shows its material. Nothing runs without a change.
@@ -462,11 +493,7 @@ fn tick(lv: &mut ServerLevel<'_>) {
     let mut list = list;
     for (pos, new, gone) in changes {
         if let Some(item) = gone {
-            let [x, y, z] = center(pos);
-            let _ = lv
-                .level
-                .spawn_item_with_motion(&mut *lv.host, x, y, z, item, [0.0; 3], 10);
-            persist::mark_pos_unsaved(dim, pos);
+            drop_item(lv, pos, item);
         }
         if is_copycat_id(new) && lv.block(pos) == new {
             with(dim, |d| {
