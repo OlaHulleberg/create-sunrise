@@ -107,6 +107,12 @@ impl Subsystem for Trains {
         }
     }
 
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {
+        if matches!(b, Block::TrackSignal | Block::TrackObserver) {
+            tracks::carry_pick(lv.dim, pos, out);
+        }
+    }
+
     fn world_closed(&self) {
         tracks::forget();
         railway_data::forget();

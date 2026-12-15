@@ -297,6 +297,78 @@ fn a_cart_brings_back_what_its_blocks_held() {
     });
 }
 
+/// `TrackTargetingBehaviour.transform`: a pick is from the block, so it turns with it.
+#[test]
+fn a_turned_track_observer_finds_the_track_it_was_turned_to() {
+    use crate::glue::trains::tracks;
+    use create_engine::network::Target;
+    use create_engine::track::TrackShape;
+    in_world(
+        "a_turned_track_observer_finds_the_track_it_was_turned_to",
+        |s, case| {
+            if !case.name.starts_with("create:track_observer") {
+                return;
+            }
+            let here = |pos| Place { dim: 0, pos };
+            let ensure = || with_world(|w| w.railway.ensure(std::iter::empty()));
+            let turned = |o: [i32; 3]| [B[0] - o[0], B[1] + o[1], B[2] - o[2]];
+            let ints = |p: [i32; 3]| Tag::IntArray(p.to_vec());
+            with_world(|w| {
+                for x in 0..20 {
+                    w.railway.set_track(here([x, 63, 6]), TrackShape::Xo);
+                    w.railway.set_track(here([x, 63, 2]), TrackShape::Xo);
+                }
+            });
+            stand(s, case, A);
+            s.set_entity_kind(A, kinetics::kind().unwrap());
+            let own = [
+                ("TargetTrack".into(), ints([1, -1, 2])),
+                ("TargetDirection".into(), Tag::Byte(1)),
+            ];
+            s.entity_data.insert(A, Compound::from(own));
+            tracks::note_loaded(0, A);
+            tracks::sync(&mut s.level());
+            ensure();
+            actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+            s.place(A, AIR);
+            notice(s, A, case.name, AIR);
+            let saved = actors::storage_to_nbt(&s.level(), KEY);
+            actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+            s.place(B, case.name);
+            s.set_entity_kind(B, kinetics::kind().unwrap());
+            s.entity_data.insert(B, Compound::new());
+            actors::release_storage(&mut s.level(), KEY, turned, |_| true);
+            notice(s, B, AIR, case.name);
+            // Twice: the world saved and loaded before its block entity was written.
+            for _ in 0..2 {
+                tracks::note_loaded(0, B);
+                tracks::sync(&mut s.level());
+                ensure();
+                let target = Target {
+                    track: [B[0] - 1, 63, 2],
+                    front: false,
+                    bezier: None,
+                };
+                with_world(|w| {
+                    assert_eq!(w.railway.targets[&here(B)], target);
+                    w.railway.turned_settled.clear();
+                });
+            }
+            tracks::note_loaded(0, B);
+            tracks::sync(&mut s.level());
+            ensure();
+            tracks::sync(&mut s.level());
+            let data = &s.entity_data[&B];
+            assert_eq!(data.get(&"TargetTrack".into()), Some(&ints([-1, -1, -2])));
+            assert_eq!(data.get(&"TargetDirection".into()), Some(&Tag::Byte(0)));
+            assert_eq!(
+                data.get(&"RotatedAxis".into()),
+                Some(&Tag::List(Vec::new()))
+            );
+        },
+    );
+}
+
 /// A lectern taken while a player uses it: they stop, and it doesn't land looking used.
 #[test]
 fn a_lectern_in_use_rides_without_its_user() {

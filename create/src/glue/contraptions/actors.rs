@@ -2092,12 +2092,21 @@ enum Back {
 /// the held data itself. Returns the stacks to drop and where.
 fn held_list_drops(
     lv: &mut ServerLevel<'_>,
-    list: Vec<([i32; 3], BlockData)>,
+    mut list: Vec<([i32; 3], BlockData)>,
     place: impl Fn([i32; 3]) -> [i32; 3],
     placed: impl Fn([i32; 3]) -> bool,
     back: Back,
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
+    if turn.turns() {
+        for (_, d) in &mut list {
+            if let (Some(Block::TrackSignal | Block::TrackObserver), Some(own)) =
+                (d.block, &mut d.own)
+            {
+                crate::glue::trains::tracks::turn_pick(own, d.engine.as_ref(), turn);
+            }
+        }
+    }
     let mut drops = restore_engine_data(lv, &list, &place, turn, &placed);
     let belts: Vec<crate::glue::logistics::carried::CarriedBelt<'_>> = list
         .iter()

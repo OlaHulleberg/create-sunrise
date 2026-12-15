@@ -6,7 +6,7 @@ use super::motion::Event;
 use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Run, TrainOnTrack};
-use crate::network::{Network, Place, SignalType};
+use crate::network::{Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Order, Schedule, station_matches};
 use crate::track::TrackShape;
 use crate::track_curves::Curves;
@@ -34,6 +34,11 @@ pub struct Railway {
     /// (`TrackTargetingBehaviour`), as its block entity keeps it; one with none binds to the
     /// track beside it.
     pub targets: HashMap<Place, crate::network::Target>,
+    /// The way a pick turned by a structure should point (`rotatedDirection`), until its track is
+    /// there to tell; `turned_settled` are those it was told for, whose block entity the glue
+    /// writes.
+    pub turned: HashMap<Place, crate::bezier::Vec3>,
+    pub turned_settled: Vec<Place>,
     /// Stations in assembly mode (`StationBlock.ASSEMBLING`), each with its assembly
     /// direction (a unit along x or z from its track); no train is sent to them.
     pub assembling: HashMap<Place, [i32; 3]>,
@@ -111,6 +116,7 @@ impl Railway {
     pub fn remove(&mut self, pos: Place) {
         let signal = self.signals.remove(&pos).is_some();
         self.targets.remove(&pos);
+        self.turned.remove(&pos);
         if signal && self.lights.remove(&pos).is_some() {
             self.lights_changed.push((pos, None));
         }
@@ -182,14 +188,20 @@ impl Railway {
             self.signals.iter().map(|(p, s)| (*p, s.kind)).collect();
         // A side keeps its type when another signal joins it (`blockEntityAdded`).
         signals.sort_unstable_by_key(|(p, _)| (self.net.signal_side(*p).is_none(), *p));
-        self.net = Network::build_world(
-            &self.tracks,
-            curves.clone(),
-            &self.portals,
-            &stations,
-            &signals,
-            &self.targets,
-        );
+        let build = |r: &Railway| {
+            Network::build_world(
+                &r.tracks,
+                curves.clone(),
+                &r.portals,
+                &stations,
+                &signals,
+                &r.targets,
+            )
+        };
+        self.net = build(self);
+        if self.settle_turned() {
+            self.net = build(self);
+        }
         let mut observers: Vec<Place> = self.observers.keys().copied().collect();
         observers.sort_unstable();
         self.net
@@ -233,6 +245,29 @@ impl Railway {
         // `updateSignalBlocks`: what each train stands over on the new graph.
         self.occupy_observers(|_| true);
         true
+    }
+
+    /// The turned picks whose track is there now: one that points the other way along it takes
+    /// its other direction (`createEdgePoint`). Whether any did.
+    fn settle_turned(&mut self) -> bool {
+        let mut flipped = false;
+        let (net, tracks, targets) = (&self.net, &self.tracks, &mut self.targets);
+        let settled = &mut self.turned_settled;
+        self.turned.retain(|place, turned| {
+            let Some(target) = targets.get_mut(place) else {
+                return true;
+            };
+            let Some(way) = net.pick_direction(tracks, place.dim, target) else {
+                return true;
+            };
+            if dot(way, *turned) < -0.85 {
+                target.front = !target.front;
+                flipped = true;
+            }
+            settled.push(*place);
+            false
+        });
+        flipped
     }
 
     /// The index of a station on the graph.

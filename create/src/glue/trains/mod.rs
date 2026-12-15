@@ -93,7 +93,7 @@ pub(crate) use structure_renderer::for_each_cart;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
 mod track_preview;
-mod tracks;
+pub(in crate::glue) mod tracks;
 
 pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
