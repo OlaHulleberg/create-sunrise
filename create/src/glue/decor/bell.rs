@@ -76,7 +76,16 @@ impl BlockEntityPart for BellDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl BellDraw {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         if event.state.block() != states::key(Block::DeskBell) {
             return;
         }

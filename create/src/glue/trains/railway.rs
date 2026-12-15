@@ -106,6 +106,10 @@ impl Subsystem for Trains {
     ) -> bool {
         if super::bogey::is_bogey(block) {
             super::bogey::draw(host, event);
+        } else if block == Block::TrackSignal {
+            tracks::draw_light(host, event);
+            let light = event.entity.nbt().get(&tracks::LIGHT.into());
+            return light == Some(&Tag::Byte(create_engine::trains::LIGHT_BLINK as i8));
         }
         false
     }

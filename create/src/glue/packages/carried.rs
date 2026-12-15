@@ -93,6 +93,14 @@ pub(super) fn take(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &
     box_draw::forget(dim, pos);
 }
 
+/// Where the block these `data` were taken from stood.
+pub(super) fn taken_from(data: &Compound) -> Option<[i32; 3]> {
+    match data.get(&FROM.into()) {
+        Some(Tag::IntArray(v)) => v.as_slice().try_into().ok(),
+        _ => None,
+    }
+}
+
 /// `ChainConveyorBlockEntity.notifyConnectedToValidate`: the conveyors staying behind let go of
 /// the one taken. One taken alone, only to be looked at, keeps them.
 fn take_conveyor(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {

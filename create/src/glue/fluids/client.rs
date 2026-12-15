@@ -683,6 +683,8 @@ pub(crate) fn draw_carried(
             draw_hose_at(&mut *event.draw, offset, 0.0, 0);
             false
         }
+        // A riding steam engine has no piston: `Contraption.capture` takes a powered shaft as a
+        // plain one.
         Block::FluidTank
         | Block::CreativeFluidTank
         | Block::Spout
@@ -692,7 +694,8 @@ pub(crate) fn draw_carried(
         | Block::EncasedFluidPipe
         | Block::GlassFluidPipe
         | Block::MechanicalPump
-        | Block::FluidValve => {
+        | Block::FluidValve
+        | Block::SteamWhistle => {
             FluidEntity.submit(host, event);
             // What came into a glass pipe as it was taken runs to its end.
             easing(event.pos)

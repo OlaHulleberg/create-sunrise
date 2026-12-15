@@ -276,6 +276,12 @@ pub trait Subsystem: Sync {
         false
     }
 
+    /// The synced keys that tell of a movement under way (a bell ringing, a flap swinging): a
+    /// riding block entity doesn't tick, so it is drawn without them.
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The blocks [`draw_carried`](Self::draw_carried) drew at `positions` are no longer drawn.
     fn forget_carried(&self, _positions: &[[i32; 3]]) {}
 

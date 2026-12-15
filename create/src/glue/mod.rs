@@ -355,9 +355,48 @@ pub struct Submit<'a> {
     pub state: crate::platform::BlockState,
     pub entity: crate::platform::BlockEntityDataView<'a>,
     pub draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
+    /// The structure it rides; none for a standing one.
+    pub riding: Option<Riding<'a>>,
+}
+
+/// Where a riding block entity is in its structure (`ClientContraption`'s level).
+#[derive(Clone, Copy)]
+pub struct Riding<'a> {
+    /// Its own place (its `getBlockPos`).
+    pub at: [i32; 3],
+    /// The block at a place.
+    pub block: &'a dyn Fn([i32; 3]) -> Option<crate::platform::BlockState>,
 }
 
 impl<'a> Submit<'a> {
+    /// Its position in its own level: the world, or the structure it rides.
+    pub fn at(&self) -> [i32; 3] {
+        self.riding.map_or(self.pos, |r| r.at)
+    }
+
+    /// The block `by` from it in its own level.
+    pub fn beside(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        by: [i32; 3],
+    ) -> Option<crate::platform::BlockState> {
+        let at = self.at();
+        let p = [0, 1, 2].map(|i| at[i] + by[i]);
+        match self.riding {
+            Some(r) => (r.block)(p),
+            None => host.level(host.dimension())?.block_state(host, p),
+        }
+    }
+
+    /// What the block entity's subsystems kept for it as it was taken (`Subsystem::carry_out`).
+    pub fn carried(&self) -> Option<&crate::platform::Compound> {
+        let key = contraptions::actors::SHOWN_CARRIED;
+        match self.entity.nbt().get(&key.into()) {
+            Some(crate::platform::Tag::Compound(c)) => Some(c),
+            _ => None,
+        }
+    }
+
     pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
         Submit {
             pos: event.pos,
@@ -365,6 +404,7 @@ impl<'a> Submit<'a> {
             state: event.state,
             entity: event.entity,
             draw: &mut *event.draw,
+            riding: None,
         }
     }
 }

@@ -104,6 +104,28 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
+/// `BrassDiodeBlockEntity.getProgress` of a diode riding a structure.
+pub(super) fn diode_progress(data: &Compound) -> f32 {
+    match data.get(&DIODE.into()) {
+        Some(Tag::IntArray(v)) if v.len() == 2 => {
+            let max = v[1].max(2);
+            v[0].clamp(0, max) as f32 / max as f32
+        }
+        _ => 0.0,
+    }
+}
+
+/// The frequencies a link riding a structure carried.
+pub(super) fn link_key(data: &Compound) -> Option<create_engine::link::Key> {
+    let Some(Tag::List(l)) = data.get(&LINK.into()) else {
+        return None;
+    };
+    match l.as_slice() {
+        [Tag::String(a), Tag::String(b)] => Some((a.to_string_lossy(), b.to_string_lossy())),
+        _ => None,
+    }
+}
+
 /// A smart observer from the filter and countdown it carried, or none when it carried nothing.
 fn observer_from(
     data: &Compound,

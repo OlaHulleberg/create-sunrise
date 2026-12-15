@@ -272,7 +272,14 @@ impl Subsystem for Processing {
         event: &mut crate::glue::Submit<'_>,
     ) -> bool {
         client::draw_carried(host, block, event);
+        if create_engine::dye::is_toolbox(block) {
+            containers::ToolboxDraw.submit(host, event);
+        }
         false
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[basin::MIXER_KEY, toolbox_lid::OPEN]
     }
 
     fn carry_out(

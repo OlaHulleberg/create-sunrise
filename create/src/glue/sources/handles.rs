@@ -234,7 +234,7 @@ impl BlockPart for Supported {
 }
 
 /// Draws the handles; ticks the cranks' on the client.
-struct Handles;
+pub(super) struct Handles;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for Handles {}
@@ -306,7 +306,16 @@ impl BlockEntityPart for Handles {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl Handles {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = super::super::client_state(host, event.state) else {
             return;
         };
@@ -337,12 +346,16 @@ fn draw_crank(event: &mut crate::glue::Submit<'_>, facing: Dir) {
         return;
     };
     let target = speeds_of(event.entity.nbt())[0];
-    let c = CRANKS.with_borrow_mut(|c| {
-        *c.entry(event.pos).or_insert_with(|| Crank {
-            moving: target != 0.0,
-            ..Crank::default()
+    let c = if event.riding.is_some() {
+        Crank::default()
+    } else {
+        CRANKS.with_borrow_mut(|c| {
+            *c.entry(event.pos).or_insert_with(|| Crank {
+                moving: target != 0.0,
+                ..Crank::default()
+            })
         })
-    });
+    };
     let angle = if c.moving {
         c.angle + event.draw.partial() * c.chase
     } else {
@@ -373,11 +386,14 @@ fn draw_valve(
     let positive = Dir::from_axis(facing.axis(), true) == facing;
     let now = event.draw.game_time();
     let used = use_of(event.entity.nbt());
+    let riding = event.riding.is_some();
     // Its value box's number is drawn while it is looked at.
     let keep = !super::super::interaction::value_text::animated(event.pos);
     let draw = &mut *event.draw;
     match used {
-        Some((start, ticks, target, back)) if now < start + i64::from(ticks) + SETTLE => {
+        Some((start, ticks, target, back))
+            if !riding && now < start + i64::from(ticks) + SETTLE =>
+        {
             let elapsed = (now - start) as f32 + draw.partial();
             let angle = valve::drawn_angle(target, ticks, elapsed, back, positive);
             draw.push();

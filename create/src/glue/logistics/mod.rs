@@ -180,6 +180,10 @@ impl Subsystem for Logistics {
         false
     }
 
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[flaps::KEY]
+    }
+
     fn carry_out(
         &self,
         lv: &mut ServerLevel<'_>,

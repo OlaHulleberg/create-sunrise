@@ -1394,16 +1394,25 @@ impl BlockEntityPart for ClothEntity {
         (!shown.is_empty()).then_some(shown)
     }
 
-    /// `TableClothRenderer`: a shop's price tag (on top or down its side), and its items (the
-    /// shop's first four of its order, else those set down): one in the middle, more round it,
-    /// 5 px out; flat items standing up to face the camera. The tag's payment item and
-    /// amount sit on its value box (`FilteringRenderer`).
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl ClothEntity {
+    /// `TableClothRenderer`: a shop's price tag (on top or down its side), and its items (the
+    /// shop's first four of its order, else those set down): one in the middle, more round it,
+    /// 5 px out; flat items standing up to face the camera. The tag's payment item and
+    /// amount sit on its value box (`FilteringRenderer`).
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(Tag::Compound(c)) = event.entity.nbt().get(&DATA.into()) else {
             return;
         };
@@ -1437,8 +1446,10 @@ impl BlockEntityPart for ClothEntity {
         draw.push();
         draw.rotate_about([0.0, 1.0, 0.0], rot, centre);
         let n = shown.stands.len();
+        // `DepotRenderer.renderItem` takes a riding one's place in its structure for the world's.
         let eye = host
             .camera()
+            .filter(|_| event.riding.is_none())
             .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32));
         let yaw = crate::glue::logistics::client::facing_camera(centre, eye);
         let mut turns = false;

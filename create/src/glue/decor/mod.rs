@@ -366,8 +366,18 @@ impl Subsystem for Decor {
             brackets::draw_carried(host, event);
         } else if create_engine::dye::is_sliding_door(block) {
             return doors::draw_carried(host, event);
+        } else if block == Block::DeskBell {
+            bell::BellDraw.submit(host, event);
+        } else if matches!(block, Block::PeculiarBell | Block::HauntedBell) {
+            bells::BellDraw.submit(host, event);
+        } else if block == Block::ItemHatch {
+            hatch::HatchEntity.submit(host, event);
         }
         false
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[bell::DING, bells::RINGING]
     }
 
     fn carry_in(

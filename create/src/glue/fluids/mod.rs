@@ -219,6 +219,10 @@ impl Subsystem for Fluids {
         client::draw_carried(host, block, event)
     }
 
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[plumbing::WHISTLE]
+    }
+
     fn carry_begin(
         &self,
         lv: &mut ServerLevel<'_>,

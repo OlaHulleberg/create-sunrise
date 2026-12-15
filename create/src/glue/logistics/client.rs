@@ -707,18 +707,19 @@ fn draw_flaps(
 
 /// The flaps of the funnel or tunnel `block` at `pos` (`FunnelRenderer`, `BeltTunnelRenderer`).
 fn draw_block_flaps(
-    draw: &mut dyn BlockEntityDrawContext,
     host: &dyn ClientHost,
+    event: &mut crate::glue::Submit<'_>,
     block: Block,
     info: &create_engine::parts::StateInfo,
-    pos: [i32; 3],
 ) {
     use super::flaps::FUNNEL;
+    let pos = event.pos;
     match block {
         Block::AndesiteFunnel | Block::BrassFunnel => {
             if let Some(f) = info.facing.filter(|f| f.axis() != Axis::Y) {
                 let file = FLAP_MODELS[0];
-                draw_flaps(draw, file, pos, FUNNEL, f, 1.0 / 16.0, [0.0, 10.0, 9.5]);
+                let pivot = [0.0, 10.0, 9.5];
+                draw_flaps(&mut *event.draw, file, pos, FUNNEL, f, 1.0 / 16.0, pivot);
             }
         }
         Block::AndesiteBeltFunnel | Block::BrassBeltFunnel => {
@@ -731,21 +732,19 @@ fn draw_block_flaps(
                     BeltShape::Retracted => 0.0,
                 };
                 let file = FLAP_MODELS[1];
-                draw_flaps(draw, file, pos, FUNNEL, f, z, [0.0, 10.0, 9.5]);
+                let pivot = [0.0, 10.0, 9.5];
+                draw_flaps(&mut *event.draw, file, pos, FUNNEL, f, z, pivot);
             }
         }
         Block::AndesiteTunnel | Block::BrassTunnel => {
             let (Some(axis), Some(shape)) = (info.axis, info.tunnel) else {
                 return;
             };
-            let level = host.level(host.dimension());
             for side in create_engine::tunnel::sides(axis, shape) {
                 // A flap might be hidden: by a tunnel next to it, or an extended belt funnel
                 // facing it.
-                let o = side.offset();
-                let next = [pos[0] + o[0], pos[1], pos[2] + o[2]];
-                let hidden = level
-                    .and_then(|l| l.block_state(host, next))
+                let hidden = event
+                    .beside(host, side.offset())
                     .and_then(|s| crate::glue::client_state(host, s))
                     .is_some_and(|(b, i)| match b {
                         Block::AndesiteTunnel | Block::BrassTunnel => true,
@@ -757,7 +756,8 @@ fn draw_block_flaps(
                     });
                 if !hidden {
                     let file = FLAP_MODELS[2];
-                    draw_flaps(draw, file, pos, side as u8, side, 0.0, [0.0, 10.0, 1.0]);
+                    let pivot = [0.0, 10.0, 1.0];
+                    draw_flaps(&mut *event.draw, file, pos, side as u8, side, 0.0, pivot);
                 }
             }
         }
@@ -1297,7 +1297,7 @@ impl LogisticsEntity {
             );
             return;
         }
-        draw_block_flaps(&mut *event.draw, host, block, &info, event.pos);
+        draw_block_flaps(host, event, block, &info);
         if matches!(
             block,
             Block::BrassFunnel | Block::BrassBeltFunnel | Block::SmartChute | Block::BrassTunnel
@@ -1902,6 +1902,30 @@ fn draw_arm_shown(
     draw.pop();
 }
 
+/// The unit vector of axis `i`.
+fn axis_of(i: u8) -> [f32; 3] {
+    std::array::from_fn(|k| f32::from(k == usize::from(i)))
+}
+
+/// An ejector's plate `lid` of the way open (`EjectorRenderer.applyLidAngle`).
+fn draw_plate(draw: &mut dyn BlockEntityDrawContext, facing: Dir, lid: f32) {
+    let centre = Vec3::new(0.5, 0.5, 0.5);
+    let turn = ejector::horizontal_angle(facing);
+    let (axis, sign, hinge) = ejector::lid_hinge(facing);
+    let hinge = Vec3::new(hinge[0], hinge[1], hinge[2]);
+    let plate = Mat4::from_translation(centre - hinge)
+        * Mat4::from_translation(centre)
+        * Mat4::from_rotation_y((180.0 + turn).to_radians())
+        * Mat4::from_translation(-centre);
+    let off = hinge - centre;
+    draw.push();
+    draw.translate([off.x, off.y, off.z]);
+    draw.rotate_about(axis_of(axis), sign * lid * 70.0, CENTRE);
+    pose(draw, plate);
+    partial(draw, "part_ejector_top");
+    draw.pop();
+}
+
 /// Draws an ejector's plate (`EjectorRenderer.applyLidAngle`: turned to its facing, swung about
 /// its hinge by `lid × 70°`) and its stacks in flight along the arc, tumbling
 /// (`rotateXDegrees(time × 40)`) about the axis across its facing.
@@ -1923,33 +1947,16 @@ fn draw_ejector(
     }) else {
         return;
     };
-    let centre = Vec3::new(0.5, 0.5, 0.5);
-    let turn = ejector::horizontal_angle(facing);
-    let (axis, sign, hinge) = ejector::lid_hinge(facing);
-    let hinge = Vec3::new(hinge[0], hinge[1], hinge[2]);
-    let axis_of = |i: u8| match i {
-        0 => [1.0, 0.0, 0.0],
-        1 => [0.0, 1.0, 0.0],
-        _ => [0.0, 0.0, 1.0],
-    };
     // Winding back toward closed at `wind_up` a tick.
     let lid = if s.state == ejector::State::Retracting && s.lid > 0.0 {
         (s.lid - s.wind_up * t).max(0.0)
     } else {
         s.lid
     };
-    let plate = Mat4::from_translation(centre - hinge)
-        * Mat4::from_translation(centre)
-        * Mat4::from_rotation_y((180.0 + turn).to_radians())
-        * Mat4::from_translation(-centre);
-    let off = hinge - centre;
-    draw.push();
-    draw.translate([off.x, off.y, off.z]);
-    draw.rotate_about(axis_of(axis), sign * lid * 70.0, CENTRE);
-    pose(draw, plate);
-    partial(draw, "part_ejector_top");
-    draw.pop();
+    draw_plate(draw, facing, lid);
     // Stacks in flight.
+    let centre = Vec3::new(0.5, 0.5, 0.5);
+    let turn = ejector::horizontal_angle(facing);
     let launcher = ejector::Launcher::new(s.h, s.v);
     let max = s.max_time();
     let item_offset = Vec3::new(0.0, 2.0 / 16.0, -1.0 / 16.0);
@@ -2168,9 +2175,19 @@ pub(crate) fn draw_carried(
                 block,
                 event.entity.nbt(),
             );
+            if block == Block::WeightedEjector
+                && let Some(facing) =
+                    crate::glue::client_state(host, event.state).and_then(|(_, i)| i.facing)
+            {
+                let lid = event.carried().and_then(super::arms::carried_lid);
+                draw_plate(&mut *event.draw, facing, lid.unwrap_or(1.0));
+            }
         }
         Block::Chute
         | Block::SmartChute
+        | Block::AndesiteFunnel
+        | Block::AndesiteBeltFunnel
+        | Block::AndesiteTunnel
         | Block::BrassFunnel
         | Block::BrassBeltFunnel
         | Block::BrassTunnel

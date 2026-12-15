@@ -50,6 +50,18 @@ static REVISION: AtomicI32 = AtomicI32::new(1);
 pub struct Drawing;
 
 impl Subsystem for Drawing {
+    fn draw_carried(
+        &self,
+        host: &dyn ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        if matches!(block, Block::Sticker | Block::GantryCarriage) {
+            actor_draw::PlacedActors.submit(host, event);
+        }
+        false
+    }
+
     fn synced_keys(&self) -> &'static [&'static str] {
         &[
             KEY,
@@ -482,7 +494,7 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let (_, props) = states::split(&text);
             let create = super::super::client_state(host, state);
             let entity = match entities.get(i) {
-                Some(Tag::Compound(e)) if !e.is_empty() => Some(e.clone()),
+                Some(Tag::Compound(e)) if !e.is_empty() => Some(at_rest(e)),
                 _ => create
                     .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
@@ -499,6 +511,18 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             })
         })
         .collect()
+}
+
+/// A riding block entity's data without the movements that were under way
+/// (`Subsystem::passing_keys`).
+fn at_rest(data: &Compound) -> Compound {
+    let mut data = data.clone();
+    for s in super::super::SUBSYSTEMS {
+        for k in s.passing_keys() {
+            data.remove(&(*k).into());
+        }
+    }
+    data
 }
 
 enum Shape {
@@ -883,15 +907,14 @@ pub(crate) fn draw_blocks(
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
             && block != create_engine::Block::DisplayBoard
         {
-            animated |= draw_carried(host, draw, anchor, b, block, entity);
+            animated |= draw_carried(host, draw, anchor, blocks, b, block, entity);
         }
-        // `Contraption.capture` hides a sliding door's block: its block entity draws it.
-        if !super::super::decor::doors::is_drawn(b.state) {
+        if !block_hidden(b) {
             draw.block(b.state);
         }
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|f| f.draws(block));
-            draw_parts(host, draw, block, &info, &props, actor.is_some());
+            draw_parts(host, draw, b, block, &info, &props, actor.is_some());
             match actor {
                 Some(frame) => {
                     let local = b.at.map(|v| v.round() as i32);
@@ -959,10 +982,52 @@ fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, n
     let _ = draw.block_entity(&entity);
 }
 
+/// Whether the block entity draws all of `b`: a sliding door (`Contraption.capture` hides its
+/// block), a valve handle turned as it was left, a large water wheel in its wood.
+fn block_hidden(b: &Drawn) -> bool {
+    super::super::decor::doors::is_drawn(b.state)
+        || (b.entity.is_some()
+            && b.create.is_some_and(|(block, _)| {
+                create_engine::dye::is_valve_handle(block) || block == Block::LargeWaterWheel
+            }))
+}
+
 /// Blocks whose block entity draws something while it holds nothing: a bogey's wheels, a sliding
-/// door's panel.
+/// door's panel, a toolbox's lid.
 fn draws_without_data(block: create_engine::Block) -> bool {
-    super::super::trains::bogey::is_bogey(block) || create_engine::dye::is_sliding_door(block)
+    use create_engine::{Block as B, dye};
+    super::super::trains::bogey::is_bogey(block)
+        || create_engine::funnel::is_funnel(block)
+        || [dye::is_sliding_door, dye::is_toolbox, dye::is_postbox]
+            .iter()
+            .any(|is| is(block))
+        || matches!(
+            block,
+            B::AnalogLever
+                | B::AndesiteTunnel
+                | B::BrassTunnel
+                | B::ChainConveyor
+                | B::CopperBacktank
+                | B::CuckooClock
+                | B::FluidValve
+                | B::GantryCarriage
+                | B::HandCrank
+                | B::HauntedBell
+                | B::MechanicalMixer
+                | B::MechanicalPress
+                | B::MysteriousCuckooClock
+                | B::NetheriteBacktank
+                | B::PackageFrogport
+                | B::Packager
+                | B::PeculiarBell
+                | B::PulseExtender
+                | B::PulseRepeater
+                | B::PulseTimer
+                | B::Repackager
+                | B::SteamWhistle
+                | B::Sticker
+                | B::WeightedEjector
+        )
 }
 
 /// Blocks whose block entity is not drawn while it rides (`MovementBehaviour
@@ -992,6 +1057,7 @@ fn draw_carried(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     anchor: [i32; 3],
+    blocks: &[Drawn],
     b: &Drawn,
     block: create_engine::Block,
     nbt: &Compound,
@@ -1003,12 +1069,20 @@ fn draw_carried(
     let name = format!("create:{}", block.name());
     let data = crate::platform::DetachedBlockEntityData::new(&name, nbt);
     let mut inner = Unkept(draw, false);
+    let block_at = |p: [i32; 3]| {
+        let at = p.map(|v| v as f32);
+        blocks.iter().find(|b| b.at == at).map(|b| b.state)
+    };
     let mut event = crate::glue::Submit {
         pos,
         block: &name,
         state: b.state,
         entity: data.view(),
         draw: &mut inner,
+        riding: Some(crate::glue::Riding {
+            at: b.at.map(|v| v as i32),
+            block: &block_at,
+        }),
     };
     let mut moving = false;
     for s in super::super::SUBSYSTEMS {
@@ -1155,6 +1229,54 @@ impl BlockEntityDrawContext for Unkept<'_> {
     fn model_part(&mut self, part: &crate::platform::ModelPart, sprite: &str, tint: u32) -> bool {
         self.0.model_part(part, sprite, tint)
     }
+    fn view(&self) -> &crate::platform::WorldRenderView<'_> {
+        self.0.view()
+    }
+    fn unlit(&mut self, on: bool) {
+        self.0.unlit(on);
+    }
+    /// Nobody mines a block that rides.
+    fn crumbling(&mut self, _on: bool) {}
+    fn crumbling_stage(&self) -> Option<u8> {
+        None
+    }
+    fn textured_quad(
+        &mut self,
+        render_type: crate::platform::RenderTypeRef,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        self.0.textured_quad(render_type, corners, uv, tint)
+    }
+    fn item_tinted(
+        &mut self,
+        stack: &crate::platform::ItemStack,
+        display: crate::platform::ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        self.0.item_tinted(stack, display, owner_yaw, seed, argb)
+    }
+    fn prepared_item(
+        &mut self,
+        item: crate::platform::PreparedItemRef,
+    ) -> Result<(), crate::platform::ModelError> {
+        self.0.prepared_item(item)
+    }
+    fn instance_group(
+        &mut self,
+        group: crate::platform::InstanceGroupRef,
+    ) -> Result<(), crate::platform::GroupError> {
+        self.0.instance_group(group)
+    }
+    fn block_entity(
+        &mut self,
+        entity: &crate::platform::SceneBlockEntity,
+    ) -> Result<(), crate::platform::BlockEntityDrawRefusal> {
+        self.0.block_entity(entity)
+    }
     fn fluid_box(
         &mut self,
         stack: &crate::platform::FluidStack,
@@ -1213,6 +1335,7 @@ fn draw_block(
 fn draw_parts(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
+    b: &Drawn,
     block: create_engine::Block,
     info: &create_engine::parts::StateInfo,
     props: &[(&str, &str)],
@@ -1222,8 +1345,13 @@ fn draw_parts(
     if whole_model(block) {
         return;
     }
-    for d in draws(block, info, [0; 3], [0.0; 2]) {
-        if d.model == Model::Own || (actor && matches!(d.model, Model::DrillHead(_))) {
+    // A wheel with its wood is drawn in it.
+    let wheel = b.entity.is_some() && block == Block::WaterWheel;
+    for d in draws(block, info, b.at.map(|v| v as i32), [0.0; 2]) {
+        if d.model == Model::Own
+            || (actor && matches!(d.model, Model::DrillHead(_)))
+            || (wheel && matches!(d.model, Model::WaterWheel(_)))
+        {
             continue;
         }
         let Some((model, prop)) = super::super::kinetics::part_model(block, d.model) else {
@@ -2938,6 +3066,112 @@ mod carried_draw_tests {
                     };
                     assert_eq!(blocks(drawn(&s, &pipe, 0)), 1);
                     assert_eq!(blocks(drawn_with(&s, &pipe, vec![data], 0)), 4);
+                });
+            },
+        );
+    }
+    /// Each block's own renderer draws its parts while it rides, at rest, though its block entity
+    /// held nothing (`ClientContraption.renderedBlockEntities`).
+    #[test]
+    fn carried_blocks_draw_the_parts_of_their_block_entities() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::carried_blocks_draw_the_parts_of_their_block_entities",
+            || {
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                const NORTH: states::tests::Props = &[("facing", &["north"])];
+                // A block, its parts, and how many it draws (an ejector its shaft too).
+                let cases: [(&str, states::tests::Props, &[&str], usize); 7] = [
+                    (
+                        "brown_toolbox",
+                        NORTH,
+                        &["toolbox_lid_brown", "toolbox_drawer"],
+                        3,
+                    ),
+                    (
+                        "cuckoo_clock",
+                        NORTH,
+                        &[
+                            "cuckoo_hour_hand",
+                            "cuckoo_minute_hand",
+                            "cuckoo_left_door",
+                            "cuckoo_right_door",
+                        ],
+                        4,
+                    ),
+                    (
+                        "peculiar_bell",
+                        &[("attachment", &["floor"]), ("facing", &["north"])],
+                        &["peculiar_bell"],
+                        1,
+                    ),
+                    (
+                        "sticker",
+                        &[("extended", &["true"]), ("facing", &["up"])],
+                        &["sticker_head"],
+                        1,
+                    ),
+                    ("white_postbox", NORTH, &["postbox_flag"], 1),
+                    ("weighted_ejector", NORTH, &["ejector_top"], 2),
+                    (
+                        "packager",
+                        NORTH,
+                        &["packager_hatch_closed", "packager_tray"],
+                        2,
+                    ),
+                ];
+                let mut all = Vec::new();
+                for (block, props, parts, _) in &cases {
+                    let name = format!("create:{block}").leak();
+                    all.extend(states::tests::every_state(name, props, &[]));
+                    for part in *parts {
+                        let name = format!("create:part_{part}").leak();
+                        all.extend(states::tests::every_state(name, UP, &[]));
+                    }
+                }
+                let names: Vec<&str> = all.iter().map(|(n, _)| *n).collect();
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    for (block, _, _, parts) in &cases {
+                        let name = names
+                            .iter()
+                            .find(|n| states::split(n).0 == format!("create:{block}"))
+                            .unwrap();
+                        let (lines, moving) = drawn(&s, &[(name, [0; 3])], 0);
+                        let blocks = lines.iter().filter(|l| *l == "other").count();
+                        assert_eq!((blocks, moving), (1 + parts, false), "{block}: {lines:?}");
+                    }
+                });
+            },
+        );
+    }
+
+    /// `WaterWheelRenderer` on a moving structure: the wheel keeps its wood.
+    #[test]
+    fn a_carried_water_wheel_is_drawn_in_its_wood() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_water_wheel_is_drawn_in_its_wood",
+            || {
+                let mut all =
+                    states::tests::every_state("create:water_wheel", &[("facing", &["up"])], &[]);
+                all.extend(states::tests::every_state(
+                    "create:part_water_wheel_birch",
+                    &[("facing", &["up"])],
+                    &[],
+                ));
+                let wheel = all[0].0;
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let birch = Compound::from([(
+                        "Material".into(),
+                        Tag::Compound(Compound::from([(
+                            "Name".into(),
+                            Tag::String("minecraft:birch_planks".into()),
+                        )])),
+                    )]);
+                    let (lines, _) = drawn_with(&s, &[(wheel, [0; 3])], vec![birch], 0);
+                    // Its block and its wheel.
+                    let blocks = lines.iter().filter(|l| *l == "other").count();
+                    assert_eq!(blocks, 2, "{lines:?}");
                 });
             },
         );

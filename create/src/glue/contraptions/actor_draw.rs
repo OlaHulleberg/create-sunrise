@@ -597,13 +597,23 @@ impl BlockEntityPart for PlacedActors {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl PlacedActors {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
         let Some(facing) = info.facing else {
             return;
         };
+        let at = event.at();
         let draw = &mut *event.draw;
         match block {
             Block::MechanicalHarvester => draw_blade(&mut Drawing(draw), facing, 0.0),
@@ -648,7 +658,7 @@ impl BlockEntityPart for PlacedActors {
             }
             Block::GantryCarriage => {
                 let rpm = super::super::kinetics::speeds_of(event.entity.nbt())[0];
-                draw_gantry_cogs(draw, event.pos, facing, info.along_first, rpm);
+                draw_gantry_cogs(draw, at, facing, info.along_first, rpm);
             }
             _ => {}
         }

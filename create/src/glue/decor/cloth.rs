@@ -73,7 +73,7 @@ pub(super) fn check(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let _ = entity.merge_data(&mut *lv.host, data);
 }
 
-pub(super) struct ClothDraw;
+pub(crate) struct ClothDraw;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for ClothDraw {}
@@ -82,10 +82,19 @@ impl BlockPart for ClothDraw {}
 impl BlockEntityPart for ClothDraw {
     fn block_entity_submit(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl ClothDraw {
+    pub(crate) fn submit(
+        &self,
+        _host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(kind) = event
             .block
             .strip_prefix("create:")
