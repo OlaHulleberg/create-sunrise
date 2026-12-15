@@ -513,6 +513,94 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
     );
 }
 
+/// The settings of a block landed on air are its column's to save at once, and still after the
+/// host tells of it.
+#[test]
+fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
+    const SETTINGS: &[(&str, &str, fn(&TestServer) -> Tag)] = &[
+        (
+            "create:content_observer[facing=north,powered=false,target=wall]",
+            "Filter",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:redstone_link[facing=up,powered=false,receiver=false]",
+            "FrequencyFirst",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:analog_lever[face=floor,facing=north,powered=false]",
+            "State",
+            |_| Tag::Int(7),
+        ),
+        (
+            "create:stockpile_switch[facing=north,level=0,target=wall]",
+            "OnAboveAmount",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:rotation_speed_controller[axis=x]",
+            "ScrollValue",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:copper_backtank[facing=north,waterlogged=false]",
+            "Air",
+            |_| Tag::Int(500),
+        ),
+    ];
+    fn filter_tag(s: &TestServer) -> Tag {
+        let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+        filters::filter_to_nbt(s, &filter).unwrap()
+    }
+    isolated_assembly(
+        "glue::contraptions::carried_tests::settings_landed_on_air_are_saved_before_and_after_the_notice",
+        || {
+            let extra: Vec<_> = SETTINGS.iter().map(|c| (c.0, 0)).collect();
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &extra,
+                &["create:filter"],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let saved = |s: &mut TestServer, pos: [i32; 3], key: &str| {
+                    let mut out = crate::glue::entity_data::Entities::default();
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
+                    }
+                    out.remove(&pos)?.remove(&key.into())
+                };
+                for &(name, key, value) in SETTINGS {
+                    s.place(A, name);
+                    notice(&s, A, AIR, name);
+                    let block = s.level().create_block(A).unwrap();
+                    let data = Compound::from([(key.into(), value(&s))]);
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.load_entity(&mut s.level(), A, block, &data);
+                    }
+                    let was = saved(&mut s, A, key);
+                    assert!(was.is_some(), "{name}");
+                    actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                    s.place(A, AIR);
+                    notice(&s, A, name, AIR);
+
+                    s.held_notices = Some(Vec::new());
+                    let at = |o| add(B, o);
+                    actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                    let land = [(B, super::num(s.state(name)))];
+                    super::put_back_blocks(&mut s.level(), &land);
+                    actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                    assert_eq!(saved(&mut s, B, key), was, "{name}");
+                    s.release_notices();
+                    assert_eq!(saved(&mut s, B, key), was, "{name}, told");
+                    clear_at(&mut s, name, B);
+                }
+            });
+        },
+    );
+}
+
 /// What landed is told of as gone, whether the host tells of it (what stood there was something
 /// else) or not (the same stood there, or nothing did and nothing does again).
 #[test]
@@ -521,7 +609,9 @@ fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
         "what_lands_and_goes_before_the_next_pass_leaves_nothing",
         |s, case| {
             let name = case.name;
-            for (stood, gone_before_the_notice) in [(name, false), (name, true)] {
+            for (stood, gone_before_the_notice) in
+                [(name, false), (name, true), (AIR, false), (AIR, true)]
+            {
                 let what = format!("{name} on {stood}, {gone_before_the_notice}");
                 stand(s, case, A);
                 actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);

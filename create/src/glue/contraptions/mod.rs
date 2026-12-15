@@ -1152,8 +1152,7 @@ impl Landing for Cells<'_, '_> {
         num(as_block(&*self.lv.host, s, Block::PoweredShaft))
     }
 
-    /// The engine hears now that a Create block went, and what lands in its place: what the
-    /// landing block brings is given back before the notice comes.
+    /// The engine hears now that a Create block went, as of one that lands ([`Self::set`]).
     fn destroy(&mut self, p: [i32; 3]) -> bool {
         if self.lv.create_block(p).is_none() {
             return self.lv.destroy_block(p, true);
@@ -1166,9 +1165,11 @@ impl Landing for Cells<'_, '_> {
         gone
     }
 
+    /// The engine hears of a Create block now: what it brings is given back, and saved, before
+    /// the notice comes.
     fn set(&mut self, p: [i32; 3], state: u32) -> bool {
         let flags = self.flags;
-        if !crate::glue::kinetics::was_written_now(self.lv.dim, p) {
+        if create_info(state).is_none() && !crate::glue::kinetics::was_written_now(self.lv.dim, p) {
             return self.lv.set_num(p, state, flags);
         }
         crate::glue::kinetics::write_now(self.lv, p, |lv| lv.set_num(p, state, flags))
