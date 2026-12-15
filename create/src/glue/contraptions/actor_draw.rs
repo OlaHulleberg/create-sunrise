@@ -1060,10 +1060,12 @@ pub fn draws(block: Block) -> bool {
 /// written over the button (its short name in nixie colours, its long name under it, within 10
 /// and about 4.5 blocks of the camera), white while it is the floor called, orange otherwise.
 fn draw_moving_controls(
+    host: &dyn crate::platform::ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     frame: &Frame<'_>,
     info: &StateInfo,
     local: [i32; 3],
+    entity: Option<&Compound>,
 ) {
     let Some(facing) = info.facing else {
         return;
@@ -1080,11 +1082,13 @@ fn draw_moving_controls(
         };
         (a.button.at(partial), part, shown)
     });
+    if let Some(nbt) = entity {
+        let block = Block::ContraptionControls;
+        crate::glue::logistics::client::draw_filter_boxes(draw, host, block, info, nbt, button);
+    }
     let back = dir_name(facing.opposite());
-    // `buttonMovementAxis`: (0, 1, -.325) turned to the controls' back, by `-1/24` of the press.
-    let yaw = horizontal_angle(facing.opposite()).to_radians();
-    let (s, c) = yaw.sin_cos();
-    let axis = [-0.325 * s, 1.0, -0.325 * c];
+    // `buttonMovementAxis`, by `-1/24` of the press.
+    let axis = create_engine::filter_box::button_axis(facing);
     let depth = -button / 24.0;
     draw.push();
     draw.translate(axis.map(|v| v * depth));
@@ -1173,14 +1177,16 @@ fn mix(a: u32, b: u32, w: f32) -> u32 {
 /// Draws actor `block` (state facts `info`) at block `local` of the structure, under the pose of
 /// its block: its moving parts as Create's actor visuals draw them this frame.
 pub fn draw_moving(
+    host: &dyn crate::platform::ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     frame: &Frame<'_>,
     block: Block,
     info: &StateInfo,
     local: [i32; 3],
+    entity: Option<&Compound>,
 ) {
     if block == Block::ContraptionControls {
-        draw_moving_controls(draw, frame, info, local);
+        draw_moving_controls(host, draw, frame, info, local, entity);
         return;
     }
     if block == Block::Controls {

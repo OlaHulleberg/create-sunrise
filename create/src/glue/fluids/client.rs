@@ -403,23 +403,22 @@ pub(crate) fn fluid_box(
     }
 }
 
-/// `AbstractPulleyRenderer`: the magnet (or its half near the top) at the hose's end, gliding
-/// while it moves, and the hose's pieces down to it.
+/// `AbstractPulleyRenderer`: the magnet (or its half near the top) at the hose's end and the
+/// hose's pieces down to it, all gliding together while it moves.
 fn draw_hose(event: &mut crate::glue::Submit<'_>) {
     let Some((offset, per_tick, at)) = shown_hose(event.entity) else {
         return;
     };
     let draw = &mut *event.draw;
-    let moved = if per_tick == 0.0 {
+    let ticks = if per_tick == 0.0 {
         0.0
     } else {
-        let ticks = (draw.game_time() - at) as f32 + draw.partial();
-        per_tick * ticks.max(0.0)
+        (draw.game_time() - at) as f32 + draw.partial()
     };
-    for piece in create_engine::hose::pieces(offset) {
+    for piece in create_engine::hose::moving_pieces(offset, per_tick, ticks) {
         let (name, down) = match piece {
-            Piece::Magnet(d) => ("part_hose_magnet", d + moved),
-            Piece::HalfMagnet(d) => ("part_hose_half_magnet", d + moved),
+            Piece::Magnet(d) => ("part_hose_magnet", d),
+            Piece::HalfMagnet(d) => ("part_hose_half_magnet", d),
             Piece::HalfRope(d) => ("part_hose_half", d),
             Piece::Rope(_, d) => ("part_hose_rope", d),
         };

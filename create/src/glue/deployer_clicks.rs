@@ -588,3 +588,152 @@ fn a_station_and_its_assembling_track() {
         },
     );
 }
+
+/// `FilteringBehaviour.write` to the client: the filters the world holds for a track observer and
+/// contraption controls are in their block entities' data as they are set and cleared.
+#[test]
+fn a_held_filter_is_shown() {
+    const OBSERVER: &str = "create:track_observer[powered=false,waterlogged=false]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    const AT: [i32; 3] = [POS[0] + 2, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::a_held_filter_is_shown",
+        &[(OBSERVER, 0), (CONTROLS, 1)],
+        &[],
+        |s| {
+            for (pos, name) in [(POS, OBSERVER), (AT, CONTROLS)] {
+                place(s, pos, name);
+                s.fake.level.block_entity(pos);
+                s.entity_data.insert(pos, Default::default());
+            }
+            let shown = |s: &TestServer, pos| {
+                let key = crate::glue::logistics::FILTER_SHOWN.into();
+                match s.entity_data[&pos].get(&key) {
+                    Some(crate::platform::Tag::String(id)) => {
+                        Some(id.to_string_lossy().to_string())
+                    }
+                    _ => None,
+                }
+            };
+            let uses: &[BlockUse] = &[|h, _, c| crate::glue::trains::railway::use_observer(h, c)];
+            let slot = at(Dir::Up, [0.5, 15.5 / 16.0, 0.5]);
+            let held = s.stack(COAL, 2);
+            s.click(PLAYER, Some(&held), slot, uses);
+            assert_eq!(shown(s, POS).as_deref(), Some(COAL));
+            s.click(PLAYER, None, slot, uses);
+            assert_eq!(shown(s, POS).as_deref(), Some(""));
+
+            with_world(|w| {
+                let drill = Some("create:mechanical_drill".to_owned());
+                w.dims[0].controls.entry(AT).or_default().filter = drill;
+            });
+            crate::glue::logistics::show_held_filter(&mut s.level(), AT);
+            assert_eq!(shown(s, AT).as_deref(), Some("create:mechanical_drill"));
+        },
+    );
+}
+
+/// Data copied from a block with a filter (`/clone`, a structure, pick-block) shows the filter the
+/// world holds for the copy, not the one it came with.
+#[test]
+fn a_copied_filter_shows_the_held_one() {
+    use crate::platform::Tag;
+    const OBSERVER: &str = "create:track_observer[powered=false,waterlogged=false]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    const ROLLER: &str = crate::glue::trains::test_server::ROLLER;
+    let at = |dx| [POS[0] + dx, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::a_copied_filter_shows_the_held_one",
+        &[(OBSERVER, 0), (CONTROLS, 1), (ROLLER, 2)],
+        &[],
+        |s| {
+            let key = crate::glue::logistics::FILTER_SHOWN;
+            let copied = Tag::String("minecraft:cobblestone".into());
+            for (dx, name) in [(0, OBSERVER), (2, CONTROLS), (4, ROLLER)] {
+                place(s, at(dx), name);
+                s.fake.level.block_entity(at(dx));
+                let data = [(key.into(), copied.clone())].into();
+                s.entity_data.insert(at(dx), data);
+            }
+            with_world(|w| {
+                let drill = Some("create:mechanical_drill".to_owned());
+                w.dims[0].controls.entry(at(2)).or_default().filter = drill;
+            });
+            let level = s.level().level;
+            for (dx, block) in [
+                (0, create_engine::Block::TrackObserver),
+                (2, create_engine::Block::ContraptionControls),
+                (4, create_engine::Block::MechanicalRoller),
+            ] {
+                crate::glue::entity_data::loaded_held(level, at(dx), block);
+            }
+            crate::glue::entity_data::loaded_held(level, at(6), create_engine::Block::Depot);
+            assert_eq!(
+                crate::glue::entity_data::pending_columns(&s.level()),
+                [[0, 0]]
+            );
+            crate::glue::entity_data::load(&mut s.level(), [0, 0], false);
+            let shown = |s: &TestServer, dx| match s.entity_data[&at(dx)].get(&key.into()) {
+                Some(Tag::String(id)) => id.to_string_lossy().to_string(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(shown(s, 0), "");
+            assert_eq!(shown(s, 2), "create:mechanical_drill");
+            assert_eq!(shown(s, 4), "");
+            assert!(crate::glue::entity_data::pending_columns(&s.level()).is_empty());
+        },
+    );
+}
+
+/// An older version's save, or data placed with a block, shows the filter a content observer,
+/// threshold switch or creative crate keeps in it once the data is read.
+#[test]
+fn saved_filters_are_shown_once_read() {
+    use crate::platform::{Compound, Tag};
+    const OBSERVER: &str = "create:content_observer[facing=north,powered=false,target=wall]";
+    const CRATE: &str = "create:creative_crate";
+    let at = |dx| [POS[0] + dx, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::saved_filters_are_shown_once_read",
+        &[(OBSERVER, 0), (CRATE, 0)],
+        &["minecraft:diamond"],
+        |s| {
+            let key = crate::glue::logistics::FILTER_SHOWN;
+            let diamond = Tag::String("minecraft:diamond".into());
+            let filter = Compound::from([
+                ("id".into(), diamond.clone()),
+                ("count".into(), Tag::Int(1)),
+            ]);
+            for (dx, name, block, data) in [
+                (
+                    0,
+                    OBSERVER,
+                    create_engine::Block::ContentObserver,
+                    ("Filter", Tag::Compound(filter)),
+                ),
+                (
+                    2,
+                    CRATE,
+                    create_engine::Block::CreativeCrate,
+                    ("Supply", diamond.clone()),
+                ),
+            ] {
+                place(s, at(dx), name);
+                s.fake.level.block_entity(at(dx));
+                s.entity_data.insert(at(dx), Compound::new());
+                let data = Compound::from([(data.0.into(), data.1)]);
+                crate::glue::entity_data::merged(&s.level(), at(dx), block, &data);
+            }
+            crate::glue::entity_data::load(&mut s.level(), [0, 0], false);
+            for dx in [0, 2] {
+                assert_eq!(
+                    s.entity_data[&at(dx)].get(&key.into()),
+                    Some(&diamond),
+                    "{dx}"
+                );
+            }
+        },
+    );
+}

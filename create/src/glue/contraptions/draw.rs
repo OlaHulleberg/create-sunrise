@@ -896,7 +896,8 @@ pub(crate) fn draw_blocks(
             match actor {
                 Some(frame) => {
                     let local = b.at.map(|v| v.round() as i32);
-                    actor_draw::draw_moving(draw, frame, block, &info, local);
+                    let entity = b.entity.as_ref();
+                    actor_draw::draw_moving(host, draw, frame, block, &info, local, entity);
                 }
                 // No word of its actors yet (or a clock's hands): at rest.
                 None if actor_draw::draws(block)

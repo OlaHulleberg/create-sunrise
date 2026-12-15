@@ -28,10 +28,12 @@ use crate::platform::{
     Text,
 };
 use create_engine::Block;
+use create_engine::depot;
 use create_engine::kinetics::Dir;
 use create_engine::stock::{self as st, Order, RequestType, Summary};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The cloths' block entity type.
 pub const TYPE: &str = "create:table_cloth";
@@ -127,7 +129,74 @@ fn cloths<R>(dim: usize, f: impl FnOnce(&mut HashMap<[i32; 3], Cloth>) -> R) -> 
 
 pub(super) fn reset() {
     CLOTHS.with_borrow_mut(HashMap::clear);
+    DRAWN.with_borrow_mut(HashMap::clear);
     CHANGED.with_borrow_mut(Vec::clear);
+}
+
+/// A cloth as it was last drawn: the data it was read from, and the tick it was drawn in.
+struct DrawnCloth {
+    data: Compound,
+    shown: Rc<ShownCloth>,
+    tick: u32,
+}
+
+/// A cloth, and of each item on it whether its model is a block's and whether it stands upright.
+struct ShownCloth {
+    cloth: Cloth,
+    stands: Vec<(bool, bool)>,
+}
+
+/// The stacks a cloth shows: a shop's first four of its order, else those set down.
+fn shown_stacks(cloth: &Cloth) -> impl Iterator<Item = &ItemStack> {
+    let ordered = cloth.shop.iter().flat_map(|s| s.order.iter().take(4));
+    let set_down = cloth.items.iter().filter(|_| cloth.shop.is_none());
+    ordered.map(|(k, _)| &k.0).chain(set_down)
+}
+
+/// How many client ticks a cloth that isn't drawn stays read.
+const DRAWN_FOR: u32 = 100;
+
+thread_local! {
+    /// The cloths on screen, read once for all the frames they turn their items to the camera in.
+    static DRAWN: RefCell<HashMap<[i32; 3], DrawnCloth>> = RefCell::new(HashMap::new());
+}
+
+/// The cloth at `pos` whose data a client knows as `data`.
+fn drawn_cloth(host: &dyn ClientHost, pos: [i32; 3], data: &Compound) -> Rc<ShownCloth> {
+    let tick = GUI_TICKS.get();
+    DRAWN.with_borrow_mut(|m| {
+        if let Some(d) = m.get_mut(&pos).filter(|d| d.data == *data) {
+            d.tick = tick;
+            return d.shown.clone();
+        }
+        let cloth = cloth_of(host, data);
+        // TableClothRenderer: ask the resolved model whether it is three-dimensional.
+        let stands = shown_stacks(&cloth)
+            .map(|s| {
+                let block = host.item_uses_block_light(s, ItemDisplayContext::Fixed);
+                let name = s.item().name(host);
+                (
+                    block,
+                    !block || crate::glue::logistics::items::upright(host, &name),
+                )
+            })
+            .collect();
+        let shown = Rc::new(ShownCloth { cloth, stands });
+        m.insert(
+            pos,
+            DrawnCloth {
+                data: data.clone(),
+                shown: shown.clone(),
+                tick,
+            },
+        );
+        shown
+    })
+}
+
+/// Item models and tags are read again.
+pub(crate) fn resources_reloaded() {
+    DRAWN.with_borrow_mut(HashMap::clear);
 }
 
 thread_local! {
@@ -1327,7 +1396,7 @@ impl BlockEntityPart for ClothEntity {
 
     /// `TableClothRenderer`: a shop's price tag (on top or down its side), and its items (the
     /// shop's first four of its order, else those set down): one in the middle, more round it,
-    /// 5 px out; flat items turned to face the way the cloth does. The tag's payment item and
+    /// 5 px out; flat items standing up to face the camera. The tag's payment item and
     /// amount sit on its value box (`FilteringRenderer`).
     fn block_entity_submit(
         &self,
@@ -1338,7 +1407,8 @@ impl BlockEntityPart for ClothEntity {
         let Some(Tag::Compound(c)) = event.entity.nbt().get(&DATA.into()) else {
             return;
         };
-        let cloth = cloth_of(host, c);
+        let shown = drawn_cloth(host, event.pos, c);
+        let cloth = &shown.cloth;
         let draw = &mut *event.draw;
         let rot = 180.0
             - match cloth.facing {
@@ -1348,10 +1418,6 @@ impl BlockEntityPart for ClothEntity {
                 _ => 0.0,
             };
         let centre = [0.5f32; 3];
-        let stacks: Vec<ItemStack> = match &cloth.shop {
-            Some(s) => s.order.iter().take(4).map(|(k, _)| k.0.clone()).collect(),
-            None => cloth.items.clone(),
-        };
         if cloth.shop.is_some() {
             let name = if cloth.occluded {
                 "part_table_cloth_price_top"
@@ -1365,13 +1431,18 @@ impl BlockEntityPart for ClothEntity {
                 draw.pop();
             }
             if let Some(price) = &cloth.price {
-                draw_price(host, draw, &cloth, price);
+                draw_price(host, draw, cloth, price);
             }
         }
         draw.push();
         draw.rotate_about([0.0, 1.0, 0.0], rot, centre);
-        let n = stacks.len();
-        for (i, s) in stacks.iter().enumerate() {
+        let n = shown.stands.len();
+        let eye = host
+            .camera()
+            .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32));
+        let yaw = crate::glue::logistics::client::facing_camera(centre, eye);
+        let mut turns = false;
+        for (i, (s, &(block_item, upright))) in shown_stacks(cloth).zip(&shown.stands).enumerate() {
             draw.push();
             draw.translate([0.5, 3.0 / 16.0, 0.5]);
             if n > 1 {
@@ -1380,36 +1451,29 @@ impl BlockEntityPart for ClothEntity {
                 draw.translate([0.0, if i % 2 == 0 { -0.005 } else { 0.0 }, 5.0 / 16.0]);
                 draw.rotate_about([0.0, 1.0, 0.0], -a, [0.0; 3]);
             }
-            // TableClothRenderer: ask the resolved model whether it is three-dimensional.
-            let block_item = host.item_uses_block_light(s, ItemDisplayContext::Fixed);
             if !block_item {
                 draw.rotate_about([0.0, 1.0, 0.0], -rot + 180.0, [0.0; 3]);
             }
-            depot_item(draw, s, block_item);
+            if upright {
+                draw.rotate_about([0.0, 1.0, 0.0], yaw, [0.0; 3]);
+                turns = true;
+            }
+            for copy in 0..depot::copies(s.count().max(1)) {
+                let (at, scale) = depot::standing_copy(copy, block_item, upright);
+                draw.push();
+                draw.translate(at);
+                draw.scale([scale; 3]);
+                draw.item(s, ItemDisplayContext::Fixed, None, 0);
+                draw.pop();
+            }
             draw.pop();
         }
         draw.pop();
-        draw.keep();
+        // An upright item faces the camera: drawn again each frame.
+        if !turns {
+            draw.keep();
+        }
     }
-}
-
-/// `DepotRenderer.renderItem` of one item at rest (`renderUpright`): a block item standing at
-/// half size, a flat one lying at half size.
-fn depot_item(
-    draw: &mut dyn crate::platform::BlockEntityDrawContext,
-    s: &ItemStack,
-    block_item: bool,
-) {
-    draw.push();
-    if block_item {
-        draw.translate([0.0, 0.25 * 0.5 - 1.0 / 64.0, 0.0]);
-    } else {
-        draw.translate([0.0, 1.0 / 32.0, 0.0]);
-        draw.rotate_about([1.0, 0.0, 0.0], 90.0, [0.0; 3]);
-    }
-    draw.scale([0.5; 3]);
-    draw.item(s, ItemDisplayContext::Fixed, None, 0);
-    draw.pop();
 }
 
 /// `FilteringRenderer` on the price tag's box (`TableClothFilterSlot.rotate`: turned to the
@@ -1817,6 +1881,8 @@ thread_local! {
 pub(super) fn tick(host: &dyn ClientHost) {
     if !host.is_paused() {
         GUI_TICKS.with(|t| t.set(t.get().wrapping_add(1)));
+        let now = GUI_TICKS.get();
+        DRAWN.with_borrow_mut(|m| m.retain(|_, d| now.wrapping_sub(d.tick) < DRAWN_FOR));
     }
 }
 

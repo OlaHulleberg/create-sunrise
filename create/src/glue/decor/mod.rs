@@ -384,10 +384,16 @@ impl Subsystem for Decor {
         brackets::register(r);
         placard::register(r);
         hatch::register(r);
-        // `ClipboardBlockEntity` and `CreativeCrateBlockEntity`: only their saved fields.
+        // `ClipboardBlockEntity` and `CreativeCrateBlockEntity`: their saved fields, and the
+        // crate's supply in its slot.
         for id in ["create:clipboard", "create:creative_crate"] {
             let kind = r.block_entity_type(id).blocks(&[id]).build();
             super::entity_data::attach(r, &kind);
+            if id == "create:creative_crate"
+                && let Err(e) = r.block_entity_part(&kind, crates::CrateDraw)
+            {
+                crate::create_log!("[create] the creative crate's part was refused: {e:?}");
+            }
         }
         doors::register(r);
         crates::register(r);

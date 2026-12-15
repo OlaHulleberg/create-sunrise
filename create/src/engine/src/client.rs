@@ -447,8 +447,8 @@ pub fn draws_from_source(
                 ]
             })
             .unwrap_or_default(),
-        // MechanicalMixerRenderer: the cog turns with the mixer, the head at half its speed
-        // while idle; the pole doesn't turn.
+        // MechanicalMixerRenderer: the cog turns with the mixer, and the head while idle
+        // (`basin::head_speed` while it mixes); the pole doesn't turn.
         Block::MechanicalMixer => vec![
             own(Axis::Y, Model::ShaftlessCog),
             Draw {
@@ -462,7 +462,7 @@ pub fn draws_from_source(
                 slot: 2,
                 model: Model::MixerHead,
                 axis: Axis::Y,
-                rpm: speeds[0] / 2.0,
+                rpm: speeds[0],
                 phase: 0.0,
             },
         ],
@@ -487,8 +487,11 @@ pub fn draws_from_source(
             .unwrap_or_default(),
         // DeployerVisual: a shaft on its rotation axis (its pole and hand are the glue's), and
         // GantryCarriageRenderer's (`getRenderedBlockState`: a shaft on its rotation axis; its
-        // cogs are the glue's).
-        Block::Deployer | Block::GantryCarriage => s
+        // cogs are the glue's). MechanicalPistonRenderer: the same shaft through the piston.
+        Block::Deployer
+        | Block::GantryCarriage
+        | Block::MechanicalPiston
+        | Block::StickyMechanicalPiston => s
             .facing
             .map(|f| {
                 let a = crate::parts::directional_axis(f, s.along_first);
@@ -589,7 +592,7 @@ pub fn draws_from_source(
                 vec![own(a, Model::Shaft(a))]
             })
             .unwrap_or_default(),
-        // WaterWheelVisual: the wheel, turning on its axis.
+        // WaterWheelVisual: the wheel, turned to its axis (not its facing) and turning on it.
         // WaterWheelRenderer (large): the block's own model turning on its axis.
         // KineticBlockEntityRenderer: the turntable's own model on y.
         Block::LargeWaterWheel => s.axis.map(|a| vec![own(a, Model::Own)]).unwrap_or_default(),
@@ -613,7 +616,10 @@ pub fn draws_from_source(
             .unwrap_or_default(),
         Block::WaterWheel => s
             .facing
-            .map(|f| vec![own(f.axis(), Model::WaterWheel(f))])
+            .map(|f| {
+                let a = f.axis();
+                vec![own(a, Model::WaterWheel(Dir::from_axis(a, true)))]
+            })
             .unwrap_or_default(),
         // HandCrankVisual: its base and shaft stub into the block it hangs from, and the handle
         // facing away from it, both turning with the crank.
@@ -765,6 +771,54 @@ mod tests {
             11.25
         );
         assert_eq!(rotation_offset(Block::Cogwheel, Axis::Z, [-1, 0, 5]), 0.0);
+    }
+
+    #[test]
+    fn a_piston_shows_a_shaft_across_its_facing() {
+        for block in [Block::MechanicalPiston, Block::StickyMechanicalPiston] {
+            for f in Dir::ALL {
+                for along_first in [false, true] {
+                    let s = StateInfo {
+                        facing: Some(f),
+                        along_first,
+                        ..StateInfo::default()
+                    };
+                    let d = draws(block, &s, [0; 3], [32.0, 0.0]);
+                    let axis = crate::parts::directional_axis(f, along_first);
+                    assert_eq!(d.len(), 1, "{block:?} {f:?}");
+                    assert_eq!((d[0].model, d[0].rpm), (Model::Shaft(axis), 32.0));
+                    assert_ne!(axis, f.axis());
+                }
+            }
+        }
+    }
+
+    /// `MixerVisual`: the head turns at the mixer's own speed while idle (twice
+    /// `getRenderedHeadRotationSpeed`), and `basin::head_speed` times it while it mixes.
+    #[test]
+    fn a_mixer_head_turns_at_the_mixer_s_speed() {
+        let d = draws(
+            Block::MechanicalMixer,
+            &StateInfo::default(),
+            [0; 3],
+            [32.0, 0.0],
+        );
+        let head = d.iter().find(|d| d.model == Model::MixerHead).unwrap();
+        assert_eq!(head.rpm, 32.0);
+        assert_eq!(head.rpm * crate::basin::head_speed(true, 17), 128.0);
+    }
+
+    #[test]
+    fn a_water_wheel_is_turned_to_its_axis_only() {
+        for f in Dir::ALL {
+            let s = StateInfo {
+                facing: Some(f),
+                ..StateInfo::default()
+            };
+            let d = draws(Block::WaterWheel, &s, [0; 3], [8.0, 0.0]);
+            let shown = Dir::from_axis(f.axis(), true);
+            assert_eq!(d[0].model, Model::WaterWheel(shown), "{f:?}");
+        }
     }
 
     #[test]

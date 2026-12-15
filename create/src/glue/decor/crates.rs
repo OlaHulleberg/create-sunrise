@@ -1,13 +1,17 @@
 //! The creative crate as an inventory (`BottomlessItemHandler`): it gives its supply, a stack at a
-//! time, as often as asked, and takes whatever it is given, which is gone.
+//! time, as often as asked, and takes whatever it is given, which is gone. Its supply is drawn in
+//! its slot (`FilteringRenderer`).
 
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{crate_supply, stack_of};
+use crate::glue::logistics::FILTER_SHOWN;
+use crate::glue::logistics::client::draw_filter_boxes;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockSide, ITEMS, ItemResource, Overanswered, Registrar, ResourceHandler, ServerHost,
-    TransactionContext, TransactionError,
+    BlockEntityPart, BlockEntityUpdateTagEvent, BlockPart, BlockSide, ClientHost, Compound, ITEMS,
+    ItemResource, Overanswered, Registrar, ResourceHandler, ServerHost, TransactionContext,
+    TransactionError,
 };
 use create_engine::Block;
 use create_engine::decor;
@@ -20,6 +24,35 @@ pub(super) fn register(r: &mut dyn Registrar) {
             offer.offer(|| Box::new(Bottomless(at)) as Box<dyn ResourceHandler<ItemResource>>);
         },
     );
+}
+
+/// The crate's block entity on its clients: its supply, shown in its slot.
+pub(super) struct CrateDraw;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for CrateDraw {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for CrateDraw {
+    fn block_entity_update_tag(
+        &self,
+        event: &mut BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<Compound> {
+        let supply = event.entity.nbt().get(&FILTER_SHOWN.into())?.clone();
+        Some(Compound::from([(FILTER_SHOWN.into(), supply)]))
+    }
+
+    fn block_entity_submit(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
+    ) {
+        let event = &mut crate::glue::Submit::of(event);
+        let info = create_engine::parts::StateInfo::default();
+        let nbt = event.entity.nbt();
+        draw_filter_boxes(event.draw, host, Block::CreativeCrate, &info, nbt, 0.0);
+        event.draw.keep();
+    }
 }
 
 struct Bottomless(BlockSide);

@@ -297,6 +297,7 @@ fn set_filter(
                     None => d.observer_filters.remove(&pos),
                 }
             });
+            crate::glue::logistics::show_held_filter(lv, pos);
             persist::mark_pos_unsaved(dim, pos);
             true
         }

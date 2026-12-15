@@ -6,7 +6,7 @@ use super::super::states;
 use super::client::fluid_box;
 use super::{SPOUT_START, TANK};
 use crate::platform::{BlockEntityDrawContext, Compound, Tag};
-use create_engine::spout::FILLING_TIME;
+use create_engine::spout::{FILLING_TIME, stream_radius};
 use create_engine::tank::Codes;
 
 /// The game time the spout's cycle started, while it runs.
@@ -51,7 +51,7 @@ pub(super) fn draw(draw: &mut dyn BlockEntityDrawContext, nbt: &Compound) {
         0.0
     };
     if let (Some((fluid, amount, _)), Some(_)) = (tank, pt) {
-        let r = radius.abs() / 32.0;
+        let r = stream_radius(pt.unwrap_or(0.0));
         if r > 0.0 {
             fluid_box(
                 draw,

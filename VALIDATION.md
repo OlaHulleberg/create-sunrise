@@ -66,6 +66,45 @@ as before. An addon's drain that changes a property as its item leaves no longer
 only). Not run on a dedicated server.
 
 `cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
+## Placed blocks drawn wrong (#922, branch `fix/block-drawing`), in game on Dev `814d486`
+
+Creative, 2026-12-14, the same scene before and after, by screenshot.
+
+| What | Seen |
+|---|---|
+| Shafts of both pistons, all 6 facings and both shaft axes; riding a bearing | Drawn |
+| Filters on content observer and threshold switch (4 facings, wall, floor, ceiling), roller and contraption controls (4 facings), track observer, creative crate | Drawn. Roller, controls and track observer set and cleared by clicking; content observer, controls and crate also riding a bearing |
+| A save without the new `FilterShown` key (removed by command, server restarted) | Roller, controls and track observer get it on load |
+| Table cloth and shop items, 1 and 4, 4 facings | Stand up and face the camera; blocks lie square |
+| Schedule on a station, laid and taken | Shown, gone |
+| Blaze burner under a creative fluid tank | Bars as under a fluid tank |
+| Hose pulley let down at 16 rpm | Hose joins pulley and nozzle |
+| Item drain emptying a water bucket | Stream |
+| Plain and smart chute under a fan pulling items up | The item shows on its way up. At rest in a smart chute it is hidden, as in Create |
+| Toolbox opened by one player, watched by another | Lid and drawers open and shut |
+
+On a dedicated server with two clients: all rows but the burner and the hose pulley, which were in single player only.
+
+Not told apart by eye: the mixer head's speeds and the small water wheel's turn (unit tests only). Not tried: a package
+in a chute, a clipboard pasting a filter, the filter of a roller riding a structure. Not done: the brackets between
+girders and their neighbours.
+
+After review, 2026-12-15, in single player and on a dedicated server with one client, by screenshot and `data get`:
+
+| What | Seen |
+|---|---|
+| Roller, contraption controls and track observer with and without a filter, copied by `/clone` and by a saved structure (`/place template`) | The copies show none, as they hold none; the placed ones still show theirs |
+| Roller and controls placed from an item with the block entity's data; `/data merge` of a shown filter on a roller (single player, an earlier build of the branch) | Show none. The track observer's placement failed, so it was not seen this way |
+| Creative crate and content observer riding bearings in a world saved by main | Show their filters |
+| Plain and smart chute under a fan pulling up | The item shows on its way up |
+| Toolbox replaced while open, then opened and closed (single player) | The new one starts shut, opens and shuts |
+
+Server tick with 400 plain chutes holding stacks over full barrels, a world built on main `6fbc0fe0`, 4 alternating runs
+of each build with 4 readings each: median P50 13.7 ms here (13.5-14.1), 13.75 ms on main (13.5-15.2); 1.8 ms on both without the
+chutes. A chute whose stack waits under a fan pulling up still reads its data each tick, as its item is shown.
+
+Not tried after review: the creative pick-block key itself, a structure block's own load, a toolbox across dimensions.
+No test covers the cloth's use of the turn to the camera, only the turn's angle.
 
 ## Structures say why they won't start, and sound as they start and stop (#886, branch `fix/structure-messages`), in game on Dev `814d486`
 

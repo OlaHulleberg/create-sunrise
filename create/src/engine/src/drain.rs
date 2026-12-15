@@ -163,6 +163,16 @@ pub fn tick(d: &mut Drain, recipes: &[(String, Emptying)]) -> Tick {
     Tick::Idle
 }
 
+/// The fluid running out of the held item and how many ticks of its cycle are left, while the
+/// cycle counts down to the item's change (`ItemDrainRenderer`).
+pub fn running_out(d: &Drain, recipes: &[(String, Emptying)]) -> Option<(Fluid, i32)> {
+    let held = d.held.as_ref()?;
+    if !(6..FILLING_TIME).contains(&d.processing) {
+        return None;
+    }
+    Some((contents(&held.item, recipes)?.fluid, d.processing))
+}
+
 /// Drained by a pump: up to `amount`.
 pub fn drain(d: &mut Drain, amount: u32) -> Option<(Fluid, u32)> {
     crate::fluid_handler::drain_tank(&mut d.fluid, None, amount)
@@ -178,6 +188,25 @@ pub fn moving(d: &Drain) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_runs_while_the_cycle_counts_down_and_not_while_it_waits() {
+        let mut d = Drain::default();
+        assert_eq!(insert(&mut d, "minecraft:water_bucket", 1, Dir::Up, &[]), 1);
+        d.processing = FILLING_TIME;
+        assert_eq!(running_out(&d, &[]), None);
+        tick(&mut d, &[]);
+        assert_eq!(running_out(&d, &[]), Some((Fluid::Water, FILLING_TIME - 1)));
+        // No room: the cycle starts over, tick after tick.
+        d.fluid = Some((Fluid::Lava, 1));
+        tick(&mut d, &[]);
+        assert_eq!(running_out(&d, &[]), None);
+        d.fluid = None;
+        while d.processing > 5 {
+            tick(&mut d, &[]);
+        }
+        assert_eq!(running_out(&d, &[]), None);
+    }
 
     fn run(d: &mut Drain, recipes: &[(String, Emptying)], ticks: usize) -> Vec<Tick> {
         (0..ticks)
