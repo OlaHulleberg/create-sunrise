@@ -2216,23 +2216,16 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
         }
     }
     for (p, state) in dropped {
-        if let Some(item) = crate::glue::contraptions::unnum(state).and_then(|s| lv.dropped_item(s))
-        {
-            drops.push((p, ItemStack::of(item)));
+        if let Some(state) = crate::glue::contraptions::unnum(state) {
+            let items = lv.dropped_items(p, state);
+            drops.extend(items.into_iter().map(|stack| (p, stack)));
         }
     }
-    // A later write's neighbour update can replace a cell placed before it: its item drops too.
+    // A block that landed can stand as another by now (a shaft at a steam engine), or have been
+    // broken by the next one, which dropped it: only what it held is left to drop here.
     placed.retain(|&p, expected| {
-        if lv
-            .block_state(p)
+        lv.block_state(p)
             .is_some_and(|s| s.block() == expected.block())
-        {
-            return true;
-        }
-        if let Some(item) = lv.dropped_item(*expected) {
-            drops.push((p, ItemStack::of(item)));
-        }
-        false
     });
     drops.extend(actors::release_cart_held(lv, key, place, |p| {
         placed.contains_key(&p)
@@ -4190,42 +4183,82 @@ mod tests {
             .expect("the lost cells' items must wait as pending drops")
     }
 
+    /// The ids and counts of the drops `put_back` left waiting on the rider.
+    fn pending_items(s: &mut TestServer, rider: EntityRef) -> Vec<(String, i32)> {
+        let drops = pending_drops(s, rider);
+        let text = |d: &PendingDrop| match get(&d.stack, "id") {
+            Some(Tag::String(id)) => id.to_string_lossy(),
+            other => panic!("{other:?}"),
+        };
+        let count = |d: &PendingDrop| match get(&d.stack, "count") {
+            Some(Tag::Int(n)) => *n,
+            other => panic!("{other:?}"),
+        };
+        drops.iter().map(|d| (text(d), count(d))).collect()
+    }
+
+    /// A block an update turned into another, or broke (the game drops it), leaves only what it
+    /// held to drop.
     #[test]
-    fn put_back_drops_the_item_of_a_cell_whose_write_landed_as_another_block() {
+    fn put_back_drops_only_the_contents_of_a_cell_that_stands_as_another_block() {
         isolated_assembly(
-            "glue::trains::carts::tests::put_back_drops_the_item_of_a_cell_whose_write_landed_as_another_block",
+            "glue::trains::carts::tests::put_back_drops_only_the_contents_of_a_cell_that_stands_as_another_block",
             || {
-                let (mut s, world) =
-                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                riding(STONE, |s, nc, rider| {
+                    let cell = [0, 65, 0];
+                    let on = payload(s, rider).expect("the contraption rides the cart");
+                    let emerald = s.stack_of("create:goggles", 1).item();
+                    let stone_block = s.state(STONE).block();
+                    s.block_items.push((stone_block, emerald));
+                    let barrel = s.state(BARREL);
+                    s.replaces.push((cell, cell, barrel));
+                    put_back(&mut s.level(), rider, nc.pos, (*on).clone());
+                    assert_eq!(s.blocks[&cell], barrel);
+                    assert_eq!(
+                        pending_items(s, rider),
+                        [("minecraft:diamond".to_owned(), 3)]
+                    );
+                });
+            },
+        );
+    }
+
+    /// `ShaftBlock.pickCorrectShaftType`: a shaft that lands powered at an engine, or that an
+    /// engine landing after it powers, is there and drops nothing.
+    #[test]
+    fn a_shaft_landing_at_an_engine_drops_nothing() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_shaft_landing_at_an_engine_drops_nothing",
+            || {
+                const SHAFT: &str = crate::glue::trains::test_server::SHAFT_X;
+                const ENGINE: &str =
+                    "create:steam_engine[face=wall,facing=south,waterlogged=false]";
+                const POWERED: &str = "create:powered_shaft[axis=x,waterlogged=false]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[[0.5, 64.0, 0.5]],
+                    &[(ENGINE, 0), (POWERED, 0)],
+                    register_attachments,
+                );
                 let nc = cart(&s, 0);
                 let cell = [0, 65, 0];
                 s.place(ASSEMBLER_POS, ASSEMBLER);
-                s.place(cell, STONE);
-                let diamond = s
-                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
-                    .unwrap();
-                let stone_block = s.state(STONE).block();
-                s.block_items.push((stone_block, diamond));
+                s.place(cell, SHAFT);
+                let item = s.stack_of("create:shaft", 1).item();
+                for name in [SHAFT, POWERED] {
+                    let block = s.state(name).block();
+                    s.block_items.push((block, item));
+                }
                 with_test_world(world, || {
                     assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
                     let rider = s.rider.expect("assembly must spawn a rider");
                     let on = payload(&mut s, rider).expect("the contraption rides the cart");
                     assert_eq!(s.blocks[&cell], s.state(AIR));
-                    // The write succeeds, but its neighbour update leaves a barrel standing.
-                    let barrel = s.state(BARREL);
-                    s.replaces.push((cell, cell, barrel));
+                    let engine = s.state(ENGINE);
+                    assert!(s.level().set_state([0, 65, -2], engine, update_all()));
                     put_back(&mut s.level(), rider, nc.pos, (*on).clone());
-                    assert_eq!(s.blocks[&cell], barrel);
-                    assert!(s.removed.is_empty());
-                    let drops = pending_drops(&mut s, rider);
-                    let [drop] = drops.as_slice() else {
-                        panic!("the stone's item must not be lost: {drops:?}");
-                    };
-                    assert_eq!(drop.pos, cell);
-                    assert_eq!(
-                        get(&drop.stack, "id"),
-                        Some(&Tag::String("minecraft:diamond".into()))
-                    );
+                    assert_eq!(s.blocks[&cell], s.state(POWERED));
+                    assert_eq!(s.removed, [(rider, RemovalReason::Discarded)]);
+                    assert!(s.dropped.is_empty() && s.dropped_items.is_empty());
                 });
             },
         );
@@ -4251,8 +4284,7 @@ mod tests {
                     assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
                     let rider = s.rider.expect("assembly must spawn a rider");
                     let on = payload(&mut s, rider).expect("the contraption rides the cart");
-                    let barrel = s.state(BARREL);
-                    s.replaces.push((cell, cell, barrel));
+                    s.refuse.insert(cell);
                     put_back(&mut s.level(), rider, nc.pos, (*on).clone());
                     let drops = pending_drops(&mut s, rider);
                     let ids: Vec<_> = drops.iter().map(|d| get(&d.stack, "id")).collect();
@@ -4290,50 +4322,6 @@ mod tests {
                             .any(|(_, b)| *b == super::super::car_id(shaft))
                     );
                     assert_eq!(s.blocks[&cell], shaft);
-                });
-            },
-        );
-    }
-
-    #[test]
-    fn put_back_drops_the_item_of_a_placed_cell_a_later_write_replaced() {
-        isolated_assembly(
-            "glue::trains::carts::tests::put_back_drops_the_item_of_a_placed_cell_a_later_write_replaced",
-            || {
-                let (mut s, mut world) =
-                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
-                let nc = cart(&s, 0);
-                let cells = [[0, 65, 0], [0, 66, 0]];
-                s.place(ASSEMBLER_POS, ASSEMBLER);
-                for cell in cells {
-                    s.place(cell, STONE);
-                }
-                world.dims[0].glue.push(Glue::span(cells[0], cells[1]));
-                let diamond = s
-                    .item_key(&Identifier::parse("minecraft:diamond").unwrap())
-                    .unwrap();
-                let stone_block = s.state(STONE).block();
-                s.block_items.push((stone_block, diamond));
-                with_test_world(world, || {
-                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
-                    let rider = s.rider.expect("assembly must spawn a rider");
-                    let on = payload(&mut s, rider).expect("the contraption rides the cart");
-                    // Whichever cell is written second replaces the one written first.
-                    let barrel = s.state(BARREL);
-                    s.replaces.push((cells[0], cells[1], barrel));
-                    s.replaces.push((cells[1], cells[0], barrel));
-                    put_back(&mut s.level(), rider, nc.pos, (*on).clone());
-                    let drops = pending_drops(&mut s, rider);
-                    let [drop] = drops.as_slice() else {
-                        panic!("the replaced cell's item must not be lost: {drops:?}");
-                    };
-                    let kept = if drop.pos == cells[0] {
-                        cells[1]
-                    } else {
-                        cells[0]
-                    };
-                    assert_eq!(s.blocks[&drop.pos], barrel);
-                    assert_eq!(s.blocks[&kept], s.state(STONE));
                 });
             },
         );
@@ -5005,9 +4993,8 @@ mod tests {
                     assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
                     let rider = s.rider.expect("assembly must spawn a rider");
                     let on = payload(&mut s, rider).expect("the contraption rides the cart");
-                    // The stone's cell is taken by a barrel, so its item has to drop.
-                    let barrel = s.state(BARREL);
-                    s.replaces.push((cell, cell, barrel));
+                    // The stone can't go back, so its item has to drop.
+                    s.refuse.insert(cell);
                     // Without its attachment keys the rider cannot keep the drops.
                     *KEYS.write().unwrap() = None;
                     put_back(&mut s.level(), rider, nc.pos, (*on).clone());

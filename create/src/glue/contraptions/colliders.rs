@@ -41,8 +41,9 @@ pub const GANTRY: &str = "create:gantry_contraption";
 pub const CARRIAGE: &str = "create:carriage_contraption";
 
 /// The stand-ins' kinds, each with its tracking range in chunks and its update interval
-/// (`AllEntityTypes.contraption`).
-const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 40), (CARRIAGE, 15, 3)];
+/// (`AllEntityTypes.contraption`). A gantry's is every tick and not Create's 40: a client too far from
+/// the shaft it started on to draw it stands on it by its entity alone.
+const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 1), (CARRIAGE, 15, 3)];
 
 /// Whether clients who have turn `told.0` of a stand-in of `kind` since tick `told.1` are told of
 /// `turn` at tick `now`.
@@ -795,7 +796,7 @@ mod tests {
     #[test]
     fn clients_hear_of_a_stand_ins_turn_at_its_update_interval_and_of_its_last_one() {
         let turn = |tick: i64| [0.0, tick.min(100) as f32, 0.0, 1.0];
-        for (kind, heard) in [(CARRIAGE, 34), (STATIONARY, 3), (GANTRY, 3)] {
+        for (kind, heard) in [(CARRIAGE, 34), (STATIONARY, 3), (GANTRY, 100)] {
             let (mut told, mut times) = ((turn(0), 0), 0);
             for now in 1..=200 {
                 if turn_due(kind, told, turn(now), now) {

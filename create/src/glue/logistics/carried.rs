@@ -121,15 +121,22 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
     });
 }
 
-/// The filter item a block that could not go back leaves, as a broken one does
-/// (`FilteringBehaviour.destroy`); Create loses it there.
+/// The filter items a block that could not go back leaves, a brass tunnel's from each side, as a
+/// broken one does (`FilteringBehaviour.destroy`); Create loses them there. What a tunnel was
+/// distributing drops with its block entity's slots.
 pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
     let host = &*lv.host;
-    data.get(&FILTER.into())
-        .and_then(|t| filters::filter_from_nbt(host, t))
+    let slot = data
+        .get(&FILTER.into())
+        .and_then(|t| filters::filter_from_nbt(host, t));
+    let sides = match data.get(&SIDES.into()) {
+        Some(Tag::Compound(c)) => tunnel_filters_from_nbt(host, c),
+        _ => Vec::new(),
+    };
+    slot.into_iter()
+        .chain(sides.into_iter().map(|(_, f)| f))
         .filter(create_engine::filter::Filter::is_filter_item)
-        .and_then(|f| filters::filter_stack(host, &f))
-        .into_iter()
+        .filter_map(|f| filters::filter_stack(host, &f))
         .collect()
 }
 
