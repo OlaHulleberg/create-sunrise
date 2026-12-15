@@ -89,6 +89,23 @@ Not told apart by eye: the mixer head's speeds and the small water wheel's turn 
 in a chute, a clipboard pasting a filter, the filter of a roller riding a structure. Not done: the brackets between
 girders and their neighbours.
 
+After review, 2026-12-15, in single player and on a dedicated server with one client, by screenshot and `data get`:
+
+| What | Seen |
+|---|---|
+| Roller, contraption controls and track observer with and without a filter, copied by `/clone` and by a saved structure (`/place template`) | The copies show none, as they hold none; the placed ones still show theirs |
+| Roller and controls placed from an item with the block entity's data; `/data merge` of a shown filter on a roller (single player, an earlier build of the branch) | Show none. The track observer's placement failed, so it was not seen this way |
+| Creative crate and content observer riding bearings in a world saved by main | Show their filters |
+| Plain and smart chute under a fan pulling up | The item shows on its way up |
+| Toolbox replaced while open, then opened and closed (single player) | The new one starts shut, opens and shuts |
+
+Server tick with 400 plain chutes holding stacks over full barrels, a world built on main `6fbc0fe0`, 4 alternating runs
+of each build with 4 readings each: median P50 13.7 ms here (13.5-14.1), 13.75 ms on main (13.5-15.2); 1.8 ms on both without the
+chutes. A chute whose stack waits under a fan pulling up still reads its data each tick, as its item is shown.
+
+Not tried after review: the creative pick-block key itself, a structure block's own load, a toolbox across dimensions.
+No test covers the cloth's use of the turn to the camera, only the turn's angle.
+
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
 `create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's
