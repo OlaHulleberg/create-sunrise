@@ -325,7 +325,7 @@ fn point_kind(
 ) -> Option<Kind> {
     if matches!(
         block,
-        Block::Belt | Block::Depot | Block::Deployer | Block::MechanicalSaw
+        Block::Belt | Block::Depot | Block::Deployer | Block::MechanicalSaw | Block::BlazeBurner
     ) && super::super::states::aliased(state()?).is_some()
     {
         return None;
