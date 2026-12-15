@@ -273,7 +273,7 @@ API, and remove it once the API has it and the port uses it.
   items, and so did one copper chest where another is set). A structure landing on a block of its own kind does that. The port drops what is in the old one's slots or, for the game's own blocks, its saved
   data (`contraptions/landed_on.rs`). Still lost: a furnace's stored experience, and what another mod's block entity
   without slots would drop. Create uses: `world.destroyBlock` before `world.setBlock`
-  ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)).
+  ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
 - **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
   mod's `block_entity_save_additional` adds (Dev `814d486`, seen on a dedicated server: a factory gauge placed by hand,
   whose `/data` shows its panels, was cloned without them). Every block entity field the port saves goes through that
