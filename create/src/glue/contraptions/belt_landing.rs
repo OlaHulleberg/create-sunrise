@@ -408,7 +408,7 @@ isolated!(
     }
 );
 
-// `Block.dropResources` of the four blocks Create gives no item: the item their loot gives.
+// `Block.dropResources` of the blocks Create gives no item: the item their loot gives.
 #[test]
 fn a_block_create_gives_no_item_drops_its_loot() {
     isolated_assembly(
@@ -424,6 +424,10 @@ fn a_block_create_gives_no_item_drops_its_loot() {
                     "create:railway_casing",
                 ),
                 (
+                    "create:lectern_controller[facing=north,has_book=true,powered=false]",
+                    "minecraft:lectern",
+                ),
+                (
                     "create:lit_blaze_burner[flame_type=regular]",
                     "create:empty_blaze_burner",
                 ),
@@ -437,6 +441,7 @@ fn a_block_create_gives_no_item_drops_its_loot() {
                 "create:railway_casing",
                 "create:empty_blaze_burner",
                 "create:piston_extension_pole",
+                "minecraft:lectern",
             ];
             let (mut s, world) = TestServer::with_create(&extra, &items);
             with_test_world(world, || {

@@ -195,6 +195,34 @@ fn a_sneaking_wrench_hands_the_chains_over() {
 }
 
 #[test]
+fn a_sneaking_wrench_shows_the_chains_break_once() {
+    isolated_assembly(
+        "glue::packages::chain_tests::a_sneaking_wrench_shows_the_chains_break_once",
+        || {
+            let chain = "minecraft:iron_chain[axis=y,waterlogged=false]";
+            let (mut s, world) =
+                TestServer::with_create(&[(CREATE, 0), (chain, 0)], &["minecraft:iron_chain"]);
+            with_test_world(world, || {
+                let s = &mut s;
+                note_level(s.level().level, 0);
+                s.join(PLAYER);
+                chained(s);
+                s.particles.clear();
+                sneak_wrench(s, A, GameMode::Survival);
+                let want: usize = [[20, 0, 0], [0, 0, 10]]
+                    .into_iter()
+                    .map(chain::destroy_particles)
+                    .sum();
+                assert_eq!(s.particles.len(), want);
+                write(s, A, AIR, BROKEN);
+                tick(s);
+                assert_eq!(s.particles.len(), want);
+            });
+        },
+    );
+}
+
+#[test]
 fn a_command_clears_a_conveyor_with_what_it_holds() {
     each_kind(
         "a_command_clears_a_conveyor_with_what_it_holds",

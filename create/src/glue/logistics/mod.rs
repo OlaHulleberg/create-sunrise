@@ -219,6 +219,14 @@ impl Subsystem for Logistics {
         carried::carry_in(lv, pos, block, data);
     }
 
+    fn carry_drops(
+        &self,
+        lv: &ServerLevel<'_>,
+        data: &Compound,
+    ) -> Vec<crate::platform::ItemStack> {
+        carried::carry_drops(lv, data)
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         register_belt_drops(r);
         for (block, slots) in CONTAINERS {

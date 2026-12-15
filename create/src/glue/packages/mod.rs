@@ -516,8 +516,10 @@ impl Subsystem for Packages {
         if block == Block::ChainConveyor && sneaking {
             carried::settle(lv, Some(pos));
             load_far_ends(lv, pos);
+            let reversed = chain_reversed(lv.dim, pos);
             for k in connections(lv.dim, pos) {
                 if chain_command(lv, pos, add(pos, k), false).starts_with("unchained ") {
+                    chain_break_effect(lv, pos, k, reversed);
                     chains_back(lv.host, player, k);
                 }
             }
@@ -1170,8 +1172,7 @@ fn block_moved(
             let connected = connections(dim, pos);
             let joined: Vec<[i32; 3]> = connected.iter().map(|k| add(pos, *k)).collect();
             // `ChainConveyorBlockEntity.remove` on the client: chain particles along each chain.
-            let reversed =
-                with(dim, |pk| pk.chains.conveyors.get(&pos).map(|c| c.reversed)).unwrap_or(false);
+            let reversed = chain_reversed(dim, pos);
             for k in connected {
                 chain_break_effect(lv, pos, k, reversed);
             }
@@ -1270,6 +1271,13 @@ fn connections(dim: usize, pos: [i32; 3]) -> Vec<[i32; 3]> {
     with(dim, |pk| {
         let c = pk.chains.conveyors.get(&pos);
         c.map_or_else(Vec::new, |c| c.connections.clone())
+    })
+}
+
+fn chain_reversed(dim: usize, pos: [i32; 3]) -> bool {
+    with(dim, |pk| {
+        let c = pk.chains.conveyors.get(&pos);
+        c.is_some_and(|c| c.reversed)
     })
 }
 
