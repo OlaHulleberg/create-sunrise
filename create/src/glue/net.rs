@@ -11,8 +11,8 @@
 
 use super::subsystem::Subsystem;
 use crate::platform::{
-    ClientHost, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError, PayloadId,
-    PayloadSendError, PlayerRef, Registrar, ServerHost, Text,
+    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError,
+    PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost, Text,
     wire::{Reader, Writer},
 };
 use std::cell::RefCell;
@@ -23,7 +23,7 @@ use std::sync::Arc;
 pub const PAYLOAD: &str = "create:net";
 
 /// Its schema version: bump when a message's layout changes.
-const VERSION: &str = "2";
+const VERSION: &str = "3";
 
 /// The largest message body.
 const MAX_BODY: usize = 1 << 20;
@@ -90,8 +90,14 @@ impl IPayloadHandler for FromClient {
     }
 }
 
-/// The client's receiver.
+/// The client's receiver. The game runs one main-thread payload handler a frame and keeps every
+/// packet behind it waiting, so a client that draws fewer frames a second than it is sent messages
+/// falls behind until it times out (#1007). Work handed over from the network thread runs on the main
+/// thread too, at the message's place among the other packets, as much a frame as has come.
 struct FromServer(&'static [&'static dyn Subsystem]);
+
+/// A message from the server on its way to the main thread.
+struct Arrived(&'static [&'static dyn Subsystem], PayloadBytes);
 
 impl IPayloadHandler for FromServer {
     fn handle(
@@ -99,14 +105,16 @@ impl IPayloadHandler for FromServer {
         payload: PayloadBytes,
         cx: &mut dyn IPayloadContext,
     ) -> Result<(), PayloadHandleError> {
-        let Some((channel, data)) = decode(&payload.0) else {
-            return Err(PayloadHandleError::Failed(
-                "malformed create:net message".into(),
-            ));
-        };
-        let host = cx
-            .client_host()
-            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))?;
+        cx.enqueue_work(Arc::new(Arrived(self.0, payload)))
+            .map(|_| ())
+            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))
+    }
+}
+
+impl PayloadWork for Arrived {
+    fn run(&self, cx: &mut dyn IPayloadContext) -> Result<(), String> {
+        let (channel, data) = decode(&self.1.0).ok_or("malformed create:net message")?;
+        let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
         for s in self.0 {
             if s.server_message(host, &channel, &data) {
                 break;
@@ -121,7 +129,12 @@ pub fn register(r: &mut dyn Registrar, systems: &'static [&'static dyn Subsystem
     r.payload_handlers().registrar(VERSION).play_bidirectional(
         id(),
         Arc::new(FromClient(systems)),
-        Some(Arc::new(FromServer(systems))),
+        None,
+    );
+    r.client_payload_handlers().register_on(
+        &id(),
+        HandlerThread::Network,
+        Arc::new(FromServer(systems)),
     );
 }
 
