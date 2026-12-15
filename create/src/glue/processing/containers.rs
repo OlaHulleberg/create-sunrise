@@ -7,6 +7,7 @@
 //! The slots are on the blocks' block entities: the `create:kinetic` type for all but the
 //! toolboxes, whose own `create:toolbox` payload also keeps the compartment kinds and UUID.
 
+use super::toolbox_lid;
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::glue::world::with_world;
@@ -46,8 +47,8 @@ pub fn register(r: &mut dyn Registrar) {
     }
 }
 
-/// `ToolboxRenderer`: a toolbox's lid in its colour and its two drawers, turned to its back, shut
-/// (the lid and drawers stay closed: the port keeps no count of players looking in).
+/// `ToolboxRenderer`: a toolbox's lid in its colour and its two drawers, turned to its back, open
+/// while a player looks in (`toolbox_lid`).
 struct ToolboxDraw;
 
 #[crate::platform::sunrise_part]
@@ -66,7 +67,22 @@ impl crate::platform::BlockEntityPart for ToolboxDraw {
     fn block_entity_on_load(&self, event: &mut crate::platform::BlockEntityOnLoadEvent<'_>) {
         if let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) {
             super::toolbelt::loaded(host, entity);
+            toolbox_lid::loaded(host, entity);
         }
+    }
+
+    fn block_entity_update_tag(
+        &self,
+        event: &mut crate::platform::BlockEntityUpdateTagEvent<'_>,
+    ) -> Option<crate::platform::Compound> {
+        toolbox_lid::update_tag(event.entity.nbt())
+    }
+
+    fn block_entity_client_tick(
+        &self,
+        event: &mut crate::platform::BlockEntityClientTickEvent<'_>,
+    ) {
+        toolbox_lid::client_tick(event);
     }
 
     fn pre_remove_side_effects(
@@ -104,21 +120,13 @@ impl crate::platform::BlockEntityPart for ToolboxDraw {
             "south" => 180.0,
             _ => 90.0,
         };
-        let draw = &mut *event.draw;
-        let part = |draw: &mut dyn crate::platform::BlockEntityDrawContext, name: &str, up: f32| {
-            if let Some(key) = states::partial(name) {
-                draw.push();
-                draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5; 3]);
-                draw.translate([0.0, up, 0.0]);
-                crate::glue::states::draw_block(&mut *draw, key, &[("facing", "up")]);
-                draw.pop();
-            }
-        };
-        part(draw, &format!("part_toolbox_lid_{colour}"), 0.0);
-        for offset in [0.0, 1.0] {
-            part(draw, "part_toolbox_drawer", offset / 8.0);
-        }
-        draw.keep();
+        toolbox_lid::draw(
+            &mut *event.draw,
+            event.pos,
+            colour,
+            turn,
+            event.entity.nbt(),
+        );
     }
 }
 

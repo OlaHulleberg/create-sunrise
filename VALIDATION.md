@@ -146,6 +146,45 @@ as before. An addon's drain that changes a property as its item leaves no longer
 only). Not run on a dedicated server.
 
 `cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
+## Placed blocks drawn wrong (#922, branch `fix/block-drawing`), in game on Dev `814d486`
+
+Creative, 2026-12-14, the same scene before and after, by screenshot.
+
+| What | Seen |
+|---|---|
+| Shafts of both pistons, all 6 facings and both shaft axes; riding a bearing | Drawn |
+| Filters on content observer and threshold switch (4 facings, wall, floor, ceiling), roller and contraption controls (4 facings), track observer, creative crate | Drawn. Roller, controls and track observer set and cleared by clicking; content observer, controls and crate also riding a bearing |
+| A save without the new `FilterShown` key (removed by command, server restarted) | Roller, controls and track observer get it on load |
+| Table cloth and shop items, 1 and 4, 4 facings | Stand up and face the camera; blocks lie square |
+| Schedule on a station, laid and taken | Shown, gone |
+| Blaze burner under a creative fluid tank | Bars as under a fluid tank |
+| Hose pulley let down at 16 rpm | Hose joins pulley and nozzle |
+| Item drain emptying a water bucket | Stream |
+| Plain and smart chute under a fan pulling items up | The item shows on its way up. At rest in a smart chute it is hidden, as in Create |
+| Toolbox opened by one player, watched by another | Lid and drawers open and shut |
+
+On a dedicated server with two clients: all rows but the burner and the hose pulley, which were in single player only.
+
+Not told apart by eye: the mixer head's speeds and the small water wheel's turn (unit tests only). Not tried: a package
+in a chute, a clipboard pasting a filter, the filter of a roller riding a structure. Not done: the brackets between
+girders and their neighbours.
+
+After review, 2026-12-15, in single player and on a dedicated server with one client, by screenshot and `data get`:
+
+| What | Seen |
+|---|---|
+| Roller, contraption controls and track observer with and without a filter, copied by `/clone` and by a saved structure (`/place template`) | The copies show none, as they hold none; the placed ones still show theirs |
+| Roller and controls placed from an item with the block entity's data; `/data merge` of a shown filter on a roller (single player, an earlier build of the branch) | Show none. The track observer's placement failed, so it was not seen this way |
+| Creative crate and content observer riding bearings in a world saved by main | Show their filters |
+| Plain and smart chute under a fan pulling up | The item shows on its way up |
+| Toolbox replaced while open, then opened and closed (single player) | The new one starts shut, opens and shuts |
+
+Server tick with 400 plain chutes holding stacks over full barrels, a world built on main `6fbc0fe0`, 4 alternating runs
+of each build with 4 readings each: median P50 13.7 ms here (13.5-14.1), 13.75 ms on main (13.5-15.2); 1.8 ms on both without the
+chutes. A chute whose stack waits under a fan pulling up still reads its data each tick, as its item is shown.
+
+Not tried after review: the creative pick-block key itself, a structure block's own load, a toolbox across dimensions.
+No test covers the cloth's use of the turn to the camera, only the turn's angle.
 
 ## Structures say why they won't start, and sound as they start and stop (#886, branch `fix/structure-messages`), in game on Dev `814d486`
 
@@ -170,6 +209,48 @@ world a block on (`isCollidingWithWorld` in `tryAssemble` and `assemble`): a car
 and stop about ten times a second, now with sounds. Pulleys already had the check; bearings turn and have none in
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
+
+## Addon API: belts for `acts_as` (branch `addon-api-belt`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:belt` (another mod's block as a subclass of `BeltBlock`), with
+`casing`, `facing`, `part`, `slope` and `waterlogged`. No connector item or casing registry is added: the addon
+supplies its own placement, cut collision shape and loot. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltBlock` and `BeltBlockEntity` use exact block checks in chain discovery (`AllBlocks.BELT`) | The port deliberately accepts a complete opted-in chain, aliases included, so it can move items (beyond a Java subclass) |
+| The passenger outline is the belt's own shape | Resolved through the matching Create state, not the addon's ordinal, so an alias belt keeps its outline |
+| Arm selection and `AssemblyOperatorBlockItem.operatesOn` check the original belt | An alias belt is no arm point and no operator target. A stock connector still builds Create's belt |
+| `BeltFunnelBlock.isOnValidBelt` accepts subclasses; `getShapeForPosition` checks the original belt | A funnel stays valid on an alias belt and takes the perpendicular shape (pushing or pulling) |
+| `BeltTunnelBlock.isValidPositionForPlacement` and `getTunnelState` check the original belt | Tunnel placement on an alias belt is refused and shaping ignores it |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `670dc5b7` (865 glue tests; new: an alias belt forms a powered three-segment chain, keeps its own property, and is neither an arm point nor an assembly operator's target; an alias belt keeps its outline (through the matching Create state, at a different ordinal), supports a funnel with the perpendicular shape, and refuses tunnel placement; the belt state mapping covers every combination) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1641 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its belt acting as Create's, three segments beside Create's own, a creative motor at 64 rpm
+driving each chain south into a depot, all placed by command):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Two iron ingots dropped on each belt's start | Each depot held both in slot 0; the probe's belt ran at speed 64 with its own property kept | The same |
+| Server restarted, nothing rebuilt | Not tried | Both depots kept the ingots, and the probe's belt still ran at 64 |
+
+The review's funnel case, on a cased middle segment with a funnel above it placed by command: in single player the
+funnel stayed an andesite funnel on both rows, `extracting=true` on the probe's belt (the perpendicular shape) and
+`false` on Create's, as the unit test's shapes say; on the dedicated server its block entity was present on the
+alias row after a restart (the console cannot query the state properties). Tunnel placement is an item-use hook and
+slope carrying needs a walking client player, so neither was tried in game; both are covered in code (placement
+refusal shares the shaping's own-belt rule, and the slope checks resolve through the same alias-aware segment
+lookup as the outline) and the funnel, tunnel and outline behaviour by the unit test named above, each mutation of
+which (funnel guard, tunnel guard, outline mapping) fails it.
+
+Not tried in game: slopes and sideways belts, a mixed chain, tunnel placement by item use, carrying a passenger
+up a slope, survival placement with the probe's own connector. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: depots for `acts_as` (branch `addon-api-depot`), in game on Dev `814d486`
 

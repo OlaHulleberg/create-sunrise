@@ -1207,15 +1207,36 @@ pub(crate) fn with_extras(mut carried: Carried, extras: &Carried) -> Carried {
     carried
 }
 
+/// Shows the filters of column `chunk`'s rollers, contraption controls and track observers as it
+/// loads: an older version's save has none shown.
+pub(super) fn show_filters(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+    let held: Vec<[i32; 3]> = with_world(|w| {
+        let d = &w.dims[lv.dim];
+        d.rollers
+            .keys()
+            .chain(d.controls.keys())
+            .chain(d.observer_filters.keys())
+            .filter(|p| [p[0] >> 4, p[2] >> 4] == chunk)
+            .copied()
+            .collect()
+    })
+    .unwrap_or_default();
+    for pos in held {
+        crate::glue::logistics::show_held_filter(lv, pos);
+    }
+}
+
 fn put_controls(lv: &mut ServerLevel<'_>, pos: [i32; 3], controls: actors::Controls) {
     with_world(|w| w.dims[lv.dim].controls.insert(pos, controls));
     super::actor_draw::sync_controls(lv, pos);
+    crate::glue::logistics::show_held_filter(lv, pos);
     mark_pos_unsaved(lv.dim, pos);
 }
 
-fn put_roller(dim: usize, pos: [i32; 3], settings: RollerSettings) {
-    with_world(|w| w.dims[dim].rollers.insert(pos, settings));
-    mark_pos_unsaved(dim, pos);
+fn put_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], settings: RollerSettings) {
+    with_world(|w| w.dims[lv.dim].rollers.insert(pos, settings));
+    crate::glue::logistics::show_held_filter(lv, pos);
+    mark_pos_unsaved(lv.dim, pos);
 }
 
 /// What a structure carried besides its blocks goes back where its blocks go, each offset `o`
@@ -1235,7 +1256,7 @@ pub(crate) fn release_extras(
     for (o, settings) in std::mem::take(&mut carried.rollers) {
         let p = place(o);
         if placed(p) && lv.create_block(p) == Some(Block::MechanicalRoller) {
-            put_roller(dim, p, settings);
+            put_roller(lv, p, settings);
         }
     }
     for (o, mut c) in std::mem::take(&mut carried.controls) {
@@ -1440,6 +1461,14 @@ fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
         return c;
     }
     let mut c = d.own.clone().unwrap_or_default();
+    // Its filter in its slot, which a structure taken by an older version doesn't carry.
+    if let Some(id) = d
+        .block
+        .and_then(|b| crate::glue::logistics::saved_filter(b, &c))
+    {
+        let key = crate::glue::logistics::FILTER_SHOWN;
+        c.insert(key.into(), Tag::String(id.as_str().into()));
+    }
     // The tank as it is now, not as it was taken (`FluidTankMountedStorage.afterSync`).
     if let Some(tank) = &d.tank {
         c.extend(crate::glue::fluids::tank_data(Some(tank)));
@@ -2329,7 +2358,7 @@ pub(crate) fn return_refused_settings(lv: &mut ServerLevel<'_>, settings: Refuse
         put_controls(lv, p, c);
     }
     for (p, v) in settings.rollers {
-        put_roller(lv.dim, p, v);
+        put_roller(lv, p, v);
     }
 }
 
@@ -4304,6 +4333,7 @@ pub(crate) fn set_mounted_filter(
             d.controls.entry(pos).or_default().filter = item;
         }
     });
+    crate::glue::logistics::show_held_filter(lv, pos);
     if roller {
         if let Some((state, facing)) = roller_at(lv, pos) {
             share_roller(lv, pos, state, facing);
@@ -4329,8 +4359,7 @@ fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: u32, facing: Dir
             if lv.block(p) != state {
                 break;
             }
-            with_world(|w| w.dims[dim].rollers.insert(p, v.clone()));
-            mark_pos_unsaved(dim, p);
+            put_roller(lv, p, v.clone());
         }
     }
     mark_pos_unsaved(dim, pos);
@@ -4380,7 +4409,7 @@ pub(super) fn tick_mounted(lv: &mut ServerLevel<'_>) {
             let Some(v) = with_world(|w| w.dims[dim].rollers.get(&p).cloned()).flatten() else {
                 continue;
             };
-            with_world(|w| w.dims[dim].rollers.insert(pos, v));
+            put_roller(lv, pos, v);
             share_roller(lv, pos, state, facing);
             break;
         }
@@ -5911,6 +5940,87 @@ mod tests {
             Some(&Tag::String("minecraft:sign".into()))
         );
         assert!(shown.get(&"front_text".into()).is_some());
+    }
+
+    /// An older version's save shows no filter in a roller's slot: it is shown as the column
+    /// with the roller loads.
+    #[test]
+    fn an_older_save_s_roller_shows_its_filter_as_its_column_loads() {
+        use crate::glue::deployer_clicks::{POS, place, run};
+        use crate::glue::trains::test_server::{ROLLER, TestServer};
+        use crate::glue::world::with_world;
+        run(
+            "glue::contraptions::actors::tests::an_older_save_s_roller_shows_its_filter_as_its_column_loads",
+            &[(ROLLER, 0)],
+            &[],
+            |s| {
+                place(s, POS, ROLLER);
+                s.fake.level.block_entity(POS);
+                s.entity_data.insert(POS, Compound::new());
+                let cobble = Some("minecraft:cobblestone".to_owned());
+                with_world(|w| w.dims[0].rollers.insert(POS, (cobble, Default::default())));
+                use crate::glue::subsystem::Subsystem as _;
+                let load = |s: &mut TestServer, chunk| {
+                    super::super::Contraptions.chunk_load(&mut s.level(), chunk, &Compound::new());
+                };
+                load(s, [1, 0]);
+                assert_eq!(s.entity_data[&POS].get(&FILTER_KEY.into()), None);
+                load(s, [0, 0]);
+                let shown = Tag::String("minecraft:cobblestone".into());
+                assert_eq!(s.entity_data[&POS].get(&FILTER_KEY.into()), Some(&shown));
+            },
+        );
+    }
+
+    const FILTER_KEY: &str = crate::glue::logistics::FILTER_SHOWN;
+
+    /// A crate, content observer or threshold switch taken by an older version carries no shown
+    /// filter: its clients are shown the one in its saved data.
+    #[test]
+    fn a_riding_block_shows_the_filter_in_its_saved_data() {
+        let key = crate::glue::logistics::FILTER_SHOWN;
+        let filter = Tag::compound([("id", Tag::String("minecraft:gold_ingot".into()))]);
+        for (block, own, shown) in [
+            (
+                Block::CreativeCrate,
+                ("Supply", Tag::String("minecraft:diamond".into())),
+                "minecraft:diamond",
+            ),
+            (
+                Block::ContentObserver,
+                ("Filter", filter.clone()),
+                "minecraft:gold_ingot",
+            ),
+            (
+                Block::StockpileSwitch,
+                ("Filter", filter),
+                "minecraft:gold_ingot",
+            ),
+        ] {
+            let d = BlockData::<crate::platform::ItemStack> {
+                block: Some(block),
+                own: Some(Compound::from([(own.0.into(), own.1)])),
+                ..BlockData::default()
+            };
+            let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+            assert_eq!(
+                data.get(&key.into()),
+                Some(&Tag::String(shown.into())),
+                "{block:?}"
+            );
+        }
+        let d = BlockData::<crate::platform::ItemStack> {
+            block: Some(Block::CreativeCrate),
+            ..BlockData::default()
+        };
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        assert_eq!(data.get(&key.into()), Some(&Tag::String("".into())));
+        let d = BlockData::<crate::platform::ItemStack> {
+            block: Some(Block::Depot),
+            ..BlockData::default()
+        };
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        assert_eq!(data.get(&key.into()), None);
     }
 
     #[test]

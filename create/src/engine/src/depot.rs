@@ -285,6 +285,24 @@ pub fn stack_poses(count: u32, block_item: bool, package: bool, rng: &mut JavaRa
     out
 }
 
+/// Where `DepotRenderer.renderItem` puts copy `i` of a stack it stands up (`alwaysUpright`: on a
+/// table cloth), and its scale: a flat item or a package (`upright`, turned to the camera first)
+/// 3/32 up and each copy 1/16 further back, any other block item on the cloth, copies stacked.
+pub fn standing_copy(i: u32, block_item: bool, upright: bool) -> ([f32; 3], f32) {
+    let (lift, scale) = if block_item {
+        (1.0 / 16.0, 0.755)
+    } else {
+        (0.0, 0.5)
+    };
+    let i = i as f32;
+    let at = if upright {
+        [0.0, 3.0 / 32.0 + lift, -(i + 1.0) / 16.0]
+    } else {
+        [0.0, i / 64.0 + lift, 0.0]
+    };
+    (at, scale)
+}
+
 /// The depot's top centre in its block (`translate(.5f, 15 / 16f, .5f)`).
 pub fn top_centre() -> Mat4 {
     Mat4::from_translation(Vec3::new(0.5, 15.0 / 16.0, 0.5))
@@ -484,6 +502,24 @@ pub fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_on_a_cloth_stand_up_and_blocks_sit_on_it() {
+        assert_eq!(
+            standing_copy(0, false, true),
+            ([0.0, 3.0 / 32.0, -1.0 / 16.0], 0.5)
+        );
+        assert_eq!(standing_copy(2, false, true).0[2], -3.0 / 16.0);
+        assert_eq!(
+            standing_copy(1, true, false),
+            ([0.0, 1.0 / 64.0 + 1.0 / 16.0, 0.0], 0.755)
+        );
+        // A package stands up too, at a block's size.
+        assert_eq!(
+            standing_copy(0, true, true),
+            ([0.0, 5.0 / 32.0, -1.0 / 16.0], 0.755)
+        );
+    }
 
     #[test]
     fn a_conversion_holds_its_held_output_else_its_first_and_stacks_the_rest() {

@@ -323,6 +323,11 @@ fn point_kind(
     block: Block,
     state: impl FnOnce() -> Option<crate::platform::BlockState>,
 ) -> Option<Kind> {
+    if matches!(block, Block::Belt | Block::Depot)
+        && super::super::states::aliased(state()?).is_some()
+    {
+        return None;
+    }
     Some(match block {
         Block::Basin => Kind::Basin,
         Block::Belt => Kind::Belt,
@@ -332,12 +337,7 @@ fn point_kind(
         Block::MechanicalCrafter => Kind::Crafter,
         Block::CrushingWheelController => Kind::CrushingWheels,
         Block::Deployer => Kind::Deployer,
-        Block::Depot
-            if state().is_some_and(|state| super::super::states::aliased(state).is_none()) =>
-        {
-            Kind::Depot
-        }
-        Block::WeightedEjector | Block::TrackStation => Kind::Depot,
+        Block::Depot | Block::WeightedEjector | Block::TrackStation => Kind::Depot,
         Block::AndesiteFunnel
         | Block::BrassFunnel
         | Block::AndesiteBeltFunnel

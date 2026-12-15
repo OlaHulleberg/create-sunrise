@@ -164,9 +164,26 @@ pub fn read(r: &[i32], keys: &[String]) -> ([i32; 3], Spout) {
     ([r[0], r[1], r[2]], Spout { fluid, processing })
 }
 
+/// How far from the middle the stream of a spout or an item drain reaches, in blocks, with
+/// `left` of the cycle's ticks to go (`SpoutRenderer`, `ItemDrainRenderer`): nothing until 15 are
+/// left, widest at 10, gone again at 5.
+pub fn stream_radius(left: f32) -> f32 {
+    let progress = (1.0 - (left - 5.0) / 10.0).clamp(0.0, 1.0);
+    (1.0 - (2.0 * progress - 1.0).powi(2)) / 32.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_swells_and_thins_in_the_middle_of_the_cycle() {
+        for left in [FILLING_TIME as f32, 15.0, 5.0, 0.0, -1.0] {
+            assert_eq!(stream_radius(left), 0.0, "{left}");
+        }
+        assert_eq!(stream_radius(10.0), 1.0 / 32.0);
+        assert_eq!(stream_radius(12.5), stream_radius(7.5));
+    }
 
     fn step(s: &mut Spout, item: Option<&str>, recipes: &[Filling]) -> Option<String> {
         tick(s);

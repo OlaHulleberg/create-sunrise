@@ -74,6 +74,8 @@ struct Shown {
     light: [i32; 2],
     /// Its marker's pose on the track (`prepareTrackOverlay`).
     pose: Option<OverlayPose>,
+    /// The turn (`TransportedItemStack.angle`) of the schedule lying on it, when it holds one.
+    schedule: Option<i32>,
 }
 
 impl Shown {
@@ -87,6 +89,8 @@ impl Shown {
             ("b".into(), Tag::IntArray(self.bogeys.clone())),
             ("l".into(), Tag::IntArray(self.light.to_vec())),
             ("o".into(), pose_to_nbt(self.pose)),
+            // Always there: merged into the entity's data, a key left out would stay.
+            ("s".into(), Tag::Int(self.schedule.unwrap_or(NO_SCHEDULE))),
         ])
     }
 
@@ -112,21 +116,30 @@ impl Shown {
                 .and_then(|l| Some([*l.first()?, *l.get(1)?]))
                 .unwrap_or([0xF0, 0xF0]),
             pose: pose_of(c.get(&"o".into())),
+            schedule: match c.get(&"s".into()) {
+                Some(Tag::Int(a)) if *a != NO_SCHEDULE => Some(*a),
+                _ => None,
+            },
         })
     }
 }
+
+/// `s` of a station no schedule lies on.
+const NO_SCHEDULE: i32 = -1;
 
 /// A station by level and position.
 type At = (usize, [i32; 3]);
 
 /// A station as the railway has it: its block, its target, its track's shape and its marker's
-/// pose, whether it picked its target, whether a train stands at it, its assembly direction.
+/// pose, whether it picked its target, whether a train stands at it, its assembly direction,
+/// whether it holds a schedule.
 type Station = (
     [i32; 3],
     Option<(Target, TrackShape, Option<OverlayPose>)>,
     bool,
     bool,
     Option<[i32; 3]>,
+    bool,
 );
 
 /// The marker's pose for `target` in level `dim` (`prepareTrackOverlay`): on its curve, or on
@@ -358,6 +371,20 @@ pub fn draw_mark(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, n
     draw.set_light(lit);
 }
 
+/// The turn of the schedule lying on the station at `pos`: the one it was shown at, or any
+/// (`new TransportedItemStack`) when it just landed.
+fn schedule_angle(lv: &ServerLevel<'_>, pos: [i32; 3]) -> i32 {
+    let sent = SENT.with_borrow(|m| m.get(&(lv.dim, pos)).map(|s| s.schedule));
+    let shown = sent.unwrap_or_else(|| {
+        let data = lv.host.block_entity(lv.level, pos)?.data(&*lv.host)?;
+        match data.get(&KEY.into())? {
+            Tag::Compound(c) => Shown::of(c)?.schedule,
+            _ => None,
+        }
+    });
+    shown.unwrap_or_else(|| crate::glue::logistics::random_angle(lv, pos))
+}
+
 pub fn client_reset() {
     FLAGS.with_borrow_mut(HashMap::clear);
 }
@@ -381,12 +408,14 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
                 });
                 let picked = r.targets.contains_key(p);
                 let present = r.present_train(*p).is_some();
-                (p.pos, target, picked, present, r.assembling.get(p).copied())
+                let assembling = r.assembling.get(p).copied();
+                let schedule = r.auto_schedules.contains_key(p);
+                (p.pos, target, picked, present, assembling, schedule)
             })
             .collect()
     })
     .unwrap_or_default();
-    for (pos, target, picked, present, assembling) in stations {
+    for (pos, target, picked, present, assembling, schedule) in stations {
         let Some((target, shape, pose)) = target else {
             continue;
         };
@@ -437,6 +466,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
             length,
             bogeys,
             pose,
+            schedule: schedule.then(|| schedule_angle(lv, pos)),
         };
         let same = SENT.with_borrow(|m| m.get(&(dim, pos)) == Some(&shown));
         if same {
@@ -623,6 +653,10 @@ pub fn draw(
         return;
     };
     let assembly = s.assembling && !s.present;
+    draw.set_light(s.light[0] as u32);
+    if let Some(angle) = s.schedule {
+        crate::glue::logistics::client::draw_resting_item(draw, host, "create:schedule", angle);
+    }
     let (value, chasing_up, settled) = flag_frame(pos, draw.partial());
     let flag = if assembly {
         FLAG_ASSEMBLE
@@ -641,7 +675,6 @@ pub fn draw(
         let wiggle = (value - 0.2) / 0.8;
         progress += ((wiggle * std::f32::consts::TAU * 4.0).sin() / 8.0) / (8.0 * wiggle).max(1.0);
     }
-    draw.set_light(s.light[0] as u32);
     if let Some(m) = model(host, flag) {
         let nudge = 1.0 / 512.0;
         draw.push();
@@ -739,6 +772,23 @@ mod tests {
         }
         assert!(assembled);
         assert_eq!(tick_flag(pos, 0.0), (false, false));
+    }
+
+    #[test]
+    fn a_schedule_on_a_station_reaches_its_clients_and_goes_again() {
+        let held = Shown {
+            schedule: Some(0),
+            ..Shown::default()
+        };
+        assert_eq!(Shown::of(&held.to_nbt()), Some(held));
+        // The data is merged: a taken schedule overwrites the one shown.
+        let mut data = Shown {
+            schedule: Some(212),
+            ..Shown::default()
+        }
+        .to_nbt();
+        data.extend(Shown::default().to_nbt());
+        assert_eq!(Shown::of(&data).unwrap().schedule, None);
     }
 
     #[test]

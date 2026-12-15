@@ -1004,7 +1004,21 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 5] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 6] = [
+        (
+            create_engine::Block::Belt,
+            "belt",
+            &[
+                ("casing", BOOL),
+                ("facing", &["north", "south", "west", "east"]),
+                ("part", &["start", "middle", "end", "pulley"]),
+                (
+                    "slope",
+                    &["horizontal", "upward", "downward", "vertical", "sideways"],
+                ),
+                ("waterlogged", BOOL),
+            ],
+        ),
         (
             create_engine::Block::MechanicalPress,
             "mechanical_press",
@@ -1218,7 +1232,11 @@ pub(in crate::glue) mod tests {
             "glue::states::tests::a_machine_with_other_properties_than_create_s_is_refused",
             || {
                 const SIX_WAYS: Props = &[("facing", SIX), ("waterlogged", WET)];
-                let mut extra = every_state("create:mechanical_harvester", MACHINES[3].2, &[]);
+                let harvester = MACHINES
+                    .iter()
+                    .find(|(_, name, _)| *name == "mechanical_harvester")
+                    .unwrap();
+                let mut extra = every_state("create:mechanical_harvester", harvester.2, &[]);
                 extra.extend(every_state(
                     "mymod:copper_mechanical_harvester",
                     SIX_WAYS,
@@ -1451,8 +1469,9 @@ pub(in crate::glue) mod tests {
         // This game has Create's states but not its kinetic block entity type: a block may act
         // as each of these, so the type is what's missing.
         let named = FLUID_BLOCKS.map(|(_, name, _)| name);
-        for name in ["shaft", "mechanical_press", "depot"]
+        for name in ["shaft", "depot"]
             .into_iter()
+            .chain(MACHINES.map(|(_, name, _)| name))
             .chain(named)
         {
             let create = format!("create:{name}");

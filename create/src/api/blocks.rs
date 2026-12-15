@@ -18,7 +18,7 @@ use create_engine::Block;
 /// Create's blocks another mod's block may act as: the shafts, cogwheels, their encased forms,
 /// gearboxes, clutches and gearshifts, the kinetic machines that keep nothing in an inventory
 /// (the press, mixer, drill, harvester and plough), the fluid pipes, pump and valve, and the
-/// spout, item drain, hose pulley and depot. Others are left for later; [`acts_as`] refuses them.
+/// spout, item drain, hose pulley, depot and belt. Other blocks are refused by [`acts_as`].
 const SUPPORTED: &[Block] = &[
     Block::Shaft,
     Block::Cogwheel,
@@ -47,6 +47,7 @@ const SUPPORTED: &[Block] = &[
     Block::ItemDrain,
     Block::HosePulley,
     Block::Depot,
+    Block::Belt,
 ];
 
 /// Why [`acts_as`] refused a block.

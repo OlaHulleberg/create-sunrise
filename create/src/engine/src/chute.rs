@@ -366,6 +366,17 @@ pub fn update_state(
     (facing, Shape::Intersection)
 }
 
+/// Whether a vertical chute's stack at `position` is drawn (`ChuteRenderer`,
+/// `SmartChuteRenderer`): all the way through a window, below the middle of any other plain chute
+/// that lifts from `pull` blocks below it, and under a smart chute only.
+pub fn shows_item(smart: bool, window: bool, pull: f32, position: f32) -> bool {
+    if smart {
+        position <= 0.0
+    } else {
+        window || pull != 0.0 && position <= 0.5
+    }
+}
+
 /// `SmartChuteFilterSlotPositioning`: the filter slot on a horizontal side, 11 px up, half a
 /// pixel in from the face.
 pub fn filter_slot(side: crate::kinetics::Dir) -> Option<[f64; 3]> {
@@ -433,6 +444,18 @@ pub fn extract<K: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smart_chute_shows_only_what_it_lifts_from_below() {
+        assert!(shows_item(true, false, 2.0, -1.5));
+        assert!(shows_item(true, false, 2.0, 0.0));
+        assert!(!shows_item(true, false, 0.0, 0.5), "resting inside it");
+        // A plain chute: through its window, or coming up from below.
+        assert!(shows_item(false, true, 0.0, 0.5));
+        assert!(!shows_item(false, false, 0.0, 0.5));
+        assert!(shows_item(false, false, 1.0, 0.5));
+        assert!(!shows_item(false, false, 1.0, 0.6));
+    }
 
     #[test]
     fn a_stack_over_an_inventory_that_refuses_it_waits_in_the_middle() {

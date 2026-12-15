@@ -466,10 +466,10 @@ impl MachineDraw {
             }
             Block::MechanicalMixer => {
                 let speeds = kinetics::speeds_of(event.entity.nbt());
-                let offset = mixer_head_offset(event.entity.nbt(), &*event.draw);
+                let (offset, speed) = mixer_head(event.entity.nbt(), &*event.draw);
                 for d in parts::draws(block, &info, event.pos, speeds) {
                     if matches!(d.model, Model::MixerPole | Model::MixerHead) {
-                        draw_mixer_part(event.draw, &d, offset);
+                        draw_mixer_part(event.draw, &d, offset, speed);
                     }
                 }
             }
@@ -976,17 +976,13 @@ fn draw_machine_filter(
         .block_state_string(state)
         .is_some_and(|s| s.contains("flipped=true"));
     let solid = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
-    let scale = 0.5 * (if solid { 1.0 } else { 0.5 } + 1.0 / 64.0);
     for (_, slot, y_rot, x_rot) in super::filtering::drawn(block, info, flipped) {
         draw.push();
         draw.translate(slot.map(|v| v as f32));
         draw.rotate_about([0.0, 1.0, 0.0], y_rot, [0.0; 3]);
         draw.rotate_about([1.0, 0.0, 0.0], x_rot, [0.0; 3]);
-        draw.scale([scale; 3]);
-        if !solid {
-            draw.translate([0.0, 0.0, -0.15]);
-        }
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        draw.scale([0.5; 3]);
+        crate::glue::logistics::client::draw_boxed_item(draw, &stack, &id, solid);
         draw.pop();
     }
 }
@@ -1100,15 +1096,18 @@ fn draw_saw_blade(draw: &mut dyn BlockEntityDrawContext, info: &StateInfo, speed
     draw.pop();
 }
 
-/// The mixer's head lowered as its cycle has it this frame (`getRenderedHeadOffset`), from what
-/// the server last told of it (`MIXER_KEY`) run on by the game time; 7/16 at rest.
-fn mixer_head_offset(nbt: &Compound, draw: &dyn BlockEntityDrawContext) -> f32 {
+/// How far the mixer's head is lowered this frame (`getRenderedHeadOffset`) and how many times
+/// the mixer's speed it turns (`getRenderedHeadRotationSpeed`), from what the server last told
+/// of its cycle (`MIXER_KEY`) run on by the game time.
+fn mixer_head(nbt: &Compound, draw: &dyn BlockEntityDrawContext) -> (f32, f32) {
+    use create_engine::basin::{head_offset, head_speed};
+    let idle = (head_offset(false, 0, 0.0), head_speed(false, 0));
     let Some(Tag::Compound(c)) = nbt.get(&basin_glue::MIXER_KEY.into()) else {
-        return create_engine::basin::head_offset(false, 0, 0.0);
+        return idle;
     };
     let (Some(Tag::Int(told)), Some(Tag::Long(at))) = (c.get(&"T".into()), c.get(&"S".into()))
     else {
-        return create_engine::basin::head_offset(false, 0, 0.0);
+        return idle;
     };
     let ticks = create_engine::basin::shown_ticks(*told, draw.game_time() - at);
     // At the bottom the head waits for the server; past 40 the cycle is over.
@@ -1117,11 +1116,20 @@ fn mixer_head_offset(nbt: &Compound, draw: &dyn BlockEntityDrawContext) -> f32 {
     } else {
         draw.partial()
     };
-    create_engine::basin::head_offset(ticks < 40, ticks, partial)
+    let running = ticks < 40;
+    (
+        head_offset(running, ticks, partial),
+        head_speed(running, ticks),
+    )
 }
 
-/// The mixer's pole or head `offset` down; the head turns with the mixer.
-fn draw_mixer_part(draw: &mut dyn BlockEntityDrawContext, d: &parts::Draw, offset: f32) {
+/// The mixer's pole or head `offset` down; the head turns at `speed` times the mixer's own.
+fn draw_mixer_part(
+    draw: &mut dyn BlockEntityDrawContext,
+    d: &parts::Draw,
+    offset: f32,
+    speed: f32,
+) {
     let partial = if d.model == Model::MixerPole {
         Partial::MixerPole
     } else {
@@ -1130,7 +1138,7 @@ fn draw_mixer_part(draw: &mut dyn BlockEntityDrawContext, d: &parts::Draw, offse
     draw.push();
     draw.translate([0.0, -offset, 0.0]);
     if d.rpm != 0.0 {
-        draw.spin([0.0, 1.0, 0.0], [0.5; 3], d.rpm * 0.3, d.phase);
+        draw.spin([0.0, 1.0, 0.0], [0.5; 3], d.rpm * speed * 0.3, d.phase);
     }
     draw_partial(draw, partial, "up");
     draw.still();

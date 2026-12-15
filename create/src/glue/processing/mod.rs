@@ -51,6 +51,7 @@ pub(crate) mod saw;
 mod spoutput;
 pub(crate) mod stacks;
 pub(crate) mod toolbelt;
+mod toolbox_lid;
 
 pub use containers::TOOLBOX_TYPE;
 // A deployer riding a contraption (`DeployerMovementBehaviour`) acts and is carried as one in
@@ -272,6 +273,19 @@ impl Subsystem for Processing {
         entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         client::animated(block, entity)
+    }
+
+    /// `AnimatedContainerBehaviour.openCount` of a toolbox.
+    fn mod_container_viewers(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ModContainerViewersEvent<'_>,
+    ) {
+        if event.viewers != event.previous
+            && let Some(mut lv) = ServerLevel::new(host, event.dimension)
+        {
+            toolbox_lid::viewed(&mut lv, event.pos, event.viewers);
+        }
     }
 
     /// A basin's stacks (`entity.items` is empty on a client) and tanks, a mixer's cycle and a
@@ -602,6 +616,7 @@ impl Subsystem for Processing {
         air::reset();
         client::reset();
         toolbelt::client_reset();
+        toolbox_lid::reset();
     }
 
     fn player_tick(&self, host: HostSide, event: &mut crate::platform::PlayerTickPostEvent) {

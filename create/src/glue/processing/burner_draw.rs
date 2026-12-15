@@ -84,7 +84,7 @@ fn heats_above(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
         .and_then(|l| l.block_state(host, above))
         .and_then(|state| crate::glue::client_state(host, state))
         .map(|(block, _)| block);
-    matches!(block, Some(Block::Basin | Block::FluidTank))
+    block.is_some_and(create_engine::fan::stands_over_burner)
 }
 
 /// `BlazeBurnerBlockEntity.getStockTicker`: a stock ticker on one of the burner's sides.

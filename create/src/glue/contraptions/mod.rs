@@ -193,11 +193,12 @@ impl Subsystem for Contraptions {
         carried::forget();
     }
 
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         bearings::chunk_load(lv, data);
         lifts::chunk_load(lv, data);
         lifts::contacts_load(lv, data);
         actors::glue_chunk_load(&*lv.host, lv.dim, data);
+        actors::show_filters(lv, chunk);
     }
 
     /// Superglue and moving gantries are no block entity's: they stay with the column.

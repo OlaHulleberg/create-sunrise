@@ -659,6 +659,16 @@ pub fn shown_ticks(told: i32, elapsed: i64) -> i32 {
     }
 }
 
+/// How many times the mixer's own speed its head turns at `ticks` of a running cycle
+/// (`MechanicalMixerBlockEntity.getRenderedHeadRotationSpeed`, which `MixerVisual` doubles).
+pub fn head_speed(running: bool, ticks: i32) -> f32 {
+    match ticks {
+        _ if !running => 1.0,
+        15..=20 => 4.0,
+        _ => 2.0,
+    }
+}
+
 /// `MechanicalMixerBlockEntity.getRenderedHeadOffset`: how far the head is lowered, in blocks,
 /// at `ticks` of a running cycle and `partial` of the frame (7/16 at rest).
 pub fn head_offset(running: bool, ticks: i32, partial: f32) -> f32 {
@@ -696,6 +706,15 @@ mod tests {
         assert_eq!(head_offset(false, 0, 0.0), 7.0 / 16.0);
         assert_eq!(head_offset(true, 20, 0.5), 1.0 + 7.0 / 16.0);
         assert!((head_offset(true, 0, 0.0) - 7.0 / 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_head_turns_faster_while_mixing_and_fastest_at_the_bottom() {
+        assert_eq!(head_speed(false, 17), 1.0);
+        assert_eq!(head_speed(true, 14), 2.0);
+        assert_eq!(head_speed(true, 15), 4.0);
+        assert_eq!(head_speed(true, 20), 4.0);
+        assert_eq!(head_speed(true, 21), 2.0);
     }
 
     fn alloy() -> Recipe {

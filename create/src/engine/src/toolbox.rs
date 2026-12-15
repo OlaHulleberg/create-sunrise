@@ -5,6 +5,8 @@
 //! compartment by its first stack, as Create's does (its other stacks are filled by hoppers and
 //! the screen's deposit button, not by clicks: a slot holds one stack, not a compartment's 256).
 
+use crate::elevator::Lerped;
+
 /// `ToolboxInventory.STACKS_PER_COMPARTMENT`.
 pub const STACKS_PER_COMPARTMENT: usize = 4;
 /// Create's slots: 8 compartments.
@@ -101,9 +103,93 @@ pub fn ring_offset(slot: usize, out: f32) -> [f32; 2] {
     [out * a.sin(), -out * a.cos()]
 }
 
+/// A sound a toolbox's lid makes (`ToolboxBlockEntity.tickAudio`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sound {
+    LatchOpen,
+    LidOpen,
+    LidClose,
+    LatchClose,
+}
+
+/// A toolbox's `lid` and `drawers` on a client, 0 shut and 1 open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lid {
+    lid: Lerped,
+    drawers: Lerped,
+}
+
+impl Lid {
+    /// `ToolboxBlockEntity.tick` on a client, with (`open`) or without players looking in: the
+    /// sounds it makes, then the lid a fifth of the way on and the drawers a fifth of what is left.
+    pub fn tick(&mut self, open: bool) -> [Option<Sound>; 2] {
+        let sounds = if self.lid.settled() {
+            if open && self.lid.target == 0.0 {
+                [Some(Sound::LatchOpen), Some(Sound::LidOpen)]
+            } else if !open && self.lid.target == 1.0 {
+                [Some(Sound::LidClose), None]
+            } else {
+                [None; 2]
+            }
+        } else if !open
+            && self.lid.target == 0.0
+            && self.lid.previous > 1.0 / 16.0
+            && self.lid.value < 1.0 / 16.0
+        {
+            [Some(Sound::LatchClose), None]
+        } else {
+            [None; 2]
+        };
+        let target = if open { 1.0 } else { 0.0 };
+        self.lid.chase(target, 0.2, true);
+        self.drawers.chase(target, 0.2, false);
+        self.lid.tick();
+        self.drawers.tick();
+        sounds
+    }
+
+    /// The lid and the drawers at `partial` of the frame.
+    pub fn at(&self, partial: f32) -> (f32, f32) {
+        (self.lid.at(partial), self.drawers.at(partial))
+    }
+
+    /// Whether both are still, where `open` has them.
+    pub fn at_rest(&self, open: bool) -> bool {
+        let target = if open { 1.0 } else { 0.0 };
+        [self.lid, self.drawers]
+            .iter()
+            .all(|l| l.target == target && l.settled())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lid_opens_for_a_player_and_shuts_after_the_last() {
+        let mut l = Lid::default();
+        assert!(l.at_rest(false) && !l.at_rest(true));
+        assert_eq!(l.tick(false), [None; 2]);
+        assert_eq!(l.tick(true), [Some(Sound::LatchOpen), Some(Sound::LidOpen)]);
+        assert_eq!(l.at(1.0), (0.2, 0.2));
+        assert_eq!(l.tick(true), [None; 2]);
+        // The lid goes on evenly, the drawers slower and slower.
+        let (lid, drawers) = l.at(1.0);
+        assert!((lid - 0.4).abs() < 1e-6 && (drawers - 0.36).abs() < 1e-6);
+        let ticks = |l: &mut Lid, open: bool| {
+            (0..100)
+                .find(|_| l.tick(open) != [None; 2] || l.at_rest(open))
+                .unwrap()
+        };
+        assert!(ticks(&mut l, true) < 60);
+        let (lid, drawers) = l.at(0.5);
+        assert!(lid == 1.0 && (drawers - 1.0).abs() < 1e-4);
+        assert_eq!(l.tick(false), [Some(Sound::LidClose), None]);
+        let heard: Vec<Sound> = (0..80).flat_map(|_| l.tick(false)).flatten().collect();
+        assert_eq!(heard, [Sound::LatchClose]);
+        assert!(l.at_rest(false));
+    }
 
     #[test]
     fn shulker_boxes_toolboxes_packages_and_carts_do_not_fit_in_a_toolbox() {
