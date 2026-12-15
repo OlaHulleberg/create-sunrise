@@ -994,6 +994,28 @@ impl TestServer {
             .collect()
     }
 
+    /// The chain drives beside `pos` are asked for their shape, as the game asks a neighbour's
+    /// `BlockPart::update_shape` inside `Level.setBlock`.
+    fn reshape_chains(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<(), LevelWriteError> {
+        for d in create_engine::chain::UPDATE_SHAPE_ORDER {
+            let o = d.offset();
+            let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            let next = self.blocks.get(&at).and_then(|&now| {
+                crate::glue::chain_drives::updated(&self.level_view(), at, now, d.opposite(), state)
+            });
+            if let Some(next) = next {
+                crate::glue::kinetics::note_shaped(self.dim, at);
+                self.level_set_block(level, at, next, crate::glue::server::update_all())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
@@ -1828,6 +1850,10 @@ impl LevelHost for LevelView<'_> {
         BlockStatesHost::block_state_string(self.0, state)
     }
 
+    fn state_with_property(&self, state: BlockState, key: &str, value: &str) -> Option<BlockState> {
+        state.with(&self.block_states(), key, value).ok()
+    }
+
     fn block_states(&self) -> crate::platform::BlockStates<'_> {
         crate::platform::HostBlockStates::block_states(self.0)
     }
@@ -2343,6 +2369,9 @@ impl LevelBlocksBackendMut for TestServer {
                 states::id_or_none(state),
                 flags,
             );
+            if !flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
+                self.reshape_chains(level, pos, state)?;
+            }
         }
         Ok(true)
     }

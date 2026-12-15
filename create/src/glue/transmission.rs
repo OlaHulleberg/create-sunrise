@@ -39,6 +39,7 @@ pub fn register(r: &mut dyn Registrar) {
     ] {
         states::block_part(r, block, Clicked);
     }
+    super::chain_drives::register(r);
     let cog = r.item_key("create:cogwheel");
     r.item_part(cog, CogItem(false));
     let large = r.item_key("create:large_cogwheel");

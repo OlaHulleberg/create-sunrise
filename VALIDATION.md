@@ -103,6 +103,41 @@ and after: a belt's start, middle and end, the belt under and the brass tunnel h
 and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
 bottles and the depot or belt under it. Not tried: gantries, pulleys.
 
+## Chain drives placed beside a turning one (branch `fix/chain-drive-join`, #1046), in game on Dev `814d486`
+
+A chain drive or chain gearshift now takes its shape as it is placed (`getStateForPlacement`), and its neighbours take theirs
+inside that `setBlock` (`updateShape`). Before, both were shaped a tick later, after the new drive had looked for its neighbours
+and found no chain; the later change of shape is no reason to look again, in Create either.
+
+2026-12-15, pairs placed by a player's right clicks 0.5, 1, 2 and 3 s apart, upwards, downwards and to both sides. A pair has
+joined when both drives turn.
+
+| Case | Before | Now |
+|---|---|---|
+| Beside a turning shaft, single player | 0 of 32 (0.2.2 as released too) | 32 of 32 |
+| Beside a turning shaft, dedicated server with a client | 0 of 16 | 16 of 16 |
+| The shaft powered after both were placed, single player; server | 32 of 32 (0.2.2 too); 16 of 16 | 32 of 32; 16 of 16 |
+| Chains of 2, 3, 4, 5, 7 and 10 from a turning shaft | Only the first turned | All turn |
+| A middle drive broken, then put back | Not comparable | The far half stops, then turns again |
+| Drive, chain gearshift, drive; signal 15 and off | The last two stood still until the signal changed | 32, 32, 32; 32, 16, 32; 32, 32, 32 |
+| `/setblock`, `/fill`, a deployer (0.7 and 2 s apart), a piston landing a drive (16 and 64 RPM) | Only the first turned | All turn |
+| The end drive of three wrenched twice, then the middle one | Still after the end one's, all turn after the middle one's | All turn throughout |
+
+The "now" rows from the chains down were seen in single player and on the server, the "before" ones in single player. With the
+fix also: chains of 2 to 10 turn after a restart (both), a schematicannon prints a chain of four that turns, and a chain drive of
+another mod joins Create's in either order and leaves it again (single player).
+
+The same fault was looked for elsewhere, placed by hand 0.15, 0.5, 1.5 and 3 s apart in single player on both builds: gantry
+shafts, cogwheels encased and opened with a wrench, belts and a shaft on their far pulley, fluid tanks and item vaults came out
+right every time, and pipes at 0.15, 0.5 and 1.5 s (at 3 s spilt water pushed the player out of reach).
+
+Checks: the SDK check, format, clippy and tests of the mod and the engine, `tools/create-data`'s tests, and
+`tools/create-fuzz`'s Rust format, clippy and tests. Two new tests place and land a drive beside a turning one; both fail without
+the fix.
+
+Not run: `./run.sh fuzz check` against a running server, and a train or bearing landing a chain drive. Left as it was: a moving
+structure that takes a drive out of a chain does not tell the drives beside it (the neighbour shape update in API_GAPS.md).
+
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
