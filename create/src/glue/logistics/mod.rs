@@ -712,13 +712,11 @@ impl Subsystem for Entities {
         &self,
         dim: usize,
         pos: [i32; 3],
-        old: u32,
-        new: u32,
+        _old: u32,
+        _new: u32,
         _: crate::platform::BlockUpdateFlags,
     ) {
-        if old != new {
-            chute::forget_at(dim, pos);
-        }
+        chute::forget_at(dim, pos);
     }
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {

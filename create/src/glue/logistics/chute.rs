@@ -9,14 +9,12 @@ use super::items;
 use super::{info_at, mark_touched};
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
-use crate::platform::{
-    BlockClick, BlockEntityRef, BlockPos, Direction, HostBlockStates, ItemStack, Tag,
-};
+use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The container above the chute at `pos` tells it when its contents change
 /// (`watch_contents`); true when the watch holds. Repeating it is harmless, and a chute whose
@@ -631,24 +629,25 @@ pub const CHUTE_POSITION: &str = "ChutePosition";
 pub const CHUTE_MOTION: &str = "ChuteMotion";
 
 thread_local! {
-    /// The block entity of each vertical chute without a window known to tell its clients no
-    /// item: a stack that waits or falls in one is not read again each tick.
-    static QUIET: RefCell<HashMap<(usize, [i32; 3]), BlockEntityRef>> = RefCell::new(HashMap::new());
+    /// The vertical chutes without a window, by level and position, known to tell their clients
+    /// no item: a stack that waits or falls in one is not read again each tick. A chute leaves
+    /// when its block changes, its column leaves or its block entity loads data.
+    static QUIET: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
 }
 
 /// The world closed.
 pub(super) fn forget() {
-    QUIET.with_borrow_mut(HashMap::clear);
+    QUIET.with_borrow_mut(HashSet::clear);
 }
 
-/// The block at `pos` of level `dim` changed.
-pub(super) fn forget_at(dim: usize, pos: [i32; 3]) {
+/// The block at `pos` of level `dim` changed, or its block entity loaded data.
+pub(crate) fn forget_at(dim: usize, pos: [i32; 3]) {
     QUIET.with_borrow_mut(|q| q.remove(&(dim, pos)));
 }
 
 /// Column `chunk` of level `dim` left.
 pub(super) fn forget_column(dim: usize, chunk: [i32; 2]) {
-    QUIET.with_borrow_mut(|q| q.retain(|(d, p), _| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk));
+    QUIET.with_borrow_mut(|q| q.retain(|(d, p)| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk));
 }
 
 /// Tells the clients of the vertical chute at `pos` what it shows of what it holds
@@ -681,12 +680,12 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
         bottom_pull(lv, pos)
     };
     let stack = stack.filter(|_| create_engine::chute::shows_item(smart, window, pull, position));
+    if !window && stack.is_none() && QUIET.with_borrow(|q| q.contains(&(dim, pos))) {
+        return;
+    }
     let Some(e) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    if !window && stack.is_none() && QUIET.with_borrow(|q| q.get(&(dim, pos)) == Some(&e)) {
-        return;
-    }
     let id = stack
         .as_ref()
         .map(|s| items::key_of(&*lv.host, s))
@@ -701,7 +700,7 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
     if !window {
         QUIET.with_borrow_mut(|q| {
             if id.is_empty() {
-                q.insert((dim, pos), e);
+                q.insert((dim, pos));
             } else {
                 q.remove(&(dim, pos));
             }
@@ -1067,6 +1066,16 @@ mod tests {
                 // No fan under the plain chute: nothing below its middle either.
                 put(s, 0, -0.5);
                 assert_eq!(shown(s, at(0)), None);
+                // Data a quiet chute loads (`/data`, `/clone`) is read again.
+                put(s, 0, 0.5);
+                let copied = Tag::String("minecraft:dirt".into());
+                s.entity_data
+                    .get_mut(&at(0))
+                    .unwrap()
+                    .insert(CHUTE_ITEM.into(), copied);
+                forget_at(0, at(0));
+                put(s, 0, 0.5);
+                assert_eq!(shown(s, at(0)).as_deref(), Some(""));
             },
         );
     }

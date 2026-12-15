@@ -108,6 +108,11 @@ impl BlockEntityPart for SavedFields {
             return;
         };
         loaded_held(at, pos, block);
+        if matches!(block, Block::Chute | Block::SmartChute)
+            && let Some(dim) = super::world::level_of(at)
+        {
+            super::logistics::chute::forget_at(dim, pos);
+        }
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
         let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
             return;
