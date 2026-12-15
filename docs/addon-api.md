@@ -15,7 +15,7 @@ Declare `create` under `[dependencies]` in your mod's `sunrise-mod.toml` (no ent
 
 ```toml
 [dependencies]
-create = "=6.0.11-0.2.1"
+create = "=6.0.11-0.2.2"
 ```
 
 During local development, check your mod against a `create-sunrise` checkout with `--with`:
