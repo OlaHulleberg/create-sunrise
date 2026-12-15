@@ -870,6 +870,7 @@ impl SavedTank {
 /// removeController requests reconnection on the member's next tick.
 #[derive(Default)]
 pub struct Tanks {
+    pub types: HashMap<[i32; 3], usize>,
     /// Each loaded tank block and its controller (itself for a controller).
     pub parts: HashMap<[i32; 3], Part>,
     /// Controllers and their tank.
@@ -941,7 +942,10 @@ impl Tanks {
         self.insert_part(controller, controller);
         self.multis.insert(controller, m);
         for q in blocks(controller, m.width, m.height) {
-            if q != controller && self.parts.contains_key(&q) {
+            if q != controller
+                && self.parts.contains_key(&q)
+                && self.types.get(&q) == self.types.get(&controller)
+            {
                 self.multis.remove(&q);
                 self.insert_part(q, controller);
             }
@@ -953,17 +957,17 @@ impl Tanks {
     #[inline]
     pub fn controller(&self, p: [i32; 3]) -> Option<[i32; 3]> {
         let c = self.parts.get(&p)?.controller;
-        self.multis.contains_key(&c).then_some(c)
+        (self.multis.contains_key(&c) && self.types.get(&p) == self.types.get(&c)).then_some(c)
     }
 
     /// The tank the block at `p` is part of, and its controller.
     pub fn get(&self, p: [i32; 3]) -> Option<([i32; 3], &Multi)> {
-        let c = self.parts.get(&p)?.controller;
+        let c = self.controller(p)?;
         Some((c, self.multis.get(&c)?))
     }
 
     pub fn get_mut(&mut self, p: [i32; 3]) -> Option<([i32; 3], &mut Multi)> {
-        let c = self.parts.get(&p)?.controller;
+        let c = self.controller(p)?;
         Some((c, self.multis.get_mut(&c)?))
     }
 
@@ -995,6 +999,7 @@ impl Tanks {
                 for dz in 0..MAX_WIDTH {
                     let c = add(p, -dx, -dy, -dz);
                     if let Some(m) = self.multis.get(&c)
+                        && self.types.get(&p) == self.types.get(&c)
                         && dx < i32::from(m.width)
                         && dz < i32::from(m.width)
                         && dy < i32::from(m.height)
@@ -1062,6 +1067,7 @@ impl Tanks {
     /// `FluidTankBlock.onRemove`: the tank it was part of splits (`splitMulti`), the fluid shared
     /// among the blocks left, and those blocks form tanks again.
     pub fn remove(&mut self, p: [i32; 3]) {
+        self.types.remove(&p);
         let Some(part) = self.parts.remove(&p) else {
             return;
         };
@@ -1142,6 +1148,7 @@ impl Tanks {
         let here = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (cx, cz);
         self.multis.retain(|c, _| !here(c));
         self.parts.retain(|p, _| !here(p));
+        self.types.retain(|pos, _| !here(pos));
     }
 
     /// FluidTankBlockEntity.tick clears its connectivity request before formMulti.
@@ -1189,7 +1196,8 @@ impl Tanks {
                 if next[0] <= min_x || next[2] <= min_z || visited.contains(&next) {
                     continue;
                 }
-                if self.parts.contains_key(&next) {
+                if self.parts.contains_key(&next) && self.types.get(&next) == self.types.get(&start)
+                {
                     frontier.push_back(next);
                 }
             }
@@ -1296,6 +1304,9 @@ impl Tanks {
             for x in 0..w {
                 for z in 0..w {
                     let pos = add(origin, x, y, z);
+                    if self.types.get(&pos) != self.types.get(&origin) {
+                        break 'search;
+                    }
                     // ConnectivityHandler.SearchCache retains controller identities through
                     // simulation and creation; splits explicitly invalidate their members.
                     let c = *cache.entry(pos).or_insert_with(|| self.controller(pos));
@@ -2011,6 +2022,25 @@ mod tests {
             fluid: Some(Fluid::Water),
             amount,
         }
+    }
+
+    #[test]
+    fn tanks_form_only_with_the_same_block_entity_type() {
+        let mut tanks = Tanks::default();
+        let column = [0, 1, 2, 3].map(|height| [0, height, 0]);
+        tanks
+            .types
+            .extend([(column[1], 0), (column[2], 0), (column[3], 1)]);
+        for pos in column {
+            tanks.place(pos);
+        }
+        assert_eq!(tanks.controller(column[2]), Some(column[1]));
+        assert_eq!(tanks.controller(column[3]), Some(column[3]));
+        tanks.remove(column[1]);
+        tanks.place(column[1]);
+        assert_eq!(tanks.controller(column[1]), Some(column[0]));
+        tanks.unload_column(0, 0);
+        assert!(tanks.types.is_empty());
     }
 
     fn placed(blocks: &[[i32; 3]]) -> Tanks {

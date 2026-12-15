@@ -313,6 +313,7 @@ static BLOCK_PARTS: Mutex<Vec<Recorded>> = Mutex::new(Vec::new());
 /// A block of another mod acting as one of Create's (`create::api::blocks::acts_as`).
 #[derive(Clone, Debug)]
 struct Alias {
+    kind: Option<crate::platform::BlockEntityTypeKey>,
     key: BlockKey,
     name: String,
     block: Block,
@@ -348,7 +349,17 @@ pub enum AliasRefusal {
 
 /// Makes the block `name` act as Create's `block`: its states read as `block`'s with the same
 /// properties ([`id`]), and it has every part attached to `block`. Registration only.
+#[cfg(test)]
 pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), AliasRefusal> {
+    add_alias_with_kind(r, name, block, None)
+}
+
+pub fn add_alias_with_kind(
+    r: &mut dyn Registrar,
+    name: &str,
+    block: Block,
+    kind: Option<crate::platform::BlockEntityTypeKey>,
+) -> Result<(), AliasRefusal> {
     if KEYS.get().is_none() {
         return Err(AliasRefusal::NoCreate);
     }
@@ -366,6 +377,7 @@ pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), 
         r.attach_block_part(key, kind, Arc::clone(part));
     }
     aliases.push(Alias {
+        kind,
         key,
         name: name.to_owned(),
         block,
@@ -527,6 +539,8 @@ impl States {
         let own_end = FIRST + by_id.len() as u32;
         let mut canonical = Vec::new();
         let mut aliases = SlotMap::default();
+        let mut storage_types = Vec::new();
+        let mut storage_states = HashMap::new();
         for alias in ALIASES.read().unwrap_or_else(|e| e.into_inner()).iter() {
             let create = keys[alias.block as usize];
             let (Some(&(first, _)), Some(ours)) = (base.get(&create), variants.get(&create)) else {
@@ -547,6 +561,18 @@ impl States {
             let ours: Vec<&[(String, String)]> = ours.iter().map(|(_, p)| p.as_slice()).collect();
             match map_alias(&theirs, &ours) {
                 Ok(ordinals) => {
+                    if matches!(alias.block, Block::ItemVault | Block::FluidTank) {
+                        let family = storage_types
+                            .iter()
+                            .position(|kind| *kind == alias.kind)
+                            .unwrap_or_else(|| {
+                                storage_types.push(alias.kind);
+                                storage_types.len() - 1
+                            });
+                        let start = FIRST + by_id.len() as u32;
+                        storage_states
+                            .extend((start..start + ordinals.len() as u32).map(|id| (id, family)));
+                    }
                     base.insert(
                         alias.key,
                         (FIRST + by_id.len() as u32, ordinals.len() as u32),
@@ -573,12 +599,13 @@ impl States {
             }
         }
         let parsed: Vec<(&str, Vec<(&str, &str)>)> = names.iter().map(|t| split(t)).collect();
-        let table = StateTable::new(
+        let mut table = StateTable::new(
             FIRST,
             parsed
                 .iter()
                 .map(|(name, props)| (*name, props.iter().copied())),
         );
+        table.storage_types = storage_states;
         Some((
             States {
                 base,
@@ -1011,7 +1038,36 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 15] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 17] = [
+        (
+            create_engine::Block::ItemVault,
+            "item_vault",
+            &[
+                ("axis", &["x", "z"]),
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+                ("large", BOOL),
+                ("open", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::FluidTank,
+            "fluid_tank",
+            &[
+                ("bottom", BOOL),
+                (
+                    "shape",
+                    &[
+                        "window",
+                        "plain",
+                        "window_nw",
+                        "window_sw",
+                        "window_ne",
+                        "window_se",
+                    ],
+                ),
+                ("top", BOOL),
+            ],
+        ),
         (
             create_engine::Block::ChainConveyor,
             "chain_conveyor",
@@ -1523,13 +1579,6 @@ pub(in crate::glue) mod tests {
             acts("mymod:copper_crafter", "create:mechanical_crafter"),
             Err(ActsAsError::Unsupported {
                 create_block: "create:mechanical_crafter".into()
-            })
-        );
-        // Nor the fluid tank: the pipes, the pump and the valve are a family, the tanks another.
-        assert_eq!(
-            acts("mymod:copper_tank", "create:fluid_tank"),
-            Err(ActsAsError::Unsupported {
-                create_block: "create:fluid_tank".into()
             })
         );
         // This game has Create's states but not its kinetic block entity type: a block may act

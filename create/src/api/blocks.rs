@@ -55,6 +55,8 @@ const SUPPORTED: &[Block] = &[
     Block::DisplayBoard,
     Block::PortableFluidInterface,
     Block::PortableStorageInterface,
+    Block::ItemVault,
+    Block::FluidTank,
 ];
 
 /// Why [`acts_as`] refused a block.
@@ -121,7 +123,7 @@ impl std::error::Error for ActsAsError {}
 /// and the game's log warns once for that block. A depot needs its block entity to hold items.
 /// Without the specified type, breaking a deployer loses its held item, breaking a saw loses its
 /// processing inventory, and a chain conveyor draws no chains and loses its connections on reload.
-/// This call also registers a depot's slots or a deployer's overflow; don't register a second container.
+/// This call also registers depot and vault slots or a deployer's overflow; don't register a second container.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block
 /// entity keeps its kinetic state, draws its turning parts, and the rest. The block gets the
@@ -175,12 +177,14 @@ pub fn acts_as(
             block: block.to_owned(),
         });
     }
-    crate::glue::states::add_alias(r, block, create).map_err(|e| match e {
-        crate::glue::states::AliasRefusal::NoCreate => ActsAsError::NoCreate,
-        crate::glue::states::AliasRefusal::Already(_) => ActsAsError::AlreadyRegistered {
-            block: block.to_owned(),
+    crate::glue::states::add_alias_with_kind(r, block, create, Some(*kind)).map_err(
+        |e| match e {
+            crate::glue::states::AliasRefusal::NoCreate => ActsAsError::NoCreate,
+            crate::glue::states::AliasRefusal::Already(_) => ActsAsError::AlreadyRegistered {
+                block: block.to_owned(),
+            },
         },
-    })?;
+    )?;
     crate::glue::kinetics::attach_to_alias(r, kind);
     Ok(())
 }

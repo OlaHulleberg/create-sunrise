@@ -3347,7 +3347,10 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
     let host = &*lv.host;
     let vault = |o: [i32; 3]| {
         on.m.blocks.iter().any(|(b, s)| {
-            *b == o && super::car_text(host, *s).is_some_and(|t| t.starts_with("create:item_vault"))
+            *b == o
+                && super::car_state(*s).is_some_and(|state| {
+                    crate::glue::states::acts_as(state, create_engine::Block::ItemVault)
+                })
         })
     };
     let (block, slot) = on

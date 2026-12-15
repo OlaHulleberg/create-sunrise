@@ -260,8 +260,10 @@ pub(crate) fn vanilla_storage(
 /// The block entity slots of Create's storage blocks that ride as mounted storage
 /// (`ItemVaultMountedStorage`: each vault block's 20 stacks; `ToolboxMountedStorage`: a
 /// toolbox's compartments and filters), read and written straight in their block entity.
-fn slot_storage(name: &str) -> Option<usize> {
-    if name == "create:item_vault" {
+fn slot_storage(name: &str, state: crate::platform::BlockState) -> Option<usize> {
+    if name == "create:item_vault"
+        || states::aliased(state) == Some(create_engine::Block::ItemVault)
+    {
         return Some(create_engine::vault::SLOTS);
     }
     let block = create_engine::Block::from_name(name.strip_prefix("create:")?)?;
@@ -347,11 +349,15 @@ enum StorageTarget {
 /// for a storage block only.
 fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
     let name = lv.block_name(pos)?;
-    if let Some(size) = slot_storage(&name) {
+    let state = lv.block_state(pos)?;
+    if let Some(size) = slot_storage(&name, state) {
         let entity = lv.host.block_entity(lv.level, pos)?;
+        if states::any_alias() && !crate::glue::kinetics::alias_entity_kept(lv, pos, Some(entity)) {
+            return None;
+        }
         return Some(StorageTarget::Slots(entity, size));
     }
-    let kind = vanilla_storage(&*lv.host, lv.block_state(pos)?)?;
+    let kind = vanilla_storage(&*lv.host, state)?;
     if lv.host.block_entity(lv.level, pos).is_some() {
         return Some(StorageTarget::Container(pos, kind));
     }

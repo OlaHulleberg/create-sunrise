@@ -326,6 +326,8 @@ What `acts_as` gives your block automatically:
 | `create:display_board` | `down`, `facing` (north, south, west, east), `up`, `waterlogged` |
 | `create:portable_fluid_interface` | `facing` (down, up, north, south, west, east) |
 | `create:portable_storage_interface` | `facing` (down, up, north, south, west, east) |
+| `create:item_vault` | `axis` (x, z), `facing` (up, down, north, south, west, east), `large`, `open` |
+| `create:fluid_tank` | `bottom`, `shape` (window, plain, window_nw, window_sw, window_ne, window_se), `top` |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
@@ -380,6 +382,9 @@ deployer's overflow slots; don't register another container or store other data 
   properties and custom NBT fields on its block entity, including a key `Items` where its block entity has no item
   slots. Where your block entity has slots, `Items` rides as those slots, as Create's does: anything else you keep
   under `Items` is lost on a contraption (a Java subclass keeps its whole NBT), so keep it under another key.
+- **Vaults and tanks (from `6.0.11-0.2.3`):** each vault block has 20 slots. Like Java's `ConnectivityHandler`,
+  each multiblock joins only parts with the same block entity type. Two finishes using your shared type can join;
+  neither joins Create's own storage. Create's placement helpers still use Create's items.
 - **Machines:** your machine works as Create's does: a press over a depot, belt or basin, a mixer over a basin, and a
   drill, harvester or plough on a moving contraption. On a contraption:
   - A harvester or plough acting as Create's is an `AttachedActorBlock`, as upstream's subclasses are: it hangs on to
