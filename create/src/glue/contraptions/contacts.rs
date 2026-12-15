@@ -406,6 +406,7 @@ pub fn world_closed() {
     KINDS.with_borrow_mut(|k| *k = None);
     SAFE.with_borrow_mut(HashMap::clear);
     RIDING.with_borrow_mut(HashMap::clear);
+    ASTRAYS.with_borrow_mut(HashMap::clear);
     ACTIVE.set(false);
 }
 
@@ -429,6 +430,8 @@ thread_local! {
     /// `Stood::touching`.
     static RIDING: RefCell<HashMap<usize, HashMap<u32, Touching>>> =
         RefCell::new(HashMap::new());
+    /// Per level, by entity id.
+    static ASTRAYS: RefCell<HashMap<usize, HashMap<u32, Astray>>> = RefCell::new(HashMap::new());
     /// Whether this side has structures near enough to touch anything.
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     static KINDS: RefCell<Option<Rc<Kinds>>> = const { RefCell::new(None) };
@@ -448,6 +451,17 @@ struct Stood {
     touching: Touching,
     /// How far above it the player stood on it (`safetyLock`).
     height: Option<f64>,
+}
+
+/// A body `set_pos` took out of the section the server files it in.
+struct Astray {
+    /// Where it was in that section.
+    filed: [f64; 3],
+    put: [f64; 3],
+}
+
+fn section(at: [f64; 3]) -> [f64; 3] {
+    at.map(|v| (v / 16.0).floor())
 }
 
 /// How many ticks a body still counts as on a structure it left.
@@ -675,6 +689,58 @@ fn sweep(host: &dyn Host, level: LevelRef, bounds: Aabb, delta: [f64; 3]) -> [f6
     package_entity::collide(&bounds, delta, &blocks)
 }
 
+/// How far above the section it is filed in, or below, a body is left: more than one sinks into a
+/// floor on a section's border before it is put back.
+const SUNK: f64 = 0.1;
+
+/// `Entity.setPos` of a body going into another section: after `set_pos` the server goes on looking
+/// for it in the one it came from (sunrise-org/sunrise#8344), but not after a teleport out of that
+/// one. One with a player on it is left there: a teleport makes a steered boat slip.
+fn enter_section(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    b: &Body,
+    to: [f64; 3],
+    kinds: &Kinds,
+    astray: &mut HashMap<u32, Astray>,
+) {
+    let filed = astray.remove(&e.id()).map_or(b.position, |a| a.filed);
+    let (from, into) = (section(filed), section(to));
+    if from == into {
+        return;
+    }
+    let start = from[1] * 16.0;
+    let near = [from[0], from[2]] == [into[0], into[2]]
+        && (start - SUNK..start + 16.0 + SUNK).contains(&to[1]);
+    if near || !file(host, e, filed, to, b.velocity, kinds) {
+        astray.insert(e.id(), Astray { filed, put: to });
+    }
+}
+
+/// Teleports a body to `to` from `filed`, in the section the server looks for it in. A teleport
+/// stops it, and takes it off what it rides.
+fn file(
+    host: &mut dyn ServerHost,
+    e: EntityRef,
+    filed: [f64; 3],
+    to: [f64; 3],
+    velocity: [f64; 3],
+    kinds: &Kinds,
+) -> bool {
+    let ridden = crate::glue::passengers(e, &*host)
+        .is_none_or(|on| on.iter().any(|p| p.kind(&*host) == kinds.player));
+    if ridden || e.vehicle(&*host).is_some() || e.set_pos(&mut *host, filed).is_err() {
+        return false;
+    }
+    let done = e.teleport_to(&mut *host, to, None);
+    if done {
+        let _ = e.set_delta_movement(&mut *host, velocity);
+    } else {
+        let _ = e.set_pos(&mut *host, to);
+    }
+    done
+}
+
 /// The writes of a body at `from` that the structure moves itself (`setPos`, `setDeltaMovement`,
 /// `fallDistance = 0`, `setOnGround`).
 fn write(
@@ -743,6 +809,14 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     let last = RIDING
         .with_borrow_mut(|m| m.remove(&lv.dim))
         .unwrap_or_default();
+    let mut astray = ASTRAYS
+        .with_borrow_mut(|m| m.remove(&lv.dim))
+        .unwrap_or_default();
+    // A move of its own into another section files it anew.
+    astray.retain(|id, a| {
+        let at = lv.host.entity(*id).and_then(|e| e.position(&*lv.host));
+        at.is_some_and(|at| section(at) == section(a.put))
+    });
     let mut riding = HashMap::new();
     for p in placed {
         let mut on = still_on(last.get(&p.carrier.id()));
@@ -754,7 +828,7 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             .map(|(at, turn)| p.shape.structure(at, turn, (p.at, p.rotation), &surface));
         let projectile = |e, _| lv.host.projectile(e).is_some();
         let mut near = around(&*lv.host, lv.level, p, &kinds, &projectile);
-        // The game goes on looking for a body moved with `set_pos` in the section it came from.
+        // What `enter_section` can't file anew.
         let missed = on.keys().filter_map(|id| lv.host.entity(*id));
         let missed = missed.filter(|e| !near.contains(e)).collect::<Vec<_>>();
         near.extend(
@@ -807,6 +881,7 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     else {
                         continue;
                     };
+                    enter_section(&mut *lv.host, e, &b, r.position, &kinds, &mut astray);
                     write(&mut *lv.host, e, b.position, &b, &r);
                     if r.surface {
                         on.insert(e.id(), 0);
@@ -832,6 +907,19 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
         }
         riding.insert(p.carrier.id(), on);
     }
+    astray.retain(|id, a| {
+        if riding.values().any(|on: &Touching| on.contains_key(id)) {
+            return true;
+        }
+        if let Some(e) = lv.host.entity(*id)
+            && let Some(at) = e.position(&*lv.host)
+            && let Some(velocity) = e.delta_movement(&*lv.host)
+        {
+            file(&mut *lv.host, e, a.filed, at, velocity, &kinds);
+        }
+        false
+    });
+    ASTRAYS.with_borrow_mut(|m| m.insert(lv.dim, astray));
     RIDING.with_borrow_mut(|m| m.insert(lv.dim, riding));
     SAFE.with_borrow_mut(|m| m.insert(lv.dim, safe));
     forget_moves(false);
@@ -1195,6 +1283,199 @@ mod tests {
                     server_pass(&mut s.level(), &placed);
                 }
                 assert!(rides(s.level().dim, placed[0].carrier, on));
+            },
+        );
+    }
+
+    /// A body at rest on a floor of 3 by 3 blocks.
+    struct Resting {
+        server: crate::glue::trains::test_server::TestServer,
+        carrier: EntityRef,
+        shape: Arc<Shape>,
+        at: [f64; 3],
+        /// At rest it moves by itself every so many ticks: an item every fourth, a boat each.
+        every: usize,
+        ticks: usize,
+    }
+
+    impl Resting {
+        fn on(top: f64, every: usize) -> Self {
+            use crate::platform::prelude::PlayersHost as _;
+            let (mut server, _) =
+                crate::glue::trains::test_server::TestServer::with_carts(&[], |_| {});
+            server.fake.join(1, 101);
+            server.fake.join(2, 102);
+            server.standing.push((1, [0.5, top, 0.5]));
+            server.in_reach = vec![server.player(1).unwrap().entity()];
+            // No type is the player's: the pass moves this body itself.
+            KINDS.set(Some(Rc::new(Kinds::default())));
+            RIDING.with_borrow_mut(HashMap::clear);
+            let floor = vec![[-1.5, -0.5, -1.5, 1.5, 0.5, 1.5]];
+            Self {
+                carrier: server.player(2).unwrap().entity(),
+                server,
+                shape: Arc::new(Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new())),
+                at: [0.5, top - 0.5, 0.5],
+                every,
+                ticks: 0,
+            }
+        }
+
+        fn body(&self) -> EntityRef {
+            self.server.in_reach[0]
+        }
+
+        fn tick(&mut self, by: [f64; 3]) {
+            let server = &mut self.server;
+            server.velocity[1] -= 0.04;
+            if !server.grounded || self.ticks.is_multiple_of(self.every) {
+                server.grounded = false;
+                let y = &mut server.standing[0].1[1];
+                let was = *y;
+                *y += server.velocity[1];
+                server.velocity[1] *= 0.98;
+                // Only a move into another section files it anew.
+                if (was / 16.0).floor() != (*y / 16.0).floor() {
+                    server.left.clear();
+                }
+            }
+            self.ticks += 1;
+            let level = [0.0, 0.0, 0.0, 1.0];
+            let before = (self.at, level);
+            self.at = [0, 1, 2].map(|i| self.at[i] + by[i]);
+            let placed = [Placing {
+                carrier: self.carrier,
+                shape: self.shape.clone(),
+                at: self.at,
+                rotation: level,
+                before,
+                mounted: false,
+                held: None,
+            }];
+            server_pass(&mut self.server.level(), &placed);
+        }
+
+        /// The floor goes `far` along an axis, speeding up and slowing down, and stops.
+        fn go(&mut self, axis: usize, far: f64, fastest: f64) {
+            const GAIN: f64 = 0.0175;
+            let (mut left, mut speed) = (far.abs(), 0.0_f64);
+            while left > 0.0 {
+                let stopping = (2.0 * GAIN * left).sqrt();
+                speed = (speed + GAIN)
+                    .min(fastest)
+                    .min(stopping)
+                    .max(GAIN)
+                    .min(left);
+                left -= speed;
+                let mut by = [0.0; 3];
+                by[axis] = speed * far.signum();
+                self.tick(by);
+            }
+            // It falls after a floor that went down.
+            for _ in 0..20 {
+                self.tick([0.0; 3]);
+            }
+            let top = self.at[1] + 0.5;
+            let feet = self.server.standing[0].1[1];
+            assert!((feet - top).abs() < 0.01, "lost at {top}: {feet}");
+        }
+    }
+
+    #[test]
+    fn a_structure_keeps_a_resting_body_through_sections_up_and_down() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_structure_keeps_a_resting_body_through_sections_up_and_down",
+            || {
+                let mut r = Resting::on(65.0, 4);
+                r.go(1, 40.0, 0.125);
+                r.go(1, -40.0, 0.125);
+            },
+        );
+    }
+
+    #[test]
+    fn a_body_on_a_still_floor_at_a_sections_border_is_not_teleported_but_kept() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_body_on_a_still_floor_at_a_sections_border_is_not_teleported_but_kept",
+            || {
+                for every in [1, 4] {
+                    for rest in 100..104 {
+                        for speed in [0.0625, 0.125, 1.0] {
+                            for way in [1.0, -1.0] {
+                                let mut r = Resting::on(80.0, every);
+                                for _ in 0..rest {
+                                    r.tick([0.0; 3]);
+                                }
+                                assert_eq!(r.server.teleports, [], "while still");
+                                for far in [12.0, -12.0, -24.0, 24.0] {
+                                    r.go(1, way * far, speed);
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_body_that_leaves_a_floor_at_a_sections_border_is_filed_where_it_is() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_body_that_leaves_a_floor_at_a_sections_border_is_filed_where_it_is",
+            || {
+                for boards in [false, true] {
+                    let mut r = Resting::on(80.0, 4);
+                    for _ in 0..20 {
+                        r.tick([0.0; 3]);
+                    }
+                    assert!(!r.server.left.is_empty());
+                    r.server.standing[0].1 = [8.0, 85.0, 8.0];
+                    if boards {
+                        r.server.mounted = Some((r.body(), r.carrier));
+                    }
+                    r.server.in_reach.clear();
+                    for _ in 0..=COLLIDING {
+                        r.tick([0.0; 3]);
+                    }
+                    assert_eq!(r.server.left.is_empty(), !boards);
+                    // A teleport would take it off what it got into.
+                    assert_eq!(r.server.teleports.is_empty(), boards);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_body_on_a_moving_train_is_teleported_once_a_section() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_body_on_a_moving_train_is_teleported_once_a_section",
+            || {
+                for top in [80.0, 75.0] {
+                    let mut r = Resting::on(top, 1);
+                    r.go(0, 50.0, 0.25);
+                    assert_eq!(r.server.teleports.len(), 3);
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_body_with_a_player_on_it_is_not_teleported() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_body_with_a_player_on_it_is_not_teleported",
+            || {
+                for by_player in [false, true] {
+                    let mut r = Resting::on(65.0, 4);
+                    let rider = r.server.rider(r.body());
+                    if by_player {
+                        KINDS.set(Some(Rc::new(Kinds {
+                            player: rider.kind(&r.server),
+                            ..Default::default()
+                        })));
+                    }
+                    r.go(1, 20.0, 0.125);
+                    assert_eq!(r.server.teleports.is_empty(), by_player);
+                }
             },
         );
     }

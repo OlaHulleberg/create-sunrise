@@ -399,6 +399,27 @@ impl Structure<'_> {
         false
     }
 
+    /// How far the feet of `bounds` are under a floor that its last tick, going straight up, raised
+    /// past them.
+    fn raised_past(&self, bounds: Aabb) -> f64 {
+        let [along, rise, across] = sub(self.at, self.before.0);
+        if rise <= 0.0 || along != 0.0 || across != 0.0 || self.rotation != [0.0, 0.0, 0.0, 1.0] {
+            return 0.0;
+        }
+        let local = [0, 1, 2, 3, 4, 5].map(|i| bounds[i] - self.at[i % 3]);
+        let over = |b: &&Aabb| {
+            [0, 2]
+                .iter()
+                .all(|&i| local[i] < b[i + 3] && local[i + 3] > b[i])
+        };
+        self.boxes
+            .iter()
+            .filter(over)
+            .map(|b| b[4] - local[1])
+            .filter(|under| *under <= rise + SUNK)
+            .fold(0.0, f64::max)
+    }
+
     /// Whether one of its boxes is under the feet of a body with the box `bounds`.
     pub fn carries(&self, bounds: Aabb) -> bool {
         let [x, y, z, to_x, _, to_z] = bounds;
@@ -439,6 +460,9 @@ const AROUND: f64 = 0.55;
 
 /// How many ticks late a client may see a structure and still be held up.
 pub const LATE: u32 = 10;
+
+/// The farthest a body on a floor falls into it in a tick.
+const SUNK: f64 = 0.1;
 
 /// How thick a footing is.
 const THICKNESS: f64 = 0.1;
@@ -761,8 +785,20 @@ pub struct Ridden {
 /// out of the boxes, carried by its contact point's motion and given the structure's vertical
 /// speed. `sweep` is how far the level's blocks let it go of a move (`Entity.collide`) from a
 /// box. None when it doesn't touch the structure.
+///
+/// Unlike Create's, a floor never goes up past a body. An item lying on one moves every fourth tick
+/// only (`ItemEntity.tick`), and the collider takes it out of a box by the shortest way: to the side
+/// near its edge, or downwards once the floor rose by over half their two heights in a tick.
 pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V) -> Option<Ridden> {
-    let met = meet(s, body, body.velocity);
+    let mut body = Body { ..*body };
+    let mut met = meet(s, &body, body.velocity);
+    let under = s.raised_past(body.bounds);
+    if met.response[1] < under {
+        // Short of its top, for the collider to push it out of as ever.
+        body.shift(sweep(body.bounds, [0.0, under - under.min(SUNK), 0.0]));
+        met = meet(s, &body, body.velocity);
+    }
+    let body = &body;
     if let Some(velocity) = met.bounced(s, body, body.velocity) {
         return Some(Ridden {
             position: body.position,
@@ -1568,6 +1604,87 @@ mod tests {
         let held = ride(&s, &b, &mut |_, d| [0.0, d[1], 0.0]).unwrap();
         assert_eq!(held.position[0], b.position[0]);
         assert!(held.on_ground);
+    }
+
+    /// An item on a floor `thick` that goes up `fastest` a tick once it is up to speed, after 60
+    /// ticks: how high it lies over the floor. It moves as `ItemEntity.tick` moves one at rest.
+    fn lying_on_a_rising(thick: f64, fastest: f64, phase: i32, z: f64) -> f64 {
+        let boxes = [-1.0, 0.0].map(|z| [-1.5, 0.5 - thick, z, 1.5, 0.5, z + 1.0]);
+        let turn = [0.0, 0.0, 0.0, 1.0];
+        let mut item = Body {
+            position: [0.0, 0.5, z],
+            bounds: [-0.125, 0.5, z - 0.125, 0.125, 0.75, z + 0.125],
+            velocity: [0.0; 3],
+            max_step: 0.0,
+            client_player: false,
+            item: true,
+            ..standing([0.0; 3])
+        };
+        let (mut y, mut speed) = (0.0, 0.0_f64);
+        for tick in 0..60 {
+            item.velocity[1] -= 0.04;
+            if (tick + phase) % 4 == 0 {
+                item.shift(item.velocity);
+                item.velocity[1] *= 0.98;
+            }
+            speed = (speed + 0.0175).min(fastest);
+            let before = ([0.0, y, 0.0], turn);
+            y += speed;
+            let s = Structure {
+                boxes: &boxes,
+                at: [0.0, y, 0.0],
+                rotation: turn,
+                before,
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            if let Some(r) = ride(&s, &item, &mut |_, d| d) {
+                item.shift(sub(r.position, item.position));
+                item.velocity = r.velocity;
+            }
+        }
+        item.position[1] - y - 0.5
+    }
+
+    #[test]
+    fn an_item_stays_on_a_floor_however_fast_it_rises() {
+        for thick in [1.0, 0.5, 0.1875] {
+            for fastest in [0.125, 0.25, 0.5, 0.75, 1.0] {
+                for phase in 0..4 {
+                    for z in [0.0, 0.1, 0.3, 0.5, 0.9] {
+                        let over = lying_on_a_rising(thick, fastest, phase, z);
+                        assert!(
+                            (-0.01..1.0).contains(&over),
+                            "{thick} {fastest} {z}: {over}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_floor_going_straight_up_and_not_turned_takes_along_what_it_passed() {
+        let turned = [0.0, (0.1_f64 / 2.0).sin(), 0.0, (0.1_f64 / 2.0).cos()];
+        let under = |shift: V, rotation| {
+            let mut s = still(&plain);
+            s.before = (sub(s.at, shift), rotation);
+            s.rotation = rotation;
+            let mut b = standing([0.0; 3]);
+            b.shift([0.0, -0.5, 0.0]);
+            s.raised_past(b.bounds)
+        };
+        let level = [0.0, 0.0, 0.0, 1.0];
+        assert_eq!(under([0.0, 1.0, 0.0], level), 0.5);
+        for still in [
+            under([0.0, 0.0, 0.0], level),
+            under([0.0, -1.0, 0.0], level),
+            under([0.1, 1.0, 0.0], level),
+            under([0.0, 1.0, 0.1], level),
+            under([0.0, 1.0, 0.0], turned),
+        ] {
+            assert_eq!(still, 0.0);
+        }
     }
 
     #[test]
