@@ -1054,8 +1054,12 @@ fn is_spectator(host: &dyn ServerHost, o: EntityRef) -> bool {
 /// A boat, and whether it carries a chest (`AbstractChestBoat`): the boats of `minecraft:boat`,
 /// and vanilla's chest boats and chest raft by type, which no tag names.
 fn boat(host: &dyn ServerHost, o: EntityRef) -> Option<bool> {
-    let name = o.kind(host)?.name(host);
-    if host.entity_type_in_tag(&name, "minecraft:boat") {
+    boat_type(host, &o.kind(host)?.name(host))
+}
+
+/// The same of an entity type.
+pub fn boat_type(host: &dyn Host, name: &str) -> Option<bool> {
+    if host.entity_type_in_tag(name, "minecraft:boat") {
         Some(false)
     } else if name
         .strip_prefix("minecraft:")

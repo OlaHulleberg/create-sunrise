@@ -6,6 +6,7 @@
 //! and beds, the slide of ice on a structure turned off the level, the lift of a ladder.
 
 use crate::collider::Aabb;
+use std::collections::VecDeque;
 
 type V = [f64; 3];
 
@@ -373,15 +374,11 @@ impl Structure<'_> {
         add(sub(turned, p), sub(self.at, self.before.0))
     }
 
-    /// The velocity of a player on it, now at `p`, whose last move was `went`: what they did of it
-    /// themselves, but for its going up or down.
-    pub fn own_motion(&self, p: V, went: V) -> V {
-        let motion = self.contact_point_motion(sub(p, went));
-        [
-            went[0] - motion[0],
-            went[1].max(motion[1]),
-            went[2] - motion[2],
-        ]
+    /// The velocity the server holds a player on it with, who is at `p` and went up or down by
+    /// `fell`: none sideways, as vanilla's has none for who walks. Their moves hold the structure's
+    /// as their client drew it, which no tick of the server's need have been.
+    pub fn rider_velocity(&self, p: V, fell: f64) -> V {
+        [0.0, fell.max(self.contact_point_motion(p)[1]), 0.0]
     }
 
     /// Where world point `p` is in its frame.
@@ -501,13 +498,18 @@ const THICKNESS: f64 = 0.1;
 /// there.
 const FARTHEST_AHEAD: f64 = 4.0;
 
+/// A structure that rises or sinks by less in a tick goes along the level.
+const LEVEL: f64 = 1.0 / 64.0;
+
 /// A player on a structure as a dedicated server sees them, from tick to tick.
 #[derive(Clone, Copy, Debug)]
 pub struct Afloat {
     at: V,
     ticks: u32,
     moves: [V; 4],
-    /// How far the structure rose in the last tick.
+    /// Where the structure went in the last tick it held them up.
+    takes: V,
+    /// How far it rose in the last tick.
     lift: f64,
     /// The ticks a structure bore them, and those since it last held them up.
     borne: u32,
@@ -518,6 +520,10 @@ pub struct Afloat {
 /// Meanwhile the structure goes on without the player the server has.
 const HELD_UP: u32 = 40;
 
+/// How long a rider may be on their way back to the structure ([`Trail`]). The server sees them hang
+/// in the air where it let them go to, and would count that also while it hears nothing more.
+const WAY_BACK: u32 = 200;
+
 /// How long a player must have been on a structure to ride it. One it runs over is in it sooner.
 const RIDES: u32 = 10;
 
@@ -527,57 +533,80 @@ impl Afloat {
             at,
             ticks: 0,
             moves: [[0.0; 3]; 4],
+            takes: [0.0; 3],
             lift: 0.0,
             borne: 0,
             off: 0,
         }
     }
 
-    /// A tick on, a structure `held` them up or not, and `bore` them or not: whether they still
-    /// count as on one.
-    pub fn stays(&mut self, held: bool, bore: bool) -> bool {
+    /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
+    /// the `ground` or not: whether they may still need a footing.
+    pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
         self.borne = self.borne.saturating_add(u32::from(bore));
         if held {
             self.off = 0;
         } else {
             self.off += 1;
         }
-        held || self.rides() && self.off <= HELD_UP
+        held || self.rides() || self.borne >= RIDES && !ground && self.off <= WAY_BACK
     }
 
     /// Whether they ride a structure, for all their client has told.
     pub fn rides(&self) -> bool {
-        self.borne >= RIDES
+        self.borne >= RIDES && self.off <= HELD_UP
+    }
+
+    /// Where they would stand on the ground.
+    pub fn under(bounds: Aabb) -> Aabb {
+        let [x, y, z, to_x, _, to_z] = bounds;
+        [x, y - AROUND, z, to_x, y, to_z]
     }
 
     /// The footing under their feet, as far down as still counts. It is also in reach where they are
-    /// next: as far sideways as they went in any of the last ticks, as their moves may come two in one
-    /// tick and none in the next, and as far up as the structure takes them. Any higher it could
+    /// next: as far sideways as they went in the last ticks together, as a few of their moves may come in
+    /// one tick, and as far up as the structure takes them in three. Any higher it could
     /// reach their feet, and the game takes along who stands on it as it is put elsewhere.
-    pub fn footing(&self) -> Aabb {
-        let most = |i: usize, way: f64| {
+    ///
+    /// After their moves were held up, the first go as far along the structure's way as the server
+    /// allows, and it may hear nothing more for seconds then: it counts on from the last it heard. So
+    /// on a level way the footing lies there as well.
+    pub fn footing(&self) -> Vec<Aabb> {
+        let all = |i: usize, way: f64| {
             let moves = self.moves.iter().map(|m| m[i] * way);
-            way * moves.filter(|m| *m <= FARTHEST_AHEAD).fold(0.0, f64::max)
+            let ahead = moves.filter(|m| (0.0..=FARTHEST_AHEAD).contains(m));
+            way * ahead.sum::<f64>().min(FARTHEST_AHEAD)
         };
-        let top = self.at[1] + self.lift.clamp(0.0, 0.5) - AROUND;
-        [
-            self.at[0] + most(0, -1.0) - 0.3,
-            top - THICKNESS,
-            self.at[2] + most(2, -1.0) - 0.3,
-            self.at[0] + most(0, 1.0) + 0.3,
-            top,
-            self.at[2] + most(2, 1.0) + 0.3,
-        ]
+        let top = self.at[1] + (3.0 * self.lift).clamp(0.0, 0.4) - AROUND;
+        let at = |from: [f64; 2], to: [f64; 2]| {
+            let [x, z] = [0, 1].map(|i| self.at[2 * i] + from[i].min(to[i]) - 0.3);
+            let [to_x, to_z] = [0, 1].map(|i| self.at[2 * i] + from[i].max(to[i]) + 0.3);
+            [x, top - THICKNESS, z, to_x, top, to_z]
+        };
+        let mut footing = vec![at([all(0, -1.0), all(2, -1.0)], [all(0, 1.0), all(2, 1.0)])];
+        let [x, y, z] = self.takes;
+        let speed = x.hypot(z);
+        if y.abs() < LEVEL && speed > LEVEL {
+            let far = (speed * f64::from(HELD_UP)).min(ALLOWED);
+            let pieces = far.ceil();
+            let place = |i: f64| [x, z].map(|v| v / speed * far * i / pieces);
+            footing
+                .extend((0..pieces as u32).map(|i| at(place(i.into()), place(f64::from(i) + 1.0))));
+        }
+        footing
     }
 
-    /// A tick on, at `at`, on a structure that rose by `lift`: whether they need a footing. One who falls is not floating, and
-    /// a footing would stand in their way, so they get none until they stopped falling a second
-    /// ago; the server puts up with four. Nor does one on their way over something ([`Trail`]), who
-    /// comes down next.
-    pub fn needs_footing(&mut self, at: V, lift: f64) -> bool {
+    /// A tick on, at `at`, on a structure that `takes` them along if one holds them up: whether they
+    /// need a footing. One who falls is not floating, and a footing would stand in their way, so they get
+    /// none until they stopped falling a while ago; the server puts up with four seconds. Nor does
+    /// one on their way over something ([`Trail`]), who comes down next.
+    pub fn needs_footing(&mut self, at: V, takes: Option<V>) -> bool {
+        let lift = takes.map_or(0.0, |t| t[1]);
         self.moves.rotate_right(1);
         self.moves[0] = sub(at, self.at);
-        let falls = self.moves[0][1] < -0.03125;
+        // Their moves come after the structure, which may have come off a slope by now.
+        let level = takes.is_some_and(|t| t[1].abs() < LEVEL);
+        let falls = self.moves[0][1] < if level { -0.1 } else { -0.03125 };
         // No jump goes as far up, nor do a few moves with the structure that come at once.
         let over = self.moves[0][1] > 0.5 + 3.0 * lift.max(0.0);
         self.ticks = if falls || over {
@@ -586,8 +615,9 @@ impl Afloat {
             self.ticks.saturating_add(1)
         };
         self.at = at;
+        self.takes = takes.unwrap_or(self.takes);
         self.lift = lift;
-        self.ticks >= 20
+        self.ticks >= if lift < -LEVEL { 20 } else { 5 }
     }
 }
 
@@ -961,16 +991,28 @@ pub struct Stood {
 /// has the player back where the last one it took left them: off the structure, which has gone on.
 #[derive(Clone, Debug, Default)]
 pub struct Trail {
-    /// The places the server was told of, the newest last.
-    told: std::collections::VecDeque<V>,
-    /// Where the last tick left them, if a structure carried them then or not long before.
-    left: Option<V>,
+    /// Their way with the structure, the newest place last, which is where the last tick left
+    /// them. No two are farther apart than half a hop.
+    way: VecDeque<V>,
+    /// How many places of the way are forgotten: a place's number is its index and these.
+    gone: usize,
+    /// The places the server was told of, the newest last, with the number each has on the way.
+    told: VecDeque<(V, usize)>,
     /// Ticks since a structure last carried them.
     off: usize,
     /// Where the server has them, while they are on their way from there.
-    hop: Option<V>,
-    /// Where the server last put them back, and whether their way on from there goes over things.
-    back: Option<(V, bool)>,
+    hop: Option<(V, usize)>,
+    /// For how many more ticks they stay there.
+    wait: usize,
+    /// Whether their way on goes over things.
+    over: bool,
+    /// The number of the place where they last were all the way back.
+    reached: Option<usize>,
+    /// Ticks since the server first put them back from a place they had not been back at since,
+    /// while it is not done with that.
+    trying: usize,
+    /// Ticks since the server last had them elsewhere.
+    calm: usize,
 }
 
 /// How far up that is: a boat is solid to a player, and one on the structure may be in their way.
@@ -983,49 +1025,113 @@ const PUT_BACK: usize = 100;
 const AIRBORNE: usize = 20;
 
 /// How far a server lets a player go in a tick (`ServerGamePacketListenerImpl`, "moved too
-/// quickly"), less what they may walk.
-const ALLOWED: f64 = 9.0;
+/// quickly"): so far times the root of how many moves came in it. Up to four at once may go half
+/// as far each.
+const ALLOWED: f64 = 10.0;
+
+/// How far a hop goes, less what they may walk.
+const HOP: f64 = ALLOWED / 2.0 - 0.1;
+
+/// How many ticks a player the server puts back again and again goes on trying. It kicks who it has
+/// in the air for 80.
+const TRIES: usize = 40;
+
+/// How many ticks a player the server put back stays there before they go on. It counts them as in
+/// the air from tick to tick, by the last move it took: so one tick of its own must end with them
+/// there, over their footing ([`Afloat`]), also if a few of theirs come at once.
+const STAYS: usize = 3;
+
+/// How many ticks without being put back tell that the server has them where they are.
+const CALM: usize = 20;
 
 impl Trail {
     /// The player's tick told the server of `told` and then left them at `left`, `carried` or not.
     pub fn went(&mut self, told: V, left: V, carried: bool) {
+        let elsewhere = |last: &V| self.hop.is_none() && length(sub(told, *last)) > ALLOWED;
+        if self.way.back().is_some_and(elsewhere) {
+            *self = Trail::default();
+        }
         self.off = if carried { 0 } else { self.off + 1 };
-        if self.off > AIRBORNE || (!carried && self.left.is_none()) {
+        if self.off > AIRBORNE || (!carried && self.way.is_empty()) {
             *self = Trail::default();
             return;
         }
-        if self.told.len() == PUT_BACK {
+        if self.trying > 0 {
+            self.trying += 1;
+            self.calm = if self.hop.is_some() { 0 } else { self.calm + 1 };
+            if self.calm > CALM {
+                self.trying = 0;
+            }
+        }
+        let last = *self.way.back().unwrap_or(&told);
+        if self.way.is_empty() {
+            self.way.push_back(told);
+        }
+        let number = |t: &Trail| t.gone + t.way.len() - 1;
+        let at = self.hop.map_or_else(|| number(self), |(_, n)| n);
+        self.told.push_back((told, at));
+        if self.told.len() > PUT_BACK {
             self.told.pop_front();
         }
-        self.told.push_back(told);
-        self.left = Some(left);
+        let step = sub(left, last);
+        let stones = (length(step) / (HOP / 2.0)).ceil().max(1.0) as usize;
+        for i in 1..=stones {
+            self.way
+                .push_back(add(last, step.map(|v| v * i as f64 / stones as f64)));
+        }
+        let oldest = self.told.iter().map(|(_, n)| *n).min().unwrap_or_default();
+        while self.gone < oldest {
+            self.way.pop_front();
+            self.gone += 1;
+        }
     }
 
     /// How a player who starts a tick at `now` goes on, if the server put them back along their way:
-    /// where they take the tick, as near to where they were as the server lets them go, and where
-    /// they were. So tick after tick, until the server has them there.
+    /// where they take the tick, as far along it as the server lets them go, and where they were. So
+    /// tick after tick, until the server has them there, or has not for too long: then they stay
+    /// where it put them.
     pub fn resumes(&mut self, now: V) -> Option<[V; 2]> {
-        let left = self.left?;
+        let left = *self.way.back()?;
         let off = |a: V, b: V| length(sub(a, b));
-        let known = self.told.iter().chain(self.back.iter().map(|(at, _)| at));
-        let back = off(now, left) > 1.0e-3 && known.into_iter().any(|t| off(now, *t) < 1.0e-6);
-        if back {
-            // The same place again: the server let them go no way from there.
-            let again = self.back.filter(|(at, _)| off(now, *at) < 1.0e-6);
-            self.back = Some((now, again.is_some_and(|(_, over)| !over)));
+        let (from, number) = if off(now, left) > 1.0e-3 {
+            let known = self.told.iter().rev().find(|(t, _)| off(now, *t) < 1.0e-6);
+            let Some((_, number)) = known.copied() else {
+                self.hop = None;
+                return None;
+            };
+            // Not for the first time: something may be in their way.
+            self.over = self.trying > 0 && !self.over;
+            if self.hop.is_none() {
+                self.wait = STAYS;
+            }
+            // The server took them being back: something stopped them again.
+            if self.reached.take_if(|r| number >= *r).is_some() {
+                self.trying = 0;
+            }
+            self.trying = self.trying.max(1);
+            self.calm = 0;
+            (now, number)
+        } else {
+            self.hop?
+        };
+        if self.trying > TRIES {
+            *self = Trail::default();
+            return None;
         }
-        if !back && off(now, left) > 1.0e-3 {
-            self.hop = None;
+        if self.wait > 0 {
+            self.wait -= 1;
+            self.hop = Some((from, number));
+            return Some([from, left]);
         }
-        let from = if back { now } else { self.hop? };
-        let hop = std::iter::once(left)
-            .chain(self.told.iter().copied())
-            .filter(|p| off(from, *p) < ALLOWED)
-            .min_by(|a, b| off(*a, left).total_cmp(&off(*b, left)))
-            .unwrap_or(from);
-        self.hop = (hop != left).then_some(hop);
-        let over = self.back.is_some_and(|(_, over)| over);
-        let up = if over && hop != from { OVER } else { 0.0 };
+        let ahead = self.way.iter().enumerate().skip(number + 1 - self.gone);
+        let reach = ahead.take_while(|(_, p)| off(from, **p) < HOP).last();
+        let (hop, number) = reach.map_or((from, number), |(i, p)| (*p, self.gone + i));
+        let there = number == self.gone + self.way.len() - 1;
+        self.hop = (!there).then_some((hop, number));
+        if there {
+            self.reached = Some(number);
+        }
+        let up = if self.over && hop != from { OVER } else { 0.0 };
         Some([add(hop, [0.0, up, 0.0]), left])
     }
 }
@@ -1730,21 +1836,29 @@ mod tests {
     #[test]
     fn only_a_player_who_does_not_fall_gets_a_footing() {
         let y = |y: f64| [0.5, y, 0.5];
+        let up = |y: f64| Some([0.0, y, 0.0]);
         let mut still = Afloat::at(y(64.0));
         let given = (0..100)
-            .position(|_| still.needs_footing(y(64.0), 0.0))
+            .position(|_| still.needs_footing(y(64.0), up(0.0)))
             .unwrap();
-        assert!((1..80).contains(&given), "before the server's 80 ticks");
+        assert!(given < 8, "before the next stall: {given}");
+        let mut down = Afloat::at(y(64.0));
+        let sinks = (0..100).position(|_| down.needs_footing(y(64.0), up(-0.1)));
+        assert!(sinks.unwrap() > given, "they come down between two moves");
         let mut rising = Afloat::at(y(64.0));
-        assert!((1..80).any(|t| rising.needs_footing(y(64.0 + f64::from(t) * 0.5), 0.5)));
+        assert!((1..80).any(|t| rising.needs_footing(y(64.0 + f64::from(t) * 0.5), up(0.5))));
         let mut sinking = Afloat::at(y(64.0));
-        assert!((1..80).any(|t| sinking.needs_footing(y(64.0 - f64::from(t) * 0.03), -0.03)));
+        assert!((1..80).any(|t| sinking.needs_footing(y(64.0 - f64::from(t) * 0.03), up(-0.03))));
         let mut falling = Afloat::at(y(64.0));
-        assert!(!(1..80).any(|t| falling.needs_footing(y(64.0 - f64::from(t) * 0.04), -0.04)));
+        assert!(!(1..80).any(|t| falling.needs_footing(y(64.0 - f64::from(t) * 0.04), up(-0.04))));
         for (rise, lift, needs) in [(OVER, 0.0, false), (0.42, 0.0, true), (3.0, 1.0, true)] {
-            assert_eq!(still.clone().needs_footing(y(64.0 + rise), lift), needs);
+            assert_eq!(still.clone().needs_footing(y(64.0 + rise), up(lift)), needs);
         }
-        assert!(!still.needs_footing(y(63.5), 0.0));
+        assert!(!still.needs_footing(y(63.5), up(0.0)));
+        let mut off_a_slope = Afloat::at(y(64.0));
+        let moves = [-0.3, -0.07, -0.05, -0.04, 0.0, 0.0, 0.0];
+        let gets = moves.map(|m| off_a_slope.needs_footing(y(off_a_slope.at[1] + m), up(-0.001)));
+        assert!(gets[5], "while the last of it comes in: {gets:?}");
     }
 
     #[test]
@@ -1755,18 +1869,19 @@ mod tests {
             [[1.4, 0.0, 0.0]; 2],
             [[-2.8, 0.0, 0.0], [0.0; 3]],
             [[-0.8, 0.3, 0.8]; 2],
+            [[0.8, 0.0, 0.0], [2.4, 0.0, 0.0]],
         ] {
             let mut at = [0.5, 64.0, 0.5];
             let mut on = Afloat::at(at);
             for t in 0..40 {
                 at = add(at, moves[t % 2]);
-                if !on.needs_footing(at, (moves[0][1] + moves[1][1]) / 2.0) {
+                if !on.needs_footing(at, Some([0.0, (moves[0][1] + moves[1][1]) / 2.0, 0.0])) {
                     continue;
                 }
-                assert!(on.footing()[4] < at[1], "under their feet");
+                assert!(on.footing()[0][4] < at[1], "under their feet");
                 // `noBlocksAround` looks so far round the player.
                 let next = add(at, moves[(t + 1) % 2]);
-                let (f, r) = (on.footing(), 0.3 + 0.0625);
+                let (f, r) = (on.footing()[0], 0.3 + 0.0625);
                 assert!(f[0] < next[0] + r && f[3] > next[0] - r, "{f:?} {next:?}");
                 assert!(f[2] < next[2] + r && f[5] > next[2] - r, "{f:?} {next:?}");
                 // Two moves up at once outrun it; the server counts ticks in a row only.
@@ -1776,16 +1891,41 @@ mod tests {
             }
         }
         let mut on = Afloat::at([0.5, 64.0, 0.5]);
-        on.needs_footing([500.0, 64.0, 0.5], 0.0);
+        on.needs_footing([500.0, 64.0, 0.5], None);
         assert_eq!(
-            on.footing()[0],
+            on.footing()[0][0],
             499.7,
             "not back to where they were put from"
         );
         let mut on = Afloat::at([0.5, 64.0, 0.5]);
-        on.needs_footing([0.5, 65.0, 0.5], 0.1);
-        let top = on.footing()[4];
-        assert!((top - (65.1 - AROUND)).abs() < 1e-9, "off their feet");
+        on.needs_footing([0.5, 65.0, 0.5], Some([0.0, 0.1, 0.0]));
+        let top = on.footing()[0][4];
+        assert!((top - (65.3 - AROUND)).abs() < 1e-9, "as far as in three");
+        on.needs_footing([0.5, 66.0, 0.5], Some([0.0, 0.9, 0.0]));
+        assert!(on.footing()[0][4] < 66.0 - 0.1, "off their feet");
+    }
+
+    #[test]
+    fn a_footing_reaches_as_far_along_the_way_as_the_server_lets_a_player_go() {
+        let under = |on: &Afloat, at: V| {
+            on.footing().iter().any(|f| {
+                let r = 0.3 + 0.0625;
+                f[0] < at[0] + r && f[3] > at[0] - r && f[2] < at[2] + r && f[5] > at[2] - r
+            })
+        };
+        for way in [[0.9, 0.0, 0.0], [-0.6, 0.0, 0.7]] {
+            let mut on = Afloat::at([0.5, 64.0, 0.5]);
+            (0..20).for_each(|_| _ = on.needs_footing([0.5, 64.0, 0.5], Some(way)));
+            assert!(on.needs_footing([0.5, 64.0, 0.5], None), "it went on");
+            for far in [0.9, HOP, 2.0 * HOP] {
+                let to = add(on.at, way.map(|v| v * far / length(way)));
+                assert!(under(&on, to), "{far} along {way:?}");
+                let back = add(on.at, way.map(|v| v * -far / length(way)));
+                assert!(!under(&on, back), "{far} back");
+            }
+            on.needs_footing(on.at, Some([way[0], 0.4, way[2]]));
+            assert_eq!(on.footing().len(), 1, "not on a slope");
+        }
     }
 
     #[test]
@@ -2026,22 +2166,16 @@ mod tests {
     }
 
     #[test]
-    fn a_player_carried_along_has_only_their_own_motion() {
-        let train = Structure {
-            at: [10.8, 64.0, 0.0],
-            before: ([10.0, 64.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+    fn a_player_on_a_structure_is_held_with_no_motion_but_up_or_down() {
+        let moving = |by: V| Structure {
+            at: by,
+            before: ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
             ..still(&plain)
         };
-        let own = |went| train.own_motion([11.0, 64.5, 0.0], went);
-        assert!(length(own([0.8, 0.0, 0.0])) < 1.0e-9);
-        assert!(length(sub(own([1.0, -1.4, 0.1]), [0.2, 0.0, 0.1])) < 1.0e-9);
-        assert_eq!(own([0.8, 0.42, 0.0])[1], 0.42, "a jump");
-        let rising = Structure {
-            at: [0.0, 64.5, 0.0],
-            before: ([0.0, 64.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
-            ..still(&plain)
-        };
-        assert_eq!(rising.own_motion([0.0; 3], [0.0; 3]), [0.0, 0.5, 0.0]);
+        let held = |s: &Structure<'_>, fell| s.rider_velocity([0.5, 0.5, 0.0], fell);
+        assert_eq!(held(&moving([0.8, 0.0, 0.0]), -1.4), [0.0; 3]);
+        assert_eq!(held(&moving([0.8, 0.0, 0.0]), 0.42), [0.0, 0.42, 0.0]);
+        assert_eq!(held(&moving([0.0, 0.5, 0.0]), 0.0), [0.0, 0.5, 0.0]);
     }
 
     #[test]
@@ -2067,14 +2201,17 @@ mod tests {
     #[test]
     fn a_rider_not_heard_from_stays_on_for_a_while_and_who_is_run_over_does_not() {
         let mut rider = Afloat::at([0.0; 3]);
-        assert!((0..10).all(|_| rider.stays(true, true)) && rider.rides());
-        assert!((0..40).all(|_| rider.stays(false, false)), "2 seconds");
-        assert!(!rider.stays(false, false));
+        assert!((0..10).all(|_| rider.stays(true, true, false)) && rider.rides());
+        assert!((0..40).all(|_| rider.stays(false, false, true) && rider.rides()));
+        let mut landed = rider;
+        assert!(!landed.stays(false, false, true), "2 seconds");
+        assert!((0..160).all(|_| rider.stays(false, false, false) && !rider.rides()));
+        assert!(!rider.stays(false, false, false), "in the air for 10");
         let mut hit = Afloat::at([0.0; 3]);
-        assert!((0..3).all(|_| hit.stays(true, true) && !hit.rides()));
-        assert!(!hit.stays(false, false));
+        assert!((0..3).all(|_| hit.stays(true, true, false) && !hit.rides()));
+        assert!(!hit.stays(false, false, false));
         let mut under = Afloat::at([0.0; 3]);
-        assert!((0..60).all(|_| under.stays(true, false) && !under.rides()));
+        assert!((0..60).all(|_| under.stays(true, false, false) && !under.rides()));
         let s = still(&plain);
         let at = |y: f64| [0.2, y, 0.2, 0.8, y + 1.8, 0.8];
         assert!(s.held_up(at(1.0)) && s.bears(at(1.0)));
@@ -2084,6 +2221,14 @@ mod tests {
     #[test]
     fn a_player_the_server_puts_back_along_their_way_goes_on_from_where_they_were() {
         let at = |x: f64| [x, 64.0, 0.0];
+        // Put back at `x`, they stay there first.
+        let put_back = |t: &mut Trail, x: f64, left: f64| {
+            for tick in 0..STAYS {
+                let now = if tick == 0 { x } else { left };
+                assert_eq!(t.resumes(at(now)), Some([at(x), at(left)]));
+            }
+            t.resumes(at(left))
+        };
         let mut t = Trail::default();
         assert_eq!(t.resumes(at(0.0)), None);
         for tick in 0..30 {
@@ -2091,12 +2236,12 @@ mod tests {
             t.went(at(x), at(x + 1.0), true);
             assert_eq!(t.resumes(at(x + 1.0)), None, "left alone");
         }
-        assert_eq!(t.resumes(at(25.0)), Some([at(30.0); 2]));
+        assert_eq!(put_back(&mut t.clone(), 27.0, 30.0), Some([at(30.0); 2]));
         assert_eq!(t.resumes(at(25.3)), None, "a teleport elsewhere");
-        let far = t.resumes(at(8.0));
-        assert_eq!(far, Some([at(16.0), at(30.0)]), "a hop at a time");
-        t.went(at(16.0), at(31.0), true);
-        assert_eq!(t.resumes(at(31.0)), Some([at(24.0), at(31.0)]));
+        let far = put_back(&mut t, 8.0, 30.0);
+        assert_eq!(far, Some([at(12.0), at(30.0)]), "a hop at a time");
+        t.went(at(12.0), at(31.0), true);
+        assert_eq!(t.resumes(at(31.0)), Some([at(16.0), at(31.0)]));
         let mut gone = t.clone();
         assert_eq!(gone.resumes(at(500.0)), None);
         assert_eq!(
@@ -2104,29 +2249,186 @@ mod tests {
             None,
             "the server had them elsewhere"
         );
+        gone.went(at(500.0), at(501.0), true);
+        assert_eq!(gone.resumes(at(20.0)), None, "nor is that their way");
         let over = |x: f64| [x, 64.6, 0.0];
-        assert_eq!(t.resumes(at(8.0)), Some([over(16.0), at(31.0)]), "refused");
-        t.went(over(16.0), at(31.0), true);
-        assert_eq!(t.resumes(at(31.0)), Some([over(24.0), at(31.0)]));
-        let mut later = t.clone();
-        (0..2 * PUT_BACK).for_each(|_| later.went(at(31.0), at(31.0), true));
-        assert_eq!(later.resumes(at(8.0)).unwrap()[1], at(31.0), "for long");
-        assert_eq!(
-            t.resumes(at(8.0)),
-            Some([at(16.0), at(31.0)]),
-            "and not over"
-        );
-        t.went(at(16.0), at(31.0), true);
-        assert_eq!(t.resumes(at(31.0)), Some([at(24.0), at(31.0)]));
-        t.went(at(24.0), at(30.0), true);
+        assert_eq!(t.resumes(at(8.0)), Some([over(12.0), at(31.0)]), "refused");
+        t.went(over(12.0), at(31.0), true);
+        assert_eq!(t.resumes(at(31.0)), Some([over(16.0), at(31.0)]));
+        let again = t.resumes(at(8.0));
+        assert_eq!(again, Some([at(12.0), at(31.0)]), "and not over");
+        for x in [12.0, 16.0, 20.0, 24.0] {
+            t.went(at(x), at(31.0), true);
+            assert_eq!(t.resumes(at(31.0)), Some([at(x + 4.0), at(31.0)]));
+        }
+        t.went(at(28.0), at(30.0), true);
         assert_eq!(t.resumes(at(30.0)), Some([at(30.0); 2]));
         assert_eq!(t.resumes(at(30.0)), None);
         (0..AIRBORNE).for_each(|_| t.went(at(30.0), at(30.0), false));
-        assert_eq!(t.resumes(at(25.0)), Some([at(30.0); 2]));
+        let last = put_back(&mut t, 28.0, 30.0);
+        assert_eq!(last, Some([over(30.0), at(30.0)]));
         t.went(at(30.0), at(30.0), false);
-        assert_eq!(t.resumes(at(25.0)), None, "long off it");
+        assert_eq!(t.resumes(at(28.0)), None, "long off it");
         t.went(at(30.0), at(30.0), false);
         assert_eq!(t.resumes(at(30.0)), None);
+    }
+
+    /// A client and its server, `late` ticks apart: each tick the train takes the player on along
+    /// `way` by a place, and the server, whom `at_once` moves reach in a tick, lets them go `lets`
+    /// blocks in one. For how many ticks the server had them elsewhere, and how far from where they
+    /// were in the end.
+    fn put_back(way: &[V], from: usize, late: usize, at_once: usize, lets: f64) -> (usize, f64) {
+        let (mut t, mut now) = (Trail::default(), way[0]);
+        let (mut server, mut away) = (way[0], 0);
+        let mut backs = VecDeque::new();
+        let mut start = way[0];
+        for (tick, left) in way.iter().enumerate() {
+            while backs.front().is_some_and(|(at, _)| *at <= tick) {
+                now = backs.pop_front().unwrap().1;
+            }
+            let on = t.resumes(now);
+            let given_up = on.is_none() && length(sub(now, server)) < 1.0e-9 && tick > from;
+            if given_up && length(sub(now, way[tick - 1])) > 1.0 {
+                return (away, f64::INFINITY);
+            }
+            let told = on.map_or(now, |[hop, _]| hop);
+            // Nothing got through until `from`.
+            if tick % at_once == 0 {
+                start = server;
+            }
+            let far = lets * ((tick % at_once + 1) as f64).sqrt();
+            if tick <= 1 || tick >= from && backs.is_empty() && length(sub(told, start)) < far {
+                server = told;
+            } else if tick >= from && backs.is_empty() {
+                backs.push_back((tick + 1 + late, server));
+            }
+            away += usize::from(tick >= from && length(sub(server, told)) > 1.0e-9);
+            t.went(told, *left, true);
+            now = *left;
+        }
+        (away, length(sub(server, now)))
+    }
+
+    #[test]
+    fn a_player_put_back_catches_up_over_any_gap() {
+        for step in [0.9, 8.0, 9.045, 9.5, 12.0, 18.0, 25.0] {
+            // The client had the train catch up by `step` a tick, and goes on at its speed.
+            let mut x = 0.0;
+            let way = (0..100).map(|i| {
+                x += if (5..9).contains(&i) { step } else { 0.9 };
+                [x, 64.0, 0.0]
+            });
+            let way = way.collect::<Vec<_>>();
+            for (late, at_once) in [(0, 1), (2, 1), (4, 1), (0, 2), (2, 2), (4, 3)] {
+                let (away, rest) = put_back(&way, 10, late, at_once, ALLOWED);
+                let told = format!("{step} {late} {at_once}: {away} {rest}");
+                assert!(away <= TRIES && rest < 1.0, "{told}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_put_back_gets_past_a_boat_that_rides_behind_them() {
+        let way = |tick: usize| [0.9 * tick as f64, 64.0, 0.0];
+        for late in 0..8 {
+            let (mut t, mut now, mut server) = (Trail::default(), way(0), way(0));
+            let mut backs = VecDeque::new();
+            for tick in 0..100 {
+                while backs.front().is_some_and(|(at, _)| *at <= tick) {
+                    now = backs.pop_front().unwrap().1;
+                }
+                let told = t.resumes(now).map_or(now, |[hop, _]| hop);
+                let boat = way(tick)[0] - 2.2;
+                let blocked = told[1] < 64.5 && server[0] < boat && told[0] > boat;
+                if tick != 10 && !blocked && backs.is_empty() {
+                    server = told;
+                } else if backs.is_empty() {
+                    backs.push_back((tick + 1 + late, server));
+                }
+                t.went(told, way(tick + 1), true);
+                now = way(tick + 1);
+            }
+            assert!(length(sub(server, now)) < 1.5, "{late}: {server:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_player_who_got_back_once_is_left_behind_as_well() {
+        // From 60 on they can't keep up.
+        let way = |tick: usize| {
+            let x = 0.9 * tick as f64 + 6.0 * tick.saturating_sub(60) as f64;
+            [x, 64.0, 0.0]
+        };
+        for late in 0..6 {
+            let (mut t, mut now, mut server) = (Trail::default(), way(0), way(0));
+            let mut backs = VecDeque::new();
+            let left_behind = (0..200).find(|&tick| {
+                while backs.front().is_some_and(|(at, _)| *at <= tick) {
+                    now = backs.pop_front().unwrap().1;
+                }
+                let on = t.resumes(now);
+                let told = on.map_or(now, |[hop, _]| hop);
+                let far = length(sub(told, server)) >= ALLOWED;
+                let stopped = tick == 10 || tick > 60 && tick % 6 == 0 || far;
+                if backs.is_empty() && stopped {
+                    backs.push_back((tick + 1 + late, server));
+                } else if backs.is_empty() {
+                    server = told;
+                }
+                let gone = on.is_none() && length(sub(now, way(tick))) > 1.0e-3;
+                t.went(told, way(tick + 1), true);
+                now = way(tick + 1);
+                gone
+            });
+            let at = left_behind.expect("they are left behind");
+            assert!((60..60 + 80).contains(&at), "{late}: {at}");
+        }
+    }
+
+    #[test]
+    fn a_player_put_back_time_after_time_goes_on_while_they_get_there() {
+        let way = |tick: usize| [0.9 * tick as f64, 64.0, 0.0];
+        let mut t = Trail::default();
+        let mut told = VecDeque::new();
+        for tick in 0..400 {
+            let back = tick > 20 && tick % 12 == 0;
+            // Where the server had them four ticks ago.
+            let now = if back {
+                told[told.len() - 4]
+            } else {
+                way(tick)
+            };
+            let on = t.resumes(now);
+            assert!(on.is_some() || tick < 24 || tick % 12 > 4, "left at {tick}");
+            told.push_back(on.map_or(now, |[hop, _]| hop));
+            t.went(told[tick], way(tick + 1), true);
+        }
+    }
+
+    #[test]
+    fn a_player_put_back_follows_a_bend() {
+        // Out, across and back beside where they came from: no place in reach is nearer.
+        let way = (0..100).map(|i| {
+            let d = f64::from(i);
+            let x = d.min(20.0) - (d - 35.0).max(0.0);
+            [x, 64.0, (d - 20.0).clamp(0.0, 15.0)]
+        });
+        let way = way.collect::<Vec<_>>();
+        for from in [25, 35, 45, 50] {
+            let (away, rest) = put_back(&way, from, 1, 1, ALLOWED);
+            assert!(away <= TRIES && rest < 1.5, "{from}: {away} {rest}");
+        }
+    }
+
+    #[test]
+    fn a_player_the_server_lets_go_nowhere_is_left_behind_before_it_kicks_them() {
+        let way = (0..400)
+            .map(|i| [0.9 * f64::from(i), 64.0, 0.0])
+            .collect::<Vec<_>>();
+        for late in 0..24 {
+            let (away, rest) = put_back(&way, 30, late, 1, 0.5);
+            assert!(away < 80 && rest == f64::INFINITY, "{late}: {away} {rest}");
+        }
     }
 
     /// A train's client that was stuck for a while has it catch up by blocks a tick: more than the

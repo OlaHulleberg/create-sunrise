@@ -17,13 +17,13 @@ A log of each client tick (train, player, floor, boats, messages) showed eight c
   back and the next ones forward. `trains::Clock` now runs on, and slows down only if messages stay late two ticks in a row.
 - **The server put the player back.** After a stall of over half a second their moves come in at once, the server refuses
   them ("moved too quickly") and has them where it last heard of them, off the train. The client now takes them along
-  again, by at most 9 blocks a tick, and over a boat that is in the way there (`contact::Trail`; API_GAPS.md).
+  again, in hops of under 5 blocks a tick, and over a boat that is in the way there (`contact::Trail`; API_GAPS.md).
 - **The server's copy of a player it doesn't hear from** stayed behind: the train ran it over, or it was kicked for floating.
-  Who has stood on it for 10 ticks is now neither run over nor without footing for 2 seconds.
+  Who has stood on it for 10 ticks is now not run over for 2 seconds, and has a footing for those and up to 10 while they hang in the air.
 - **Boats trailed the train on the client**, up to 4.8 blocks, and pushed the player. The server now says where on a
   structure each boat lies that no player steers, and clients draw it there.
 - **The server held the player with the train's speed and a fall that never ended.** It sends that when they are hit: they flew
-  off, in single player through the floor. It now holds only what they moved themselves.
+  off, in single player through the floor. It now holds no motion sideways.
 - **Create's collider loses who stands on a fast or climbing carriage.** It takes a player along only after it has found
   them on the carriage where that now is. From about 0.9 blocks a tick who stands near the rear end is not found there, and on
   a slope it gives them the carriage's climb as a jump and leaves them in the air. The port's collider, translated from that
@@ -93,7 +93,44 @@ structure along (`ContraptionCollider.java:280-311`).
 Left: who hears nothing for over 2 seconds may still be run over. Who rode the train and now stands on the track is spared for 2
 seconds. A guest in a LAN world gets neither the footing nor the 2 seconds.
 
-Not run: a real network, trains with more than two carriages, loops and upright curves, a Create game to compare with.
+**After a review (second round).** The numbers above for stalls are for a level, straight track. Stalls on slopes and curves still lose riders
+(#1052): the client's train runs straight on until it hears where the track went. The changes since then, each traced in game first:
+
+- **The way back could go on for ever.** A client that stood still for 2.2 s or more had told of places over 9 blocks apart, found none in
+  reach and hung in the air until the server kicked it. Its way back now has a place every few blocks, and it gives up if it isn't back
+  after 40 ticks. A rider the server takes back each time may go on.
+- **The server's count of ticks in the air ran on.** It goes by the last move it took. The player now stays where they were put for 3 ticks, on their
+  footing, before they go on; and the footing reaches as far along a level way as the server lets them go.
+- **A `/tp` to where the player boarded** within 5 seconds was taken for a put-back. The server now tells the client of it first.
+- **A hit moved a rider** by the difference between their client's train and the server's: 0.45 blocks in a tick at 10 fps.
+- **Boats** are told by `#minecraft:boat` and vanilla's chest boats by type, no longer by the end of their name.
+
+2026-12-16, the same rig. "First round" is `2968910a`. Kicked or lost / rides:
+
+| Case, dedicated server, level track unless said | Main `395eff75` | First round | Now |
+|---|---|---|---|
+| Client frozen 1.0 and 1.8 s, lost | Not run | Not run | 0 / 12 |
+| Frozen 2.2 s | Not run | kicked 4 / 4 | 0 / 6 lost |
+| Frozen 2.6 s | Not run | left behind 4 / 4 | 3 / 6 left behind, none kicked |
+| Frozen 4 s | Not run | Not run | 6 / 6 left behind, none kicked |
+| `/tp` to the boarding spot after 2.5 to 4.5 s | Not run | dragged to the train 5 / 5 | left there 5 / 5 |
+| Stalls of 1 s: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, slip at most 0.36 |
+| 100 ms each way: alone; beside a boat | Not run | Not run; 0 / 8 | 0 / 8; 0 / 8 |
+| 10 fps: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, 0 |
+| Slope and curve, no stalls, 30 and 10 fps | Not run | Not run | 0 / 8 and 0 / 8, 0.48 at most |
+| The same line (four carriages), stalls of 1 and 1.6 s | Not run | lost 7 / 8 (30 fps) | still lost 15 / 16, none kicked |
+| The same line, stalls of 1.2 to 4 s, half the time or more, 30 and 10 fps, kicked | 0 / 20 (30 fps only; all soon fell off) | Not run | 0 / 40 |
+| Connection dead for 4.4 s from just after a slope, kicked | 5 / 8 | Not run | 2 / 8 |
+
+Jumping: left behind 3 / 3, none kicked. Walking: 0 / 6 lost. Single player, alone and beside a boat: 0 / 6 each. Elevators, pistons and the bearing, on the server and in
+single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of this commit (but for a type's name).
+
+While a connection stalls, a client draws another rider behind where they stand, as their moves don't arrive: at the first stall by up to 5.6
+blocks on main and 5.4 now. Just after it, for half a second, it is up to 21 now, while the server puts that rider back.
+
+Left: the last row. The server counts from the last move it took, and nobody has a footing in the first ticks after a way down.
+
+Not run: a real network, trains with more than four carriages, loops and upright curves, a Create game to compare with.
 
 ## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
 

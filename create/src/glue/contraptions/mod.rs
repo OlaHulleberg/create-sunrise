@@ -446,6 +446,10 @@ impl Subsystem for Contraptions {
             actors::thrown(host, data);
             return true;
         }
+        if channel == contacts::TELEPORT {
+            contacts::teleported();
+            return true;
+        }
         if channel != superglue::CHANNEL {
             return false;
         }

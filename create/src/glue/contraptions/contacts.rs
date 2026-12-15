@@ -548,6 +548,9 @@ fn section(at: [f64; 3]) -> [f64; 3] {
     at.map(|v| (v / 16.0).floor())
 }
 
+/// The server to a client: a command teleports its player.
+pub const TELEPORT: &str = "create:contraption_teleport";
+
 /// How many ticks a body still counts as on a structure it left.
 const COLLIDING: u8 = 3;
 
@@ -608,7 +611,7 @@ fn kinds(host: &dyn Host) -> Rc<Kinds> {
         if name.ends_with("minecart") {
             k.minecarts.insert(key);
         }
-        if name.ends_with("_boat") || name.ends_with("_raft") {
+        if crate::glue::packages::entity::boat_type(host, &name).is_some() {
             k.boats.insert(key);
         }
         if PROJECTILES.contains(&name.as_str())
@@ -940,7 +943,7 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     if let Some(at) = e.position(&*lv.host)
                         && let Some(went) = e.delta_movement(&*lv.host)
                     {
-                        let _ = e.set_delta_movement(&mut *lv.host, s.own_motion(at, went));
+                        let _ = e.set_delta_movement(&mut *lv.host, s.rider_velocity(at, went[1]));
                     }
                 }
                 continue;
@@ -1318,6 +1321,20 @@ fn next_float() -> f32 {
 /// How far from the client's player carriers are looked for, in blocks.
 const SEARCH: f64 = 96.0;
 
+/// Tells a player's client of a command's teleport, ahead of it: to the client it looks like being
+/// put back.
+pub fn teleporting(host: &mut dyn ServerHost, entity: u32) {
+    let players = host.players().server_players();
+    if let Some(player) = players.into_iter().find(|p| p.entity().id() == entity) {
+        crate::glue::net::send_to_player(host, player, TELEPORT, &[]);
+    }
+}
+
+/// The client's player is about to be teleported.
+pub fn teleported() {
+    TRAIL.take();
+}
+
 pub fn client_reset() {
     ACTIVE.set(false);
     KINDS.with_borrow_mut(|k| *k = None);
@@ -1605,9 +1622,9 @@ mod tests {
     }
 
     #[test]
-    fn a_player_on_a_moving_train_is_held_with_their_own_motion_alone() {
+    fn a_player_on_a_moving_train_is_held_with_no_motion_along_it() {
         crate::glue::trains::test_server::isolated_assembly(
-            "glue::contraptions::contacts::tests::a_player_on_a_moving_train_is_held_with_their_own_motion_alone",
+            "glue::contraptions::contacts::tests::a_player_on_a_moving_train_is_held_with_no_motion_along_it",
             || {
                 let mut r = Resting::on(65.0, usize::MAX);
                 KINDS.set(Some(Rc::new(Kinds {
@@ -1615,12 +1632,11 @@ mod tests {
                     ..Default::default()
                 })));
                 (r.ticks, r.server.grounded) = (1, true);
-                // Their client went along and walked; the fall is what the server adds itself.
+                // Their client went along by more; the fall is what the server adds itself.
                 r.server.standing[0].1 = [1.4, 65.0, 0.5];
                 r.server.velocity = [0.9, -1.4, 0.0];
                 r.tick([0.8, 0.0, 0.0]);
-                let [x, y, z] = r.server.velocity;
-                assert!((x - 0.1).abs() < 1.0e-9 && y == 0.0 && z == 0.0);
+                assert_eq!(r.server.velocity, [0.0; 3]);
             },
         );
     }
