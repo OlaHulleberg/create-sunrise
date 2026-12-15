@@ -626,7 +626,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
             Some((h.offset, if h.moving { h.movement() } else { 0.0 }))
         })
         .flatten();
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let v = shown.map_or_else(Vec::new, |(offset, per_tick)| {
@@ -1169,6 +1169,44 @@ mod tests {
                     // The other type keeps its own data only.
                     assert_eq!(shown(other), None);
                     assert_eq!(s.entity_data[&other].len(), 1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_hose_is_shown_only_by_the_block_entity_type_given_to_acts_as() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::fluids::plumbing::tests::a_hose_is_shown_only_by_the_block_entity_type_given_to_acts_as",
+            || {
+                let props: crate::glue::states::tests::Props =
+                    &[("facing", &["north", "south", "west", "east"])];
+                let extra: Vec<_> = ["create:hose_pulley", "mymod:pulley"]
+                    .into_iter()
+                    .flat_map(|name| crate::glue::states::tests::every_state(name, props, &[]))
+                    .collect();
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    let mut kind =
+                        |name: &str| r.block_entity_type(name).blocks(&["mymod:pulley"]).build();
+                    let _ = COPPER_KIND.set(kind("mymod:copper"));
+                    let _ = OTHER_KIND.set(kind("mymod:other"));
+                    crate::glue::states::add_alias(r, "mymod:pulley", Block::HosePulley).unwrap();
+                    crate::glue::kinetics::attach_to_alias(r, COPPER_KIND.get().unwrap());
+                });
+                let (kept, other) = ([0, 64, 0], [2, 64, 0]);
+                for (pos, kind) in [(kept, &COPPER_KIND), (other, &OTHER_KIND)] {
+                    s.place(pos, "mymod:pulley[facing=north]");
+                    s.set_entity_kind(pos, *kind.get().unwrap());
+                    s.entity_data.insert(pos, Compound::new());
+                }
+                crate::glue::world::with_test_world(world, || {
+                    for pos in [kept, other] {
+                        settle_hose(0, pos, Default::default(), true);
+                    }
+                    send_changes(&mut s.level());
+                    assert!(s.entity_data[&kept].contains_key(&HOSE.into()));
+                    assert!(s.entity_data[&other].is_empty());
                 });
             },
         );

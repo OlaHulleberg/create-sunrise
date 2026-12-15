@@ -91,6 +91,18 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+
+## Addon API: hose pulleys for `acts_as` (branch `addon-api-hose`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:hose_pulley` (another mod's block as a subclass of `HosePulleyBlock`),
+with horizontal `facing`. It uses Create's shaft, hose and fluid handler. Checked against Create's source at the pin,
+`b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `HosePulleyBlock` connects the shaft clockwise and the pipe counterclockwise from `facing` | The same, on the alias: the shaft east of a north-facing pulley drives it, the pipe west is its fluid port |
+| `FluidTransportBehaviour.getRenderedRimAttachment` asks for the face's fluid capability, then excludes exactly `AllBlocks.HOSE_PULLEY` | A pipe meeting an addon's pulley at its port draws a drain attachment (rim 5); only Create's own pulley gets the special rim (3). Other faces expose no handler, on either |
+
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
@@ -142,6 +154,25 @@ Not tried in game before review: the gantry, rope pulley and elevator sounds and
 whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
 logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
 after the run.
+
+
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `6fbc0fe0` (840 glue tests; new: only Create's own pulley has the special rim on its pipe side, over all six faces of both; the fluid-alias mapping test now covers the pulley too) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (three blocks acting as the spout, drain and pulley, on one shared block entity type) beside
+Create's own, both rows placed by command at y=200: a west-facing creative motor (`ScrollValue:-64`) east of the
+pulley, a shaft, the pulley facing north, a straight pipe west of it. Queried state and block entity data, not a
+visual review:
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| The hose extends at 64 rpm | Both rows together, to offset 102.0 when the motors were taken away | Both rows together, to 84.0 |
+| The pipe's east rim, at the pulley's port | 5 on the probe's row, 3 on Create's, as expected | The same |
+| Saved and reopened / server restarted, nothing rebuilt | Offsets 102.0 and both rims retained | Offsets 84.0 and both rims retained |
+
+Not tried in game: drawing fluid through the extended hose, survival placement. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
