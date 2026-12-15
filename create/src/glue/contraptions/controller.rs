@@ -61,7 +61,12 @@ impl crate::platform::BlockEntityPart for LecternDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl LecternDraw {
+    fn submit(&self, host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some((Block::LecternController, info)) = super::super::client_state(host, event.state)
         else {
             return;
@@ -303,6 +308,54 @@ impl Subsystem for Controller {
         }
     }
 
+    /// The lectern's controller rides with it (`ControllerData`); its user stops.
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
+        if block != Block::LecternController {
+            return;
+        }
+        let Some((lectern, used)) = take_lectern(lv, pos) else {
+            return;
+        };
+        out.insert(CONTROLLER_DATA.into(), items_to_tag(&lectern.items));
+        // What its clients last heard of its user rides with the block entity's own data.
+        if used && let Some(entity) = lv.host.block_entity(lv.level, pos) {
+            let data = Compound::from([(LECTERN_USER.into(), Tag::Byte(0))]);
+            let _ = entity.merge_data(&mut *lv.host, data);
+        }
+    }
+
+    fn carry_in(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        data: &Compound,
+        _turn: create_engine::contraption::Transform,
+    ) {
+        if block == Block::LecternController && data.contains_key(&CONTROLLER_DATA.into()) {
+            load_entity(lv.dim, pos, data);
+        }
+    }
+
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        data.get(&CONTROLLER_DATA.into())
+            .and_then(|t| controller_stack(&*lv.host, &items_of(Some(t))))
+            .into_iter()
+            .collect()
+    }
+
+    /// `LecternControllerRenderer` in `renderBlockEntities`.
+    fn draw_carried(
+        &self,
+        host: &dyn ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        if block == Block::LecternController {
+            LecternDraw.submit(host, event);
+        }
+    }
+
     /// A column left a level: its lecterns are forgotten (kept in its save).
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         SHOWN_USERS.with_borrow_mut(|s| {
@@ -419,7 +472,11 @@ fn custom(stack: &ItemStack) -> Option<&Compound> {
 
 /// The controller's 12 frequency items (`LINKED_CONTROLLER_ITEMS`).
 fn controller_items(stack: &ItemStack) -> Vec<String> {
-    match custom(stack).and_then(|c| c.get(&ct::ITEMS_KEY.into())) {
+    items_of(custom(stack).and_then(|c| c.get(&ct::ITEMS_KEY.into())))
+}
+
+fn items_of(tag: Option<&Tag>) -> Vec<String> {
+    match tag {
         Some(Tag::List(l)) => l
             .iter()
             .map(|t| match t {
@@ -431,15 +488,20 @@ fn controller_items(stack: &ItemStack) -> Vec<String> {
     }
 }
 
+fn items_to_tag(items: &[String]) -> Tag {
+    Tag::List(
+        items
+            .iter()
+            .map(|i| Tag::String(i.as_str().into()))
+            .collect(),
+    )
+}
+
 /// `set(LINKED_CONTROLLER_ITEMS)`: none when every slot is empty.
 pub(crate) fn set_controller_items(stack: &mut ItemStack, items: &[String]) {
     let mut c = custom(stack).cloned().unwrap_or_default();
     if items.iter().any(|i| !i.is_empty()) {
-        let list = items
-            .iter()
-            .map(|i| Tag::String(i.as_str().into()))
-            .collect();
-        c.insert(ct::ITEMS_KEY.into(), Tag::List(list));
+        c.insert(ct::ITEMS_KEY.into(), items_to_tag(items));
     } else {
         c.remove(&ct::ITEMS_KEY.into());
     }
@@ -1005,19 +1067,26 @@ fn replace_with_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
+/// The lectern at `pos` is forgotten and its user stops: what it held, and whether it had a user.
+fn take_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<(Lectern, bool)> {
+    let dim = lv.dim;
+    let now = lv.game_time();
+    let mut l = with_world(|w| w.dims[dim].lecterns.remove(&pos)).flatten()?;
+    SHOWN_USERS.with_borrow_mut(|s| s.remove(&(dim, pos)));
+    let user = l.stop(now);
+    if let Some(p) = user.and_then(|user| lv.host.player(user)) {
+        send_client(lv.host, p, ToClient::LecternOff(pos));
+    }
+    Some((l, user.is_some()))
+}
+
 /// `dropController`: the lectern's user stops, its controller drops a quarter block toward its
 /// facing, one block up; the lectern is forgotten.
 fn drop_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str) {
     let dim = lv.dim;
-    let now = lv.game_time();
-    let Some(mut l) = with_world(|w| w.dims[dim].lecterns.remove(&pos)).flatten() else {
+    let Some((l, _)) = take_lectern(lv, pos) else {
         return;
     };
-    if let Some(user) = l.stop(now)
-        && let Some(p) = lv.host.player(user)
-    {
-        send_client(lv.host, p, ToClient::LecternOff(pos));
-    }
     let step = match facing {
         "south" => [0.0, 0.25],
         "west" => [-0.25, 0.0],
@@ -1143,30 +1212,16 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
     let inside = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (chunk[0], chunk[1]);
     with_world(|w| {
         for (p, l) in w.dims[dim].lecterns.iter().filter(|(p, _)| inside(p)) {
-            let items = l
-                .items
-                .iter()
-                .map(|i| Tag::String(i.as_str().into()))
-                .collect();
             out.entry(*p)
                 .or_default()
-                .insert(CONTROLLER_DATA.into(), Tag::List(items));
+                .insert(CONTROLLER_DATA.into(), items_to_tag(&l.items));
         }
     });
 }
 
 /// `LecternControllerBlockEntity.read`.
 fn load_entity(dim: usize, pos: [i32; 3], tag: &Compound) {
-    let items = match tag.get(&CONTROLLER_DATA.into()) {
-        Some(Tag::List(l)) => l
-            .iter()
-            .map(|t| match t {
-                Tag::String(s) => s.to_string_lossy(),
-                _ => String::new(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let items = items_of(tag.get(&CONTROLLER_DATA.into()));
     with_world(|w| {
         let lectern = w.dims[dim].lecterns.entry(pos).or_default();
         lectern.items = items;
@@ -1190,16 +1245,7 @@ fn chunk_load(dim: usize, data: &Compound) {
         let Ok(pos) = <[i32; 3]>::try_from(p.as_slice()) else {
             continue;
         };
-        let items = match c.get(&"Items".into()) {
-            Some(Tag::List(l)) => l
-                .iter()
-                .map(|t| match t {
-                    Tag::String(s) => s.to_string_lossy(),
-                    _ => String::new(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let items = items_of(c.get(&"Items".into()));
         with_world(|w| {
             w.dims[dim].lecterns.insert(
                 pos,

@@ -1816,6 +1816,8 @@ fn in_click_level<R>(
 #[cfg(test)]
 mod belt_landing;
 #[cfg(test)]
+mod carried_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
