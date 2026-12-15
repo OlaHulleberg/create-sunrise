@@ -5403,21 +5403,26 @@ impl CreateWorld {
         Some(out)
     }
 
-    /// Remove and publish a live belt item only if it still matches the caller's snapshot.
+    /// Take `count` of a live belt item and publish it, only if it still matches the caller's
+    /// snapshot.
     pub fn take_belt_item_at(
         &mut self,
         dim: usize,
         controller: [i32; 3],
         index: usize,
         expected: &crate::belt::Item,
+        count: u8,
     ) -> bool {
         let Some(b) = self.dims[dim].belts.get_mut(&controller) else {
             return false;
         };
-        if b.items.items.get(index) != Some(expected) {
+        let Some(item) = b.items.items.get_mut(index).filter(|i| *i == expected) else {
             return false;
+        };
+        item.count = item.count.saturating_sub(count);
+        if item.count == 0 {
+            b.items.items.remove(index);
         }
-        b.items.items.remove(index);
         self.belt_mutated(dim, controller);
         true
     }
@@ -9512,11 +9517,20 @@ mod tests {
             count: 2,
             ..item.clone()
         };
-        assert!(!w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &wrong));
+        assert!(!w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &wrong, 2));
         assert!(w.dims[0].belt_changes.is_empty());
         assert!(w.take_belt_saved_changes(0).is_empty());
 
-        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item));
+        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item, 1));
+        let item = crate::belt::Item { count: 2, ..item };
+        assert_eq!(
+            w.dims[0].belts[&SPLIT_CONTROLLER].items.items,
+            std::slice::from_ref(&item)
+        );
+        assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
+        w.dims[0].belt_changes.clear();
+
+        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item, 2));
         assert_eq!(w.dims[0].belt_changes, [SPLIT_CONTROLLER]);
         assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
         let saved = w.column_belts(0, 0, 0);

@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## More than a full stack on a belt (branch `fix/belt-losses`, #1051), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same script before and after, with a
+small test addon whose belt machine turns one item into 200 gold nuggets. The game refuses an item entity, a player's
+slot or a block's slot over a full stack, and the port ignored that. Create's own recipes put several results on a belt,
+each a full stack at most, so only an addon or a data pack's outsized result gets there.
+
+| The 200 on the belt | Before | Now |
+|---|---|---|
+| Thrown off the end, or off it past an item drain or a straight brass tunnel | All 200 lost | 64, 64, 64 and 8 on the ground |
+| The belt broken | All 200 lost | The same four stacks |
+| Taken by hand | All 200 lost | All in the inventory; what doesn't fit drops |
+| A chute pulling up from the belt | All 200 lost | 64 in the chute, the other 136 ride on and off the end (Create's lifts all 200) |
+| A brass tunnel sharing out, also broken half way | All 200 lost | All 200 come out |
+| A depot or chute at the end | Never goes in, the belt stands still | A full stack at a time |
+
+A funnel into a chest took all 200 before and after, and a basin its 64 before, both in single player only. Saved on a
+standing belt, the 200 were there after a restart and came off as four stacks (single player and server, after the fix
+only). On the server a full inventory, a tunnel broken half way and a chute at the end were played after the fix only. In
+one of three server runs the pulling chute took nothing and all 200 went off the end as four stacks.
+
+**Reversing a belt under a machine loses nothing**, and nothing was changed for it. With the test addon's machine, a press,
+a deployer and no machine, the item runs back to the start; a funnel that fed the belt there now faces against it and
+puts the item in the chest behind, as Create's does. Without the funnel it drops off the start. The press, the deployer and
+the belt with no machine were tried in single player only.
+
+Not tried: an addon's item with a full stack other than 64, two players, belts on moving structures.
+
 ## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once
