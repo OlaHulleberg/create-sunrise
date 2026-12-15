@@ -61,6 +61,7 @@ type Cache = HashMap<[i32; 3], Option<[i32; 3]>>;
 /// One dimension's vault blocks.
 #[derive(Default)]
 pub struct Vaults {
+    pub(crate) types: HashMap<[i32; 3], usize>,
     pub parts: HashMap<[i32; 3], Part>,
     /// What was loaded, waiting for its block.
     saved: HashMap<[i32; 3], Part>,
@@ -124,11 +125,11 @@ impl Vaults {
     /// `ItemVaultBlock.onRemove`: the block is gone, its vault splits; the others look for a
     /// vault again at their next tick.
     pub fn removed(&mut self, pos: [i32; 3]) {
-        let Some(part) = self.parts.get(&pos).copied() else {
+        let controller = self.controller_of(pos);
+        self.types.remove(&pos);
+        let Some(part) = self.parts.remove(&pos) else {
             return;
         };
-        let controller = self.controller_of(pos);
-        self.parts.remove(&pos);
         self.changed.push(pos);
         match controller {
             Some(c) if c == pos => self.split_from(pos, part, None),
@@ -141,6 +142,7 @@ impl Vaults {
     pub fn column_unloaded(&mut self, cx: i32, cz: i32) {
         let out = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (cx, cz);
         self.parts.retain(|p, _| !out(p));
+        self.types.retain(|pos, _| !out(pos));
         self.saved.retain(|p, _| !out(p));
         self.queue.retain(|p| !out(p));
     }
@@ -190,7 +192,7 @@ impl Vaults {
     /// `getControllerBE`: the controller of the block at `pos`, if it is there.
     pub fn controller_of(&self, pos: [i32; 3]) -> Option<[i32; 3]> {
         let c = self.controller_pos(pos)?;
-        self.parts.contains_key(&c).then_some(c)
+        (self.parts.contains_key(&c) && self.types.get(&pos) == self.types.get(&c)).then_some(c)
     }
 
     /// The blocks whose slots make up the inventory of the vault at `pos`, in order
@@ -256,7 +258,8 @@ impl Vaults {
                 if next[1] <= min_y || visited.contains(&next) {
                     continue;
                 }
-                if self.parts.contains_key(&next) {
+                if self.parts.contains_key(&next) && self.types.get(&next) == self.types.get(&start)
+                {
                     frontier.push_back(next);
                 }
             }
@@ -324,6 +327,9 @@ impl Vaults {
             for x in 0..width {
                 for z in 0..width {
                     let pos = offset(origin, axis, y, x, z);
+                    if self.types.get(&pos) != self.types.get(&origin) {
+                        break 'search;
+                    }
                     let Some(c) = self.controller_cached(pos, cache) else {
                         break 'search;
                     };
@@ -529,6 +535,32 @@ mod tests {
         assert!(!v.parts.contains_key(&q));
         v.placed(q, Axis::X, false);
         assert_eq!(v.parts[&q].controller, Some([1, 64, 0]));
+    }
+
+    #[test]
+    fn vaults_form_only_with_the_same_block_entity_type() {
+        let mut vaults = Vaults::default();
+        let row = cube(1, 4, Axis::X);
+        vaults.types.extend([(row[1], 0), (row[2], 0), (row[3], 1)]);
+        for &pos in &row {
+            vaults.placed(pos, Axis::X, false);
+            vaults.tick();
+        }
+        assert_eq!(vaults.controller_of(row[2]), Some(row[1]));
+        assert_eq!(vaults.controller_of(row[3]), Some(row[3]));
+        vaults.removed(row[2]);
+        vaults.tick();
+        assert_eq!(vaults.parts[&row[1]].length, 1);
+        vaults.types.insert(row[2], 0);
+        vaults.placed(row[2], Axis::X, false);
+        vaults.tick();
+        assert_eq!(vaults.controller_of(row[2]), Some(row[1]));
+        vaults.removed(row[1]);
+        vaults.placed(row[1], Axis::X, false);
+        vaults.tick();
+        assert_eq!(vaults.controller_of(row[1]), Some(row[0]));
+        vaults.column_unloaded(0, 0);
+        assert!(vaults.types.is_empty());
     }
 
     fn vaults(blocks: &[[i32; 3]], axis: Axis) -> Vaults {

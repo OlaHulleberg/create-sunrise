@@ -749,7 +749,7 @@ pub const FORCE_LEVEL_KEY: &str = "ForceFluidLevel";
 /// Puts tank `m` (none: no tank) in the data of the block entity at `pos`, for its clients, with
 /// the number of this forcing of its level when it is formed or re-formed.
 fn set_shown_tank(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: Option<&Multi>, force: Option<i32>) {
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+    let Some(entity) = shown_entity(lv, pos) else {
         return;
     };
     let mut data = tank_data(m);

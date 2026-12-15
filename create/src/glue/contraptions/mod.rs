@@ -1519,7 +1519,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
         attached: movement_checks::attached(class_name(state, &name), &props)
-            | joined_sides(lv.dim, p, &name),
+            | joined_sides(lv.dim, p, &name, state),
         unsupportive: movement_checks::unsupportive(class_name(state, &name), &props, || {
             facts.tags.brittle
         }),
@@ -1574,9 +1574,10 @@ pub(crate) fn pushes_nothing_toward(lv: &ServerLevel<'_>, p: [i32; 3], facing: D
 /// `BlockMovementChecksImpl.isBlockAttachedTowardsFallback` for fluid tanks and item vaults
 /// (`ConnectivityHandler.isConnected`): the sides where the block beside is part of the same
 /// tank or vault, a `Dir::bit` each.
-pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str) -> u8 {
-    let tank = name == "create:fluid_tank";
-    if !tank && name != "create:item_vault" {
+pub(crate) fn joined_sides(dim: usize, p: [i32; 3], name: &str, state: BlockState) -> u8 {
+    let alias = states::aliased(state);
+    let tank = name == "create:fluid_tank" || alias == Some(Block::FluidTank);
+    if !tank && name != "create:item_vault" && alias != Some(Block::ItemVault) {
         return 0;
     }
     with_world(|w| {
