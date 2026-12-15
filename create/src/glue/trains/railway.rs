@@ -21,8 +21,8 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::network::Place;
-use create_engine::trains::{Crash, Event, SignalState};
-use std::cell::RefCell;
+use create_engine::trains::{Crash, Event, Motion, SignalState};
+use std::cell::{Cell, RefCell};
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
 pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
@@ -45,6 +45,8 @@ thread_local! {
     static SENT: RefCell<std::collections::HashMap<u32, Vec<usize>>> =
         RefCell::new(std::collections::HashMap::new());
     static CHANGES: RefCell<Changes> = RefCell::default();
+    /// The tick the trains last moved in.
+    static MOVED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What the railway's tick changed in the levels' blocks, until each level's own tick writes it:
@@ -117,7 +119,7 @@ impl Subsystem for Trains {
         super::relocate::forget();
         super::station_screen::forget();
         super::station_draw::forget();
-        super::carriage_draw::forget();
+        super::tracking::forget();
         super::structure_renderer::forget();
         super::actors::forget();
         riding::forget();
@@ -316,7 +318,6 @@ impl Subsystem for Trains {
         apply_changes(lv);
         super::actors::tick(lv);
         super::cargo::tick_interfaces(lv);
-        super::carriage_draw::tick(lv);
         if lv.game_time() % 4 == 0 {
             super::doors::tick(lv);
         }
@@ -377,7 +378,6 @@ impl Subsystem for Trains {
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         match channel {
             TRAIN_CHANNEL => super::client::trains_from_server(data),
-            super::carriage_draw::CHANNEL => super::carriage_draw::server_message(data),
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
@@ -512,7 +512,6 @@ impl Subsystem for Trains {
         super::station_draw::client_reset();
         super::station_map::client_reset();
         super::relocate::client_reset();
-        super::carriage_draw::reset();
         super::client::reset();
         super::structure_renderer::reset();
         super::station_screen::reset();
@@ -582,6 +581,14 @@ impl Subsystem for Trains {
         send_level_trains(host, player);
         super::station_map::send_all(host, player);
     }
+
+    fn player_start_tracking(&self, host: &mut dyn ServerHost, player: u128, entity: u32) {
+        super::tracking::started(host, player, entity);
+    }
+
+    fn player_stop_tracking(&self, host: &mut dyn ServerHost, player: u128, entity: u32) {
+        super::tracking::stopped(host, player, entity);
+    }
 }
 
 /// The trains of the level `player` is in, sent whole (`GlobalRailwayManager.playerLogin` sends
@@ -613,8 +620,32 @@ pub fn send_all_trains(lv: &mut ServerLevel<'_>) {
     send_trains_to(lv, &players, &ids, true, true);
 }
 
-/// Sends trains `ids` to the players in `lv` as they are (with their blocks when `full`, for
-/// clients that don't know them yet).
+/// Tells `player`, who came to track train `id`, where it is and how it moves.
+pub fn send_motion(lv: &mut ServerLevel<'_>, player: PlayerRef, id: u32) {
+    send_trains_to(lv, &[player], &[id], false, false);
+}
+
+/// Tells `player`, who no longer tracks train `id`, that it is nowhere they see.
+pub fn send_unseen(lv: &mut ServerLevel<'_>, player: PlayerRef, id: u32) {
+    let (dim, tick) = (lv.dim, MOVED.get());
+    let motion = with_world(|w| {
+        let r = &w.railway;
+        let t = r.trains.iter().find(|t| t.id == id)?;
+        Some(t.motion(&r.net, tick, false, dim).unseen())
+    });
+    if let Some(m) = motion.flatten() {
+        send_where(lv, &[player], &m);
+    }
+}
+
+/// `m`'s motion, in place of one still waiting to go.
+fn send_where(lv: &mut ServerLevel<'_>, players: &[PlayerRef], m: &Motion) {
+    let id = m.id.to_le_bytes();
+    net::send_latest_to_players(lv.host, players, TRAIN_CHANNEL, &id, &m.encode());
+}
+
+/// Sends trains `ids` as they are: with their blocks when `full`, to every player in `lv`, for
+/// clients that don't know them yet; else to the players who track one of their carriages.
 pub fn send_trains(lv: &mut ServerLevel<'_>, ids: &[u32], full: bool) {
     let players = lv.players();
     send_trains_to(lv, &players, ids, full, true);
@@ -630,7 +661,7 @@ fn send_trains_to(
     if players.is_empty() || ids.is_empty() {
         return;
     }
-    let tick = lv.game_time().max(0) as u64;
+    let tick = MOVED.get();
     let dim = lv.dim;
     let motions = with_world(|w| {
         let r = &mut w.railway;
@@ -640,28 +671,32 @@ fn send_trains_to(
                 continue;
             }
             let full = full || t.fresh;
-            t.fresh = false;
+            let (tracking, others) = super::tracking::split(dim, t.id, players);
+            if tracking.is_empty() && !full {
+                continue;
+            }
             let m = t.motion(&r.net, tick, full, dim);
             if to_all {
+                t.fresh = false;
                 t.sent(tick, &m);
             }
-            out.push(m);
+            out.push((m, tracking, others));
         }
         out
     })
     .unwrap_or_default();
-    for m in &motions {
+    for (m, tracking, others) in motions {
         if let Some(cars) = &m.blocks {
             let names = state_names(&*lv.host, cars);
             if !names.is_empty() {
                 net::send_to_players(lv.host, players, STATES_CHANNEL, &names);
             }
-        }
-        if m.blocks.is_some() {
-            net::send_to_players(lv.host, players, TRAIN_CHANNEL, &m.encode());
+            net::send_to_players(lv.host, &tracking, TRAIN_CHANNEL, &m.encode());
+            if !others.is_empty() {
+                net::send_to_players(lv.host, &others, TRAIN_CHANNEL, &m.unseen().encode());
+            }
         } else {
-            let id = m.id.to_le_bytes();
-            net::send_latest_to_players(lv.host, players, TRAIN_CHANNEL, &id, &m.encode());
+            send_where(lv, &tracking, &m);
         }
     }
 }
@@ -744,6 +779,8 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         return;
     }
     let tick = lv.game_time().max(0) as u64;
+    MOVED.set(tick);
+    super::tracking::trains_move();
     // What the schedules' conditions read: the day time, the stations trains stand at with a
     // redstone signal, each train's seated players.
     let day_time = lv.level.day_time(&*lv.host).unwrap_or(0);
@@ -1396,6 +1433,68 @@ mod tests {
                         );
                         last = moved;
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn only_players_who_track_a_carriage_hear_how_the_train_moves() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::super::tracking;
+        use super::{TRAIN_CHANNEL, Trains};
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::trains::{MOTION_UPDATE_TICKS, Motion};
+        isolated_assembly(
+            "glue::trains::railway::tests::only_players_who_track_a_carriage_hear_how_the_train_moves",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.join(1);
+                s.join(2);
+                s.online = vec![1, 2];
+                s.unloaded.extend((-3..3).map(|x| [x, 0]));
+                with_test_world(world, || {
+                    straight(0.5);
+                    let id = with_world(|w| w.railway.trains[0].id).unwrap();
+                    let told = |s: &mut TestServer| -> Vec<(u128, bool, bool)> {
+                        std::mem::take(&mut s.sent)
+                            .into_iter()
+                            .filter(|m| m.1 == TRAIN_CHANNEL)
+                            .map(|(player, _, data)| {
+                                let m = Motion::decode(&data).unwrap();
+                                (player, m.blocks.is_some(), m.cars[0].is_some())
+                            })
+                            .collect()
+                    };
+                    s.server_tick(true, &[OVERWORLD]);
+                    let first = told(&mut s);
+                    assert!(
+                        first.iter().all(|m| (m.1, m.2) == (true, false)),
+                        "{first:?}"
+                    );
+                    assert!([1, 2].iter().all(|p| first.iter().any(|m| m.0 == *p)));
+                    for _ in 0..4 {
+                        s.server_tick(true, &[OVERWORLD]);
+                    }
+                    assert_eq!(told(&mut s), [], "nobody has a carriage");
+                    tracking::came(&mut s, 1, (0, id), 10);
+                    tracking::came(&mut s, 1, (0, id), 11);
+                    assert_eq!(told(&mut s), [(1, false, true)], "at once, and once");
+                    let ticks = 4 * MOTION_UPDATE_TICKS as usize;
+                    for _ in 0..ticks {
+                        s.server_tick(true, &[OVERWORLD]);
+                    }
+                    let heard = told(&mut s);
+                    assert!((3..=6).contains(&heard.len()), "{}", heard.len());
+                    assert!(heard.iter().all(|m| *m == (1, false, true)), "{heard:?}");
+                    Trains.player_stop_tracking(&mut s, 1, 10);
+                    assert_eq!(told(&mut s), [], "the other carriage is still there");
+                    Trains.player_stop_tracking(&mut s, 1, 11);
+                    assert_eq!(told(&mut s), [(1, false, false)]);
+                    s.server_tick(true, &[OVERWORLD]);
+                    assert_eq!(told(&mut s), []);
                 });
             },
         );

@@ -9,6 +9,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
+
+The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
+`create:net` messages than that, the client fell behind, and the server dropped it. A client now takes `create:net` on the
+network thread and runs it on the main one, as much a frame as has come. The server sends less: a train's motion every 3 ticks
+and only to players who track a carriage, no couplings (clients hang them from the bogeys), and a structure's stand-in at
+Create's update interval (3 ticks for a carriage, 40 for the others, but every tick for a gantry).
+
+2026-12-15, dedicated server with a client, two trains running past it; packets counted by a relay over 25 s.
+
+| Case | Before | Now |
+|---|---|---|
+| 10 fps, three runs of up to 300 s | Dropped after 34, 19 and 19 s | Stayed, at most 77 bytes unread |
+| 30 fps, 300 s | Stayed, up to 63 KB unread | Stayed, none unread |
+| 10 fps, trains, elevator, bearing and belts in one world, 120 s | Dropped after 18 s | Stayed, none unread |
+| Packets a tick: trains | 7.86 (5.3 KB/s) | 5.11 (3.3 KB/s) |
+| Packets a tick: a turning bearing | 2.73 (4.8 KB/s) | 0.75 (1.0 KB/s) |
+| A moving elevator's stand-in, packets a tick | 1.00 | Under 0.05 |
+| Belts and depots; chain conveyors | 0.71; 1.32 | 0.69; 1.32 |
+| Change of a drawn train's step from tick to tick at 30 fps, 99th percentile | 0.46 blocks | 0.05 blocks (the same at 10 fps) |
+| A rider's seat against its carriage from tick to tick at 30 fps, 99th percentile | 0.24 blocks | 0.04 blocks (the same at 10 fps) |
+
+Seen too, on the server and in single player: the train is drawn where the server has it after the player went 3000 blocks away
+and back (twice), died, and came back from the nether, and on the server after rejoining; far away the client has no train.
+Couplings hang between the carriages of a moving train. A player rides the elevator up and down twice as before, also at 10 fps.
+
+What is left of the trains' packets is mostly the seats of the villagers on them, which the server moves every tick. Create's riders
+sit on the carriage and send nothing.
+
+A player standing on a running train stayed on it for 40 s (three runs at 30 fps, one at 10). There is no fair run before: that
+client had not yet taken the teleport onto the train.
+
+The receiver has no unit test; only these runs cover it. After the rebase on `0e8728e0`: all checks pass, and 180 s at 10 fps near
+the trains stayed with nothing unread.
+
+An independent review played two clients at once (near, far, swapped, the nether, deaths, rejoining, a server restart), trains
+assembled, relocated, derailed and in a portal with couplings, and moving pistons, pulleys, gantries, elevators and bearings.
+It found one fault: with the gantry's stand-in updated every 40 ticks, a player riding a gantry whose first shaft had left
+their render distance fell through it. The gantry keeps its update every tick for that, unlike Create.
+
+Not run: packet counts in single player, and a client joining a world that sends thousands of messages at once (5,000 at once
+still drop a client at 10 fps).
+
 ## Blocks that can't land on their place (branch `fix/landing-drops`, #1025, #1026), in game on Dev `814d486`
 
 2026-12-15, on a bearing, a piston, a minecart contraption and a train, in single player and on a dedicated server with a

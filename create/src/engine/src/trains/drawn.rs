@@ -146,7 +146,7 @@ mod tests {
     use crate::track_curves::{Curves, Saved};
     use crate::trains::geometry::distance;
     use crate::trains::test_support::{assemble, at, l_curves, l_shape, line};
-    use crate::trains::{Motion, Railway, Step, yaw_pitch};
+    use crate::trains::{MOTION_UPDATE_TICKS, Motion, Railway, Step, yaw_pitch};
     use std::collections::HashMap;
 
     /// East along x, then four blocks up over the next twenty, then on.
@@ -229,7 +229,7 @@ mod tests {
         for (n, run) in runs.iter().enumerate() {
             for (tick, (server, client)) in run.iter().enumerate() {
                 let off = server.minus(client);
-                assert!(distance(off.at, [0.0; 3]) < 0.06, "{n}, {tick}: {off:?}");
+                assert!(distance(off.at, [0.0; 3]) < 0.08, "{n}, {tick}: {off:?}");
                 assert!(
                     off.yaw.abs() < 0.3 && off.pitch.abs() < 0.3,
                     "{n}, {tick}: {off:?}"
@@ -244,15 +244,15 @@ mod tests {
         let steps = steps(&trip(r, &c, [60, 68, 0]));
         assert!(steps.iter().any(|s| *s > 0.7));
         for (tick, w) in steps.windows(2).enumerate() {
-            assert!((w[1] - w[0]).abs() < 0.04, "{tick}: {w:?}");
+            assert!((w[1] - w[0]).abs() < 0.05, "{tick}: {w:?}");
         }
     }
 
-    fn along(by: [f32; 3]) -> [Step; 2] {
+    fn along(by: [f32; 3]) -> [Step; MOTION_UPDATE_TICKS as usize] {
         [Step {
             by,
             ..Step::default()
-        }; 2]
+        }; MOTION_UPDATE_TICKS as usize]
     }
 
     fn east(x: f64) -> Pose {
