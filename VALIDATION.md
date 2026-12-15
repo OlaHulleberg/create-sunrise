@@ -227,7 +227,8 @@ Not right yet, seen here and the same before:
 What a standing depot, vault or chest loses to one of its own kind, and the saw's items, are in the sections above.
 
 Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
-changed data. Not run: a train or cart landing Create's on an addon's.
+changed data. A train and a cart landing Create's blocks on an addon's,
+and the reverse, were played afterwards on the merged branch, in single player and on the server: nothing was lost.
 
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 

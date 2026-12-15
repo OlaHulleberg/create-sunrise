@@ -460,9 +460,11 @@ pub fn forget_column(dim: usize, chunk: [i32; 2]) {
     COLUMNS.with_borrow_mut(|c| c.remove(&(dim, chunk)));
 }
 
-/// Forgets every column (the world closed).
+/// Forgets every column, and the writes and landings whose notice never came (the world closed).
 pub fn forget_columns() {
     COLUMNS.with_borrow_mut(HashSet::clear);
+    BROKEN.with_borrow_mut(HashMap::clear);
+    kinetics::forget_all_written();
 }
 
 /// Runs `f` on the client's state table, building it on first use. `None` when Create's blocks
