@@ -2196,6 +2196,34 @@ pub(super) fn use_board(
     Some(InteractionResult::Success)
 }
 
+fn board_placement(
+    lv: &ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    point: [f64; 3],
+) -> Option<([i32; 3], BlockState)> {
+    let at = board_target(lv, pos, point, facing)?;
+    let water = lv
+        .block_state(at)
+        .and_then(|s| lv.host.block_state_string(s))
+        .is_some_and(|t| t.starts_with("minecraft:water"));
+    let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
+    let props = [
+        ("up", "false"),
+        ("down", "false"),
+        ("waterlogged", if water { "true" } else { "false" }),
+    ];
+    let state = lv
+        .block_state(pos)
+        .and_then(states::as_create)
+        .and_then(|s| {
+            props
+                .iter()
+                .try_fold(s, |s, (k, v)| s.with(&facts, k, v).ok())
+        })?;
+    Some((at, state))
+}
+
 /// `FlapDisplayBlock.PlacementHelper`: a display board clicked on one goes on its nearest free
 /// side across its facing (`orderedByDistanceExceptAxis`), facing the same way; none free, the
 /// click is taken and nothing is placed (`PlacementOffset.fail`). Its column's connections
@@ -2212,24 +2240,7 @@ fn place_board(
     if player.may_build(&*lv.host) != Some(true) {
         return InteractionResult::Pass;
     }
-    let Some(at) = board_target(lv, pos, click.hit.point, facing) else {
-        return InteractionResult::Pass;
-    };
-    let water = lv
-        .block_state(at)
-        .and_then(|s| lv.host.block_state_string(s))
-        .is_some_and(|t| t.starts_with("minecraft:water"));
-    let facts = crate::platform::HostBlockStates::block_states(&*lv.host);
-    let props = [
-        ("up", "false"),
-        ("down", "false"),
-        ("waterlogged", if water { "true" } else { "false" }),
-    ];
-    let Some(state) = lv.block_state(pos).and_then(|s| {
-        props
-            .iter()
-            .try_fold(s, |s, (k, v)| s.with(&facts, k, v).ok())
-    }) else {
+    let Some((at, state)) = board_placement(lv, pos, facing, click.hit.point) else {
         return InteractionResult::Pass;
     };
     if !lv.set_state(at, state, update_all())
@@ -3080,8 +3091,101 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ItemStack, count_stacks, panels_of};
+    use super::{Dir, ItemStack, board_placement, count_stacks, panels_of};
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
+
+    #[test]
+    fn beside_an_addon_board_the_item_places_creates_with_the_same_facing() {
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::display::tests::beside_an_addon_board_the_item_places_creates_with_the_same_facing",
+            || {
+                let extra = [
+                    (
+                        "create:display_board[down=false,facing=north,up=false,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "create:display_board[down=false,facing=east,up=false,waterlogged=false]",
+                        1,
+                    ),
+                    (
+                        "create:display_board[down=true,facing=east,up=false,waterlogged=false]",
+                        2,
+                    ),
+                    (
+                        "create:display_board[down=true,facing=east,up=true,waterlogged=false]",
+                        3,
+                    ),
+                    (
+                        "addon:display_board[down=false,facing=north,up=false,waterlogged=false,finish=bare]",
+                        0,
+                    ),
+                    (
+                        "addon:display_board[down=false,facing=east,up=false,waterlogged=false,finish=bare]",
+                        1,
+                    ),
+                    (
+                        "addon:display_board[down=true,facing=east,up=false,waterlogged=false,finish=bare]",
+                        2,
+                    ),
+                    (
+                        "addon:display_board[down=true,facing=east,up=true,waterlogged=false,finish=bare]",
+                        3,
+                    ),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(
+                        registrar,
+                        "addon:display_board",
+                        create_engine::Block::DisplayBoard,
+                    )
+                    .unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    for (clicked, placed, facing, hit, at) in [
+                        (
+                            extra[7].0,
+                            extra[1].0,
+                            Dir::East,
+                            [0.5, 64.5, 1.0],
+                            [0, 64, 1],
+                        ),
+                        (
+                            extra[4].0,
+                            extra[0].0,
+                            Dir::North,
+                            [1.0, 64.5, 0.5],
+                            [1, 64, 0],
+                        ),
+                        (
+                            extra[3].0,
+                            extra[1].0,
+                            Dir::East,
+                            [0.5, 64.5, 1.0],
+                            [0, 64, 1],
+                        ),
+                        (
+                            extra[0].0,
+                            extra[0].0,
+                            Dir::North,
+                            [1.0, 64.5, 0.5],
+                            [1, 64, 0],
+                        ),
+                    ] {
+                        server.place(pos, clicked);
+                        assert_eq!(
+                            board_placement(&server.level(), pos, facing, hit),
+                            Some((at, server.state(placed)))
+                        );
+                    }
+                });
+            },
+        );
+    }
 
     /// A carried link's gauges and a saved one's (and the older column's) share one slot bound.
     #[test]

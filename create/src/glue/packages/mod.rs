@@ -2822,6 +2822,10 @@ impl crate::platform::ItemPart for FrogportItem {
     }
 }
 
+fn conveyor_drawn(state: crate::platform::BlockState) -> bool {
+    states::acts_as(state, Block::ChainConveyor)
+}
+
 /// Draws the chain conveyor's packages from the server's last message, every frame: round the
 /// wheel turning about the conveyor at its speed, along a chain gliding at the chain's.
 struct ConveyorDraw;
@@ -2837,7 +2841,7 @@ impl BlockEntityPart for ConveyorDraw {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        if !states::acts_as(event.state, Block::ChainConveyor) {
+        if !conveyor_drawn(event.state) {
             return;
         }
         let pos = event.pos;
@@ -2894,7 +2898,7 @@ impl BlockEntityPart for ConveyorDraw {
         _host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
-        if !states::acts_as(event.state, Block::ChainConveyor) {
+        if !conveyor_drawn(event.state) {
             return;
         }
         let pos = event.pos;
@@ -3355,6 +3359,29 @@ mod tests {
                         assert!(behind_inv(&mut lv, 0, [6, 64, 5]).is_none());
                     }
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn conveyor_draw_guards_accept_an_addon_chain_conveyor() {
+        isolated_assembly(
+            "glue::packages::tests::conveyor_draw_guards_accept_an_addon_chain_conveyor",
+            || {
+                let extra = [
+                    ("create:chain_conveyor[waterlogged=false]", 0),
+                    ("addon:chain_conveyor[waterlogged=false,finish=bare]", 0),
+                    ("addon:other[waterlogged=false]", 0),
+                ];
+                let (server, _) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    let _ = registrar.block_key("addon:other");
+                    states::add_alias(registrar, "addon:chain_conveyor", Block::ChainConveyor)
+                        .unwrap();
+                });
+                assert!(conveyor_drawn(server.state(extra[0].0)));
+                assert!(conveyor_drawn(server.state(extra[1].0)));
+                assert!(!conveyor_drawn(server.state(extra[2].0)));
+                assert!(!conveyor_drawn(server.state(PORTABLE_STORAGE_INTERFACE)));
             },
         );
     }

@@ -266,7 +266,8 @@ Call `acts_as` on **both sides** during `Hooks::register`, after declaring the b
 type must list the block: the registrar can't check this when `acts_as` is called. If the block's block entity is of
 another type, or it has none, the block can still turn or carry fluids, but what Create keeps in its
 block entity (its kinetic state, a pipe's flows) isn't saved or drawn, and the game's log warns once for that block.
-Without the specified type, breaking a deployer loses its held item and breaking a saw loses its processing inventory.
+Without the specified type, breaking a deployer loses its held item, breaking a saw loses its processing inventory, and
+a chain conveyor draws no chains and loses its connections on reload.
 
 ```rust
 let kind = r
@@ -321,7 +322,7 @@ What `acts_as` gives your block automatically:
 | `create:mechanical_roller` | `facing` (north, south, west, east), `waterlogged` |
 | `create:encased_fan` | `facing` (up, down, north, south, west, east) |
 | `create:crushing_wheel` | `axis` (x, y, z), `waterlogged` (required by the port's template, not present in Java) |
-| `create:chain_conveyor` | `waterlogged` |
+| `create:chain_conveyor` | `waterlogged` (required by the port's template, not present in Java) |
 | `create:display_board` | `down`, `facing` (north, south, west, east), `up`, `waterlogged` |
 | `create:portable_fluid_interface` | `facing` (down, up, north, south, west, east) |
 | `create:portable_storage_interface` | `facing` (down, up, north, south, west, east) |
@@ -358,9 +359,11 @@ deployer's overflow slots; don't register another container or store other data 
   depot, and placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
   `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class. Beyond a Java subclass, your
   depot also reads on display links and can be clicked while riding a contraption.
-- **Conveyors and interfaces (from `6.0.11-0.2.2`):** the port lets opted-in chain conveyors connect and renders
-  the fluid interface as fluid, rather than requiring the original block as Java's connection handler and
-  renderer do.
+- **Conveyors and interfaces (from `6.0.11-0.2.3`):** beyond a Java subclass, the port lets opted-in chain conveyors
+  connect and renders the fluid interface as fluid, rather than requiring the original block as Java's connection
+  handler and renderer do. Boards of both kinds join, display links write to an addon board, addon and Create
+  interfaces pair up, addon interfaces work on moving structures, and a packager refuses an addon storage interface
+  as it does Create's.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than

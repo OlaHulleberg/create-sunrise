@@ -233,8 +233,8 @@ pin, `b62e837`:
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `c7f5b03e` (878 glue tests; the machine mapping now covers the conveyor, board and both interfaces, extra properties kept) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1655 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `546793b6` (886 glue tests; the machine mapping now covers the conveyor, board and both interfaces, extra properties kept; new: beside an addon board the item places Create's with the same facing, a girder holds an addon board above and below, and both conveyor drawing guards accept an addon conveyor) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1657 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
@@ -245,6 +245,13 @@ data, not a visual review:
 |---|---|---|
 | Placement and identity | All four placed; the probe's keep their own property, the conveyor and board carry Create's block entity data (chains, shown texts) | The same |
 | Server restarted, nothing rebuilt | Not tried | Conveyor chains and interface block entities retained |
+
+Review round, in game in single player: clicking an addon board facing east with Create's board item placed
+`create:display_board[facing=east]` beside it (the addon board untouched), and a metal girder placed above an
+addon board and above Create's own came out the same (`axis=y`, held top and bottom) on both rows. The board and
+girder placement uses are item-use interactions, so they were not repeated on the dedicated server (console
+only); the conveyor and interface placements there are unchanged by the review fixes except the drawing-guard
+predicate extraction.
 
 Not tried in game: parcel routing on the conveyor, fluid or item transfer through the interfaces, what the board
 draws, moving contraptions. `./run.sh fuzz check` wasn't run.
