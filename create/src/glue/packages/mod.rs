@@ -1167,8 +1167,14 @@ fn block_moved(
         // joined let go.
         Some(Block::ChainConveyor) => {
             load_far_ends(lv, pos);
-            let joined: Vec<[i32; 3]> =
-                connections(dim, pos).iter().map(|k| add(pos, *k)).collect();
+            let connected = connections(dim, pos);
+            let joined: Vec<[i32; 3]> = connected.iter().map(|k| add(pos, *k)).collect();
+            // `ChainConveyorBlockEntity.remove` on the client: chain particles along each chain.
+            let reversed =
+                with(dim, |pk| pk.chains.conveyors.get(&pos).map(|c| c.reversed)).unwrap_or(false);
+            for k in connected {
+                chain_break_effect(lv, pos, k, reversed);
+            }
             with(dim, |pk| {
                 if spill == Spill::All {
                     chains = pk.chains.chain_drops(pos);
@@ -3448,6 +3454,77 @@ mod tests {
         PORTABLE_FLUID_INTERFACE, PORTABLE_STORAGE_INTERFACE, TestServer, isolated_assembly,
     };
     use crate::glue::world::with_test_world;
+
+    /// Issue #1016: a destroyed conveyor shows chain particles along each of its chains
+    /// (`ChainConveyorBlockEntity.remove`, `spawnDestroyParticles`), not only a cut one.
+    #[test]
+    fn a_destroyed_chain_conveyor_shows_particles_along_its_chains() {
+        isolated_assembly(
+            "glue::packages::tests::a_destroyed_chain_conveyor_shows_particles_along_its_chains",
+            || {
+                const CONVEYOR: &str = "create:chain_conveyor[waterlogged=false]";
+                const A: [i32; 3] = [0, 64, 0];
+                const B: [i32; 3] = [0, 64, 8];
+                let extra = [
+                    (CONVEYOR, 0),
+                    ("minecraft:iron_chain[axis=y,waterlogged=false]", 0),
+                ];
+                let (mut s, world) = TestServer::with_create(&extra, &[]);
+                with_test_world(world, || {
+                    for pos in [A, B] {
+                        s.place(pos, CONVEYOR);
+                    }
+                    {
+                        let mut lv = s.level();
+                        crate::glue::world::note_level(lv.level, 0);
+                        for pos in [A, B] {
+                            block_moved(
+                                &mut lv,
+                                0,
+                                pos,
+                                None,
+                                Some(Block::ChainConveyor),
+                                Spill::All,
+                            );
+                        }
+                        assert_eq!(
+                            chain_command(&mut lv, A, B, true),
+                            format!("chain {A:?} - {B:?}")
+                        );
+                    }
+                    s.particles.clear();
+                    block_moved(
+                        &mut s.level(),
+                        0,
+                        A,
+                        Some(Block::ChainConveyor),
+                        None,
+                        Spill::All,
+                    );
+                    let k = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+                    let chain::Stats { start, end, .. } = chain::connection_stats(A, k, false);
+                    assert_eq!(
+                        s.particles.len(),
+                        chain::destroy_particles(k),
+                        "a particle for each point along the two chains"
+                    );
+                    // Between the two conveyors, along the chain's own direction.
+                    let d = [0, 1, 2].map(|i| end[i] - start[i]);
+                    let axis = (0..3)
+                        .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
+                        .unwrap();
+                    assert!(
+                        s.particles.iter().all(|(at, _)| {
+                            let t = (at[axis] - start[axis]) / d[axis];
+                            t > 0.0 && t < 1.0
+                        }),
+                        "along the chain: {:?}",
+                        &s.particles[..s.particles.len().min(4)]
+                    );
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_chain_conveyor_is_known_on_a_client_without_a_server_world() {
