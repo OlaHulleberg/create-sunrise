@@ -245,6 +245,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         crate::glue::contraptions::actors::reset_controlled();
+        crate::api::arms::reset();
         (self.attachments)(r);
         plain_blocks(r);
         let kind = r

@@ -1,0 +1,103 @@
+//! Mechanical arm interaction points (`ArmInteractionPointType`, `ArmInteractionPoint`).
+
+use crate::platform::{BlockState, ItemStack, LevelRef, ServerHost};
+use std::sync::RwLock;
+
+/// Server access for `extract` and `insert`. Only a commit may change the inventory.
+pub enum Transfer<'a> {
+    Simulate(&'a dyn ServerHost),
+    Commit(&'a mut dyn ServerHost),
+}
+
+impl Transfer<'_> {
+    /// Read the same server in either mode.
+    pub fn host(&self) -> &dyn ServerHost {
+        match self {
+            Self::Simulate(host) => *host,
+            Self::Commit(host) => &**host,
+        }
+    }
+}
+
+/// The point being visited by the arm (`ArmInteractionPoint.level`, `pos`).
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub level: LevelRef,
+    pub pos: [i32; 3],
+}
+
+/// `getSlotCount` and `extract`: expose only the slots the arm may take from.
+#[derive(Clone, Copy)]
+pub struct Input {
+    pub slots: fn(&dyn ServerHost, Point) -> u16,
+    /// Return at most `amount` items from the zero-based slot, or `None` for no transfer.
+    pub extract: fn(Transfer<'_>, Point, u16, u8) -> Option<ItemStack>,
+}
+
+/// `ArmInteractionPointType` for one block. Callbacks run without a registry lock.
+#[derive(Clone, Copy)]
+pub struct InteractionPoint {
+    /// `canCreatePoint`, called on both sides. Use only the state and its properties.
+    pub can_create: fn(BlockState, &[(&str, &str)]) -> bool,
+    /// `None` for a `DepositOnlyArmInteractionPoint`.
+    pub input: Option<Input>,
+    /// `insert`: return the remainder, unchanged on refusal, `None` if all fit. Simulation
+    /// reports only the unaccepted portion. A commit may instead return a replacement stack
+    /// (for example a container item), which replaces what the arm holds.
+    pub insert: fn(Transfer<'_>, Point, ItemStack) -> Option<ItemStack>,
+}
+
+static POINTS: RwLock<Vec<(&'static str, InteractionPoint)>> = RwLock::new(Vec::new());
+
+/// Why [`register_point`] refused an id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegisterPointError {
+    InvalidId,
+    ReservedNamespace,
+}
+
+impl std::fmt::Display for RegisterPointError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidId => "expected a namespaced block id",
+            Self::ReservedNamespace => "cannot register a Create or Minecraft block",
+        })
+    }
+}
+
+impl std::error::Error for RegisterPointError {}
+
+/// Register on both sides during mod registration (`ARM_INTERACTION_POINT_TYPE`). The
+/// namespaced addon block id is also the saved type id. A later registration replaces it.
+pub fn register_point(
+    block: &'static str,
+    point: InteractionPoint,
+) -> Result<(), RegisterPointError> {
+    super::kinetics::claimable(block).map_err(|error| match error {
+        super::kinetics::RegisterPartError::ReservedNamespace { .. } => {
+            RegisterPointError::ReservedNamespace
+        }
+        _ => RegisterPointError::InvalidId,
+    })?;
+    let mut points = POINTS.write().unwrap_or_else(|error| error.into_inner());
+    points.retain(|(id, _)| *id != block);
+    points.push((block, point));
+    Ok(())
+}
+
+pub(crate) fn reset() {
+    POINTS
+        .write()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
+}
+
+pub(crate) fn registered(block: &str) -> Option<(&'static str, InteractionPoint)> {
+    POINTS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(id, _)| *id == block)
+        .copied()
+}

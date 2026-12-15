@@ -73,6 +73,7 @@ impl Hooks for Create {
         glue::log::register(cx);
         states::register(r);
         glue::contraptions::actors::reset_controlled();
+        api::arms::reset();
         persist::register(r);
         glue::trains::portal::register(r);
         glue::packages::riding::register(r);

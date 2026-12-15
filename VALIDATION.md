@@ -752,6 +752,46 @@ above and in how a belt throws items off its end, and are not from this change.
 Not tried in game here: a blocked space above the item (a unit test covers it).
 `./run.sh fuzz check` wasn't run.
 
+## Addon API: mechanical arm interaction points for addon blocks (branch `addon-api-arms`)
+
+`create::api::arms::register_point` gives an addon block one arm interaction type, named by its full
+block id, with the same block-state predicate used for client prediction and server discovery. The addon
+owns its inventory and rules: search and capacity checks get a read-only host, only pickup and delivery a
+mutable one, SDK stacks (components included) either way, and a commit must report the actual transfer.
+The saved block id is rechecked before transfer, so a replacement block never inherits the point, and
+unknown registrations are skipped on load. Create's built-in points keep precedence; `acts_as` aliases
+for the belt, depot, deployer, saw and blaze burner do not inherit built-in points and may register their
+own. See `docs/addon-arms.md`. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `ArmInteractionPointType.getPrimaryType` sorts types by priority and takes the first whose `canCreatePoint(level, pos, state)` matches | Stock point kinds keep precedence over `register_point`; an addon point's `can_create` is the same block-state predicate for client prediction and server discovery |
+| `ArmInteractionPoint.deserialize` returns null for an unknown type id and rechecks `canCreatePoint` at the saved position | Unknown registrations are skipped on load, and the saved block id is rechecked again before transfer, so a replacement block never inherits the point |
+| `isValid` rechecks `canCreatePoint` against refreshed state | The same recheck before pickup and delivery |
+| Insert and extract go through the block's item handler with a simulate flag; slot counts come from the handler | Addon points: search and capacity checks get a read-only host, only pickup and delivery a mutable one, SDK stacks (components included) either way, and a commit reports the actual transfer |
+| Stock types are registered for Create's own blocks (basin, belt, blaze burner, chute, crafter, crushing wheels, deployer, depot, funnel, millstone, packager, saw, and others) | Unchanged for Create's blocks; `acts_as` aliases for the belt, depot, deployer, saw and blaze burner do not inherit those built-in points and may register their own |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `0cc66d6f` (961 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1685 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`, single player; the arms transfer code is the same there and on this branch — the glue file
+differs only in main's #1045 carry-out lifecycle and its test, which the rig does not exercise): the
+probe rig builds an arm between a depot holding three iron ingots and the probe's pot, cog-driven
+(the arm's block data reads −16.0 from its cog source, queried, not a visual review). The arm does not
+take from the depot in this run: its points are player-selection state, which an arm placed by command
+does not get — the rig's saved preset carries the block entity state but not the selection — so no
+insert is logged and the depot keeps its ingots. Transfer behaviour (simulate and commit, capacity,
+reload, carrying on a structure) is covered by unit tests.
+
+Not tried in game here: a completed depot-to-pot transfer, and the same on a dedicated server.
+`./run.sh fuzz check` wasn't run.
+
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.

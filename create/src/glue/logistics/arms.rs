@@ -29,6 +29,7 @@ use super::depot::depot_items;
 use super::funnel::funnel_at;
 use super::info_at;
 use super::items::{self, face, random_angle, stack_limit, upright};
+use crate::api::arms as addon;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
@@ -376,17 +377,37 @@ pub fn vanilla_point_kind(name: &str) -> Option<Kind> {
     })
 }
 
+fn addon_kind((block, point): (&'static str, addon::InteractionPoint)) -> Kind {
+    Kind::Addon {
+        block,
+        deposit_only: point.input.is_none(),
+    }
+}
+
+fn external_kind(
+    host: &dyn crate::platform::Host,
+    state: crate::platform::BlockState,
+) -> Option<Kind> {
+    let text = host.block_state_string(state)?;
+    let (block, properties) = super::super::states::split(&text);
+    if let Some(entry) = addon::registered(block) {
+        return (entry.1.can_create)(state, &properties).then(|| addon_kind(entry));
+    }
+    vanilla_point_kind(block)
+}
+
 /// The block at `pos` as an arm interaction point (`canCreatePoint`).
 pub fn arm_point(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Point> {
-    let Some((block, info)) = info_at(lv, pos) else {
-        let kind = vanilla_point_kind(&lv.block_name(pos)?)?;
+    let Some((kind, info)) = info_at(lv, pos)
+        .and_then(|(block, info)| Some((point_kind(block, || lv.block_state(pos))?, info)))
+    else {
+        let kind = external_kind(&*lv.host, lv.block_state(pos)?)?;
         return Some(Point {
             pos,
             kind,
             facing: None,
         });
     };
-    let kind = point_kind(block, || lv.block_state(pos))?;
     if kind == Kind::Saw {
         let dim = lv.dim;
         let speed = with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0);
@@ -541,6 +562,14 @@ struct ArmWorld<'a, 'l> {
     lv: &'a mut ServerLevel<'l>,
 }
 
+fn transfer(host: &mut dyn ServerHost, simulate: bool) -> addon::Transfer<'_> {
+    if simulate {
+        addon::Transfer::Simulate(host)
+    } else {
+        addon::Transfer::Commit(host)
+    }
+}
+
 impl arm::World for ArmWorld<'_, '_> {
     fn deposited(&mut self, arm: [i32; 3], musical: bool) {
         crate::glue::advancements::arm_deposited(self.lv, arm, musical);
@@ -589,6 +618,17 @@ impl arm::World for ArmWorld<'_, '_> {
             // The millstone's input and its nine outputs; the basin's nine and nine.
             Kind::Millstone => 10,
             Kind::Basin => create_engine::basin::SLOTS,
+            Kind::Addon { block, .. } => addon::registered(block)
+                .and_then(|(_, point)| point.input)
+                .map_or(0, |input| {
+                    usize::from((input.slots)(
+                        &*self.lv.host,
+                        addon::Point {
+                            level: self.lv.level,
+                            pos: p.pos,
+                        },
+                    ))
+                }),
             _ => 0,
         }
     }
@@ -600,6 +640,21 @@ impl arm::World for ArmWorld<'_, '_> {
         let lv = &mut *self.lv;
         let (dim, pos) = (lv.dim, p.pos);
         match p.kind {
+            Kind::Addon { block, .. } => {
+                let input = addon::registered(block)?.1.input?;
+                let point = addon::Point {
+                    level: lv.level,
+                    pos,
+                };
+                let stack = (input.extract)(
+                    transfer(lv.host, simulate),
+                    point,
+                    slot.try_into().ok()?,
+                    amount,
+                )?;
+                let count = stack.count().min(u32::from(amount)) as u8;
+                (count > 0).then(|| (items::key_of(&*lv.host, &stack), count))
+            }
             Kind::Depot => {
                 let out = take_slot(lv, pos, slot, amount, simulate)?;
                 if !simulate {
@@ -717,6 +772,34 @@ impl arm::World for ArmWorld<'_, '_> {
         }
         if p.kind == Kind::BlazeBurner {
             return self.insert_into_burner(p.pos, item, count, simulate);
+        }
+        if let Kind::Addon { block, .. } = p.kind {
+            let lv = &mut *self.lv;
+            let Some((_, handler)) = addon::registered(block) else {
+                return Some((item.to_owned(), count));
+            };
+            let Some(stack) = items::stack_of(&*lv.host, item, count.into()) else {
+                return Some((item.to_owned(), count));
+            };
+            let point = addon::Point {
+                level: lv.level,
+                pos: p.pos,
+            };
+            let rest = (handler.insert)(transfer(lv.host, simulate), point, stack)?;
+            let rest_count = rest.count();
+            if rest_count == 0 {
+                return None;
+            }
+            let rest_key = items::key_of(&*lv.host, &rest);
+            if rest_key == item {
+                let n = rest_count.min(u32::from(count)) as u8;
+                return Some((rest_key, n));
+            }
+            if simulate {
+                return Some((item.to_owned(), count));
+            }
+            let limit = u32::from(items::stack_limit(&*lv.host, &rest_key));
+            return Some((rest_key, rest_count.min(limit) as u8));
         }
         let left = self.insert_count(p, item, count, simulate);
         (left > 0).then(|| (item.to_owned(), left))
@@ -851,7 +934,7 @@ impl ArmWorld<'_, '_> {
                 put_slots(lv, pos, 0..1, item, count, simulate)
             }
             // BlazeBurnerPoint: `insert_into_burner` (it can hand a container back).
-            Kind::BlazeBurner => count,
+            Kind::BlazeBurner | Kind::Addon { .. } => count,
             // CrushingWheelPoint: the controller's inventory takes a stack while empty.
             Kind::CrushingWheels => {
                 let empty = with_world(|w| {
@@ -1840,8 +1923,14 @@ fn ejector_trigger_pos(data: &[u8]) -> Option<[i32; 3]> {
 /// and goggles.
 fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
     // A point whose offset from the arm overflows is not saved.
-    let entry = |pt: &Point| {
+    let mut types = Compound::new();
+    let mut index = 0;
+    let mut entry = |pt: &Point| {
         let d = checked_sub(pt.pos, p)?;
+        if let Kind::Addon { block, .. } = pt.kind {
+            types.insert(index.to_string().as_str().into(), Tag::String(block.into()));
+        }
+        index += 1;
         Some([
             d[0],
             d[1],
@@ -1850,7 +1939,7 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
             pt.facing.map_or(-1, Dir::index),
         ])
     };
-    let inputs: Vec<[i32; 5]> = a.inputs.iter().filter_map(entry).collect();
+    let inputs: Vec<[i32; 5]> = a.inputs.iter().filter_map(&mut entry).collect();
     let outputs: Vec<[i32; 5]> = a.outputs.iter().filter_map(entry).collect();
     let mut v = vec![
         p[0],
@@ -1867,6 +1956,9 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
     v.extend(inputs.into_iter().chain(outputs).flatten());
     let mut c = Compound::new();
     c.insert("v".into(), Tag::IntArray(v));
+    if !types.is_empty() {
+        c.insert("PointTypes".into(), Tag::Compound(types));
+    }
     let held = a.held.as_ref().map_or("", |h| h.0.as_str());
     c.insert("held".into(), Tag::String(held.into()));
     if a.goggles {
@@ -2048,10 +2140,29 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
     a.held = (!held.is_empty() && n > 0).then_some((held, n));
     let inputs = v[9].max(0) as usize;
     let saved = crate::glue::records::<5, _>(&v[10..])?;
+    let target = usize::try_from(a.index)
+        .ok()
+        .and_then(|index| match a.phase {
+            arm::Phase::MoveToInput if index < inputs => Some(index),
+            arm::Phase::MoveToOutput => inputs.checked_add(index),
+            _ => None,
+        });
+    a.index = -1;
     for (i, pt) in saved.iter().enumerate() {
-        let Some(kind) = Kind::from_index(pt[3].clamp(0, 255) as u8) else {
+        let kind = if pt[3] == i32::from(u8::MAX) {
+            let Some(Tag::Compound(types)) = c.get(&"PointTypes".into()) else {
+                continue;
+            };
+            addon::registered(&text(types.get(&i.to_string().as_str().into()))).map(addon_kind)
+        } else {
+            u8::try_from(pt[3]).ok().and_then(Kind::from_index)
+        };
+        let Some(kind) = kind else {
             continue;
         };
+        if i < inputs && kind.deposit_only() {
+            continue;
+        }
         // A point whose offset leaves the world's coordinates is skipped.
         let Some(at) = checked_add(pos, [pt[0], pt[1], pt[2]]) else {
             continue;
@@ -2061,11 +2172,15 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
             kind,
             facing: Dir::from_index(pt[4]),
         };
-        if i < inputs {
-            a.inputs.push(point);
+        let points = if i < inputs {
+            &mut a.inputs
         } else {
-            a.outputs.push(point);
+            &mut a.outputs
+        };
+        if target == Some(i) {
+            a.index = points.len() as i32;
         }
+        points.push(point);
     }
     Some((pos, a))
 }
@@ -2134,12 +2249,10 @@ pub fn select_point(
             let state = host
                 .level(host.dimension())
                 .and_then(|l| l.block_state(&*host, click.pos));
-            let kind = state.and_then(|state| match super::super::client_state(&*host, state) {
-                Some((block, _)) => point_kind(block, || Some(state)),
-                None => {
-                    let text = host.block_state_string(state)?;
-                    vanilla_point_kind(super::super::states::split(&text).0)
-                }
+            let kind = state.and_then(|state| {
+                super::super::client_state(&*host, state)
+                    .and_then(|(block, _)| point_kind(block, || Some(state)))
+                    .or_else(|| external_kind(&*host, state))
             });
             click.hand == crate::platform::Hand::Main
                 && is_arm_item(&*host, click.stack)
@@ -2242,21 +2355,7 @@ fn select_on_server(host: &mut dyn ServerHost, click: &crate::platform::BlockCli
     };
     // `cycleMode`: a new point starts as an output and turns at once; a deposit-only point
     // stays an output.
-    let take = SELECTION.with_borrow_mut(|s| {
-        let list = s.entry(click.player).or_default();
-        let i = match list.iter().position(|(p, _)| p.pos == point.pos) {
-            Some(i) => i,
-            None => {
-                list.push((point, false));
-                list.len() - 1
-            }
-        };
-        let entry = &mut list[i];
-        if !entry.0.kind.deposit_only() {
-            entry.1 = !entry.1;
-        }
-        entry.1
-    });
+    let take = SELECTION.with_borrow_mut(|s| point.select(s.entry(click.player).or_default()));
     send_selection(lv.host, player);
     let (key, color) = if take {
         ("create.mechanical_arm.extract_from", "#7FCDE0")
@@ -2647,6 +2746,373 @@ mod ejector_save_tests {
 mod hardening_tests {
     use super::*;
     use create_engine::contraption::Transform;
+
+    #[test]
+    fn addon_points_move_only_what_fits_after_reload() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::HostTransaction;
+        use arm::World as _;
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::addon_points_move_only_what_fits_after_reload",
+            || {
+                let extra = [
+                    ("kitchen:pot[ready=true]", 0),
+                    ("kitchen:pot[ready=false]", 1),
+                    ("cutting:slicer", 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &extra,
+                    &["minecraft:carrot"],
+                    |registrar| {
+                        registrar.block_key("kitchen:pot");
+                        registrar.block_key("cutting:slicer");
+                    },
+                );
+                server.whole_transactions = true;
+                let output = addon::InteractionPoint {
+                    can_create: |_, _| true,
+                    input: None,
+                    insert: |access, point, stack| {
+                        let entity = access.host().block_entity(point.level, point.pos).unwrap();
+                        if entity.item_slot(access.host(), 0).unwrap().is_some() {
+                            return Some(stack);
+                        }
+                        let count = stack.count().min(2);
+                        if let addon::Transfer::Commit(host) = access {
+                            host.transaction(|host, tx| {
+                                entity.set_item_slot(host, tx, 0, items::with_count(&stack, count))
+                            })
+                            .unwrap();
+                        }
+                        stack.shrink(count)
+                    },
+                };
+                for block in ["no_namespace", "Bad:id", "minecraft:pot", "create:basin"] {
+                    assert!(addon::register_point(block, output).is_err());
+                }
+                addon::register_point("cutting:slicer", output).unwrap();
+                addon::register_point("kitchen:pot", output).unwrap();
+                addon::register_point(
+                    "kitchen:pot",
+                    addon::InteractionPoint {
+                        can_create: |_, properties| properties.contains(&("ready", "true")),
+                        input: Some(addon::Input {
+                            slots: |_, _| 2,
+                            extract: |access, point, slot, amount| {
+                                let entity = access.host().block_entity(point.level, point.pos)?;
+                                let stack = entity.item_slot(access.host(), slot.into()).ok()??;
+                                let count = stack.count().min(amount.into());
+                                let extracted = items::with_count(&stack, count)?;
+                                if let addon::Transfer::Commit(host) = access {
+                                    host.transaction(|host, tx| {
+                                        entity.set_item_slot(
+                                            host,
+                                            tx,
+                                            slot.into(),
+                                            stack.shrink(count),
+                                        )
+                                    })
+                                    .ok()?;
+                                }
+                                Some(extracted)
+                            },
+                        }),
+                        ..output
+                    },
+                )
+                .unwrap();
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let pot = [1, 64, 0];
+                    let slicer = [-1, 64, 0];
+                    server.container(pot, extra[0].0, 2);
+                    server.container(slicer, extra[2].0, 1);
+                    server.put_slot(pot, 1, Some(server.stack_of("minecraft:carrot", 5)));
+                    let input = arm_point(&server.level(), pot).unwrap();
+                    let output = arm_point(&server.level(), slicer).unwrap();
+                    assert!(output.kind.deposit_only());
+                    let mut machine = arm::Arm::new(false);
+                    machine.set_points(pos, vec![input, output], vec![output]);
+                    let tag = arm_to_tag(pos, &machine);
+                    let (_, mut loaded) = arm_from_tag(&tag).unwrap();
+                    assert_eq!(loaded.inputs, [input]);
+                    assert_eq!(loaded.outputs, [output]);
+                    machine.inputs.push(point([0, 64, 1]));
+                    machine.phase = arm::Phase::MoveToInput;
+                    machine.index = 0;
+                    let mut tag = arm_to_tag(pos, &machine);
+                    let Some(Tag::Compound(types)) = tag.get_mut(&"PointTypes".into()) else {
+                        panic!()
+                    };
+                    types.insert("0".into(), Tag::String("missing:pot".into()));
+                    let (_, missing) = arm_from_tag(&tag).unwrap();
+                    assert_eq!(missing.inputs, [point([0, 64, 1])]);
+                    assert!(missing.target().is_none());
+                    assert_eq!(missing.outputs, [output]);
+                    server.place(pot, extra[1].0);
+                    assert!(arm_point(&server.level(), pot).is_none());
+                    server.place(pot, extra[2].0);
+                    assert!(
+                        !ArmWorld {
+                            lv: &mut server.level()
+                        }
+                        .valid(&input)
+                    );
+                    server.place(pot, extra[0].0);
+                    let mut level = server.level();
+                    let mut world = ArmWorld { lv: &mut level };
+                    for _ in 0..4 {
+                        loaded.tick(pos, 256.0, &mut world);
+                    }
+                    assert_eq!(loaded.phase, arm::Phase::MoveToInput);
+                    assert_eq!(slot_at(world.lv, pot, 1).unwrap().1, 5);
+                    assert!(slot_at(world.lv, slicer, 0).is_none());
+                    for _ in 0..4 {
+                        loaded.tick(pos, 256.0, &mut world);
+                    }
+                    assert_eq!(loaded.held, Some(("minecraft:carrot".into(), 2)));
+                    for _ in 0..24 {
+                        loaded.tick(pos, 256.0, &mut world);
+                    }
+                    assert!(loaded.held.is_none());
+                    assert_eq!(slot_at(world.lv, pot, 1).unwrap().1, 3);
+                    assert_eq!(
+                        slot_at(world.lv, slicer, 0),
+                        Some(("minecraft:carrot".into(), 2))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_insert_zero_count_and_oversized_counts_clamp() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use arm::World as _;
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::addon_insert_zero_count_and_oversized_counts_clamp",
+            || {
+                const EXTRA: [(&str, u16); 4] = [
+                    ("test:zero_accept", 0),
+                    ("test:oversized_same", 0),
+                    ("test:oversized_extract", 0),
+                    ("test:container_replace", 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &EXTRA,
+                    &["minecraft:carrot", "minecraft:bucket"],
+                    |registrar| {
+                        for (name, _) in EXTRA {
+                            registrar.block_key(name.split('[').next().unwrap());
+                        }
+                    },
+                );
+                assert!(addon::registered("kitchen:pot").is_none());
+                addon::register_point(
+                    "test:zero_accept",
+                    addon::InteractionPoint {
+                        can_create: |_, _| true,
+                        input: None,
+                        insert: |_, _, mut stack| {
+                            if stack.set_count(0).is_ok() {
+                                Some(stack)
+                            } else {
+                                None
+                            }
+                        },
+                    },
+                )
+                .unwrap();
+                addon::register_point(
+                    "test:oversized_same",
+                    addon::InteractionPoint {
+                        can_create: |_, _| true,
+                        input: None,
+                        insert: |access, _, stack| {
+                            if let addon::Transfer::Commit(_) = access {
+                                items::with_count(&stack, stack.count() + 3)
+                            } else {
+                                None
+                            }
+                        },
+                    },
+                )
+                .unwrap();
+                addon::register_point(
+                    "test:oversized_extract",
+                    addon::InteractionPoint {
+                        can_create: |_, _| true,
+                        input: Some(addon::Input {
+                            slots: |_, _| 1,
+                            extract: |access, _, _, amount| {
+                                let n = match access {
+                                    addon::Transfer::Simulate(_) => u32::from(amount),
+                                    addon::Transfer::Commit(_) => u32::from(amount) + 5,
+                                };
+                                items::stack_of(access.host(), "minecraft:carrot", n)
+                            },
+                        }),
+                        insert: |_, _, _| None,
+                    },
+                )
+                .unwrap();
+                addon::register_point(
+                    "test:container_replace",
+                    addon::InteractionPoint {
+                        can_create: |_, _| true,
+                        input: None,
+                        insert: |access, _, stack| match access {
+                            addon::Transfer::Simulate(_) => Some(stack),
+                            addon::Transfer::Commit(host) => {
+                                let limit = u32::from(items::stack_limit(host, "minecraft:bucket"));
+                                items::stack_of(host, "minecraft:bucket", limit + 5)
+                                    .or_else(|| items::stack_of(host, "minecraft:bucket", limit))
+                            }
+                        },
+                    },
+                )
+                .unwrap();
+
+                crate::glue::world::with_test_world(world, || {
+                    let zero_pos = [1, 64, 0];
+                    let same_pos = [2, 64, 0];
+                    let ext_pos = [3, 64, 0];
+                    let box_pos = [4, 64, 0];
+                    server.place(zero_pos, "test:zero_accept");
+                    server.place(same_pos, "test:oversized_same");
+                    server.place(ext_pos, "test:oversized_extract");
+                    server.place(box_pos, "test:container_replace");
+
+                    let zero_pt = arm_point(&server.level(), zero_pos).unwrap();
+                    let same_pt = arm_point(&server.level(), same_pos).unwrap();
+                    let ext_pt = arm_point(&server.level(), ext_pos).unwrap();
+                    let box_pt = arm_point(&server.level(), box_pos).unwrap();
+                    let bucket_limit = items::stack_limit(&server, "minecraft:bucket");
+
+                    let mut level = server.level();
+                    let mut aw = ArmWorld { lv: &mut level };
+                    assert_eq!(aw.insert(&zero_pt, "minecraft:carrot", 2, false), None);
+                    assert_eq!(
+                        aw.insert(&same_pt, "minecraft:carrot", 2, false),
+                        Some(("minecraft:carrot".into(), 2))
+                    );
+                    assert_eq!(
+                        aw.extract(&ext_pt, 0, 2, false),
+                        Some(("minecraft:carrot".into(), 2))
+                    );
+                    assert_eq!(
+                        aw.insert(&box_pt, "minecraft:carrot", 1, true),
+                        Some(("minecraft:carrot".into(), 1))
+                    );
+                    let replaced = aw.insert(&box_pt, "minecraft:carrot", 1, false);
+                    assert!(
+                        matches!(replaced, Some((ref k, n)) if k == "minecraft:bucket" && n <= bucket_limit && n >= 1),
+                        "{replaced:?}"
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn carried_arm_keeps_and_rebases_addon_points() {
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::carried_arm_keeps_and_rebases_addon_points",
+            || {
+                let extra = [("test:pot", 0), ("test:slicer", 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    registrar.block_key("test:pot");
+                    registrar.block_key("test:slicer");
+                });
+                let point = addon::InteractionPoint {
+                    can_create: |_, _| true,
+                    input: Some(addon::Input {
+                        slots: |_, _| 1,
+                        extract: |_, _, _, _| None,
+                    }),
+                    insert: |_, _, _| None,
+                };
+                addon::register_point("test:pot", point).unwrap();
+                addon::register_point(
+                    "test:slicer",
+                    addon::InteractionPoint {
+                        input: None,
+                        ..point
+                    },
+                )
+                .unwrap();
+
+                crate::glue::world::with_test_world(world, || {
+                    let origin = [1, 64, 1];
+                    let moved = [10, 64, 10];
+                    let pot = [3, 64, 1];
+                    let slicer = [1, 64, 3];
+                    server.place(pot, "test:pot");
+                    server.place(slicer, "test:slicer");
+                    let input = arm_point(&server.level(), pot).unwrap();
+                    let output = arm_point(&server.level(), slicer).unwrap();
+
+                    with_world(|w| {
+                        w.dims[0].arms.placed(origin, false);
+                        w.dims[0].arms.set_points(origin, vec![input], vec![output]);
+                        w.dims[0].arms.arms.get_mut(&origin).unwrap().held =
+                            Some(("minecraft:carrot".into(), 2));
+                    });
+                    let mut carried = Compound::new();
+                    let mut level = server.level();
+                    Arms.carry_out(&mut level, origin, Block::MechanicalArm, &mut carried);
+                    let Some(Tag::Compound(c)) = carried.get(&CARRIED_ARM.into()) else {
+                        panic!("no carried arm: {carried:?}");
+                    };
+                    let (_, tagged) = arm_from_tag(c).unwrap();
+                    assert_eq!(tagged.held, Some(("minecraft:carrot".into(), 2)));
+                    // Carrying out only takes the held stack; the arm's entry, points and all,
+                    // stays until its block leaves, so an arm that stays keeps them.
+                    let stayed = with_world(|w| w.dims[0].arms.arms.get(&origin).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(stayed.held, None);
+                    assert_eq!(stayed.inputs, vec![input]);
+                    assert_eq!(stayed.outputs, vec![output]);
+                    // Its block leaving clears the entry and drops nothing: the stack rides along.
+                    assert_eq!(with_world(|w| w.dims[0].arms.removed(origin)), Some(None));
+                    assert_eq!(
+                        with_world(|w| w.dims[0].arms.arms.contains_key(&origin)),
+                        Some(false)
+                    );
+
+                    let quarter = Transform::from_place(|e| [-e[2], e[1], e[0]]);
+                    with_world(|w| w.dims[0].arms.placed(moved, false));
+                    Arms.carry_in(&mut level, moved, Block::MechanicalArm, &carried, quarter);
+                    let rebased = with_world(|w| w.dims[0].arms.arms.get(&moved).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(rebased.held, Some(("minecraft:carrot".into(), 2)));
+                    assert_eq!(
+                        rebased.inputs,
+                        vec![Point {
+                            pos: [10, 64, 12],
+                            kind: input.kind,
+                            facing: None,
+                        }]
+                    );
+                    assert_eq!(
+                        rebased.outputs,
+                        vec![Point {
+                            pos: [8, 64, 10],
+                            kind: output.kind,
+                            facing: None,
+                        }]
+                    );
+                });
+            },
+        );
+    }
 
     #[test]
     fn only_creates_saw_and_deployer_are_arm_points() {

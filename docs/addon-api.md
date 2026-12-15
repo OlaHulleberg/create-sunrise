@@ -8,6 +8,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Types:** `create::api` takes and returns only `mod_api` types and its own value types, never `create_engine`'s.
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
+See also [mechanical arm points](addon-arms.md).
+
 ## Setup
 
 Declare `create` under `[dependencies]` in your mod's `sunrise-mod.toml` (no entry in `Cargo.toml` is needed;

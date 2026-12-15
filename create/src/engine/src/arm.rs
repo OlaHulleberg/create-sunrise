@@ -62,6 +62,10 @@ pub enum Kind {
     Composter,
     Jukebox,
     RespawnAnchor,
+    Addon {
+        block: &'static str,
+        deposit_only: bool,
+    },
 }
 
 impl Kind {
@@ -85,7 +89,10 @@ impl Kind {
     ];
 
     pub fn index(self) -> u8 {
-        self as u8
+        Self::ALL
+            .iter()
+            .position(|kind| *kind == self)
+            .map_or(u8::MAX, |index| index as u8)
     }
 
     pub fn from_index(i: u8) -> Option<Kind> {
@@ -101,6 +108,10 @@ impl Kind {
                 | Kind::Funnel
                 | Kind::Campfire
                 | Kind::RespawnAnchor
+                | Kind::Addon {
+                    deposit_only: true,
+                    ..
+                }
         )
     }
 
@@ -126,6 +137,20 @@ fn normal(d: Dir) -> Vec3 {
 }
 
 impl Point {
+    /// `ArmInteractionPoint.cycleMode`: a new or replaced point starts in deposit mode.
+    pub fn select(self, points: &mut Vec<(Point, bool)>) -> bool {
+        let entry = match points.iter().position(|(point, _)| point.pos == self.pos) {
+            Some(index) => &mut points[index],
+            None => {
+                points.push((self, false));
+                points.last_mut().unwrap()
+            }
+        };
+        let take = !self.kind.deposit_only() && (entry.0.kind != self.kind || !entry.1);
+        *entry = (self, take);
+        take
+    }
+
     /// `getInteractionPositionVector` and `getInteractionDirection` (the way the claw points).
     pub fn interaction(&self) -> (Vec3, Dir) {
         let p = Vec3::new(self.pos[0] as f32, self.pos[1] as f32, self.pos[2] as f32);
@@ -133,9 +158,11 @@ impl Point {
         match self.kind {
             // TopFaceArmInteractionPoint (chutes, jukeboxes); CrushingWheelPoint;
             // RespawnAnchorPoint.
-            Kind::Chute | Kind::CrushingWheels | Kind::Jukebox | Kind::RespawnAnchor => {
-                (p + Vec3::new(0.5, 1.0, 0.5), Dir::Down)
-            }
+            Kind::Chute
+            | Kind::CrushingWheels
+            | Kind::Jukebox
+            | Kind::RespawnAnchor
+            | Kind::Addon { .. } => (p + Vec3::new(0.5, 1.0, 0.5), Dir::Down),
             // ComposterPoint.
             Kind::Composter => (p + Vec3::new(0.5, 13.0 / 16.0, 0.5), Dir::Down),
             // DepotPoint (depots, ejectors, saws) and BeltPoint.
@@ -670,7 +697,12 @@ impl Arm {
                     continue;
                 }
                 self.held = world.extract(&p, slot, amount, false);
-                self.retarget(pos, Phase::SearchOutputs, -1);
+                let phase = if self.held.is_some() {
+                    Phase::SearchOutputs
+                } else {
+                    Phase::SearchInputs
+                };
+                self.retarget(pos, phase, -1);
                 self.idle = false;
                 return true;
             }
@@ -726,7 +758,10 @@ impl Arm {
         } else {
             &self.inputs
         };
-        list.iter().any(|p| !p.kind.reported()) || self.points().any(|p| p.kind == Kind::Jukebox)
+        list.iter().any(|p| !p.kind.reported())
+            || self
+                .points()
+                .any(|point| matches!(point.kind, Kind::Jukebox | Kind::Addon { .. }))
     }
 }
 
@@ -1399,6 +1434,38 @@ mod tests {
     }
 
     #[test]
+    fn addon_point_modes_follow_the_selected_type() {
+        let mut selected = Vec::new();
+        let mut point = depot([2, 0, 0]);
+        point.kind = Kind::Addon {
+            block: "test:pot",
+            deposit_only: false,
+        };
+        assert!(point.select(&mut selected));
+        assert!(!point.select(&mut selected));
+        assert!(point.select(&mut selected));
+        point.kind = Kind::Addon {
+            block: "test:slicer",
+            deposit_only: true,
+        };
+        assert!(!point.select(&mut selected));
+        assert!(!point.select(&mut selected));
+        assert_eq!(selected, [(point, false)]);
+        assert!(!point.kind.reported());
+        let mut machine = Arm::new(false);
+        machine.set_points([0; 3], vec![depot([-1, 0, 0])], vec![point]);
+        assert!(
+            machine.polls(),
+            "a full addon output may free up before pickup"
+        );
+        assert_eq!(point.interaction().1, Dir::Down);
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.index() as usize, index);
+            assert_eq!(Kind::from_index(kind.index()), Some(kind));
+        }
+    }
+
+    #[test]
     fn an_arm_carries_a_stack_from_input_to_output() {
         let pos = [0, 0, 0];
         let mut arm = Arm::new(false);
@@ -1768,5 +1835,78 @@ mod tests {
         let mut ticking = arms.take_for_tick();
         ticking.absorb(arms);
         assert!(ticking.running.is_empty() && ticking.deferred.is_none());
+    }
+
+    #[test]
+    fn commit_extract_returning_none_recovers_to_search_inputs() {
+        struct FlakyInput {
+            simulated: Option<Stack>,
+            committed: Option<Stack>,
+            deposited: Option<Stack>,
+        }
+        impl World for FlakyInput {
+            fn valid(&mut self, _: &Point) -> bool {
+                true
+            }
+            fn slots(&mut self, p: &Point) -> usize {
+                if p.kind.deposit_only() { 0 } else { 1 }
+            }
+            fn extract(
+                &mut self,
+                p: &Point,
+                _: usize,
+                amount: u8,
+                simulate: bool,
+            ) -> Option<Stack> {
+                if p.pos != [2, 0, 0] {
+                    return None;
+                }
+                let stack = if simulate {
+                    self.simulated.clone()?
+                } else {
+                    self.committed.take()?
+                };
+                Some((stack.0.clone(), stack.1.min(amount)))
+            }
+            fn insert(
+                &mut self,
+                p: &Point,
+                item: &str,
+                count: u8,
+                simulate: bool,
+            ) -> Option<Stack> {
+                if p.pos != [-2, 0, 0] {
+                    return Some((item.to_owned(), count));
+                }
+                if !simulate {
+                    self.deposited = Some((item.to_owned(), count));
+                }
+                None
+            }
+        }
+
+        let pos = [0, 0, 0];
+        let mut arm = Arm::new(false);
+        arm.set_points(pos, vec![depot([2, 0, 0])], vec![depot([-2, 0, 0])]);
+        arm.progress = 1.0;
+        let mut world = FlakyInput {
+            simulated: Some(("minecraft:dirt".into(), 2)),
+            committed: None,
+            deposited: None,
+        };
+        arm.tick(pos, 64.0, &mut world);
+        assert_eq!(arm.phase, Phase::MoveToInput);
+        for _ in 0..16 {
+            arm.tick(pos, 64.0, &mut world);
+        }
+        assert_eq!(arm.held, None);
+        assert_eq!((arm.phase, arm.index), (Phase::SearchInputs, -1));
+        assert!(!arm.idle);
+        world.committed = Some(("minecraft:dirt".into(), 2));
+        for _ in 0..80 {
+            arm.tick(pos, 64.0, &mut world);
+        }
+        assert_eq!(world.deposited, Some(("minecraft:dirt".into(), 2)));
+        assert_eq!(arm.held, None);
     }
 }
