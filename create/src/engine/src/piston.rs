@@ -3,7 +3,7 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
-use crate::contraption::{Found, Refused, search};
+use crate::contraption::{Found, Reach, Refused, search, search_loaded};
 use crate::kinetics::{Axis, Dir};
 use std::collections::HashSet;
 
@@ -39,13 +39,14 @@ fn add(a: [i32; 3], d: Dir, n: i32) -> [i32; 3] {
 }
 
 /// `PistonContraption.collectExtensions` for the piston at `pos` facing `facing`, `extended` when
-/// its state is `EXTENDED`. None without poles (`noPistonPoles`) or with too many.
+/// its state is `EXTENDED`. `Err(NoPistonPoles)` without poles (`noPistonPoles`) and
+/// `Err(TooManyPistonPoles)` with too many.
 pub fn collect(
     pos: [i32; 3],
     facing: Dir,
     extended: bool,
     cell: impl Fn([i32; 3]) -> PoleCell,
-) -> Option<Collected> {
+) -> Result<Collected, Refused> {
     let mut poles: Vec<([i32; 3], bool)> = Vec::new();
     let mut front = 0;
     if extended {
@@ -66,7 +67,7 @@ pub fn collect(
                 _ => break,
             }
             if front > MAX_POLES {
-                return None;
+                return Err(Refused::TooManyPistonPoles);
             }
         }
     }
@@ -82,12 +83,12 @@ pub fn collect(
         poles.push((end, false));
         back += 1;
         if front + back > MAX_POLES {
-            return None;
+            return Err(Refused::TooManyPistonPoles);
         }
     }
     let range = front + back;
     if range == 0 {
-        return None;
+        return Err(Refused::NoPistonPoles);
     }
     let anchor = add(pos, facing, front + 1);
     let poles = poles
@@ -100,7 +101,7 @@ pub fn collect(
             )
         })
         .collect();
-    Some(Collected {
+    Ok(Collected {
         anchor,
         poles,
         range,
@@ -138,6 +139,22 @@ pub fn entered_cells(
     colliders
         .iter()
         .map(|l| ([grid[0] + l[0], grid[1] + l[1], grid[2] + l[2]], *l))
+        .collect()
+}
+
+/// `ContraptionCollider.isCollidingWithWorld` as a piston's `assemble`, a gantry carriage's
+/// `tryAssemble` and a pulley ask it before a structure starts: the world cells its leading
+/// blocks (offsets from `anchor`) would enter one block on going `dir`, each with its block's
+/// offset. A structure that would collide there doesn't start.
+pub fn start_cells(
+    anchor: [i32; 3],
+    dir: Dir,
+    blocks: &[([i32; 3], u32)],
+) -> Vec<([i32; 3], [i32; 3])> {
+    let ahead = add(anchor, dir, 1);
+    colliders(blocks, dir)
+        .into_iter()
+        .map(|l| ([ahead[0] + l[0], ahead[1] + l[1], ahead[2] + l[2]], l))
         .collect()
 }
 
@@ -223,6 +240,28 @@ pub fn gather_piston(
     exclude: &[[i32; 3]],
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
+    gather_piston_loaded(
+        start,
+        facing,
+        retracting,
+        sticky,
+        exclude,
+        |_| Reach::Loaded,
+        at,
+    )
+}
+
+/// [`gather_piston`] with `chunk` saying whether a cell's chunk is loaded, as
+/// `PistonContraption.addToInitialFrontier` asks before it reads a block.
+pub fn gather_piston_loaded(
+    start: [i32; 3],
+    facing: Dir,
+    retracting: bool,
+    sticky: bool,
+    exclude: &[[i32; 3]],
+    chunk: impl Fn([i32; 3]) -> Reach,
+    at: impl Fn([i32; 3]) -> Option<Found>,
+) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let mut frontier = Vec::new();
     if retracting && !sticky {
         return Ok(Vec::new());
@@ -232,6 +271,11 @@ pub fn gather_piston(
             break;
         }
         let p = add(start, facing, offset);
+        match chunk(p) {
+            Reach::Loaded => {}
+            Reach::Outside if retracting => break,
+            _ => return Err(Refused::Unloaded(p)),
+        }
         let Some(f) = at(p) else {
             break;
         };
@@ -253,12 +297,13 @@ pub fn gather_piston(
             break;
         }
     }
-    search(
+    search_loaded(
         frontier,
         start,
         (!retracting).then_some(facing),
         true,
         |p| exclude.contains(&p),
+        chunk,
         at,
     )
     .map(|(blocks, _)| blocks)
@@ -340,6 +385,14 @@ mod tests {
         // Going back west from 0.3 it is entering the cells at its floor.
         let cells = entered_cells([10, 0, 0], Dir::East, 0.3, Dir::West, &[[0, 0, 0]]);
         assert_eq!(cells, vec![([10, 0, 0], [0, 0, 0])]);
+        // Before it starts, either way, its leading blocks are asked a block on.
+        let mut ahead = start_cells([10, 0, 0], Dir::West, &blocks);
+        ahead.sort();
+        assert_eq!(ahead, vec![([9, 0, 0], [0, 0, 0]), ([9, 1, 0], [0, 1, 0])]);
+        assert_eq!(
+            start_cells([10, 0, 0], Dir::Up, &[([0, 0, 0], 1)]),
+            vec![([10, 1, 0], [0, 0, 0])]
+        );
         assert_eq!(grid_offset(2.4, 4), 2.0);
         assert_eq!(grid_offset(3.6, 3), 3.0);
     }
@@ -358,7 +411,26 @@ mod tests {
         assert_eq!((c.anchor, c.range, c.progress), ([1, 0, 0], 3, 0));
         assert_eq!(c.poles[0], ([-1, 0, 0], true), "the head, in the piston");
         assert_eq!(c.poles.last(), Some(&([-4, 0, 0], false)));
-        assert!(collect([0, 0, 0], Dir::East, false, |_| PoleCell::Other).is_none());
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, false, |_| PoleCell::Other),
+            Err(Refused::NoPistonPoles)
+        );
+    }
+
+    #[test]
+    fn a_piston_refuses_more_poles_than_the_limit() {
+        // Every cell behind (and in front) is a pole of the piston's axis.
+        let cell = |p: [i32; 3]| {
+            if p[1] == 0 && p[2] == 0 && p[0] != 0 {
+                PoleCell::Pole(Axis::X)
+            } else {
+                PoleCell::Other
+            }
+        };
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, false, cell),
+            Err(Refused::TooManyPistonPoles)
+        );
     }
 
     #[test]
@@ -501,6 +573,33 @@ mod tests {
         let mut back = gather_piston([1, 0, 0], Dir::East, true, true, &[], at).unwrap();
         back.sort();
         assert_eq!(back, vec![([0, 0, 0], 1), ([0, 1, 0], 2)]);
+    }
+
+    #[test]
+    fn a_sticky_piston_at_the_top_of_the_world_pulls_back() {
+        // A head facing up at the top of the world: above it is outside the world, passed over
+        // as it pulls back (`isOutsideBuildHeight`), refused as unloaded as it pushes out.
+        let outside = |p: [i32; 3]| {
+            if p[1] > 0 {
+                Reach::Outside
+            } else {
+                Reach::Loaded
+            }
+        };
+        let stone = |_| {
+            Some(Found {
+                state: 1,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            gather_piston_loaded([0, 1, 0], Dir::Up, true, true, &[], outside, stone),
+            Ok(vec![])
+        );
+        assert_eq!(
+            gather_piston_loaded([0, 1, 0], Dir::Up, false, true, &[], outside, stone),
+            Err(Refused::Unloaded([0, 1, 0]))
+        );
     }
 
     #[test]

@@ -1034,8 +1034,34 @@ pub(super) fn tick_stickers(lv: &mut ServerLevel<'_>) {
         let Some((p, e)) = glue::sticker_neighbor(powered, extended, signal) else {
             continue;
         };
+        if e != extended
+            && let Some(facing) = prop(&props, "facing").and_then(dir_of)
+            && sticker_attached(lv, pos, facing)
+        {
+            // `StickerBlockEntity.playSound`: `.35` volume, `.75` pitch as it extends and `.2`
+            // as it pulls back.
+            lv.level.play_sound(
+                &mut *lv.host,
+                "create:slime_added",
+                center(pos),
+                SoundSource::Blocks,
+                0.35,
+                if e { 0.75 } else { 0.2 },
+                None,
+            );
+        }
         lv.set_flags(pos, &[("extended", e), ("powered", p)], UPDATE_CLIENTS);
     }
+}
+
+/// `StickerBlockEntity.isAttachedToBlock` (`SuperGlueEntity.isValidFace`): the block the sticker
+/// faces hangs on toward it, and it pushes nothing there.
+fn sticker_attached(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
+    let back = facing.opposite();
+    let Some(f) = found(lv, add(pos, facing.offset())) else {
+        return false;
+    };
+    f.attached & back.bit() != 0 || (f.necessary && f.unsupportive & back.bit() == 0)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -7574,6 +7600,55 @@ mod tests {
                     assert!(ServerHeld(&mut lv).replace_data(entity, &saved));
                 });
                 assert_eq!(s.entity_data[&pos], own);
+            },
+        );
+    }
+
+    /// `StickerBlockEntity.playSound`: a sticker attached to a block sounds as it extends
+    /// (`.35` volume, `.75` pitch) and as it pulls back (`.2`), once for each.
+    #[test]
+    fn an_attached_sticker_sounds_as_it_extends_and_pulls_back() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        const OFF_OFF: &str = "create:sticker[facing=east,powered=false,extended=false]";
+        const ON_ON: &str = "create:sticker[facing=east,powered=true,extended=true]";
+        const OFF_ON: &str = "create:sticker[facing=east,powered=false,extended=true]";
+        const ON_OFF: &str = "create:sticker[facing=east,powered=true,extended=false]";
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::an_attached_sticker_sounds_as_it_extends_and_pulls_back",
+            || {
+                let extra = [(OFF_OFF, 0), (ON_ON, 1), (OFF_ON, 2), (ON_OFF, 3)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    let at = [0, 64, 0];
+                    s.place(at, OFF_OFF);
+                    s.place([1, 64, 0], "minecraft:stone");
+                    let step = |s: &mut TestServer, on: bool| {
+                        s.power(at, on);
+                        with_world(|w| w.dims[0].sticker_checks.push(at));
+                        tick_stickers(&mut s.level());
+                    };
+                    let slime = |s: &TestServer| {
+                        s.sounds
+                            .iter()
+                            .filter(|s| *s == "create:slime_added")
+                            .count()
+                    };
+
+                    step(&mut s, true);
+                    assert_eq!(slime(&s), 1, "it extends onto the block it faces");
+                    let (_, p) = s.level().name_props(at).unwrap();
+                    assert_eq!(prop(&p, "extended"), Some("true"));
+
+                    step(&mut s, false);
+                    assert_eq!(slime(&s), 1, "powered down, it stays out");
+
+                    step(&mut s, true);
+                    assert_eq!(slime(&s), 2, "it pulls back");
+                    let (_, p) = s.level().name_props(at).unwrap();
+                    assert_eq!(prop(&p, "extended"), Some("false"));
+                });
             },
         );
     }
