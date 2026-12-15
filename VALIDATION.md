@@ -141,14 +141,14 @@ keeps its processing inventory in Create's state. Checked against Create's sourc
 |---|---|
 | `AllArmInteractionPointTypes` requires Create's own saw or deployer | Kept exact: an alias saw or deployer is no arm point |
 | `ChuteBlockEntity` counts the stock fan for airflow | A chute only counts Create's own fan for push and pull; a working alias fan still processes items |
-| `CrushingWheelBlock` checks its partner by identity | Beyond upstream, intentionally: alias wheels read as partners for the stock controller, like a subclass's would through the port's block reading |
+| `CrushingWheelBlock` checks its partner by identity | Java does not accept a subclass as a partner. The port deliberately treats alias wheels as partners for the stock controller. |
 | `DeployerBlockEntity.getMovementVector` checks the deployer by identity | Beyond upstream, intentionally: the hand uses the replacement's actual facing |
 | The saw's, deployer's and fan's ordinary processing, placement ownership and removal drops | The same on an alias, including the saw's inventory spilling when the block is removed |
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `520d7499` (873 glue tests; the machine mapping now covers the deployer, saw, roller, fan and crushing wheel) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `520d7499` (878 glue tests; the machine mapping now covers the deployer, saw, roller, fan and crushing wheel; new: an alias roller hangs on behind and pushes nothing in front where Create's own roller pushes, a deployer beside an alias places Create's block with the clicked orientation, an alias saw and deployer are no arm points, only Create's fan blows for a chute and counts above its column, a broken alias saw and deployer spill what they hold, an alias deployer's overflow is registered output-only, and placing an alias deployer keeps its placer as owner) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1655 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
@@ -166,6 +166,9 @@ undriven — all placed by command, queried state and block entity data, not a v
 
 Not tried in game: processing a block with the deployer or saw, a crushing controller formed from two alias wheels
 (the rig's wheels sit apart, as in the families rig), the fan blowing items through a chute, survival placement.
+A piston-and-roller rig (roller on the side of the pushed block) was attempted in single player but the piston
+would not join the motor's network in that rig, so the roller-on-a-structure behaviour rests on the
+`BlockMovementChecks` unit test above, which checks both directions for the alias and for Create's own roller.
 `./run.sh fuzz check` wasn't run.
 
 ## Addon API: belts for `acts_as` (branch `addon-api-belt`), in game on Dev `814d486`

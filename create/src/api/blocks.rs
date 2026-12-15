@@ -112,9 +112,11 @@ impl std::error::Error for ActsAsError {}
 /// and one that fails acts as nothing (the game's log warns why).
 ///
 /// `kind` must list `block`; the registrar can't check this here. A block whose block entity is
-/// of another type, or which has none, still works (it turns, a pipe carries fluids), but what
+/// of another type, or which has none, can still turn or carry fluids, but what
 /// Create keeps in its block entity (its kinetic state, a pipe's flows) isn't saved or drawn,
 /// and the game's log warns once for that block. A depot needs its block entity to hold items.
+/// Without the specified type, breaking a deployer loses its held item and breaking a saw
+/// loses its processing inventory.
 /// This call also registers a depot's slots or a deployer's overflow; don't register a second container.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block
