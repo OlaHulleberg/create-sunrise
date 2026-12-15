@@ -255,6 +255,7 @@ type Broken = HashMap<(usize, [i32; 3]), Vec<usize>>;
 
 /// A moving structure broke the Create block `old` at `pos` to land there.
 pub(crate) fn broken_for_landing(lv: &mut server::ServerLevel<'_>, pos: [i32; 3], old: u32) {
+    entity_data::forget_loaded(lv.level, pos);
     let took: Vec<usize> = (0..SUBSYSTEMS.len())
         .filter(|&i| SUBSYSTEMS[i].broken_for_landing(lv, pos, old))
         .collect();

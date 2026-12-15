@@ -601,6 +601,60 @@ fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
     );
 }
 
+/// Data loaded into a block (`/setblock`, a placement) that a structure breaks before it is read
+/// goes with that block.
+#[test]
+fn data_loaded_into_a_broken_block_stays_out_of_what_lands() {
+    const NAME: &str = "create:item_drain";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::data_loaded_into_a_broken_block_stays_out_of_what_lands",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(NAME, 0)],
+                &[],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                crate::glue::load_entities(&mut s.level());
+                let fluid =
+                    |pos| with_world(|w| w.dims[0].drains.get(&pos)?.fluid.clone()).flatten();
+                for pos in [A, B] {
+                    s.place(pos, NAME);
+                    notice(&s, pos, AIR, NAME);
+                }
+                let fill = |n| {
+                    with_world(|w| {
+                        w.dims[0].drains.get_mut(&A).unwrap().fluid = Some((Fluid::Lava, n));
+                    });
+                };
+                let drain = create_engine::Block::ItemDrain;
+                fill(300);
+                let mut saved = crate::glue::entity_data::Entities::default();
+                for system in crate::glue::SUBSYSTEMS {
+                    system.save_entities(&s.level(), [A[0] >> 4, A[2] >> 4], &mut saved);
+                }
+                let data = saved.remove(&A).unwrap();
+                fill(900);
+                let brought = fluid(A);
+                let level = s.level().level;
+                crate::glue::entity_data::note_loaded(level, B, drain, data);
+
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(&s, A, NAME, AIR);
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(NAME)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                crate::glue::load_entities(&mut s.level());
+                assert_eq!(fluid(B), brought);
+            });
+        },
+    );
+}
+
 /// What landed is told of as gone, whether the host tells of it (what stood there was something
 /// else) or not (the same stood there, or nothing did and nothing does again).
 #[test]
