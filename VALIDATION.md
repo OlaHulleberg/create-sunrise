@@ -48,7 +48,9 @@ ping, two clients, `allow-flight` off, striders, camels and chest boats.
 **The player's slip on the server's train is not caused by this change.** In the review's logs of #996 the server never
 teleported or moved the player: all 240 teleports on the train were of the item and the boat, and on the client the lift
 fired in none of 17,400 calls for the player. The build before it throws players off the train too: 4 of 5 times beside the
-boat and the item and 1 of 2 alone, against 6 of 6 and 0 of 3 with the fix. That is a bug of its own.
+boat and the item and 1 of 2 alone, against 6 of 6 and 0 of 3 with the fix. That is a bug of its own. How far they slip is too scattered in so few
+runs to compare the builds by, so the 1.27 above says nothing of this change; the verdict is from the logs and the code. With
+the fix the server log said "moved wrongly" for the player on foot beside the boat twice; it kicked nobody.
 
 ### On a section's border, 2026-12-15
 
@@ -72,8 +74,13 @@ With temporary log lines, since removed. An elevator of 5 by 5 blocks with floor
 | Every teleport | The server's search finds the body where it is right after |
 | A player in the boat, with 4 items and a zombie: parked 10 s, 6 trips at 32 and at 256 rpm | 0 teleports while parked, the boat never; nobody lost |
 | They get off at 204 after going over a border, then down and up without them | The boat is teleported once as they get off; nobody lost |
-| How the client sees the boat and the rest while parked at 192 | On the floor, in three screenshots on each; items at 192.0, at times 191.96 |
-| A train with its floor top at 192: boat, item and villager, 6 legs of 84 blocks (server) | 0 teleports parked, 5 or 6 a body a leg; all stay. The boat shifts 0.7 at most a leg, there and back, the villager once; the same with the top at 189 (single player, 4 legs) |
+| A zombie parked at 192 gets into the boat, then 3 trips | It stays in; nobody lost |
+| How the client sees the boat and the rest while parked at 192 | The boat lies still on the floor, in the screenshots looked at (one in single player, two on the server's client); items at 192.0, at times 191.96 |
+| A train with its floor top at 192: boat, item and villager, 6 legs of 84 blocks (server) | 0 teleports parked, 5 or 6 a body a leg; all stay. The boat ends each leg 0.41 to one side or 0.28 to the other of where it was put, the villager once 0.73 off; the same with the top at 189 (single player, 4 legs) |
+
+A last fix, not to take a body off what it got into, and a merge of `main` came after these. With them the 44 trips
+and the parking were run once more on both, the getting off on the server and the player's boat in single player, with the
+same results. The train was not.
 
 The server's first run with a player in the boat at 32 rpm and the first of getting off dropped the bodies before the car
 had come, a mistake of the script; both were run twice again with a wait and are what the table says.
@@ -87,7 +94,7 @@ part removed: `only_a_floor_going_straight_up_and_not_turned_takes_along_what_it
 in turn), `a_body_with_a_player_on_it_is_not_teleported` (the check for a player),
 `a_body_on_a_still_floor_at_a_sections_border_is_not_teleported_but_kept` (the 0.1, and where it was filed),
 `a_body_on_a_moving_train_is_teleported_once_a_section` (the 0.1, and noticing a body's own moves) and
-`a_body_that_leaves_a_floor_at_a_sections_border_is_filed_where_it_is` (filing it as it leaves).
+`a_body_that_leaves_a_floor_at_a_sections_border_is_filed_where_it_is` (filing it as it leaves, but not off what it rides).
 
 ## Trains run on while everyone is in the Nether (branch `fix/trains-nether`, #982), in game on Dev `814d486`
 
