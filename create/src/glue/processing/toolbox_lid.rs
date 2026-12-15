@@ -5,8 +5,8 @@
 use crate::glue::server::ServerLevel;
 use crate::glue::states;
 use crate::platform::{
-    BlockEntityClientTickEvent, BlockEntityDrawContext, ClientHost, Compound, SoundPlay,
-    SoundSource, Tag,
+    BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityRef, ClientHost, Compound,
+    SoundPlay, SoundSource, Tag,
 };
 use create_engine::toolbox::{Lid, Sound};
 use std::cell::{Cell, RefCell};
@@ -16,8 +16,9 @@ use std::collections::HashMap;
 pub(super) const OPEN: &str = "OpenCount";
 
 thread_local! {
-    /// The toolboxes of this client that aren't shut.
-    static LIDS: RefCell<HashMap<[i32; 3], Lid>> = RefCell::new(HashMap::new());
+    /// The toolboxes of this client that aren't shut, and the block entity each is (another
+    /// level's, or one placed again at the same position, starts shut).
+    static LIDS: RefCell<HashMap<[i32; 3], (BlockEntityRef, Lid)>> = RefCell::new(HashMap::new());
     static PITCH: Cell<u32> = const { Cell::new(0x9E37_79B9) };
 }
 
@@ -64,17 +65,20 @@ pub(super) fn update_tag(nbt: &Compound) -> Option<Compound> {
 
 /// `ToolboxBlockEntity.tick` on a client.
 pub(super) fn client_tick(event: &mut BlockEntityClientTickEvent<'_>) {
-    let Some((pos, open)) = event
+    let Some((pos, entity, open)) = event
         .subject
-        .with_view(|v| (v.position(), viewers(v.nbt()) > 0))
+        .with_view(|v| (v.position(), v.handle(), viewers(v.nbt()) > 0))
     else {
         return;
     };
     let sounds = LIDS.with_borrow_mut(|m| {
+        if m.get(&pos).is_some_and(|(e, _)| *e != entity) {
+            m.remove(&pos);
+        }
         if !open && !m.contains_key(&pos) {
             return [None; 2];
         }
-        let lid = m.entry(pos).or_default();
+        let (_, lid) = m.entry(pos).or_insert((entity, Lid::default()));
         let sounds = lid.tick(open);
         if lid.at_rest(false) {
             m.remove(&pos);
@@ -120,7 +124,7 @@ pub(super) fn draw(
     const X: [f32; 3] = [1.0, 0.0, 0.0];
     const Y: [f32; 3] = [0.0, 1.0, 0.0];
     let open = viewers(nbt) > 0;
-    let moved = LIDS.with_borrow(|m| m.get(&pos).copied());
+    let moved = LIDS.with_borrow(|m| m.get(&pos).map(|(_, l)| *l));
     let partial = draw.partial();
     let (lid, drawers) = moved.map_or((0.0, 0.0), |l| l.at(partial));
     draw.push();
