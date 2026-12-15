@@ -137,7 +137,7 @@ Played afterwards on `a287edd2`, in single player and on a dedicated server with
 
 Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
-## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022), in game on Dev `814d486`
+## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022, #1038), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a client, with Create's blocks and an addon's that `acts_as`
 them (`probe:`).
@@ -153,6 +153,10 @@ them (`probe:`).
 | A deployer landing on one of either kind | Landed without its item (single player) | Lands with it; the one standing there drops its own |
 | A depot, vault or chain conveyor landing on one of either kind | Depot: kept; the others not all run | Land with what they carried |
 | A lectern, copycat step and bracketed shaft landing on one of their kind | Not run | Each lands with its own; the other's controller and material drop |
+| Any of 21 kinds landing on its own kind in the same state, and gone before the next tick | Left its contents, speed or settings in the empty cell, for the next block put there (12 kinds) | Nothing left, and its contents drop |
+| A redstone link, content observer, analog lever, threshold switch, speed controller, backtank, pulse repeater, pulse extender, creative motor and weighted ejector landing on air, then the game or server opened again | Settings or air lost, at once or when reopened | Kept |
+| A copper backtank placed where one with air was taken away | Sometimes had the old one's air | Empty |
+| An item drain or brass funnel landing on one that `/setblock` put there with data in the same tick | Now and then (drain 2 of 5) landed with the standing one's fluid or filter, its own lost | 10 of 10 kept their own (20 of 20 with the server) |
 | `/data merge` of another field on a chain conveyor with two packages | 4 packages, then 8 | 2 |
 | `/data remove` of a packager's queue, or a slot of a frogport or postbox | The queue came back, the slot stayed | Gone |
 
@@ -166,12 +170,21 @@ subsystem has ticked, and the belts' tick had forgotten the landing by then. The
 
 Differs from Create: a content observer found lit with no countdown goes dark; Create leaves it.
 
-Not right yet, seen here and the same before: Create's mechanical saw loses the items in it when a structure takes it. A
+Every block with settings that a structure takes (67 kinds) was landed on air and on stone by a bearing, and its data read
+before, after and once the game or server was opened again. What differed: clocks and positions, which are made again; a display
+link's source, as nothing there gave it one; and a toolbox's id, which is a new one (Create keeps it). 32 kinds were landed
+on their own kind by a train and by a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emerald on it
+landed on air and ran again.
+
+Not right yet, seen here and the same before: an analog lever, placard or pulse repeater landing on its own kind drops, where
+Create swaps them (`addBlocksToWorld` only drops a block without a collision shape on one that has one). An item vault three
+long lands turned a quarter as three vaults; its items stay. A track signal already riding in a world saved by an earlier
+build has no direction saved and lands without turning it. Create's mechanical saw loses the items in it when a structure takes it. A
 depot, vault, saw or vanilla chest that one of its own kind lands on loses what the standing one held. No package was seen
 to drop from a chain conveyor a block landed on. A smart pipe is brittle, so it drops where a block stands, as in Create.
 
 Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
-changed data. Not run: a train or cart landing these on each other.
+changed data. Not run: a train or cart landing Create's on an addon's.
 
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 
