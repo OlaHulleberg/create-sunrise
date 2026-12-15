@@ -163,6 +163,19 @@ pub(super) fn overflow_items(data: &Compound) -> Vec<(String, u8)> {
     overflow(data)
 }
 
+/// Takes the items waiting at the spout of the basin at `pos`, by id and count; none of any other
+/// block. [`route`] puts them back.
+pub(crate) fn take_spout(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<(String, u8)> {
+    if lv.create_block(pos) != Some(create_engine::Block::Basin) {
+        return Vec::new();
+    }
+    let waiting = data(lv, pos).map(|d| overflow(&d)).unwrap_or_default();
+    if !waiting.is_empty() {
+        super::basin::set_shown(lv, pos, &[(OVERFLOW_KEY, None)]);
+    }
+    waiting
+}
+
 fn overflow(data: &Compound) -> Vec<(String, u8)> {
     let Some(Tag::List(list)) = data.get(&OVERFLOW_KEY.into()) else {
         return Vec::new();

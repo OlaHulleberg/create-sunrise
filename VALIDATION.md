@@ -71,6 +71,29 @@ Played afterwards on `a287edd2`, in single player and on a dedicated server with
 
 Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
+## Landing on a block of the same kind (branch `fix/landing-items`, #1031), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. The host drops nothing where a block was broken and
+the same block stands again after the tick, in any state (a chest turned another way too), with a new block entity. It takes one copper chest for another as the same.
+
+| Case | Before | Now |
+|---|---|---|
+| A double chest, depot and barrel landing on a double chest, depot and barrel, from a bearing, piston and minecart | The 18 dirt in the standing ones gone | All 18 drop, the 42 gold carried lands |
+| The same from a train taken apart by `/create_debug station` (outside the level's tick) | 18 dropped | 18 drop |
+| On one in the same state, and on one turned (bearing): chest, trapped chest, copper chest, barrel, hopper, dispenser, dropper, furnace, brewing stand, crafter, campfire, lectern, jukebox, chiseled bookshelf, unopened loot chest; depot, vault, basin and its waiting items, millstone, mechanical crafter, chute, smart chute, ejector, deployer's overflow, schematicannon, frogport, postbox | Contents gone | What breaking it by command drops, once; a hopper or basin that lands takes up the stack that falls in it |
+| The same: shulker box, toolbox, saw, deployer's hand, packager, arm, stock ticker's payments, chain conveyor, content observer, table cloth | Right | The same |
+| A copper chest landing on another of the copper chests (single player) | Contents gone | Drop once |
+| Oak planks landing on each of the blocks above; another block of the same block entity type landing (a depot on a vault, millstone on a basin, chute on a smart chute, postbox on one of another colour, trapped chest on a chest and others; single player) | Planks: right; the others not run | Right |
+| A single chest landing on half of a double one (single player) | Not run | That half's items drop, the other half keeps its own |
+
+A chain conveyor's package does drop when something lands on it. Where that is inside a block, the package breaks there and
+its contents drop, as Create's does; the one seen to vanish had been empty.
+
+Turned ones on the server were only 16 of those. An addon's depot and Create's landing on each other, and the addon's on its own (single player), drop once too. Not run:
+belts landing on belts, and a furnace's stored experience, which
+is still lost (API_GAPS.md). An item drain loses the stack on it, landed on or broken by command alike; Create
+drops it (`ItemDrainBlock.onRemove`). Not changed here.
+
 ## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a client. Nothing was lost, before this branch or now: the
@@ -82,7 +105,7 @@ its own, so it showed there again. The unit test is new; no code changed.
 - A log and a gold ingot thrown on a turning saw, taken by a bearing in mid-cut: both landed with it.
 - Millstone, basin, mechanical crafter, deployer (hand and overflow), toolbox, chute, smart chute, depot, vault, weighted
   ejector, mechanical arm, frogport, postbox and packager on a bearing: each landed with what it held. An item drain's
-  stack ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
+  stack rode, then ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
   can't be taken, as in Create.
 
 ## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022), in game on Dev `814d486`
