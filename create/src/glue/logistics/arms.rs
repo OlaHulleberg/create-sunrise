@@ -332,7 +332,11 @@ fn point_kind(
         Block::MechanicalCrafter => Kind::Crafter,
         Block::CrushingWheelController => Kind::CrushingWheels,
         Block::Deployer => Kind::Deployer,
-        Block::Depot if state()?.block() == super::super::states::key(Block::Depot) => Kind::Depot,
+        Block::Depot
+            if state().is_some_and(|state| super::super::states::aliased(state).is_none()) =>
+        {
+            Kind::Depot
+        }
         Block::WeightedEjector | Block::TrackStation => Kind::Depot,
         Block::AndesiteFunnel
         | Block::BrassFunnel

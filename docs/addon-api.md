@@ -328,10 +328,12 @@ but keep none in an inventory of their own. The deployer, the saw and tanks come
   `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
   (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
-- **Depot:** `acts_as` registers the standard depot inventory for your block. Don't register a second container or
-  use `Items` for other data. Only the held slot accepts input; the eight processing outputs can be extracted.
-  An arm doesn't select your depot, and placing an assembly operator on it doesn't move the click two blocks up:
-  `DepotType` and `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class.
+- **Depot (from `6.0.11-0.2.2`):** `acts_as` registers the standard depot inventory for your block. Don't register a
+  second container or use `Items` for other data. Only the held slot accepts input; the eight processing outputs can
+  be extracted. Create draws the held and output items, so leave them out of your model. An arm doesn't select your
+  depot, and placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
+  `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class. Beyond a Java subclass, your
+  depot also reads on display links and can be clicked while riding a contraption.
 - **Where Create asks for its own block:** as for a subclass upstream, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than

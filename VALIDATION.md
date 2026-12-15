@@ -83,7 +83,7 @@ API, and not support for a custom ten-slot depot. Checked against Create's sourc
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5b37792f` (841 glue tests; new: a depot alias takes belt input but is not an assembly operator or arm target, including rejection by an occupied depot) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5b37792f` (841 glue tests; new: the depot alias's nine-slot container is registered for its key (inputs: the held slot only), an empty alias takes a belt item and a full one refuses it, and the alias is neither an assembly operator's target nor an arm's point) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
@@ -94,7 +94,7 @@ block entity data, not a visual review:
 | Case | Single player | Dedicated server (console only, no client joined) |
 |---|---|---|
 | Two iron ingots dropped on each depot | Both hold them in slot 0 | Both hold them in slot 0 |
-| A belt feeding the depot (creative motor at 64 rpm, three segments) | The ingot rode the belt into the probe's depot, slot 0; Create's row was not rigged this way |
+| A belt feeding the depot (creative motor at 64 rpm, three segments) | The ingot rode the belt into the probe's depot, slot 0; Create's row was not rigged this way | Not tried |
 | A hopper below each depot | Not tried | Both hoppers extracted the two ingots; both depots emptied |
 | A hopper above (two gold ingots), below-hopper then removed | Not tried | Both depots admitted one gold into slot 0 and left the second in the hopper |
 | Server restarted, nothing rebuilt | Not tried | Both depots kept the gold in slot 0 |

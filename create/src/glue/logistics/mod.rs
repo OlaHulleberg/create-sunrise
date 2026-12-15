@@ -62,6 +62,8 @@ pub(crate) mod tunnel;
 pub use arms::Arms;
 // What the processing machines hand their results to beside them: a belt or depot taking a stack
 // from a side, and the two facts every stack placed on one needs.
+#[cfg(test)]
+pub(crate) use belt::handle_insertion;
 pub(crate) use belt::{
     belt_name, belt_segment, belt_stack, direct_input_accepts, direct_input_at,
     drop_skipped_segment, insert_into_from, put_on_from_above, set_casing,

@@ -44,7 +44,7 @@ fn operates_on(
 ) -> bool {
     match block {
         Block::Belt => info.belt.is_some_and(|s| s.slope == Slope::Horizontal),
-        Block::Depot => state().is_some_and(|state| state.block() == states::key(Block::Depot)),
+        Block::Depot => state().is_some_and(|state| states::aliased(state).is_none()),
         Block::Basin | Block::WeightedEjector => true,
         _ => false,
     }
@@ -73,49 +73,6 @@ fn moved_spot(
 }
 
 struct OperatorItem;
-
-#[test]
-fn a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target() {
-    use crate::glue::logistics::{arms, direct_input_at, insert_into_from};
-    use crate::glue::server::update_all;
-    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-    use crate::glue::world::with_test_world;
-    use create_engine::{belt::Item, depot};
-
-    isolated_assembly(
-        "glue::processing::operator::a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target",
-        || {
-            let extra = [("create:depot", 0), ("addon:depot[polished=true]", 0)];
-            let (mut server, world) = TestServer::with_extra_states_and_items(
-                &extra,
-                &["minecraft:iron_ingot"],
-                |registrar| {
-                    states::add_alias(registrar, "addon:depot", Block::Depot).unwrap();
-                },
-            );
-            with_test_world(world, || {
-                let item = Item::new("minecraft:iron_ingot", 2, 0, true);
-                for (index, (name, _)) in extra.into_iter().enumerate() {
-                    let pos = [index as i32 * 3, 64, 0];
-                    let state = server.state(name);
-                    assert!(server.level().set_state(pos, state, update_all()));
-                    server.container(pos, name, depot::SLOTS);
-                    let stack = server.stack("minecraft:iron_ingot", 2);
-                    server.put_slot(pos, 0, Some(stack));
-                    let mut level = server.level();
-                    let own = index == 0;
-                    assert_eq!(operates_on(level.info(pos).unwrap(), || Some(state)), own);
-                    assert_eq!(arms::arm_point(&level, pos).is_some(), own);
-                    assert!(direct_input_at(&level, pos));
-                    assert_eq!(
-                        insert_into_from(&mut level, pos, Dir::East, &item, true),
-                        Some(2)
-                    );
-                }
-            });
-        },
-    );
-}
 
 #[crate::platform::sunrise_part]
 impl ItemPart for OperatorItem {
@@ -219,4 +176,78 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     }
     lv.place_sound(up);
     Some(InteractionResult::Success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::operates_on;
+    use crate::glue::logistics::{arms, direct_input_at, insert_into_from};
+    use crate::glue::server::update_all;
+    use crate::glue::states;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::Block;
+    use create_engine::belt::Item;
+    use create_engine::depot;
+    use create_engine::kinetics::Dir;
+
+    #[test]
+    fn a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target() {
+        isolated_assembly(
+            "glue::processing::operator::tests::a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target",
+            || {
+                let extra = [("create:depot", 0), ("addon:depot[polished=true]", 0)];
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &extra,
+                    &["minecraft:iron_ingot"],
+                    |registrar| {
+                        states::add_alias(registrar, "addon:depot", Block::Depot).unwrap();
+                    },
+                );
+                with_test_world(world, || {
+                    let registered =
+                        crate::platform::__private::parts_installation::block_container(
+                            "addon:depot",
+                        )
+                        .expect("the alias depot container");
+                    assert_eq!(registered.slots, depot::SLOTS);
+                    assert_eq!(registered.inputs, vec![0]);
+                    let item = Item::new("minecraft:iron_ingot", 2, 0, true);
+                    for (index, (name, _)) in extra.into_iter().enumerate() {
+                        let pos = [index as i32 * 3, 64, 0];
+                        let state = server.state(name);
+                        assert!(server.level().set_state(pos, state, update_all()));
+                        server.container(pos, name, depot::SLOTS);
+                        let own = index == 0;
+                        {
+                            let mut level = server.level();
+                            assert_eq!(operates_on(level.info(pos).unwrap(), || Some(state)), own);
+                            assert_eq!(arms::arm_point(&level, pos).is_some(), own);
+                            assert!(direct_input_at(&level, pos));
+                            assert_eq!(
+                                crate::glue::logistics::handle_insertion(
+                                    &mut level,
+                                    pos,
+                                    Dir::East,
+                                    &item,
+                                    true,
+                                    true
+                                ),
+                                Some(0),
+                                "{name} empty"
+                            );
+                        }
+                        let stack = server.stack("minecraft:iron_ingot", 2);
+                        server.put_slot(pos, 0, Some(stack));
+                        let mut level = server.level();
+                        assert_eq!(
+                            insert_into_from(&mut level, pos, Dir::East, &item, true),
+                            Some(2),
+                            "{name} full"
+                        );
+                    }
+                });
+            },
+        );
+    }
 }
