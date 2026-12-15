@@ -2,6 +2,8 @@
 //!
 //! Per-node sources and network identities follow Create's block entity propagation.
 
+mod extra;
+pub use extra::Propagation;
 mod gearshift;
 mod legacy_load;
 mod networks;
@@ -507,6 +509,8 @@ struct Node {
     /// Another mod's part as its mod gives it now, waiting to replace `part` until its loaded
     /// network is settled ([`Kinetics::change_addon_part`]).
     waiting: Option<Part>,
+    /// Propagation links waiting to apply atomically with `waiting` ([`Kinetics::set_propagation`]).
+    waiting_links: Option<Vec<Propagation>>,
     /// Another mod's part placed without saved kinetic state: if a saved part is loading in the
     /// same tick, wait until after the walk so it joins an initialized network.
     addon_unsaved: bool,
@@ -544,6 +548,7 @@ pub struct Kinetics {
     /// Parts joined to parts beyond their neighbours at ratio 1 (chain conveyors' chains,
     /// `ChainConveyorBlockEntity.propagateRotationTo`): both sides list each other.
     far: HashMap<[i32; 3], Vec<[i32; 3]>>,
+    extra: extra::Connections,
     /// Wake-up work only; update_speed on each entity owns attachment and order owns traversal.
     dirty: Vec<u32>,
     legacy_loads: Vec<(u32, u64)>,
@@ -682,10 +687,14 @@ impl Kinetics {
         };
         // read deliberately leaves the constructor's updateSpeed=true, as Create does.
         n.state.update_speed = true;
+        let stamp = n.stamp;
         if self.legacy_loading {
-            self.legacy_loads.push((id, n.stamp));
+            self.legacy_loads.push((id, stamp));
         }
         self.loading = true;
+        if let Some(source) = saved.source {
+            self.note_restored_connection(id, pos, stamp, source, false);
+        }
         self.mark_changed(id);
         true
     }
@@ -736,6 +745,7 @@ impl Kinetics {
             || !self.changed.is_empty()
             || !self.waiting.is_empty()
             || !self.deferred_addons.is_empty()
+            || !self.extra.restored.is_empty()
             || self.networks.has_dirty()
     }
 
@@ -747,6 +757,9 @@ impl Kinetics {
     /// A column left the level: its positions no longer answer `Level.isLoaded`.
     pub fn column_unloaded(&mut self, cx: i32, cz: i32) {
         self.loaded_columns.remove(&(cx, cz));
+        self.extra
+            .axes
+            .retain(|pos, _| (pos[0] >> 4, pos[2] >> 4) != (cx, cz));
     }
 
     /// A tick begins: each entity's flicker tally falls by one at its turn
@@ -912,6 +925,7 @@ impl Kinetics {
             report_queued: false,
             load_origin: LoadOrigin::Placement,
             waiting: None,
+            waiting_links: None,
             addon_unsaved: false,
         };
         let id = match self.free.pop() {
@@ -925,6 +939,7 @@ impl Kinetics {
             }
         };
         self.at.insert(pos, id);
+        self.probe_forwarders(pos);
         if let Some(late) = &mut self.late
             && !self.in_walk
             && self.order.registration_order(pos).is_none()
@@ -986,6 +1001,8 @@ impl Kinetics {
             return;
         }
         let now = n.waiting.unwrap_or(n.part);
+        let source = n.state.source;
+        let stamp = n.stamp;
         let mut part = saved.unwrap_or(n.part);
         if saved.is_none() && n.state.source.is_none() {
             part.generated = n.state.theoretical;
@@ -998,6 +1015,65 @@ impl Kinetics {
         if part != now {
             self.wait(id, now);
         }
+        if let Some(source) = source {
+            self.note_restored_connection(id, pos, stamp, source, true);
+        }
+    }
+
+    fn note_restored_connection(
+        &mut self,
+        id: u32,
+        pos: [i32; 3],
+        stamp: u64,
+        source: [i32; 3],
+        addon: bool,
+    ) {
+        let offset = sub(source, pos);
+        let extra_active =
+            !self.extra.links.is_empty() || !self.extra.axes.is_empty() || self.extra.forwarding;
+        let forwarder_offset = Dir::ALL
+            .iter()
+            .any(|face| face.offset().map(|value| 2 * value) == offset);
+        let should_track = if forwarder_offset {
+            true
+        } else if let Some(dir) = Dir::from_offset(offset) {
+            extra_active
+                || match self.resolve_source(Some(source)) {
+                    Some(src) => !self.adjacent_normal(id, src, offset),
+                    None => addon || !self.can_connect_along(id, dir),
+                }
+        } else {
+            addon || extra_active || !self.can_connect_non_cardinal(id, source, offset)
+        };
+        if should_track && !self.extra.restored.contains(&(id, stamp)) {
+            self.extra.restored.push((id, stamp));
+        }
+    }
+
+    fn adjacent_normal(&self, id: u32, src_id: u32, offset: [i32; 3]) -> bool {
+        let a = &self.nodes[id as usize].part;
+        let b = &self.nodes[src_id as usize].part;
+        ratio(a, b, offset) != 0.0
+            || ratio(b, a, sub([0, 0, 0], offset)) != 0.0
+            || (offset == [0, 1, 0] && controls(a, b))
+            || (offset == [0, -1, 0] && controls(b, a))
+    }
+
+    fn can_connect_along(&self, id: u32, dir: Dir) -> bool {
+        let p = &self.nodes[id as usize].part;
+        p.shafts & dir.bit() != 0
+            || p.cog != Cog::None
+            || p.chain.is_some()
+            || p.belt.is_some()
+            || p.gantry.is_some()
+            || p.couple.is_some()
+    }
+
+    fn can_connect_non_cardinal(&self, id: u32, source: [i32; 3], offset: [i32; 3]) -> bool {
+        let n = &self.nodes[id as usize];
+        let diag = offset.iter().all(|c| c.abs() <= 1);
+        (diag && (n.part.cog != Cog::None || n.part.belt.is_some()))
+            || self.far.get(&n.pos).is_some_and(|ps| ps.contains(&source))
     }
 
     fn wait(&mut self, id: u32, part: Part) {
@@ -1016,23 +1092,39 @@ impl Kinetics {
         }
         for (id, stamp) in std::mem::take(&mut self.waiting) {
             let n = &self.nodes[id as usize];
-            if !n.live || n.stamp != stamp || n.waiting.is_none() {
+            if !n.live || n.stamp != stamp || (n.waiting.is_none() && n.waiting_links.is_none()) {
                 continue;
             }
             if n.state.lifecycle.is_new() {
                 self.waiting.push((id, stamp));
                 continue;
             }
-            if let Some(part) = self.nodes[id as usize].waiting.take() {
-                self.apply_addon_part(id, part);
-            }
+            let part = self.nodes[id as usize].waiting.take();
+            let links = self.nodes[id as usize].waiting_links.take();
+            self.apply_addon_part_with_links(id, part, links);
         }
     }
 
     fn apply_addon_part(&mut self, id: u32, part: Part) {
+        self.apply_addon_part_with_links(id, Some(part), None);
+    }
+
+    fn apply_addon_part_with_links(
+        &mut self,
+        id: u32,
+        part: Option<Part>,
+        links: Option<Vec<Propagation>>,
+    ) {
         let pos = self.nodes[id as usize].pos;
         let old = self.nodes[id as usize].part;
-        if old == part || self.prepare_legacy_part_change(id, part) {
+        let part = part.unwrap_or(old);
+        if self.prepare_legacy_part_change(id, part) {
+            return;
+        }
+        if old == part {
+            if let Some(links) = links {
+                self.apply_propagation(pos, links);
+            }
             return;
         }
         if old.generated != part.generated || (old.capacity == 0.0 && part.capacity != 0.0) {
@@ -1051,11 +1143,20 @@ impl Kinetics {
             self.nodes[id as usize].part = part;
             // Detached, it has no speed until its next tick attaches it again.
             self.nodes[id as usize].fresh = true;
+            if let Some(links) = links {
+                self.apply_propagation(pos, links);
+            }
         } else if old.generated != part.generated {
             self.nodes[id as usize].part = part;
+            if let Some(links) = links {
+                self.apply_propagation(pos, links);
+            }
             self.update_generated_rotation(id, &mut events);
         } else {
             self.nodes[id as usize].part = part;
+            if let Some(links) = links {
+                self.apply_propagation(pos, links);
+            }
             self.update_network_figures(id);
         }
         self.pending_events.extend(events);
@@ -1216,8 +1317,12 @@ impl Kinetics {
         let Some(id) = self.at.remove(&pos) else {
             return;
         };
+        self.extra.links.remove(&pos);
+        self.extra.restored.retain(|&(entry_id, _)| entry_id != id);
         self.order.remove(pos);
         self.networks.clear_entity_dirty(id, &self.nodes);
+        self.nodes[id as usize].waiting = None;
+        self.nodes[id as usize].waiting_links = None;
         self.nodes[id as usize].live = false;
         self.free.push(id);
         self.removed.push(pos);
@@ -1237,6 +1342,10 @@ impl Kinetics {
         self.nodes[id as usize].live = false;
         let mut breaks = Vec::new();
         self.handle_removed(id, &mut breaks);
+        self.extra.links.remove(&pos);
+        self.extra.restored.retain(|&(entry_id, _)| entry_id != id);
+        self.nodes[id as usize].waiting = None;
+        self.nodes[id as usize].waiting_links = None;
         self.pending_events.extend(breaks);
         for p in self.far.get(&pos).into_iter().flatten() {
             if let Some(&n) = self.at.get(p) {
@@ -1408,7 +1517,14 @@ impl Kinetics {
     /// DirectionalShaftHalvesBlockEntity.getSourceFacing.
     pub fn source_facing(&self, pos: [i32; 3]) -> Option<Dir> {
         let n = &self.nodes[*self.at.get(&pos)? as usize];
-        Dir::from_offset(sub(n.state.source?, pos))
+        let source = n.state.source?;
+        let offset = sub(source, pos);
+        Dir::from_offset(offset).or_else(|| {
+            self.extra_ratio(source, pos)
+                .is_none()
+                .then(|| self.forwarded_face(pos, offset))
+                .flatten()
+        })
     }
 
     /// The speed of the shaft end on `face`, using the entity's source-relative modifier
@@ -1444,6 +1560,7 @@ impl Kinetics {
                 out.push((m, r));
             }
         }
+        self.extra_edges(pos, out);
         if let Some(far) = self.far.get(&pos) {
             for p in far {
                 let joined = self.far.get(p).is_some_and(|b| b.contains(&pos));
@@ -1862,6 +1979,7 @@ impl Kinetics {
             }
         }
         self.apply_waiting();
+        self.check_restored_connections(events);
         for (id, stamp) in std::mem::take(&mut self.deferred_addons) {
             let n = &self.nodes[id as usize];
             if !n.live || n.stamp != stamp {

@@ -108,9 +108,8 @@ let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed
   `updateNeighbourShapes` does; not when its chunk loads, as Java reshapes nothing on a load, and not when a contraption
   takes the block (`UPDATE_KNOWN_SHAPE`). A chain saved whole comes back as it was.
 
-Not yet: a block with no block entity that forwards a connection between other blocks (Create Connected's cross
-connector, whose `IConnectionForwardingBlock` is that mod's own hook into Create, not Create's), and links to parts
-beyond the blocks beside a part (`addPropagationLocations`), which no started port needs.
+See [extra propagation and connection forwarding](addon-propagation.md) for links beyond adjacent parts
+and blocks that forward connections without a block entity.
 
 ### Registering and refreshing
 

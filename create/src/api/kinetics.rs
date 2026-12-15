@@ -196,6 +196,7 @@ impl Chain {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KineticPart {
+    pub(crate) propagation: [Option<create_engine::kinetics::Propagation>; 8],
     pub axis: Axis,
     /// The faces with a shaft end, by [`Direction`] (`IRotate.hasShaftTowards`).
     pub shafts: [bool; 6],
@@ -213,6 +214,23 @@ pub struct KineticPart {
 }
 
 impl KineticPart {
+    /// Add a propagation location relative to this block, with the signed speed multiplier
+    /// from here to there. Both parts must name the same channel (use a namespaced id),
+    /// opposite offsets and reciprocal multipliers. A match overrides ordinary meshing.
+    /// The first eight declarations count, first valid one per offset. Zero displacement,
+    /// components outside -64..=64, empty channels and ratios whose absolute value is not
+    /// in 0.000001..=1_000_000 are ignored. No blocks along the way are consulted.
+    pub fn with_propagation(mut self, channel: &'static str, offset: [i32; 3], ratio: f32) -> Self {
+        if let Some(slot) = self.propagation.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(create_engine::kinetics::Propagation {
+                channel,
+                offset,
+                ratio,
+            });
+        }
+        self
+    }
+
     /// A part with a shaft end at both ends of `axis`, as a shaft has.
     pub fn shaft(axis: Axis) -> Self {
         let mut shafts = [false; 6];
@@ -220,6 +238,7 @@ impl KineticPart {
             shafts[d as usize] = engine_axis(axis) == d.axis();
         }
         Self {
+            propagation: [None; 8],
             axis,
             shafts,
             cog: Cog::None,
@@ -340,6 +359,8 @@ pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterPartError {
+    /// A block cannot be both a kinetic part and a passive forwarder.
+    ConflictingRole { block: String },
     /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in
     /// its path), as `mymod:motor`.
     InvalidId { block: String },
@@ -356,6 +377,9 @@ pub enum RegisterPartError {
 impl std::fmt::Display for RegisterPartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ConflictingRole { block } => {
+                write!(f, "`{block}` already has another kinetic role")
+            }
             Self::InvalidId { block } => write!(f, "`{block}` is not a namespaced block id"),
             Self::ReservedNamespace { block } => {
                 write!(
@@ -410,6 +434,11 @@ pub fn register_part(
     part: PartFn,
 ) -> Result<(), RegisterPartError> {
     claimable(block)?;
+    if crate::glue::addon_parts::is_forwarder(block) {
+        return Err(RegisterPartError::ConflictingRole {
+            block: block.to_owned(),
+        });
+    }
     if crate::glue::states::is_alias_name(block) || crate::glue::kinetics::is_kind(Some(*kind)) {
         return Err(RegisterPartError::ActsAsCreate {
             block: block.to_owned(),
@@ -417,6 +446,31 @@ pub fn register_part(
     }
     crate::glue::addon_parts::register(r, block, kind, part)
         .map_err(RegisterPartError::BlockEntityPart)
+}
+
+/// A state-only block's independent straight-through shaft connections, in X, Y, Z order.
+/// `data` is always empty. The block needs no block entity and has no speed of its own.
+pub type ForwarderFn = fn(&PartQuery<'_>) -> [bool; 3];
+
+/// During registration, allow opposing shaft ends to turn through one block of `block`.
+/// The last registration for that block wins. Like [`register_part`], incompatible with
+/// `acts_as`. Unlike a gearbox, the enabled axes never transfer rotation to one another.
+pub fn register_forwarder(block: &str, axes: ForwarderFn) -> Result<(), RegisterPartError> {
+    claimable(block)?;
+    if crate::glue::states::is_alias_name(block) {
+        return Err(RegisterPartError::ActsAsCreate {
+            block: block.to_owned(),
+        });
+    }
+    if crate::glue::addon_parts::is_registered_id(block)
+        && !crate::glue::addon_parts::is_forwarder(block)
+    {
+        return Err(RegisterPartError::ConflictingRole {
+            block: block.to_owned(),
+        });
+    }
+    crate::glue::addon_parts::register_forwarder(block, axes);
+    Ok(())
 }
 
 /// Whether another mod may register a part for `block`.
@@ -1584,5 +1638,218 @@ mod tests {
             [0.0; 2],
             "frozen"
         );
+    }
+
+    #[test]
+    fn register_forwarder_validates_ids_namespaces_and_reregistration() {
+        const CHILD: &str = "CREATE_API_FORWARDER_TEST_CHILD";
+        const TEST: &str =
+            "api::kinetics::tests::register_forwarder_validates_ids_namespaces_and_reregistration";
+        if std::env::var(CHILD).as_deref() == Ok(TEST) {
+            for invalid in [
+                "cross",
+                ":cross",
+                "mymod:",
+                "MyMod:cross",
+                "mymod:Cross",
+                "",
+            ] {
+                assert_eq!(
+                    register_forwarder(invalid, |_| [false; 3]),
+                    Err(RegisterPartError::InvalidId {
+                        block: invalid.into()
+                    }),
+                    "{invalid}"
+                );
+            }
+            for reserved in ["create:shaft", "minecraft:stone"] {
+                assert_eq!(
+                    register_forwarder(reserved, |_| [false; 3]),
+                    Err(RegisterPartError::ReservedNamespace {
+                        block: reserved.into()
+                    }),
+                    "{reserved}"
+                );
+            }
+            assert_eq!(register_forwarder("mymod:cross", |_| [false; 3]), Ok(()));
+            assert_eq!(
+                register_forwarder("mymod:cross", |_| [true, false, true]),
+                Ok(())
+            );
+            assert!(crate::glue::addon_parts::is_forwarder("mymod:cross"));
+        } else {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST])
+                .env(CHILD, TEST)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("running 1 test"),
+                "isolated {TEST} failed ({}):\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+    }
+
+    #[test]
+    fn with_propagation_enforces_slots_offsets_ratios_and_channels() {
+        use super::Axis as A;
+        let settle = |k: &mut Kinetics| {
+            let mut events = Vec::new();
+            for _ in 0..3 {
+                k.advance();
+                k.solve(&mut events);
+            }
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, create_engine::kinetics::Event::Break { .. }))
+            );
+        };
+
+        // 8-slot limit: 9th declaration is ignored.
+        with_test_world(world(), || {
+            let level = overworld();
+            with_world(|w| {
+                let mut hub = KineticPart::shaft(A::Z).generating(16.0, 16.0);
+                for x in 1..=9 {
+                    hub = hub.with_propagation("test:bus", [x, 0, 0], 1.0);
+                }
+                w.set_addon_part(0, [0, 64, 0], Some(engine_part(hub)));
+                w.dims[0]
+                    .kinetics
+                    .set_propagation([0, 64, 0], hub.propagation.into_iter().flatten());
+                for x in 1..=9 {
+                    let spoke =
+                        KineticPart::shaft(A::Z).with_propagation("test:bus", [-x, 0, 0], 1.0);
+                    w.set_addon_part(0, [x, 64, 0], Some(engine_part(spoke)));
+                    w.dims[0]
+                        .kinetics
+                        .set_propagation([x, 64, 0], spoke.propagation.into_iter().flatten());
+                }
+                settle(&mut w.dims[0].kinetics);
+            });
+            for x in 1..=8 {
+                assert_eq!(theoretical_speed(level, [x, 64, 0]), Some(16.0), "slot {x}");
+            }
+            assert_eq!(
+                theoretical_speed(level, [9, 64, 0]),
+                Some(0.0),
+                "9th slot ignored"
+            );
+        });
+
+        // Duplicate offsets: first valid declaration wins; invalid preceding one does not block valid one.
+        with_test_world(world(), || {
+            let level = overworld();
+            with_world(|w| {
+                let drv = KineticPart::shaft(A::Z)
+                    .generating(16.0, 8.0)
+                    .with_propagation("test:dup", [3, 0, 0], 0.0)
+                    .with_propagation("test:dup", [3, 0, 0], 5.0)
+                    .with_propagation("test:dup", [3, 0, 0], -5.0);
+                let recv = KineticPart::shaft(A::Z).with_propagation("test:dup", [-3, 0, 0], 0.2);
+                w.set_addon_part(0, [0, 64, 0], Some(engine_part(drv)));
+                w.dims[0]
+                    .kinetics
+                    .set_propagation([0, 64, 0], drv.propagation.into_iter().flatten());
+                w.set_addon_part(0, [3, 64, 0], Some(engine_part(recv)));
+                w.dims[0]
+                    .kinetics
+                    .set_propagation([3, 64, 0], recv.propagation.into_iter().flatten());
+                settle(&mut w.dims[0].kinetics);
+            });
+            assert_eq!(theoretical_speed(level, [3, 64, 0]), Some(80.0));
+        });
+
+        // Offset bounds (±64 accepted, ±65 rejected) and ratio bounds (1e-6 / 1e6 accepted).
+        with_test_world(world(), || {
+            let level = overworld();
+            with_world(|w| {
+                let drv_min = KineticPart::shaft(A::Z)
+                    .generating(100.0, 8.0)
+                    .with_propagation("test:bounds", [64, -64, 64], 1e-6)
+                    .with_propagation("test:bounds", [65, 0, 0], 1.0)
+                    .with_propagation("test:bounds", [-65, 0, 0], 1.0)
+                    .with_propagation("test:bounds", [0, -65, 0], 1.0)
+                    .with_propagation("test:bounds", [0, 0, -65], 1.0);
+                let drv_max = KineticPart::shaft(A::Z)
+                    .generating(0.0001, 8.0)
+                    .with_propagation("test:bounds", [-64, 64, -64], 1e6);
+                let recv_min =
+                    KineticPart::shaft(A::Z).with_propagation("test:bounds", [-64, 64, -64], 1e6);
+                let recv_max =
+                    KineticPart::shaft(A::Z).with_propagation("test:bounds", [64, -64, 64], 1e-6);
+                for (pos, part) in [
+                    ([0, 64, 0], drv_min),
+                    ([64, 0, 64], recv_min),
+                    ([0, 200, 0], drv_max),
+                    ([-64, 264, -64], recv_max),
+                    (
+                        [65, 64, 0],
+                        KineticPart::shaft(A::Z).with_propagation("test:bounds", [-65, 0, 0], 1.0),
+                    ),
+                    (
+                        [-65, 64, 0],
+                        KineticPart::shaft(A::Z).with_propagation("test:bounds", [65, 0, 0], 1.0),
+                    ),
+                    (
+                        [0, -1, 0],
+                        KineticPart::shaft(A::Z).with_propagation("test:bounds", [0, 65, 0], 1.0),
+                    ),
+                    (
+                        [0, 64, -65],
+                        KineticPart::shaft(A::Z).with_propagation("test:bounds", [0, 0, 65], 1.0),
+                    ),
+                ] {
+                    w.set_addon_part(0, pos, Some(engine_part(part)));
+                    w.dims[0]
+                        .kinetics
+                        .set_propagation(pos, part.propagation.into_iter().flatten());
+                }
+                settle(&mut w.dims[0].kinetics);
+            });
+            assert_eq!(theoretical_speed(level, [64, 0, 64]), Some(100.0 * 1e-6));
+            assert_eq!(theoretical_speed(level, [-64, 264, -64]), Some(100.0));
+            assert_eq!(theoretical_speed(level, [65, 64, 0]), Some(0.0));
+            assert_eq!(theoretical_speed(level, [-65, 64, 0]), Some(0.0));
+            assert_eq!(theoretical_speed(level, [0, -1, 0]), Some(0.0));
+            assert_eq!(theoretical_speed(level, [0, 64, -65]), Some(0.0));
+        });
+
+        // Rejected declarations: -0.0, NaN, ±inf, empty channel.
+        for (channel, ratio) in [
+            ("test:bad", -0.0_f32),
+            ("test:bad", f32::NAN),
+            ("test:bad", f32::INFINITY),
+            ("test:bad", f32::NEG_INFINITY),
+            ("", 1.0),
+        ] {
+            with_test_world(world(), || {
+                let level = overworld();
+                with_world(|w| {
+                    let drv = KineticPart::shaft(A::Z)
+                        .generating(16.0, 8.0)
+                        .with_propagation(channel, [3, 0, 0], ratio);
+                    let recv = KineticPart::shaft(A::Z).with_propagation(channel, [-3, 0, 0], 1.0);
+                    w.set_addon_part(0, [0, 64, 0], Some(engine_part(drv)));
+                    w.dims[0]
+                        .kinetics
+                        .set_propagation([0, 64, 0], drv.propagation.into_iter().flatten());
+                    w.set_addon_part(0, [3, 64, 0], Some(engine_part(recv)));
+                    w.dims[0]
+                        .kinetics
+                        .set_propagation([3, 64, 0], recv.propagation.into_iter().flatten());
+                    settle(&mut w.dims[0].kinetics);
+                });
+                assert_eq!(
+                    theoretical_speed(level, [3, 64, 0]),
+                    Some(0.0),
+                    "{channel:?} {ratio}"
+                );
+            });
+        }
     }
 }

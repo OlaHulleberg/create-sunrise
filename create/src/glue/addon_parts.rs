@@ -10,7 +10,7 @@
 use super::world::{
     level_index, level_index_for_key, level_of, try_with_world, try_with_world_mut, with_world,
 };
-use crate::api::kinetics::{PartFn, PartQuery, engine_part};
+use crate::api::kinetics::{ForwarderFn, KineticPart, PartFn, PartQuery, engine_part};
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityPartError, BlockEntitySaveAdditionalEvent,
     BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockPart, BlockState, BlockUpdateFlags,
@@ -21,6 +21,60 @@ use std::sync::{Mutex, RwLock};
 
 /// Each registered block (`mymod:motor`) and what its states are as parts.
 static PARTS: RwLock<Vec<(String, PartFn)>> = RwLock::new(Vec::new());
+static FORWARDERS: RwLock<Vec<(String, ForwarderFn)>> = RwLock::new(Vec::new());
+static FORWARDING: AtomicBool = AtomicBool::new(false);
+
+pub fn register_forwarder(block: &str, axes: ForwarderFn) {
+    let mut list = FORWARDERS
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    list.retain(|(name, _)| name != block);
+    list.push((block.to_owned(), axes));
+    FORWARDING.store(true, Ordering::Relaxed);
+}
+
+fn forwarder(block: &str) -> Option<ForwarderFn> {
+    FORWARDERS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(name, _)| name == block)
+        .map(|(_, axes)| *axes)
+}
+
+pub fn is_forwarder(block: &str) -> bool {
+    forwarder(block).is_some()
+}
+
+fn forwarding(state: BlockState, text: &str) -> [bool; 3] {
+    let (name, properties) = super::states::split(text);
+    forwarder(name)
+        .map(|axes| axes(&PartQuery::new(state, &properties, &Compound::default())))
+        .unwrap_or_default()
+}
+
+pub fn discover_forwarders(lv: &super::server::ServerLevel<'_>) {
+    if !FORWARDING.load(Ordering::Relaxed) {
+        return;
+    }
+    let probes = with_world(|world| {
+        let kinetics = &mut world.dims[lv.dim].kinetics;
+        kinetics.enable_forwarding();
+        kinetics.forwarding_probes()
+    })
+    .unwrap_or_default();
+    for pos in probes {
+        let Some(state) = lv.level.block_state(&*lv.host, pos) else {
+            continue;
+        };
+        let Some(text) = lv.host.block_state_string(state) else {
+            continue;
+        };
+        let axes = forwarding(state, &text);
+        with_world(|world| world.dims[lv.dim].kinetics.set_forwarding(pos, axes));
+    }
+}
+
 /// Whether any block is registered: the block changes of a game without one cost nothing.
 static ANY: AtomicBool = AtomicBool::new(false);
 /// The block entity types Create's part is attached to.
@@ -63,7 +117,7 @@ pub fn register(
 
 /// Whether block id `block` is registered with its part.
 pub(crate) fn is_registered_id(block: &str) -> bool {
-    part_fn(block).is_some()
+    part_fn(block).is_some() || is_forwarder(block)
 }
 
 /// Whether Create's part is attached to block entity type `kind`.
@@ -80,14 +134,9 @@ fn part_fn(block: &str) -> Option<PartFn> {
 }
 
 /// What `f` makes of `state`, written as `text`, with its block entity's `data`.
-fn ask(
-    f: PartFn,
-    state: BlockState,
-    text: &str,
-    data: &Compound,
-) -> Option<create_engine::kinetics::Part> {
+fn ask(f: PartFn, state: BlockState, text: &str, data: &Compound) -> Option<KineticPart> {
     let (_, properties) = super::states::split(text);
-    f(&PartQuery::new(state, &properties, data)).map(engine_part)
+    f(&PartQuery::new(state, &properties, data))
 }
 
 /// Before Create's own subsystems hear a block change at `pos`: the part of a registered block
@@ -120,13 +169,18 @@ fn set_part(
     w: &mut create_engine::world::CreateWorld,
     dim: usize,
     pos: [i32; 3],
-    part: Option<create_engine::kinetics::Part>,
+    part: Option<KineticPart>,
     flags: BlockUpdateFlags,
 ) {
     if flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
-        w.set_addon_part_quietly(dim, pos, part);
+        w.set_addon_part_quietly(dim, pos, part.map(engine_part));
     } else {
-        w.set_addon_part(dim, pos, part);
+        w.set_addon_part(dim, pos, part.map(engine_part));
+    }
+    if let Some(part) = part {
+        w.dims[dim]
+            .kinetics
+            .set_propagation(pos, part.propagation.into_iter().flatten());
     }
 }
 
@@ -140,6 +194,17 @@ pub fn placed(
     new: BlockState,
     flags: BlockUpdateFlags,
 ) {
+    if FORWARDING.load(Ordering::Relaxed)
+        && old != new
+        && (level.state_block(old).is_some_and(is_forwarder)
+            || level.state_block(new).is_some_and(is_forwarder))
+    {
+        let axes = level
+            .state_string(new)
+            .map(|text| forwarding(new, &text))
+            .unwrap_or_default();
+        with_world(|world| world.dims[dim].kinetics.set_forwarding(pos, axes));
+    }
     if !ANY.load(Ordering::Relaxed) {
         return;
     }
@@ -185,7 +250,7 @@ pub fn refresh(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
         .unwrap_or_default();
     let part = ask(f, state, &text, &data);
     try_with_world_mut(|w| {
-        w.set_addon_part(dim, pos, part);
+        set_part(w, dim, pos, part, BlockUpdateFlags::CLIENTS);
         if part.is_some() {
             super::kinetics::republish(w, dim, pos);
         }
@@ -266,7 +331,7 @@ pub(crate) fn client_part_of(
     }
     let text = host.block_state_string(state)?;
     let f = part_fn(super::states::split(&text).0)?;
-    ask(f, state, &text, data)
+    ask(f, state, &text, data).map(engine_part)
 }
 
 /// Create's part on a registered block's block entity type.
@@ -305,9 +370,12 @@ impl BlockEntityPart for AddonKinetics {
         let part = ask(f, state, &text, &data);
         with_world(|w| {
             // Java's load shapes nothing: Create's drives beside it keep their saved chain.
-            w.set_addon_part_quietly(dim, pos, part);
+            w.set_addon_part_quietly(dim, pos, part.map(engine_part));
             if let Some(part) = part {
                 super::kinetics::restore_addon_state(w, dim, pos, &data);
+                w.dims[dim]
+                    .kinetics
+                    .set_propagation(pos, part.propagation.into_iter().flatten());
                 // Like Create's sources (`GeneratingKineticBlockEntity`), a generating part
                 // tells its clients the speed it generates after the solve, for the goggles. The
                 // engine says when it changes after that.
@@ -341,7 +409,89 @@ impl BlockEntityPart for AddonKinetics {
 
 #[cfg(test)]
 mod tests {
-    use super::first;
+    use super::*;
+    use crate::api::kinetics::{Axis, register_forwarder};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    #[test]
+    fn a_forwarder_is_discovered_without_an_entity_and_tracks_its_state() {
+        isolated_assembly(
+            "glue::addon_parts::tests::a_forwarder_is_discovered_without_an_entity_and_tracks_its_state",
+            || {
+                const OPEN: &str = "test:cross[open=true]";
+                const CLOSED: &str = "test:cross[open=false]";
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[(OPEN, 0), (CLOSED, 1)], |registrar| {
+                        registrar.block_key("test:cross");
+                        register_forwarder("test:cross", |query| {
+                            assert!(query.data.is_empty());
+                            [query.property("open") == Some("true"), false, true]
+                        })
+                        .unwrap();
+                    });
+                let middle = [1, 64, 0];
+                let load = [2, 64, 0];
+                server.place(middle, OPEN);
+                with_test_world(world, || {
+                    with_world(|world| {
+                        let graph = &mut world.dims[0].kinetics;
+                        graph.set(
+                            [0, 64, 0],
+                            engine_part(KineticPart::shaft(Axis::X).generating(16.0, 8.0)),
+                        );
+                        graph.set(load, engine_part(KineticPart::shaft(Axis::X)));
+                    });
+                    discover_forwarders(&server.level());
+                    let speed = || {
+                        with_world(|world| {
+                            let graph = &mut world.dims[0].kinetics;
+                            graph.solve(&mut Vec::new());
+                            assert!(!graph.has_part(middle));
+                            graph.speed(load)
+                        })
+                        .flatten()
+                    };
+                    assert_eq!(speed(), Some(16.0));
+                    server.place(middle, CLOSED);
+                    placed(
+                        &server.level_view(),
+                        0,
+                        middle,
+                        server.state(OPEN),
+                        server.state(CLOSED),
+                        BlockUpdateFlags::CLIENTS,
+                    );
+                    assert_eq!(speed(), Some(0.0));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn refreshing_a_parts_links_updates_the_network_without_replacing_the_part() {
+        let mut world =
+            create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+                10,
+                std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+            ));
+        let driver = KineticPart::shaft(Axis::Z).generating(16.0, 8.0);
+        let load = KineticPart::shaft(Axis::Z).with_propagation("test:gears", [-3, 0, 0], -0.2);
+        let flags = BlockUpdateFlags::KNOWN_SHAPE;
+        set_part(&mut world, 0, [3, 64, 0], Some(load), flags);
+        for (part, expected) in [
+            (
+                driver.with_propagation("test:gears", [3, 0, 0], -5.0),
+                -80.0,
+            ),
+            (driver, 0.0),
+        ] {
+            set_part(&mut world, 0, [0, 64, 0], Some(part), flags);
+            let graph = &mut world.dims[0].kinetics;
+            graph.solve(&mut Vec::new());
+            assert_eq!(graph.speed([3, 64, 0]), Some(expected));
+        }
+    }
 
     #[test]
     fn a_block_entity_type_takes_creates_part_once() {
@@ -350,5 +500,288 @@ mod tests {
         assert!(first(&mut seen, 2));
         assert!(!first(&mut seen, 1), "a second block of type 1");
         assert_eq!(seen, [1, 2]);
+    }
+
+    #[test]
+    fn register_forwarder_validates_conflicts_ids_and_replaces_callback() {
+        isolated_assembly(
+            "glue::addon_parts::tests::register_forwarder_validates_conflicts_ids_and_replaces_callback",
+            || {
+                use crate::api::blocks::{ActsAsError, acts_as};
+                use crate::api::kinetics::{RegisterPartError, register_part};
+
+                const CROSS: &str = "test:cross[open=true]";
+                let (mut server, world) = TestServer::with_extra_states(&[], &[(CROSS, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key("test:cross");
+                    let motors = r
+                        .block_entity_type("test:motors")
+                        .blocks(&["test:motor"])
+                        .build();
+                    let crosses = r
+                        .block_entity_type("test:crosses")
+                        .blocks(&["test:cross_be"])
+                        .build();
+                    let copper = r
+                        .block_entity_type("test:copper")
+                        .blocks(&["test:copper_shaft"])
+                        .build();
+
+                    assert_eq!(register_part(r, "test:motor", &motors, |_| None), Ok(()));
+                    assert_eq!(
+                        register_forwarder("test:motor", |_| [true; 3]),
+                        Err(RegisterPartError::ConflictingRole {
+                            block: "test:motor".into()
+                        })
+                    );
+
+                    assert_eq!(register_forwarder("test:cross_be", |_| [true; 3]), Ok(()));
+                    assert_eq!(
+                        register_part(r, "test:cross_be", &crosses, |_| None),
+                        Err(RegisterPartError::ConflictingRole {
+                            block: "test:cross_be".into()
+                        })
+                    );
+
+                    assert_eq!(
+                        acts_as(r, "test:copper_shaft", &copper, "create:shaft"),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        register_forwarder("test:copper_shaft", |_| [true; 3]),
+                        Err(RegisterPartError::ActsAsCreate {
+                            block: "test:copper_shaft".into()
+                        })
+                    );
+                    assert_eq!(
+                        acts_as(r, "test:cross_be", &crosses, "create:shaft"),
+                        Err(ActsAsError::AlreadyRegistered {
+                            block: "test:cross_be".into()
+                        })
+                    );
+
+                    for bad in ["cross", ":cross", "test:", "Test:cross", ""] {
+                        assert_eq!(
+                            register_forwarder(bad, |_| [false; 3]),
+                            Err(RegisterPartError::InvalidId { block: bad.into() }),
+                            "{bad}"
+                        );
+                    }
+                    for reserved in ["create:shaft", "minecraft:stone"] {
+                        assert_eq!(
+                            register_forwarder(reserved, |_| [false; 3]),
+                            Err(RegisterPartError::ReservedNamespace {
+                                block: reserved.into()
+                            }),
+                            "{reserved}"
+                        );
+                    }
+
+                    // Re-registration replaces the callback; last registration wins.
+                    assert_eq!(register_forwarder("test:cross", |_| [false; 3]), Ok(()));
+                    assert_eq!(
+                        register_forwarder("test:cross", |_| [true, false, false]),
+                        Ok(())
+                    );
+                });
+
+                let middle = [1, 64, 0];
+                let load = [2, 64, 0];
+                server.place(middle, CROSS);
+                with_test_world(world, || {
+                    with_world(|world| {
+                        let graph = &mut world.dims[0].kinetics;
+                        graph.set(
+                            [0, 64, 0],
+                            engine_part(KineticPart::shaft(Axis::X).generating(16.0, 8.0)),
+                        );
+                        graph.set(load, engine_part(KineticPart::shaft(Axis::X)));
+                    });
+                    discover_forwarders(&server.level());
+                    let speed = with_world(|world| {
+                        let graph = &mut world.dims[0].kinetics;
+                        graph.solve(&mut Vec::new());
+                        graph.speed(load)
+                    })
+                    .flatten();
+                    assert_eq!(speed, Some(16.0));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn reload_with_forwarder_has_no_speed_drop_or_flicker_in_either_tick_order() {
+        isolated_assembly(
+            "glue::addon_parts::tests::reload_with_forwarder_has_no_speed_drop_or_flicker_in_either_tick_order",
+            || {
+                use crate::glue::subsystem::Subsystem;
+                const OPEN: &str = "test:cross[open=true]";
+                let (mut server, world) = TestServer::with_extra_states(&[], &[(OPEN, 0)], |r| {
+                    r.block_key("test:cross");
+                    register_forwarder("test:cross", |query| {
+                        [query.property("open") == Some("true"), false, false]
+                    })
+                    .unwrap();
+                });
+                let motor = [0, 64, 0];
+                let middle = [1, 64, 0];
+                let load = [2, 64, 0];
+                let motor_part = KineticPart::shaft(Axis::X).generating(16.0, 8.0);
+                let load_part = KineticPart::shaft(Axis::X).with_impact(2.0);
+                server.place(middle, OPEN);
+
+                // 1. Settle and snapshot saved kinetic state.
+                let (saved_motor, saved_load) = {
+                    let mut orig = create_engine::world::CreateWorld::new(
+                        create_engine::world::StateTable::new(
+                            10,
+                            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+                        ),
+                    );
+                    orig.set_addon_part_quietly(0, motor, Some(engine_part(motor_part)));
+                    orig.set_addon_part_quietly(0, load, Some(engine_part(load_part)));
+                    orig.dims[0]
+                        .kinetics
+                        .set_forwarding(middle, [true, false, false]);
+                    let mut events = Vec::new();
+                    for _ in 0..3 {
+                        orig.tick(0, &mut events);
+                    }
+                    assert_eq!(orig.dims[0].kinetics.speed(load), Some(16.0));
+                    (
+                        orig.dims[0].kinetics.saved_state(motor).unwrap(),
+                        orig.dims[0].kinetics.saved_state(load).unwrap(),
+                    )
+                };
+
+                // 2. Simulate block_entity_ticks running before Solve::level_tick (discover_forwarders in tick_solve).
+                with_test_world(world, || {
+                    with_world(|w| {
+                        w.set_addon_part_quietly(0, motor, Some(engine_part(motor_part)));
+                        w.restore_kinetic_state(0, motor, saved_motor);
+                        w.dims[0]
+                            .kinetics
+                            .restore_addon_part(motor, Some(engine_part(motor_part)));
+
+                        w.set_addon_part_quietly(0, load, Some(engine_part(load_part)));
+                        w.restore_kinetic_state(0, load, saved_load);
+                        w.dims[0]
+                            .kinetics
+                            .restore_addon_part(load, Some(engine_part(load_part)));
+
+                        let mut turns = w.block_entity_ticks(0, 0);
+                        while turns.next(w).is_some() {}
+                        assert_eq!(w.dims[0].kinetics.speed(load), Some(16.0));
+                        assert_eq!(w.dims[0].kinetics.flicker_score(load), 0);
+                    });
+                    crate::glue::kinetics::Solve.level_tick(&mut server.level());
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].kinetics.speed(load), Some(16.0));
+                        assert_eq!(w.dims[0].kinetics.flicker_score(load), 0);
+                        assert_eq!(
+                            w.dims[0].kinetics.network_totals(motor),
+                            Some((32.0, 128.0))
+                        );
+                    });
+                });
+
+                // 3. Normal subsystem tick order: Kinetics::level_tick discovers forwarders BEFORE block_entity_ticks.
+                let world2 =
+                    create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+                        10,
+                        std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+                    ));
+                with_test_world(world2, || {
+                    with_world(|w| {
+                        w.set_addon_part_quietly(0, motor, Some(engine_part(motor_part)));
+                        w.restore_kinetic_state(0, motor, saved_motor);
+                        w.dims[0]
+                            .kinetics
+                            .restore_addon_part(motor, Some(engine_part(motor_part)));
+
+                        w.set_addon_part_quietly(0, load, Some(engine_part(load_part)));
+                        w.restore_kinetic_state(0, load, saved_load);
+                        w.dims[0]
+                            .kinetics
+                            .restore_addon_part(load, Some(engine_part(load_part)));
+                    });
+                    crate::glue::kinetics::Kinetics.level_tick(&mut server.level());
+                    with_world(|w| {
+                        let mut turns = w.block_entity_ticks(0, 0);
+                        while turns.next(w).is_some() {}
+                    });
+                    crate::glue::kinetics::Solve.level_tick(&mut server.level());
+                    with_world(|w| {
+                        assert_eq!(w.dims[0].kinetics.speed(load), Some(16.0));
+                        assert_eq!(w.dims[0].kinetics.flicker_score(load), 0);
+                    });
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn set_part_defers_propagation_links_with_waiting_and_applies_link_only_changes() {
+        let mut world =
+            create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+                10,
+                std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+            ));
+        let motor_pos = [0, 64, 0];
+        let load_pos = [3, 64, 0];
+        let flags = BlockUpdateFlags::KNOWN_SHAPE;
+        let driver = KineticPart::shaft(Axis::Z).generating(16.0, 8.0);
+        let load = KineticPart::shaft(Axis::Z).with_propagation("test:gears", [-3, 0, 0], -0.2);
+
+        // 1. Settle and snapshot saved states with an active link.
+        set_part(
+            &mut world,
+            0,
+            motor_pos,
+            Some(driver.with_propagation("test:gears", [3, 0, 0], -5.0)),
+            flags,
+        );
+        set_part(&mut world, 0, load_pos, Some(load), flags);
+        world.dims[0].kinetics.solve(&mut Vec::new());
+        assert_eq!(world.dims[0].kinetics.speed(load_pos), Some(-80.0));
+        let saved_motor = world.dims[0].kinetics.saved_state(motor_pos).unwrap();
+        let saved_load = world.dims[0].kinetics.saved_state(load_pos).unwrap();
+
+        // 2. Reload both; motor changes ONLY its propagation links while self.loading == true.
+        let mut reloaded =
+            create_engine::world::CreateWorld::new(create_engine::world::StateTable::new(
+                10,
+                std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+            ));
+        set_part(&mut reloaded, 0, load_pos, Some(load), flags);
+        reloaded.restore_kinetic_state(0, load_pos, saved_load);
+        reloaded.dims[0]
+            .kinetics
+            .restore_addon_part(load_pos, Some(engine_part(load)));
+
+        set_part(
+            &mut reloaded,
+            0,
+            motor_pos,
+            Some(driver.with_propagation("test:gears", [3, 0, 0], -5.0)),
+            flags,
+        );
+        reloaded.restore_kinetic_state(0, motor_pos, saved_motor);
+        reloaded.dims[0]
+            .kinetics
+            .restore_addon_part(motor_pos, Some(engine_part(driver)));
+
+        // Mid-load update removes the link (Part is unchanged, only links differ): must defer into waiting!
+        set_part(&mut reloaded, 0, motor_pos, Some(driver), flags);
+        // Before solve (waiting hasn't applied yet), the old link is still intact or speed hasn't updated prematurely.
+        assert_eq!(reloaded.dims[0].kinetics.speed(load_pos), Some(-80.0));
+
+        // Solve ticks both, applies waiting atomically (including link-only removal), and stops load.
+        for _ in 0..3 {
+            reloaded.dims[0].kinetics.advance();
+            reloaded.dims[0].kinetics.solve(&mut Vec::new());
+        }
+        assert_eq!(reloaded.dims[0].kinetics.speed(load_pos), Some(0.0));
     }
 }
