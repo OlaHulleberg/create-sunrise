@@ -173,6 +173,10 @@ pub trait Subsystem: Sync {
         false
     }
 
+    /// The Create block at `pos` went and its block entity with it, for another block or for one
+    /// that lands there: what its clients were last shown says nothing of what stands there next.
+    fn entity_gone(&self, _dim: usize, _pos: [i32; 3]) {}
+
     /// A neighbour of the Create block `state` at `pos` changed. Inside the write, as above.
     fn neighbor_changed(&self, _dim: usize, _pos: [i32; 3], _state: u32) {}
 
@@ -518,7 +522,12 @@ pub trait Subsystem: Sync {
 
     /// `Hooks::loot_drops`: what a block a player, a mob or an explosion breaks drops (the only
     /// word of an explosion's: [`block_drops`](Self::block_drops) doesn't hear it).
-    fn loot_drops(&self, _event: &mut crate::platform::LootDropsEvent<'_, '_>) {}
+    fn loot_drops(
+        &self,
+        _host: &dyn crate::platform::Host,
+        _event: &mut crate::platform::LootDropsEvent<'_, '_>,
+    ) {
+    }
 
     /// `Hooks::entity_interact`: a player right-clicks an entity. The first `Some` wins.
     fn entity_interact(

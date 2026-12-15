@@ -546,11 +546,11 @@ impl Hooks for Create {
 
     fn loot_drops(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut crate::platform::LootDropsEvent<'_, '_>,
     ) {
         for s in SUBSYSTEMS {
-            s.loot_drops(event);
+            s.loot_drops(&*host, event);
         }
     }
 

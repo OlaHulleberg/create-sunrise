@@ -2063,6 +2063,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        crate::glue::fluids::landed(lv.dim, p, &own);
         let _ = entity.merge_data(&mut *lv.host, own);
         // What a block entity reads from its own data as it loads (`read`).
         if block == Block::SequencedGearshift {
@@ -7847,6 +7848,42 @@ mod tests {
                 for (k, v) in &own {
                     assert_eq!(s.entity_data[&pos].get(k), Some(v), "{k:?}");
                 }
+            },
+        );
+    }
+
+    /// A tank whose whistle stayed behind is no boiler before its clients were shown one.
+    #[test]
+    fn what_lands_no_boiler_or_spout_at_work_shows_none() {
+        use crate::glue::fluids::{BOILER, SPOUT_START, Tanks};
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::what_lands_no_boiler_or_spout_at_work_shows_none",
+            || {
+                const TANK: &str = "create:fluid_tank[bottom=true,shape=plain,top=true]";
+                let (mut s, world) =
+                    TestServer::with_create(&[(TANK, 0), ("create:spout", 0)], &[]);
+                let cases = [
+                    (TANK, Block::FluidTank, BOILER, vec![0, 1, 0, 0, 1, 10]),
+                    ("create:spout", Block::Spout, SPOUT_START, vec![5]),
+                ];
+                with_test_world(world, || {
+                    for (i, (name, block, key, was)) in cases.into_iter().enumerate() {
+                        let pos = [i as i32, 64, 0];
+                        let kind = crate::glue::kinetics::kind().unwrap();
+                        s.with_entity(pos, name, kind, Compound::new());
+                        let own = Compound::from([(key.into(), Tag::IntArray(was))]);
+                        let mut lv = s.level();
+                        let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                        ServerHeld(&mut lv).merge_own(pos, entity, block, &own);
+                        Tanks.level_tick(&mut s.level());
+                        let now = s.entity_data[&pos].get(&key.into());
+                        assert_eq!(now, Some(&Tag::IntArray(Vec::new())), "{name}");
+                    }
+                });
             },
         );
     }
