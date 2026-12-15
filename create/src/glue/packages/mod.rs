@@ -28,6 +28,8 @@ mod box_draw;
 mod carried;
 #[cfg(test)]
 mod carried_tests;
+#[cfg(test)]
+mod chain_tests;
 mod clicks;
 pub mod entity;
 mod frog_draw;
@@ -65,8 +67,18 @@ use std::collections::HashMap;
 
 pub type Pk = Packaging<ItemStack>;
 
-/// A block of ours placed or removed: level, position, was, is.
-type Change = (usize, [i32; 3], Option<Block>, Option<Block>);
+/// A block of ours placed or removed: level, position, was, is, what drops of it.
+type Change = (usize, [i32; 3], Option<Block>, Option<Block>, Spill);
+
+/// What a chain conveyor drops as it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spill {
+    All,
+    /// `cancelDrops`: its packages, but no chains.
+    Packages,
+    /// `Clearable.tryClear` emptied it first: `/setblock`, `/fill`, `/clone`'s `move`.
+    Nothing,
+}
 
 /// The key the column's data keeps this under.
 const KEY: &str = "create_packages";
@@ -91,6 +103,8 @@ thread_local! {
     static PACKAGES: RefCell<Option<Vec<Pk>>> = const { RefCell::new(None) };
     /// Blocks of ours placed or removed, handled at the level's tick.
     static CHANGES: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
+    /// Conveyors a creative player is breaking (`cancelDrops`).
+    static CHAINS_KEPT: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// Conveyors removed since the last send: clients clear what they drew there.
     static GONE: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// The largest stack of each item a port held, for what comparators read of it.
@@ -422,6 +436,7 @@ impl Subsystem for Packages {
         box_draw::reset();
         PACKAGES.with_borrow_mut(|p| *p = None);
         CHANGES.with_borrow_mut(Vec::clear);
+        CHAINS_KEPT.with_borrow_mut(Vec::clear);
         GONE.with_borrow_mut(Vec::clear);
         carried::reset();
         MAXES.with_borrow_mut(HashMap::clear);
@@ -435,16 +450,79 @@ impl Subsystem for Packages {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         let (o, n) = (
             block_of(old).filter(|b| ours(*b)),
             block_of(new).filter(|b| ours(*b)),
         );
-        if o == n {
+        let replaced = o == Some(Block::ChainConveyor) && o == n && replaces(old, new);
+        if o == n && !replaced {
             return;
         }
-        CHANGES.with_borrow_mut(|c| c.push((dim, pos, o, n)));
+        let spill =
+            if flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS) {
+                Spill::Nothing
+            } else if CHAINS_KEPT.with_borrow(|k| k.contains(&(dim, pos))) {
+                Spill::Packages
+            } else {
+                Spill::All
+            };
+        CHAINS_KEPT.with_borrow_mut(|k| k.retain(|x| *x != (dim, pos)));
+        CHANGES.with_borrow_mut(|c| c.push((dim, pos, o, n, spill)));
+    }
+
+    /// `ChainConveyorBlock.playerWillDestroy`: a creative player breaking a conveyor keeps its
+    /// chains from dropping.
+    fn break_block(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::BreakBlockEvent<'_>,
+    ) -> Flow {
+        if states::id(event.state).and_then(block_of) != Some(Block::ChainConveyor) {
+            return Flow::Continue;
+        }
+        let Some(player) = host.players().acting_player() else {
+            return Flow::Continue;
+        };
+        let Some(dim) = player
+            .dimension(&*host)
+            .and_then(|d| level_index(&d.to_string()))
+        else {
+            return Flow::Continue;
+        };
+        let keeps = !event.cancelled && super::items::creative(&*host, player);
+        CHAINS_KEPT.with_borrow_mut(|k| {
+            k.retain(|x| *x != (dim, event.pos));
+            if keeps {
+                k.push((dim, event.pos));
+            }
+        });
+        Flow::Continue
+    }
+
+    /// `ChainConveyorBlock.onSneakWrenched`: its chains go to the player before the wrench picks
+    /// the block up, so a conveyor that stays after all has none left to give.
+    fn wrench_used(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        player: PlayerRef,
+        pos: [i32; 3],
+        block: Block,
+        _clicked: Dir,
+        _point: [f64; 3],
+        sneaking: bool,
+    ) -> bool {
+        if block == Block::ChainConveyor && sneaking {
+            carried::settle(lv, Some(pos));
+            load_far_ends(lv, pos);
+            for k in connections(lv.dim, pos) {
+                if chain_command(lv, pos, add(pos, k), false).starts_with("unchained ") {
+                    chains_back(lv.host, player, k);
+                }
+            }
+        }
+        false
     }
 
     /// A packager reads its power at the level's tick (`PackagerBlock.neighborChanged`); a
@@ -523,6 +601,8 @@ impl Subsystem for Packages {
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
         let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {
+            // What stood there goes before the new block's data is read.
+            carried::settle(lv, Some(pos));
             chunk_load(lv, &own);
         }
     }
@@ -1064,9 +1144,11 @@ fn block_moved(
     pos: [i32; 3],
     was: Option<Block>,
     is: Option<Block>,
+    spill: Spill,
 ) {
     let mut drops: Vec<([f64; 3], ItemStack)> = Vec::new();
     let mut fell: Vec<([f64; 3], ItemStack)> = Vec::new();
+    let mut chains: Vec<[f64; 3]> = Vec::new();
     match was {
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
@@ -1081,15 +1163,19 @@ fn block_moved(
                 }
             }
         }),
-        // `ChainConveyorBlockEntity.destroy`: its packages drop, the conveyors it joined let go.
+        // `ChainConveyorBlockEntity.destroy`: its chains and packages drop, the conveyors it
+        // joined let go.
         Some(Block::ChainConveyor) => {
-            let joined: Vec<[i32; 3]> = with(dim, |pk| {
-                let joined = pk
-                    .chains
-                    .conveyors
-                    .get(&pos)
-                    .map(|c| c.connections.iter().map(|k| add(pos, *k)).collect())
-                    .unwrap_or_default();
+            load_far_ends(lv, pos);
+            let joined: Vec<[i32; 3]> =
+                connections(dim, pos).iter().map(|k| add(pos, *k)).collect();
+            with(dim, |pk| {
+                if spill == Spill::All {
+                    chains = pk.chains.chain_drops(pos);
+                }
+                if spill == Spill::Nothing {
+                    pk.chains.clear_packages(pos);
+                }
                 let mut ev = Vec::new();
                 pk.chains.remove(pos, &mut ev);
                 for e in ev {
@@ -1097,7 +1183,6 @@ fn block_moved(
                         fell.push((at, p.stack));
                     }
                 }
-                joined
             });
             with_world(|w| w.dims[dim].kinetics.set_far(pos, Vec::new()));
             for j in joined {
@@ -1158,6 +1243,40 @@ fn block_moved(
     }
     for (at, s) in fell {
         fall(lv, at, s);
+    }
+    for at in chains {
+        if let Some(s) = body::new_stack(&*lv.host, "minecraft:iron_chain", 1) {
+            let _ = lv
+                .level
+                .spawn_item(&mut *lv.host, at[0], at[1], at[2], s, 0);
+        }
+    }
+}
+
+/// Whether engine state `new` is another block than `old`.
+fn replaces(old: u32, new: u32) -> bool {
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    states::any_alias() && block(old) != block(new)
+}
+
+/// The connections of the conveyor at `pos`.
+fn connections(dim: usize, pos: [i32; 3]) -> Vec<[i32; 3]> {
+    with(dim, |pk| {
+        let c = pk.chains.conveyors.get(&pos);
+        c.map_or_else(Vec::new, |c| c.connections.clone())
+    })
+}
+
+/// The conveyors joined to the one at `pos` are there to let go of it, as `getBlockEntity` loads
+/// them: one left out would come back with a chain already given back.
+fn load_far_ends(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    for k in connections(lv.dim, pos) {
+        let far = add(pos, k);
+        if !lv.is_loaded(far) {
+            let _ = lv
+                .level
+                .load_chunk(&mut *lv.host, [far[0] >> 4, far[2] >> 4]);
+        }
     }
 }
 
@@ -2432,16 +2551,7 @@ fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         return;
     }
     chain_break_effect(&mut lv, pos, k, reversed.unwrap_or(false));
-    if !super::items::creative(&*lv.host, player) {
-        let mut cost = chain::chain_cost(k).max(0) as u32;
-        while cost > 0 {
-            let n = cost.min(64);
-            if let Some(s) = body::new_stack(&*lv.host, "minecraft:iron_chain", n) {
-                super::items::give_back(&mut *lv.host, player, s);
-            }
-            cost -= n;
-        }
-    }
+    chains_back(lv.host, player, k);
     let Some(at) = player.entity().position(&*lv.host) else {
         return;
     };
@@ -2455,6 +2565,21 @@ fn chain_unhooked(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         1.0,
         None,
     );
+}
+
+/// The chains of connection `k` back to `player`, none in creative.
+fn chains_back(host: &mut dyn ServerHost, player: PlayerRef, k: [i32; 3]) {
+    if super::items::creative(&*host, player) {
+        return;
+    }
+    let mut cost = chain::chain_cost(k).max(0) as u32;
+    while cost > 0 {
+        let n = cost.min(64);
+        if let Some(s) = body::new_stack(&*host, "minecraft:iron_chain", n) {
+            super::items::give_back(host, player, s);
+        }
+        cost -= n;
+    }
 }
 
 /// `spawnDestroyParticles` for `chainDestroyed`'s effect: chain block particles along the chains.
@@ -3273,6 +3398,7 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     for pos in conveyors {
         sync_far(dim, pos);
         with(dim, |pk| pk.conveyor_changed(pos));
+        carried::unchecked(dim, pos);
     }
 }
 

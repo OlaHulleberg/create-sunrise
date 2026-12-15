@@ -16,7 +16,7 @@ const FROM: &str = "PackagesFrom";
 thread_local! {
     /// The conveyors the structure being taken holds, by level.
     static RIDING: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
-    /// Conveyors put back whose chains are still to be checked (`checkInvalid`).
+    /// Conveyors loaded or put back whose chains are still to be checked (`checkInvalid`).
     static UNCHECKED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// Blocks put back and when: the notices of what stood there before, and of their own
     /// placing, may still be to come.
@@ -49,15 +49,16 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
         c.extract_if(.., |x| x.0 == dim && at.is_none_or(|p| p == x.1))
             .collect()
     });
-    for (i, &(_, pos, was, is)) in changes.iter().enumerate() {
+    for (i, &(_, pos, was, is, spill)) in changes.iter().enumerate() {
         let landing = LANDED.with_borrow(|l| l.iter().any(|x| (x.0, x.1) == (dim, pos)))
             && changes[i..].iter().any(|c| c.1 == pos && c.3.is_some());
         if landing && is.is_some() {
             LANDED.with_borrow_mut(|l| l.retain(|x| (x.0, x.1) != (dim, pos)));
         }
-        block_moved(lv, dim, pos, was.filter(|_| !landing), is);
+        block_moved(lv, dim, pos, was.filter(|_| !landing), is, spill);
     }
     if at.is_none() {
+        CHAINS_KEPT.with_borrow_mut(|k| k.retain(|x| x.0 != dim));
         let now = lv.game_time();
         LANDED.with_borrow_mut(|l| l.retain(|x| x.0 != dim || x.2 >= now));
     }
@@ -148,7 +149,7 @@ pub(super) fn land(
         ]
     });
     for (_, was) in stood.into_iter().filter(|(here, _)| *here) {
-        block_moved(lv, dim, pos, Some(was), None);
+        block_moved(lv, dim, pos, Some(was), None, Spill::All);
     }
     frog_draw::forget(dim, pos);
     box_draw::forget(dim, pos);
@@ -159,9 +160,6 @@ pub(super) fn land(
         moved(&mut own, from, pos, turn);
     }
     chunk_load(lv, &own);
-    if block == Block::ChainConveyor {
-        UNCHECKED.with_borrow_mut(|u| u.push((dim, pos)));
-    }
     let now = lv.game_time();
     LANDED.with_borrow_mut(|l| l.push((dim, pos, now)));
 }
@@ -207,15 +205,21 @@ fn each(data: &mut Compound, key: &str, mut f: impl FnMut(&mut Compound)) {
     }
 }
 
-/// `ChainConveyorBlockEntity.removeInvalidConnections` of the conveyors put back: a chain whose
-/// other end did not land with it goes, and what hung on it drops.
+pub(super) fn unchecked(dim: usize, pos: [i32; 3]) {
+    UNCHECKED.with_borrow_mut(|u| u.push((dim, pos)));
+}
+
+/// `ChainConveyorBlockEntity.removeInvalidConnections` of the conveyors loaded or put back: a
+/// chain whose other end is loaded without one back goes, and what hung on it drops. A conveyor
+/// there whose own data is not read yet may still have it.
 pub(super) fn check_chains(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let landed: Vec<[i32; 3]> =
         UNCHECKED.with_borrow_mut(|u| u.extract_if(.., |x| x.0 == dim).map(|x| x.1).collect());
     for pos in landed {
         let mut ev = Vec::new();
-        let cut = with(dim, |pk| pk.chains.check(pos, |p| lv.is_loaded(p), &mut ev));
+        let gone = |p| lv.is_loaded(p) && block_of(lv.block(p)) != Some(Block::ChainConveyor);
+        let cut = with(dim, |pk| pk.chains.check(pos, gone, &mut ev));
         if cut {
             let_go(dim, pos);
             fall_all(lv, ev);
