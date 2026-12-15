@@ -797,7 +797,12 @@ mod tests {
     /// `getRenderedHeadRotationSpeed`), and `basin::head_speed` times it while it mixes.
     #[test]
     fn a_mixer_head_turns_at_the_mixer_s_speed() {
-        let d = draws(Block::MechanicalMixer, &StateInfo::default(), [0; 3], [32.0, 0.0]);
+        let d = draws(
+            Block::MechanicalMixer,
+            &StateInfo::default(),
+            [0; 3],
+            [32.0, 0.0],
+        );
         let head = d.iter().find(|d| d.model == Model::MixerHead).unwrap();
         assert_eq!(head.rpm, 32.0);
         assert_eq!(head.rpm * crate::basin::head_speed(true, 17), 128.0);
