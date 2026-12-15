@@ -321,6 +321,10 @@ What `acts_as` gives your block automatically:
 | `create:mechanical_roller` | `facing` (north, south, west, east), `waterlogged` |
 | `create:encased_fan` | `facing` (up, down, north, south, west, east) |
 | `create:crushing_wheel` | `axis` (x, y, z), `waterlogged` (required by the port's template, not present in Java) |
+| `create:chain_conveyor` | `waterlogged` |
+| `create:display_board` | `down`, `facing` (north, south, west, east), `up`, `waterlogged` |
+| `create:portable_fluid_interface` | `facing` (down, up, north, south, west, east) |
+| `create:portable_storage_interface` | `facing` (down, up, north, south, west, east) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
@@ -354,6 +358,9 @@ deployer's overflow slots; don't register another container or store other data 
   depot, and placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
   `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class. Beyond a Java subclass, your
   depot also reads on display links and can be clicked while riding a contraption.
+- **Conveyors and interfaces (from `6.0.11-0.2.2`):** the port lets opted-in chain conveyors connect and renders
+  the fluid interface as fluid, rather than requiring the original block as Java's connection handler and
+  renderer do.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than

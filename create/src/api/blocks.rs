@@ -51,6 +51,10 @@ const SUPPORTED: &[Block] = &[
     Block::MechanicalRoller,
     Block::EncasedFan,
     Block::CrushingWheel,
+    Block::ChainConveyor,
+    Block::DisplayBoard,
+    Block::PortableFluidInterface,
+    Block::PortableStorageInterface,
 ];
 
 /// Why [`acts_as`] refused a block.
