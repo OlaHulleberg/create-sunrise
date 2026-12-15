@@ -40,6 +40,18 @@ pub const GANTRY: &str = "create:gantry_contraption";
 /// `CarriageContraptionEntity`.
 pub const CARRIAGE: &str = "create:carriage_contraption";
 
+/// The stand-ins' kinds, each with its tracking range in chunks and its update interval
+/// (`AllEntityTypes.contraption`). A gantry's is every tick and not Create's 40: a client too far from
+/// the shaft it started on to draw it stands on it by its entity alone.
+const KINDS: [(&str, i32, i32); 3] = [(STATIONARY, 20, 40), (GANTRY, 10, 1), (CARRIAGE, 15, 3)];
+
+/// Whether clients who have turn `told.0` of a stand-in of `kind` since tick `told.1` are told of
+/// `turn` at tick `now`.
+fn turn_due(kind: &str, told: ([f32; 4], i64), turn: [f32; 4], now: i64) -> bool {
+    let interval = KINDS.iter().find(|k| k.0 == kind).map_or(1, |k| k.2);
+    turn != told.0 && now - told.1 >= i64::from(interval)
+}
+
 /// The structure a collider stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {
@@ -113,6 +125,8 @@ struct Placed {
     /// Where its structure stands, as placed last.
     pose: Pose,
     tick: i64,
+    /// The turn clients have of a stand-in, and the tick they heard it.
+    told: ([f32; 4], i64),
 }
 
 /// The key of the structure a stand-in carries, saved with it, so that the one that comes back
@@ -205,18 +219,16 @@ pub struct Colliders;
 
 impl Subsystem for Colliders {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
-        // Create's tracking ranges (`AllEntityTypes.contraption`); every tick, as these don't
-        // move themselves on clients. A carriage's stand-in is drawn by its renderer
+        // Clients draw a structure by its anchor or its train, and meet it where they draw it. A
+        // carriage's stand-in is drawn by its renderer
         // (`trains::structure_renderer`) while its 16-block box is in view, so a longer carriage
         // can be culled at the screen edge. Every stand-in is saved: a `NoSave` general entity
         // can ride but cannot carry a passenger (vanilla's `startRiding` refusal), so riders and
         // the roof collider would not follow a carriage's. One that comes back from a save is
         // discarded as a stray and made again from its train.
-        for (path, chunks, size) in [
-            ("stationary_contraption", 20, 0.5),
-            ("gantry_contraption", 10, 0.5),
-            ("carriage_contraption", 15, 16.0),
-        ] {
+        for (kind, chunks, interval) in KINDS {
+            let path = kind.trim_start_matches("create:");
+            let size = if kind == CARRIAGE { 16.0 } else { 0.5 };
             if let Err(e) = r.declare_general_entity(
                 path,
                 GeneralEntityCategory::Misc,
@@ -229,7 +241,7 @@ impl Subsystem for Colliders {
                 true,
                 Some(crate::platform::PushReaction::IgnoreEntity),
                 chunks,
-                1,
+                interval,
                 1,
                 &[],
             ) {
@@ -696,9 +708,13 @@ pub fn place(
     let (to, turn) = last
         .as_ref()
         .map_or(reported, |p| collider::ahead(p.now, reported));
+    let mut told = last.as_ref().map_or((was_turned, now), |p| p.told);
     let (at, rotation, before) = if own {
-        if rotation != was_turned {
+        if let Carrier::Own(kind) = carrier
+            && turn_due(kind, told, rotation, now)
+        {
             contacts::set_turn(&mut *lv.host, entity, rotation);
+            told = (rotation, now);
         }
         (at, rotation, (was_at, was_turned))
     } else {
@@ -722,6 +738,7 @@ pub fn place(
                 now: reported,
                 pose,
                 tick: now,
+                told,
             },
         )
     });
@@ -770,4 +787,24 @@ fn boxes(
             max: [0, 1, 2].map(|i| b[i + 3] + shift[i]),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clients_hear_of_a_stand_ins_turn_at_its_update_interval_and_of_its_last_one() {
+        let turn = |tick: i64| [0.0, tick.min(100) as f32, 0.0, 1.0];
+        for (kind, heard) in [(CARRIAGE, 34), (STATIONARY, 3), (GANTRY, 100)] {
+            let (mut told, mut times) = ((turn(0), 0), 0);
+            for now in 1..=200 {
+                if turn_due(kind, told, turn(now), now) {
+                    told = (turn(now), now);
+                    times += 1;
+                }
+            }
+            assert_eq!((times, told.0), (heard, turn(100)), "{kind}");
+        }
+    }
 }

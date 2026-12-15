@@ -811,17 +811,13 @@ pub(crate) fn pulley_drop(
 /// `Block.dropResources(state, level, pos, null)` of a belt segment the host would not write
 /// (`Contraption.addBlocksToWorld`, `Contraption.java:1130-1141`): `BeltBlock.getDrops` with no
 /// block entity, its loot table alone.
-pub(crate) fn drop_skipped_segment(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+pub(crate) fn skipped_segment_loot(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<ItemStack> {
     let center = pos.map(|v| f64::from(v) + 0.5);
-    let drops = lv
-        .level
+    lv.level
         .roll_loot(&mut *lv.host, "create:blocks/belt", center, None, None)
         .ok()
         .flatten()
-        .unwrap_or_default();
-    for stack in drops {
-        items::drop_stack(lv, center, [0.0; 3], stack, 10);
-    }
+        .unwrap_or_default()
 }
 
 /// `BeltBlock.onRemove`'s replacement of the segment at `b.pos`: the shaft of a segment with a

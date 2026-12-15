@@ -98,7 +98,7 @@ fn pick_no_item(
         Some(block) => format!("create:{}", block.name()),
         None => block.to_owned(),
     };
-    let item = create_engine::block_item::picked_or_dropped(&name)?;
+    let item = create_engine::block_item::picked(&name)?;
     let key = host.item_key(&crate::platform::Identifier::parse(item).ok()?)?;
     ItemStack::new(key, 1)
 }

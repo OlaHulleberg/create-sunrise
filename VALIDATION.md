@@ -9,6 +9,72 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
+
+The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
+`create:net` messages than that, the client fell behind, and the server dropped it. A client now takes `create:net` on the
+network thread and runs it on the main one, as much a frame as has come. The server sends less: a train's motion every 3 ticks
+and only to players who track a carriage, no couplings (clients hang them from the bogeys), and a structure's stand-in at
+Create's update interval (3 ticks for a carriage, 40 for the others, but every tick for a gantry).
+
+2026-12-15, dedicated server with a client, two trains running past it; packets counted by a relay over 25 s.
+
+| Case | Before | Now |
+|---|---|---|
+| 10 fps, three runs of up to 300 s | Dropped after 34, 19 and 19 s | Stayed, at most 77 bytes unread |
+| 30 fps, 300 s | Stayed, up to 63 KB unread | Stayed, none unread |
+| 10 fps, trains, elevator, bearing and belts in one world, 120 s | Dropped after 18 s | Stayed, none unread |
+| Packets a tick: trains | 7.86 (5.3 KB/s) | 5.11 (3.3 KB/s) |
+| Packets a tick: a turning bearing | 2.73 (4.8 KB/s) | 0.75 (1.0 KB/s) |
+| A moving elevator's stand-in, packets a tick | 1.00 | Under 0.05 |
+| Belts and depots; chain conveyors | 0.71; 1.32 | 0.69; 1.32 |
+| Change of a drawn train's step from tick to tick at 30 fps, 99th percentile | 0.46 blocks | 0.05 blocks (the same at 10 fps) |
+| A rider's seat against its carriage from tick to tick at 30 fps, 99th percentile | 0.24 blocks | 0.04 blocks (the same at 10 fps) |
+
+Seen too, on the server and in single player: the train is drawn where the server has it after the player went 3000 blocks away
+and back (twice), died, and came back from the nether, and on the server after rejoining; far away the client has no train.
+Couplings hang between the carriages of a moving train. A player rides the elevator up and down twice as before, also at 10 fps.
+
+What is left of the trains' packets is mostly the seats of the villagers on them, which the server moves every tick. Create's riders
+sit on the carriage and send nothing.
+
+A player standing on a running train stayed on it for 40 s (three runs at 30 fps, one at 10). There is no fair run before: that
+client had not yet taken the teleport onto the train.
+
+The receiver has no unit test; only these runs cover it. After the rebase on `0e8728e0`: all checks pass, and 180 s at 10 fps near
+the trains stayed with nothing unread.
+
+An independent review played two clients at once (near, far, swapped, the nether, deaths, rejoining, a server restart), trains
+assembled, relocated, derailed and in a portal with couplings, and moving pistons, pulleys, gantries, elevators and bearings.
+It found one fault: with the gantry's stand-in updated every 40 ticks, a player riding a gantry whose first shaft had left
+their render distance fell through it. The gantry keeps its update every tick for that, unlike Create.
+
+Not run: packet counts in single player, and a client joining a world that sends thousands of messages at once (5,000 at once
+still drop a client at 10 fps).
+
+## Blocks that can't land on their place (branch `fix/landing-drops`, #1025, #1026), in game on Dev `814d486`
+
+2026-12-15, on a bearing, a piston, a minecart contraption and a train, in single player and on a dedicated server with a
+client in survival. "Blocked" is bedrock on the block's place as the structure lands.
+
+| Case | Before | Now |
+|---|---|---|
+| Shafts landing at a standing steam engine | A cart lands them and drops them too; the others drop nothing | Land, nothing drops |
+| Glass or encased fluid pipe, girder with a shaft, belt funnel, encased shaft or cogwheel, blocked | Nothing drops | A pipe, a girder and a shaft, a funnel, a shaft or cogwheel |
+| Elevator contact, standing gearbox, unlit burner, blocked | Drop themselves | Redstone contact, vertical gearbox, empty burner |
+| Dyed nixie tube or sail, blocked | Nothing, and the red sail | The plain one |
+| Brass tunnel, blocked | Its side filters are lost | They drop, with the tunnel and its items |
+| Door or bed, blocked | Two | One, also with only one half blocked |
+| Double slab, three candles, blocked | One | Two, three |
+| Belt of three whose middle is blocked, on a cart | Two connectors | Three connectors and two shafts, as the others and Create |
+
+A shaft and its engine riding together, rails that pop as their neighbours land, and the pipes, contact, tunnel and
+gearboxes landing free lose nothing and drop nothing twice. A filter dropped above a running belt is picked up by it.
+
+Differs from Create: a tunnel's filters drop, as other blocks' do here. A vanilla block drops itself, not its loot
+(stone, ore, glass): see `API_GAPS.md`. Not tried: a save from before, a restart on the way, gantries, pulleys, two
+players. Create itself was read, not played beside it.
+
 ## Four of Create's blocks' own state on a client and a server (#1009, #1010, #997, #1016), in game on Dev `814d486`
 
 Branch `fix/small-023`, from `2541f7e6` (with #1017's chain drops). Checked against Create's source at the pin,
@@ -108,7 +174,7 @@ its own, so it showed there again. The unit test is new; no code changed.
   stack rode, then ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
   can't be taken, as in Create.
 
-## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022), in game on Dev `814d486`
+## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022, #1038), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a client, with Create's blocks and an addon's that `acts_as`
 them (`probe:`).
@@ -124,6 +190,10 @@ them (`probe:`).
 | A deployer landing on one of either kind | Landed without its item (single player) | Lands with it; the one standing there drops its own |
 | A depot, vault or chain conveyor landing on one of either kind | Depot: kept; the others not all run | Land with what they carried |
 | A lectern, copycat step and bracketed shaft landing on one of their kind | Not run | Each lands with its own; the other's controller and material drop |
+| Any of 21 kinds landing on its own kind in the same state, and gone before the next tick | Left its contents, speed or settings in the empty cell, for the next block put there (12 kinds) | Nothing left, and its contents drop |
+| A redstone link, content observer, analog lever, threshold switch, speed controller, backtank, pulse repeater, pulse extender, creative motor and weighted ejector landing on air, then the game or server opened again | Settings or air lost, at once or when reopened | Kept |
+| A copper backtank placed where one with air was taken away | Sometimes had the old one's air | Empty |
+| An item drain or brass funnel landing on one that `/setblock` put there with data in the same tick | Now and then (drain 2 of 5) landed with the standing one's fluid or filter, its own lost | 10 of 10 kept their own (20 of 20 with the server) |
 | `/data merge` of another field on a chain conveyor with two packages | 4 packages, then 8 | 2 |
 | `/data remove` of a packager's queue, or a slot of a frogport or postbox | The queue came back, the slot stayed | Gone |
 
@@ -137,11 +207,27 @@ subsystem has ticked, and the belts' tick had forgotten the landing by then. The
 
 Differs from Create: a content observer found lit with no countdown goes dark; Create leaves it.
 
-A smart pipe is brittle, so it drops where a block stands, as in Create. What a standing depot, vault or chest loses to one
-of its own kind, and the saw's items, are in the sections above.
+Every block with settings that a structure takes (67 kinds) was landed on air and on stone by a bearing, and its data read
+before, after and once the game or server was opened again. On air all kept their settings; on stone all that landed did, and
+nine dropped (below). What differed: clocks and positions, which are made again; a display link's source, as nothing there
+gave it one; and a toolbox's id, which is a new one (Create keeps it). 32 kinds were landed on their own kind by a train and by
+a cart, and shafts, cogwheels, a tank, a vault and a running belt with an emerald on it landed on air and ran again.
+
+Not right yet, seen here and the same before:
+
+- Brittle blocks drop on anything in the way. On stone: a redstone link, analog lever, placard, pulse repeater, extender and
+  timer, smart pipe, clipboard and valve handle; on their own kind at least the lever, placard and repeater. Create's
+  `addBlocksToWorld` drops a block only where it has no collision shape and what stands there has one, so of these only the
+  lever on stone should.
+- A creative crate that a train lands on another loses its item, and a paused schematicannon starts over and takes a
+  gunpowder. On a cart both keep theirs.
+- An item vault three long lands turned a quarter as three vaults; its items stay.
+- A track signal already riding in a world an earlier build saved has no direction saved, and lands without turning it.
+
+What a standing depot, vault or chest loses to one of its own kind, and the saw's items, are in the sections above.
 
 Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
-changed data. Not run: a train or cart landing these on each other.
+changed data. Not run: a train or cart landing Create's on an addon's.
 
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 
@@ -483,14 +569,19 @@ or audible review):
 | The tank's boiler counts | One engine, one whistle, passive heat, on both rows | The same |
 | Server restarted, nothing rebuilt | Not tried | The same counts retained |
 
-In the reviewer's play on the pre-fix head: standing still, the addon engine, whistle and burner match Create's
+In the reviewer's play before the review fixes: standing still, the addon engine, whistle and burner match Create's
 (sustained power with mixed builds, restarts, placing and mining by hand, fuelling a burner by hand, basin heat and
-comparators; Create's own unchanged). The review fixes after that play (whistle attachment/brittleness on moving
-structures, train horn discovery and pitch for addon whistles, carried addon burner's blaze draw, and the whistle and
-burner goggles display guards) are new code and were not part of that play.
+comparators; Create's own unchanged).
 
-Not tried in game: an arm putting fuel in a burner, the whistle by ear, catching a blaze, bearings, pulleys and
-minecart contraptions, and the post-review fixes above. `./run.sh fuzz check` wasn't run.
+The review fixes were played afterwards on the merged head, in single player and on a dedicated server with a client in
+survival, each restarted once. A piston carries addon whistles, with extensions or on a tank's side, out and back and
+nothing drops. The horn of a train whose only whistle is the addon's awards its advancement; without a whistle it
+doesn't. A carried addon burner shows its blaze. An engine, whistle or burner with an unrelated block entity gets no
+display data from Create, and Create's own blocks work as before. Such an engine still turns its shaft from its saved
+speed after a reload, though the boiler no longer counts it.
+
+Not tried in game: the whistle and the horn by ear, an arm putting fuel in a burner, catching a blaze, bearings, pulleys,
+minecart contraptions, two players, and a chunk unloading without a restart. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
 

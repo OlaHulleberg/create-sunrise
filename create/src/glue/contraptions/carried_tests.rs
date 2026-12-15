@@ -143,6 +143,33 @@ const CASES: &[Case] = &[
         },
         drops: &[],
     },
+    Case {
+        name: "create:brass_tunnel[axis=x,shape=straight]",
+        fill: |s, pos| {
+            // Only a filter item was the player's to give back; the diamond never left them.
+            let sides = [
+                (Dir::East, "create:filter"),
+                (Dir::West, "create:package_filter"),
+                (Dir::North, "minecraft:diamond"),
+            ];
+            for (side, item) in sides {
+                let filter = filters::filter_of(s, &s.stack_of(item, 1));
+                with_world(|w| w.dims[0].tunnel_filters.insert((pos, side), filter));
+            }
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let filters = &w.dims[0].tunnel_filters;
+                let sides: Vec<_> = Dir::ALL
+                    .into_iter()
+                    .filter_map(|side| Some((side, filters.get(&(pos, side))?.describe())))
+                    .collect();
+                (!sides.is_empty()).then(|| format!("{sides:?}"))
+            })
+            .flatten()
+        },
+        drops: &["create:package_filter", "create:filter"],
+    },
 ];
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
@@ -497,10 +524,208 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                         fell.retain(|i| known.contains(i));
                         assert_eq!(fell, case.drops, "{what}");
                         clear_at(&mut s, name, B);
-                        crate::glue::forget_unheard(0);
+                        crate::glue::settle_unheard(&mut s.level());
                     }
                 }
             });
+        },
+    );
+}
+
+/// The settings of a block landed on air are its column's to save at once, and still after the
+/// host tells of it.
+#[test]
+fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
+    /// A block, the key its setting is saved under, and the setting.
+    type Setting = (&'static str, &'static str, fn(&TestServer) -> Tag);
+    const SETTINGS: &[Setting] = &[
+        (
+            "create:content_observer[facing=north,powered=false,target=wall]",
+            "Filter",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:redstone_link[facing=up,powered=false,receiver=false]",
+            "FrequencyFirst",
+            |s| filter_tag(s),
+        ),
+        (
+            "create:analog_lever[face=floor,facing=north,powered=false]",
+            "State",
+            |_| Tag::Int(7),
+        ),
+        (
+            "create:stockpile_switch[facing=north,level=0,target=wall]",
+            "OnAboveAmount",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:rotation_speed_controller[axis=x]",
+            "ScrollValue",
+            |_| Tag::Int(77),
+        ),
+        (
+            "create:copper_backtank[facing=north,waterlogged=false]",
+            "Air",
+            |_| Tag::Int(500),
+        ),
+    ];
+    fn filter_tag(s: &TestServer) -> Tag {
+        let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+        filters::filter_to_nbt(s, &filter).unwrap()
+    }
+    isolated_assembly(
+        "glue::contraptions::carried_tests::settings_landed_on_air_are_saved_before_and_after_the_notice",
+        || {
+            let extra: Vec<_> = SETTINGS.iter().map(|c| (c.0, 0)).collect();
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &extra,
+                &["create:filter"],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let saved = |s: &mut TestServer, pos: [i32; 3], key: &str| {
+                    let mut out = crate::glue::entity_data::Entities::default();
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
+                    }
+                    out.remove(&pos)?.remove(&key.into())
+                };
+                for &(name, key, value) in SETTINGS {
+                    s.place(A, name);
+                    notice(&s, A, AIR, name);
+                    let block = s.level().create_block(A).unwrap();
+                    let data = Compound::from([(key.into(), value(&s))]);
+                    for system in crate::glue::SUBSYSTEMS {
+                        system.load_entity(&mut s.level(), A, block, &data);
+                    }
+                    let was = saved(&mut s, A, key);
+                    assert!(was.is_some(), "{name}");
+                    actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                    s.place(A, AIR);
+                    notice(&s, A, name, AIR);
+
+                    s.held_notices = Some(Vec::new());
+                    let at = |o| add(B, o);
+                    actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                    let land = [(B, super::num(s.state(name)))];
+                    super::put_back_blocks(&mut s.level(), &land);
+                    actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                    assert_eq!(saved(&mut s, B, key), was, "{name}");
+                    s.release_notices();
+                    assert_eq!(saved(&mut s, B, key), was, "{name}, told");
+                    clear_at(&mut s, name, B);
+                }
+            });
+        },
+    );
+}
+
+/// Data loaded into a block (`/setblock`, a placement) that a structure breaks before it is read
+/// goes with that block.
+#[test]
+fn data_loaded_into_a_broken_block_stays_out_of_what_lands() {
+    const NAME: &str = "create:item_drain";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::data_loaded_into_a_broken_block_stays_out_of_what_lands",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(NAME, 0)],
+                &[],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                crate::glue::load_entities(&mut s.level());
+                let fluid = |pos| with_world(|w| w.dims[0].drains.get(&pos)?.fluid).flatten();
+                for pos in [A, B] {
+                    s.place(pos, NAME);
+                    notice(&s, pos, AIR, NAME);
+                }
+                let fill = |n| {
+                    with_world(|w| {
+                        w.dims[0].drains.get_mut(&A).unwrap().fluid = Some((Fluid::Lava, n));
+                    });
+                };
+                let drain = create_engine::Block::ItemDrain;
+                fill(300);
+                let mut saved = crate::glue::entity_data::Entities::default();
+                for system in crate::glue::SUBSYSTEMS {
+                    system.save_entities(&s.level(), [A[0] >> 4, A[2] >> 4], &mut saved);
+                }
+                let data = saved.remove(&A).unwrap();
+                fill(900);
+                let brought = fluid(A);
+                let level = s.level().level;
+                crate::glue::entity_data::note_loaded(level, B, drain, data);
+
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(&s, A, NAME, AIR);
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(NAME)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                crate::glue::load_entities(&mut s.level());
+                assert_eq!(fluid(B), brought);
+            });
+        },
+    );
+}
+
+/// What landed is told of as gone, whether the host tells of it (what stood there was something
+/// else) or not (the same stood there, or nothing did and nothing does again).
+#[test]
+fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
+    in_world(
+        "what_lands_and_goes_before_the_next_pass_leaves_nothing",
+        |s, case| {
+            let name = case.name;
+            for (stood, gone_before_the_notice) in
+                [(name, false), (name, true), (AIR, false), (AIR, true)]
+            {
+                let what = format!("{name} on {stood}, {gone_before_the_notice}");
+                stand(s, case, A);
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(s, A, name, AIR);
+                if stood != AIR {
+                    s.place(B, stood);
+                    notice(s, B, AIR, stood);
+                }
+                tick(s);
+
+                s.held_notices = Some(Vec::new());
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(name)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                if !gone_before_the_notice {
+                    s.release_notices();
+                    s.held_notices = Some(Vec::new());
+                }
+                assert!((case.held)(s, B).is_some(), "{what}");
+                // What stood there has dropped its own.
+                tick(s);
+                s.dropped_items.clear();
+                let air = s.state(AIR);
+                assert!(
+                    s.level()
+                        .set_state(B, air, crate::glue::server::update_all())
+                );
+                s.release_notices();
+                crate::glue::settle_unheard(&mut s.level());
+                tick(s);
+                crate::glue::items::Items.level_tick(&mut s.level());
+                assert_eq!((case.held)(s, B), None, "{what}");
+                let engine = with_world(|w| w.block_at(0, B));
+                assert_eq!(engine, Some(None), "{what}");
+                assert_eq!(items(s), case.drops, "{what}");
+                s.dropped_items.clear();
+            }
         },
     );
 }

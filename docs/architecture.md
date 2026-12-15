@@ -36,7 +36,7 @@ Core glue modules:
 | `glue/world_data.rs` | What Create keeps as the overworld's `SavedData`: a file each in `<world>/sunrise-mod-data/create/`. Worlds from before 0.2.1 keep it in the overworld's attachment, read when there is no file. |
 | `glue/trains/railway_data.rs` | The railway (trains, track, signals, stations, curves), which loads with the world and ticks whether or not its columns are loaded. |
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
-| `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. |
+| `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
 | `glue/outline.rs` | Catnip's outlines (`Outliner.showCluster`, `showAABB`) as world quads, shared by the worldshaper, the chassis range and the linked blocks; when one shows and fades is `create_engine::outline`. |

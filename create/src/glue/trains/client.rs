@@ -26,6 +26,10 @@ struct ClientTrain {
     cars_at: Vec<Option<(Drawn, LocalRange)>>,
     bogeys: Vec<Option<(BogeySize, Drawn)>>,
     shapes: Vec<(u8, bool)>,
+    /// Which bogeys no cutoff hides.
+    shown: Vec<bool>,
+    /// The gaps between the carriages (`Train.carriageSpacing`).
+    spacing: Vec<i32>,
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
     tick: u32,
@@ -98,9 +102,12 @@ impl ClientTrain {
         for (slot, car) in self.cars_at.iter_mut().zip(m.cars) {
             *slot = car.map(|c| (next(slot.map(|s| s.0), c.pose), c.range));
         }
+        self.shown = (m.bogeys.iter())
+            .map(|b| b.is_some_and(|b| b.shown))
+            .collect();
         self.bogeys.resize(m.bogeys.len(), None);
         for (slot, bogey) in self.bogeys.iter_mut().zip(m.bogeys) {
-            *slot = bogey.map(|(size, pose)| (size, next(slot.map(|s| s.1), pose)));
+            *slot = bogey.map(|b| (b.size, next(slot.map(|s| s.1), b.pose)));
         }
         self.wheels.resize(self.bogeys.len(), [0.0; 2]);
         self.shapes = m.shapes;
@@ -165,12 +172,15 @@ pub fn trains_from_server(d: &[u8]) {
             cars_at: Vec::new(),
             bogeys: Vec::new(),
             shapes: Vec::new(),
+            shown: Vec::new(),
+            spacing: Vec::new(),
             wheels: Vec::new(),
             tick: m.tick,
             elapsed: 0.0,
         });
         t.cars = cars;
         t.heading = m.heading;
+        t.spacing = std::mem::take(&mut m.spacing);
     }
     if let Some(t) = trains.get_mut(&m.id) {
         t.take(m);
@@ -229,7 +239,7 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
     let backwards = (0..3).map(|i| per_tick[i] * ahead[i]).sum::<f64>() < 0.0;
     let (first, two) = *t.shapes.get(car)?;
     let bogey = |i: usize| {
-        let (size, drawn) = t.bogeys.get(i)?.as_ref()?;
+        let (size, drawn) = t.bogeys.get(i)?.as_ref().filter(|_| t.shown[i])?;
         let [was, is] = *t.wheels.get(i)?;
         Some(Bogey {
             size: *size,
@@ -245,6 +255,47 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         backwards,
         bogeys: [bogey(first), if two { bogey(first + 1) } else { None }],
     })
+}
+
+/// The coupling between two carriages: its ends and the gap they were assembled with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Coupling {
+    pub ends: [[f64; 3]; 2],
+    pub spacing: f64,
+}
+
+impl ClientTrain {
+    /// The couplings behind its carriages at `partial`, where both are in this client's level
+    /// (`CarriageBogey.couplingAnchors`): from a block out of the trailing bogey of one to a block
+    /// out of the leading bogey of the next, each 7/32 up.
+    fn couplings(&self, partial: f64) -> impl Iterator<Item = Coupling> + '_ {
+        let end = move |bogey: usize, out: f64| {
+            let (_, drawn) = self.bogeys.get(bogey)?.as_ref()?;
+            let f = frame(&drawn.at(partial), self.heading);
+            let way = forward(&f);
+            let at: [f64; 3] = std::array::from_fn(|i| f.pivot[i] + way[i] * out);
+            Some([at[0], at[1] + 7.0 / 32.0, at[2]])
+        };
+        self.spacing.iter().enumerate().filter_map(move |(i, gap)| {
+            let (first, two) = *self.shapes.get(i)?;
+            let (next, _) = *self.shapes.get(i + 1)?;
+            Some(Coupling {
+                ends: [
+                    end(usize::from(first) + usize::from(two), -1.0)?,
+                    end(usize::from(next), 1.0)?,
+                ],
+                spacing: f64::from(*gap),
+            })
+        })
+    }
+}
+
+/// The couplings of the trains this client sees, at `partial` into the frames after its last tick.
+pub fn couplings(partial: f32) -> Vec<Coupling> {
+    trains()
+        .values()
+        .flat_map(|t| t.couplings(f64::from(partial)))
+        .collect()
 }
 
 /// Where carriage `car` of train `train` is drawn at `partial` into the frames after the client's
@@ -349,7 +400,7 @@ pub fn carriage_view(at: Target) -> Option<(f32, [i32; 2], BlockState)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use create_engine::trains::{CarPose, Pose, Step};
+    use create_engine::trains::{BogeyPose, CarPose, MOTION_UPDATE_TICKS, Pose, Step};
 
     fn train(tick: u32) -> ClientTrain {
         ClientTrain {
@@ -358,17 +409,19 @@ mod tests {
             cars_at: Vec::new(),
             bogeys: Vec::new(),
             shapes: Vec::new(),
+            shown: Vec::new(),
+            spacing: Vec::new(),
             wheels: Vec::new(),
             tick,
             elapsed: 0.0,
         }
     }
 
-    fn along(by: [f32; 3]) -> [Step; 2] {
+    fn along(by: [f32; 3]) -> [Step; MOTION_UPDATE_TICKS as usize] {
         [Step {
             by,
             ..Step::default()
-        }; 2]
+        }; MOTION_UPDATE_TICKS as usize]
     }
 
     fn train_with_bogey(per_tick: [f32; 3]) -> ClientTrain {
@@ -414,6 +467,13 @@ mod tests {
             min: i32::MIN,
             max: -1,
         };
+        let bogey = |x: f64, shown| {
+            Some(BogeyPose {
+                size: BogeySize::Large,
+                pose: pose(x),
+                shown,
+            })
+        };
         let id = 0x00C0_FFEE;
         let mut t = train(100);
         t.take(Motion {
@@ -426,9 +486,10 @@ mod tests {
             })],
             // The leading bogey is over the seam and hidden (`CarriageContraptionVisual`), the
             // trailing one shows.
-            bogeys: vec![None, Some((BogeySize::Large, pose(7.0)))],
+            bogeys: vec![bogey(10.0, false), bogey(7.0, true)],
             shapes: vec![(0, true)],
             blocks: None,
+            spacing: Vec::new(),
         });
         t.wheels[1] = [-10.0, -30.0];
         // Ten ticks on, at a block a tick, and halfway to the last.
@@ -502,5 +563,56 @@ mod tests {
                 assert_eq!(got, (false, true, true));
             },
         );
+    }
+
+    #[test]
+    fn couplings_hang_between_the_carriages_this_client_sees_and_follow_their_bogeys() {
+        let pose = |x: f64| Pose {
+            at: [x, 64.0, 0.0],
+            steps: along([1.0, 0.0, 0.0]),
+            ..Pose::default()
+        };
+        let car = |x: f64| {
+            Some(CarPose {
+                pose: pose(x),
+                range: LocalRange::WHOLE,
+            })
+        };
+        // The bogey the cutoff hides still holds its end.
+        let bogey = |x: f64, shown| {
+            Some(BogeyPose {
+                size: BogeySize::Small,
+                pose: pose(x),
+                shown,
+            })
+        };
+        let motion = Motion {
+            id: 1,
+            tick: 100,
+            heading: [1, 0],
+            cars: vec![car(20.0), car(12.0)],
+            bogeys: vec![bogey(20.0, true), bogey(16.0, false), bogey(12.0, true)],
+            shapes: vec![(0, true), (2, false)],
+            blocks: None,
+            spacing: Vec::new(),
+        };
+        let mut t = ClientTrain {
+            spacing: vec![4],
+            ..train(100)
+        };
+        t.take(motion.clone());
+        t.elapsed += 1.0;
+        t.step();
+        let up = 64.0 + 7.0 / 32.0;
+        let all: Vec<Coupling> = t.couplings(0.5).collect();
+        assert_eq!(
+            all,
+            [Coupling {
+                ends: [[15.5, up, 0.0], [13.5, up, 0.0]],
+                spacing: 4.0,
+            }]
+        );
+        t.take(motion.unseen());
+        assert_eq!(t.couplings(0.5).count(), 0);
     }
 }

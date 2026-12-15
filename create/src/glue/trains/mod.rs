@@ -28,6 +28,7 @@
 //!   contraptions riding carts, their items, couplings (drawn by clients as Create's
 //!   `CouplingRenderer` draws them), controller rails turned by the wrench, and their save with
 //!   the world.
+//! - `tracking`: which players hear how a train moves.
 //! - `carriage_draw`: the couplings between carriages, drawn by clients
 //!   (`CarriageCouplingRenderer`).
 //! - `bogey`: a bogey placed on a track, its wheels and frame (`BogeyBlockEntityRenderer`).
@@ -93,6 +94,7 @@ pub(crate) use structure_renderer::for_each_cart;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
 mod track_preview;
+mod tracking;
 pub(in crate::glue) mod tracks;
 
 pub(crate) use cargo::{carriage_of, key as cargo_key};

@@ -18,9 +18,10 @@ use crate::platform::{
     LevelLoadEvent, LevelSaveEvent, LevelTickPostEvent, LevelWriteHost, LivingDropsEvent,
     MapDecorationsEvent, ModContainerViewersEvent, MouseScrollingEvent, NeighborChangedEvent,
     PlayerChangedDimensionEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
-    PlayerTickPostEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent,
-    RightClickBlockEvent, RightClickItemEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    PlayerStartTrackingEvent, PlayerStopTrackingEvent, PlayerTickPostEvent, RegisterCommandsEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent,
+    ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ServerStoppingEvent, ShouldCheckWeakPowerEvent,
     StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
@@ -302,7 +303,7 @@ impl Hooks for Create {
         // tick goes on (`CommonEvents.onServerWorldTick`: the railways).
         let running = world::running();
         glue::kinetics::show_freeze(&mut lv);
-        glue::forget_unheard(lv.dim);
+        glue::settle_unheard(&mut lv);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);
@@ -327,6 +328,30 @@ impl Hooks for Create {
     /// `PlayerRespawnEvent`: the player's new body is in the world, perhaps in another level.
     fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
         entered_level(host, event.player);
+    }
+
+    fn player_start_tracking(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerStartTrackingEvent<'_>,
+    ) {
+        if world::is_open() {
+            for s in SUBSYSTEMS {
+                s.player_start_tracking(host, event.player, event.entity);
+            }
+        }
+    }
+
+    fn player_stop_tracking(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerStopTrackingEvent<'_>,
+    ) {
+        if world::is_open() {
+            for s in SUBSYSTEMS {
+                s.player_stop_tracking(host, event.player, event.entity);
+            }
+        }
     }
 
     fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
