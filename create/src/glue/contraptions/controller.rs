@@ -357,10 +357,11 @@ impl Subsystem for Controller {
         host: &dyn ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if block == Block::LecternController {
             LecternDraw.submit(host, event);
         }
+        false
     }
 
     /// A column left a level: its lecterns are forgotten (kept in its save).

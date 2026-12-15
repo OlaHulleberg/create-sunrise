@@ -1012,6 +1012,9 @@ impl Landing for Keeping<'_, '_> {
     fn shaft_type(&self, p: [i32; 3], state: u32) -> u32 {
         self.cells.shaft_type(p, state)
     }
+    fn door(&self, state: u32) -> u32 {
+        self.cells.door(state)
+    }
     fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool {
         self.cells.destroy(p, landing)
     }
@@ -1044,6 +1047,11 @@ trait Landing {
     fn shaft_type(&self, _p: [i32; 3], state: u32) -> u32 {
         state
     }
+    /// `state.hasProperty(SlidingDoorBlock.VISIBLE)`: a door lands unpowered, its block shown
+    /// when closed.
+    fn door(&self, state: u32) -> u32 {
+        state
+    }
     /// `Level.destroyBlock(p, true)` for `landing` to take its place; false when the block was
     /// not broken.
     fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool;
@@ -1072,6 +1080,7 @@ fn land_blocks(
                 continue;
             }
             let placed = world.with_waterlogged(world.shaft_type(p, state), dest.water_source);
+            let placed = world.door(placed);
             if world.set(p, placed) {
                 written.insert(p);
             } else {
@@ -1080,6 +1089,16 @@ fn land_blocks(
         }
     }
     written
+}
+
+/// Sliding door `state` as it lands; None for any other block.
+fn landed_door(host: &dyn Host, state: BlockState) -> Option<BlockState> {
+    let facts = host.block_states();
+    state.property(&facts, "visible").ok()??;
+    let open = state.property(&facts, "open").ok()?? == "true";
+    let visible = if open { "false" } else { "true" };
+    let state = state.with(&facts, "visible", visible).ok()?;
+    state.with(&facts, "powered", "false").ok()
 }
 
 /// A level a structure lands in and the flags it places with.
@@ -1152,6 +1171,12 @@ impl Landing for Cells<'_, '_> {
             return state;
         }
         num(as_block(&*self.lv.host, s, Block::PoweredShaft))
+    }
+
+    fn door(&self, state: u32) -> u32 {
+        unnum(state)
+            .and_then(|s| landed_door(&*self.lv.host, s))
+            .map_or(state, num)
     }
 
     /// The engine hears now that a Create block went, as of one that lands ([`Self::set`]).
@@ -2082,6 +2107,52 @@ mod tests {
                         update_all(),
                     );
                     assert_eq!(s.blocks[&away], create);
+                });
+            },
+        );
+    }
+
+    /// `Contraption.addBlocksToWorld`: a sliding door lands unpowered, its block hidden while it
+    /// is open.
+    #[test]
+    fn a_sliding_door_lands_shown_only_when_closed() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_sliding_door_lands_shown_only_when_closed",
+            || {
+                let states = crate::glue::states::tests::every_state(
+                    "create:train_door",
+                    &[
+                        ("open", &["true", "false"]),
+                        ("powered", &["true", "false"]),
+                        ("visible", &["true", "false"]),
+                    ],
+                    &[],
+                );
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |_| {});
+                with_test_world(world, || {
+                    for (open, shown) in [("true", "false"), ("false", "true")] {
+                        let door = |powered: &str, visible: &str| {
+                            format!(
+                                "create:train_door[open={open},powered={powered},visible={visible}]"
+                            )
+                        };
+                        for visible in ["true", "false"] {
+                            let state = s.state(&door("true", visible));
+                            let landed = landed_door(&s, state);
+                            assert_eq!(landed, Some(s.state(&door("false", shown))));
+                        }
+                    }
+                    let stone = s.state("minecraft:stone");
+                    assert_eq!(landed_door(&s, stone), None);
+                    let at = [0, 64, 0];
+                    let state = s.state("create:train_door[open=true,powered=true,visible=true]");
+                    put_back_blocks(&mut s.level(), &[(at, num(state))]);
+                    let landed =
+                        s.state("create:train_door[open=true,powered=false,visible=false]");
+                    assert_eq!(s.blocks[&at], landed);
                 });
             },
         );

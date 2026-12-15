@@ -103,10 +103,11 @@ impl Subsystem for Trains {
         host: &dyn ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if super::bogey::is_bogey(block) {
             super::bogey::draw(host, event);
         }
+        false
     }
 
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {

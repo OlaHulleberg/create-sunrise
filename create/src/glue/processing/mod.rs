@@ -270,8 +270,9 @@ impl Subsystem for Processing {
         host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         client::draw_carried(host, block, event);
+        false
     }
 
     fn carry_out(

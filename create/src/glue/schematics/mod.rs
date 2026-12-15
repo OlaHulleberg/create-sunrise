@@ -605,11 +605,12 @@ impl Subsystem for Schematics {
         _host: &dyn ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if block == Block::Schematicannon {
             let (_, yaw) = decode_aim(&ints(event.entity.nbt().get(&AIM.into())));
             draw_barrel(&mut *event.draw, cn::aim(event.pos, None, yaw));
         }
+        false
     }
 
     /// A column left a level: its cannons are forgotten (kept in its save).

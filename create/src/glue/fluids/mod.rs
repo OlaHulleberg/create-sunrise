@@ -206,13 +206,18 @@ impl Subsystem for Fluids {
         engine::render_jets(event);
     }
 
+    fn forget_carried(&self, positions: &[[i32; 3]]) {
+        client::forget_drawn(positions);
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         client::draw_carried(host, block, event);
+        client::easing(event.pos)
     }
 
     fn models_baked(&self, host: &mut dyn crate::platform::ClientHost) {

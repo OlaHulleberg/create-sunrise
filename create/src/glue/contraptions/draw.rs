@@ -483,9 +483,8 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
             let create = super::super::client_state(host, state);
             let entity = match entities.get(i) {
                 Some(Tag::Compound(e)) if !e.is_empty() => Some(e.clone()),
-                // A bogey's block entity holds nothing, and draws its wheels.
                 _ => create
-                    .is_some_and(|(b, _)| super::super::trains::bogey::is_bogey(b))
+                    .is_some_and(|(b, _)| draws_without_data(b))
                     .then(Compound::new),
             };
             Some(Drawn {
@@ -848,8 +847,8 @@ fn is_controls(b: &Drawn) -> bool {
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
 /// Its display boards' text is drawn in the world ([`submit_carried_boards`],
-/// `trains::structure_renderer::submit_carried_boards`), not here. Whether a tank or boiler in it is still easing to its
-/// level, so that what is drawn is not kept (the other block entities draw the same each frame,
+/// `trains::structure_renderer::submit_carried_boards`), not here. Whether something a block entity draws is still
+/// moving (a tank easing to its level, a door sliding), so that what is drawn is not kept (the other block entities draw the same each frame,
 /// or say so themselves).
 pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
@@ -886,7 +885,10 @@ pub(crate) fn draw_blocks(
         {
             animated |= draw_carried(host, draw, anchor, b, block, entity);
         }
-        draw.block(b.state);
+        // `Contraption.capture` hides a sliding door's block: its block entity draws it.
+        if !super::super::decor::doors::is_drawn(b.state) {
+            draw.block(b.state);
+        }
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|f| f.draws(block));
             draw_parts(host, draw, block, &info, &props, actor.is_some());
@@ -957,6 +959,12 @@ fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, n
     let _ = draw.block_entity(&entity);
 }
 
+/// Blocks whose block entity draws something while it holds nothing: a bogey's wheels, a sliding
+/// door's panel.
+fn draws_without_data(block: create_engine::Block) -> bool {
+    super::super::trains::bogey::is_bogey(block) || create_engine::dye::is_sliding_door(block)
+}
+
 /// Blocks whose block entity is not drawn while it rides (`MovementBehaviour
 /// .disableBlockEntityRendering`): their movement draws them (`renderInContraption`).
 fn drawn_by_movement(block: create_engine::Block) -> bool {
@@ -978,7 +986,8 @@ fn drawn_by_movement(block: create_engine::Block) -> bool {
 /// `BlockEntityRenderHelper.renderBlockEntities` for one block of a structure: what its block
 /// entity held, drawn by each subsystem as its renderer draws it (`Subsystem::draw_carried`),
 /// for a position of its own far from the world's blocks (`anchor`, the block's offset, and
-/// far up), with the structure keeping what it draws. Whether a tank or boiler in it is still easing.
+/// far up), with the structure keeping what it draws. Whether it is still moving (a tank easing to
+/// its level, a door sliding).
 fn draw_carried(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
@@ -1001,10 +1010,11 @@ fn draw_carried(
         entity: data.view(),
         draw: &mut inner,
     };
+    let mut moving = false;
     for s in super::super::SUBSYSTEMS {
-        s.draw_carried(host, block, &mut event);
+        moving |= s.draw_carried(host, block, &mut event);
     }
-    super::super::fluids::client::easing(pos)
+    moving
 }
 
 /// The position block `b` of the structure at `anchor` is drawn at, as a block entity.
@@ -1016,11 +1026,13 @@ fn carried_pos(anchor: [i32; 3], b: &Drawn) -> [i32; 3] {
     ]
 }
 
-/// The structure of `anchor` with `blocks` is no longer drawn: what the fluid renderer kept for
-/// its tanks goes.
+/// The structure of `anchor` with `blocks` is no longer drawn: what the subsystems kept for its
+/// blocks goes.
 pub(crate) fn forget_carried<'a>(anchor: [i32; 3], blocks: impl IntoIterator<Item = &'a Drawn>) {
     let positions: Vec<[i32; 3]> = blocks.into_iter().map(|b| carried_pos(anchor, b)).collect();
-    super::super::fluids::client::forget_drawn(&positions);
+    for s in super::super::SUBSYSTEMS {
+        s.forget_carried(&positions);
+    }
 }
 
 /// How far up a riding block entity's stand-in position is ([`draw_carried`]): above any level.
@@ -2800,5 +2812,89 @@ mod click_tests {
             point: [0.5, 71.5, 3.0],
         };
         assert_eq!(end(Some(behind)), 3.0);
+    }
+}
+
+#[cfg(test)]
+mod carried_draw_tests {
+    use super::*;
+    use crate::glue::contraptions::recorded::Recorder;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    crate::platform::__mod_api_impl_client_host_areas!(TestServer);
+    impl ClientHost for TestServer {}
+
+    const DOOR: states::tests::Props = &[
+        ("facing", &["north", "south", "west", "east"]),
+        ("half", &["upper", "lower"]),
+        ("hinge", &["left", "right"]),
+        ("open", &["true", "false"]),
+        ("powered", &["true", "false"]),
+        ("visible", &["true", "false"]),
+    ];
+
+    /// What a structure of `names` draws at client tick `now`, and whether it is still moving.
+    fn drawn(s: &TestServer, names: &[(&str, [i32; 3])], now: i64) -> (Vec<String>, bool) {
+        let c = Compound::from([
+            (
+                "Blocks".into(),
+                Tag::IntArray(names.iter().flat_map(|(_, at)| *at).collect()),
+            ),
+            (
+                "States".into(),
+                Tag::List(
+                    names
+                        .iter()
+                        .map(|(n, _)| Tag::String((*n).into()))
+                        .collect(),
+                ),
+            ),
+        ]);
+        let blocks = drawn_blocks(s, &c, "");
+        assert_eq!(blocks.len(), names.len());
+        let mut r = Recorder::new(s, 0, now, now as f64);
+        let moving = draw_blocks(s, &mut r, [0; 3], &blocks, None, Lighting::Host);
+        (r.finish().lines(), moving)
+    }
+
+    /// `SlidingDoorRenderer` on a moving structure: the door's panel slides aside as it opens and
+    /// stands there, where its hidden block left a hole.
+    #[test]
+    fn a_carried_sliding_door_draws_its_panel_open_and_on_the_way() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_sliding_door_draws_its_panel_open_and_on_the_way",
+            || {
+                let states = states::tests::every_state("create:train_door", DOOR, &[]);
+                let (s, world) = TestServer::with_create(&states, &[]);
+                with_test_world(world, || {
+                    let door = |half: &str, open: bool, visible: bool| {
+                        format!(
+                            "create:train_door[facing=north,half={half},hinge=right,open={open},powered=false,visible={visible}]"
+                        )
+                    };
+                    let at = |open, visible, now| {
+                        let (lower, upper) =
+                            (door("lower", open, visible), door("upper", open, visible));
+                        drawn(&s, &[(&lower, [0, 0, 0]), (&upper, [0, 1, 0])], now)
+                    };
+                    let slid = |x: f32, out: f32| format!("translate [{x:?}, 0.0, {out:?}]");
+                    let panels = |lines: &[String]| lines.iter().filter(|l| *l == "other").count();
+                    let (closed, moving) = at(false, true, 0);
+                    assert_eq!((panels(&closed), moving), (2, false));
+                    assert!(at(true, false, 10).1);
+                    let (half, moving) = at(true, false, 14);
+                    let v = 4.0f32 * 0.15;
+                    assert!(
+                        half.contains(&slid(v * v * 13.0 / 16.0, -1.0 / 32.0)),
+                        "{half:?}"
+                    );
+                    assert!(moving);
+                    let (open, moving) = at(true, false, 20);
+                    assert!(open.contains(&slid(13.0 / 16.0, -1.0 / 32.0)), "{open:?}");
+                    assert_eq!((panels(&open), moving), (2, false));
+                });
+            },
+        );
     }
 }
