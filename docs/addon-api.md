@@ -264,8 +264,9 @@ shafts/gearboxes/cogwheels or Copycats+ / Extended Cogwheels)—the equivalent o
 
 Call `acts_as` on **both sides** during `Hooks::register`, after declaring the block and its block entity type. The
 type must list the block: the registrar can't check this when `acts_as` is called. If the block's block entity is of
-another type, or it has none, the block still works (it turns, a pipe carries fluids), but what Create keeps in its
+another type, or it has none, the block can still turn or carry fluids, but what Create keeps in its
 block entity (its kinetic state, a pipe's flows) isn't saved or drawn, and the game's log warns once for that block.
+Without the specified type, breaking a deployer loses its held item and breaking a saw loses its processing inventory.
 
 ```rust
 let kind = r
@@ -315,10 +316,16 @@ What `acts_as` gives your block automatically:
 | `create:hose_pulley` | `facing` (`north`, `south`, `west`, `east`) |
 | `create:depot` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `open` (`true`, `false`) |
 | `create:belt` | `casing`, `facing` (north, south, west, east), `part` (start, middle, end, pulley), `slope` (horizontal, upward, downward, vertical, sideways), `waterlogged` |
+| `create:deployer` | `axis_along_first`, `facing` (up, down, north, south, west, east) |
+| `create:mechanical_saw` | `axis_along_first`, `facing` (up, down, north, south, west, east), `flipped` |
+| `create:mechanical_roller` | `facing` (north, south, west, east), `waterlogged` |
+| `create:encased_fan` | `facing` (up, down, north, south, west, east) |
+| `create:crushing_wheel` | `axis` (x, y, z), `waterlogged` (required by the port's template, not present in Java) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
-but keep none in an inventory of their own. The deployer, the saw and tanks come in later families.
+but keep none in an inventory of their own. The saw keeps its processing inventory in Create's state. `acts_as` registers the
+deployer's overflow slots; don't register another container or store other data in `Items`.
 
 ### Contracts and constraints
 
@@ -329,6 +336,12 @@ but keep none in an inventory of their own. The deployer, the saw and tanks come
   `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
   (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
+- **Processing (from `6.0.11-0.2.2`):** a deployer or saw isn't an arm point, and a chute only counts Create's own
+  fan for push and pull. A working fan still processes items. To support replacement machines the port intentionally
+  treats crushing wheel aliases as partners for the stock controller and uses the deployer's actual facing for its
+  hand. Java's stock `CrushingWheelBlock` and `DeployerBlockEntity.getMovementVector` use exact registry checks
+  there. Working on a moving structure also goes beyond a Java subclass: `AllBlocks` registers movement
+  behaviour separately for each block.
 - **Belts (from `6.0.11-0.2.2`):** place a complete chain of segments with consistent `part`, `facing` and `slope`. Your addon supplies
   its connector item, loot and cut collision shape. Create supplies transport, the passenger outline and its belt
   renderer. The native port deliberately lets aliases form working chains where Java's stock `BeltBlock` checks

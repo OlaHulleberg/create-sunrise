@@ -7480,12 +7480,13 @@ mod tests {
             ("mymod:copper_drill", Block::MechanicalDrill),
             ("mymod:copper_harvester", Block::MechanicalHarvester),
             ("mymod:copper_plough", Block::MechanicalPlough),
+            ("mymod:copper_roller", Block::MechanicalRoller),
         ] {
             assert_eq!(crate::glue::states::add_alias(r, name, block), Ok(()));
         }
     }
 
-    const MACHINES_EAST: [(&str, u16); 6] = [
+    const MACHINES_EAST: [(&str, u16); 8] = [
         ("create:mechanical_drill[facing=east,waterlogged=false]", 0),
         ("mymod:copper_drill[facing=east,waterlogged=false]", 0),
         (
@@ -7495,12 +7496,16 @@ mod tests {
         ("mymod:copper_harvester[facing=east,waterlogged=false]", 0),
         ("create:mechanical_plough[facing=east,waterlogged=false]", 0),
         ("mymod:copper_plough[facing=east,waterlogged=false]", 0),
+        ("create:mechanical_roller[facing=east,waterlogged=false]", 0),
+        ("mymod:copper_roller[facing=east,waterlogged=false]", 0),
     ];
 
     /// `BlockMovementChecks` for another mod's machines acting as Create's. A harvester or
     /// plough is an `AttachedActorBlock` (`instanceof`): it hangs on to the block behind it and
-    /// pushes nothing in front, as Create's does. A drill is not Create's drill to
-    /// `isNotSupportiveFallback` (`AllBlocks.MECHANICAL_DRILL.has`): it pushes what it faces.
+    /// pushes nothing in front, as Create's does. A roller acting as Create's hangs on the same
+    /// way but, not being Create's own roller to `isNotSupportiveFallback`, pushes nothing in
+    /// front either, where Create's own roller pushes what it faces. A drill is not Create's
+    /// drill to `isNotSupportiveFallback` (`AllBlocks.MECHANICAL_DRILL.has`): it pushes what it faces.
     #[test]
     fn another_mods_harvester_hangs_on_as_create_s_and_its_drill_pushes_what_it_faces() {
         use crate::glue::contraptions::{found, pushes_nothing_toward};
@@ -7527,8 +7532,13 @@ mod tests {
                     assert!(!pushes_nothing_toward(&lv, at(1), Dir::East));
                     for (n, (text, _)) in MACHINES_EAST.iter().enumerate().skip(2) {
                         assert_eq!(f(n).attached, back, "{text}");
-                        assert_eq!(f(n).unsupportive, front, "{text}");
-                        assert!(pushes_nothing_toward(&lv, at(n), Dir::East), "{text}");
+                        let pushes = text.starts_with("create:mechanical_roller[");
+                        assert_eq!(f(n).unsupportive, if pushes { 0 } else { front }, "{text}");
+                        assert_eq!(
+                            pushes_nothing_toward(&lv, at(n), Dir::East),
+                            !pushes,
+                            "{text}"
+                        );
                         assert!(!pushes_nothing_toward(&lv, at(n), Dir::West), "{text}");
                     }
                 });

@@ -358,6 +358,9 @@ pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), 
     }
     let key = r.block_key(name);
     super::logistics::register_alias_container(r, key, block);
+    if block == Block::Deployer {
+        r.block_container(&key, super::processing::deployer_overflow());
+    }
     let parts = BLOCK_PARTS.lock().unwrap_or_else(|e| e.into_inner());
     for (_, kind, part) in parts.iter().filter(|(b, _, _)| *b == block) {
         r.attach_block_part(key, kind, Arc::clone(part));
@@ -642,6 +645,10 @@ fn map_alias(
         return Err(format!("it has no state for Create's {}", shown(ours[i])));
     }
     Ok(ordinals)
+}
+
+pub fn acts_as(state: BlockState, block: Block) -> bool {
+    state.block() == key(block) || aliased(state) == Some(block)
 }
 
 fn owned_props(text: &str) -> Vec<(String, String)> {
@@ -1004,7 +1011,42 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 6] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 11] = [
+        (
+            create_engine::Block::Deployer,
+            "deployer",
+            &[
+                ("axis_along_first", BOOL),
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+            ],
+        ),
+        (
+            create_engine::Block::MechanicalSaw,
+            "mechanical_saw",
+            &[
+                ("axis_along_first", BOOL),
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+                ("flipped", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::MechanicalRoller,
+            "mechanical_roller",
+            &[
+                ("facing", &["north", "south", "west", "east"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::EncasedFan,
+            "encased_fan",
+            &[("facing", &["up", "down", "north", "south", "west", "east"])],
+        ),
+        (
+            create_engine::Block::CrushingWheel,
+            "crushing_wheel",
+            &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
+        ),
         (
             create_engine::Block::Belt,
             "belt",
@@ -1452,11 +1494,10 @@ pub(in crate::glue) mod tests {
                 })
             );
         }
-        // Create's machines come in families: the deployer is not in one yet.
         assert_eq!(
-            acts("mymod:copper_deployer", "create:deployer"),
+            acts("mymod:copper_crafter", "create:mechanical_crafter"),
             Err(ActsAsError::Unsupported {
-                create_block: "create:deployer".into()
+                create_block: "create:mechanical_crafter".into()
             })
         );
         // Nor the fluid tank: the pipes, the pump and the valve are a family, the tanks another.

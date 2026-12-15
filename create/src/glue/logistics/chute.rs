@@ -283,7 +283,10 @@ fn falls_through(lv: &ServerLevel<'_>, pos: [i32; 3], up: bool) -> bool {
 /// The speed of an encased fan at `pos` blowing `way` (`fan.getSpeed()`), if one is there.
 fn fan_blowing(lv: &ServerLevel<'_>, pos: [i32; 3], way: Dir) -> Option<f32> {
     let (block, info) = info_at(lv, pos)?;
-    if block != Block::EncasedFan || info.facing != Some(way) {
+    if block != Block::EncasedFan
+        || info.facing != Some(way)
+        || crate::glue::states::aliased(lv.block_state(pos)?).is_some()
+    {
         return None;
     }
     let dim = lv.dim;
@@ -830,7 +833,8 @@ fn fan_on_column(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
         while chute_at(lv, p).is_some() {
             p[1] += step;
         }
-        info_at(lv, p).is_some_and(|(b, _)| b == Block::EncasedFan)
+        lv.block_state(p)
+            .is_some_and(|state| state.block() == crate::glue::states::key(Block::EncasedFan))
     })
 }
 
@@ -1023,6 +1027,49 @@ mod tests {
     const PLAIN: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
     const WINDOW: &str = "create:chute[facing=down,shape=window,waterlogged=false]";
     const SMART: &str = "create:smart_chute[powered=false]";
+
+    #[test]
+    fn only_creates_fan_blows_and_counts_above_a_column() {
+        use crate::glue::states;
+        use crate::glue::trains::test_server::isolated_assembly;
+        use create_engine::kinetics::SavedKineticState;
+
+        isolated_assembly(
+            "glue::logistics::chute::tests::only_creates_fan_blows_and_counts_above_a_column",
+            || {
+                let fans = ["create:encased_fan[facing=down]", "addon:fan[facing=down]"];
+                let extra = [(PLAIN, 0), (fans[0], 0), (fans[1], 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:fan", Block::EncasedFan).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    for (index, name) in fans.into_iter().enumerate() {
+                        let base = at(index as i32 * 3);
+                        let top = [base[0], base[1] + 1, base[2]];
+                        let fan = [base[0], base[1] + 2, base[2]];
+                        for (pos, block) in [(base, PLAIN), (top, PLAIN), (fan, name)] {
+                            crate::glue::deployer_clicks::place(&mut server, pos, block);
+                        }
+                        let saved = SavedKineticState {
+                            speed: 32.0,
+                            sequence: None,
+                            source: None,
+                            network: None,
+                            needs_speed_update: false,
+                        };
+                        assert_eq!(
+                            with_world(|world| world.restore_kinetic_state(0, fan, saved)),
+                            Some(true)
+                        );
+                        let level = server.level();
+                        let own = index == 0;
+                        assert_eq!(fan_blowing(&level, fan, Dir::Down), own.then_some(32.0));
+                        assert_eq!(fan_on_column(&level, base), own);
+                    }
+                });
+            },
+        );
+    }
 
     fn at(dx: i32) -> [i32; 3] {
         [POS[0] + dx, POS[1], POS[2]]

@@ -323,8 +323,10 @@ fn point_kind(
     block: Block,
     state: impl FnOnce() -> Option<crate::platform::BlockState>,
 ) -> Option<Kind> {
-    if matches!(block, Block::Belt | Block::Depot)
-        && super::super::states::aliased(state()?).is_some()
+    if matches!(
+        block,
+        Block::Belt | Block::Depot | Block::Deployer | Block::MechanicalSaw
+    ) && super::super::states::aliased(state()?).is_some()
     {
         return None;
     }
@@ -2632,6 +2634,59 @@ mod ejector_save_tests {
 mod hardening_tests {
     use super::*;
     use create_engine::contraption::Transform;
+
+    #[test]
+    fn only_creates_saw_and_deployer_are_arm_points() {
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::only_creates_saw_and_deployer_are_arm_points",
+            || {
+                let extra = [
+                    (
+                        "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
+                        0,
+                    ),
+                    (
+                        "addon:saw[axis_along_first=false,facing=up,flipped=false]",
+                        0,
+                    ),
+                    ("addon:deployer[axis_along_first=false,facing=down]", 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:saw", Block::MechanicalSaw).unwrap();
+                    states::add_alias(registrar, "addon:deployer", Block::Deployer).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    for (pos, name, expected) in [
+                        ([0, 64, 0], extra[0].0, Some(Kind::Saw)),
+                        ([3, 64, 0], extra[1].0, None),
+                        ([6, 64, 0], DEPLOYER, Some(Kind::Deployer)),
+                        ([9, 64, 0], extra[2].0, None),
+                    ] {
+                        crate::glue::deployer_clicks::place(&mut server, pos, name);
+                        let saved = create_engine::kinetics::SavedKineticState {
+                            speed: 32.0,
+                            sequence: None,
+                            source: None,
+                            network: None,
+                            needs_speed_update: false,
+                        };
+                        assert_eq!(
+                            with_world(|world| world.restore_kinetic_state(0, pos, saved)),
+                            Some(true)
+                        );
+                        assert_eq!(
+                            arm_point(&server.level(), pos).map(|point| point.kind),
+                            expected,
+                            "{name}"
+                        );
+                    }
+                });
+            },
+        );
+    }
 
     fn tag_with(v: Vec<i32>) -> Compound {
         let mut c = Compound::new();

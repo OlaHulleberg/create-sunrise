@@ -130,6 +130,47 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+## Addon API: processing machines for `acts_as` (branch `addon-api-machines`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes five more Create blocks: `create:deployer`, `create:mechanical_saw`,
+`create:mechanical_roller`, `create:encased_fan` and `create:crushing_wheel`. `acts_as` registers the deployer's
+overflow slots under the addon's key (don't register another container or store other data in `Items`); the saw
+keeps its processing inventory in Create's state. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `AllArmInteractionPointTypes` requires Create's own saw or deployer | Kept exact: an alias saw or deployer is no arm point |
+| `ChuteBlockEntity` counts the stock fan for airflow | A chute only counts Create's own fan for push and pull; a working alias fan still processes items |
+| `CrushingWheelBlock` checks its partner by identity | Java does not accept a subclass as a partner. The port deliberately treats alias wheels as partners for the stock controller. |
+| `DeployerBlockEntity.getMovementVector` checks the deployer by identity | Beyond upstream, intentionally: the hand uses the replacement's actual facing |
+| The saw's, deployer's and fan's ordinary processing, placement ownership and removal drops | The same on an alias, including the saw's inventory spilling when the block is removed |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `520d7499` (878 glue tests; the machine mapping now covers the deployer, saw, roller, fan and crushing wheel; new: an alias roller hangs on behind and pushes nothing in front where Create's own roller pushes, a deployer beside an alias places Create's block with the clicked orientation, an alias saw and deployer are no arm points, only Create's fan blows for a chute and counts above its column, a broken alias saw and deployer spill what they hold, an alias deployer's overflow is registered output-only, and placing an alias deployer keeps its placer as owner) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1655 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its five machines beside Create's own, each driven by a creative motor at 64 rpm; the
+deployer facing down, the saw and fan facing east, the crushing wheels at opposing speeds, the roller placed
+undriven — all placed by command, queried state and block entity data, not a visual review):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Deployer, saw and fan driven at 64 rpm | Speed 64 on both rows, the probe's blocks keeping their own property | The same |
+| Crushing wheels at +64 and -64 | Both rows at those speeds, each wheel in its motor's network | The same |
+| Roller placed | Present on both rows with its own property kept (no speed: undriven) | Present on both rows |
+| Server restarted, nothing rebuilt | Not tried | Deployer, saw and both wheels still at their speeds |
+
+Not tried in game: processing a block with the deployer or saw, a crushing controller formed from two alias wheels
+(the rig's wheels sit apart, as in the families rig), the fan blowing items through a chute, survival placement.
+A piston-and-roller rig (roller on the side of the pushed block) was attempted in single player but the piston
+would not join the motor's network in that rig, so the roller-on-a-structure behaviour rests on the
+`BlockMovementChecks` unit test above, which checks both directions for the alias and for Create's own roller.
+`./run.sh fuzz check` wasn't run.
+
 ## Addon API: belts for `acts_as` (branch `addon-api-belt`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:belt` (another mod's block as a subclass of `BeltBlock`), with

@@ -32,6 +32,7 @@ pub(crate) mod burner_draw;
 mod carried;
 pub(crate) mod client;
 mod containers;
+pub(super) use containers::deployer_overflow;
 mod crafter;
 mod crusher;
 mod deployer;
@@ -153,6 +154,44 @@ fn thrown_joined(host: &mut dyn ServerHost, event: &crate::platform::EntityJoinL
     }
 }
 
+enum Spill {
+    Throw {
+        eyes: [f64; 3],
+        stacks: Vec<create_engine::deployer::Stack>,
+    },
+    Slots(Vec<create_engine::processing::Slot>),
+    Basin,
+}
+
+fn machine_spill(
+    state: crate::platform::BlockState,
+    dim: Option<usize>,
+    pos: [i32; 3],
+) -> Option<Spill> {
+    let block = super::states::as_create(state).unwrap_or(state).block();
+    if block == super::states::key(Block::Basin) {
+        return Some(Spill::Basin);
+    }
+    if block == super::states::key(Block::Deployer) {
+        let dp = removed_deployer(dim, pos).unwrap_or_default();
+        let facing = super::states::id(state)
+            .and_then(|id| with_world(|w| w.table.get(id).and_then(|(_, i)| i.facing)).flatten())
+            .unwrap_or(Dir::Down);
+        return Some(Spill::Throw {
+            eyes: create_engine::deployer::fake_position(pos, facing, dp.activated),
+            stacks: create_engine::deployer::discarded(&dp, Vec::new()),
+        });
+    }
+    if block == super::states::key(Block::CrushingWheelController)
+        || block == super::states::key(Block::MechanicalSaw)
+    {
+        let slots = removed_inventory(dim, pos)
+            .unwrap_or_else(|| vec![None; create_engine::processing::INVENTORY_SLOTS]);
+        return Some(Spill::Slots(slots));
+    }
+    None
+}
+
 /// `CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`
 /// (`ItemHelper.dropContents`), `BasinBlockEntity.destroy` (`spoutputBuffer`, `Block.popResource`)
 /// and `DeployerBlockEntity.discardPlayer`: the removed block's inventory, waiting spout items or
@@ -164,72 +203,61 @@ pub(crate) fn spill_removed(
     level: &mut dyn crate::platform::LevelRandomHost,
     event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
 ) {
-    let block = event.state.block();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     // One position exists in every level, so the engine's record of the removal is the one the
     // block was removed in (`LevelRandomHost::dimension`).
     let dim = level
         .dimension()
         .and_then(super::super::world::level_index_for_key);
-    if block == super::states::key(Block::Deployer) {
-        let dp = removed_deployer(dim, pos).unwrap_or_default();
-        let facing = super::states::id(event.state)
-            .and_then(|id| with_world(|w| w.table.get(id).and_then(|(_, i)| i.facing)).flatten())
-            .unwrap_or(Dir::Down);
-        // The overflow's slots drop here, from the fake player, not where the block stood.
-        event.effects.set_keep_contents(true);
-        let overflow = (0..event.entity.item_slots() as u32)
-            .filter_map(|i| event.entity.copy_item_slot(i))
-            .collect::<Vec<_>>();
-        let eyes = create_engine::deployer::fake_position(pos, facing, dp.activated);
-        let mut throw = |stack| {
-            let Some([power, angle]) = level.with_random(|r| [r.next_float(), r.next_float()])
-            else {
-                // No random to throw it with: it still lands, where a throw starts.
-                let (at, _) = create_engine::deployer::thrown_drop(eyes, 0.0, 0.0);
-                let _ = event.effects.spawn_item(stack, at, None);
-                return;
+    match machine_spill(event.state, dim, pos) {
+        Some(Spill::Throw { eyes, stacks }) => {
+            // The overflow's slots drop here, from the fake player, not where the block stood.
+            event.effects.set_keep_contents(true);
+            let overflow = (0..event.entity.item_slots() as u32)
+                .filter_map(|i| event.entity.copy_item_slot(i))
+                .collect::<Vec<_>>();
+            let mut throw = |stack| {
+                let Some([power, angle]) = level.with_random(|r| [r.next_float(), r.next_float()])
+                else {
+                    // No random to throw it with: it still lands, where a throw starts.
+                    let (at, _) = create_engine::deployer::thrown_drop(eyes, 0.0, 0.0);
+                    let _ = event.effects.spawn_item(stack, at, None);
+                    return;
+                };
+                let (at, motion) = create_engine::deployer::thrown_drop(eyes, power, angle);
+                if event.effects.spawn_item(stack, at, Some(motion)).is_ok() {
+                    THROWN.with_borrow_mut(|t| t.push(at.map(f64::to_bits)));
+                }
             };
-            let (at, motion) = create_engine::deployer::thrown_drop(eyes, power, angle);
-            if event.effects.spawn_item(stack, at, Some(motion)).is_ok() {
-                THROWN.with_borrow_mut(|t| t.push(at.map(f64::to_bits)));
+            for st in stacks {
+                if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
+                    throw(stack);
+                }
             }
-        };
-        for st in create_engine::deployer::discarded(&dp, Vec::new()) {
-            if let Some(stack) = deployer::item_stack(&st, stacks::known_stack) {
+            for stack in overflow {
                 throw(stack);
             }
         }
-        for stack in overflow {
-            throw(stack);
-        }
-        return;
-    }
-    if block == super::states::key(Block::Basin) {
-        for (item, count) in spoutput::overflow_items(event.entity.nbt()) {
-            if let Some(stack) = stacks::known_stack(&item, u32::from(count)) {
-                // Without a random the stack still pops, at the basin's middle.
-                let at = match level.with_random(|r| std::array::from_fn(|_| r.next_double())) {
-                    Some(draws) => create_engine::basin::pop_resource_position(pos, draws),
-                    None => pos.map(|v| f64::from(v) + 0.5),
-                };
-                let _ = event.effects.spawn_item(stack, at, None);
+        Some(Spill::Basin) => {
+            for (item, count) in spoutput::overflow_items(event.entity.nbt()) {
+                if let Some(stack) = stacks::known_stack(&item, u32::from(count)) {
+                    // Without a random the stack still pops, at the basin's middle.
+                    let at = match level.with_random(|r| std::array::from_fn(|_| r.next_double())) {
+                        Some(draws) => create_engine::basin::pop_resource_position(pos, draws),
+                        None => pos.map(|v| f64::from(v) + 0.5),
+                    };
+                    let _ = event.effects.spawn_item(stack, at, None);
+                }
             }
         }
-        return;
-    }
-    if block != super::states::key(Block::CrushingWheelController)
-        && block != super::states::key(Block::MechanicalSaw)
-    {
-        return;
-    }
-    // The engine let go of it at the block change, earlier in this same write.
-    let slots = removed_inventory(dim, pos)
-        .unwrap_or_else(|| vec![None; create_engine::processing::INVENTORY_SLOTS]);
-    for slot in slots {
-        let _ = event
-            .effects
-            .drop_slot(slot.and_then(|(item, n)| stacks::known_stack(&item, u32::from(n))));
+        Some(Spill::Slots(slots)) => {
+            for slot in slots {
+                let _ = event
+                    .effects
+                    .drop_slot(slot.and_then(|(item, n)| stacks::known_stack(&item, u32::from(n))));
+            }
+        }
+        None => {}
     }
 }
 
@@ -405,7 +433,7 @@ impl Subsystem for Processing {
         host: &mut dyn ServerHost,
         event: &mut super::subsystem::Placed,
     ) -> crate::platform::Flow {
-        if event.cancelled || event.state.block() != super::states::key(Block::Deployer) {
+        if event.cancelled || !super::states::acts_as(event.state, Block::Deployer) {
             return crate::platform::Flow::Continue;
         }
         let Some(placer) = event.placer else {
@@ -1426,6 +1454,114 @@ mod tests {
     const PLAYER: u128 = 0xA11CE;
     const FAKE: u128 = create_engine::deployer::FAKE_UUID;
     const POS: [i32; 3] = [0, 64, 0];
+    const ADDON_DEPLOYER: &str = "addon:deployer[axis_along_first=false,facing=down]";
+
+    #[test]
+    fn broken_addon_machines_spill_the_saw_inventory_and_deployer_hand() {
+        use crate::glue::deployer_clicks::{clear, place};
+        use crate::glue::states;
+
+        isolated_assembly(
+            "glue::processing::tests::broken_addon_machines_spill_the_saw_inventory_and_deployer_hand",
+            || {
+                const SAW: &str = "addon:saw[axis_along_first=false,facing=up,flipped=false]";
+                let extra = [
+                    (
+                        "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
+                        0,
+                    ),
+                    (SAW, 0),
+                    (ADDON_DEPLOYER, 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:saw", Block::MechanicalSaw).unwrap();
+                    states::add_alias(registrar, "addon:deployer", Block::Deployer).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let hand = [3, 64, 0];
+                    place(&mut server, POS, SAW);
+                    place(&mut server, hand, ADDON_DEPLOYER);
+                    with_world(|world| {
+                        let dim = &mut world.dims[0];
+                        let saw = dim.saws.entry(POS).or_default();
+                        assert_eq!(saw.insert(0, "minecraft:oak_log", &[], true), 1);
+                        dim.deployers.get_mut(&hand).unwrap().held =
+                            Some(("minecraft:coal".to_owned(), 3));
+                    })
+                    .unwrap();
+                    clear(&mut server, POS);
+                    clear(&mut server, hand);
+                    let Some(Spill::Slots(slots)) = machine_spill(server.state(SAW), Some(0), POS)
+                    else {
+                        panic!("missing saw drops");
+                    };
+                    assert_eq!(slots[0], Some(("minecraft:oak_log".to_owned(), 1)));
+                    let Some(Spill::Throw { stacks, .. }) =
+                        machine_spill(server.state(ADDON_DEPLOYER), Some(0), hand)
+                    else {
+                        panic!("missing deployer drops");
+                    };
+                    assert_eq!(stacks.len(), 1);
+                    assert_eq!(
+                        (stacks[0].item.as_str(), stacks[0].count),
+                        ("minecraft:coal", 3)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_deployer_has_output_only_overflow_and_keeps_its_placer() {
+        use crate::glue::states;
+        use crate::glue::subsystem::Placed;
+        use crate::glue::trains::test_server::DEPLOYER;
+        use crate::platform::{BlockPos, prelude::PlayersHost as _};
+
+        isolated_assembly(
+            "glue::processing::tests::an_addon_deployer_has_output_only_overflow_and_keeps_its_placer",
+            || {
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[(ADDON_DEPLOYER, 0)], |registrar| {
+                        states::add_alias(registrar, "addon:deployer", Block::Deployer).unwrap();
+                    });
+                let registered = crate::platform::__private::parts_installation::block_container(
+                    "addon:deployer",
+                )
+                .expect("the alias deployer overflow");
+                assert_eq!(registered.slots, deployer::OVERFLOW_SLOTS);
+                assert!(registered.inputs.is_empty());
+                assert_eq!(
+                    registered.outputs,
+                    (0..deployer::OVERFLOW_SLOTS).collect::<Vec<_>>()
+                );
+                crate::glue::world::with_test_world(world, || {
+                    server.join(PLAYER);
+                    server.act(PLAYER, None);
+                    crate::glue::world::note_level(server.level().level, 0);
+                    for (pos, name) in [(POS, DEPLOYER), ([3, 64, 0], ADDON_DEPLOYER)] {
+                        let state = server.state(name);
+                        let [x, y, z] = pos;
+                        let mut event = Placed {
+                            placer: Some(server.player(PLAYER).unwrap().entity()),
+                            pos: BlockPos { x, y, z },
+                            state,
+                            cancelled: false,
+                        };
+                        let _ = Processing.entity_place(&mut server, &mut event);
+                        let flags = crate::glue::server::update_all();
+                        assert!(server.level().set_state(pos, state, flags));
+                        Processing.block_changed(0, pos, 0, states::id(state).unwrap(), flags);
+                        assert_eq!(
+                            with_world(|world| world.dims[0].deployers[&pos].owner),
+                            Some(Some(PLAYER)),
+                            "{name}"
+                        );
+                    }
+                });
+            },
+        );
+    }
 
     /// `player` clicks the side of the block at [`POS`] low on the face, off any filter slot.
     fn click_side(
