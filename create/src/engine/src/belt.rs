@@ -1138,6 +1138,22 @@ pub fn processes_below(block: crate::Block) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProcessorSide {
+    Above,
+    Below,
+}
+
+impl ProcessorSide {
+    pub fn position(self, [east, height, south]: [i32; 3]) -> Option<[i32; 3]> {
+        let offset = match self {
+            Self::Above => 2,
+            Self::Below => -1,
+        };
+        Some([east, height.checked_add(offset)?, south])
+    }
+}
+
 /// `BeltProcessingBehaviour.isBlocked`: whether the block `above` a processing space (a belt
 /// segment or a depot), which `collides` says has a collision shape, keeps the machine two above
 /// the space from a stack arriving there. A funnel never does (`AbstractFunnelBlock.isFunnel`).
@@ -3733,5 +3749,20 @@ mod passenger_tests {
         assert!(decode_passengers(&bytes[..11]).is_none());
         let (_, none) = decode_passengers(&bytes[..12]).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn processor_side_position_checks_height_overflow() {
+        assert_eq!(ProcessorSide::Above.position([1, i32::MAX, 2]), None);
+        assert_eq!(ProcessorSide::Above.position([1, i32::MAX - 1, 2]), None);
+        assert_eq!(
+            ProcessorSide::Above.position([1, i32::MAX - 2, 2]),
+            Some([1, i32::MAX, 2])
+        );
+        assert_eq!(ProcessorSide::Below.position([1, i32::MIN, 2]), None);
+        assert_eq!(
+            ProcessorSide::Below.position([1, i32::MIN + 1, 2]),
+            Some([1, i32::MIN, 2])
+        );
     }
 }

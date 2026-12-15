@@ -1,4 +1,4 @@
-//! What another mod's block does to the item on the belt segment or depot below it
+//! What another mod's block does to the item on a belt segment or depot
 //! (`BeltProcessingBehaviour`, `BeltProcessingCallbacks`, `BeltProcessingBehaviour.ProcessingResult`).
 //!
 //! Create's own machines over a belt or depot (the press, the deployer, the spout) are its
@@ -9,7 +9,7 @@
 
 use crate::platform::{ItemStack, LevelRef, ServerHost};
 
-/// What a machine over a belt or depot does with the item below it
+/// What a machine does with an item on a belt or depot
 /// (`BeltProcessingBehaviour.ProcessingResult`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -54,7 +54,7 @@ impl Process {
     }
 }
 
-/// What a processing block is asked: the item on the belt segment or depot two below it.
+/// What a processing block is asked: the item on the belt segment or depot it serves.
 #[non_exhaustive]
 pub struct ProcessingQuery<'a> {
     host: &'a mut dyn ServerHost,
@@ -109,7 +109,7 @@ impl<'a> ProcessingQuery<'a> {
         self.pos
     }
 
-    /// The registered block two above it, whose state and block entity are the machine's.
+    /// The registered block two above or one below the item.
     pub fn block_pos(&self) -> [i32; 3] {
         self.block_pos
     }
@@ -129,7 +129,7 @@ impl<'a> ProcessingQuery<'a> {
 /// What a processing block does with an item.
 pub type ProcessFn = fn(&mut ProcessingQuery<'_>) -> Process;
 
-/// Why [`register_belt_processing`] refused a block.
+/// Why [`register_belt_processing`] or [`register_belt_processing_below`] refused a block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterProcessingError {
@@ -163,16 +163,35 @@ impl std::fmt::Display for RegisterProcessingError {
 
 impl std::error::Error for RegisterProcessingError {}
 
-/// Makes `block` a machine over a belt segment or depot: when an item arrives at the space two
-/// below it, or is held there, `process` is asked, after Create's own machines have had their
-/// turn. Its state changes need no call; registering the same block again replaces its
-/// function. A block that acts as one of Create's is refused, and so is `acts_as` for a block
-/// registered here.
+/// Makes `block` a machine two above a belt segment or depot: when an item arrives at the
+/// space two below it, or is held there, `process` is asked, after Create's own machines have had
+/// their turn (taking priority over [`register_belt_processing_below`]). Its state changes need no
+/// call; registering the same block again replaces both its side (above/below) and callback. A
+/// block that acts as one of Create's is refused, and so is `acts_as` for a block registered here.
 ///
 /// Register on the server, where items move. A block registered on a client too is asked the
 /// same way there, but the client's belt never processes.
 pub fn register_belt_processing(
     block: &str,
+    process: ProcessFn,
+) -> Result<(), RegisterProcessingError> {
+    register(block, create_engine::belt::ProcessorSide::Above, process)
+}
+
+/// Registers a machine directly below a belt or depot. An upper machine takes priority,
+/// even when it passes. A belt asks it only where the belt is horizontal, as Create's belt asks
+/// its machines, so one below a sloped belt is never asked. Re-registering the block replaces both
+/// its position and callback.
+pub fn register_belt_processing_below(
+    block: &str,
+    process: ProcessFn,
+) -> Result<(), RegisterProcessingError> {
+    register(block, create_engine::belt::ProcessorSide::Below, process)
+}
+
+fn register(
+    block: &str,
+    side: create_engine::belt::ProcessorSide,
     process: ProcessFn,
 ) -> Result<(), RegisterProcessingError> {
     use super::kinetics::RegisterPartError;
@@ -189,7 +208,7 @@ pub fn register_belt_processing(
             block: block.to_owned(),
         });
     }
-    crate::glue::processing::addon::register(block, process);
+    crate::glue::processing::addon::register(block, side, process);
     Ok(())
 }
 
@@ -248,6 +267,39 @@ mod tests {
         for reserved in ["create:mechanical_press", "minecraft:hopper"] {
             assert_eq!(
                 register_belt_processing(reserved, give_pass),
+                Err(RegisterProcessingError::ReservedNamespace {
+                    block: reserved.into()
+                }),
+                "{reserved}"
+            );
+        }
+    }
+
+    #[test]
+    fn below_registration_validates_ids_and_reserved_namespaces() {
+        assert_eq!(
+            register_belt_processing_below("mymod:below_energiser", give_pass),
+            Ok(())
+        );
+        for invalid in [
+            "energiser",
+            ":energiser",
+            "mymod:",
+            "MyMod:e",
+            "my mod:e",
+            "a:b:c",
+        ] {
+            assert_eq!(
+                register_belt_processing_below(invalid, give_pass),
+                Err(RegisterProcessingError::InvalidId {
+                    block: invalid.into()
+                }),
+                "{invalid}"
+            );
+        }
+        for reserved in ["create:mechanical_press", "minecraft:hopper"] {
+            assert_eq!(
+                register_belt_processing_below(reserved, give_pass),
                 Err(RegisterProcessingError::ReservedNamespace {
                     block: reserved.into()
                 }),
