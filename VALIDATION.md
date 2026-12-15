@@ -611,6 +611,48 @@ taking both ends kept them joined. The far end not loaded, on the server: 12 cha
 Not tried: a break or wrench refused by another mod or by spawn protection. The chain's break particles as a joined
 conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not drawn.
 
+## Addon API: extra kinetic connections, a forwarder and propagation locations (branch `addon-api-propagation`)
+
+`create::api::kinetics` gains two ways to connect kinetic parts outside the usual shaft and cog rules,
+neither with a second solver. `register_forwarder` passes a shaft through a block with no block entity on
+the axes its callback returns (X, Y, Z order; one intervening block only — no corners, chains of
+forwarders or forwarded cog meshes; the last registration wins and the block cannot also `register_part`
+or `acts_as`). `KineticPart::with_propagation` declares, from a part's usual `register_part` callback, a
+driven partner at a relative offset on a namespaced channel: matched pairs (opposite offsets, reciprocal
+signed ratios) override ordinary transmission between that pair and count the driven part's impact at its
+driven speed, and unmatched declarations leave ordinary connections alone. See `docs/addon-propagation.md`.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `RotationPropagator.getRotationSpeedModifier`: a block entity's custom `propagateRotationTo` modifier wins over the stock rules | Extension modifiers take precedence the same way: a matched propagation pair's ratio first, then a forwarder pair two blocks apart; stock shaft and cog pairs keep the ported stock rules |
+| Axis-aligned shaft to shaft multiplies the two axis modifiers (plain shafts pass speed and sign unchanged; gearbox faces transform it) | Unchanged, including for a gearbox that sees a forwarder face |
+| Cog to cog reverses at −1, large cog to small at −2 and small to large at −0.5, large gear to large gear at ±1 by their relative axis signs | Unchanged for stock pairs; a matched propagation pair uses its declared reciprocal ratios instead |
+| `propagateNewSource` destroys the block on opposing signs, a cycle mismatch past epsilon, overspeed, or a flicker score over 128 | The same solver resolves conflicts and overspeed arriving over a forwarder or propagation link; the forwarder's middle holds no speed, stress or network membership |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `67b8f983` (928 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1677 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the four queued behind it (Dev
+`814d486`; the code files this change touches are identical in the staging tree and on this branch, so the
+change is the same, and the rigs were rerun on the review-fixed code with the same readings): the probe's
+rigs, placed by command and queried for speed, not a visual review. A
+creative motor at 16 RPM through a shaft and the probe's forwarder cross to a shaft reads 16.0 at the far
+shaft. The same motor driving a probe gear whose declared partner three blocks east is geared −5.0/−0.2
+reads 16.0 at the source gear and −80.0 at a shaft on the far gear. The same readings in single player
+and on a dedicated server (console only), every sample from tick 60 to 320, and on the server again at
+tick 10 after a restart with nothing rebuilt.
+
+Not tried in game: driving a propagation pair backwards, a gearbox against a forwarder, and conflicting
+or overspeed links (unit tests cover those cases, including a gearbox behind a forwarder whose source
+chunk loads late and with the forwarder gone, and a gearbox driven through a link reversing its outputs
+per face). `./run.sh fuzz check` wasn't run.
+
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.

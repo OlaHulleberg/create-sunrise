@@ -83,7 +83,8 @@ Start from a shape builder and chain modifiers:
 - Shapes: `KineticPart::shaft(axis)`, `KineticPart::half(face)`, `KineticPart::gearbox(axis)`
 - Modifiers: `.with_cog(Cog::None | Small | Large)`, `.with_rotation(Rotation::Straight | Gearbox | Split(f32) |
   Faces(...))`, `.with_chain(Chain::new(along, positive, negative).with_modifier(m))`, `.generating(rpm, capacity_per_rpm)`,
-  `.with_impact(impact_per_rpm)`
+  `.with_impact(impact_per_rpm)`, `.with_propagation(channel, [x, y, z], ratio)` (a part it drives at an offset; see
+  [extra propagation](addon-propagation.md))
 - Query: `.has_shaft(face)`
 - Limits: non-finite figures count as `0.0`, negative capacity or impact count as `0.0`, and every figure is clamped to
   `±FIGURE_LIMIT` (`1_000_000.0`).
@@ -108,9 +109,8 @@ let it drive Create's through a chain that doesn't reach back (`getConveyedSpeed
   `updateNeighbourShapes` does; not when its chunk loads, as Java reshapes nothing on a load, and not when a contraption
   takes the block (`UPDATE_KNOWN_SHAPE`). A chain saved whole comes back as it was.
 
-Not yet: a block with no block entity that forwards a connection between other blocks (Create Connected's cross
-connector, whose `IConnectionForwardingBlock` is that mod's own hook into Create, not Create's), and links to parts
-beyond the blocks beside a part (`addPropagationLocations`), which no started port needs.
+See [extra propagation and connection forwarding](addon-propagation.md) for links beyond adjacent parts
+(`.with_propagation`) and blocks that forward connections without a block entity (`register_forwarder(r, block, axes)`).
 
 ### Registering and refreshing
 
