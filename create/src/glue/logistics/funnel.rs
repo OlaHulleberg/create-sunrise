@@ -182,11 +182,14 @@ pub fn belt_movement_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
     Some(create_engine::belt::movement_facing(rpm, seg.facing))
 }
 
-/// The facing of a belt that carries items below `pos` (`BeltFunnelBlock.isOnValidBelt`).
-fn belt_facing_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
-    let (_, info) = info_at(lv, [pos[0], pos[1] - 1, pos[2]])?;
+/// `BeltFunnelBlock.isOnValidBelt` accepts subclasses, but only Create's own belt gives
+/// `getShapeForPosition` a facing.
+fn belt_facing_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Option<Dir>> {
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    let (_, info) = info_at(lv, below)?;
     let seg = info.belt?;
-    seg.transports().then_some(seg.facing)
+    let own = states::aliased(lv.block_state(below)?).is_none();
+    seg.transports().then_some(own.then_some(seg.facing))
 }
 
 /// Whether a depot or a weighted ejector is below `pos` (`DepotBehaviour`'s input takes belt
@@ -449,7 +452,6 @@ pub fn tick_funnel_shapes(lv: &mut ServerLevel<'_>) {
         };
         // What carries a belt funnel below: a belt (its facing), a depot, a drain or an upward saw.
         let belt = belt_facing_below(lv, pos)
-            .map(Some)
             .or_else(|| (depot_below(lv, pos) || machine_below(lv, pos)).then_some(None));
         let flag = |b: bool| if b { "true" } else { "false" };
         let (block, shape) = match (f.belt, belt) {

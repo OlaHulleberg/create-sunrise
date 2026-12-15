@@ -91,6 +91,48 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+## Addon API: belts for `acts_as` (branch `addon-api-belt`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:belt` (another mod's block as a subclass of `BeltBlock`), with
+`casing`, `facing`, `part`, `slope` and `waterlogged`. No connector item or casing registry is added: the addon
+supplies its own placement, cut collision shape and loot. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltBlock` and `BeltBlockEntity` use exact block checks in chain discovery (`AllBlocks.BELT`) | The port deliberately accepts a complete opted-in chain, aliases included, so it can move items (beyond a Java subclass) |
+| The passenger outline is the belt's own shape | Resolved through the matching Create state, not the addon's ordinal, so an alias belt keeps its outline |
+| Arm selection and `AssemblyOperatorBlockItem.operatesOn` check the original belt | An alias belt is no arm point and no operator target. A stock connector still builds Create's belt |
+| `BeltFunnelBlock.isOnValidBelt` accepts subclasses; `getShapeForPosition` checks the original belt | A funnel stays valid on an alias belt and takes the perpendicular shape (pushing or pulling) |
+| `BeltTunnelBlock.isValidPositionForPlacement` and `getTunnelState` check the original belt | Tunnel placement on an alias belt is refused and shaping ignores it |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `670dc5b7` (865 glue tests; new: an alias belt forms a powered three-segment chain, keeps its own property, and is neither an arm point nor an assembly operator's target; an alias belt keeps its outline (through the matching Create state, at a different ordinal), supports a funnel with the perpendicular shape, and refuses tunnel placement; the belt state mapping covers every combination) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1641 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its belt acting as Create's, three segments beside Create's own, a creative motor at 64 rpm
+driving each chain south into a depot, all placed by command):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Two iron ingots dropped on each belt's start | Each depot held both in slot 0; the probe's belt ran at speed 64 with its own property kept | The same |
+| Server restarted, nothing rebuilt | Not tried | Both depots kept the ingots, and the probe's belt still ran at 64 |
+
+The review's funnel case, on a cased middle segment with a funnel above it placed by command: in single player the
+funnel stayed an andesite funnel on both rows, `extracting=true` on the probe's belt (the perpendicular shape) and
+`false` on Create's, as the unit test's shapes say; on the dedicated server its block entity was present on the
+alias row after a restart (the console cannot query the state properties). Tunnel placement is an item-use hook and
+slope carrying needs a walking client player, so neither was tried in game; both are covered in code (placement
+refusal shares the shaping's own-belt rule, and the slope checks resolve through the same alias-aware segment
+lookup as the outline) and the funnel, tunnel and outline behaviour by the unit test named above, each mutation of
+which (funnel guard, tunnel guard, outline mapping) fails it.
+
+Not tried in game: slopes and sideways belts, a mixed chain, tunnel placement by item use, carrying a passenger
+up a slope, survival placement with the probe's own connector. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: depots for `acts_as` (branch `addon-api-depot`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:depot` (another mod's block as a subclass of `DepotBlock`), with

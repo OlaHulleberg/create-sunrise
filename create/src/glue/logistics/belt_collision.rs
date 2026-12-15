@@ -41,6 +41,15 @@ pub(super) fn ready(host: &dyn Host) {
     let _ = OUTLINES.set(outlines);
 }
 
+pub(super) fn outline(state: BlockState) -> Option<(BlockState, &'static [[f64; 6]])> {
+    let state = if state.block() == states::key(Block::Belt) {
+        state
+    } else {
+        states::as_create(state)?
+    };
+    Some((state, OUTLINES.get()?.get(&state)?))
+}
+
 pub(super) struct BeltCollision;
 
 #[crate::platform::sunrise_part]
@@ -59,15 +68,15 @@ impl BlockPart for BeltCollision {
         if whole != Some(true) {
             return;
         }
-        let Some(boxes) = OUTLINES.get().and_then(|o| o.get(&event.state)) else {
+        let Some((state, boxes)) = outline(event.state) else {
             return;
         };
         let shape = SHAPES.with_borrow_mut(|cache| {
-            if let Some(shape) = cache.get(&event.state) {
+            if let Some(shape) = cache.get(&state) {
                 return Some(shape.clone());
             }
             let shape = VoxelShape::try_from_boxes(boxes).ok()?;
-            cache.insert(event.state, shape.clone());
+            cache.insert(state, shape.clone());
             Some(shape)
         });
         if let Some(shape) = shape {

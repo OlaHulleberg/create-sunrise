@@ -1921,10 +1921,8 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
     let flat = (e.on_ground(&*host) == Some(true))
         .then(|| belt_support(&*host, level, feet))
         .flatten();
-    let belt_in_feet_cell = flat.is_some_and(|(pos, _)| pos != at)
-        && level
-            .block_state(&*host, at)
-            .is_some_and(|state| state.block() == states::key(create_engine::Block::Belt));
+    let belt_in_feet_cell =
+        flat.is_some_and(|(pos, _)| pos != at) && client_segment(&*host, level, at).is_some();
     let Some((pos, seg)) = player_belt_contact(at, flat, belt_in_feet_cell, || {
         slope_belt_contact(&*host, level, e, at)
     }) else {
@@ -1984,11 +1982,9 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
     }
     let _ = e.set_on_ground(&mut *host, true);
     let at = after.map(|v| v.floor() as i32);
-    let belt_under = [at, [at[0], at[1] - 1, at[2]]].into_iter().any(|p| {
-        level
-            .block_state(&*host, p)
-            .is_some_and(|state| state.block() == states::key(create_engine::Block::Belt))
-    });
+    let belt_under = [at, [at[0], at[1] - 1, at[2]]]
+        .into_iter()
+        .any(|p| client_segment(&*host, level, p).is_some());
     if let Some(past) = carry.past_slope(belt_under) {
         if past.lift != 0.0 {
             let _ = e.set_pos(&mut *host, [after[0], after[1] + past.lift, after[2]]);
