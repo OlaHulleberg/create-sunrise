@@ -1349,13 +1349,13 @@ fn remove_cells(
                 lv.update_signal_neighbors(p);
             }
         }
-        crate::glue::fluids::pipes::cells_taken_under_tanks(
-            lv,
-            cells
-                .iter()
-                .map(|&(p, _)| p)
-                .filter(|p| !refused.contains(p)),
-        );
+        let taken: Vec<[i32; 3]> = cells
+            .iter()
+            .map(|&(p, _)| p)
+            .filter(|p| !refused.contains(p))
+            .collect();
+        crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
+        crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
     }
     refused
 }

@@ -70,12 +70,7 @@ thread_local! {
     /// and cell: the state the first of them replaced, and the one the engine has since the last.
     static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
         std::cell::RefCell::new(std::collections::HashMap::new());
-    /// The chain drives asked for their shape inside the [`write_now`] under way, None without one.
-    static SHAPED: std::cell::RefCell<Option<Shaped>> = const { std::cell::RefCell::new(None) };
 }
-
-/// The drives reshaped during a write, by level and cell.
-type Shaped = Vec<(usize, [i32; 3])>;
 
 /// By level and cell, a write's replaced state and the one the engine has since, None until then.
 type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, Option<u32>)>;
@@ -93,9 +88,7 @@ pub(crate) fn write_now(
     let dim = lv.dim;
     let old = lv.block_state(pos).map_or(0, states::id_or_none);
     let earlier = WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, None)));
-    let outer = SHAPED.replace(Some(Vec::new()));
     let written = write(lv);
-    let shaped = SHAPED.replace(outer).unwrap_or_default();
     let pending = WRITTEN_NOW.with_borrow_mut(|m| {
         let pending = m.get(&(dim, pos)).is_some_and(|(_, has)| has.is_none());
         if pending && !written {
@@ -112,37 +105,7 @@ pub(crate) fn write_now(
         WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, Some(new))));
         with_world(|w| apply_change(w, dim, pos, old, new, false));
     }
-    for (_, at) in shaped.into_iter().filter(|(d, _)| *d == dim) {
-        take_shape(lv, at);
-    }
     written
-}
-
-/// A chain drive at `pos` changes its shape (`ChainDriveBlock.updateShape`) as the game asks it.
-pub(super) fn note_shaped(dim: usize, pos: [i32; 3]) {
-    SHAPED.with_borrow_mut(|s| {
-        if let Some(s) = s
-            && !s.contains(&(dim, pos))
-        {
-            s.push((dim, pos));
-        }
-    });
-}
-
-/// The engine takes the shape the chain drive at `pos` took beside a [`write_now`].
-fn take_shape(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
-    let dim = lv.dim;
-    let new = lv.block(pos);
-    let Some(old) = with_world(|w| w.state_at(dim, pos)).flatten() else {
-        return;
-    };
-    if old == new || with_world(|w| w.block_at(dim, pos)).flatten() != lv.create_block(pos) {
-        return;
-    }
-    WRITTEN_NOW.with_borrow_mut(|m| {
-        m.entry((dim, pos)).or_insert((old, None)).1 = Some(new);
-    });
-    with_world(|w| apply_change(w, dim, pos, old, new, false));
 }
 
 /// Whether a write at `pos` is still without its notice.
@@ -1232,7 +1195,7 @@ fn power_gantry_line(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// The chain drives beside another mod's part that changed take their place in its chain. A
-/// block change has the game ask them itself ([`super::chain_drives`]).
+/// block change shapes them itself ([`super::chain_drives`]).
 fn apply_chain_shapes(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     for (pos, drive) in with_world(|w| w.take_chain_shapes(dim)).unwrap_or_default() {
@@ -1241,9 +1204,7 @@ fn apply_chain_shapes(lv: &mut ServerLevel<'_>) {
             super::chain_drives::with_shape(|s, k, v| s.with(&facts, k, v).ok(), state, drive)
         });
         if let Some(next) = next {
-            write_now(lv, pos, |lv| {
-                lv.set_state(pos, next, super::server::update_all())
-            });
+            lv.set_state(pos, next, super::server::update_all());
         }
     }
 }

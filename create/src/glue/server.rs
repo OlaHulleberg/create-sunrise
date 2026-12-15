@@ -118,9 +118,11 @@ impl<'a> ServerLevel<'a> {
         state: BlockState,
         flags: BlockUpdateFlags,
     ) -> bool {
-        self.level
-            .set_block(&mut *self.host, pos, state, flags)
-            .unwrap_or(false)
+        super::chain_drives::write(self, pos, state, flags, |lv| {
+            lv.level
+                .set_block(&mut *lv.host, pos, state, flags)
+                .unwrap_or(false)
+        })
     }
 
     /// Sets one property of the state at `pos` (`state.setValue(..)` then `setBlock`). False when
@@ -160,11 +162,30 @@ impl<'a> ServerLevel<'a> {
 
     /// `Level.destroyBlock(pos, drops)`.
     pub fn destroy_block(&mut self, pos: [i32; 3], drops: bool) -> bool {
-        matches!(
-            self.level
-                .destroy_block(&mut *self.host, pos, drops, None, None, false),
-            Ok(Some(_))
-        )
+        self.destroy_block_by(pos, drops, None, None, false)
+            .is_some()
+    }
+
+    /// [`Self::destroy_block`] by `breaker` with `tool`: what it leaves, spawned here unless
+    /// `kept`; None when nothing broke.
+    pub fn destroy_block_by(
+        &mut self,
+        pos: [i32; 3],
+        drops: bool,
+        tool: Option<&crate::platform::ItemStack>,
+        breaker: Option<crate::platform::EntityRef>,
+        kept: bool,
+    ) -> Option<Vec<crate::platform::ItemStack>> {
+        let mut left = None;
+        super::chain_drives::destroy(self, pos, |lv| {
+            left = lv
+                .level
+                .destroy_block(&mut *lv.host, pos, drops, tool, breaker, kept)
+                .ok()
+                .flatten();
+            left.is_some()
+        });
+        left
     }
 
     /// One compound a block entity's `write` owns, written as a whole under `key`: the entity

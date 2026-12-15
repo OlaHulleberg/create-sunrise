@@ -106,7 +106,8 @@ bottles and the depot or belt under it. Not tried: gantries, pulleys.
 ## Chain drives placed beside a turning one (branch `fix/chain-drive-join`, #1046), in game on Dev `814d486`
 
 A chain drive or chain gearshift now takes its shape as it is placed (`getStateForPlacement`), and its neighbours take theirs
-inside that `setBlock` (`updateShape`). Before, both were shaped a tick later, after the new drive had looked for its neighbours
+inside that `setBlock` (`updateShape`): asked by the game for a player's or a command's write, and by the mod itself for each write
+of its own, whose neighbours the game asks only after the mod's pass. Before, both were shaped a tick later, after the new drive had looked for its neighbours
 and found no chain; the later change of shape is no reason to look again, in Create either.
 
 2026-12-15, pairs placed by a player's right clicks 0.5, 1, 2 and 3 s apart, upwards, downwards and to both sides. A pair has
@@ -127,16 +128,34 @@ The "now" rows from the chains down were seen in single player and on the server
 fix also: chains of 2 to 10 turn after a restart (both), a schematicannon prints a chain of four that turns, and a chain drive of
 another mod joins Create's in either order and leaves it again (single player).
 
+Set down by a structure, or taken by one, in single player and on the server with a client:
+
+| A carried drive | Before (single player) | Now (both) |
+|---|---|---|
+| Lands beside a running chain: gantry at its shaft's end; bearing broken by command or by hand, or without power; piston at its end or broken as it arrives; pulley at its end or broken; minecart at its assembler; train taken apart | Stands still | Turns |
+| Lands in the gap of a running chain: piston out, back and broken; elevator clicked or broken; a train's pair of drives | It and all after it stand still | All turn |
+| Is put back in the cell it came from: windmill clicked or broken; bearing without power or broken | All turn | All turn |
+| Is taken out of a running chain by a piston, windmill, bearing or elevator | The part after it stops, but the drives beside the hole keep their shape (`middle`) | The part after it stops, and they become `end` and `start` |
+
+A trace (removed) showed the game's later question changing nothing after the mod's own writes.
+
 The same fault was looked for elsewhere, placed by hand 0.15, 0.5, 1.5 and 3 s apart in single player on both builds: gantry
 shafts, cogwheels encased and opened with a wrench, belts and a shaft on their far pulley, fluid tanks and item vaults came out
 right every time, and pipes at 0.15, 0.5 and 1.5 s (at 3 s spilt water pushed the player out of reach).
 
-Checks: the SDK check, format, clippy and tests of the mod and the engine, `tools/create-data`'s tests, and
-`tools/create-fuzz`'s Rust format, clippy and tests. Two new tests place and land a drive beside a turning one; both fail without
-the fix.
+Landed beside their like by a broken bearing in single player, gantry shafts, girders, pipes, chutes, vaults, encased cogwheels, shafts,
+fences, copycat panels, encased girders and scaffolding have the state and speed that commands give them there; a shaft landing at
+a steam engine lands powered and a sliding door lands whole. A fluid tank landing under another
+does not join it; it doesn't on main either, and this is not the same fault (Create's tank sees that it moved and looks again).
 
-Not run: `./run.sh fuzz check` against a running server, and a train or bearing landing a chain drive. Left as it was: a moving
-structure that takes a drive out of a chain does not tell the drives beside it (the neighbour shape update in API_GAPS.md).
+Checks: the SDK check, format, clippy and tests of the mod and the engine, `tools/create-data`'s tests, and
+`tools/create-fuzz`'s Rust format, clippy and tests. Six new tests place, land, break and take drives; the test server now asks the
+neighbours of the mod's own writes as late as the game does, and the landing ones fail without the fix.
+
+After the rebase on `1ccd0e43`: all checks again, and the gantry, bearing, piston, pulley, windmill, elevator and hand-placed cases in
+both, the train on the server.
+
+Not run: `./run.sh fuzz check` against a running server, and belts landing beside a chain.
 
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
