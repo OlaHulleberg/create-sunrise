@@ -52,7 +52,8 @@ API, and remove it once the API has it and the port uses it.
   takes in one tick. It refuses the moves and puts the player back where it last had them, off the train. Nothing tells
   of the refusal and nothing allows more. So the client notes the places it told the server of, knows by one of them
   that it was put back, and goes to the train again by at most 9 blocks a tick (`contact::Trail`). The server only adds a
-  line to its log. An event before the check, with the allowance to set, would close this.
+  line to its log. The server carrying its copy of the player along, or an event
+  before the check with the allowance to set, would close this. sunrise-org/sunrise#5073.
 - **Moving a vehicle on the server without its velocity going back to the player who steers it**: the server takes the
   velocity of a ridden boat or mount from its client's moves, measured from where a structure has carried it to by then,
   and sends it to that client, which takes it up. On a moving structure that is the fall the client had just stopped, and
