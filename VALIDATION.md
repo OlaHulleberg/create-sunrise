@@ -323,9 +323,9 @@ conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not dr
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.
-Engine speed and steam updates are guarded by the existing block entity check, so an unrelated block entity gets
-no display data. This adds no lit burner, whistle extensions, custom fuel rules or new heaters. Checked against
-Create's source at the pin, `b62e837`:
+Engine speed, steam, whistle and burner goggles updates are guarded by the existing block entity check, so an
+unrelated block entity gets no display data. This adds no lit burner, whistle extensions, custom fuel rules or new
+heaters. Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Here |
 |---|---|
@@ -336,8 +336,8 @@ Create's source at the pin, `b62e837`:
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `c3912f1b` (889 glue tests; the machine mapping now covers the engine, whistle and burner, extra properties kept) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1659 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `33e21e0e` (911 glue tests; the machine mapping now covers the engine, whistle and burner, extra properties kept; new: an addon whistle rides attached and brittle as Create's, the horn finds addon whistles in both its checks, an arm refuses an addon burner, and steam and burner display data skip unrelated block entities) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1660 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
@@ -350,8 +350,14 @@ or audible review):
 | The tank's boiler counts | One engine, one whistle, passive heat, on both rows | The same |
 | Server restarted, nothing rebuilt | Not tried | The same counts retained |
 
-Not tried in game: sustained steam production under active heat, audible whistle output, an arm's burner
-interaction, survival placement. `./run.sh fuzz check` wasn't run.
+In the reviewer's play on the pre-fix head: standing still, the addon engine, whistle and burner match Create's
+(sustained power with mixed builds, restarts, placing and mining by hand, fuelling a burner by hand, basin heat and
+comparators; Create's own unchanged). The review fixes after that play (whistle attachment/brittleness on moving
+structures, train horn discovery and pitch for addon whistles, carried addon burner's blaze draw, and the whistle and
+burner goggles display guards) are new code and were not part of that play.
+
+Not tried in game: an arm putting fuel in a burner, the whistle by ear, catching a blaze, bearings, pulleys and
+minecart contraptions, and the post-review fixes above. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
 

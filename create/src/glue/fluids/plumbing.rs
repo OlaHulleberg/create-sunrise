@@ -949,7 +949,7 @@ fn tick_whistles(lv: &mut ServerLevel<'_>) {
         })
         .unwrap_or(false);
         if was != wh.sounding
-            && let Some(entity) = lv.host.block_entity(lv.level, pos)
+            && let Some(entity) = super::shown_entity(lv, pos)
         {
             // `WhistleBlockEntity.tick`'s `powered` on its clients, and since when.
             let v = vec![i32::from(wh.sounding), lv.game_time() as i32];

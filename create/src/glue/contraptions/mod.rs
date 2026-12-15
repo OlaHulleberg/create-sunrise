@@ -924,7 +924,9 @@ pub(crate) fn brittle(
     name: &str,
     props: &impl movement_checks::Properties,
 ) -> bool {
-    movement_checks::brittle(name, props, || in_tag(host, state, "create:brittle"))
+    movement_checks::brittle(class_name(state, name), props, || {
+        in_tag(host, state, "create:brittle")
+    })
 }
 
 /// `state.getDestroySpeed(world, pos) == -1`: a block that can't be broken, so a structure
@@ -1547,16 +1549,17 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
 }
 
 /// The name `BlockMovementChecks`' class rules read for the block of `state` named `name`.
-/// Another mod's harvester, plough or roller is an `AttachedActorBlock`, as
-/// upstream's subclasses are (`instanceof`): it hangs on to the block behind it and pushes
-/// nothing in front. The rules that take Create's block alone (`AllBlocks.MECHANICAL_DRILL.has`
-/// in `isNotSupportiveFallback`) read its own name, so another mod's drill pushes what it faces,
-/// as upstream. Only Create's own roller is exempt (`AllBlocks.MECHANICAL_ROLLER.has`),
-/// so another mod's roller reads as a harvester here.
+/// Another mod's harvester, plough or roller is an `AttachedActorBlock`, and its whistle is a
+/// `WhistleBlock`, as upstream's subclasses are (`instanceof`). The rules that take Create's
+/// block alone (`AllBlocks.MECHANICAL_DRILL.has` in `isNotSupportiveFallback`) read its own
+/// name, so another mod's drill pushes what it faces, as upstream. Only Create's own roller is
+/// exempt (`AllBlocks.MECHANICAL_ROLLER.has`), so another mod's roller reads as a harvester
+/// here.
 pub(crate) fn class_name(state: BlockState, name: &str) -> &str {
     match states::aliased(state) {
         Some(Block::MechanicalHarvester | Block::MechanicalRoller) => "create:mechanical_harvester",
         Some(Block::MechanicalPlough) => "create:mechanical_plough",
+        Some(Block::SteamWhistle) => "create:steam_whistle",
         _ => name,
     }
 }

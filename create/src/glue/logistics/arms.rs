@@ -2688,6 +2688,38 @@ mod hardening_tests {
         );
     }
 
+    #[test]
+    fn only_creates_blaze_burner_is_an_arm_point() {
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::only_creates_blaze_burner_is_an_arm_point",
+            || {
+                let extra = [
+                    ("create:blaze_burner[blaze=smouldering,facing=north]", 0),
+                    ("addon:burner[blaze=smouldering,facing=north]", 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:burner", Block::BlazeBurner).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    for (pos, name, expected) in [
+                        ([0, 64, 0], extra[0].0, Some(Kind::BlazeBurner)),
+                        ([3, 64, 0], extra[1].0, None),
+                    ] {
+                        server.place(pos, name);
+                        assert_eq!(
+                            arm_point(&server.level(), pos).map(|point| point.kind),
+                            expected,
+                            "{name}"
+                        );
+                    }
+                });
+            },
+        );
+    }
+
     fn tag_with(v: Vec<i32>) -> Compound {
         let mut c = Compound::new();
         c.insert("v".into(), Tag::IntArray(v));

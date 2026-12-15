@@ -814,7 +814,7 @@ fn tank_in(data: &Compound) -> Option<Multi> {
 /// smart pipe's filter): none where the block acts as Create's but its block entity is of
 /// another type than the one given to `acts_as`, whose data isn't Create's to write
 /// ([`alias_entity_kept`](super::kinetics::alias_entity_kept)).
-pub(super) fn shown_entity(
+pub(crate) fn shown_entity(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
 ) -> Option<crate::platform::BlockEntityRef> {
@@ -1041,6 +1041,128 @@ mod store_tests {
                         .get(&drawn::DRAIN_ITEM.into())
                         .cloned();
                     assert!(matches!(&left, Some(Tag::List(l)) if l.is_empty()));
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod steam_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::BlockEntityTypeKey;
+    use std::sync::OnceLock;
+
+    static KINDS: OnceLock<[BlockEntityTypeKey; 2]> = OnceLock::new();
+
+    fn register(registrar: &mut dyn Registrar) {
+        let names = ["addon:engine", "addon:whistle"];
+        let kinds = ["addon:steam", "addon:other"]
+            .map(|name| registrar.block_entity_type(name).blocks(&names).build());
+        crate::glue::kinetics::attach_to_alias(registrar, &kinds[0]);
+        KINDS.set(kinds).unwrap();
+        for (name, block) in names
+            .into_iter()
+            .zip([Block::SteamEngine, Block::SteamWhistle])
+        {
+            crate::glue::states::add_alias(registrar, name, block).unwrap();
+        }
+    }
+
+    #[test]
+    fn unrelated_steam_block_entities_receive_no_display_data() {
+        isolated_assembly(
+            "glue::fluids::steam_tests::unrelated_steam_block_entities_receive_no_display_data",
+            || {
+                let extra = [
+                    ("create:powered_shaft[axis=z,waterlogged=false]", 0),
+                    (
+                        "create:steam_engine[face=floor,facing=north,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "create:steam_whistle[facing=north,powered=false,size=medium,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                    ("addon:engine[face=floor,facing=north,waterlogged=false]", 0),
+                    (
+                        "addon:whistle[facing=north,powered=false,size=medium,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                ];
+                let (mut server, mut world) = TestServer::with_extra_states(&[], &extra, register);
+                let [steam, other] = *KINDS.get().unwrap();
+                let engine_pos = [0, 64, 0];
+                let shaft_pos = [0, 66, 0];
+                let whistle_pos = [4, 64, 0];
+                let steam_target = [8, 64, 0];
+                world.dims[0].shaft_engine.insert(steam_target, engine_pos);
+                world.dims[0].plumbing.whistles.insert(
+                    whistle_pos,
+                    create_engine::plumbing::Whistle {
+                        pitch: 0,
+                        sounding: true,
+                        replay_in: 0,
+                    },
+                );
+                world.dims[0].plumbing.whistling.push(whistle_pos);
+
+                with_test_world(world, || {
+                    engine::reset();
+                    server.place(shaft_pos, extra[0].0);
+                    for (pos, name) in [
+                        (engine_pos, extra[3].0),
+                        (whistle_pos, extra[4].0),
+                        (steam_target, extra[3].0),
+                    ] {
+                        server.place(pos, name);
+                        server.set_entity_kind(pos, other);
+                        server.entity_data.insert(pos, Compound::new());
+                    }
+
+                    engine::shaft_speed_changed(&mut server.level(), shaft_pos, 32.0);
+                    let engine_id = server.level().block(engine_pos);
+                    engine::changed(0, engine_pos, engine_id);
+                    engine::tick(&mut server.level());
+                    plumbing::tick(&mut server.level());
+
+                    for pos in [engine_pos, whistle_pos, steam_target] {
+                        assert!(server.entity_data[&pos].is_empty(), "{pos:?}");
+                    }
+
+                    engine::reset();
+                    for pos in [engine_pos, whistle_pos, steam_target] {
+                        server.set_entity_kind(pos, steam);
+                    }
+                    with_world(|w| {
+                        w.dims[0].plumbing.whistles.insert(
+                            whistle_pos,
+                            create_engine::plumbing::Whistle {
+                                pitch: 0,
+                                sounding: true,
+                                replay_in: 0,
+                            },
+                        );
+                        w.dims[0].plumbing.whistling.push(whistle_pos);
+                    });
+
+                    engine::shaft_speed_changed(&mut server.level(), shaft_pos, 32.0);
+                    assert_eq!(engine::shown_speed(&server.entity_data[&engine_pos]), 32.0);
+                    server.entity_data.insert(engine_pos, Compound::new());
+                    engine::changed(0, engine_pos, engine_id);
+                    engine::tick(&mut server.level());
+                    plumbing::tick(&mut server.level());
+
+                    assert!(
+                        server.entity_data[&engine_pos].contains_key(&engine::ENGINE_SPEED.into())
+                    );
+                    assert!(server.entity_data[&steam_target].contains_key(&engine::STEAM.into()));
+                    assert!(
+                        server.entity_data[&whistle_pos].contains_key(&plumbing::WHISTLE.into())
+                    );
+                    engine::reset();
                 });
             },
         );
