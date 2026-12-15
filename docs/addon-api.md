@@ -313,10 +313,11 @@ What `acts_as` gives your block automatically:
 | `create:fluid_valve` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `axis_along_first` (`true`, `false`), `enabled` (`true`, `false`), `waterlogged` (`true`, `false`) |
 | `create:spout`, `create:item_drain` | none |
 | `create:hose_pulley` | `facing` (`north`, `south`, `west`, `east`) |
+| `create:depot` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `open` (`true`, `false`) |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
-but keep none in an inventory of their own. The deployer, the saw, the depot and tanks come in later families.
+but keep none in an inventory of their own. The deployer, the saw and tanks come in later families.
 
 ### Contracts and constraints
 
@@ -327,6 +328,12 @@ but keep none in an inventory of their own. The deployer, the saw, the depot and
   `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
   (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
+- **Depot (from `6.0.11-0.2.2`):** `acts_as` registers the standard depot inventory for your block. Don't register a
+  second container or use `Items` for other data. Only the held slot accepts input; the eight processing outputs can
+  be extracted. Create draws the held and output items, so leave them out of your model. An arm doesn't select your
+  depot, and placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
+  `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class. Beyond a Java subclass, your
+  depot also reads on display links and can be clicked while riding a contraption.
 - **Where Create asks for its own block:** as for a subclass upstream, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than

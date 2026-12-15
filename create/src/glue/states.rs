@@ -357,6 +357,7 @@ pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), 
         return Err(AliasRefusal::Already(a.block));
     }
     let key = r.block_key(name);
+    super::logistics::register_alias_container(r, key, block);
     let parts = BLOCK_PARTS.lock().unwrap_or_else(|e| e.into_inner());
     for (_, kind, part) in parts.iter().filter(|(b, _, _)| *b == block) {
         r.attach_block_part(key, kind, Arc::clone(part));
@@ -1450,7 +1451,10 @@ pub(in crate::glue) mod tests {
         // This game has Create's states but not its kinetic block entity type: a block may act
         // as each of these, so the type is what's missing.
         let named = FLUID_BLOCKS.map(|(_, name, _)| name);
-        for name in ["shaft", "mechanical_press"].into_iter().chain(named) {
+        for name in ["shaft", "mechanical_press", "depot"]
+            .into_iter()
+            .chain(named)
+        {
             let create = format!("create:{name}");
             assert_eq!(
                 acts("mymod:copper_block", &create),

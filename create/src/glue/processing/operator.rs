@@ -38,20 +38,24 @@ pub(super) fn register(r: &mut dyn Registrar) {
 }
 
 /// `operatesOn`: a horizontal belt, a basin, a depot or a weighted ejector.
-fn operates_on((block, info): (Block, StateInfo)) -> bool {
+fn operates_on(
+    (block, info): (Block, StateInfo),
+    state: impl FnOnce() -> Option<BlockState>,
+) -> bool {
     match block {
         Block::Belt => info.belt.is_some_and(|s| s.slope == Slope::Horizontal),
-        Block::Basin | Block::Depot | Block::WeightedEjector => true,
+        Block::Depot => state().is_some_and(|state| states::aliased(state).is_none()),
+        Block::Basin | Block::WeightedEjector => true,
         _ => false,
     }
 }
 
 /// `place`'s test: the block placed on (behind the clicked face of the spot the item would go)
 /// when it is clicked from above and operated on, and so the spot two above it.
-/// `info_at` reads Create's blocks, `replaceable` whether a spot can be replaced.
+/// `operates_at` checks the support, `replaceable` whether a spot can be replaced.
 fn moved_spot(
     event: &UseOnEvent<'_>,
-    info_at: impl Fn([i32; 3]) -> Option<(Block, StateInfo)>,
+    operates_at: impl Fn([i32; 3]) -> bool,
     replaceable: impl Fn([i32; 3]) -> bool,
 ) -> Option<[i32; 3]> {
     if event.face != [0, 1, 0] {
@@ -65,9 +69,7 @@ fn moved_spot(
     } else {
         p
     };
-    info_at(on)
-        .filter(|i| operates_on(*i))
-        .map(|_| [on[0], on[1] + 2, on[2]])
+    operates_at(on).then(|| [on[0], on[1] + 2, on[2]])
 }
 
 struct OperatorItem;
@@ -88,9 +90,14 @@ fn predict(host: &mut dyn ClientHost, event: &UseOnEvent<'_>) -> Option<Interact
     let level = host.level(host.dimension())?;
     let facts = host.block_states();
     let state_at = |p: [i32; 3]| level.block_state(&*host, p);
-    let info_at = |p: [i32; 3]| super::super::client_state(&*host, state_at(p)?);
+    let operates_at = |pos| {
+        state_at(pos).is_some_and(|state| {
+            super::super::client_state(&*host, state)
+                .is_some_and(|info| operates_on(info, || Some(state)))
+        })
+    };
     let replaceable = |p: [i32; 3]| state_at(p).is_some_and(|s| facts.replaceable(s) == Some(true));
-    let up = moved_spot(event, info_at, replaceable)?;
+    let up = moved_spot(event, operates_at, replaceable)?;
     Some(if replaceable(up) {
         InteractionResult::Success
     } else {
@@ -102,7 +109,11 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     let player = host.player(event.player)?;
     let dimension = player.dimension(&*host)?.to_string();
     let mut lv = ServerLevel::new(host, &dimension)?;
-    let up = moved_spot(event, |p| lv.info(p), |p| lv.free(p))?;
+    let operates_at = |pos| {
+        lv.info(pos)
+            .is_some_and(|info| operates_on(info, || lv.block_state(pos)))
+    };
+    let up = moved_spot(event, operates_at, |p| lv.free(p))?;
     // `if (level.getBlockState(placedOnPos.above(2)).canBeReplaced()) .. else return FAIL`.
     if !lv.free(up) {
         return Some(InteractionResult::Fail);
@@ -165,4 +176,78 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
     }
     lv.place_sound(up);
     Some(InteractionResult::Success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::operates_on;
+    use crate::glue::logistics::{arms, direct_input_at, insert_into_from};
+    use crate::glue::server::update_all;
+    use crate::glue::states;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::Block;
+    use create_engine::belt::Item;
+    use create_engine::depot;
+    use create_engine::kinetics::Dir;
+
+    #[test]
+    fn a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target() {
+        isolated_assembly(
+            "glue::processing::operator::tests::a_depot_alias_takes_belt_input_but_is_not_an_operator_or_arm_target",
+            || {
+                let extra = [("create:depot", 0), ("addon:depot[polished=true]", 0)];
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &extra,
+                    &["minecraft:iron_ingot"],
+                    |registrar| {
+                        states::add_alias(registrar, "addon:depot", Block::Depot).unwrap();
+                    },
+                );
+                with_test_world(world, || {
+                    let registered =
+                        crate::platform::__private::parts_installation::block_container(
+                            "addon:depot",
+                        )
+                        .expect("the alias depot container");
+                    assert_eq!(registered.slots, depot::SLOTS);
+                    assert_eq!(registered.inputs, vec![0]);
+                    let item = Item::new("minecraft:iron_ingot", 2, 0, true);
+                    for (index, (name, _)) in extra.into_iter().enumerate() {
+                        let pos = [index as i32 * 3, 64, 0];
+                        let state = server.state(name);
+                        assert!(server.level().set_state(pos, state, update_all()));
+                        server.container(pos, name, depot::SLOTS);
+                        let own = index == 0;
+                        {
+                            let mut level = server.level();
+                            assert_eq!(operates_on(level.info(pos).unwrap(), || Some(state)), own);
+                            assert_eq!(arms::arm_point(&level, pos).is_some(), own);
+                            assert!(direct_input_at(&level, pos));
+                            assert_eq!(
+                                crate::glue::logistics::handle_insertion(
+                                    &mut level,
+                                    pos,
+                                    Dir::East,
+                                    &item,
+                                    true,
+                                    true
+                                ),
+                                Some(0),
+                                "{name} empty"
+                            );
+                        }
+                        let stack = server.stack("minecraft:iron_ingot", 2);
+                        server.put_slot(pos, 0, Some(stack));
+                        let mut level = server.level();
+                        assert_eq!(
+                            insert_into_from(&mut level, pos, Dir::East, &item, true),
+                            Some(2),
+                            "{name} full"
+                        );
+                    }
+                });
+            },
+        );
+    }
 }

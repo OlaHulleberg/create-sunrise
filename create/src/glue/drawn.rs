@@ -25,6 +25,9 @@ pub(crate) fn publish(lv: &mut ServerLevel<'_>, pos: [i32; 3], contents: Tag) {
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
+    if super::states::any_alias() && !super::kinetics::alias_entity_kept(lv, pos, Some(entity)) {
+        return;
+    }
     let Some(data) = entity.data(&*lv.host) else {
         return;
     };
