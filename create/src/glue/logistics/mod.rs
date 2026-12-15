@@ -697,6 +697,27 @@ fn show_filter_id(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
 }
 
 impl Subsystem for Entities {
+    fn world_closed(&self) {
+        chute::forget();
+    }
+
+    fn block_changed(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        old: u32,
+        new: u32,
+        _: crate::platform::BlockUpdateFlags,
+    ) {
+        if old != new {
+            chute::forget_at(dim, pos);
+        }
+    }
+
+    fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
+        chute::forget_column(dim, chunk);
+    }
+
     /// Arms and ejectors move their own parts every frame, sliding stacks and belts' items
     /// move (`client::animated`).
     fn animated(

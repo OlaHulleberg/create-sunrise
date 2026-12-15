@@ -9,10 +9,14 @@ use super::items;
 use super::{info_at, mark_touched};
 use crate::glue::items::filters;
 use crate::glue::owned::OwnedStack as _;
-use crate::platform::{BlockClick, BlockPos, Direction, HostBlockStates, ItemStack, Tag};
+use crate::platform::{
+    BlockClick, BlockEntityRef, BlockPos, Direction, HostBlockStates, ItemStack, Tag,
+};
 use create_engine::Block;
 use create_engine::board::{self, FilterClick};
 use create_engine::kinetics::Dir;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// The container above the chute at `pos` tells it when its contents change
 /// (`watch_contents`); true when the watch holds. Repeating it is harmless, and a chute whose
@@ -450,6 +454,8 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
     // The chutes whose stack moved, and those next to them it may have moved into: their
     // windows show it again (`show_chute_item`).
     let mut shown: Vec<[i32; 3]> = Vec::new();
+    // How fast each chute that ticked with a stack moves it (up: positive).
+    let mut motions: HashMap<[i32; 3], f32> = HashMap::new();
     // `Level.blockEntityTickers`: each chute ticks at its own turn, so a stack a chute hands
     // down during its turn moves on in the same level tick when the chute below is registered
     // after it, and waits a tick when it is registered before it.
@@ -476,6 +482,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let motion = chute_motion(lv, pos);
+        motions.insert(pos, motion);
         if motion > 0.0 {
             let next = rise(lv, pos, position, motion, stack, active);
             with_world(|w| match next {
@@ -612,7 +619,7 @@ pub fn tick_chutes(lv: &mut ServerLevel<'_>) {
     shown.sort();
     shown.dedup();
     for pos in shown {
-        show_chute_item(lv, pos);
+        show_chute_item(lv, pos, motions.get(&pos).copied());
     }
 }
 
@@ -623,9 +630,31 @@ pub const CHUTE_ITEM: &str = "ChuteItem";
 pub const CHUTE_POSITION: &str = "ChutePosition";
 pub const CHUTE_MOTION: &str = "ChuteMotion";
 
+thread_local! {
+    /// The block entity of each vertical chute without a window known to tell its clients no
+    /// item: a stack that waits or falls in one is not read again each tick.
+    static QUIET: RefCell<HashMap<(usize, [i32; 3]), BlockEntityRef>> = RefCell::new(HashMap::new());
+}
+
+/// The world closed.
+pub(super) fn forget() {
+    QUIET.with_borrow_mut(HashMap::clear);
+}
+
+/// The block at `pos` of level `dim` changed.
+pub(super) fn forget_at(dim: usize, pos: [i32; 3]) {
+    QUIET.with_borrow_mut(|q| q.remove(&(dim, pos)));
+}
+
+/// Column `chunk` of level `dim` left.
+pub(super) fn forget_column(dim: usize, chunk: [i32; 2]) {
+    QUIET.with_borrow_mut(|q| q.retain(|(d, p), _| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk));
+}
+
 /// Tells the clients of the vertical chute at `pos` what it shows of what it holds
-/// (`create_engine::chute::shows_item`) and where (`CHUTE_ITEM`), when that changed.
-fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+/// (`create_engine::chute::shows_item`) and where (`CHUTE_ITEM`), when that changed. `motion`: how
+/// fast it moved its stack this tick, when it ticked with one.
+fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>) {
     if chute_facing(lv, pos) != Some(Dir::Down) {
         return;
     }
@@ -637,31 +666,49 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let position = moving.unwrap_or(0.5);
     let smart = block == Block::SmartChute;
     let window = !smart && chute_shape(lv, pos) == Some(create_engine::chute::Shape::Window);
-    let pull = if smart || window || position > 0.5 {
+    // Below a plain chute's middle a stack shows while fans pull it up from below, which only
+    // happens with no fan under the chute: nothing pushes it down then, so it rises.
+    let may_show = window
+        || if smart {
+            position <= 0.0
+        } else {
+            position <= 0.5 && motion.is_none_or(|m| m > 0.0)
+        };
+    let stack = if may_show { chute_stack(lv, pos) } else { None };
+    let pull = if smart || window || stack.is_none() {
         0.0
     } else {
         bottom_pull(lv, pos)
     };
-    let stack = chute_stack(lv, pos)
-        .filter(|_| create_engine::chute::shows_item(smart, window, pull, position));
+    let stack = stack.filter(|_| create_engine::chute::shows_item(smart, window, pull, position));
+    let Some(e) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    if !window && stack.is_none() && QUIET.with_borrow(|q| q.get(&(dim, pos)) == Some(&e)) {
+        return;
+    }
     let id = stack
         .as_ref()
         .map(|s| items::key_of(&*lv.host, s))
         .unwrap_or_default();
     let motion = if moving.is_some() && stack.is_some() {
-        chute_motion(lv, pos)
+        motion.unwrap_or_else(|| chute_motion(lv, pos))
     } else {
         0.0
     };
-    let Some(e) = lv.host.block_entity(lv.level, pos) else {
-        return;
-    };
     let data = e.data(&*lv.host).unwrap_or_default();
-    if id.is_empty() && !window {
-        // Nothing to show, and a chute that never shows anything is told nothing.
-        match data.get(&CHUTE_ITEM.into()) {
-            Some(Tag::String(s)) if !s.to_string_lossy().is_empty() => {}
-            _ => return,
+    let told = matches!(data.get(&CHUTE_ITEM.into()), Some(Tag::String(s)) if !s.to_string_lossy().is_empty());
+    if !window {
+        QUIET.with_borrow_mut(|q| {
+            if id.is_empty() {
+                q.insert((dim, pos), e);
+            } else {
+                q.remove(&(dim, pos));
+            }
+        });
+        if id.is_empty() && !told {
+            // Nothing to show, and a chute that never shows anything is told nothing.
+            return;
         }
     }
     let same = matches!(data.get(&CHUTE_ITEM.into()), Some(Tag::String(s)) if s.to_string_lossy() == id)
@@ -961,5 +1008,66 @@ pub fn tick_vaults(lv: &mut ServerLevel<'_>) {
         if matches!(info_at(lv, pos), Some((Block::ItemVault, _))) {
             super::super::connection_group(lv, pos, controller);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::deployer_clicks::{POS, run};
+    use crate::glue::trains::test_server::TestServer;
+
+    const PLAIN: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
+    const WINDOW: &str = "create:chute[facing=down,shape=window,waterlogged=false]";
+    const SMART: &str = "create:smart_chute[powered=false]";
+
+    fn at(dx: i32) -> [i32; 3] {
+        [POS[0] + dx, POS[1], POS[2]]
+    }
+
+    fn shown(s: &TestServer, pos: [i32; 3]) -> Option<String> {
+        match s.entity_data.get(&pos)?.get(&CHUTE_ITEM.into())? {
+            Tag::String(id) => Some(id.to_string_lossy().to_string()),
+            _ => None,
+        }
+    }
+
+    fn put(s: &mut TestServer, dx: i32, position: f32) {
+        with_world(|w| w.set_chute_position(0, at(dx), position));
+        show_chute_item(&mut s.level(), at(dx), None);
+    }
+
+    /// `ChuteRenderer` and `SmartChuteRenderer`: a stack is shown through a window, under a smart
+    /// chute, and below the middle of a plain one only while fans pull it up from below.
+    #[test]
+    fn a_chute_tells_its_clients_the_stack_create_draws() {
+        run(
+            "glue::logistics::chute::tests::a_chute_tells_its_clients_the_stack_create_draws",
+            &[(PLAIN, 0), (WINDOW, 1), (SMART, 0)],
+            &["minecraft:dirt"],
+            |s| {
+                for (dx, name) in [(0, PLAIN), (2, WINDOW), (4, SMART)] {
+                    s.container(at(dx), name, 1);
+                    s.entity_data.insert(at(dx), Default::default());
+                    let dirt = s.stack("minecraft:dirt", 16);
+                    s.put_slot(at(dx), 0, Some(dirt));
+                }
+                for dx in [0, 2, 4] {
+                    put(s, dx, 0.5);
+                }
+                assert_eq!(shown(s, at(0)), None);
+                assert_eq!(shown(s, at(2)).as_deref(), Some("minecraft:dirt"));
+                assert_eq!(shown(s, at(4)), None);
+                put(s, 4, -0.5);
+                assert_eq!(shown(s, at(4)).as_deref(), Some("minecraft:dirt"));
+                put(s, 4, 0.3);
+                assert_eq!(shown(s, at(4)).as_deref(), Some(""));
+                put(s, 4, -0.2);
+                assert_eq!(shown(s, at(4)).as_deref(), Some("minecraft:dirt"));
+                // No fan under the plain chute: nothing below its middle either.
+                put(s, 0, -0.5);
+                assert_eq!(shown(s, at(0)), None);
+            },
+        );
     }
 }
