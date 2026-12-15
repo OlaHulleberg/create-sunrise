@@ -71,7 +71,7 @@ fn read_checker(tag: &Compound) -> basin_operator::Deferral {
 
 /// `MechanicalMixerBlockEntity.write`: `Running` (a boolean) and `Ticks` (`runningTicks`), then
 /// its `basinChecker`'s.
-fn write_mixer(m: &basin::Mixer, out: &mut Compound) {
+pub(super) fn write_mixer(m: &basin::Mixer, out: &mut Compound) {
     out.insert(MIXER_RUNNING.into(), Tag::Byte(i8::from(m.running)));
     out.insert(MIXER_TICKS.into(), Tag::Int(m.running_ticks));
     write_checker(&m.operator, out);

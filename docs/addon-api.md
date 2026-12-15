@@ -486,7 +486,7 @@ for train in create::api::trains::trains().unwrap_or_default() {
 }
 ```
 
-## 6. Machines over a belt or depot (`create::api::processing`)
+## 6. Machines over or under a belt or depot (`create::api::processing`)
 
 For a block that works the item on the belt segment or depot two below it, as Create's press,
 deployer and spout do (`BeltProcessingBehaviour`, `BeltProcessingCallbacks`).
@@ -509,8 +509,13 @@ processing::register_belt_processing("mymod:energiser", energise)?;
 | `Process` (`Pass`, `Hold`, `Remove`, `Convert { held, outputs }`, built with `Process::convert(held, outputs)`) | `BeltProcessingBehaviour.ProcessingResult`; `TransportedResult.convertTo`, `convertToAndLeaveHeld` |
 | `ProcessingQuery` (`item`, `pos`, `block_pos`, `level`, `host`, `host_mut`, `locked`) | what the callbacks are given |
 | `register_belt_processing(block, fn(&mut ProcessingQuery) -> Process)` | the block's `BeltProcessingBehaviour` |
+| `register_belt_processing_below(block, fn(&mut ProcessingQuery) -> Process)` | Addon extension; stock Create checks only above |
 
-- `pos` is the belt segment or depot, and `block_pos` the registered block two above it.
+- `pos` is the belt segment or depot. `block_pos` is the registered block two above it, or one
+  below for `register_belt_processing_below`. Only one machine gets the stack per call. An upper
+  machine takes priority even when it passes. Both positions respect a blocked space above the
+  item on arrival, not while held. A belt asks its machines only where it is horizontal, as Create's
+  does, so a machine below a sloped belt is never asked.
 - `locked` is whether the item is held there being worked (`handleHeldItem`) rather than arriving
   (`handleReceivedItem`).
 - `Pass` lets it move on, `Hold` keeps it in place and `Remove` takes it away (Create's
@@ -534,9 +539,9 @@ processing::register_belt_processing("mymod:energiser", energise)?;
   puts it: refused where a stack put on that segment from above is still within a block, else on from the
   belt's next tick. While it is asked, that belt's own stacks are out of the world for the belt's tick, so
   `ITEMS` finds none there to read or take; a depot's are there.
-- Register on the server. It is asked only while your block stands two above the space; with it
+- Register on the server. It is asked only while your block stands at its registered offset; with it
   gone, a held item on a belt is let go, as Create's belt does.
-- Registering the same block again replaces its function. A block acting as one of Create's
+- Registering the same block again replaces its function and offset. A block acting as one of Create's
   (`create::api::blocks::acts_as`) can't be registered, nor can a registered block act as one.
 
 ---

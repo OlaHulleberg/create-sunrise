@@ -71,20 +71,25 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
     .unwrap_or_default();
     let changed: Vec<_> = SHOWN.with_borrow_mut(|shown| {
         shown.retain(|(d, p), _| *d != dim || now.iter().any(|(q, _)| q == p));
-        let mut changed = Vec::new();
-        for (p, c) in now {
-            let before = shown.get(&(dim, p));
-            if before != Some(&c) && !(before.is_none() && c.is_empty()) {
-                shown.insert((dim, p), c.clone());
-                changed.push((p, c));
-            }
-        }
-        changed
+        now.into_iter()
+            .filter(|(p, c)| shown.get(&(dim, *p)) != Some(c))
+            .collect()
     });
     for (pos, c) in changed {
+        if lv.host.block_entity(lv.level, pos).is_none() {
+            continue;
+        }
+        SHOWN.with_borrow_mut(|shown| shown.insert((dim, pos), c.clone()));
         let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
+        // One seen for the first time may show a stack that left while nothing was noted.
+        if c.is_empty()
+            && let Some(data) = entity.data(&*lv.host)
+            && !matches!(data.get(&DRAIN_ITEM.into()), Some(Tag::List(l)) if !l.is_empty())
+        {
+            continue;
+        }
         let data = Compound::from([(DRAIN_ITEM.into(), Tag::List(c))]);
         let _ = entity.merge_data(&mut *lv.host, data);
     }

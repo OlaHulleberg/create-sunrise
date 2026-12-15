@@ -360,23 +360,21 @@ impl Subsystem for Fluids {
         &self,
         dim: usize,
         pos: [i32; 3],
-        old: u32,
+        _old: u32,
         new: u32,
         _: crate::platform::BlockUpdateFlags,
     ) {
         flows::forget(dim, pos);
-        let block = |id| super::states::state(id).map(BlockState::block);
-        if old != 0 && block(old) != block(new) {
-            SHOWN.with_borrow_mut(|shown| {
-                if !shown.is_empty() {
-                    shown.remove(&(dim, pos, TANK));
-                    shown.remove(&(dim, pos, SPOUT_START));
-                }
-            });
-            drawn::forget(dim, pos);
-        }
         engine::changed(dim, pos, new);
         rims::changed(dim, pos);
+    }
+
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        SHOWN.with_borrow_mut(|shown| {
+            shown.remove(&(dim, pos, TANK));
+            shown.remove(&(dim, pos, SPOUT_START));
+        });
+        drawn::forget(dim, pos);
     }
 
     fn write_entities(&self, lv: &mut ServerLevel<'_>) {
@@ -504,6 +502,20 @@ thread_local! {
     /// and position.
     static SHOWN: RefCell<HashMap<ShownKey, Shown>> =
         RefCell::new(HashMap::new());
+}
+
+/// A block entity put back with `data` shows its clients what that says: a tank that lands and is
+/// no boiler any more shows none.
+pub(in crate::glue) fn landed(dim: usize, pos: [i32; 3], data: &Compound) {
+    for key in [BOILER, SPOUT_START] {
+        if let Some(Tag::IntArray(v)) = data.get(&key.into())
+            && !v.is_empty()
+        {
+            SHOWN.with_borrow_mut(|shown| {
+                shown.insert((dim, pos, key), (v.clone(), Vec::new()));
+            });
+        }
+    }
 }
 
 /// Spouts' and item drains' contents (fluid, amount, capacity, under `TANK`) and boilers'
@@ -1019,8 +1031,7 @@ mod store_tests {
                     drawn::send(&mut server.level());
                     for pos in [spout, drain] {
                         assert!(server.entity_data[&pos].is_empty());
-                        let old = server.level().block(pos);
-                        Fluids.block_changed(0, pos, old, 0, all());
+                        Fluids.entity_gone(0, pos);
                         server.set_entity_kind(pos, store);
                     }
                     send_shown(&mut server.level());
@@ -1044,8 +1055,6 @@ mod store_tests {
                         }
                     }
                     assert!(server.entity_data[&drain].contains_key(&drawn::DRAIN_ITEM.into()));
-                    let old = server.level().block(drain);
-                    Fluids.block_changed(0, drain, old, old, all());
                     with_world(|w| w.dims[0].drains.get_mut(&drain).unwrap().held = None);
                     drawn::send(&mut server.level());
                     let left = server.entity_data[&drain]

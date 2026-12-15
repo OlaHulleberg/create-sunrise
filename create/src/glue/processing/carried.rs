@@ -23,6 +23,7 @@ const COVER: &str = "CrafterCovered";
 const INPUT: &str = "CrafterInput";
 const CRAFTING: &str = "CrafterPhase";
 const GRID: &str = "CrafterGrid";
+const MIXER: &str = "MixerCycle";
 
 pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
     let dim = lv.dim;
@@ -103,6 +104,13 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                         });
                         out.insert(GRID.into(), Tag::List(grid.collect()));
                     }
+                }
+            }
+            Block::MechanicalMixer => {
+                if let Some(m) = d.mixers.get(&pos).filter(|m| m.running) {
+                    let mut c = Compound::new();
+                    super::persist::write_mixer(m, &mut c);
+                    out.insert(MIXER.into(), Tag::Compound(c));
                 }
             }
             _ => {}
@@ -256,6 +264,12 @@ pub(super) fn carry_in(
                     land_crafter(d, pos, c);
                 }
             });
+        }
+        // One still in its cycle goes on with it, or its head would stay down.
+        Block::MechanicalMixer => {
+            if let Some(Tag::Compound(c)) = data.get(&MIXER.into()) {
+                super::persist::load_entity(dim, pos, block, c);
+            }
         }
         _ => {}
     }

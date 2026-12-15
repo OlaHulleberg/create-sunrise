@@ -35,7 +35,33 @@ a deployer and no machine, the item runs back to the start; a funnel that fed th
 puts the item in the chest behind, as Create's does. Without the funnel it drops off the start. The press, the deployer and
 the belt with no machine were tried in single player only.
 
+What presses, fans, saws, deployers and crushing wheels throw on the ground is split by the same helper. A unit test
+covers it for all but the wheels; none of it was played with an outsized stack.
+
 Not tried: an addon's item with a full stack other than 64, two players, belts on moving structures.
+
+## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
+
+2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a
+dedicated server with a joined client. Now: on both, but the signal and the two worlds saved before (a drain's ghost, a
+mixer's head) in single player only.
+
+| Block | Before | Now |
+|---|---|---|
+| A drain whose stack leaves as it lands, client near by or coming back later | The stack stays drawn on it, also after a restart | Nothing is drawn; the stack lies on the ground, once |
+| The same drain in a world saved before | | Clears as the world loads |
+| Mixer in its cycle that lands without its drive | Its head stays down in the basin | Its cycle ends and the head comes up, as in Create; one saved with its head down comes up as the world loads |
+| Tank that lands without its boiler's whistle | Still shown as a boiler in 10 of 30 landings | In none of 17 |
+| Station, signal and observer broken and put back on the same place | No mark on the track | The mark |
+| Frogport put back | No goggles, turned the wrong way | As placed first |
+| Postbox and packager put back | No flag or tray position sent | Sent |
+
+Gauges, portable interfaces, depots, spouts, presses, crafters and basins that landed showed what a newly placed block
+with the same contents shows. A gauge that lands without a drive keeps its dial until it is driven, as in Create. A shop's
+table cloth mined, blown up and broken by `/setblock .. destroy` was placed again and still sold (server).
+
+Not tried: a datapack that puts another drop before the cloth's (a unit test covers it), two players, trains and minecart
+contraptions, the tank saved as a boiler by an older build (it shows as one until its boiler changes).
 
 ## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
 
@@ -680,6 +706,51 @@ Not tried in game: driving a propagation pair backwards, a gearbox against a for
 or overspeed links (unit tests cover those cases, including a gearbox behind a forwarder whose source
 chunk loads late and with the forwarder gone, and a gearbox driven through a link reversing its outputs
 per face). `./run.sh fuzz check` wasn't run.
+
+## Addon API: belt and depot processing from below (branch `addon-api-below-belt`)
+
+`create::api::processing` gains `register_belt_processing_below`, for a machine directly below a belt
+segment or depot — the side stock Create never checks. `block_pos` is then the registered block one below
+the item (two above for `register_belt_processing`, unchanged); only one machine gets the stack per call
+and an upper machine takes priority even when it passes. Both positions respect a blocked space above the
+item on arrival, not while held. Re-registering a block replaces its callback and offset; a block that
+`acts_as` a Create block is refused, and a registered block cannot `acts_as`, as before. See
+`docs/addon-api.md`, §6. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltProcessingBehaviour` "only supports placement location 2 spaces above the belt block" | `register_belt_processing_below` is an extension for the block one below; stock Create has no below check |
+| `ProcessingResult` PASS, HOLD, REMOVE, asked separately on arrival (`handleReceivedItem`) and while held (`handleHeldItem`) | The same outcomes (plus Convert) through one callback for both offsets; `locked` is held, not arriving |
+| `BeltProcessingBehaviour.isBlocked` (a funnel above the space is not blocked), applied by `DepotBehaviour` and the belt inventory only when the item is not locked | The same check at both offsets: a blocked space above the item stops it on arrival, not while held |
+| No machine below competes for the stack | Only one machine gets the stack per call, and an upper machine takes priority even when it passes |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `395eff75` (952 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1683 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`; the code files this change touches are identical there and on this branch, except
+`glue/logistics/depot.rs`, which also carries the queued fan change in its fan save/load hunks — the
+below-belt code in it is the same): the probe's cutter directly below a depot, placed by command and
+summoning two iron ingots onto the depot. The cutter is asked on arrival with `block_pos` at the cutter
+below the depot and holds the ingots; once held it converts both, exactly once, in single player and on
+a dedicated server (console only), the count unchanged from tick 60 to 320; the rigs were rerun after
+the review fix below with the same readings.
+
+In the review it was played with a probe addon, in single player and on a server: a machine below a belt
+and below a depot holds, converts, removes and passes as documented; with a machine above as well the
+lower one was never asked, also when the upper one passed, for Create's press and deployer too. Breaking
+the machine or the belt while an item is held, stopping and resuming the belt, reopening the world and
+unloading the chunk lost and doubled nothing. Two item losses found then — a belt reversed while a
+machine holds an item, and one conversion returning 200 items on a belt — also happen with a machine
+above and in how a belt throws items off its end, and are not from this change.
+
+Not tried in game here: a blocked space above the item (a unit test covers it).
+`./run.sh fuzz check` wasn't run.
 
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 

@@ -472,6 +472,12 @@ impl Subsystem for Packages {
         CHANGES.with_borrow_mut(|c| c.push((dim, pos, o, n, spill)));
     }
 
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        frog_draw::forget(dim, pos);
+        box_draw::forget(dim, pos);
+        CHAINS_SENT.with_borrow_mut(|s| s.remove(&(dim, pos)));
+    }
+
     /// `ChainConveyorBlock.playerWillDestroy`: a creative player breaking a conveyor keeps its
     /// chains from dropping.
     fn break_block(
