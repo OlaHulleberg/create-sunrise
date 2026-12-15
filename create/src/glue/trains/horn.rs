@@ -45,7 +45,7 @@ pub fn driving_tick(host: &mut dyn ClientHost, train: u32) {
     if pressed {
         let left = COOLDOWN.get();
         COOLDOWN.set(left - 1);
-        if left <= 0 && super::client::has_whistle(&*host, train) {
+        if left <= 0 && super::client::has_whistle(train) {
             send(host, train, true);
             COOLDOWN.set(5);
             USED.set(true);
@@ -117,14 +117,15 @@ fn first_whistle(
             super::state_parts(host, super::car_state(*s)?)
         };
         for (o, s) in sorted {
-            let Some((name, props)) =
-                super::car_state(*s).and_then(|st| super::state_parts(host, st))
-            else {
+            let Some(st) = super::car_state(*s) else {
                 continue;
             };
-            if name != "create:steam_whistle" {
+            if !super::super::states::acts_as(st, create_engine::Block::SteamWhistle) {
                 continue;
             }
+            let Some((_, props)) = super::state_parts(host, st) else {
+                continue;
+            };
             let size = props
                 .iter()
                 .find(|(k, _)| k == "size")
@@ -238,4 +239,60 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             h.insert(k, v);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::states;
+    use crate::glue::trains::car_id;
+    use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+
+    #[test]
+    fn first_whistle_finds_create_and_addon_whistles_with_extensions() {
+        isolated_assembly(
+            "glue::trains::horn::tests::first_whistle_finds_create_and_addon_whistles_with_extensions",
+            || {
+                const EXTRA: [(&str, u16); 5] = [
+                    (
+                        "create:steam_whistle[facing=north,powered=false,size=large,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "create:steam_whistle[facing=north,powered=false,size=small,wall=false,waterlogged=false]",
+                        1,
+                    ),
+                    (
+                        "addon:whistle[facing=north,powered=false,size=small,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "addon:whistle[facing=north,powered=false,size=large,wall=false,waterlogged=false]",
+                        1,
+                    ),
+                    ("create:steam_whistle_extension[shape=single]", 0),
+                ];
+                let (s, world) = TestServer::with_extra_states(&[], &EXTRA, |r| {
+                    states::add_alias(r, "addon:whistle", create_engine::Block::SteamWhistle)
+                        .unwrap();
+                });
+                let stone = car_id(s.state(STONE));
+                let create_large = car_id(s.state(EXTRA[0].0));
+                let addon_small = car_id(s.state(EXTRA[2].0));
+                let ext = car_id(s.state(EXTRA[4].0));
+
+                crate::glue::world::with_test_world(world, || {
+                    assert_eq!(first_whistle(&s, &[vec![([0, 0, 0], stone)]]), None);
+                    assert_eq!(
+                        first_whistle(&s, &[vec![([0, 0, 0], create_large)]]),
+                        Some((true, 0))
+                    );
+                    assert_eq!(
+                        first_whistle(&s, &[vec![([0, 0, 0], addon_small), ([0, 1, 0], ext)]]),
+                        Some((false, 11))
+                    );
+                });
+            },
+        );
+    }
 }

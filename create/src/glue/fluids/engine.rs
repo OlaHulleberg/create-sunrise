@@ -34,7 +34,7 @@ pub(super) fn shaft_speed_changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed
         if create_engine::steam::connected_direction(face, f) != d.opposite() {
             continue;
         }
-        let Some(entity) = lv.host.block_entity(lv.level, engine) else {
+        let Some(entity) = super::shown_entity(lv, engine) else {
             continue;
         };
         let data = Compound::from([(ENGINE_SPEED.into(), Tag::Float(speed.to_bits()))]);
@@ -108,7 +108,7 @@ fn send_steam(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for (pos, (direction, efficiency)) in changed {
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let v = vec![i32::from(direction), efficiency as i32];
@@ -141,7 +141,7 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
         let speed = super::super::world::with_world(|w| w.speed(dim, shaft))
             .flatten()
             .unwrap_or(0.0);
-        let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
         let data = Compound::from([(ENGINE_SPEED.into(), Tag::Float(speed.to_bits()))]);

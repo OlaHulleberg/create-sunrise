@@ -305,13 +305,11 @@ pub fn carriage_hit(
 
 /// Whether train `train`, as this client knows it, carries a steam whistle
 /// (`Train.determineHonk` finding one).
-pub fn has_whistle(host: &dyn ClientHost, train: u32) -> bool {
-    let whistle = host.block_key("create:steam_whistle");
+pub fn has_whistle(train: u32) -> bool {
     trains().get(&train).is_some_and(|t| {
-        t.cars
-            .iter()
-            .flatten()
-            .any(|(_, s)| state_of(*s).is_some_and(|st| Some(st.block()) == whistle))
+        t.cars.iter().flatten().any(|(_, s)| {
+            state_of(*s).is_some_and(|st| states::acts_as(st, create_engine::Block::SteamWhistle))
+        })
     })
 }
 
@@ -451,5 +449,58 @@ mod tests {
         assert_eq!(trailing.size, BogeySize::Large);
         assert_eq!(trailing.frame.pivot, [16.5, 64.0, 0.0]);
         assert_eq!(trailing.wheel, -20.0);
+    }
+
+    #[test]
+    fn has_whistle_finds_create_and_addon_whistles() {
+        use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::trains::client::tests::has_whistle_finds_create_and_addon_whistles",
+            || {
+                const EXTRA: [(&str, u16); 2] = [
+                    (
+                        "create:steam_whistle[facing=north,powered=false,size=medium,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                    (
+                        "addon:whistle[facing=north,powered=false,size=medium,wall=false,waterlogged=false]",
+                        0,
+                    ),
+                ];
+                let (s, _world) = TestServer::with_extra_states(&[], &EXTRA, |r| {
+                    states::add_alias(r, "addon:whistle", create_engine::Block::SteamWhistle)
+                        .unwrap();
+                });
+                let stone_id = 1;
+                STATES.with_borrow_mut(|st| st.insert(stone_id, s.state(STONE)));
+                let create_id = states::id(s.state(EXTRA[0].0)).unwrap();
+                let addon_id = states::id(s.state(EXTRA[1].0)).unwrap();
+                let with_block = |id: u32| ClientTrain {
+                    cars: vec![vec![([0, 0, 0], id)]],
+                    ..train(0)
+                };
+                let (t_stone, t_create, t_addon) = (0x1100, 0x1101, 0x1102);
+                {
+                    let mut map = trains();
+                    map.insert(t_stone, with_block(stone_id));
+                    map.insert(t_create, with_block(create_id));
+                    map.insert(t_addon, with_block(addon_id));
+                }
+                let got = (
+                    has_whistle(t_stone),
+                    has_whistle(t_create),
+                    has_whistle(t_addon),
+                );
+                {
+                    let mut map = trains();
+                    map.remove(&t_stone);
+                    map.remove(&t_create);
+                    map.remove(&t_addon);
+                }
+                STATES.with_borrow_mut(|st| st.remove(&stone_id));
+                assert_eq!(got, (false, true, true));
+            },
+        );
     }
 }

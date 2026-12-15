@@ -106,7 +106,7 @@ thread_local! {
 /// Puts each value under its key in the data of the block entity at `pos` (none: takes it
 /// away), which sends it to its clients; nothing when it holds them already.
 pub(super) fn set_shown(lv: &mut ServerLevel<'_>, pos: [i32; 3], values: &[(&str, Option<Tag>)]) {
-    let Some(entity) = lv.entity_at(pos) else {
+    let Some(entity) = crate::glue::fluids::shown_entity(lv, pos) else {
         return;
     };
     let Some(mut data) = entity.data(&*lv.host) else {
@@ -1162,5 +1162,59 @@ mod tests {
         );
         s.tag_block("minecraft:campfires", "mymod:campfire[lit=true]");
         assert_eq!(basin_heat(&s.level(), basin), Heat::None);
+    }
+
+    #[test]
+    fn set_shown_skips_unrelated_block_entity_on_alias_burner() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        use crate::platform::{BlockEntityTypeKey, Registrar};
+        use std::sync::OnceLock;
+
+        static KINDS: OnceLock<[BlockEntityTypeKey; 2]> = OnceLock::new();
+
+        fn register(registrar: &mut dyn Registrar) {
+            let names = ["addon:burner"];
+            let kinds = ["addon:burner_be", "addon:other"]
+                .map(|name| registrar.block_entity_type(name).blocks(&names).build());
+            crate::glue::kinetics::attach_to_alias(registrar, &kinds[0]);
+            KINDS.set(kinds).unwrap();
+            crate::glue::states::add_alias(registrar, "addon:burner", Block::BlazeBurner).unwrap();
+        }
+
+        isolated_assembly(
+            "glue::processing::basin::tests::set_shown_skips_unrelated_block_entity_on_alias_burner",
+            || {
+                let extra = [
+                    ("create:blaze_burner[blaze=smouldering,facing=north]", 0),
+                    ("addon:burner[blaze=smouldering,facing=north]", 0),
+                ];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, register);
+                let [burner, other] = *KINDS.get().unwrap();
+                let pos = [0, 64, 0];
+                with_test_world(world, || {
+                    server.place(pos, extra[1].0);
+                    server.set_entity_kind(pos, other);
+                    server.entity_data.insert(pos, Compound::new());
+                    set_shown(
+                        &mut server.level(),
+                        pos,
+                        &[(GOGGLES_KEY, Some(Tag::Byte(1)))],
+                    );
+                    assert!(server.entity_data[&pos].is_empty());
+
+                    server.set_entity_kind(pos, burner);
+                    set_shown(
+                        &mut server.level(),
+                        pos,
+                        &[(GOGGLES_KEY, Some(Tag::Byte(1)))],
+                    );
+                    assert_eq!(
+                        server.entity_data[&pos].get(&GOGGLES_KEY.into()),
+                        Some(&Tag::Byte(1))
+                    );
+                });
+            },
+        );
     }
 }

@@ -374,6 +374,45 @@ taking both ends kept them joined. The far end not loaded, on the server: 12 cha
 Not tried: a break or wrench refused by another mod or by spawn protection. The chain's break particles as a joined
 conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not drawn.
 
+## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.
+Engine speed, steam, whistle and burner goggles updates are guarded by the existing block entity check, so an
+unrelated block entity gets no display data. This adds no lit burner, whistle extensions, custom fuel rules or new
+heaters. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BoilerData` checks the original engine and whistle blocks | Opted-in engines and whistles participate in boiler evaluation, beyond a Java subclass |
+| `SteamEngineBlock.isShaftValid` requires Create's own shaft | Unchanged: the shaft must still be Create's |
+| The arm's burner interaction requires the original burner | Unchanged: an arm selects only Create's own blaze burner |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `33e21e0e` (911 glue tests; the machine mapping now covers the engine, whistle and burner, extra properties kept; new: an addon whistle rides attached and brittle as Create's, the horn finds addon whistles in both its checks, an arm refuses an addon burner, and steam and burner display data skip unrelated block entities) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1660 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its engine, whistle and burner beside Create's own, on an addon tank column over a
+smouldering burner, the whistle facing into the tank — placed by command, queried block entity data, not a visual
+or audible review):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| The tank's boiler counts | One engine, one whistle, passive heat, on both rows | The same |
+| Server restarted, nothing rebuilt | Not tried | The same counts retained |
+
+In the reviewer's play on the pre-fix head: standing still, the addon engine, whistle and burner match Create's
+(sustained power with mixed builds, restarts, placing and mining by hand, fuelling a burner by hand, basin heat and
+comparators; Create's own unchanged). The review fixes after that play (whistle attachment/brittleness on moving
+structures, train horn discovery and pitch for addon whistles, carried addon burner's blaze draw, and the whistle and
+burner goggles display guards) are new code and were not part of that play.
+
+Not tried in game: an arm putting fuel in a burner, the whistle by ear, catching a blaze, bearings, pulleys and
+minecart contraptions, and the post-review fixes above. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:item_vault` and `create:fluid_tank`. Each vault block gets its
