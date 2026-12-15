@@ -431,7 +431,6 @@ pub(crate) struct Drawn {
     state: crate::platform::BlockState,
     /// What its block entity showed when the structure took it (`Contraption.updateTags`).
     pub(crate) entity: Option<Compound>,
-    block: BlockKey,
     props: Vec<(String, String)>,
     /// The Create block and facts of its state.
     pub(crate) create: Option<(create_engine::Block, create_engine::parts::StateInfo)>,
@@ -456,7 +455,6 @@ pub(crate) fn seam_block(host: &dyn Host, at: [f32; 3]) -> Option<Drawn> {
         at,
         state,
         entity: None,
-        block: state.block(),
         create: None,
         props: Vec::new(),
     })
@@ -494,7 +492,6 @@ pub(crate) fn drawn_blocks(host: &dyn Host, c: &Compound, suffix: &str) -> Vec<D
                 at: o.map(|v| v as f32),
                 state,
                 entity,
-                block: state.block(),
                 create,
                 props: props
                     .into_iter()
@@ -915,7 +912,9 @@ pub(crate) fn draw_blocks(
             draw_block_entity(draw, b.state, entity);
         }
         // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
-        if b.block == states::key(create_engine::Block::BlazeBurner) {
+        if b.create
+            .is_some_and(|(block, _)| block == create_engine::Block::BlazeBurner)
+        {
             let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
             let heat = match prop("blaze") {
                 Some("smouldering") => create_engine::fan::Heat::Smouldering,

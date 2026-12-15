@@ -7641,6 +7641,71 @@ mod tests {
         );
     }
 
+    /// `BlockMovementChecks` for another mod's steam whistle acting as Create's: it is a
+    /// `WhistleBlock` (`instanceof`), so it is brittle, hangs on to its tank (down on the floor,
+    /// its facing on a wall) and pushes nothing.
+    #[test]
+    fn another_mods_whistle_rides_attached_and_brittle_as_create_s() {
+        use crate::glue::contraptions::{brittle_at, found, pushes_nothing_toward};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        const WHISTLES: [(&str, u16); 4] = [
+            (
+                "create:steam_whistle[facing=east,powered=false,size=medium,wall=false,waterlogged=false]",
+                0,
+            ),
+            (
+                "mymod:brass_whistle[facing=east,powered=false,size=medium,wall=false,waterlogged=false]",
+                0,
+            ),
+            (
+                "create:steam_whistle[facing=east,powered=false,size=medium,wall=true,waterlogged=false]",
+                1,
+            ),
+            (
+                "mymod:brass_whistle[facing=east,powered=false,size=medium,wall=true,waterlogged=false]",
+                1,
+            ),
+        ];
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::another_mods_whistle_rides_attached_and_brittle_as_create_s",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &WHISTLES, |r| {
+                    assert_eq!(
+                        crate::glue::states::add_alias(
+                            r,
+                            "mymod:brass_whistle",
+                            Block::SteamWhistle,
+                        ),
+                        Ok(())
+                    );
+                });
+                let at = |n: usize| [n as i32 * 2, 64, 0];
+                for (n, (text, _)) in WHISTLES.iter().enumerate() {
+                    s.place(at(n), text);
+                }
+                with_test_world(world, || {
+                    let lv = s.level();
+                    let all_dirs = Dir::ALL.iter().fold(0u8, |mask, d| mask | d.bit());
+                    for (n, (text, _)) in WHISTLES.iter().enumerate() {
+                        let f = found(&lv, at(n)).unwrap();
+                        let expected_attached = if n < 2 {
+                            Dir::Down.bit()
+                        } else {
+                            Dir::East.bit()
+                        };
+                        assert_eq!(f.attached, expected_attached, "{text}");
+                        assert_eq!(f.unsupportive, all_dirs, "{text}");
+                        assert!(brittle_at(&lv, at(n)), "{text}");
+                        assert!(pushes_nothing_toward(&lv, at(n), Dir::Up), "{text}");
+                    }
+                });
+            },
+        );
+    }
+
     /// Contraption controls turn another mod's actor off by its own block's item
     /// (`canBeDisabledVia`: `new ItemStack(block)`; empty for a block with no item, not
     /// Create's), and take as a filter any item in `create:contraption_controlled`, another

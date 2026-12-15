@@ -57,6 +57,9 @@ const SUPPORTED: &[Block] = &[
     Block::PortableStorageInterface,
     Block::ItemVault,
     Block::FluidTank,
+    Block::SteamEngine,
+    Block::SteamWhistle,
+    Block::BlazeBurner,
 ];
 
 /// Why [`acts_as`] refused a block.

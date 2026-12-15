@@ -1144,7 +1144,38 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 17] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 20] = [
+        (
+            create_engine::Block::SteamEngine,
+            "steam_engine",
+            &[
+                ("face", &["floor", "wall", "ceiling"]),
+                ("facing", &["north", "south", "west", "east"]),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::SteamWhistle,
+            "steam_whistle",
+            &[
+                ("facing", &["north", "south", "west", "east"]),
+                ("powered", BOOL),
+                ("size", &["medium", "small", "large"]),
+                ("wall", BOOL),
+                ("waterlogged", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::BlazeBurner,
+            "blaze_burner",
+            &[
+                (
+                    "blaze",
+                    &["none", "smouldering", "fading", "kindled", "seething"],
+                ),
+                ("facing", &["north", "south", "west", "east"]),
+            ],
+        ),
         (
             create_engine::Block::ItemVault,
             "item_vault",
