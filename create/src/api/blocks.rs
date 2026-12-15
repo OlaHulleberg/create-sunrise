@@ -18,7 +18,7 @@ use create_engine::Block;
 /// Create's blocks another mod's block may act as: the shafts, cogwheels, their encased forms,
 /// gearboxes, clutches and gearshifts, the kinetic machines that keep nothing in an inventory
 /// (the press, mixer, drill, harvester and plough), the fluid pipes, pump and valve, and the
-/// spout, item drain and hose pulley. Others are left for later; [`acts_as`] refuses them.
+/// spout, item drain, hose pulley and depot. Others are left for later; [`acts_as`] refuses them.
 const SUPPORTED: &[Block] = &[
     Block::Shaft,
     Block::Cogwheel,
@@ -46,6 +46,7 @@ const SUPPORTED: &[Block] = &[
     Block::Spout,
     Block::ItemDrain,
     Block::HosePulley,
+    Block::Depot,
 ];
 
 /// Why [`acts_as`] refused a block.
@@ -109,7 +110,8 @@ impl std::error::Error for ActsAsError {}
 /// `kind` must list `block`; the registrar can't check this here. A block whose block entity is
 /// of another type, or which has none, still works (it turns, a pipe carries fluids), but what
 /// Create keeps in its block entity (its kinetic state, a pipe's flows) isn't saved or drawn,
-/// and the game's log warns once for that block.
+/// and the game's log warns once for that block. A depot needs its block entity to hold items.
+/// For a depot this call also registers its nine slots; don't register a second container.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block
 /// entity keeps its kinetic state, draws its turning parts, and the rest. The block gets the
