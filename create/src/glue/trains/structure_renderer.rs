@@ -599,6 +599,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                         per_tick: now.per_tick,
                         backwards: now.backwards,
                         drive: super::controls::driving(train, car),
+                        scheduled: now.scheduled,
                     };
                     (now.range, now.frame.heading, now.frame.pivot, motion)
                 }
@@ -950,6 +951,7 @@ mod tests {
 
     fn standing(frame: Frame) -> Standing {
         Standing {
+            scheduled: false,
             frame,
             range: LocalRange::WHOLE,
             per_tick: [0.0; 3],

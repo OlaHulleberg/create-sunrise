@@ -81,10 +81,11 @@ impl Subsystem for Drawing {
     fn animated(
         &self,
         block: Block,
-        _pos: [i32; 3],
+        pos: [i32; 3],
         entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
         redraws_each_frame(entity.nbt())
+            || carries_movement(pos, entity.nbt())
             || (holds_structure(entity.nbt()) && actor_draw::view(entity.nbt()).is_some())
             || actor_draw::animated(block, entity)
     }
@@ -172,6 +173,16 @@ fn redraws_each_frame(data: &Compound) -> bool {
         Some(TURN) => get_float(c, "Limit").is_some(),
         _ => false,
     }
+}
+
+/// Whether something on the structure drawn at `pos` moved in its last drawing (a door sliding, a
+/// blaze), or this is the first drawing of what `data` now holds.
+fn carries_movement(pos: [i32; 3], data: &Compound) -> bool {
+    let Some(Tag::Compound(c)) = super::super::kinetics::synced(data, KEY) else {
+        return false;
+    };
+    let rev = int(c, "Rev").unwrap_or(0);
+    SHOWN.with_borrow(|s| s.get(&pos).is_none_or(|x| x.rev != rev || x.animated))
 }
 
 /// Whether `data` holds a structure (a key taken away reaches clients as absent:
@@ -740,6 +751,8 @@ struct Shown {
     /// The phases of the spins a kept turning structure (each hand of a clock) was last drawn
     /// with: each turns to `phase + rate * animation_time`.
     spun: Vec<f64>,
+    /// Whether something on it moved in its last drawing.
+    animated: bool,
     /// An elevator's column's floors (`namesList`), and the call and floors its controls were
     /// last set to show (`syncControlDisplays`).
     floors: Vec<create_engine::elevator::Floor>,
@@ -910,7 +923,17 @@ pub(crate) fn draw_blocks(
             animated |= draw_carried(host, draw, anchor, blocks, b, block, entity);
         }
         if !block_hidden(b) {
-            draw.block(b.state);
+            let own = b
+                .create
+                .and_then(|(block, info)| own_phase(b, block, &info));
+            if let Some((axis, phase)) = own {
+                draw.push();
+                draw.rotate_about(super::super::kinetics::axis_vector(axis), phase, [0.5; 3]);
+                draw.block(b.state);
+                draw.pop();
+            } else {
+                draw.block(b.state);
+            }
         }
         if let Some((block, info)) = b.create {
             let actor = actors.filter(|f| f.draws(block));
@@ -936,32 +959,61 @@ pub(crate) fn draw_blocks(
         } else if let Some(entity) = &b.entity {
             draw_block_entity(draw, b.state, entity);
         }
-        // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
-        if b.create
-            .is_some_and(|(block, _)| block == create_engine::Block::BlazeBurner)
-        {
-            let prop = |k: &str| props.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
-            let heat = match prop("blaze") {
-                Some("smouldering") => create_engine::fan::Heat::Smouldering,
-                Some("fading") => create_engine::fan::Heat::Fading,
-                Some("kindled") => create_engine::fan::Heat::Kindled,
-                Some("seething") => create_engine::fan::Heat::Seething,
-                _ => create_engine::fan::Heat::None,
-            };
-            let facing = prop("facing")
-                .and_then(|f| {
-                    create_engine::kinetics::Dir::ALL
-                        .into_iter()
-                        .find(|d| crate::glue::kinetics::dir_name(*d) == f)
-                })
-                .unwrap_or(create_engine::kinetics::Dir::South);
-            let hash = (b.at[0] as i32 * 31 + b.at[1] as i32) * 31 + b.at[2] as i32;
-            crate::glue::processing::burner_draw::draw_moving(draw, heat, facing, hash);
+        if let Some((Block::BlazeBurner, info)) = b.create {
+            animated |= draw_burner(host, draw, actors, blocks, b, &info);
         }
         draw.pop();
     }
     draw.set_light(own);
     animated
+}
+
+/// Whether `b` is a burner holding a blaze, which moves in each frame.
+fn blaze(b: &Drawn) -> bool {
+    matches!(b.create, Some((Block::BlazeBurner, info))
+        if info.heat.is_some_and(|h| h != create_engine::fan::Heat::None))
+}
+
+/// `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze, if it holds one.
+fn draw_burner(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    frame: Option<&Frame<'_>>,
+    blocks: &[Drawn],
+    b: &Drawn,
+    info: &create_engine::parts::StateInfo,
+) -> bool {
+    use crate::glue::processing::{basin, burner_draw};
+    if !blaze(b) {
+        return false;
+    }
+    let local = b.at.map(|v| v as i32);
+    // `CarriageContraption.inControl`, either way along the train.
+    let controlled = |heading: [i32; 2]| {
+        [1, -1].into_iter().any(|s| {
+            let by = [heading[0] * s, 0, heading[1] * s];
+            let at: [f32; 3] = std::array::from_fn(|i| (local[i] + by[i]) as f32);
+            let back = Dir::ALL.into_iter().find(|d| d.offset() == by.map(|v| -v));
+            blocks.iter().any(|o| {
+                o.at == at && matches!(o.create, Some((Block::Controls, i)) if i.facing == back)
+            })
+        })
+    };
+    let (angle, conductor) = match frame {
+        Some(frame) => actor_draw::burner_head(host, frame, local, controlled),
+        None => (
+            burner_draw::front_angle(info.facing.unwrap_or(Dir::South)),
+            false,
+        ),
+    };
+    let goggles = b
+        .entity
+        .as_ref()
+        .is_some_and(|e| e.contains_key(&basin::GOGGLES_KEY.into()));
+    let hash = (local[0] * 31 + local[1]) * 31 + local[2];
+    let heat = info.heat.unwrap_or(create_engine::fan::Heat::None);
+    burner_draw::draw_moving(draw, heat, angle, goggles, conductor, hash);
+    true
 }
 
 /// A carried block entity that is not Create's, drawn by the game's own renderer for its type
@@ -983,9 +1035,14 @@ fn draw_block_entity(draw: &mut dyn BlockEntityDrawContext, state: BlockState, n
 }
 
 /// Whether the block entity draws all of `b`: a sliding door (`Contraption.capture` hides its
-/// block), a valve handle turned as it was left, a large water wheel in its wood.
+/// block), a valve handle turned as it was left, a large water wheel in its wood. A large cog is
+/// its teeth and its shaft, each at its own angle.
 fn block_hidden(b: &Drawn) -> bool {
     super::super::decor::doors::is_drawn(b.state)
+        || (b
+            .create
+            .is_some_and(|(block, _)| block == Block::LargeCogwheel)
+            && states::aliased(b.state).is_none())
         || (b.entity.is_some()
             && b.create.is_some_and(|(block, _)| {
                 create_engine::dye::is_valve_handle(block) || block == Block::LargeWaterWheel
@@ -1298,7 +1355,6 @@ fn whole_model(block: create_engine::Block) -> bool {
             B::Shaft
                 | B::PoweredShaft
                 | B::Cogwheel
-                | B::LargeCogwheel
                 | B::GantryShaft
                 | B::CrushingWheel
                 | B::Flywheel
@@ -1309,6 +1365,31 @@ fn whole_model(block: create_engine::Block) -> bool {
                 | B::CopycatPanel
                 | B::CopycatStep
         )
+}
+
+/// What `b` turns at rest, each part at the angle its place in the structure gives it
+/// (`KineticBlockEntityVisual.rotationOffset`), so cogs mesh.
+fn parts_at_rest(b: &Drawn, block: Block, info: &create_engine::parts::StateInfo) -> Vec<Draw> {
+    let aliased = block == Block::LargeCogwheel && states::aliased(b.state).is_some();
+    client::draws(block, info, b.at.map(|v| v as i32), [0.0; 2])
+        .into_iter()
+        .filter_map(|d| super::super::kinetics::alias_draw(aliased, d))
+        .collect()
+}
+
+/// The axis and angle `b`'s own model stands at, when its block entity turns all of it.
+fn own_phase(
+    b: &Drawn,
+    block: Block,
+    info: &create_engine::parts::StateInfo,
+) -> Option<(Axis, f32)> {
+    if !whole_model(block) && block != Block::LargeCogwheel {
+        return None;
+    }
+    parts_at_rest(b, block, info)
+        .into_iter()
+        .find(|d| d.model == Model::Own && d.phase != 0.0)
+        .map(|d| (d.axis, d.phase))
 }
 
 /// Draws `block` with the given properties set, as its state; nothing when the block has no such
@@ -1341,13 +1422,12 @@ fn draw_parts(
     props: &[(&str, &str)],
     actor: bool,
 ) {
-    use create_engine::client::{Model, draws};
     if whole_model(block) {
         return;
     }
     // A wheel with its wood is drawn in it.
     let wheel = b.entity.is_some() && block == Block::WaterWheel;
-    for d in draws(block, info, b.at.map(|v| v as i32), [0.0; 2]) {
+    for d in parts_at_rest(b, block, info) {
         if d.model == Model::Own
             || (actor && matches!(d.model, Model::DrillHead(_)))
             || (wheel && matches!(d.model, Model::WaterWheel(_)))
@@ -1358,13 +1438,12 @@ fn draw_parts(
             continue;
         };
         draw.push();
-        let axis = match d.axis {
-            Axis::X => [1.0, 0.0, 0.0],
-            Axis::Y => [0.0, 1.0, 0.0],
-            Axis::Z => [0.0, 0.0, 1.0],
-        };
         if d.phase != 0.0 {
-            draw.rotate_about(axis, d.phase, [0.5; 3]);
+            draw.rotate_about(
+                super::super::kinetics::axis_vector(d.axis),
+                d.phase,
+                [0.5; 3],
+            );
         }
         match prop {
             Some(p) => draw_block(host, draw, model, &[p]),
@@ -1667,6 +1746,7 @@ fn submit(
                     drawn_at: None,
                     turned: None,
                     spun: Vec::new(),
+                    animated: false,
                     floors: Vec::new(),
                     synced: None,
                     carries_board,
@@ -1678,12 +1758,15 @@ fn submit(
     let partial = draw.partial();
     let camera = host.camera().map(|c| c.position);
     let anim = draw.animation_time();
-    let view = actor_draw::view(data);
     SHOWN.with_borrow_mut(|s| {
         let Some(shown) = s.get_mut(&pos) else {
             return;
         };
         let shown = &mut *shown;
+        let view = actor_draw::view(data).or_else(|| {
+            let burns = shape_blocks(&shown.shape).into_iter().any(blaze);
+            burns.then(actor_draw::View::default)
+        });
         match &shown.shape {
             Shape::Turn {
                 blocks,
@@ -1722,7 +1805,7 @@ fn submit(
                     draw.push();
                     draw.rotate_about(*axis, here, [0.5; 3]);
                     draw_bearing_top(host, draw, top);
-                    draw_blocks(
+                    shown.animated = draw_blocks(
                         host,
                         draw,
                         pos,
@@ -1737,9 +1820,9 @@ fn submit(
                     shown.spun = vec![phase];
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    let animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    shown.animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
-                    if !animated {
+                    if !shown.animated {
                         draw.keep();
                     }
                 }
@@ -1768,6 +1851,7 @@ fn submit(
                     animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
                     draw.still();
                 }
+                shown.animated = animated;
                 if !animated {
                     draw.keep();
                 }
@@ -2783,6 +2867,7 @@ mod tests {
                             drawn_at: None,
                             turned: None,
                             spun: Vec::new(),
+                            animated: false,
                             floors: Vec::new(),
                             synced: None,
                             carries_board: false,
@@ -3140,6 +3225,269 @@ mod carried_draw_tests {
                         let blocks = lines.iter().filter(|l| *l == "other").count();
                         assert_eq!((blocks, moving), (1 + parts, false), "{block}: {lines:?}");
                     }
+                });
+            },
+        );
+    }
+
+    /// `KineticBlockEntityVisual.rotationOffset` on a moving structure: cogs side by side stand
+    /// at angles that mesh, and a large one is its teeth and its shaft at theirs.
+    #[test]
+    fn carried_cogs_mesh() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::carried_cogs_mesh",
+            || {
+                const Y: states::tests::Props = &[("axis", &["y"])];
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                let mut all = states::tests::every_state("create:cogwheel", Y, &[]);
+                all.extend(states::tests::every_state("create:large_cogwheel", Y, &[]));
+                for part in ["part_large_cogwheel_shaftless", "part_cogwheel_shaft"] {
+                    let name = format!("create:{part}").leak();
+                    all.extend(states::tests::every_state(name, UP, &[]));
+                }
+                let (cog, large) = (all[0].0, all[1].0);
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let turns = |names: &[(&str, [i32; 3])]| -> (usize, Vec<String>) {
+                        let (lines, _) = drawn(&s, names, 0);
+                        (
+                            lines.iter().filter(|l| *l == "other").count(),
+                            lines
+                                .into_iter()
+                                .filter(|l| l.starts_with("rotate"))
+                                .collect(),
+                        )
+                    };
+                    let turn = |by: &str| format!("rotate [0.0, 1.0, 0.0] {by} [0.5, 0.5, 0.5]");
+                    assert_eq!(
+                        turns(&[(cog, [0; 3]), (cog, [1, 0, 0])]),
+                        (2, vec![turn("22.5")])
+                    );
+                    assert_eq!(turns(&[(large, [1, 0, 0])]), (2, vec![turn("11.25")]));
+                });
+            },
+        );
+    }
+
+    /// `BlazeBurnerMovementBehaviour`: a burner behind train controls on a moving train with a
+    /// schedule looks ahead in a train hat, and keeps its goggles.
+    #[test]
+    fn a_carried_conductor_looks_ahead_in_its_hat() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_conductor_looks_ahead_in_its_hat",
+            || {
+                let mut all = states::tests::every_state(
+                    "create:blaze_burner",
+                    &[("blaze", &["kindled"]), ("facing", &["north"])],
+                    &[],
+                );
+                all.extend(states::tests::every_state(
+                    "create:controls",
+                    &[
+                        ("facing", &["west"]),
+                        ("open", &["true"]),
+                        ("virtual", &["false"]),
+                        ("waterlogged", &["false"]),
+                    ],
+                    &[],
+                ));
+                for part in [
+                    "blaze_idle",
+                    "blaze_goggles",
+                    "train_hat",
+                    "blaze_rods_small",
+                    "blaze_rods_large",
+                ] {
+                    let name = format!("create:part_{part}").leak();
+                    all.extend(states::tests::every_state(
+                        name,
+                        &[("facing", &["up"])],
+                        &[],
+                    ));
+                }
+                let (burner, controls) = (all[0].0, all[1].0);
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let blocks: Vec<Drawn> = [(burner, [0.0; 3]), (controls, [1.0, 0.0, 0.0])]
+                        .into_iter()
+                        .map(|(text, at)| {
+                            let state = s.state(text);
+                            Drawn {
+                                at,
+                                state,
+                                entity: (text == burner)
+                                    .then(|| Compound::from([("Goggles".into(), Tag::Byte(1))])),
+                                create: super::super::super::client_state(&s, state),
+                                props: Vec::new(),
+                            }
+                        })
+                        .collect();
+                    let view = actor_draw::View::default();
+                    let frame = Frame {
+                        anchor: [0, 0, 0],
+                        view: &view,
+                        motion: Motion::Carriage {
+                            frame: create_engine::train_controls::Frame {
+                                pivot: [0.0; 3],
+                                yaw: 0.0,
+                                pitch: 0.0,
+                                heading: [1, 0],
+                            },
+                            per_tick: [0.5, 0.0, 0.0],
+                            backwards: false,
+                            drive: None,
+                            scheduled: true,
+                        },
+                        now: 0.0,
+                        partial: 0.0,
+                        camera: None,
+                        elevator: None,
+                    };
+                    let mut r = Recorder::new(&s, 0, 0, 0.0);
+                    let frame = Some(&frame);
+                    draw_blocks(&s, &mut r, [0; 3], &blocks, frame, Lighting::Host);
+                    let lines = r.finish().lines();
+                    let ahead = "rotate [0.0, 1.0, 0.0] -90 [0.5, 0.5, 0.5]".to_owned();
+                    let other = lines.iter().filter(|l| *l == "other").count();
+                    // The two blocks, the head, its goggles and hat, and two rods.
+                    assert_eq!(other, 7);
+                    assert!(lines.contains(&ahead), "{lines:?}");
+                });
+            },
+        );
+    }
+
+    /// Only a structure carrying something that moves by itself is redrawn each frame: a blaze,
+    /// not an empty burner, a cog or a pipe.
+    #[test]
+    fn only_what_moves_by_itself_keeps_a_structure_redrawn() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::only_what_moves_by_itself_keeps_a_structure_redrawn",
+            || {
+                let heats: states::tests::Props = &[
+                    ("blaze", &["none", "smouldering", "kindled"]),
+                    ("facing", &["north"]),
+                ];
+                let mut all = states::tests::every_state("create:blaze_burner", heats, &[]);
+                all.extend(states::tests::every_state(
+                    "create:cogwheel",
+                    &[("axis", &["y"])],
+                    &[],
+                ));
+                all.extend(states::tests::every_state("create:fluid_pipe", &[], &[]));
+                for part in [
+                    "blaze_inert",
+                    "blaze_idle",
+                    "blaze_rods_small",
+                    "blaze_rods_large",
+                ] {
+                    let name = format!("create:part_{part}").leak();
+                    let up: states::tests::Props = &[("facing", &["up"])];
+                    all.extend(states::tests::every_state(name, up, &[]));
+                }
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let moving: Vec<bool> = all[..5]
+                        .iter()
+                        .map(|(n, _)| drawn(&s, &[(n, [0; 3])], 0).1)
+                        .collect();
+                    assert_eq!(moving, [false, true, true, false, false]);
+
+                    let pos = [0, 70, 0];
+                    let holding = |rev: i32| {
+                        let c = Compound::from([
+                            ("Kind".into(), Tag::Int(TURN)),
+                            ("Rev".into(), Tag::Int(rev)),
+                        ]);
+                        Compound::from([(KEY.into(), Tag::Compound(c))])
+                    };
+                    let show = |animated: bool| {
+                        let shown = Shown {
+                            rev: 1,
+                            shape: Shape::Glide {
+                                blocks: Vec::new(),
+                                origin: [0.0; 3],
+                                dir: [0.0, -1.0, 0.0],
+                                offset: 0.0,
+                                per_tick: 0.0,
+                                since: 0.0,
+                                clamp: None,
+                                rope: false,
+                            },
+                            drawn_at: None,
+                            turned: None,
+                            spun: Vec::new(),
+                            animated,
+                            floors: Vec::new(),
+                            synced: None,
+                            carries_board: false,
+                        };
+                        SHOWN.with_borrow_mut(|m| m.insert(pos, shown));
+                    };
+                    let redrawn = |nbt: &Compound| {
+                        let name = "create:mechanical_bearing";
+                        let data = crate::platform::DetachedBlockEntityData::new(name, nbt);
+                        Drawing.animated(Block::MechanicalBearing, pos, data.view())
+                    };
+                    assert!(redrawn(&holding(1)), "not drawn yet");
+                    show(false);
+                    assert!(!redrawn(&holding(1)));
+                    assert!(redrawn(&holding(2)), "other blocks");
+                    assert!(!redrawn(&Compound::new()));
+                    show(true);
+                    assert!(redrawn(&holding(1)));
+                });
+            },
+        );
+    }
+
+    /// Another mod's block acting as one of Create's (`create::api::blocks::acts_as`) keeps its
+    /// own model and gets the parts and the angle Create's has.
+    #[test]
+    fn a_carried_block_acting_as_creates_gets_its_parts() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_block_acting_as_creates_gets_its_parts",
+            || {
+                const Y: states::tests::Props = &[("axis", &["y"])];
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                const OWN: &[(&str, &str)] = &[("finish", "bare")];
+                let mut all = states::tests::every_state("mymod:copper_cogwheel", Y, OWN);
+                all.extend(states::tests::every_state(
+                    "mymod:copper_fluid_pipe",
+                    &[],
+                    OWN,
+                ));
+                all.extend(states::tests::every_state("create:cogwheel", Y, &[]));
+                all.extend(states::tests::every_state("create:fluid_pipe", &[], &[]));
+                all.extend(states::tests::every_state(
+                    "create:part_pipe_rim_east",
+                    UP,
+                    &[],
+                ));
+                let (cog, pipe) = (all[0].0, all[2].0);
+                let (s, world) = TestServer::with_extra_states(&[], &all, |r| {
+                    for (name, block) in [
+                        ("cogwheel", Block::Cogwheel),
+                        ("fluid_pipe", Block::FluidPipe),
+                    ] {
+                        states::add_alias(r, &format!("mymod:copper_{name}"), block).unwrap();
+                    }
+                });
+                with_test_world(world, || {
+                    let (lines, _) = drawn(&s, &[(cog, [0; 3]), (cog, [1, 0, 0])], 0);
+                    let turn = "rotate [0.0, 1.0, 0.0] 22.5 [0.5, 0.5, 0.5]".to_owned();
+                    assert!(lines.contains(&turn), "{lines:?}");
+
+                    let mut pieces = vec![0; 7];
+                    pieces[Dir::East.index() as usize] = create_engine::fluids::Rim::ALL
+                        .iter()
+                        .position(|r| *r == create_engine::fluids::Rim::Rim)
+                        .unwrap() as i32;
+                    let key = crate::glue::fluids::rims::RIMS;
+                    let data = Compound::from([(key.into(), Tag::IntArray(pieces))]);
+                    let (lines, _) = drawn_with(&s, &[(pipe, [0; 3])], vec![data], 0);
+                    let blocks = lines.iter().filter(|l| *l == "other").count();
+                    assert_eq!(blocks, 2, "{lines:?}");
                 });
             },
         );

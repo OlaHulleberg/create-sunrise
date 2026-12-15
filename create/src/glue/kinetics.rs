@@ -1944,7 +1944,7 @@ pub fn part_model(
 /// Adjusts a `client::draws_from_source` entry for a block acting as `create:large_cogwheel`:
 /// draws the block's own model at the large cogwheel's meshing phase rather than Create's split
 /// spruce partial and shaft.
-fn alias_draw(aliased_large_cog: bool, mut d: Draw) -> Option<Draw> {
+pub(super) fn alias_draw(aliased_large_cog: bool, mut d: Draw) -> Option<Draw> {
     if !aliased_large_cog {
         return Some(d);
     }

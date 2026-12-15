@@ -22,6 +22,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::actors::{self, Carried, Kind};
+use create_engine::burner::RidingHead;
 use create_engine::elevator::ControlsAnim;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
@@ -911,6 +912,8 @@ pub enum Motion {
         /// The train controls a player here holds (block offset) and the keys held (a bit per
         /// control, `ControlsHandler.currentlyPressed`).
         drive: Option<([i32; 3], u8)>,
+        /// `hasSchedule`.
+        scheduled: bool,
     },
     /// As a cart's contraption stands (`OrientedContraptionEntity`): `pose` poses its blocks'
     /// offsets in the world, and it moves `per_tick` blocks a tick.
@@ -936,6 +939,31 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// `reverseRotation` of the way from block `local` to `to`, in the world.
+    fn way_to(&self, local: [i32; 3], to: [f64; 3]) -> [f64; 3] {
+        let at = local.map(|v| f64::from(v) + 0.5);
+        let from =
+            |at: [f64; 3]| std::array::from_fn(|i| to[i] - f64::from(self.anchor[i]) - at[i]);
+        match self.motion {
+            Motion::Glide { shift, .. } => {
+                from(std::array::from_fn(|i| at[i] + f64::from(shift[i])))
+            }
+            Motion::Turn { axis, angle, .. } => {
+                let turned = actors::turn_vec(at.map(|v| v - 0.5), axis, f64::from(angle));
+                let way = from(turned.map(|v| v + 0.5));
+                actors::turn_vec(way, axis, -f64::from(angle))
+            }
+            Motion::Carriage { frame, .. } => {
+                let to = frame.to_local(to);
+                std::array::from_fn(|i| to[i] - at[i])
+            }
+            Motion::Cart { pose, .. } => {
+                let from = pose.to_world(at);
+                actors::unturn(std::array::from_fn(|i| to[i] - from[i]), &pose.turns)
+            }
+        }
+    }
+
     /// Whether `block` is an actor this frame draws: train controls only on a carriage
     /// (`ControlsMovementBehaviour.renderInContraption`).
     pub fn draws(&self, block: Block) -> bool {
@@ -977,6 +1005,9 @@ thread_local! {
     /// time they were last moved, by anchor and block.
     static LEVERS: RefCell<HashMap<RollKey, ([f32; 3], f64)>> =
         RefCell::new(HashMap::new());
+    /// Each riding blaze burner's head and the tick it is at, by anchor and block.
+    static HEADS: RefCell<HashMap<RollKey, (RidingHead, i64)>> =
+        RefCell::new(HashMap::new());
     /// `renderWorld.random` for the floor names' flicker.
     static FLICKER: std::cell::Cell<u64> = const { std::cell::Cell::new(0x9E37_79B9_7F4A_7C15) };
 }
@@ -986,6 +1017,7 @@ pub fn client_reset() {
     ROLLS.with_borrow_mut(HashMap::clear);
     CONTROLS.with_borrow_mut(HashMap::clear);
     LEVERS.with_borrow_mut(HashMap::clear);
+    HEADS.with_borrow_mut(HashMap::clear);
 }
 
 /// The structure of `anchor` is no longer drawn.
@@ -993,6 +1025,7 @@ pub fn client_forget(anchor: [i32; 3]) {
     ROLLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
     CONTROLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
     LEVERS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
+    HEADS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
 }
 
 /// Runs `f` on the animations of the contraption controls at block `local` of the structure
@@ -1030,6 +1063,50 @@ fn roll(frame: &Frame<'_>, local: [i32; 3], rate: f32) -> f32 {
         }
         ((e.0 + f64::from(e.2) * (frame.now - e.1)) % 360.0) as f32
     })
+}
+
+/// `BlazeBurnerMovementBehaviour`'s `headAngle` for the burner at `local`, and whether it wears
+/// the train hat (`shouldRenderHat`): it has train controls before it (`controlled`) on a train
+/// with a schedule. It looks along the way it goes then, else at the player.
+pub fn burner_head(
+    host: &dyn crate::platform::ClientHost,
+    frame: &Frame<'_>,
+    local: [i32; 3],
+    controlled: impl Fn([i32; 2]) -> bool,
+) -> (f32, bool) {
+    let carriage = match frame.motion {
+        Motion::Carriage {
+            frame: f,
+            per_tick,
+            scheduled: true,
+            ..
+        } if controlled(f.heading) => {
+            let from = f.to_local(f.pivot);
+            let to = f.to_local(std::array::from_fn(|i| f.pivot[i] + per_tick[i]));
+            let motion = std::array::from_fn(|i| to[i] - from[i]);
+            Some(create_engine::burner::conductor_angle(motion, f.heading))
+        }
+        _ => None,
+    };
+    let ahead = carriage.flatten();
+    let target = ahead.unwrap_or_else(|| {
+        crate::glue::processing::burner_draw::watched(host).map_or(0.0, |p| {
+            create_engine::burner::player_angle(frame.way_to(local, p))
+        })
+    });
+    let tick = frame.now.floor() as i64;
+    let angle = HEADS.with_borrow_mut(|h| {
+        let (head, at) = h
+            .entry((frame.anchor, local))
+            .or_insert_with(|| (RidingHead::new(target), tick));
+        // One out of view for long has turned all the way.
+        for _ in 0..(tick - *at).min(80) {
+            head.tick(target, ahead.is_some());
+        }
+        *at = tick;
+        head.last + (head.angle - head.last) * frame.partial
+    });
+    (angle, carriage.is_some())
 }
 
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -1316,6 +1393,7 @@ fn draw_moving_train_controls(
             per_tick,
             backwards,
             drive,
+            ..
         },
         Some(facing),
     ) = (frame.motion, info.facing)

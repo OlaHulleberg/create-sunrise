@@ -22,7 +22,7 @@
 //! slots are `filtering`'s.
 //!
 //! A blaze burner carried by a moving structure is drawn by the structure's anchor
-//! (`burner_draw::draw_moving`): its blaze faces its front rather than the nearest player.
+//! (`burner_draw::draw_moving`): its blaze looks along a train's way or at the player.
 
 pub(crate) mod addon;
 mod air;
