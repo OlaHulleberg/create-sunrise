@@ -218,6 +218,7 @@ fn plain_blocks(r: &mut dyn Registrar) {
         GRASS,
         DISPENSER,
         "minecraft:nether_portal",
+        "minecraft:iron_chain",
     ] {
         r.block_key(name);
     }
@@ -407,6 +408,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds: Vec<String>,
     /// Where each of `sounds` played.
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
+    /// The particles sent to the level: the position of each burst and its count.
+    pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -502,6 +505,7 @@ impl TestServer {
             action_bars: Vec::new(),
             sounds: Vec::new(),
             sounds_at: Vec::new(),
+            particles: Vec::new(),
         }
     }
 
@@ -1433,6 +1437,35 @@ impl LevelEffectsBackendMut for TestServer {
     }
 
     fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
+        true
+    }
+
+    /// A fake level has no clients; its particles are recorded by position.
+    fn level_send_particles(
+        &mut self,
+        _: LevelRef,
+        _: &crate::platform::ParticleOptions,
+        _: Option<BlockState>,
+        at: [f64; 3],
+        _: [f64; 3],
+        _: f64,
+        count: i32,
+    ) -> bool {
+        self.particles.push((at, count));
+        true
+    }
+
+    fn level_send_particles_batch(
+        &mut self,
+        _: LevelRef,
+        _: &crate::platform::ParticleOptions,
+        _: Option<BlockState>,
+        positions: &[[f64; 3]],
+        _: [f64; 3],
+        _: f64,
+        _: i32,
+    ) -> bool {
+        self.particles.extend(positions.iter().map(|at| (*at, 0)));
         true
     }
 }

@@ -593,7 +593,11 @@ impl ResourceHandler<ItemResource> for VaultItems {
             return Ok(0);
         };
         let room = limit(&*host, resource);
-        put(host, tx, e, slot, resource, amount, room)
+        let n = put(host, tx, e, slot, resource, amount, room)?;
+        if n > 0 {
+            vault_changed(self.at.dim, pos);
+        }
+        Ok(n)
     }
     fn extract_at(
         &self,
@@ -607,8 +611,20 @@ impl ResourceHandler<ItemResource> for VaultItems {
             return Ok(0);
         };
         let e = self.at.entity(&*host, pos);
-        take(host, tx, e, slot, resource, amount)
+        let n = take(host, tx, e, slot, resource, amount)?;
+        if n > 0 {
+            vault_changed(self.at.dim, pos);
+        }
+        Ok(n)
     }
+}
+
+/// `ItemVaultBlockEntity`'s `onContentsChanged`: the comparators around the whole vault look
+/// again (`updateComparators`). A slot write through `ITEMS` tells the game nothing
+/// (`contents_changed`), so the vault's handler tells them; the read is after the level's tick,
+/// from the committed slots.
+fn vault_changed(dim: usize, pos: [i32; 3]) {
+    crate::glue::redstone::analog_touched(dim, pos);
 }
 
 /// `ChuteItemHandler`: one stack, taken only while the chute holds nothing and it may take
@@ -1267,6 +1283,76 @@ mod depot_tests {
                         side: Some(Direction::Down),
                     };
                     assert!(provide(side, state).is_some());
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::HostTransaction as _;
+
+    const A: [i32; 3] = [0, 64, 0];
+    const B: [i32; 3] = [1, 64, 0];
+    const VAULT: &str = "create:item_vault[axis=x,large=false]";
+    const IRON: &str = "minecraft:iron_ingot";
+    const COAL: &str = "minecraft:coal";
+
+    /// Issue #1010: a change through `ITEMS` tells the comparators around the whole vault
+    /// (`ItemVaultBlockEntity.updateComparators`); the game tells of no write to a mod's own
+    /// block entity, so nothing else would.
+    #[test]
+    fn a_vault_tells_the_comparators_around_the_whole_vault_when_its_items_change() {
+        isolated_assembly(
+            "glue::logistics::handlers::vault_tests::a_vault_tells_the_comparators_around_the_whole_vault_when_its_items_change",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(VAULT, 0)], &[IRON, COAL]);
+                with_test_world(world, || {
+                    let id = crate::glue::contraptions::num(s.state(VAULT));
+                    s.whole_transactions = true;
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    for pos in [A, B] {
+                        s.container(pos, VAULT, create_engine::vault::SLOTS);
+                        s.set_entity_kind(pos, kind);
+                        with_world(|w| w.apply_block_change(0, pos, 0, id, false));
+                    }
+                    with_world(|w| {
+                        w.tick_vaults(0);
+                        assert_eq!(w.dims[0].vaults.inventory(A).map(|p| p.len()), Some(2));
+                        w.dims[0].analog_checks.clear();
+                    });
+                    let iron = s.stack(IRON, 1);
+                    let resource = ItemResource::of(&iron);
+                    let mut lv = s.level();
+                    crate::glue::world::note_level(lv.level, 0);
+                    let handler = super::super::items::items_at(&mut lv, B, None).unwrap();
+                    let went = lv
+                        .host
+                        .transaction(|host, tx| handler.insert_at(host, tx, 0, &resource, 1));
+                    assert_eq!(went, Ok(1));
+                    let checks = with_world(|w| w.dims[0].analog_checks.clone()).unwrap();
+                    assert!(!checks.is_empty(), "the comparators were told");
+                    // The whole vault is read again, not only the block written to.
+                    assert_eq!(
+                        with_world(|w| w.analog_unit(0, checks[0])).unwrap(),
+                        vec![A, B]
+                    );
+                    // Nothing moved: nothing is told.
+                    with_world(|w| w.dims[0].analog_checks.clear());
+                    let wrong = s.stack(COAL, 1);
+                    let wrong = ItemResource::of(&wrong);
+                    let mut lv = s.level();
+                    crate::glue::world::note_level(lv.level, 0);
+                    let handler = super::super::items::items_at(&mut lv, B, None).unwrap();
+                    let went = lv
+                        .host
+                        .transaction(|host, tx| handler.insert_at(host, tx, 0, &wrong, 0));
+                    assert_eq!(went, Ok(0));
+                    assert!(with_world(|w| w.dims[0].analog_checks.is_empty()).unwrap());
                 });
             },
         );

@@ -50,6 +50,13 @@ pub fn rope_pulley(may_build: bool, sneaking: bool, hand_empty: bool) -> Option<
     (may_build && !sneaking && hand_empty).then_some(Answer::Success)
 }
 
+/// `GantryCarriageBlock.useItemOn`: only an empty hand of a player who may build and does not
+/// sneak takes the click, which has the carriage look for its shaft and try to start again
+/// (`checkValidGantryShaft`); anything else passes.
+pub fn gantry_carriage(may_build: bool, sneaking: bool, hand_empty: bool) -> Option<Answer> {
+    (may_build && !sneaking && hand_empty).then_some(Answer::Success)
+}
+
 /// `ElevatorContactBlock.useItemOn`: anything but the wrench opens its screen.
 pub fn elevator_contact(held: Option<&str>) -> Option<Answer> {
     (held != Some(WRENCH)).then_some(Answer::Success)
@@ -195,6 +202,16 @@ mod tests {
         assert_eq!(rope_pulley(true, true, true), None);
         assert_eq!(rope_pulley(true, false, false), None);
         assert_eq!(rope_pulley(true, false, true), Some(Answer::Success));
+    }
+
+    /// `GantryCarriageBlock.useItemOn` passes what the rope pulley passes, and takes an empty
+    /// hand's click to look for its shaft again.
+    #[test]
+    fn a_gantry_carriage_takes_an_empty_hand_of_a_player_who_may_build() {
+        assert_eq!(gantry_carriage(true, false, true), Some(Answer::Success));
+        assert_eq!(gantry_carriage(false, false, true), None);
+        assert_eq!(gantry_carriage(true, true, true), None);
+        assert_eq!(gantry_carriage(true, false, false), None);
     }
 
     /// An elevator contact passes only the wrench.
