@@ -34,8 +34,13 @@ each frame.
 
 Connected textures still show plain borders on a moving structure (seen: a carriage's railway casings).
 
-Not played: an addon's block that acts as one of Create's (a test covers a cog and a pipe), a gantry, two clients at once, and on a server the
-curve, the cart, the pipes on an elevator and the floor panel.
+Reviewed and played again by another agent: a gantry carrying cogs (main draws none, #865), addon blocks that act as Create's, and on
+a server with two clients a train, an elevator, a cart, a curved track and the floor panel, also when joining late and coming back.
+Blocks at rest look as on main. It measured the steady bearing at 2.5 ms a frame against 1.8 on main, 2.8 against 1.7 with a harvester,
+and no difference for one of plain blocks. A riding signal or lit burner then changed the light of the blocks drawn after it; fixed
+since, each block takes its own light again.
+
+Not played: an ejector's landing, a factory gauge riding at night, a lever, toolbox, burner or fluid that changes in the middle of a ride.
 
 ## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
 
