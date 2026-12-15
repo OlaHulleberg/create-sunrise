@@ -9,6 +9,60 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Four of Create's blocks' own state on a client and a server (#1009, #1010, #997, #1016), in game on Dev `814d486`
+
+Branch `fix/small-023`, from `2541f7e6` (with #1017's chain drops). Checked against Create's source at the pin,
+`b62e837`:
+
+| Upstream | Here |
+|---|---|
+| `FluidTankBlockEntity.addToGoggleTooltip` asks the tank's own controller (`getControllerBE`) | `tank_controller` (`goggles.rs`) looked for a controller only at the lowest tank block under the one looked at, so the top of a column of tanks showed nothing. It now looks at the block's own height first, then further down (`controller_of`) |
+| `ItemVaultBlockEntity`'s `onContentsChanged` → `updateComparators` around the whole vault | A write through `ITEMS` (a hopper, a chute, a funnel) tells the game nothing: `contents_changed` fires for the game's own containers, not a mod block entity's slots. The vault's handler therefore queues the whole vault's comparators after a change (`vault_changed`), read from the committed slots after the tick |
+| `GantryCarriageBlock.useItemOn` + `GantryCarriageBlockEntity.checkValidGantryShaft`/`queueAssembly` | The port had no click. An empty hand's click, not sneaking, of a player who may build has the carriage look for its shaft and try to start on its next turn (`block_use::gantry_carriage`, `CarriagePart::use_item_on`, `check_gantry_shaft`) |
+| `ChainConveyorBlockEntity.remove` on the client: `spawnDestroyParticles` along each connection | A destroyed conveyor showed nothing. `block_moved` now sends the chain effect along each of its connections before it lets go of them, as the wrench's cut already did |
+
+In game, single player and a dedicated server with one joined client, the same script before and after:
+
+| Case | Before | Now |
+|---|---|---|
+| Goggles on a single tank standing on a 2x2 tank, and on one standing on a 32 high tank | No lines on either small tank; the 2x2 showed 32,000 mB and the 32 high one 256,000 mB | 8,000 mB on each small tank, the tanks under them as before |
+| A comparator beside a vault, a hopper filling it (11 items) | `powered=false` | `true` |
+| The same, filled through a chute instead (64 items) | `powered=false` | `true` |
+| A hopper under the vault taking its 11 items out | `false` before, `false` after | `true` before, `false` after |
+| An andesite funnel taking items out, the player collecting them (11 to 9 items) | `false` | `true` (its level stays 1 at 9 to 11 of 20 slots of 64) |
+| A gantry carriage blocked by obsidian, the way cleared, then clicked with an empty hand | Stayed at x 24; a speed change to -128 rpm did start it | Started at once and ran to the end of the line at x 34 |
+| A chain conveyor with a chain to another `/setblock` away | No particles | Chain particles along the chain, 48 points of a 6 block connection; the server's DEBUG log of the send said so too |
+
+The comparator's `facing` in this build is the side it reads: a redstone block in front of one powers it, behind it
+does not (and a repeater with one behind it stays off). So a comparator beside a vault faces the vault
+(`facing=west` for a vault to its west). The first rig faced away from the vault and read 0 both builds, whatever was done to the vault; it was thrown
+away and every row above is from the rig facing the vault. A barrel filled by a hopper powers a comparator on either
+side, so the game's own container path is fine.
+
+The particles and the goggles' lines are from screenshots, the comparators from the client's block state, the
+carriage from the blocks at x 22 to 34, and the particle send from a DEBUG log of the effect, since removed. The
+funnel's items went to the world and a player collected them; the vault's own count was read with `/data get`.
+
+The addon doc line (#5) is not playable: `docs/addon-api.md` now says a tank of another block entity type than the
+one given to `acts_as` loses its fluid when a moving structure takes it, and a vault drops its items.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (903 glue tests: the tank controller's scan, an insert into a vault telling the comparators, the gantry click's rule and its queued start, and a destroyed conveyor's particles) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1661 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+
+Each new test fails with its fix taken out: the controller scan finds nothing for the tank on a tank, an insert queues
+no analog check, `check_gantry_shaft` queues nothing, and a destroyed conveyor sends no particles. The comparator's
+orientation and the gantry's blocked start were taken from the game, not the tests.
+
+Not tried in game: a vault wider than one block with a comparator at its side, a comparator on a vault block that is
+not the controller, goggles on a tank whose controller's block entity is another mod's type, mining a conveyor and
+picking one up with the wrench (destroyed with `/setblock`), a conveyor destroyed by an explosion, more than one
+client, and a restart of the server with a comparator beside a vault.
+
 ## Hose pulleys on moving structures (branch `fix/carried-hose-pulley`, #995), in game on Dev `814d486`
 
 A structure took a hose pulley without its hose and tank, which the engine keeps apart from the block's own data. They now
