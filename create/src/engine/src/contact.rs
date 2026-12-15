@@ -1664,6 +1664,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_floor_going_straight_up_and_not_turned_takes_along_what_it_passed() {
+        let turned = [0.0, (0.1_f64 / 2.0).sin(), 0.0, (0.1_f64 / 2.0).cos()];
+        let under = |shift: V, rotation| {
+            let mut s = still(&plain);
+            s.before = (sub(s.at, shift), rotation);
+            s.rotation = rotation;
+            let mut b = standing([0.0; 3]);
+            b.shift([0.0, -0.5, 0.0]);
+            s.raised_past(b.bounds)
+        };
+        let level = [0.0, 0.0, 0.0, 1.0];
+        assert_eq!(under([0.0, 1.0, 0.0], level), 0.5);
+        for still in [
+            under([0.0, 0.0, 0.0], level),
+            under([0.0, -1.0, 0.0], level),
+            under([0.1, 1.0, 0.0], level),
+            under([0.0, 1.0, 0.1], level),
+            under([0.0, 1.0, 0.0], turned),
+        ] {
+            assert_eq!(still, 0.0);
+        }
+    }
+
+    #[test]
     fn a_moving_side_pushes_a_player_out_and_stops_it() {
         let mut s = still(&plain);
         s.before.0[0] -= 0.25;

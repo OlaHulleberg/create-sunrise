@@ -16,12 +16,15 @@ Two causes, both from a log of each tick. An item at rest makes a move of its ow
 - **Any speed, going down after going up.** The server went on looking for an item a structure had carried into another
   16 block section in the section it came from (API_GAPS.md), so only the list of who touched the floor in the last 3
   ticks still found it. Going down an item touches it every fourth tick. The structure now teleports a body for the one tick
-  it enters another section, which files it anew. Who touches it is remembered for 3 ticks, as in Create. A vehicle with a
+  it enters another section, which files it anew. See "On a section's border" below for floors at such a height. Who touches it is remembered for 3 ticks, as in Create. A vehicle with a
   player on it is not teleported: on a train it then slipped 1.1 to 1.4 blocks, against 0.7 at most.
 - **Fast, going up.** In a tick the floor rose past the item by more than half their two heights, or than its way out to the side
   between two blocks of the floor, and the collider pushed it out that way. Create's own `ContinuousOBBCollider`, run in Java
   with the numbers from the log, does the same (0.665 up: -0.5851). **Here the port differs from Create on purpose**: a
-  floor going straight up takes along what it would have passed (`contact::ride`).
+  floor going straight up takes along what it would have passed (`contact::ride`). We keep that. Above 160 rpm (0.625 a tick)
+  the rise alone is more than the collider's way down for an item, so Create very likely loses items there; that is from its
+  code, no Create game was run. The review of #996 found it helps boats and mobs too, not only items: at 256 rpm it lifted
+  items 60 times and other bodies 31 times, the player on foot never.
 
 2026-12-14, 8 items a run on a 30 block elevator, both ways; single player and a dedicated server on one machine.
 
@@ -42,13 +45,49 @@ Seen on both builds and not changed: a piston that comes down at 256 rpm leaves 
 Not run: cart contraptions and pulleys without an elevator, floors of slabs or trapdoors in game (a unit test covers them), high
 ping, two clients, `allow-flight` off, striders, camels and chest boats.
 
-The server log has twice said "moved wrongly" for the player on foot beside the boat on a train with the fix, once in 5
-round trips. In 2 round trips on the build before it did not (one of them threw the player off); a longer run of that build
-didn't get the train going, so this is not settled. Neither kicked the player.
+**The player's slip on the server's train is not caused by this change.** In the review's logs of #996 the server never
+teleported or moved the player: all 240 teleports on the train were of the item and the boat, and on the client the lift
+fired in none of 17,400 calls for the player. The build before it throws players off the train too: 4 of 5 times beside the
+boat and the item and 1 of 2 alone, against 6 of 6 and 0 of 3 with the fix. That is a bug of its own.
+
+### On a section's border, 2026-12-15
+
+With its top at a multiple of 16, a floor puts a body that sank 0.04 by its own move back over a border. That counted as
+entering a section: a parked elevator teleported a boat every tick and each item every fourth. Now the structure remembers
+where a body was last filed, teleports it from there only once it is 0.1 above or below that section or in another to the
+side, and files it as it leaves the structure. The record goes when the body no longer counts as on the structure.
+
+- Ignoring a move in y while the structure stands still, as the review suggested, loses the body: the test below fails with
+  it ("lost at 80"), as the body stays filed below and nothing files it again once the structure moves.
+- A teleport files a body anew only if that teleport itself enters another section. Seen in game: a first version that
+  teleported bodies the server's search missed did so every tick and never filed them.
+
+With temporary log lines, since removed. An elevator of 5 by 5 blocks with floor tops at 180, 192 (border), 204 and 224
+(border); 8 items, a boat, a zombie and a villager:
+
+| Case, in single player and on a dedicated server with a client | Result |
+|---|---|
+| Parked at 192, at 32 and 256 rpm, 8 times 5 to 10 s on each | 0 teleports |
+| From that rest up and down, 22 trips at each of 32 and 256 rpm, some over 2 borders | 0 of 11 bodies lost in all 88 trips; one teleport a body and border at most going up, none going down |
+| Every teleport | The server's search finds the body where it is right after |
+| A player in the boat, with 4 items and a zombie: parked 10 s, 6 trips at 32 and at 256 rpm | 0 teleports while parked, the boat never; nobody lost |
+| They get off at 204 after going over a border, then down and up without them | The boat is teleported once as they get off; nobody lost |
+| How the client sees the boat and the rest while parked at 192 | On the floor, in three screenshots on each; items at 192.0, at times 191.96 |
+| A train with its floor top at 192: boat, item and villager, 6 legs of 84 blocks (server) | 0 teleports parked, 5 or 6 a body a leg; all stay. The boat shifts 0.7 at most a leg, there and back, the villager once; the same with the top at 189 (single player, 4 legs) |
+
+The server's first run with a player in the boat at 32 rpm and the first of getting off dropped the bodies before the car
+had come, a mistake of the script; both were run twice again with a wait and are what the table says.
+
+Not run there: the build before on the train at 192, gantries, pistons and bearings at a border, high ping, two clients.
 
 Checks: `sunrise-mod check`, `cargo fmt --check`, clippy with `-D warnings` and the tests of the mod and the engine pass.
 `an_item_stays_on_a_floor_however_fast_it_rises` fails without the change to `contact::ride`, and
-`a_structure_keeps_a_resting_body_through_sections_up_and_down` fails without `enter_section`.
+`a_structure_keeps_a_resting_body_through_sections_up_and_down` fails without `enter_section`. Each of these fails with its
+part removed: `only_a_floor_going_straight_up_and_not_turned_takes_along_what_it_passed` (the conditions of `raised_past`, each
+in turn), `a_body_with_a_player_on_it_is_not_teleported` (the check for a player),
+`a_body_on_a_still_floor_at_a_sections_border_is_not_teleported_but_kept` (the 0.1, and where it was filed),
+`a_body_on_a_moving_train_is_teleported_once_a_section` (the 0.1, and noticing a body's own moves) and
+`a_body_that_leaves_a_floor_at_a_sections_border_is_filed_where_it_is` (filing it as it leaves).
 
 ## Trains run on while everyone is in the Nether (branch `fix/trains-nether`, #982), in game on Dev `814d486`
 

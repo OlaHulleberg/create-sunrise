@@ -56,10 +56,12 @@ API, and remove it once the API has it and the port uses it.
 - **`EntityRef::set_pos` leaves a server body where it was for `visit_entities_in`**: a resting body moved with it, as a
   structure carries one, goes on being looked for in the 16 block section it came from (seen on Dev `814d486`: a pig on
   a train is found only while the box searched reaches its first section; the SDK says crossings are recorded as an
-  entity moves). Vanilla's `Entity.setPos` files it anew each time. `teleport_to` does file it, so a structure uses that
-  for the one tick a body goes into another section (`contacts::enter_section`). A vehicle with a player on it can't be
+  entity moves). Vanilla's `Entity.setPos` files it anew each time. `teleport_to` does file it, but only
+  where it goes from one section into another, so a structure uses that for the one tick a body does
+  (`contacts::enter_section`). On a floor on a section's border a body stays filed in the section below, which its own
+  fall put it in, until it is 0.1 above that one or leaves the structure. A vehicle with a player on it can't be
   teleported without it slipping under them: it is kept by id from the tick before, and other searches miss it until it
-  goes into another section by itself. sunrise-org/sunrise#8344.
+  goes into another section by itself or they get off. sunrise-org/sunrise#8344.
 - **A fake player that stands for a real one**: `ServerHost::fake_player` refuses the UUID of a player who is online,
   and one with an offline player's UUID has its empty statistics saved over theirs (Dev `814d486`, checked on a
   dedicated server). So every deployer acts as one fake player under Create's fallback profile, and nothing outside
