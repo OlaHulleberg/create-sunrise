@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Items on moving elevators (branch `fix/elevator-items`, #986), in game on Dev `814d486`
+
+Two causes, both from a log of each tick. An item at rest makes a move of its own every fourth tick only.
+
+- **Any speed, going down after going up.** The server went on looking for an item a structure had carried into another
+  16 block section in the section it came from (API_GAPS.md), so only the list of who touched the floor in the last 3
+  ticks still found it. Going down an item touches it every fourth tick. The structure now teleports a body for the one tick
+  it enters another section, which files it anew. Who touches it is remembered for 3 ticks, as in Create. A vehicle with a
+  player on it is not teleported: on a train it then slipped 1.1 to 1.4 blocks, against 0.7 at most.
+- **Fast, going up.** In a tick the floor rose past the item by more than half their two heights, or than its way out to the side
+  between two blocks of the floor, and the collider pushed it out that way. Create's own `ContinuousOBBCollider`, run in Java
+  with the numbers from the log, does the same (0.665 up: -0.5851). **Here the port differs from Create on purpose**: a
+  floor going straight up takes along what it would have passed (`contact::ride`).
+
+2026-12-14, 8 items a run on a 30 block elevator, both ways; single player and a dedicated server on one machine.
+
+| Case | Before | Now |
+|---|---|---|
+| Up and down again at 32 rpm | All 8 lost on the first way down, on both | 0 lost in 3 round trips, and in 2 on the server |
+| Up at 256 rpm | All 8 lost, 4 runs, 1 of them on the server | 0 lost in 3 round trips, and in 2 on the server |
+| At 128 and 192 rpm, 3 round trips each, single player | Not run | 0 lost |
+| Item, zombie, villager, boats (empty, with a zombie, a villager) on an elevator at 32 rpm, a piston sideways and up and down at 64, a train both ways; in single player also pistons at 16, a bearing at 8 and the elevator at 256 | As now but for items | All stay. Boats shift 0.4 at most on the train |
+| 3 items and a zombie on a gantry, 59 blocks sideways and 47 up and down, at 32 (single player), 128 and 256 (up and down) rpm | Not run | All stay where they lay |
+| Boat, horse, pig and on foot, ridden by a player, on the piston at 64, the elevator and a train (the pig on the server only on the train) | Drift to 0.7; on foot on the server's train up to 0.74 in 7 legs, and thrown off once | The same, but on foot on the server's train up to 1.27, over 1 in 4 of 17 legs |
+| Teleported off a moving elevator, thrown off its side, killed, picked up at the top, dropped onto it as it rises at 256 rpm (single player) | Not run | Gone for good, falls to the ground, gone, picked up, lands on it |
+| How a client on the server sees them cross into other sections, at 32 and 256 rpm | - | No jump |
+
+Seen on both builds and not changed: a piston that comes down at 256 rpm leaves boats and its player behind as it lands (3 of
+3 runs), and a client sees zombies jump by half a block on an elevator at 256 rpm.
+
+Not run: cart contraptions and pulleys without an elevator, floors of slabs or trapdoors in game (a unit test covers them), high
+ping, two clients, `allow-flight` off, striders, camels and chest boats.
+
+The server log has twice said "moved wrongly" for the player on foot beside the boat on a train with the fix, once in 5
+round trips. In 2 round trips on the build before it did not (one of them threw the player off); a longer run of that build
+didn't get the train going, so this is not settled. Neither kicked the player.
+
+Checks: `sunrise-mod check`, `cargo fmt --check`, clippy with `-D warnings` and the tests of the mod and the engine pass.
+`an_item_stays_on_a_floor_however_fast_it_rises` fails without the change to `contact::ride`, and
+`a_structure_keeps_a_resting_body_through_sections_up_and_down` fails without `enter_section`.
+
 ## Trains run on while everyone is in the Nether (branch `fix/trains-nether`, #982), in game on Dev `814d486`
 
 The port moved every train in the overworld's level tick. Vanilla ticks the overworld always; this build doesn't while nobody is

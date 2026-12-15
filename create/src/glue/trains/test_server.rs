@@ -370,6 +370,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
     /// Placed players the level's entity searches find too, with a player's box.
     pub(in crate::glue) in_reach: Vec<EntityRef>,
+    /// Where `entity_set_pos` took these from: the level goes on looking for them in that section.
+    pub(in crate::glue) left: Vec<(EntityRef, [f64; 3])>,
     /// Who was hurt, by which damage type and by how much, in order.
     pub(in crate::glue) hurts: Vec<(EntityRef, String, f32)>,
     /// The players a test made spectators.
@@ -475,6 +477,7 @@ impl TestServer {
             held_notices: None,
             standing: Vec::new(),
             in_reach: Vec::new(),
+            left: Vec::new(),
             hurts: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
@@ -2267,6 +2270,16 @@ impl LevelCollisionBackend for TestServer {
         Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
     }
 
+    /// Bodies move through open air.
+    fn level_visit_block_collisions(
+        &self,
+        _: LevelRef,
+        _: [f64; 6],
+        _: &mut dyn FnMut(&crate::platform::VoxelShape) -> ControlFlow<()>,
+    ) -> Option<ControlFlow<()>> {
+        Some(ControlFlow::Continue(()))
+    }
+
     fn level_visit_block_shape(
         &self,
         _: LevelRef,
@@ -2320,6 +2333,11 @@ impl LevelEntitiesBackend for TestServer {
         }
         for &e in &self.in_reach {
             let at = self.standing_at(e).unwrap();
+            let filed = self.left.iter().find(|(l, _)| *l == e).map_or(at, |l| l.1);
+            let section = filed.map(|v| (v / 16.0).floor() * 16.0);
+            if (0..3).any(|i| max[i] < section[i] || min[i] > section[i] + 16.0) {
+                continue;
+            }
             if (0..3).all(|i| (min[i]..max[i]).contains(&at[i])) && visit(e).is_break() {
                 return Ok(ControlFlow::Break(()));
             }
@@ -2572,6 +2590,14 @@ impl TestServer {
         self.standing(entity).map(|(_, at)| at)
     }
 
+    fn stand_at(&mut self, entity: EntityRef, pos: [f64; 3]) {
+        if let Some((uuid, _)) = self.standing(entity)
+            && let Some(s) = self.standing.iter_mut().find(|s| s.0 == uuid)
+        {
+            s.1 = pos;
+        }
+    }
+
     /// The inventory slot of a placed player's `hand`.
     fn hand_slot(&self, uuid: u128, hand: Hand) -> Option<i32> {
         let player = self.fake.players.get(uuid)?;
@@ -2750,7 +2776,23 @@ impl EntityPositionBackendMut for TestServer {
         if let Some(cart) = self.carts.iter_mut().find(|cart| cart.entity == entity) {
             cart.pos = pos;
         }
+        self.left.retain(|(e, _)| *e != entity);
+        self.stand_at(entity, pos);
         true
+    }
+
+    fn entity_set_pos(&mut self, entity: EntityRef, pos: [f64; 3]) -> Result<(), MoveWriteError> {
+        if let Some(at) = self.standing_at(entity)
+            && self.left.iter().all(|(e, _)| *e != entity)
+        {
+            self.left.push((entity, at));
+        }
+        self.stand_at(entity, pos);
+        Ok(())
+    }
+
+    fn entity_set_on_ground(&mut self, _: EntityRef, _: bool) -> Result<(), MoveWriteError> {
+        Ok(())
     }
 
     fn entity_teleport_to_level(
@@ -2777,6 +2819,10 @@ impl EntityPhysicsBackendMut for TestServer {
     }
 
     fn entity_sync_velocity(&mut self, _: EntityRef) -> Result<(), MoveWriteError> {
+        Ok(())
+    }
+
+    fn entity_reset_fall_distance(&mut self, _: EntityRef) -> Result<(), MoveWriteError> {
         Ok(())
     }
 }

@@ -675,6 +675,21 @@ fn sweep(host: &dyn Host, level: LevelRef, bounds: Aabb, delta: [f64; 3]) -> [f6
     package_entity::collide(&bounds, delta, &blocks)
 }
 
+/// `Entity.setPos` of a body going into another section: after `set_pos` the server goes on looking
+/// for it in the one it came from (sunrise-org/sunrise#8344), but not after a teleport, which stops
+/// it. One with a player on it is left there: a teleport makes a steered boat slip.
+fn enter_section(host: &mut dyn ServerHost, e: EntityRef, b: &Body, to: [f64; 3], kinds: &Kinds) {
+    let section = |p: [f64; 3]| p.map(|v| (v / 16.0).floor());
+    let ridden = |host: &dyn Host| {
+        crate::glue::passengers(e, host)
+            .is_none_or(|on| on.iter().any(|p| p.kind(host) == kinds.player))
+    };
+    if section(b.position) != section(to) && !ridden(&*host) && e.teleport_to(&mut *host, to, None)
+    {
+        let _ = e.set_delta_movement(&mut *host, b.velocity);
+    }
+}
+
 /// The writes of a body at `from` that the structure moves itself (`setPos`, `setDeltaMovement`,
 /// `fallDistance = 0`, `setOnGround`).
 fn write(
@@ -754,7 +769,7 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             .map(|(at, turn)| p.shape.structure(at, turn, (p.at, p.rotation), &surface));
         let projectile = |e, _| lv.host.projectile(e).is_some();
         let mut near = around(&*lv.host, lv.level, p, &kinds, &projectile);
-        // The game goes on looking for a body moved with `set_pos` in the section it came from.
+        // What `enter_section` can't file anew.
         let missed = on.keys().filter_map(|id| lv.host.entity(*id));
         let missed = missed.filter(|e| !near.contains(e)).collect::<Vec<_>>();
         near.extend(
@@ -807,6 +822,7 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                     else {
                         continue;
                     };
+                    enter_section(&mut *lv.host, e, &b, r.position, &kinds);
                     write(&mut *lv.host, e, b.position, &b, &r);
                     if r.surface {
                         on.insert(e.id(), 0);
@@ -1195,6 +1211,68 @@ mod tests {
                     server_pass(&mut s.level(), &placed);
                 }
                 assert!(rides(s.level().dim, placed[0].carrier, on));
+            },
+        );
+    }
+
+    #[test]
+    fn a_structure_keeps_a_resting_body_through_sections_up_and_down() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::prelude::PlayersHost as _;
+        isolated_assembly(
+            "glue::contraptions::contacts::tests::a_structure_keeps_a_resting_body_through_sections_up_and_down",
+            || {
+                let (mut s, _) = TestServer::with_carts(&[], |_| {});
+                s.fake.join(1, 101);
+                s.fake.join(2, 102);
+                s.standing.push((1, [0.5, 65.0, 0.5]));
+                let body = s.player(1).unwrap().entity();
+                let carrier = s.player(2).unwrap().entity();
+                s.in_reach = vec![body];
+                // No type is the player's: the pass moves this body itself.
+                KINDS.set(Some(Rc::new(Kinds::default())));
+                let floor = vec![[-1.5, -0.5, -1.5, 1.5, 0.5, 1.5]];
+                let shape = Arc::new(Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new()));
+                let mut y = 64.5;
+                let mut go = |s: &mut TestServer, by: f64| {
+                    let level = [0.0, 0.0, 0.0, 1.0];
+                    let before = ([0.5, y, 0.5], level);
+                    y += by;
+                    let placed = [Placing {
+                        carrier,
+                        shape: shape.clone(),
+                        at: [0.5, y, 0.5],
+                        rotation: level,
+                        before,
+                        mounted: false,
+                        held: None,
+                    }];
+                    server_pass(&mut s.level(), &placed);
+                    y + 0.5
+                };
+                for _ in 0..320 {
+                    let top = go(&mut s, 0.125);
+                    assert!(
+                        (s.standing[0].1[1] - top).abs() < 0.01,
+                        "lost going up at {top}"
+                    );
+                }
+                for tick in 0..320 {
+                    let top = go(&mut s, -0.125);
+                    // A resting item makes a move of its own every fourth tick.
+                    if tick % 4 == 3 {
+                        let was = std::mem::replace(&mut s.standing[0].1[1], top - 0.04);
+                        // Its own move files it anew where that enters a section.
+                        if (was / 16.0).floor() != ((top - 0.04) / 16.0).floor() {
+                            s.left.clear();
+                        }
+                        let top = go(&mut s, 0.0);
+                        assert!(
+                            (s.standing[0].1[1] - top).abs() < 0.01,
+                            "lost going down at {top}"
+                        );
+                    }
+                }
             },
         );
     }
