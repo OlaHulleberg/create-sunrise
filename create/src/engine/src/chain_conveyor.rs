@@ -347,7 +347,7 @@ fn offset(p: [i32; 3], o: [i32; 3]) -> [i32; 3] {
 }
 
 impl<P: Clone> Chains<P> {
-    /// A conveyor placed or loaded (`connections` relative, as saved).
+    /// A conveyor placed (`connections` relative, as saved).
     pub fn add(&mut self, pos: [i32; 3], connections: Vec<[i32; 3]>) {
         let c = self.conveyors.entry(pos).or_insert_with(|| Conveyor {
             connections: Vec::new(),
@@ -370,7 +370,24 @@ impl<P: Clone> Chains<P> {
         self.changed.push(pos);
     }
 
-    /// Packages back on a loaded conveyor (`read`).
+    /// `read`: the conveyor at `pos` has the saved chains and packages in place of its own.
+    pub fn read(
+        &mut self,
+        pos: [i32; 3],
+        connections: Vec<[i32; 3]>,
+        looping: Positioned<P>,
+        travelling: Vec<([i32; 3], Positioned<P>)>,
+    ) {
+        if let Some(c) = self.conveyors.get_mut(&pos) {
+            c.connections.clear();
+            c.looping.clear();
+            c.travelling.clear();
+        }
+        self.add(pos, connections);
+        self.load_packages(pos, looping, travelling);
+    }
+
+    /// Packages put on a conveyor.
     pub fn load_packages(
         &mut self,
         pos: [i32; 3],
