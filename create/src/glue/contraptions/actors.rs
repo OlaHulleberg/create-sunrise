@@ -260,8 +260,10 @@ pub(crate) fn vanilla_storage(
 /// The block entity slots of Create's storage blocks that ride as mounted storage
 /// (`ItemVaultMountedStorage`: each vault block's 20 stacks; `ToolboxMountedStorage`: a
 /// toolbox's compartments and filters), read and written straight in their block entity.
-fn slot_storage(name: &str) -> Option<usize> {
-    if name == "create:item_vault" {
+fn slot_storage(name: &str, state: crate::platform::BlockState) -> Option<usize> {
+    if name == "create:item_vault"
+        || states::aliased(state) == Some(create_engine::Block::ItemVault)
+    {
         return Some(create_engine::vault::SLOTS);
     }
     let block = create_engine::Block::from_name(name.strip_prefix("create:")?)?;
@@ -347,11 +349,17 @@ enum StorageTarget {
 /// for a storage block only.
 fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
     let name = lv.block_name(pos)?;
-    if let Some(size) = slot_storage(&name) {
+    let state = lv.block_state(pos)?;
+    if let Some(size) = slot_storage(&name, state) {
         let entity = lv.host.block_entity(lv.level, pos)?;
+        if let Some(kind) = states::alias_kind(state)
+            && entity.kind(&*lv.host) != Some(kind)
+        {
+            return None;
+        }
         return Some(StorageTarget::Slots(entity, size));
     }
-    let kind = vanilla_storage(&*lv.host, lv.block_state(pos)?)?;
+    let kind = vanilla_storage(&*lv.host, state)?;
     if lv.host.block_entity(lv.level, pos).is_some() {
         return Some(StorageTarget::Container(pos, kind));
     }
@@ -1704,6 +1712,16 @@ fn take_block_data(
     let dim = lv.dim;
     let mut out = BlockData::default();
     let block = lv.create_block(pos);
+    if matches!(block, Some(Block::ItemVault | Block::FluidTank))
+        && let Some(kind) = lv.block_state(pos).and_then(states::alias_kind)
+        && lv
+            .host
+            .block_entity(lv.level, pos)
+            .and_then(|entity| entity.kind(&*lv.host))
+            != Some(kind)
+    {
+        return None;
+    }
     match block {
         Some(Block::Deployer) => {
             out.deployer = with_world(|w| w.dims[dim].deployers.remove(&pos)).flatten();
@@ -2439,6 +2457,11 @@ pub(crate) fn return_refused_cargo(
                 } else {
                     data.deployer = Some(dp);
                 }
+            }
+            if data.block == Some(Block::HosePulley)
+                && lv.create_block(p) == Some(Block::HosePulley)
+            {
+                with_world(|w| w.stand_hose(dim, p));
             }
             if data.block == Some(Block::Belt)
                 && let Some(engine) = data.engine.as_mut()
@@ -5525,6 +5548,78 @@ pub(super) fn run_command(host: &mut dyn ServerHost, event: &mut CommandCall<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addon_storage_rides_only_with_its_registered_entity() {
+        use crate::glue::states::tests::{TANKS, VAULTS, storage_rig};
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+        use create_engine::tank::{Fluid, Tank};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::addon_storage_rides_only_with_its_registered_entity",
+            || {
+                let (mut server, mut world) = storage_rig();
+                let stack = server.stack("minecraft:diamond", 7);
+                let mut groups = Vec::new();
+                for (offset, kind_index, wrong_index) in [(0, 1, 3), (4, 3, 1)] {
+                    let vault = [1, 64, offset];
+                    let tank = [1, 64, offset + 1];
+                    for (pos, name) in [(vault, VAULTS[kind_index]), (tank, TANKS[kind_index])] {
+                        server.place(pos, name);
+                        let state = states::id(server.state(name)).unwrap();
+                        world.apply_block_change(0, pos, 0, state, false);
+                    }
+                    world.tick_vaults(0);
+                    server.container(vault, VAULTS[kind_index], create_engine::vault::SLOTS);
+                    server.put_slot(vault, 19, Some(stack.clone()));
+                    let mut kinds = Vec::new();
+                    for names in [VAULTS, TANKS] {
+                        let kind = states::alias_kind(server.state(names[kind_index])).unwrap();
+                        let wrong = states::alias_kind(server.state(names[wrong_index])).unwrap();
+                        kinds.push((kind, wrong));
+                    }
+                    for (pos, (kind, _)) in [(vault, kinds[0]), (tank, kinds[1])] {
+                        server.set_entity_kind(pos, kind);
+                    }
+                    world.dims[0].tanks.get_mut(tank).unwrap().1.tank = Tank {
+                        fluid: Some(Fluid::Water),
+                        amount: 1000,
+                    };
+                    groups.push((vault, tank, kinds));
+                }
+                with_test_world(world, || {
+                    for (vault, tank, kinds) in &groups {
+                        assert!(
+                            matches!(
+                                storage_at(&server.level(), *vault),
+                                Some(StorageTarget::Slots(_, _))
+                            ),
+                            "vault rides as mounted storage"
+                        );
+                        let mut taken = TakenParts::new();
+                        let data = take_block_data(&mut server.level(), *tank, &mut taken)
+                            .expect("tank rides with its fluid");
+                        let tank_data = data.tank.expect("the tank's contents");
+                        assert_eq!(tank_data.tank.fluid, Some(Fluid::Water));
+                        assert_eq!(tank_data.tank.amount, 1000);
+                        for (pos, (_, wrong)) in [(vault, kinds[0]), (tank, kinds[1])] {
+                            server.set_entity_kind(*pos, wrong);
+                        }
+                        assert!(
+                            storage_at(&server.level(), *vault).is_none(),
+                            "vault with another type does not ride"
+                        );
+                        let mut taken = TakenParts::new();
+                        assert!(
+                            take_block_data(&mut server.level(), *tank, &mut taken).is_none(),
+                            "tank with another type does not ride"
+                        );
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn debug_carried_preserves_standing_tank_state() {

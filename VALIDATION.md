@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Hose pulleys on moving structures (branch `fix/carried-hose-pulley`, #995), in game on Dev `814d486`
+
+A structure took a hose pulley without its hose and tank, which the engine keeps apart from the block's own data. They now
+ride with it, saved with the structure, and the hose is drawn while it rides.
+
+2026-12-15, Create's pulley and an addon's (`probe:pulley`, `acts_as` a hose pulley, with a field of its own), in single
+player and on a dedicated server with a client.
+
+| Case | Before | Now |
+|---|---|---|
+| Piston, bearing, gantry and train, water 500 mB at 2 blocks or lava 1250 mB at 3 | Landed with no hose and an empty tank, the addon's own field kept | Hose, fluid and field as they were |
+| The same, the game or server closed and opened again while all four carried them | Not run | The same |
+| The hose while it rides | Not drawn | Drawn at its length; before and after the restart |
+| Let down by a motor, filled from a pool by a pump (1568 or 1600 mB), pushed off it by a piston, restarted on the way, then pumped out | Not run | All of it lands and comes out into a tank |
+| Taken by the piston while its hose runs, 0.11 to 0.72 blocks down (single player) | Not run | Rides at that length, lands at rest on the nearest whole block |
+
+The pumped case found a second loss: a drawn bucket goes past the tank's 1500 mB (Create's `setFluid`, up to 1999), and
+reading a saved pulley cut it to 1500. Any save and load did that, moving or not; a unit test covers the read.
+
+Differs from Create: there a hose taken while it runs stays between two blocks after landing. Here a kinetic block's first
+speed report rounds it, as it already did when a world loads.
+
+In review (single player only): rope pulley, elevator and minecart contraption, a bearing that tilts a 12-block hose, breaking the
+structure on the way, an unloaded chunk and `/clone` all kept up to 1999 mB exact. Landing on a pulley of the other kind
+(Create's on an addon's, or the reverse) still loses it (#1019).
+
+Not run in game: a pulley that the game refuses to remove when its structure starts; a unit test covers that it keeps its
+hose and fluid and turns on. Nor a pulley of a mod other than the probe.
+
 ## Items on moving elevators (branch `fix/elevator-items`, #986), in game on Dev `814d486`
 
 Two causes, both from a log of each tick. An item at rest makes a move of its own every fourth tick only.
@@ -249,8 +278,49 @@ A temporary log showed the far column loading at the break, its conveyor freed a
 player's return, it had no connection left. Unlike Create, a conveyor emptied by `/setblock` frees the other end at
 once; Create leaves that end joined to nothing until it loads again.
 
-Not tried: a drill or deployer breaking a conveyor, a schematic printing one. The chain's break particles as a joined
+In review, 2026-12-15: a world saved with 0.2.2 (19 conveyors, 21 chains) kept every chain and package over seven starts in
+different load orders, in single player and on the server. A drill (single player) and a deployer (server) broke a conveyor:
+8 chains, once. A schematicannon printed two conveyors, not joined, and left a joined pair alone (single player). A piston
+taking both ends kept them joined. The far end not loaded, on the server: 12 chains, once, also after a restart.
+
+Not tried: a break or wrench refused by another mod or by spawn protection. The chain's break particles as a joined
 conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not drawn.
+
+## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:item_vault` and `create:fluid_tank`. Each vault block gets its
+standard 20 slots from the call (don't register another container); tank display data is guarded like the pipes'.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `ConnectivityHandler.partAt` requires the same block entity type, not just a matching shape | The same: registered types map to world-local storage groups (stock storage has no addon group, and the type index is not persisted), checked at the search frontier, in the candidate volume, and when a controller is resolved; membership is cleared on removal (the controller resolved first) and on column unload. Two finishes sharing the addon's type join; neither joins Create's own storage |
+| Java registers mounted storage per block; a subclass alone doesn't inherit that registration | `acts_as` includes vaults and tanks as mounted storage with their contents when their block entity matches the registered type. Multiblock attachment reads the mapped state |
+| Furnace cart fuel selection distinguishes vaults | In `trains/carts.rs`, the mapped vault check replaces the `create:item_vault` name check and covers both Create's vault and aliases |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `f3a993b2` (889 glue tests; the machine mapping now covers the vault and tank; new: a lit heater taken from under a stock and an addon boiler cools both, storage joins by registered type on placement and reload for vaults and tanks, and addon storage rides a contraption only with its registered block entity type) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1659 + 1; new: vaults form only with the same block entity type, through split, rejoin, controller replacement and column unload) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its vault and tank beside Create's own, placed by command — queried state and block entity
+data, not a visual review):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Three vault blocks in a row, a fourth of Create's own touching the probe's row at its end | Length 3 on both rows; the probe's row does not take the fourth | The same |
+| Middle block taken away, then put back | Length 1, then 3 again, on both rows | The same |
+| Three diamonds in slot 19 of each controller | Survived the split and rejoin on both rows | Survived, and the restart |
+| Two-high tanks | Height 2 on both rows | The same, retained after the restart |
+
+Not tried in game: filling the vaults or tanks through hoppers and pipes, column unload of a live column, a vault
+or tank on a moving contraption, survival placement. The review's boiler case (lit campfires driven out from
+under a tank on a piston) was not rerun in game here; the unit test above covers the cells-taken update for both
+tank kinds, and each of its three mutations (the own-tank filter restored, the type index unpopulated, the
+mounted-storage kind check weakened) fails its test. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: conveyors, boards and interfaces for `acts_as` (branch `addon-api-logistics`), in game on Dev `814d486`
 

@@ -4,7 +4,7 @@
 
 use super::super::kinetics::{self, axis_vector, dir_name, speeds_of};
 use super::super::states;
-use super::{HOSE, shown_tank};
+use super::{HOSE, saved, shown_tank};
 use crate::platform::{
     BlockEntityClientTickEvent, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
     ClientHost, FluidBoxOptions, FluidKey, FluidStack, Registrar, Tag,
@@ -406,10 +406,17 @@ pub(crate) fn fluid_box(
 /// `AbstractPulleyRenderer`: the magnet (or its half near the top) at the hose's end and the
 /// hose's pieces down to it, all gliding together while it moves.
 fn draw_hose(event: &mut crate::glue::Submit<'_>) {
-    let Some((offset, per_tick, at)) = shown_hose(event.entity) else {
-        return;
-    };
-    let draw = &mut *event.draw;
+    if let Some((offset, per_tick, at)) = shown_hose(event.entity) {
+        draw_hose_at(&mut *event.draw, offset, per_tick, at);
+    }
+}
+
+fn draw_hose_at(
+    draw: &mut dyn crate::platform::BlockEntityDrawContext,
+    offset: f32,
+    per_tick: f32,
+    at: i64,
+) {
     let ticks = if per_tick == 0.0 {
         0.0
     } else {
@@ -649,9 +656,22 @@ fn draw_boiler(event: &mut crate::glue::Submit<'_>, m: &create_engine::tank::Mul
     settled
 }
 
-/// What a fluid tank, spout, item drain or smart pipe shows while it rides a moving structure
-/// (`FluidTankRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, the pipe's filter, in
-/// `renderBlockEntities`), from the data it had when the structure took it.
+/// How far down the hose of a pulley riding a moving structure is, as the structure took it: its
+/// block entity doesn't tick there, so it stays.
+fn carried_hose(nbt: &crate::platform::Compound) -> f32 {
+    let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
+    match nbt.get(&carried.into()) {
+        Some(Tag::Compound(c)) => match c.get(&saved::HOSE.into()) {
+            Some(Tag::Compound(h)) => saved::hose_of(h).0,
+            _ => 0.0,
+        },
+        _ => 0.0,
+    }
+}
+
+/// What a fluid tank, spout, item drain, smart pipe or hose pulley shows while it rides a moving structure
+/// (`FluidTankRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, the pipe's filter,
+/// `HosePulleyRenderer`, in `renderBlockEntities`), from the data it had when the structure took it.
 pub(crate) fn draw_carried(
     host: &dyn ClientHost,
     block: Block,
@@ -667,11 +687,35 @@ pub(crate) fn draw_carried(
     ) {
         FluidEntity.submit(host, event);
     }
+    if block == Block::HosePulley {
+        let offset = carried_hose(event.entity.nbt());
+        draw_hose_at(&mut *event.draw, offset, 0.0, 0);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_carried_hose_stays_where_the_structure_took_it() {
+        use crate::platform::Compound;
+        let hose = saved::hose_to_tag(2.25, create_engine::tank::Tank::default());
+        let engine = Compound::from([(saved::HOSE.into(), Tag::Compound(hose))]);
+        // What its clients last heard of a moving hose is older.
+        let moving = Tag::List(vec![
+            Tag::Float(1.0f32.to_bits()),
+            Tag::Float(0.5f32.to_bits()),
+            Tag::Long(10),
+        ]);
+        let carried = crate::glue::contraptions::actors::SHOWN_CARRIED;
+        let nbt = Compound::from([
+            (HOSE.into(), moving),
+            (carried.into(), Tag::Compound(engine)),
+        ]);
+        assert_eq!(carried_hose(&nbt), 2.25);
+        assert_eq!(carried_hose(&Compound::new()), 0.0);
+    }
 
     #[test]
     fn a_carried_tank_has_a_level_of_its_own() {

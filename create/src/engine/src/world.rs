@@ -53,6 +53,7 @@ fn kinetically_equivalent(a: Block, x: &StateInfo, b: Block, y: &StateInfo) -> b
 /// Every Create block state, by `state - first`: its block, its decoded properties, and whether it
 /// holds kinetic parts. Built once when a world opens, never per tick.
 pub struct StateTable {
+    pub storage_types: HashMap<u32, usize>,
     first: u32,
     block: Vec<Block>,
     info: Vec<StateInfo>,
@@ -67,6 +68,7 @@ impl StateTable {
         P: Iterator<Item = (&'a str, &'a str)>,
     {
         let mut t = StateTable {
+            storage_types: HashMap::new(),
             first,
             block: Vec::new(),
             info: Vec::new(),
@@ -1771,6 +1773,9 @@ impl CreateWorld {
         if block == Block::ItemVault
             && let Some(axis) = info.axis
         {
+            if let Some(&kind) = self.table.storage_types.get(&state) {
+                d.vaults.types.insert(pos, kind);
+            }
             d.vaults.placed(pos, axis, info.large);
         }
         if matches!(
@@ -1905,6 +1910,9 @@ impl CreateWorld {
         }
         let d = &mut self.dims[dim];
         if block == Block::FluidTank {
+            if let Some(&kind) = self.table.storage_types.get(&state) {
+                d.tanks.types.insert(pos, kind);
+            }
             d.boiler_checks.push(pos);
             // Loaded: a saved tank's controller takes its blocks back (`read`).
             let saved = d.tank_saved.remove(&pos);
@@ -2404,6 +2412,9 @@ impl CreateWorld {
         let (was_tank, is_tank) = (tank(old), tank(new));
         if was_tank != is_tank {
             if is_tank {
+                if let Some(&kind) = self.table.storage_types.get(&new) {
+                    self.dims[dim].tanks.types.insert(pos, kind);
+                }
                 self.dims[dim].tanks.place(pos);
             } else {
                 self.dims[dim].tanks.remove(pos);
@@ -5178,6 +5189,17 @@ impl CreateWorld {
             None => {
                 p.hose_saved.insert(pos, (offset, tank));
             }
+        }
+    }
+
+    /// The pulley at `pos` whose hose was taken stands after all: it has one again, turning as its
+    /// network does, for [`Self::read_hose`] to fill.
+    pub fn stand_hose(&mut self, dim: usize, pos: [i32; 3]) {
+        let speed = self.speed(dim, pos).unwrap_or(0.0);
+        let p = &mut self.dims[dim].plumbing;
+        p.hoses.entry(pos).or_default();
+        if speed != 0.0 {
+            p.hose_speeds.push((pos, speed));
         }
     }
 
@@ -13371,6 +13393,14 @@ mod tests {
         assert!(
             speeds.iter().any(|(p, s)| *p == hose && s.abs() == 16.0),
             "{speeds:?}"
+        );
+        // Taken by a structure it then refuses to leave with: it turns on.
+        assert!(w.dims[0].plumbing.take_hose(hose).is_some());
+        w.stand_hose(0, hose);
+        assert!(w.dims[0].plumbing.hoses.contains_key(&hose));
+        assert_eq!(
+            w.dims[0].plumbing.hose_speeds.first(),
+            speeds.iter().find(|(p, _)| *p == hose)
         );
         w.block_changed(0, tank, 0, 13);
         assert_eq!(w.dims[0].plumbing.creative.get(&tank), Some(&None));
