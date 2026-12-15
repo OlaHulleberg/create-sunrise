@@ -102,6 +102,50 @@ const CONTAINERS: [(Block, usize); 6] = [
     (Block::BrassTunnel, 1),
 ];
 
+pub(super) fn register_alias_container(
+    r: &mut dyn Registrar,
+    key: crate::platform::BlockKey,
+    block: Block,
+) {
+    if let Some((_, slots)) = CONTAINERS.into_iter().find(|&(kind, _)| kind == block) {
+        register_container(r, key, block, slots);
+    }
+}
+
+fn register_container(
+    r: &mut dyn Registrar,
+    key: crate::platform::BlockKey,
+    block: Block,
+    slots: usize,
+) {
+    let all: Vec<usize> = (0..slots).collect();
+    // The game's own handler (hoppers below a chute) reads these; Create's rules are
+    // `handlers`', asked first.
+    let inputs = if matches!(block, Block::Depot | Block::WeightedEjector) {
+        vec![0]
+    } else if block == Block::BrassTunnel {
+        // Only through its handler (`BrassTunnelItemHandler`, `handlers`).
+        Vec::new()
+    } else {
+        all.clone()
+    };
+    r.block_container(
+        &key,
+        ModContainer {
+            insert_rules: Vec::new(),
+            slots,
+            faces: std::array::from_fn(|_| all.clone()),
+            inputs,
+            outputs: if block == Block::BrassTunnel {
+                Vec::new()
+            } else {
+                all
+            },
+            menu: None,
+        },
+    );
+}
+
 /// The blocks a player uses, items land on, or whose contents a hopper changes.
 const PARTS: [Block; 12] = [
     Block::Depot,
@@ -176,32 +220,7 @@ impl Subsystem for Logistics {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         register_belt_drops(r);
         for (block, slots) in CONTAINERS {
-            let all: Vec<usize> = (0..slots).collect();
-            // The game's own handler (hoppers below a chute) reads these; Create's rules are
-            // `handlers`', asked first.
-            let inputs = if matches!(block, Block::Depot | Block::WeightedEjector) {
-                vec![0]
-            } else if block == Block::BrassTunnel {
-                // Only through its handler (`BrassTunnelItemHandler`, `handlers`).
-                Vec::new()
-            } else {
-                all.clone()
-            };
-            r.block_container(
-                &states::key(block),
-                ModContainer {
-                    insert_rules: Vec::new(),
-                    slots,
-                    faces: std::array::from_fn(|_| all.clone()),
-                    inputs,
-                    outputs: if block == Block::BrassTunnel {
-                        Vec::new()
-                    } else {
-                        all
-                    },
-                    menu: None,
-                },
-            );
+            register_container(r, states::key(block), block, slots);
         }
         placement::register(r);
         for item in ["create:andesite_tunnel", "create:brass_tunnel"] {

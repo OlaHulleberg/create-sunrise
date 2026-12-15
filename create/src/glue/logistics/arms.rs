@@ -319,7 +319,10 @@ impl Subsystem for Arms {
 
 /// The arm interaction point type of `block` (`ArmInteractionPointType.getPrimaryType`, in
 /// Create's registry order). A saw is one only facing up and turning (`SawType`).
-pub fn point_kind(block: Block) -> Option<Kind> {
+fn point_kind(
+    block: Block,
+    state: impl FnOnce() -> Option<crate::platform::BlockState>,
+) -> Option<Kind> {
     Some(match block {
         Block::Basin => Kind::Basin,
         Block::Belt => Kind::Belt,
@@ -329,7 +332,8 @@ pub fn point_kind(block: Block) -> Option<Kind> {
         Block::MechanicalCrafter => Kind::Crafter,
         Block::CrushingWheelController => Kind::CrushingWheels,
         Block::Deployer => Kind::Deployer,
-        Block::Depot | Block::WeightedEjector | Block::TrackStation => Kind::Depot,
+        Block::Depot if state()?.block() == super::super::states::key(Block::Depot) => Kind::Depot,
+        Block::WeightedEjector | Block::TrackStation => Kind::Depot,
         Block::AndesiteFunnel
         | Block::BrassFunnel
         | Block::AndesiteBeltFunnel
@@ -363,7 +367,7 @@ pub fn arm_point(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Point> {
             facing: None,
         });
     };
-    let kind = point_kind(block)?;
+    let kind = point_kind(block, || lv.block_state(pos))?;
     if kind == Kind::Saw {
         let dim = lv.dim;
         let speed = with_world(|w| w.speed(dim, pos)).flatten().unwrap_or(0.0);
@@ -2112,7 +2116,7 @@ pub fn select_point(
                 .level(host.dimension())
                 .and_then(|l| l.block_state(&*host, click.pos));
             let kind = state.and_then(|state| match super::super::client_state(&*host, state) {
-                Some((block, _)) => point_kind(block),
+                Some((block, _)) => point_kind(block, || Some(state)),
                 None => {
                     let text = host.block_state_string(state)?;
                     vanilla_point_kind(super::super::states::split(&text).0)
