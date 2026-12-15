@@ -191,7 +191,9 @@ pub(crate) fn use_one(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) 
 
 /// `Inventory.placeItemBackInInventory`: into the inventory, the rest dropped at the player.
 pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: ItemStack) {
-    let _ = player.give_stack(host, stack);
+    for stack in crate::glue::logistics::items::full_stacks(host, &stack) {
+        let _ = player.give_stack(host, stack);
+    }
 }
 
 /// [`give_back`] of one item, checked: false when they got nothing. It is thrown at a player with

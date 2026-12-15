@@ -99,21 +99,6 @@ fn ask(
     (machine.process)(&mut query)
 }
 
-/// `stack` in pieces of at most `most` (the whole stack when it fits).
-fn pieces(stack: &ItemStack, most: u32) -> Vec<ItemStack> {
-    let mut out = Vec::new();
-    let mut left = stack.count();
-    while left > 0 {
-        let n = left.min(most.max(1));
-        match items::with_count(stack, n) {
-            Some(piece) => out.push(piece),
-            None => break,
-        }
-        left -= n;
-    }
-    out
-}
-
 /// The angle a machine's output comes to rest at: 180 for an upright item, else a random one
 /// (`BeltPressingCallbacks`: `centered ? 180 : Create.RANDOM.nextInt(360)`).
 fn output_angle(lv: &ServerLevel<'_>, at: [i32; 3], id: &str) -> i32 {
@@ -163,7 +148,7 @@ pub fn belt_process(
         Process::Convert { held, outputs } => {
             // In pieces of at most 255, the most one belt item counts: each piece of `held` is
             // put back as `held` is, to be asked again.
-            let belt_item = |s: &ItemStack| pieces(s, u32::from(u8::MAX));
+            let belt_item = |s: &ItemStack| items::pieces(s, u32::from(u8::MAX));
             let held = held
                 .iter()
                 .flat_map(belt_item)
@@ -266,7 +251,7 @@ fn convert_on_depot(
         .collect();
     // Pieces of at most the item's stack size, the most the depot's slots hold (Java's depot
     // holds any count). Past its first piece, `held` goes with the outputs.
-    let slot = |s: &ItemStack| pieces(s, host.max_stack_size(s.item()).unwrap_or(64));
+    let slot = |s: &ItemStack| items::pieces(s, host.max_stack_size(s.item()).unwrap_or(64));
     let mut held = held.iter().flat_map(slot);
     let first = held.next();
     let outputs: Vec<_> = held
@@ -743,7 +728,7 @@ mod tests {
         let (s, world) = TestServer::with_carts(&[], |_| {});
         with_test_world(world, || {
             let counts = |n| {
-                pieces(&s.stack(DIAMOND, n), 255)
+                items::pieces(&s.stack(DIAMOND, n), 255)
                     .iter()
                     .map(ItemStack::count)
                     .collect::<Vec<_>>()

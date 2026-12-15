@@ -152,6 +152,19 @@ pub fn set_stack(
     let _ = super::items::set_slot(lv, pos, 0, stack);
 }
 
+/// The brass tunnel at `pos` takes `item`, come in by side `from`, of more than a full stack as
+/// much as its slot holds. The count left.
+pub fn take_stack(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    item: &create_engine::belt::Item,
+    from: Dir,
+) -> u8 {
+    let part = super::belt::slot_part(&*lv.host, item);
+    set_stack(lv, pos, &part, Some(from));
+    item.count - part.count
+}
+
 /// The stack a brass tunnel's slot holds changed by a hopper, a funnel or another mod (its
 /// `BrassTunnelItemHandler`): its state takes it as `setStackToDistribute(stack, null)`; a
 /// write of the tunnel's own is no change.

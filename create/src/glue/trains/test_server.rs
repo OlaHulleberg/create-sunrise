@@ -891,6 +891,15 @@ impl TestServer {
             .slots[slot] = stack;
     }
 
+    /// Refuses a stack over its item's stack size, as the game does.
+    fn in_stack_size(&self, stack: &ItemStack) -> Result<(), StackWriteError> {
+        let maximum = self.fake.max_stack_size(stack.item()).unwrap_or(64);
+        if stack.count() > maximum {
+            return Err(StackWriteError::CountExceeded { maximum });
+        }
+        Ok(())
+    }
+
     /// `count` of the item `id`, one of the items the fake game knows.
     pub(in crate::glue) fn stack(&self, id: &str, count: u32) -> ItemStack {
         let item = self.item_key(&Identifier::parse(id).unwrap()).unwrap();
@@ -1995,6 +2004,10 @@ impl BlockEntitiesBackendMut for TestServer {
         slot: u32,
         stack: Option<ItemStack>,
     ) -> Result<bool, crate::platform::BlockEntityItemError> {
+        if let Some(stack) = &stack {
+            self.in_stack_size(stack)
+                .map_err(crate::platform::BlockEntityItemError::StackRejected)?;
+        }
         let changed = self.block_entity_item_slot(entity, slot)? != stack;
         self.put_slot(entity.fields().position, slot as usize, stack);
         Ok(changed)
@@ -2497,6 +2510,7 @@ impl LevelEntitiesBackendMut for TestServer {
         _: [f64; 3],
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
+        self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
         let id = self
             .fake
@@ -2850,6 +2864,7 @@ impl PlayerInventoryBackendMut for TestServer {
         player: PlayerRef,
         stack: ItemStack,
     ) -> Result<Option<ItemStack>, crate::platform::PlayerDataRefusal> {
+        self.in_stack_size(&stack)?;
         let player = self.fake.players.get_mut(player.uuid()).unwrap();
         let selected = player.selected_slot as i32;
         let slots = &mut player.slots;
