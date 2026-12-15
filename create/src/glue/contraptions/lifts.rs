@@ -287,7 +287,9 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
             Held::Pulley(_) | Held::Elevator(_) => origin,
             Held::Clock(c) => add(pos, c.facing.offset()),
         };
-        super::contraption_sound(lv, sound_at, false);
+        if !matches!(&held, Held::Pulley(p) if p.blocks.is_empty()) {
+            super::contraption_sound(lv, sound_at, false);
+        }
         let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
         // What rode with it (its storage too, kept apart from its actors) goes back.
         let mut carried = PULLEY_CARRIED
@@ -473,7 +475,7 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     let mut hands = match create_engine::clock::gather_loaded(
         pos,
         facing,
-        |p| lv.is_loaded(p),
+        |p| super::reach(lv, p),
         |p| found(lv, p),
     ) {
         Ok(Some(hands)) => hands,
@@ -559,32 +561,6 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
-}
-
-/// For a pulley not yet started: whether its block at `local` (offsets from `anchor`) is a
-/// breaker that can break the block at `cell`, as `breaker_clears` once it runs.
-fn breaker_below(
-    lv: &ServerLevel<'_>,
-    blocks: &[([i32; 3], u32)],
-    anchor: [i32; 3],
-    local: [i32; 3],
-    cell: [i32; 3],
-) -> bool {
-    use create_engine::actors::{Actor, Kind};
-    let Some((_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
-        return false;
-    };
-    let Some((block, info)) = create_info(*state) else {
-        return false;
-    };
-    let (Some(kind), Some(facing)) = (Kind::of(block), info.facing) else {
-        return false;
-    };
-    let one = Carried {
-        actors: vec![Actor::new(local, kind, facing, 0)],
-        ..Carried::default()
-    };
-    actors::breaker_clears(lv, anchor, &one, local, cell)
 }
 
 /// Where offset 0 of a pulley's structure is now: its anchor, `offset - initial` lower.
@@ -735,14 +711,14 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     }
     let anchor = below(pos, offset + 1);
-    let blocks = match pulley::gather_loaded(anchor, offset, |p| lv.is_loaded(p), |p| found(lv, p))
-    {
-        Ok(b) => b,
-        Err(r) => {
-            super::set_exception(lv, pos, Some(&r));
-            return;
-        }
-    };
+    let blocks =
+        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
+            Ok(b) => b,
+            Err(r) => {
+                super::set_exception(lv, pos, Some(&r));
+                return;
+            }
+        };
     let mut p = Pulley::new(anchor, offset, range, blocks);
     p.rpm = rpm;
     p.limit = with_world(|w| w.dims[dim].kinetics.sequence_limit(pos, true)).flatten();
@@ -750,7 +726,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     if rpm > 0.0
         && !p.blocks.is_empty()
         && p.collides(offset as f32 + 1.0, true, &|c, l| {
-            lv.passable(c) || breaker_below(lv, &p.blocks, anchor, l, c)
+            lv.passable(c) || super::breaker_at(lv, &p.blocks, anchor, l, c)
         })
     {
         return;
@@ -839,8 +815,11 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     p.offset = grid as f32;
     draw::set_pulley_rest(lv, pos, grid);
     let origin = p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range));
-    // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands.
-    super::contraption_sound(lv, origin, false);
+    // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands; a bare
+    // rope has no contraption.
+    if !p.blocks.is_empty() {
+        super::contraption_sound(lv, origin, false);
+    }
     let held = Held::Pulley(p);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
     // What rode with it goes back with its blocks (`disassemble`).
@@ -1508,7 +1487,7 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let offset = i - 1;
     let anchor = below(pos, offset + 1);
     let mut blocks =
-        match pulley::gather_loaded(anchor, offset, |p| lv.is_loaded(p), |p| found(lv, p)) {
+        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
             Ok(b) => b,
             Err(r) => {
                 super::set_exception(lv, pos, Some(&r));

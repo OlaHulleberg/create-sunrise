@@ -5,7 +5,7 @@
 //! zeroes.
 
 use crate::bearing::Assembly;
-use crate::contraption::{Found, Gathered, Refused, gather_from_loaded};
+use crate::contraption::{Found, Gathered, Reach, Refused, gather_from_loaded};
 use crate::kinetics::Dir;
 
 /// `ClockworkBearingBlockEntity.ClockHands` (the bearing's scroll option, `HOUR_FIRST` first).
@@ -158,20 +158,19 @@ pub fn gather(
     facing: Dir,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Option<Arms>, Refused> {
-    gather_loaded(bearing, facing, |_| true, at)
+    gather_loaded(bearing, facing, |_| Reach::Loaded, at)
 }
 
-/// [`gather`] with `loaded` saying whether a cell's chunk is loaded.
+/// [`gather`] with `chunk` saying whether a cell's chunk is loaded.
 pub fn gather_loaded(
     bearing: [i32; 3],
     facing: Dir,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Option<Arms>, Refused> {
     let o = facing.offset();
     let along = |n: i32| [0, 1, 2].map(|a| bearing[a] + o[a] * n);
-    let (hour, _): Gathered =
-        gather_from_loaded(along(1), bearing, |p| p == bearing, &loaded, &at)?;
+    let (hour, _): Gathered = gather_from_loaded(along(1), bearing, |p| p == bearing, &chunk, &at)?;
     if hour.is_empty() {
         return Ok(None);
     }
@@ -190,7 +189,7 @@ pub fn gather_loaded(
                 hour.iter().any(|(q, _)| *q == l)
             }
         };
-        let (blocks, _) = gather_from_loaded(along(reach + 1), bearing, skip, &loaded, &at)?;
+        let (blocks, _) = gather_from_loaded(along(reach + 1), bearing, skip, &chunk, &at)?;
         if !blocks.is_empty() {
             minute = Some((reach, blocks));
         }

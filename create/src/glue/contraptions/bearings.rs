@@ -727,7 +727,7 @@ pub(super) fn windmill_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let gathered =
-        contraption::gather_windmill_loaded(pos, facing, |p| lv.is_loaded(p), |p| found(lv, p));
+        contraption::gather_windmill_loaded(pos, facing, |p| super::reach(lv, p), |p| found(lv, p));
     let (mut blocks, mut sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
@@ -960,8 +960,13 @@ pub(super) fn bearing_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// it leaves the world and turns with it from angle 0 (`write`'s `Angle`).
 fn assemble_bearing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32, now: i64) {
     let dim = lv.dim;
-    let gathered =
-        contraption::gather_bearing_loaded(pos, facing, 0, |p| lv.is_loaded(p), |p| found(lv, p));
+    let gathered = contraption::gather_bearing_loaded(
+        pos,
+        facing,
+        0,
+        |p| super::reach(lv, p),
+        |p| found(lv, p),
+    );
     let (mut blocks, mut sails) = match gathered {
         Ok(g) => g,
         Err(r) => {
@@ -1212,9 +1217,9 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 keep.push(g);
             }
             Step::Stop => {
-                super::contraption_sound(lv, g.start, false);
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
+                super::contraption_sound(lv, at, false);
                 let shift = saturating_sub(at, g.start);
                 let blocks: Vec<([i32; 3], u32)> = g
                     .blocks
@@ -1263,8 +1268,13 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     let moving_dir = if v > 0.0 { sf } else { sf.opposite() };
     // `GantryCarriageBlockEntity.tryAssemble` forgets the last failure before it tries.
     set_exception(lv, c, None);
-    let gathered =
-        contraption::gather_gantry_loaded(c, cf, moving_dir, |p| lv.is_loaded(p), |p| found(lv, p));
+    let gathered = contraption::gather_gantry_loaded(
+        c,
+        cf,
+        moving_dir,
+        |p| super::reach(lv, p),
+        |p| found(lv, p),
+    );
     let mut blocks = match gathered {
         Ok(b) => b,
         Err(r) => {
@@ -1272,6 +1282,11 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
             return;
         }
     };
+    // `tryAssemble`: a structure that would run into the world a block on doesn't start, and
+    // so doesn't stop again on its first tick.
+    if super::collides_at_start(lv, c, moving_dir, &blocks) {
+        return;
+    }
     let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
         return;
     };
@@ -1631,7 +1646,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         m < 0.0,
         sticky,
         &exclude,
-        |p| lv.is_loaded(p),
+        |p| super::reach(lv, p),
         |p| found(lv, p),
     );
     let structure = match gathered {
@@ -1655,6 +1670,11 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     // What rides with it (actors, storage, glue; offsets as the blocks', from the anchor at
     // offset 0), then off the world: everything but the piston.
     let origin = piston_world(c.anchor, [0; 3], facing, c.progress);
+    // `assemble`: a structure that would run into the world a block on doesn't start.
+    let dir = if m > 0.0 { facing } else { facing.opposite() };
+    if super::collides_at_start(lv, origin, dir, &blocks) {
+        return;
+    }
     let (local, cells): (Vec<_>, Vec<_>) = blocks
         .iter()
         .filter_map(|(l, s)| {
@@ -3531,6 +3551,61 @@ mod assembly_order_tests {
         );
     }
 
+    /// A bearing at the top of the world turns what is glued beside its block: the cells above the
+    /// world are passed over (`isOutsideBuildHeight`), not read as a chunk that isn't loaded.
+    #[test]
+    fn a_structure_at_the_top_of_the_world_is_not_in_an_unloaded_chunk() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_structure_at_the_top_of_the_world_is_not_in_an_unloaded_chunk",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let top = crate::glue::trains::test_server::TOP_Y;
+                    let bearing = [10, top, 20];
+                    place(&mut s, [10, top - 1, 20], MOTOR_UP);
+                    place(&mut s, bearing, BEARING_UP);
+                    s.fake.level.block_entity(bearing);
+                    s.entity_data.insert(bearing, Compound::new());
+                    for _ in 0..5 {
+                        game_tick(&mut s);
+                    }
+                    assert_eq!(exception(&s, bearing), None);
+                });
+            },
+        );
+    }
+
+    /// A rope pulley's bare rope has no contraption, so it stops without a sound
+    /// (`PulleyBlockEntity.disassemble`).
+    #[test]
+    fn a_bare_rope_stops_silently() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_bare_rope_stops_silently",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    place(&mut s, PULLEY_MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, PULLEY_MOTOR, 16));
+                    for _ in 0..10 {
+                        game_tick(&mut s);
+                        if with_world(|w| !w.dims[0].lifts.pulleys.is_empty()) == Some(true) {
+                            break;
+                        }
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].lifts.pulleys.len()), Some(1));
+                    let air = s.state(AIR);
+                    assert!(s.level().set_state(PULLEY_MOTOR, air, update_all()));
+                    for _ in 0..10 {
+                        game_tick(&mut s);
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].lifts.pulleys.len()), Some(0));
+                    assert_eq!(sounds(&s, "create:contraption_disassemble"), 0);
+                });
+            },
+        );
+    }
+
     /// A piston sounds once as it starts and once as it stops, for whoever is near.
     #[test]
     fn a_piston_sounds_once_as_it_starts_and_stops() {
@@ -3682,6 +3757,180 @@ mod assembly_order_tests {
                         "the structure comes apart"
                     );
                     assert_eq!(sounds(&s, "create:contraption_disassemble"), 1);
+                });
+            },
+        );
+    }
+
+    /// A gantry that runs to the end of its shaft sounds its stop where it stops
+    /// (`AbstractContraptionEntity.disassemble` at `blockPosition()`), not where it started.
+    #[test]
+    fn a_gantry_sounds_its_stop_where_it_stops() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_gantry_sounds_its_stop_where_it_stops",
+            || {
+                use crate::glue::trains::test_server::{
+                    GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START,
+                };
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let cells = [
+                        ([9, 64, 20], MOTOR_EAST),
+                        ([10, 64, 20], GANTRY_START),
+                        ([11, 64, 20], GANTRY_MIDDLE),
+                        ([12, 64, 20], GANTRY_MIDDLE),
+                        ([13, 64, 20], GANTRY_END),
+                        ([11, 65, 20], GANTRY_CARRIAGE),
+                    ];
+                    for (pos, name) in cells {
+                        s.place(pos, name);
+                    }
+                    let ids = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                    with_world(|w| {
+                        for (pos, id) in ids {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let start = [11, 65, 20];
+                    {
+                        let mut lv = s.level();
+                        super::gantry_carriages_on(&lv, [11, 64, 20]);
+                        crate::glue::contraptions::anchor_turn(&mut lv, start);
+                    }
+                    for _ in 0..400 {
+                        super::tick_gantries(&mut s.level());
+                        if with_world(|w| w.dims[0].gantries.is_empty()) == Some(true) {
+                            break;
+                        }
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].gantries.is_empty()), Some(true));
+                    let carriage = s.state(GANTRY_CARRIAGE);
+                    let end = (10..=13)
+                        .map(|x| [x, 65, 20])
+                        .find(|p| s.level().block_state(*p) == Some(carriage))
+                        .expect("the carriage is back in the world");
+                    assert_ne!(end, start, "the carriage moved");
+                    let stops: Vec<[f64; 3]> = s
+                        .sounds
+                        .iter()
+                        .zip(&s.sounds_at)
+                        .filter(|(n, _)| *n == "create:contraption_disassemble")
+                        .map(|(_, at)| *at)
+                        .collect();
+                    assert_eq!(stops, vec![end.map(|v| f64::from(v) + 0.5)]);
+                });
+            },
+        );
+    }
+
+    /// A gantry carriage whose structure would run into a block a step on doesn't start
+    /// (`tryAssemble`'s `isCollidingWithWorld`), so it neither moves nor sounds, however often
+    /// it is asked; once the way is free it starts.
+    #[test]
+    fn a_blocked_gantry_stays_still_and_silent_until_the_way_is_free() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_blocked_gantry_stays_still_and_silent_until_the_way_is_free",
+            || {
+                use crate::glue::trains::test_server::{
+                    GANTRY_CARRIAGE, GANTRY_END, GANTRY_MIDDLE, GANTRY_START,
+                };
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let cells = [
+                        ([9, 64, 20], MOTOR_EAST),
+                        ([10, 64, 20], GANTRY_START),
+                        ([11, 64, 20], GANTRY_MIDDLE),
+                        ([12, 64, 20], GANTRY_MIDDLE),
+                        ([13, 64, 20], GANTRY_END),
+                        ([12, 65, 20], GANTRY_CARRIAGE),
+                        ([12, 66, 20], STONE),
+                        ([11, 66, 20], STONE),
+                        ([13, 66, 20], STONE),
+                    ];
+                    for (pos, name) in cells {
+                        s.place(pos, name);
+                    }
+                    let ids = cells.map(|(pos, name)| (pos, num(s.state(name))));
+                    with_world(|w| {
+                        for (pos, id) in ids {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let carriage = [12, 65, 20];
+                    let shaft = [12, 64, 20];
+                    let round = |s: &mut TestServer| {
+                        let mut lv = s.level();
+                        super::gantry_carriages_on(&lv, shaft);
+                        crate::glue::contraptions::anchor_turn(&mut lv, carriage);
+                        super::tick_gantries(&mut lv);
+                    };
+                    for _ in 0..20 {
+                        round(&mut s);
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(0));
+                    assert_eq!(sounds(&s, "create:contraption_assemble"), 0);
+                    assert_eq!(sounds(&s, "create:contraption_disassemble"), 0);
+                    assert_eq!(exception(&s, carriage), None);
+
+                    let air = s.state(AIR);
+                    for p in [[11, 66, 20], [13, 66, 20]] {
+                        assert!(s.level().set_state(p, air, update_all()));
+                    }
+                    round(&mut s);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].gantries.len()),
+                        Some(1),
+                        "the freed structure moves"
+                    );
+                    assert_eq!(sounds(&s, "create:contraption_assemble"), 1);
+                });
+            },
+        );
+    }
+
+    /// A piston whose structure would run into a block a step on doesn't start
+    /// (`MechanicalPistonBlockEntity.assemble`'s `isCollidingWithWorld`): an extended piston with
+    /// a block behind it, where its poles would go, stays out and silent until that block goes.
+    #[test]
+    fn a_blocked_piston_stays_still_and_silent_until_the_way_is_free() {
+        isolated_assembly(
+            "glue::contraptions::bearings::assembly_order_tests::a_blocked_piston_stays_still_and_silent_until_the_way_is_free",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    place(&mut s, POLE, STONE);
+                    place(&mut s, MOTOR, MOTOR_UP);
+                    place(&mut s, PISTON, PISTON_EAST_EXTENDED);
+                    place(&mut s, SEGMENT, HEAD_EAST);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    for _ in 0..40 {
+                        game_tick(&mut s);
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons.is_empty()),
+                        Some(true),
+                        "the blocked piston stays"
+                    );
+                    assert_eq!(sounds(&s, "create:contraption_assemble"), 0);
+                    assert_eq!(sounds(&s, "create:contraption_disassemble"), 0);
+
+                    let air = s.state(AIR);
+                    assert!(s.level().set_state(POLE, air, update_all()));
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 32));
+                    for _ in 0..10 {
+                        game_tick(&mut s);
+                        if with_world(|w| w.dims[0].pistons.contains_key(&PISTON)) == Some(true) {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons.contains_key(&PISTON)),
+                        Some(true),
+                        "the freed piston pulls back"
+                    );
+                    assert_eq!(sounds(&s, "create:contraption_assemble"), 1);
                 });
             },
         );

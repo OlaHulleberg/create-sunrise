@@ -328,6 +328,15 @@ pub enum Sticky {
     Honey,
 }
 
+/// Where a cell the search reaches lies, as `Contraption.moveBlock` asks before it reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Loaded,
+    Unloaded,
+    /// Above or below the world (`isOutsideBuildHeight`): passed over, never refused.
+    Outside,
+}
+
 /// Why a structure could not be gathered (`AssemblyException`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -390,18 +399,18 @@ pub fn gather_windmill(
     facing: Dir,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    gather_windmill_loaded(bearing, facing, |_| true, at)
+    gather_windmill_loaded(bearing, facing, |_| Reach::Loaded, at)
 }
 
-/// [`gather_windmill`] with `loaded` saying whether a cell's chunk is loaded
+/// [`gather_windmill`] with `chunk` saying whether a cell's chunk is loaded
 /// (`Contraption.moveBlock` checks it before it reads the block).
 pub fn gather_windmill_loaded(
     bearing: [i32; 3],
     facing: Dir,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    gather_bearing_loaded(bearing, facing, MIN_SAILS, loaded, at)
+    gather_bearing_loaded(bearing, facing, MIN_SAILS, chunk, at)
 }
 
 /// `BearingContraption.assemble` for any bearing: a windmill needs `min_sails` (a mechanical
@@ -412,7 +421,7 @@ pub fn gather_bearing(
     min_sails: u32,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    gather_bearing_loaded(bearing, facing, min_sails, |_| true, at)
+    gather_bearing_loaded(bearing, facing, min_sails, |_| Reach::Loaded, at)
 }
 
 /// [`gather_bearing`] with the loads of [`gather_windmill_loaded`].
@@ -420,11 +429,11 @@ pub fn gather_bearing_loaded(
     bearing: [i32; 3],
     facing: Dir,
     min_sails: u32,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
     let start = add(bearing, facing.offset());
-    let (blocks, sails) = gather_from_loaded(start, bearing, |p| p == bearing, loaded, at)?;
+    let (blocks, sails) = gather_from_loaded(start, bearing, |p| p == bearing, chunk, at)?;
     if sails < min_sails {
         return Err(Refused::NotEnoughSails(sails));
     }
@@ -443,7 +452,7 @@ pub fn gather_from(
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    gather_from_loaded(start, origin, skip, |_| true, at)
+    gather_from_loaded(start, origin, skip, |_| Reach::Loaded, at)
 }
 
 /// [`gather_from`] with the loads of [`gather_windmill_loaded`].
@@ -451,10 +460,10 @@ pub fn gather_from_loaded(
     start: [i32; 3],
     origin: [i32; 3],
     skip: impl Fn([i32; 3]) -> bool,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    search_loaded([start], origin, None, false, skip, loaded, at)
+    search_loaded([start], origin, None, false, skip, chunk, at)
 }
 
 /// `GantryContraption.assemble` (`searchMovedStructure` from the carriage, `moveGantryPinion`):
@@ -466,7 +475,7 @@ pub fn gather_gantry(
     moving: Dir,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    gather_gantry_loaded(carriage, facing, moving, |_| true, at)
+    gather_gantry_loaded(carriage, facing, moving, |_| Reach::Loaded, at)
 }
 
 /// [`gather_gantry`] with the loads of [`gather_windmill_loaded`].
@@ -474,7 +483,7 @@ pub fn gather_gantry_loaded(
     carriage: [i32; 3],
     facing: Dir,
     moving: Dir,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let shaft = add(carriage, facing.opposite().offset());
@@ -485,7 +494,7 @@ pub fn gather_gantry_loaded(
         Some(moving),
         false,
         |p| p == shaft,
-        loaded,
+        chunk,
         at,
     )
     .map(|(blocks, _)| blocks)
@@ -505,10 +514,10 @@ pub(crate) fn search(
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    search_loaded(starts, origin, forced, pushes, skip, |_| true, at)
+    search_loaded(starts, origin, forced, pushes, skip, |_| Reach::Loaded, at)
 }
 
-/// [`search`] with `loaded` asking whether a cell's chunk is loaded, as `Contraption.moveBlock`
+/// [`search`] with `chunk` asking whether a cell's chunk is loaded, as `Contraption.moveBlock`
 /// does before it reads the block there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn search_loaded(
@@ -517,7 +526,7 @@ pub(crate) fn search_loaded(
     forced: Option<Dir>,
     pushes: bool,
     skip: impl Fn([i32; 3]) -> bool,
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
     let mut frontier: VecDeque<[i32; 3]> = starts.into_iter().collect();
@@ -528,8 +537,10 @@ pub(crate) fn search_loaded(
         if !visited.insert(pos) {
             continue;
         }
-        if !loaded(pos) {
-            return Err(Refused::Unloaded(pos));
+        match chunk(pos) {
+            Reach::Outside => continue,
+            Reach::Unloaded => return Err(Refused::Unloaded(pos)),
+            Reach::Loaded => {}
         }
         if skip(pos) {
             continue;
@@ -1020,12 +1031,24 @@ mod tests {
         // neighbour in one that no block holds on to is only read as air and left out.
         let stone = |p: [i32; 3]| (p == [0, 0, 0]).then_some(Found::default());
         assert_eq!(
-            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |_| false, stone),
+            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |_| Reach::Unloaded, stone),
             Err(Refused::Unloaded([0, 0, 0]))
         );
+        let beside = |p: [i32; 3]| {
+            if p == [0, 0, 1] {
+                Reach::Unloaded
+            } else {
+                Reach::Loaded
+            }
+        };
         let (blocks, _) =
-            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |p| p != [0, 0, 1], stone).unwrap();
+            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, beside, stone).unwrap();
         assert_eq!(blocks, vec![([0, 0, 0], 0)]);
+        // Above or below the world there is nothing, loaded or not (`isOutsideBuildHeight`).
+        assert_eq!(
+            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |_| Reach::Outside, stone),
+            Ok((vec![], 0))
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
-use crate::contraption::{Found, Refused, search, search_loaded};
+use crate::contraption::{Found, Reach, Refused, search, search_loaded};
 use crate::kinetics::{Axis, Dir};
 use std::collections::HashSet;
 
@@ -142,6 +142,22 @@ pub fn entered_cells(
         .collect()
 }
 
+/// `ContraptionCollider.isCollidingWithWorld` as a piston's `assemble`, a gantry carriage's
+/// `tryAssemble` and a pulley ask it before a structure starts: the world cells its leading
+/// blocks (offsets from `anchor`) would enter one block on going `dir`, each with its block's
+/// offset. A structure that would collide there doesn't start.
+pub fn start_cells(
+    anchor: [i32; 3],
+    dir: Dir,
+    blocks: &[([i32; 3], u32)],
+) -> Vec<([i32; 3], [i32; 3])> {
+    let ahead = add(anchor, dir, 1);
+    colliders(blocks, dir)
+        .into_iter()
+        .map(|l| ([ahead[0] + l[0], ahead[1] + l[1], ahead[2] + l[2]], l))
+        .collect()
+}
+
 /// `LinearActuatorBlockEntity.getGridOffset`.
 pub fn grid_offset(offset: f32, range: i32) -> f32 {
     ((offset + 0.5) as i32).clamp(0, range) as f32
@@ -224,10 +240,18 @@ pub fn gather_piston(
     exclude: &[[i32; 3]],
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    gather_piston_loaded(start, facing, retracting, sticky, exclude, |_| true, at)
+    gather_piston_loaded(
+        start,
+        facing,
+        retracting,
+        sticky,
+        exclude,
+        |_| Reach::Loaded,
+        at,
+    )
 }
 
-/// [`gather_piston`] with `loaded` saying whether a cell's chunk is loaded, as
+/// [`gather_piston`] with `chunk` saying whether a cell's chunk is loaded, as
 /// `PistonContraption.addToInitialFrontier` asks before it reads a block.
 pub fn gather_piston_loaded(
     start: [i32; 3],
@@ -235,7 +259,7 @@ pub fn gather_piston_loaded(
     retracting: bool,
     sticky: bool,
     exclude: &[[i32; 3]],
-    loaded: impl Fn([i32; 3]) -> bool,
+    chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let mut frontier = Vec::new();
@@ -247,8 +271,10 @@ pub fn gather_piston_loaded(
             break;
         }
         let p = add(start, facing, offset);
-        if !loaded(p) {
-            return Err(Refused::Unloaded(p));
+        match chunk(p) {
+            Reach::Loaded => {}
+            Reach::Outside if retracting => break,
+            _ => return Err(Refused::Unloaded(p)),
         }
         let Some(f) = at(p) else {
             break;
@@ -277,7 +303,7 @@ pub fn gather_piston_loaded(
         (!retracting).then_some(facing),
         true,
         |p| exclude.contains(&p),
-        loaded,
+        chunk,
         at,
     )
     .map(|(blocks, _)| blocks)
@@ -359,6 +385,14 @@ mod tests {
         // Going back west from 0.3 it is entering the cells at its floor.
         let cells = entered_cells([10, 0, 0], Dir::East, 0.3, Dir::West, &[[0, 0, 0]]);
         assert_eq!(cells, vec![([10, 0, 0], [0, 0, 0])]);
+        // Before it starts, either way, its leading blocks are asked a block on.
+        let mut ahead = start_cells([10, 0, 0], Dir::West, &blocks);
+        ahead.sort();
+        assert_eq!(ahead, vec![([9, 0, 0], [0, 0, 0]), ([9, 1, 0], [0, 1, 0])]);
+        assert_eq!(
+            start_cells([10, 0, 0], Dir::Up, &[([0, 0, 0], 1)]),
+            vec![([10, 1, 0], [0, 0, 0])]
+        );
         assert_eq!(grid_offset(2.4, 4), 2.0);
         assert_eq!(grid_offset(3.6, 3), 3.0);
     }
@@ -539,6 +573,33 @@ mod tests {
         let mut back = gather_piston([1, 0, 0], Dir::East, true, true, &[], at).unwrap();
         back.sort();
         assert_eq!(back, vec![([0, 0, 0], 1), ([0, 1, 0], 2)]);
+    }
+
+    #[test]
+    fn a_sticky_piston_at_the_top_of_the_world_pulls_back() {
+        // A head facing up at the top of the world: above it is outside the world, passed over
+        // as it pulls back (`isOutsideBuildHeight`), refused as unloaded as it pushes out.
+        let outside = |p: [i32; 3]| {
+            if p[1] > 0 {
+                Reach::Outside
+            } else {
+                Reach::Loaded
+            }
+        };
+        let stone = |_| {
+            Some(Found {
+                state: 1,
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            gather_piston_loaded([0, 1, 0], Dir::Up, true, true, &[], outside, stone),
+            Ok(vec![])
+        );
+        assert_eq!(
+            gather_piston_loaded([0, 1, 0], Dir::Up, false, true, &[], outside, stone),
+            Err(Refused::Unloaded([0, 1, 0]))
+        );
     }
 
     #[test]
