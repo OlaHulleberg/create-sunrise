@@ -9,8 +9,11 @@
           "name": "create:brown_toolbox",
           "modifier": [
             {
+              "type": "minecraft:copy_components",
               "source": "block_entity",
-              "type": "minecraft:copy_name"
+              "include": [
+                "minecraft:custom_name"
+              ]
             },
             {
               "type": "minecraft:copy_custom_data",

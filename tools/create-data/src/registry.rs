@@ -148,27 +148,47 @@ fn gearbox_drops(doc: &mut Value) {
     }));
 }
 
-/// The mod keeps the same toolbox data in vanilla custom data, not Create's Java-only
-/// component types. Copy the engine-saved slots and the port's saveAdditional fields.
-fn toolbox_drops(doc: &mut Value) {
-    let Some(modifiers) = doc["pools"][0]["entries"][0]["modifier"].as_array_mut() else {
+/// Create's blocks whose drop keeps what their item held, in the port's terms: vanilla custom data
+/// in place of Create's Java-only component types, read from the block entity's saved fields, and
+/// the item's own components as the block entity keeps them (the game stores a placed item's name
+/// there, where `copy_name` doesn't look).
+fn kept_drops(block: &str, doc: &mut Value) {
+    let custom = |ops: Value| json!({ "type": "minecraft:copy_custom_data", "source": "block_entity", "ops": ops });
+    let replace = |from: &str, to: &str| json!({ "source": from, "target": to, "op": "replace" });
+    let components = json!({ "type": "minecraft:copy_components", "source": "block_entity" });
+    let modifiers = if block.ends_with("_toolbox") {
+        let mut name = components;
+        name["include"] = json!(["minecraft:custom_name"]);
+        vec![
+            name,
+            custom(json!([
+                replace("Items", "\"create:toolbox_inventory\".Items"),
+                replace("Compartments", "\"create:toolbox_inventory\".Compartments"),
+                replace("UniqueId", "\"create:toolbox_uuid\""),
+            ])),
+        ]
+    } else if block.ends_with("_backtank") {
+        // `BacktankBlock.getDrops`: every component it was placed with, then the air it has now.
+        vec![
+            components,
+            custom(json!([replace("Air", "\"create:backtank_air\"")])),
+        ]
+    } else if block == "schematicannon" {
+        let option = |i: usize, name: &str| {
+            replace(
+                &format!("Schematicannon[0].Nums[{i}]"),
+                &format!("\"create:schematicannon_options\".{name}"),
+            )
+        };
+        vec![custom(json!([
+            option(1, "replace_mode"),
+            option(2, "skip_missing"),
+            option(3, "replace_block_entities"),
+        ]))]
+    } else {
         return;
     };
-    let copy = serde_json::json!({
-        "type": "minecraft:copy_custom_data",
-        "source": "block_entity",
-        "ops": [
-            { "source": "Items", "target": "\"create:toolbox_inventory\".Items", "op": "replace" },
-            { "source": "Compartments", "target": "\"create:toolbox_inventory\".Compartments", "op": "replace" },
-            { "source": "UniqueId", "target": "\"create:toolbox_uuid\"", "op": "replace" },
-        ],
-    });
-    if let Some(components) = modifiers
-        .iter_mut()
-        .find(|f| f["type"] == "minecraft:copy_components")
-    {
-        *components = copy;
-    }
+    doc["pools"][0]["entries"][0]["modifier"] = modifiers.into();
 }
 
 fn all_of(terms: Vec<Value>) -> Value {
@@ -681,12 +701,13 @@ fn data_overlays(files: &BTreeMap<String, Vec<u8>>) -> Result<BTreeMap<String, V
             }
         } else if path.starts_with("data/create/loot_table/") {
             convert_loot(&mut doc).map_err(|e| format!("{path}: {e}"))?;
-            if path == "data/create/loot_table/blocks/gearbox.json" {
-                gearbox_drops(&mut doc);
-            } else if path.starts_with("data/create/loot_table/blocks/")
-                && path.ends_with("_toolbox.json")
-            {
-                toolbox_drops(&mut doc);
+            let block = path
+                .strip_prefix("data/create/loot_table/blocks/")
+                .and_then(|p| p.strip_suffix(".json"));
+            match block {
+                Some("gearbox") => gearbox_drops(&mut doc),
+                Some(block) => kept_drops(block, &mut doc),
+                None => {}
             }
         } else if path.starts_with("data/create/enchantment/") {
             convert_enchantment_loot(&mut doc);
@@ -1227,6 +1248,57 @@ mod tests {
             let mut doc = serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
             validate_loot_format(&mut doc).unwrap_or_else(|e| panic!("{path}: {e}"));
         }
+    }
+
+    /// The port has none of Create's component types, and the game keeps a placed item's name with
+    /// its components: a table copying either the Java way drops the item without them.
+    #[test]
+    fn shipped_drops_copy_what_the_port_keeps() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../create");
+        let mut files = BTreeMap::new();
+        walk(
+            &root,
+            &root.join("data/create/loot_table/blocks"),
+            &mut files,
+        )
+        .unwrap();
+        let (mut tanks, mut toolboxes, mut cannons) = (0, 0, 0);
+        for (path, bytes) in files {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(!text.contains("minecraft:copy_name"), "{path}");
+            let doc: Value = serde_json::from_str(&text).unwrap();
+            let modifiers = doc["pools"][0]["entries"][0]["modifier"].as_array();
+            let modifiers = modifiers.map_or(&[][..], Vec::as_slice);
+            let components = modifiers
+                .iter()
+                .find(|m| m["type"] == "minecraft:copy_components");
+            let included = components.and_then(|m| m["include"].as_array());
+            for id in included.into_iter().flatten() {
+                let id = id.as_str().unwrap();
+                assert!(!id.starts_with("create:"), "{path}: {id}");
+            }
+            let targets: Vec<&str> = modifiers
+                .iter()
+                .filter_map(|m| m["ops"].as_array())
+                .flatten()
+                .filter_map(|op| op["target"].as_str())
+                .collect();
+            if path.ends_with("_backtank.json") {
+                assert!(components.is_some() && included.is_none(), "{path}");
+                // After the components, whose custom data holds the air it was placed with.
+                assert_eq!(modifiers[1]["ops"][0]["source"], "Air", "{path}");
+                assert_eq!(targets, ["\"create:backtank_air\""], "{path}");
+                tanks += 1;
+            } else if path.ends_with("_toolbox.json") {
+                assert_eq!(included.unwrap(), &[json!("minecraft:custom_name")]);
+                assert_eq!(targets.len(), 3, "{path}");
+                toolboxes += 1;
+            } else if path.ends_with("/schematicannon.json") {
+                assert_eq!(targets.len(), 3, "{path}");
+                cannons += 1;
+            }
+        }
+        assert_eq!((tanks, toolboxes, cannons), (2, 16, 1));
     }
 
     #[test]

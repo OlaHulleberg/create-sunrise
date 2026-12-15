@@ -9,11 +9,25 @@
           "name": "create:schematicannon",
           "modifier": [
             {
+              "type": "minecraft:copy_custom_data",
               "source": "block_entity",
-              "include": [
-                "create:schematicannon_options"
-              ],
-              "type": "minecraft:copy_components"
+              "ops": [
+                {
+                  "source": "Schematicannon[0].Nums[1]",
+                  "target": "\"create:schematicannon_options\".replace_mode",
+                  "op": "replace"
+                },
+                {
+                  "source": "Schematicannon[0].Nums[2]",
+                  "target": "\"create:schematicannon_options\".skip_missing",
+                  "op": "replace"
+                },
+                {
+                  "source": "Schematicannon[0].Nums[3]",
+                  "target": "\"create:schematicannon_options\".replace_block_entities",
+                  "op": "replace"
+                }
+              ]
             }
           ]
         }

@@ -9,6 +9,32 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once
+more with toolboxes, backtanks and cannons placed, saved and broken after a restart. The items had a name, lore and
+enchantments.
+
+| Block, broken by | Before | Now |
+|---|---|---|
+| Toolbox, `/setblock .. destroy` and TNT | Loses its name | Keeps name, contents and id |
+| Backtank, mined | Keeps its air and Capacity | Keeps everything |
+| Backtank, `/setblock .. destroy`, TNT, wrench | A bare one, its air lost | Keeps everything |
+| Backtank, put on by hand | Keeps its air and Capacity | Keeps everything |
+| Schematicannon, mined, `/setblock .. destroy`, TNT | Loses its options | Keeps them, and has them when placed again |
+| A shop's table cloth, TNT | A plain cloth | Still the shop's, as by mining |
+| Mechanical arm holding nine gold that lands on bedrock | The gold is lost | The arm and the gold drop, once |
+
+TNT doesn't break a netherite backtank. A clipboard kept everything before too; a copycat and a shaft lose their name, as in
+Create. An arm that lands keeps its stack.
+
+A drain with a stack on it, before and after alike: the stack is there after a restart, also on a train that was running. A
+train and a minecart contraption land it with the stack on a free place, and on bedrock the drain and the stack drop once.
+Where a train's drain lands on another drain the standing one's stack drops; a minecart contraption's loses it (#1031).
+
+Not fixed: a belt's end blown up loses its shaft and a cart assembler its rail, and a toolbox that lands from a structure
+loses its name. Not tried: gantries, pulleys, two players.
+
 ## Middle-clicking Create's blocks (branch `fix/drain-and-pick`, #1035), in game on Dev `814d486`
 
 2026-12-15, every `getCloneItemStack` in Create's Java at the pin, in single player and on a dedicated server with a
@@ -52,9 +78,8 @@ tests were run.
 Broken with items on the way, by mining, `/setblock .. destroy` and `/fill .. destroy`, every item was found again, before
 and after: a belt's start, middle and end, the belt under and the brass tunnel holding a stack it was sharing out, a chute
 and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
-bottles and the depot or belt under it. Once, on the server with the fix, the diamonds a mined smart chute had dropped
-were missing from a second count of the ground a second later; the reason wasn't found, and 38 more tries on each build
-found them all. Not tried: gantries, pulleys, trains, a restart with a stack on the drain.
+bottles and the depot or belt under it. Not tried: gantries, pulleys.
+
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more

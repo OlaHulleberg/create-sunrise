@@ -1199,26 +1199,18 @@ pub(super) fn placed(
     crate::glue::advancements::award(lv.host, player, "table_cloth_shop");
 }
 
-/// `TableClothBlock.getDrops`: a shop's cloth drops programmed again
-/// (`AutoRequestData.writeToItem`), glinting.
-pub(super) fn drops(
+/// `TableClothBlock.getDrops`: the cloth `dropped` by the shop at `pos` programmed again
+/// (`AutoRequestData.writeToItem`), glinting. None for a cloth that is no shop.
+pub(super) fn programmed(
     dim: usize,
     pos: [i32; 3],
-    drops: &mut crate::platform::PreparedBlockDrops<'_>,
-) {
-    let Some(shop) = cloths(dim, |m| m.get(&pos).and_then(|c| c.shop.clone())) else {
-        return;
-    };
-    // A cloth drops itself alone (what lay on it drops when it goes).
-    let Some(mut d) = drops.get_mut(0) else {
-        return;
-    };
-    let Some(mut stack) = d.stack().and_then(|s| s.project()) else {
-        return;
-    };
+    dropped: impl FnOnce() -> Option<ItemStack>,
+) -> Option<ItemStack> {
+    let shop = cloths(dim, |m| m.get(&pos).and_then(|c| c.shop.clone()))?;
+    let mut stack = dropped()?;
     items::set_custom(&mut stack, &[(super::AUTO_REQUEST, Some(shop.item_data))]);
     let _ = stack.set(&super::Glint, true);
-    let _ = d.set_stack(stack);
+    Some(stack)
 }
 
 // ---------------------------------------------------------------------------------------------
