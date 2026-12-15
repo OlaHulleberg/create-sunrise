@@ -168,6 +168,12 @@ API, and remove it once the API has it and the port uses it.
   cleared cell facing away from it pulsed on every assembly. Create uses: vanilla `markAndNotifyBlock` with
   `UPDATE_MOVE_BY_PISTON | UPDATE_ALL` (no `UPDATE_KNOWN_SHAPE`), then `BlockState.updateIndirectNeighbourShapes`, in
   `removeBlocksFromWorld` ([`Contraption.java:1098`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1098), [`Contraption.java:1100`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1100)). sunrise-org/sunrise#8323.
+- **A block's drops for a state that doesn't stand in the level**: `LevelRef::drop_resources` and `level_block_drops`
+  read the block at the position, and `roll_loot` gives the table no BLOCK_STATE. A structure's block that can't land
+  stands nowhere, so the port works out Create's drops itself and other blocks drop their own item: stone drops stone,
+  an ore its ore block and glass itself. Create uses: vanilla `Block.dropResources(state, world, targetPos, null)`
+  ([`Contraption.java:1138`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1138)).
+  Related: sunrise-org/sunrise#7684, which would collect a standing block's drops.
 
 ## Rendering
 
