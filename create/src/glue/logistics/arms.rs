@@ -323,8 +323,10 @@ fn point_kind(
     block: Block,
     state: impl FnOnce() -> Option<crate::platform::BlockState>,
 ) -> Option<Kind> {
-    if matches!(block, Block::Belt | Block::Depot)
-        && super::super::states::aliased(state()?).is_some()
+    if matches!(
+        block,
+        Block::Belt | Block::Depot | Block::Deployer | Block::MechanicalSaw
+    ) && super::super::states::aliased(state()?).is_some()
     {
         return None;
     }

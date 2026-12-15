@@ -315,10 +315,16 @@ What `acts_as` gives your block automatically:
 | `create:hose_pulley` | `facing` (`north`, `south`, `west`, `east`) |
 | `create:depot` | `facing` (`up`, `down`, `north`, `south`, `west`, `east`), `open` (`true`, `false`) |
 | `create:belt` | `casing`, `facing` (north, south, west, east), `part` (start, middle, end, pulley), `slope` (horizontal, upward, downward, vertical, sideways), `waterlogged` |
+| `create:deployer` | `axis_along_first`, `facing` (up, down, north, south, west, east) |
+| `create:mechanical_saw` | `axis_along_first`, `facing` (up, down, north, south, west, east), `flipped` |
+| `create:mechanical_roller` | `facing` (north, south, west, east), `waterlogged` |
+| `create:encased_fan` | `facing` (up, down, north, south, west, east) |
+| `create:crushing_wheel` | `axis` (x, y, z), `waterlogged` |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
 Create never writes another block over them. The pipes, the pump and the valve (from `6.0.11-0.2.2`) move fluids
-but keep none in an inventory of their own. The deployer, the saw and tanks come in later families.
+but keep none in an inventory of their own. The saw keeps its processing inventory in Create's state. `acts_as` registers the
+deployer's overflow slots; don't register another container or store other data in `Items`.
 
 ### Contracts and constraints
 
@@ -329,6 +335,11 @@ but keep none in an inventory of their own. The deployer, the saw and tanks come
   `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
   (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
+- **Processing (from `6.0.11-0.2.2`):** a deployer or saw isn't an arm point, and a chute only counts Create's own
+  fan for push and pull. A working fan still processes items. To support replacement machines the port intentionally
+  treats crushing wheel aliases as partners for the stock controller and uses the deployer's actual facing for its
+  hand. Java's stock `CrushingWheelBlock` and `DeployerBlockEntity.getMovementVector` use exact registry checks
+  there.
 - **Belts (from `6.0.11-0.2.2`):** place a complete chain of segments with consistent `part`, `facing` and `slope`. Your addon supplies
   its connector item, loot and cut collision shape. Create supplies transport, the passenger outline and its belt
   renderer. The native port deliberately lets aliases form working chains where Java's stock `BeltBlock` checks

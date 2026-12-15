@@ -15,10 +15,8 @@
 use crate::platform::{BlockEntityTypeKey, Registrar};
 use create_engine::Block;
 
-/// Create's blocks another mod's block may act as: the shafts, cogwheels, their encased forms,
-/// gearboxes, clutches and gearshifts, the kinetic machines that keep nothing in an inventory
-/// (the press, mixer, drill, harvester and plough), the fluid pipes, pump and valve, and the
-/// spout, item drain, hose pulley, depot and belt. Other blocks are refused by [`acts_as`].
+/// Create's blocks another mod's block may act as. The properties and exceptions for each
+/// family are listed in `docs/addon-api.md`. Other blocks are refused by [`acts_as`].
 const SUPPORTED: &[Block] = &[
     Block::Shaft,
     Block::Cogwheel,
@@ -48,6 +46,11 @@ const SUPPORTED: &[Block] = &[
     Block::HosePulley,
     Block::Depot,
     Block::Belt,
+    Block::Deployer,
+    Block::MechanicalSaw,
+    Block::MechanicalRoller,
+    Block::EncasedFan,
+    Block::CrushingWheel,
 ];
 
 /// Why [`acts_as`] refused a block.
@@ -112,7 +115,7 @@ impl std::error::Error for ActsAsError {}
 /// of another type, or which has none, still works (it turns, a pipe carries fluids), but what
 /// Create keeps in its block entity (its kinetic state, a pipe's flows) isn't saved or drawn,
 /// and the game's log warns once for that block. A depot needs its block entity to hold items.
-/// For a depot this call also registers its nine slots; don't register a second container.
+/// This call also registers a depot's slots or a deployer's overflow; don't register a second container.
 ///
 /// `kind` gets every part and capability Create gives its kinetic block entity type: the block
 /// entity keeps its kinetic state, draws its turning parts, and the rest. The block gets the

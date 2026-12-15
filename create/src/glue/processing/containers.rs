@@ -130,6 +130,18 @@ impl crate::platform::BlockEntityPart for ToolboxDraw {
     }
 }
 
+pub(in crate::glue) fn deployer_overflow() -> ModContainer {
+    let overflow: Vec<usize> = (0..super::deployer::OVERFLOW_SLOTS).collect();
+    ModContainer {
+        insert_rules: Vec::new(),
+        slots: super::deployer::OVERFLOW_SLOTS,
+        faces: std::array::from_fn(|_| overflow.clone()),
+        inputs: vec![],
+        outputs: overflow,
+        menu: None,
+    }
+}
+
 /// Every block's container.
 fn containers() -> Vec<(Block, ModContainer)> {
     let every = |slots: &[usize]| std::array::from_fn(|_| slots.to_vec());
@@ -164,18 +176,7 @@ fn containers() -> Vec<(Block, ModContainer)> {
     ));
     // The deployer's overflow (`overflowItems`), kept in its block entity; `DeployerItems` offers
     // it with the hand.
-    let overflow: Vec<usize> = (0..super::deployer::OVERFLOW_SLOTS).collect();
-    out.push((
-        Block::Deployer,
-        ModContainer {
-            insert_rules: Vec::new(),
-            slots: super::deployer::OVERFLOW_SLOTS,
-            faces: every(&overflow),
-            inputs: vec![],
-            outputs: overflow.clone(),
-            menu: None,
-        },
-    ));
+    out.push((Block::Deployer, deployer_overflow()));
     // The basin's inventories: hoppers put into the nine inputs only, and take from the inputs and
     // the outputs alike (`CombinedInvWrapper(inputInventory, outputInventory)`).
     let all: Vec<usize> = (0..basin::SLOTS).collect();

@@ -32,6 +32,7 @@ pub(crate) mod burner_draw;
 mod carried;
 pub(crate) mod client;
 mod containers;
+pub(super) use containers::deployer_overflow;
 mod crafter;
 mod crusher;
 mod deployer;
@@ -164,7 +165,9 @@ pub(crate) fn spill_removed(
     level: &mut dyn crate::platform::LevelRandomHost,
     event: &mut crate::platform::PreRemoveSideEffectsEvent<'_>,
 ) {
-    let block = event.state.block();
+    let block = super::states::as_create(event.state)
+        .unwrap_or(event.state)
+        .block();
     let pos = [event.pos.x, event.pos.y, event.pos.z];
     // One position exists in every level, so the engine's record of the removal is the one the
     // block was removed in (`LevelRandomHost::dimension`).
@@ -405,7 +408,7 @@ impl Subsystem for Processing {
         host: &mut dyn ServerHost,
         event: &mut super::subsystem::Placed,
     ) -> crate::platform::Flow {
-        if event.cancelled || event.state.block() != super::states::key(Block::Deployer) {
+        if event.cancelled || !super::states::acts_as(event.state, Block::Deployer) {
             return crate::platform::Flow::Continue;
         }
         let Some(placer) = event.placer else {

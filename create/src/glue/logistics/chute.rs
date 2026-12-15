@@ -283,7 +283,10 @@ fn falls_through(lv: &ServerLevel<'_>, pos: [i32; 3], up: bool) -> bool {
 /// The speed of an encased fan at `pos` blowing `way` (`fan.getSpeed()`), if one is there.
 fn fan_blowing(lv: &ServerLevel<'_>, pos: [i32; 3], way: Dir) -> Option<f32> {
     let (block, info) = info_at(lv, pos)?;
-    if block != Block::EncasedFan || info.facing != Some(way) {
+    if block != Block::EncasedFan
+        || info.facing != Some(way)
+        || crate::glue::states::aliased(lv.block_state(pos)?).is_some()
+    {
         return None;
     }
     let dim = lv.dim;
@@ -830,7 +833,8 @@ fn fan_on_column(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
         while chute_at(lv, p).is_some() {
             p[1] += step;
         }
-        info_at(lv, p).is_some_and(|(b, _)| b == Block::EncasedFan)
+        lv.block_state(p)
+            .is_some_and(|state| state.block() == crate::glue::states::key(Block::EncasedFan))
     })
 }
 
