@@ -633,3 +633,56 @@ fn a_held_filter_is_shown() {
         },
     );
 }
+
+/// Data copied from a block with a filter (`/clone`, a structure, pick-block) shows the filter the
+/// world holds for the copy, not the one it came with.
+#[test]
+fn a_copied_filter_shows_the_held_one() {
+    use crate::platform::Tag;
+    const OBSERVER: &str = "create:track_observer[powered=false,waterlogged=false]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    const ROLLER: &str = crate::glue::trains::test_server::ROLLER;
+    let at = |dx| [POS[0] + dx, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::a_copied_filter_shows_the_held_one",
+        &[(OBSERVER, 0), (CONTROLS, 1), (ROLLER, 2)],
+        &[],
+        |s| {
+            let key = crate::glue::logistics::FILTER_SHOWN;
+            let copied = Tag::String("minecraft:cobblestone".into());
+            for (dx, name) in [(0, OBSERVER), (2, CONTROLS), (4, ROLLER)] {
+                place(s, at(dx), name);
+                s.fake.level.block_entity(at(dx));
+                let data = [(key.into(), copied.clone())].into();
+                s.entity_data.insert(at(dx), data);
+            }
+            with_world(|w| {
+                let drill = Some("create:mechanical_drill".to_owned());
+                w.dims[0].controls.entry(at(2)).or_default().filter = drill;
+            });
+            let level = s.level().level;
+            for (dx, block) in [
+                (0, create_engine::Block::TrackObserver),
+                (2, create_engine::Block::ContraptionControls),
+                (4, create_engine::Block::MechanicalRoller),
+            ] {
+                crate::glue::entity_data::loaded_held(level, at(dx), block);
+            }
+            crate::glue::entity_data::loaded_held(level, at(6), create_engine::Block::Depot);
+            assert_eq!(
+                crate::glue::entity_data::pending_columns(&s.level()),
+                [[0, 0]]
+            );
+            crate::glue::entity_data::load(&mut s.level(), [0, 0], false);
+            let shown = |s: &TestServer, dx| match s.entity_data[&at(dx)].get(&key.into()) {
+                Some(Tag::String(id)) => id.to_string_lossy().to_string(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(shown(s, 0), "");
+            assert_eq!(shown(s, 2), "create:mechanical_drill");
+            assert_eq!(shown(s, 4), "");
+            assert!(crate::glue::entity_data::pending_columns(&s.level()).is_empty());
+        },
+    );
+}

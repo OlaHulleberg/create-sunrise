@@ -643,11 +643,20 @@ pub(crate) fn show_saved_filter(
     show_changed_filter(lv, pos, &id);
 }
 
+/// Whether the world holds the filter `block` shows, not its block entity's data.
+pub(crate) fn holds_filter(block: create_engine::Block) -> bool {
+    use create_engine::Block;
+    matches!(
+        block,
+        Block::MechanicalRoller | Block::ContraptionControls | Block::TrackObserver
+    )
+}
+
 /// Shows the filter of the roller, contraption controls or track observer at `pos`, which the
 /// world holds.
 pub(crate) fn show_held_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     use create_engine::Block;
-    let Some(block) = lv.create_block(pos) else {
+    let Some(block) = lv.create_block(pos).filter(|b| holds_filter(*b)) else {
         return;
     };
     let dim = lv.dim;

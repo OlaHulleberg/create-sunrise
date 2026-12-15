@@ -50,6 +50,9 @@ thread_local! {
     /// Data block entities loaded that the subsystems have not read yet, and whether it is
     /// known to be the fields (saved with the marker, or loaded into an entity that has some).
     static PENDING: RefCell<Vec<Loaded>> = const { RefCell::new(Vec::new()) };
+    /// Block entities that loaded data and show a filter the world holds: data copied from
+    /// another (`/clone`, a structure, pick-block) shows that one's, so it is shown again once read.
+    static HELD: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Adds the saved-fields part to block entity type `kind`: every type of Create's has it.
@@ -104,6 +107,7 @@ impl BlockEntityPart for SavedFields {
         let Some(block) = states::level_block(level, state) else {
             return;
         };
+        loaded_held(at, pos, block);
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
         let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
             return;
@@ -111,6 +115,18 @@ impl BlockEntityPart for SavedFields {
         PENDING.with_borrow_mut(|p| {
             p.retain(|(l, q, _, _)| (*l, *q) != (at, pos));
             p.push((at, pos, Record { block, fields }, sure));
+        });
+    }
+}
+
+/// The `block` at `pos` of `level` loaded data: what filter it shows is set again from the world
+/// once the data is read, when the world holds it ([`super::logistics::holds_filter`]).
+pub fn loaded_held(level: LevelRef, pos: [i32; 3], block: Block) {
+    if super::logistics::holds_filter(block) {
+        HELD.with_borrow_mut(|h| {
+            if !h.contains(&(level, pos)) {
+                h.push((level, pos));
+            }
         });
     }
 }
@@ -274,6 +290,10 @@ pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
             .map(|(_, q, _, _)| [q[0] >> 4, q[2] >> 4])
             .collect()
     });
+    HELD.with_borrow(|h| {
+        let mine = h.iter().filter(|(l, _)| *l == lv.level);
+        columns.extend(mine.map(|(_, q)| [q[0] >> 4, q[2] >> 4]));
+    });
     columns.sort_unstable();
     columns.dedup();
     columns
@@ -299,6 +319,16 @@ pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
         }
         super::logistics::show_saved_filter(lv, pos, record.block, &record.fields);
         RECORDS.with_borrow_mut(|r| r.insert((level, pos), record));
+    }
+    let held: Vec<[i32; 3]> = HELD.with_borrow_mut(|h| {
+        let (mine, rest) = std::mem::take(h)
+            .into_iter()
+            .partition(|(l, q)| *l == level && [q[0] >> 4, q[2] >> 4] == chunk);
+        *h = rest;
+        mine.into_iter().map(|(_, q)| q).collect()
+    });
+    for pos in held {
+        super::logistics::show_held_filter(lv, pos);
     }
 }
 
@@ -434,6 +464,7 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     let outside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] != chunk;
     RECORDS.with_borrow_mut(|r| r.retain(|(l, p), _| *l != level || outside(p)));
     PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| *l != level || outside(q)));
+    HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
 }
 
 #[cfg(test)]
@@ -446,6 +477,7 @@ pub fn clear() {
     CLOCKS.with_borrow_mut(HashMap::clear);
     RECORDS.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
+    HELD.with_borrow_mut(Vec::clear);
 }
 
 #[cfg(test)]
