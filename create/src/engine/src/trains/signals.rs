@@ -200,6 +200,23 @@ impl Railway {
         }
     }
 
+    /// The way the pick at `pos` points, for a structure taking it: the way it was turned to
+    /// when its track hasn't been there since.
+    pub fn pick_direction(&self, pos: Place) -> Option<crate::bezier::Vec3> {
+        let turned = self.turned.get(&pos).copied();
+        let target = self.targets.get(&pos)?;
+        turned.or_else(|| self.net.pick_direction(&self.tracks, pos.dim, target))
+    }
+
+    /// A pick turned by a structure, read with its target: which way it should point.
+    pub fn set_turned(&mut self, pos: Place, way: Option<crate::bezier::Vec3>) {
+        let old = match way {
+            Some(w) => self.turned.insert(pos, w),
+            None => self.turned.remove(&pos),
+        };
+        self.dirty |= way.is_some() && old != way;
+    }
+
     /// Which boundary sides redstone holds red, from their blocks' power.
     pub(super) fn refresh_forced(&mut self) {
         let signals = &self.signals;
@@ -301,6 +318,90 @@ mod tests {
         // The whole state reaches clients as its ordinal.
         for s in [Red, Yellow, Green, Invalid] {
             assert_eq!(SignalState::from_index(s.index()), s);
+        }
+    }
+
+    /// The trains a pick faces run the way they were turned to along the track it finds.
+    #[test]
+    fn a_turned_pick_faces_the_trains_it_was_turned_to() {
+        use crate::bezier::Vec3;
+        use crate::contraption::{Transform, rotate};
+        use crate::kinetics::Axis;
+        use crate::network::{Bezier, Target};
+
+        let ensure = |r: &mut Railway, c: &Curves| r.ensure(std::iter::once((0, c)));
+        let close = |a: Vec3, b: Vec3| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+        // The way the trains it faces run (`determineGraphLocation`'s edge).
+        let run = |r: &Railway, p: Place| {
+            let front = r.targets[&p].front;
+            let way = r.pick_direction(p).unwrap();
+            way.map(|v| if front { -v } else { v })
+        };
+        let here = at([0, 65, 0]);
+        let mut flips = 0;
+        for quarter in [90, 180, 270] {
+            let turn = Transform::from_place(|o| rotate(o, quarter, Axis::Y));
+            for front in [false, true] {
+                let mut r = straight(40);
+                r.add_signal(at([10, 64, 1]), SignalType::Entry, false);
+                let track = [10, 64, 0];
+                let picked = |track, front| Target {
+                    track,
+                    front,
+                    bezier: None,
+                };
+                r.set_target(at([10, 64, 1]), Some(picked(track, front)));
+                ensure(&mut r, &Curves::default());
+                let way = turn.way(r.pick_direction(at([10, 64, 1])).unwrap());
+                let runs = turn.way(run(&r, at([10, 64, 1])));
+
+                let mut r = Railway::default();
+                r.add_signal(here, SignalType::Entry, false);
+                r.set_target(here, Some(picked([0, 64, 5], front)));
+                r.set_turned(here, Some(way));
+                ensure(&mut r, &Curves::default());
+                assert!(r.turned_settled.is_empty(), "its track is not there");
+                assert_eq!(
+                    r.pick_direction(here),
+                    Some(way),
+                    "taken again before it is"
+                );
+                let shape = match quarter {
+                    180 => TrackShape::Xo,
+                    _ => TrackShape::Zo,
+                };
+                r.set_track(at([0, 64, 5]), shape);
+                ensure(&mut r, &Curves::default());
+                assert_eq!(r.turned_settled, [here]);
+                assert!(close(run(&r, here), runs), "{quarter} {front}");
+                let flipped = r.targets[&here].front != front;
+                flips += usize::from(flipped);
+                assert!(r.net.signal_side(here).is_some());
+                r.set_track(at([0, 64, 6]), shape);
+                ensure(&mut r, &Curves::default());
+                assert_eq!(r.targets[&here].front != front, flipped, "told once");
+            }
+        }
+
+        assert_eq!(flips, 4, "half a turn, and a quarter one way");
+
+        let (mut r, curves) = (l_shape(), l_curves());
+        let target = Target {
+            track: [2, 64, 0],
+            front: true,
+            bezier: Some(Bezier {
+                key: [10, 64, 8],
+                segment: 8,
+            }),
+        };
+        r.add_signal(here, SignalType::Entry, false);
+        r.set_target(here, Some(target));
+        ensure(&mut r, &curves);
+        let way = r.pick_direction(here).unwrap();
+        for (turned, front) in [(way, true), (way.map(|v| -v), false)] {
+            r.set_turned(here, Some(turned));
+            ensure(&mut r, &curves);
+            assert_eq!(r.targets[&here].front, front, "on a curve too");
         }
     }
 

@@ -3307,6 +3307,7 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             k.held = parcel_from(host, c.get(&"HeldBox".into()));
             k.sliding = parcel_from(host, c.get(&"SlidingBox".into()));
             k.repackager = !ints(c.get(&"Repackager".into())).is_empty();
+            k.queue.clear();
             if let Some(Tag::List(l)) = c.get(&"QueuedExitingPackages".into()) {
                 k.queue = l
                     .iter()
@@ -3329,7 +3330,6 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
                 .iter()
                 .map(|k| [k[0], k[1], k[2]])
                 .collect();
-            pk.chains.add(pos, connections);
             let packages = |t: Option<&Tag>| -> Vec<(f32, Parcel<ItemStack>)> {
                 match t {
                     Some(Tag::List(l)) => l
@@ -3358,14 +3358,15 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
                     .collect(),
                 _ => Vec::new(),
             };
-            pk.chains.load_packages(pos, looping, travelling);
+            pk.chains.read(pos, connections, looping, travelling);
             conveyors.push(pos);
         }
         for c in list(data, "ports") {
             let Some(pos) = pos_of(&c) else { continue };
             let f = ints(c.get(&"Frog".into()));
             let frog = f.first().is_some_and(|v| *v != 0);
-            let port = pk.port(pos, frog);
+            let left = pk.ports.get(&pos).and_then(|p| p.station);
+            let port = pk.read_port(pos, frog);
             port.accepts = f.get(1).is_none_or(|v| *v != 0);
             port.goggles = f.get(2).is_some_and(|v| *v != 0);
             port.filter = text(c.get(&"AddressFilter".into()));
@@ -3384,6 +3385,9 @@ fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             let s = ints(c.get(&"Station".into()));
             if s.len() == 3 {
                 port.station = Some([s[0], s[1], s[2]]);
+            }
+            if left.is_some() && left != port.station {
+                station_ports::detach(dim, pos);
             }
             let t = ints(c.get(&"Target".into()));
             if t.len() == 8 {

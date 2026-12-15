@@ -477,6 +477,16 @@ pub fn record(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
     RECORDS.with_borrow_mut(|r| r.insert((level, pos), Record { block, fields }));
 }
 
+/// The block at `pos` of `level` broke before what it loaded was read.
+pub fn forget_loaded(level: LevelRef, pos: [i32; 3]) {
+    PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| (*l, *q) != (level, pos)));
+}
+
+#[cfg(test)]
+pub fn note_loaded(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
+    PENDING.with_borrow_mut(|p| p.push((level, pos, Record { block, fields }, true)));
+}
+
 /// The world closed.
 pub fn clear() {
     CLOCKS.with_borrow_mut(HashMap::clear);

@@ -324,7 +324,8 @@ pub struct Effect {
 impl Observer {
     /// A look at game time `now` found `found` (from `observe`). Create activates each tick it
     /// finds something (`turnOffTicks = n`) and turns off `n + 1` ticks after the last one; a
-    /// target that stops holding it at `now` was last seen the tick before.
+    /// target that stops holding it at `now` was last seen the tick before. A lit one that nothing
+    /// holds and no countdown ends (kept by a version that lost it) starts one; Create leaves it lit.
     pub fn look(&mut self, found: Option<u8>, now: i64, powered: bool) -> Effect {
         match found {
             Some(n) => {
@@ -333,7 +334,8 @@ impl Observer {
                 Effect { power_on: !powered }
             }
             None => {
-                if let Some(n) = self.sustained.take() {
+                let lit = (powered && self.off_at.is_none()).then_some(DEFAULT_DELAY);
+                if let Some(n) = self.sustained.take().or(lit) {
                     self.off_at = Some(now + i64::from(n));
                 }
                 Effect::default()
@@ -561,6 +563,16 @@ impl Detectors {
         saved
     }
 
+    /// What the detector at `pos` holds, taken out of it. A fresh one stands there until the block
+    /// goes, or for good when it refuses to.
+    pub fn take(&mut self, pos: [i32; 3]) -> (Option<Observer>, Option<Switch>) {
+        let observer = self.observers.get_mut(&pos).map(std::mem::take);
+        if let Some(t) = observer.as_ref().and_then(|o| o.off_at) {
+            self.offs.remove(&(t, pos));
+        }
+        (observer, self.switches.get_mut(&pos).map(std::mem::take))
+    }
+
     /// The contents of the blocks `at` changed: the detectors looking at them look again.
     pub fn contents_changed(&mut self, at: impl IntoIterator<Item = [i32; 3]>) {
         if self.watching.is_empty() {
@@ -774,14 +786,14 @@ impl Detectors {
         self.checks.push(pos);
     }
 
-    /// A column's observers with a filter or a pending turn-off, and its switches, to save.
+    /// A column's observers with a filter or a countdown, and its switches, to save.
     #[allow(clippy::type_complexity)]
     pub fn column(&self, cx: i32, cz: i32) -> (Vec<([i32; 3], Observer)>, Vec<([i32; 3], Switch)>) {
         let inside = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (cx, cz);
         let mut o: Vec<([i32; 3], Observer)> = self
             .observers
             .iter()
-            .filter(|(p, o)| inside(p) && (o.filter.is_some() || o.off_at.is_some()))
+            .filter(|(p, o)| inside(p) && **o != Observer::default())
             .map(|(p, o)| (*p, o.clone()))
             .collect();
         o.sort_by_key(|e| e.0);
@@ -838,6 +850,44 @@ mod tests {
         );
         assert_eq!(d.offs.iter().copied().collect::<Vec<_>>(), vec![(9, p)]);
         assert_eq!(d.observers[&p].off_at, Some(9));
+    }
+
+    #[test]
+    fn a_lit_observer_without_a_countdown_goes_dark() {
+        let delay = i64::from(DEFAULT_DELAY);
+        let lit = |read_first: bool, off_at: Option<i64>| {
+            let (mut d, p) = (Detectors::default(), [0, 64, 0]);
+            let read = Observer {
+                off_at,
+                ..Default::default()
+            };
+            if read_first {
+                d.read_observer(p, read.clone());
+            }
+            d.placed(p, false, [0, 64, 1]);
+            if !read_first {
+                d.read_observer(p, read);
+            }
+            assert_eq!(d.take_checks(0), [p]);
+            (d, p)
+        };
+        for read_first in [true, false] {
+            let (mut d, p) = lit(read_first, None);
+            d.observer_look(p, None, 100, true);
+            d.observer_look(p, None, 102, true);
+            assert!(d.take_offs(100 + delay - 1).is_empty());
+            assert_eq!(d.take_offs(100 + delay), [p]);
+            d.observer_look(p, None, 120, false);
+            assert!(d.offs.is_empty(), "a dark one starts none");
+
+            let (mut d, p) = lit(read_first, Some(103));
+            d.observer_look(p, None, 100, true);
+            assert_eq!(d.take_offs(103), [p], "its own countdown goes on");
+
+            let (mut d, p) = lit(read_first, None);
+            d.observer_look(p, Some(DEFAULT_DELAY), 100, true);
+            assert!(d.take_offs(1000).is_empty(), "held lit by what it sees");
+        }
     }
 
     fn slot(item: &str, count: u32) -> Slot {

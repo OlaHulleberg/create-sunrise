@@ -888,7 +888,6 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
-    crate::glue::kinetics::forget_written_now(lv.dim);
     belt::break_cascade(&mut BeltBreakWorld(lv));
     flush_belt_drops(lv);
 }

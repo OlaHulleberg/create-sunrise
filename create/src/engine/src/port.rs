@@ -405,6 +405,19 @@ impl<P: Clone> Packaging<P> {
         self.ports.entry(pos).or_insert_with(|| Port::new(frog))
     }
 
+    /// `PackagePortBlockEntity.read`: the port at `pos`, made when missing, off its conveyor and
+    /// without the packages, target and station its saved data replaces.
+    pub fn read_port(&mut self, pos: [i32; 3], frog: bool) -> &mut Port<P> {
+        let port = self.ports.entry(pos).or_insert_with(|| Port::new(frog));
+        if let Some(t) = port.target.take() {
+            self.chains.deregister_port(pos, t.conveyor);
+        }
+        port.items.fill_with(|| None);
+        port.station = None;
+        port.animated = None;
+        port
+    }
+
     /// A package goes to the port's animation (catching or sending).
     pub fn start(&mut self, pos: [i32; 3], p: Parcel<P>, deposit: bool) {
         let Some(port) = self.ports.get_mut(&pos) else {

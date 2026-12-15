@@ -68,6 +68,11 @@ pub fn forget() {
     EXTENDED.with_borrow_mut(HashSet::clear);
 }
 
+#[cfg(test)]
+pub fn note_loaded(dim: usize, pos: [i32; 3]) {
+    LOADED.with_borrow_mut(|l| l.push((dim, pos)));
+}
+
 pub fn player_logged_out(player: u128) {
     EXTENDED.with_borrow_mut(|e| e.retain(|p| p.uuid() != player));
 }
@@ -1052,6 +1057,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
         }
         set_curves(lv, pos);
     }
+    write_turned(lv);
     if LOADED.with_borrow(Vec::is_empty) {
         return;
     }
@@ -1068,12 +1074,14 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
             Some(block @ (Block::TrackSignal | Block::TrackStation | Block::TrackObserver)) => {
                 // Its pick, if it was placed with one (else it binds to the track beside it).
                 let entity = lv.host.block_entity(lv.level, pos);
-                let target = entity
-                    .as_ref()
-                    .and_then(|e| e.data(&*lv.host))
-                    .and_then(|d| data_target(pos, &d));
+                let data = entity.as_ref().and_then(|e| e.data(&*lv.host));
+                let target = data.as_ref().and_then(|d| data_target(pos, d));
+                let turned = data.as_ref().and_then(|d| turned_way(d, ROTATED_AXIS));
                 let place = Place { dim, pos };
-                with_world(|w| w.railway.set_target(place, target));
+                with_world(|w| {
+                    w.railway.set_target(place, target);
+                    w.railway.set_turned(place, target.and(turned));
+                });
                 if block == Block::TrackObserver {
                     with_world(|w| w.railway.show_observer(place));
                 }
@@ -1155,6 +1163,10 @@ const PICK_BEZIER: &str = "create:track_targeting_item_bezier";
 pub const TARGET_TRACK: &str = "TargetTrack";
 pub const TARGET_DIRECTION: &str = "TargetDirection";
 pub const BEZIER: &str = "Bezier";
+/// The way a pick turned by a structure should point, until its track is there to tell.
+const ROTATED_AXIS: &str = "RotatedAxis";
+/// The way the pick of a block on a structure pointed where it was taken.
+const PREV_AXIS: &str = "PrevAxis";
 
 fn int3(t: Option<&Tag>) -> Option<[i32; 3]> {
     let Some(Tag::IntArray(p)) = t else {
@@ -1269,6 +1281,75 @@ fn target_data(pos: [i32; 3], target: &Target) -> Option<Compound> {
         );
     }
     Some(data)
+}
+
+fn way_tag(way: create_engine::bezier::Vec3) -> Tag {
+    Tag::List(way.iter().map(|v| Tag::Double(v.to_bits())).collect())
+}
+
+fn turned_way(data: &Compound, key: &str) -> Option<create_engine::bezier::Vec3> {
+    let Some(Tag::List(list)) = data.get(&key.into()) else {
+        return None;
+    };
+    let &[Tag::Double(x), Tag::Double(y), Tag::Double(z)] = &list[..] else {
+        return None;
+    };
+    let way = [x, y, z].map(f64::from_bits);
+    way.iter().all(|v| v.is_finite()).then_some(way)
+}
+
+/// Keeps which way the pick of the signal, station or observer at `pos` points as a structure
+/// takes it.
+pub(super) fn carry_pick(dim: usize, pos: [i32; 3], out: &mut Compound) {
+    let place = Place { dim, pos };
+    if let Some(way) = with_world(|w| w.railway.pick_direction(place)).flatten() {
+        out.insert(PREV_AXIS.into(), way_tag(way));
+    }
+}
+
+/// `TrackTargetingBehaviour.transform` on the data `own` of a block a structure turned, which
+/// carried `engine`: its track and curve are from the block, so they turn with it.
+pub fn turn_pick(
+    own: &mut Compound,
+    engine: Option<&Compound>,
+    turn: create_engine::contraption::Transform,
+) {
+    let turned = |t: Option<&Tag>| Some(Tag::IntArray(turn.checked_vec(int3(t)?)?.to_vec()));
+    let Some(track) = turned(own.get(&TARGET_TRACK.into())) else {
+        return;
+    };
+    own.insert(TARGET_TRACK.into(), track);
+    if let Some(Tag::Compound(b)) = own.get(&BEZIER.into())
+        && let Some(key) = turned(b.get(&"Key".into()))
+    {
+        let mut b = b.clone();
+        b.insert("Key".into(), key);
+        own.insert(BEZIER.into(), Tag::Compound(b));
+    }
+    if let Some(way) = engine.and_then(|e| turned_way(e, PREV_AXIS)) {
+        own.insert(ROTATED_AXIS.into(), way_tag(turn.way(way)));
+    }
+}
+
+/// The picks whose track told which way they point now, into their block entities.
+fn write_turned(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let settled = with_world(|w| {
+        let r = &mut w.railway;
+        let here: Vec<_> = r.turned_settled.extract_if(.., |p| p.dim == dim).collect();
+        let front = |p: &Place| Some((p.pos, r.targets.get(p)?.front));
+        here.iter().filter_map(front).collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for (pos, front) in settled {
+        if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+            let data = Compound::from([
+                (TARGET_DIRECTION.into(), Tag::Byte(i8::from(front))),
+                (ROTATED_AXIS.into(), Tag::List(Vec::new())),
+            ]);
+            let _ = entity.merge_data(&mut *lv.host, data);
+        }
+    }
 }
 
 /// A `create.track_target.*` line on the action bar, coloured as Create's.

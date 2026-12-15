@@ -193,6 +193,17 @@ pub(super) fn detach(dim: usize, pos: [i32; 3]) {
     DIRTY.set(true);
 }
 
+#[cfg(test)]
+pub(super) fn joined(dim: usize, station: [i32; 3]) -> Vec<[i32; 3]> {
+    PORTS.with_borrow(|m| {
+        m.get(&(dim, station))
+            .into_iter()
+            .flatten()
+            .map(|p| p.pos)
+            .collect()
+    })
+}
+
 /// `saveOfflineBuffer`: the postbox at `pos` holds `items` now.
 pub(super) fn save_buffer(dim: usize, pos: [i32; 3], items: &[Option<ItemStack>]) {
     PORTS.with_borrow_mut(|m| {

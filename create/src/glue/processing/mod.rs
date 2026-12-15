@@ -453,6 +453,35 @@ impl Subsystem for Processing {
         crate::platform::Flow::Continue
     }
 
+    /// The stacks of the machine broken there drop now ([`spill_removed`]): the host runs no side
+    /// effects of a removal when the same block stands there again.
+    fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
+        let state = super::states::state(old);
+        match state.and_then(|s| machine_spill(s, Some(lv.dim), pos)) {
+            Some(Spill::Throw { eyes, stacks }) => {
+                for st in stacks {
+                    let draws = [lv.random_float(), lv.random_float()];
+                    let (at, motion) =
+                        create_engine::deployer::thrown_drop(eyes, draws[0], draws[1]);
+                    if let Some(stack) =
+                        deployer::item_stack(&st, |id, n| stacks::stack(&*lv.host, id, n))
+                    {
+                        lv.drop_stack(at, motion, stack, THROWN_PICKUP_DELAY as u32);
+                    }
+                }
+            }
+            Some(Spill::Slots(slots)) => {
+                for slot in slots {
+                    if let Some(stack) = stacks::from_slot(&*lv.host, &slot) {
+                        lv.drop_stack(pos.map(|v| f64::from(v) + 0.5), [0.0; 3], stack, 10);
+                    }
+                }
+            }
+            Some(Spill::Basin) | None => {}
+        }
+        false
+    }
+
     fn block_changed(
         &self,
         dim: usize,
