@@ -338,9 +338,6 @@ pub struct Dimension {
     /// neighbour changed look at their fan after the tick (`neighborChanged`, `canSurvive`).
     pub nozzles: HashMap<[i32; 3], crate::nozzle::Nozzle>,
     pub nozzle_checks: Vec<[i32; 3]>,
-    /// Item entities' fan progress (Create keeps it in their persistent data), by entity id; kept
-    /// while they are in a current.
-    pub item_fan: HashMap<u32, crate::fan::Progress>,
     /// Crushing wheels whose controllers must be looked at (placed, removed, speed changed), and
     /// the controllers: their state and crushing speed; the turning ones tick. Contents saved with
     /// a column wait for their controller.

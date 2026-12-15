@@ -1727,6 +1727,22 @@ fn belt_to_tag(inv: &create_engine::belt::Inventory) -> Compound {
     if !assembly.is_empty() {
         b.insert("assembly".into(), Tag::List(assembly));
     }
+    let fan: Vec<_> = inv
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let id = item.fan.by?.id();
+            Some(Tag::Compound(Compound::from([
+                ("index".into(), Tag::Int(index as i32)),
+                ("FanProcessingType".into(), Tag::String(id.into())),
+                ("FanProcessingTime".into(), Tag::Int(item.fan.time)),
+            ])))
+        })
+        .collect();
+    if !fan.is_empty() {
+        b.insert("fan".into(), Tag::List(fan));
+    }
     b
 }
 
@@ -1789,6 +1805,34 @@ fn belt_from_tag(b: &Compound) -> Option<create_engine::belt::Inventory> {
             let Some(item) = item else { continue };
             item.inserted_at = pair[0];
             item.inserted_from = Dir::from_index(pair[1]);
+        }
+    }
+    if let Some(Tag::List(fan)) = b.get(&"fan".into()) {
+        for entry in fan {
+            let Tag::Compound(saved) = entry else {
+                continue;
+            };
+            let Some(Tag::Int(index)) = saved.get(&"index".into()) else {
+                continue;
+            };
+            let Some(Some(item)) = usize::try_from(*index)
+                .ok()
+                .and_then(|idx| items.get_mut(idx))
+            else {
+                continue;
+            };
+            let Some(Tag::String(id)) = saved.get(&"FanProcessingType".into()) else {
+                continue;
+            };
+            let Some(Tag::Int(time)) = saved.get(&"FanProcessingTime".into()) else {
+                continue;
+            };
+            if let Some(kind) = crate::api::fan::resolve(&id.to_string_lossy()) {
+                item.fan = create_engine::fan::Progress {
+                    by: Some(kind),
+                    time: *time,
+                };
+            }
         }
     }
     if let Some(Tag::List(assembly)) = b.get(&"assembly".into()) {
@@ -2041,6 +2085,44 @@ mod belt_save_tests {
     }
 
     #[test]
+    fn unknown_custom_fan_type_and_negative_fan_index_are_ignored_on_belt_load() {
+        let inv =
+            Inventory::from_saved(vec![Item::new("minecraft:iron_ingot", 1, 180, false)], true);
+        let mut tag = belt_to_tag(&inv);
+        tag.insert(
+            "fan".into(),
+            Tag::List(vec![
+                Tag::Compound(Compound::from([
+                    ("index".into(), Tag::Int(-1)),
+                    (
+                        "FanProcessingType".into(),
+                        Tag::String("create:haunting".into()),
+                    ),
+                    ("FanProcessingTime".into(), Tag::Int(23)),
+                ])),
+                Tag::Compound(Compound::from([
+                    ("index".into(), Tag::Int(0)),
+                    (
+                        "FanProcessingType".into(),
+                        Tag::String("missing:custom".into()),
+                    ),
+                    ("FanProcessingTime".into(), Tag::Int(42)),
+                ])),
+            ]),
+        );
+        assert_eq!(belt_from_tag(&tag), Some(inv));
+    }
+
+    #[test]
+    fn pre_pr6_belt_nbt_missing_fan_loads_cleanly() {
+        let inv =
+            Inventory::from_saved(vec![Item::new("minecraft:iron_ingot", 3, 90, false)], true);
+        let mut tag = belt_to_tag(&inv);
+        tag.remove(&"fan".into());
+        assert_eq!(belt_from_tag(&tag), Some(inv));
+    }
+
+    #[test]
     fn belt_inventory_round_trips_multiple_items() {
         let mut first = Item::new("minecraft:iron_ingot", 3, 90, false);
         first.position = 2.75;
@@ -2048,6 +2130,10 @@ mod belt_save_tests {
         first.locked = true;
         first.inserted_at = 2;
         first.inserted_from = Some(Dir::West);
+        first.fan = create_engine::fan::Progress {
+            by: Some(create_engine::fan::Kind::Haunting),
+            time: 23,
+        };
         first.progress = Some(Progress {
             id: "create:first".into(),
             step: 3,
@@ -2057,6 +2143,9 @@ mod belt_save_tests {
         second.side_offset = 0.25;
         second.inserted_at = 1;
         let inv = Inventory::from_saved(vec![first, second], true);
+        let mut advanced = inv.clone();
+        advanced.items[0].fan.time -= 1;
+        assert!(!inv.saved_eq(&advanced));
         assert_eq!(belt_from_tag(&belt_to_tag(&inv)), Some(inv));
     }
 

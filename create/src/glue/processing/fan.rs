@@ -10,7 +10,8 @@
 //! here; the clients get the currents to push their own players and draw the air (`super::air`).
 
 use super::{recipes, stacks};
-use crate::glue::logistics::{random_angle, upright};
+use crate::api::fan as addon;
+use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::LevelLists as _;
@@ -97,6 +98,12 @@ fn particle_random() -> f32 {
 /// `FanProcessingType.spawnProcessingParticles` for an item at `at` being processed by `kind`
 /// (Create spawns them on the client, which sees the same items; here the server sends them).
 fn processing_particles(lv: &mut ServerLevel<'_>, kind: Kind, at: [f64; 3]) {
+    if let Kind::Custom(id) = kind {
+        if let Some(handler) = addon::lookup(id) {
+            handler.spawn_processing_particles(lv.host, lv.level, at);
+        }
+        return;
+    }
     let Some(keys) = super::air::KEYS.get() else {
         return;
     };
@@ -110,6 +117,7 @@ fn processing_particles(lv: &mut ServerLevel<'_>, kind: Kind, at: [f64; 3]) {
     };
     let [x, y, z] = at;
     match kind {
+        Kind::Custom(_) => unreachable!(),
         Kind::Blasting => send(
             lv,
             ParticleOptions::simple(keys.large_smoke),
@@ -163,14 +171,27 @@ fn processing_particles(lv: &mut ServerLevel<'_>, kind: Kind, at: [f64; 3]) {
     }
 }
 
-thread_local! {
-    /// The item entities' fan progress at the start of each level's tick, and what the fans
-    /// that ticked since kept of it (those still in a current).
-    static ITEM_PROGRESS: RefCell<HashMap<usize, (Progresses, Progresses)>> =
-        RefCell::new(HashMap::new());
+static ITEM_PROGRESS: RwLock<Option<AttachmentKey<fan::Progress>>> = RwLock::new(None);
+
+fn saved_progress(progress: fan::Progress) -> Option<Compound> {
+    Some(Compound::from([
+        ("Type".into(), Tag::String(progress.by?.id().into())),
+        ("Time".into(), Tag::Int(progress.time)),
+    ]))
 }
 
-type Progresses = HashMap<u32, fan::Progress>;
+fn load_progress(saved: &Compound) -> Option<fan::Progress> {
+    let Tag::String(id) = saved.get(&"Type".into())? else {
+        return None;
+    };
+    let Tag::Int(time) = saved.get(&"Time".into())? else {
+        return None;
+    };
+    Some(fan::Progress {
+        by: Some(addon::resolve(&id.to_string_lossy())?),
+        time: *time,
+    })
+}
 
 /// Before the level's block entities tick: nozzles whose fan went break.
 pub fn begin_tick(lv: &mut ServerLevel<'_>) {
@@ -211,23 +232,10 @@ pub(crate) fn fan_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if let Some(f) = facing {
         tick_nozzle(lv, super::step(pos, f, 1), (speed, f));
     }
-    let (mut old, mut kept) = ITEM_PROGRESS
-        .with_borrow_mut(|p| p.remove(&dim))
-        .unwrap_or_else(|| {
-            let old = with_world(|w| std::mem::take(&mut w.dims[dim].item_fan));
-            (old.unwrap_or_default(), HashMap::new())
-        });
-    fan_tick(lv, pos, speed, &mut old, &mut kept);
-    ITEM_PROGRESS.with_borrow_mut(|p| p.insert(dim, (old, kept)));
+    fan_tick(lv, pos, speed);
 }
 
-fn fan_tick(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    speed: f32,
-    old: &mut Progresses,
-    kept: &mut Progresses,
-) {
+fn fan_tick(lv: &mut ServerLevel<'_>, pos: [i32; 3], speed: f32) {
     let dim = lv.dim;
     if speed == 0.0 {
         return;
@@ -245,7 +253,7 @@ fn fan_tick(
     if !recipes::ready() {
         return;
     }
-    fan_on_items(lv, pos, search, old, kept);
+    fan_on_items(lv, pos, search);
     let handlers = with_world(|w| w.dims[dim].fans.get(&pos).map(|f| f.handlers.clone()))
         .flatten()
         .unwrap_or_default();
@@ -259,13 +267,8 @@ fn fan_tick(
     }
 }
 
-/// After the level's block entities ticked: the item progress the fans kept, and the currents
-/// clients must see again.
+/// After the level's block entities ticked: the currents clients must see again.
 pub fn end_tick(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    if let Some((_, kept)) = ITEM_PROGRESS.with_borrow_mut(|p| p.remove(&dim)) {
-        with_world(|w| w.dims[dim].item_fan = kept);
-    }
     tell_currents(lv);
 }
 
@@ -469,13 +472,7 @@ fn tick_nozzle(lv: &mut ServerLevel<'_>, pos: [i32; 3], fan: (f32, Dir)) {
 /// still in its box are pushed along the current, and processed by the type at their distance
 /// (`FanProcessing.applyProcessing`): the first result replaces the stack, the others are
 /// dropped beside it with its motion, none discards it.
-fn fan_on_items(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    search: bool,
-    old: &mut Progresses,
-    kept: &mut Progresses,
-) {
+fn fan_on_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
     let dim = lv.dim;
     let Some((facing, speed, current)) = with_world(|w| {
         let f = w.dims[dim].fans.get(&pos)?;
@@ -524,28 +521,8 @@ fn fan_on_items(
         let mut next = Some(d.stack.clone());
         if let Some(kind) = current.type_at(fan::aligned_distance(d.at, pos, facing) as f32) {
             processing_particles(lv, kind, d.at);
-            let id = d.id();
-            let mut p = kept
-                .remove(&id)
-                .or_else(|| old.remove(&id))
-                .unwrap_or_default();
-            let host = &*lv.host;
-            let item = stacks::id(host, &d.stack);
-            let fire_resistant = fire_resistant(lv, &d.stack);
-            let count = d.stack.count().min(255) as u8;
-            let max = |i: &str| stacks::limit(host, i);
-            let done = recipes::with(|r| {
-                let can = fan::can_process(kind, &item, fire_resistant, r.fan());
-                if !fan::entity_can(&p, kind, can)
-                    || !fan::advance_entity(&mut p, kind, u32::from(count))
-                {
-                    return None;
-                }
-                fan::process(kind, &item, count, r.fan(), max, &mut rng)
-            })
-            .flatten();
-            kept.insert(id, p);
-            if done.is_some() {
+            let done = process_loose(lv, kind, &d, &mut rng);
+            if done.as_ref().is_some_and(|out| !out.is_empty()) {
                 crate::glue::advancements::award_placer(lv, pos, "fan_processing");
             }
             if let Some(mut out) = done {
@@ -554,14 +531,169 @@ fn fan_on_items(
                 } else {
                     let (first, n) = out.remove(0);
                     for (i, c) in out {
-                        lv.spawn_moving(d.at, &i, u32::from(c), motion);
+                        if let Some(stack) = items::stack_of(lv.host, &i, u32::from(c))
+                            && let Ok(Some(entity)) = lv.level.spawn_item_with_motion(
+                                &mut *lv.host,
+                                d.at[0],
+                                d.at[1],
+                                d.at[2],
+                                stack,
+                                motion,
+                                0,
+                            )
+                            && let Some(key) = ITEM_PROGRESS
+                                .read()
+                                .unwrap_or_else(|err| err.into_inner())
+                                .clone()
+                        {
+                            let _ = key.set(
+                                lv.host,
+                                crate::platform::Holder::Entity(entity.id()),
+                                fan::Progress {
+                                    by: Some(kind),
+                                    time: -1,
+                                },
+                            );
+                        }
                     }
-                    next = stacks::stack(&*lv.host, &first, u32::from(n));
+                    next = items::stack_of(&*lv.host, &first, u32::from(n));
                 }
             }
         }
         lv.set_dropped(&d, next, motion);
     }
+}
+
+fn process_loose(
+    lv: &mut ServerLevel<'_>,
+    kind: Kind,
+    dropped: &stacks::Dropped,
+    rng: &mut processing::Rng,
+) -> Option<Vec<(String, u8)>> {
+    let key = ITEM_PROGRESS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()?;
+    let stack = &dropped.stack;
+    let holder = crate::platform::Holder::Entity(dropped.entity.id());
+    let mut progress = key
+        .get_existing(lv.host, holder, |progress| progress.copied())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let can = (progress.by == Some(kind) && progress.time >= -1) || can_process(lv, kind, stack);
+    if !fan::entity_can(&progress, kind, can) {
+        return None;
+    }
+    let done = fan::advance_entity(&mut progress, kind, stack.count());
+    let _ = key.set(lv.host, holder, progress);
+    done.then(|| process(lv, kind, stack, rng)).flatten()
+}
+
+fn can_process(lv: &ServerLevel<'_>, kind: Kind, stack: &ItemStack) -> bool {
+    let item = stacks::id(lv.host, stack);
+    if let Kind::Custom(id) = kind {
+        return addon::lookup(id).is_some_and(|handler| {
+            handler.can_process(&addon::FanItem {
+                host: lv.host,
+                level: lv.level,
+                stack,
+                item: &item,
+            })
+        });
+    }
+    recipes::with(|recipes| fan::can_process(kind, &item, fire_resistant(lv, stack), recipes.fan()))
+        == Some(true)
+}
+
+fn process_custom(lv: &ServerLevel<'_>, id: &str, stack: &ItemStack) -> Option<Vec<ItemStack>> {
+    let item = stacks::id(lv.host, stack);
+    let results = addon::lookup(id)?.process(&addon::FanItem {
+        host: lv.host,
+        level: lv.level,
+        stack,
+        item: &item,
+    })?;
+    results
+        .into_iter()
+        .map(|output| {
+            if output.count() == 0 || items::id_of(lv.host, &output) == "minecraft:air" {
+                return None;
+            }
+            let key = items::key_of(lv.host, &output);
+            let count = u8::try_from(output.count()).ok()?;
+            let own_limit = output
+                .components()
+                .and_then(
+                    |c| match c.as_nbt().get(&"minecraft:max_stack_size".into()) {
+                        Some(Tag::Int(limit)) => u32::try_from(*limit).ok(),
+                        _ => None,
+                    },
+                )
+                .or_else(|| lv.host.max_stack_size(output.item()))
+                .unwrap_or(64)
+                .clamp(1, 64);
+            if output.count() > own_limit || count > items::stack_limit(lv.host, &key) {
+                return None;
+            }
+            items::stack_of(lv.host, &key, output.count())?;
+            Some(output)
+        })
+        .collect()
+}
+
+fn process(
+    lv: &ServerLevel<'_>,
+    kind: Kind,
+    stack: &ItemStack,
+    rng: &mut processing::Rng,
+) -> Option<Vec<(String, u8)>> {
+    if let Kind::Custom(id) = kind {
+        return Some(
+            process_custom(lv, id, stack)?
+                .into_iter()
+                .map(|output| (items::key_of(lv.host, &output), output.count() as u8))
+                .collect(),
+        );
+    }
+    let item = stacks::id(lv.host, stack);
+    recipes::with(|recipes| {
+        fan::process(
+            kind,
+            &item,
+            stack.count().min(255) as u8,
+            recipes.fan(),
+            |id| stacks::limit(lv.host, id),
+            rng,
+        )
+    })
+    .flatten()
+}
+
+fn process_for_belt(
+    lv: &ServerLevel<'_>,
+    kind: Kind,
+    stack: &ItemStack,
+    rng: &mut processing::Rng,
+) -> Option<Vec<(String, u8, Option<create_engine::sequenced::Progress>)>> {
+    if let Kind::Custom(id) = kind {
+        return Some(
+            process_custom(lv, id, stack)?
+                .into_iter()
+                .map(|output| {
+                    let count = output.count() as u8;
+                    let (item, progress) = crate::glue::logistics::belt_name(lv.host, &output);
+                    (item, count, progress)
+                })
+                .collect(),
+        );
+    }
+    Some(
+        process(lv, kind, stack, rng)?
+            .into_iter()
+            .map(|(item, count)| (item, count, None))
+            .collect(),
+    )
 }
 
 /// Whether a stack's item resists fire (`DataComponents.DAMAGE_RESISTANT` with `is_fire`).
@@ -588,6 +720,18 @@ fn fan_on_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
         return;
     };
     let (max, pushing) = (current.max, current.pushing);
+    for &(start, end, kind) in &current.segments {
+        if let Some(Kind::Custom(id)) = kind
+            && let Some(handler) = addon::lookup(id)
+        {
+            for offset in start.min(end) + 1..=start.max(end) {
+                let at = super::step(pos, facing, offset);
+                if lv.is_loaded(at) {
+                    handler.affect_block(lv.host, lv.level, at);
+                }
+            }
+        }
+    }
     // Nothing caught and no search this tick: nothing to look at.
     if none && !search {
         return;
@@ -652,6 +796,11 @@ fn affect_entity(lv: &mut ServerLevel<'_>, entity: EntityRef, kind: Kind) {
         }
     };
     match kind {
+        Kind::Custom(id) => {
+            if let Some(handler) = addon::lookup(id) {
+                handler.affect_entity(host, lv.level, entity);
+            }
+        }
         // `BlastingType`: 10 s of fire and 4 lava damage (`fanLava`), unless fire-immune.
         Kind::Blasting => {
             if entity.fire_immune(&*host) != Some(true) {
@@ -710,6 +859,15 @@ static HAUNTING: RwLock<Option<AttachmentKey<u32>>> = RwLock::new(None);
 
 /// Registers the haunting progress, saved with the horse, and the Part that keeps it.
 pub(super) fn register(r: &mut dyn Registrar) {
+    let descriptor = AttachmentDescriptor::new("create:fan_processing", fan::Progress::default)
+        .serialize(AttachmentCodec {
+            encode: |progress, _| Ok(saved_progress(*progress)),
+            decode: |saved, _| Ok(load_progress(saved).unwrap_or_default()),
+        });
+    match r.register_attachment_type(descriptor) {
+        Ok(key) => *ITEM_PROGRESS.write().unwrap_or_else(|err| err.into_inner()) = Some(key),
+        Err(err) => crate::create_log!("[create] declaring fan processing: {err:?}"),
+    }
     let descriptor =
         AttachmentDescriptor::<u32>::new("create:haunting", || 0).serialize(AttachmentCodec {
             encode: |n, _| {
@@ -936,11 +1094,20 @@ fn max_depth(shape: &[[f64; 6]], facing: Dir) -> f32 {
 /// `FanProcessingType.getAt` at a block: its fluid and the catalyst block tags with the state
 /// properties they check (a campfire's `lit`, a blaze burner's `blaze` and `flame_type`).
 fn catalyst_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Kind> {
-    let fluid = lv
+    let fluid_key = lv
         .level
         .fluid_state(&*lv.host, p)
         .filter(|f| f.amount > 0)
-        .map(|f| f.fluid.name(&*lv.host));
+        .map(|f| f.fluid);
+    catalyst_with_fluid(lv, p, fluid_key)
+}
+
+fn catalyst_with_fluid(
+    lv: &ServerLevel<'_>,
+    p: [i32; 3],
+    fluid_key: Option<crate::platform::FluidKey>,
+) -> Option<Kind> {
+    let fluid = fluid_key.map(|key| key.name(lv.host));
     let mut c = Catalyst {
         water: matches!(
             fluid.as_deref(),
@@ -956,15 +1123,25 @@ fn catalyst_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Kind> {
         blasting: lv.block_tagged(p, "create:fan_processing_catalysts/blasting"),
         ..Default::default()
     };
-    if !(c.haunting || c.smoking || c.blasting) {
-        return fan::kind_at(&c);
+    if c.haunting || c.smoking || c.blasting {
+        if lv.block_tagged(p, "minecraft:campfires") {
+            c.campfire_lit = lv.property(p, "lit").map(|v| v == "true");
+        }
+        c.soul_flame = lv.property(p, "flame_type").map(|v| v == "soul");
+        c.heat = lv.property(p, "blaze").as_deref().and_then(Heat::from_name);
     }
-    if lv.block_tagged(p, "minecraft:campfires") {
-        c.campfire_lit = lv.property(p, "lit").map(|v| v == "true");
-    }
-    c.soul_flame = lv.property(p, "flame_type").map(|v| v == "soul");
-    c.heat = lv.property(p, "blaze").as_deref().and_then(Heat::from_name);
-    fan::kind_at(&c)
+    addon::select(fan::kind_at(&c), || {
+        let state = lv.block_state(p)?;
+        Some(addon::Catalyst {
+            host: lv.host,
+            level: lv.level,
+            pos: p,
+            state,
+            block: state.block().name(lv.host),
+            fluid: fluid.as_deref(),
+            fluid_key,
+        })
+    })
 }
 
 /// `DepotBehaviour.applyToAllItems` with `FanProcessing.applyProcessing`: the held stack's
@@ -985,20 +1162,15 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     // `getWorldPositionOf`: the depot's centre.
     processing_particles(lv, kind, at.map(|v| f64::from(v) + 0.5));
     let host = &*lv.host;
-    let item = stacks::id(host, &stack);
-    let count = stack.count().min(255) as u8;
-    let fire_resistant = fire_resistant(lv, &stack);
-    let can =
-        recipes::with(|r| fan::can_process(kind, &item, fire_resistant, r.fan())) == Some(true);
-    let done = fan::advance(&mut held.fan, kind, u32::from(count), can);
+    let can = held.fan.by == Some(kind) || can_process(lv, kind, &stack);
+    let done = fan::advance(&mut held.fan, kind, stack.count(), can);
     if !done {
         with_world(|w| w.dims[dim].depots.insert(at, Some(held)));
         return false;
     }
     let mut rng = processing::Rng::new(lv.seed_at(at));
-    let max = |i: &str| stacks::limit(host, i);
-    let results =
-        recipes::with(|r| fan::process(kind, &item, count, r.fan(), max, &mut rng)).flatten();
+    let max = |i: &str| items::stack_limit(host, i);
+    let results = process(lv, kind, &stack, &mut rng);
     let Some(results) = results else {
         with_world(|w| w.dims[dim].depots.insert(at, Some(held)));
         return false;
@@ -1006,12 +1178,16 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let mut first = None;
     let mut outputs: Vec<processing::Slot> = slots[depot::OUTPUTS]
         .iter()
-        .map(|s| stacks::slot_of(host, s))
+        .map(|slot| {
+            slot.as_ref()
+                .map(|stack| (items::key_of(host, stack), stack.count().min(255) as u8))
+        })
         .collect();
+    let original = outputs.clone();
     let mut dropped = Vec::new();
     for (i, n) in &results {
         if first.is_none() {
-            first = stacks::stack(host, i, u32::from(*n));
+            first = items::stack_of(host, i, u32::from(*n));
             continue;
         }
         let left = processing::insert_stacked(&mut outputs, i, *n, max(i));
@@ -1022,8 +1198,12 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let mut changes = vec![(0, first)];
     for (k, s) in outputs.iter().enumerate() {
         let i = depot::OUTPUTS.start + k;
-        if stacks::slot_of(host, &slots[i]) != *s {
-            changes.push((i, stacks::from_slot(host, s)));
+        if original[k] != *s {
+            changes.push((
+                i,
+                s.as_ref()
+                    .and_then(|(key, count)| items::stack_of(host, key, u32::from(*count))),
+            ));
         }
     }
     if !lv.set_slots(at, &changes) {
@@ -1036,7 +1216,9 @@ fn fan_on_depot(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
             f64::from(at[1] + 1),
             f64::from(at[2]) + 0.5,
         ];
-        lv.spawn_items(p, &i, u32::from(n));
+        if let Some(stack) = items::stack_of(lv.host, &i, u32::from(n)) {
+            lv.spawn_stack(p, stack, [0.0; 3]);
+        }
     }
     // getSimilar keeps the motion and the progress (done: -1, never again by this type).
     let next = (!results.is_empty()).then_some(held.centred());
@@ -1091,45 +1273,39 @@ fn fan_on_belt(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
     let mut made = 0;
     let lvr = &*lv;
     let host = &*lvr.host;
-    let max = |i: &str| stacks::limit(host, i);
     let before = inv.clone();
-    let dirty = recipes::with(|r| {
-        inv.apply_within(index + 0.5, 0.51, |it| {
-            // A stack with components (named by them) is processed as its item.
-            let id = create_engine::arm::item_id(&it.item);
-            let fire_resistant = stacks::key(host, id).is_some_and(|k| {
-                host.item_default_component(k, "minecraft:damage_resistant")
-                    .is_some()
-            });
-            let can = fan::can_process(kind, id, fire_resistant, r.fan());
-            if !fan::advance(&mut it.fan, kind, u32::from(it.count), can) {
-                return belt::Process::Pass;
-            }
-            let Some(results) = fan::process(kind, id, it.count, r.fan(), max, &mut rng) else {
-                return belt::Process::Pass;
-            };
-            let outputs = results
-                .into_iter()
-                .map(|(item, count)| {
-                    // getSimilar: a new stack's angle (`R.nextInt(360)`), the old one's place
-                    // and progress.
-                    made += 1;
-                    let angle = random_angle(lvr, [at[0] + made, at[1], at[2]]);
-                    let mut out = belt::Item::new(&item, count, angle, upright(host, &item));
-                    out.position = it.position;
-                    out.inserted_at = it.inserted_at;
-                    out.inserted_from = it.inserted_from;
-                    out.fan = it.fan;
-                    out
-                })
-                .collect();
-            belt::Process::Convert {
-                held: Vec::new(),
-                outputs,
-            }
-        })
-    })
-    .unwrap_or(false);
+    let dirty = inv.apply_within(index + 0.5, 0.51, |it| {
+        let Some(stack) = crate::glue::logistics::belt_stack(lvr, it) else {
+            return belt::Process::Pass;
+        };
+        let can = it.fan.by == Some(kind) || can_process(lvr, kind, &stack);
+        if !fan::advance(&mut it.fan, kind, u32::from(it.count), can) {
+            return belt::Process::Pass;
+        }
+        let Some(results) = process_for_belt(lvr, kind, &stack, &mut rng) else {
+            return belt::Process::Pass;
+        };
+        let outputs = results
+            .into_iter()
+            .map(|(item, count, progress)| {
+                // getSimilar: a new stack's angle (`R.nextInt(360)`), the old one's place
+                // and progress.
+                made += 1;
+                let angle = random_angle(lvr, [at[0] + made, at[1], at[2]]);
+                let mut out = belt::Item::new(&item, count, angle, upright(host, &item));
+                out.position = it.position;
+                out.inserted_at = it.inserted_at;
+                out.inserted_from = it.inserted_from;
+                out.fan = it.fan;
+                out.progress = progress;
+                out
+            })
+            .collect();
+        belt::Process::Convert {
+            held: Vec::new(),
+            outputs,
+        }
+    });
     let saved_changed = !inv.saved_eq(&before);
     with_world(|w| {
         if let Some(b) = w.dims[dim].belts.get_mut(&c) {
@@ -1143,4 +1319,594 @@ fn fan_on_belt(lv: &mut ServerLevel<'_>, at: [i32; 3], kind: Kind) -> bool {
         }
     });
     dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::logistics::depot as saved;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    struct Freezing;
+    impl addon::FanProcessingType for Freezing {
+        fn is_valid_at(&self, query: &addon::Catalyst<'_>) -> bool {
+            query.block_tagged("test:freezing")
+        }
+        fn can_process(&self, input: &addon::FanItem<'_>) -> bool {
+            input.item == "minecraft:coal"
+        }
+        fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+            Some(vec![stacks::stack(
+                input.host,
+                "minecraft:diamond",
+                input.stack.count(),
+            )?])
+        }
+    }
+
+    #[test]
+    fn fan_addon_competes_and_resumes_processing() {
+        isolated_assembly(
+            "glue::processing::fan::tests::fan_addon_competes_and_resumes_processing",
+            || {
+                use addon::{RegisterFanError, register_fan_type};
+                let id = "test:freezing";
+                let kind = Kind::Custom(id);
+                assert_eq!(
+                    register_fan_type("Bad", 350, &Freezing),
+                    Err(RegisterFanError::InvalidId)
+                );
+                assert_eq!(
+                    register_fan_type("create:test", 350, &Freezing),
+                    Err(RegisterFanError::ReservedNamespace)
+                );
+                register_fan_type(id, 350, &Freezing).unwrap();
+                register_fan_type(id, 351, &Freezing).unwrap();
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[("create:depot", 0)], |_| {});
+                server.whole_transactions = true;
+                let at = [0, 64, 0];
+                with_test_world(world, || {
+                    server.container(at, "create:depot", depot::SLOTS);
+                    server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None),
+                        Some(Kind::Haunting)
+                    );
+                    server.tag_block(id, "create:depot");
+                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    server.tag_block("create:fan_processing_catalysts/splashing", "create:depot");
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None),
+                        Some(Kind::Splashing)
+                    );
+                    server.put_slot(at, 0, Some(server.stack("minecraft:coal", 3)));
+                    with_world(|world| {
+                        world.dims[0]
+                            .depots
+                            .insert(at, Some(depot::Held::new(0, false)))
+                    });
+                    assert!(!fan_on_depot(&mut server.level(), at, kind));
+                    let snapshot = with_world(|world| world.saved_depot(0, at))
+                        .flatten()
+                        .unwrap();
+                    let restored = saved::saved_from_nbt(&saved::saved_to_nbt(snapshot));
+                    let progress = restored.held.unwrap().fan;
+                    assert_eq!(progress.by, Some(kind));
+                    assert_eq!(progress.time, fan::PROCESSING_TIME + 1);
+                    assert_eq!(
+                        load_progress(&saved_progress(progress).unwrap()),
+                        Some(progress)
+                    );
+                    with_world(|world| world.restore_depot(0, at, restored));
+                    for _ in 0..progress.time {
+                        assert!(!fan_on_depot(&mut server.level(), at, kind));
+                    }
+                    assert!(fan_on_depot(&mut server.level(), at, kind));
+                    assert_eq!(
+                        server.barrel_slot(at),
+                        Some(&server.stack("minecraft:diamond", 3))
+                    );
+                    assert!(!fan_on_depot(&mut server.level(), at, kind));
+                    let controller = [3, 64, 0];
+                    let mut coal = belt::Item::new("minecraft:coal", 2, 0, false);
+                    coal.position = 0.5;
+                    coal.fan = fan::Progress {
+                        by: Some(kind),
+                        time: 0,
+                    };
+                    let inventory = belt::Inventory::fresh(vec![coal]);
+                    let Tag::List(encoded) =
+                        crate::glue::logistics::belts_to_nbt(&[(controller, inventory)])
+                    else {
+                        panic!()
+                    };
+                    let (_, inventory) = crate::glue::logistics::belts_from_list(&encoded)
+                        .pop()
+                        .unwrap();
+                    with_world(|world| {
+                        let dimension = &mut world.dims[0];
+                        dimension.belt_of.insert(controller, controller);
+                        dimension.belts.insert(
+                            controller,
+                            create_engine::world::Belt {
+                                chain: vec![controller, [3, 64, 1]],
+                                segment: belt::Segment {
+                                    facing: Dir::South,
+                                    slope: belt::Slope::Horizontal,
+                                    part: belt::Part::Start,
+                                },
+                                items: inventory,
+                                passengers: Default::default(),
+                            },
+                        );
+                    });
+                    assert!(fan_on_belt(&mut server.level(), controller, kind));
+                    let output =
+                        with_world(|world| world.dims[0].belts[&controller].items.to_save())
+                            .unwrap();
+                    assert_eq!(output.items.len(), 1);
+                    assert_eq!(output.items[0].item, "minecraft:diamond");
+                    assert_eq!(output.items[0].count, 2);
+                    assert_eq!(output.items[0].fan.time, -1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn custom_fan_reregistration_replaces_priority_handler_and_short_circuits_select() {
+        isolated_assembly(
+            "glue::processing::fan::tests::custom_fan_reregistration_replaces_priority_handler_and_short_circuits_select",
+            || {
+                struct HandlerA;
+                impl addon::FanProcessingType for HandlerA {
+                    fn is_valid_at(&self, query: &addon::Catalyst<'_>) -> bool {
+                        query.block == "create:depot"
+                    }
+                    fn can_process(&self, input: &addon::FanItem<'_>) -> bool {
+                        input.item == "minecraft:coal"
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(vec![stacks::stack(input.host, "minecraft:diamond", 1)?])
+                    }
+                }
+                struct HandlerB;
+                impl addon::FanProcessingType for HandlerB {
+                    fn is_valid_at(&self, query: &addon::Catalyst<'_>) -> bool {
+                        query.block == "create:depot"
+                    }
+                    fn can_process(&self, input: &addon::FanItem<'_>) -> bool {
+                        input.item == "minecraft:coal"
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(vec![stacks::stack(input.host, "minecraft:coal", 2)?])
+                    }
+                }
+
+                let id = "test:re_reg";
+                let kind = Kind::Custom(id);
+                addon::register_fan_type(id, 250, &HandlerA).unwrap();
+                assert_eq!(
+                    addon::select(Some(Kind::Splashing), || panic!("splashing short-circuits")),
+                    Some(Kind::Splashing)
+                );
+                assert_eq!(
+                    addon::select(Some(Kind::Haunting), || panic!("haunting short-circuits")),
+                    Some(Kind::Haunting)
+                );
+
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[("create:depot", 0)], |_| {});
+                let at = [0, 64, 0];
+                with_test_world(world, || {
+                    server.place(at, "create:depot");
+                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None),
+                        Some(Kind::Haunting)
+                    );
+
+                    // Re-registering raises priority above splashing and swaps the handler.
+                    addon::register_fan_type(id, 450, &HandlerB).unwrap();
+                    server.tag_block("create:fan_processing_catalysts/splashing", "create:depot");
+                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    let coal = server.stack("minecraft:coal", 1);
+                    let mut rng = processing::Rng::new(1);
+                    assert_eq!(
+                        process(&server.level(), kind, &coal, &mut rng),
+                        Some(vec![("minecraft:coal".into(), 2)])
+                    );
+
+                    // Lowering priority below blasting restores builtin priority and short-circuits.
+                    addon::register_fan_type(id, 50, &HandlerB).unwrap();
+                    assert_eq!(
+                        addon::select(Some(Kind::Blasting), || panic!("blasting short-circuits")),
+                        Some(Kind::Blasting)
+                    );
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None),
+                        Some(Kind::Splashing)
+                    );
+                });
+
+                assert_eq!(
+                    load_progress(&Compound::from([
+                        ("Type".into(), Tag::String("test:missing".into())),
+                        ("Time".into(), Tag::Int(12)),
+                    ])),
+                    None
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn custom_fan_output_validation_and_modes() {
+        isolated_assembly(
+            "glue::processing::fan::tests::custom_fan_output_validation_and_modes",
+            || {
+                struct AirOut;
+                impl addon::FanProcessingType for AirOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        let key = input
+                            .host
+                            .item_key(&crate::platform::Identifier::parse("minecraft:air").ok()?)?;
+                        Some(vec![ItemStack::of(key)])
+                    }
+                }
+                struct ZeroOut;
+                impl addon::FanProcessingType for ZeroOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        let mut stack = stacks::stack(input.host, "minecraft:diamond", 1)?;
+                        let _ = stack.set_count(0);
+                        Some(vec![stack])
+                    }
+                }
+                struct Over64Out;
+                impl addon::FanProcessingType for Over64Out {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(vec![stacks::stack(input.host, "minecraft:diamond", 65)?])
+                    }
+                }
+                struct OverCompOut;
+                impl addon::FanProcessingType for OverCompOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        let mut stack = stacks::stack(input.host, "minecraft:diamond", 17)?;
+                        let _ = stack.apply_components(&Compound::from([(
+                            "minecraft:max_stack_size".into(),
+                            Tag::Int(16),
+                        )]));
+                        Some(vec![stack])
+                    }
+                }
+                struct MultiOut;
+                impl addon::FanProcessingType for MultiOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(vec![
+                            stacks::stack(input.host, "minecraft:diamond", 2)?,
+                            stacks::stack(input.host, "minecraft:coal", 3)?,
+                        ])
+                    }
+                }
+                struct ConsumeOut;
+                impl addon::FanProcessingType for ConsumeOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, _: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        Some(Vec::new())
+                    }
+                }
+                struct RefuseOut;
+                impl addon::FanProcessingType for RefuseOut {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, _: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        None
+                    }
+                }
+
+                addon::register_fan_type("test:air_out", 10, &AirOut).unwrap();
+                addon::register_fan_type("test:zero_out", 10, &ZeroOut).unwrap();
+                addon::register_fan_type("test:over_64", 10, &Over64Out).unwrap();
+                addon::register_fan_type("test:over_comp", 10, &OverCompOut).unwrap();
+                addon::register_fan_type("test:multi_out", 10, &MultiOut).unwrap();
+                addon::register_fan_type("test:consume_out", 10, &ConsumeOut).unwrap();
+                addon::register_fan_type("test:refuse_out", 10, &RefuseOut).unwrap();
+
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[("create:depot", 0)], |_| {});
+                server.whole_transactions = true;
+                let coal = server.stack("minecraft:coal", 1);
+                let mut rng = processing::Rng::new(7);
+                with_test_world(world, || {
+                    assert_eq!(
+                        process(
+                            &server.level(),
+                            Kind::Custom("test:air_out"),
+                            &coal,
+                            &mut rng
+                        ),
+                        None
+                    );
+                    if let Some(mut s) = stacks::stack(&server, "minecraft:diamond", 1)
+                        && s.set_count(0).is_ok()
+                    {
+                        assert_eq!(
+                            process(
+                                &server.level(),
+                                Kind::Custom("test:zero_out"),
+                                &coal,
+                                &mut rng
+                            ),
+                            None
+                        );
+                    }
+                    assert_eq!(
+                        process(
+                            &server.level(),
+                            Kind::Custom("test:over_64"),
+                            &coal,
+                            &mut rng
+                        ),
+                        None
+                    );
+                    assert_eq!(
+                        process(
+                            &server.level(),
+                            Kind::Custom("test:over_comp"),
+                            &coal,
+                            &mut rng
+                        ),
+                        None
+                    );
+
+                    // Multi-output, empty-output (consume), and None refusal on a depot.
+                    let depot_pos = [0, 64, 0];
+                    server.container(depot_pos, "create:depot", depot::SLOTS);
+                    let setup_depot = |server: &mut TestServer, kind: Kind| {
+                        server.put_slot(depot_pos, 0, Some(server.stack("minecraft:coal", 1)));
+                        for slot in depot::OUTPUTS {
+                            server.put_slot(depot_pos, slot, None);
+                        }
+                        let mut held = depot::Held::new(0, false);
+                        held.fan = fan::Progress {
+                            by: Some(kind),
+                            time: 0,
+                        };
+                        with_world(|world| {
+                            world.dims[0].depots.insert(depot_pos, Some(held));
+                        });
+                    };
+
+                    setup_depot(&mut server, Kind::Custom("test:multi_out"));
+                    assert!(fan_on_depot(
+                        &mut server.level(),
+                        depot_pos,
+                        Kind::Custom("test:multi_out")
+                    ));
+                    assert_eq!(
+                        server.barrel_slot(depot_pos),
+                        Some(&server.stack("minecraft:diamond", 2))
+                    );
+                    assert_eq!(
+                        items::slot(&server.level(), depot_pos, depot::OUTPUTS.start as u32),
+                        Some(server.stack("minecraft:coal", 3))
+                    );
+
+                    setup_depot(&mut server, Kind::Custom("test:consume_out"));
+                    assert!(fan_on_depot(
+                        &mut server.level(),
+                        depot_pos,
+                        Kind::Custom("test:consume_out")
+                    ));
+                    assert_eq!(server.barrel_slot(depot_pos), None);
+                    assert_eq!(
+                        with_world(|world| world.dims[0].depots[&depot_pos]),
+                        Some(None)
+                    );
+
+                    setup_depot(&mut server, Kind::Custom("test:refuse_out"));
+                    assert!(!fan_on_depot(
+                        &mut server.level(),
+                        depot_pos,
+                        Kind::Custom("test:refuse_out")
+                    ));
+                    assert_eq!(
+                        server.barrel_slot(depot_pos),
+                        Some(&server.stack("minecraft:coal", 1))
+                    );
+
+                    // Multi-output, empty-output (consume), and None refusal on a belt.
+                    let controller = [3, 64, 0];
+                    let setup_belt = |kind: Kind| {
+                        let mut item = belt::Item::new("minecraft:coal", 1, 0, false);
+                        item.position = 0.5;
+                        item.fan = fan::Progress {
+                            by: Some(kind),
+                            time: 0,
+                        };
+                        with_world(|world| {
+                            let dim = &mut world.dims[0];
+                            dim.belt_of.insert(controller, controller);
+                            dim.belts.insert(
+                                controller,
+                                create_engine::world::Belt {
+                                    chain: vec![controller, [3, 64, 1]],
+                                    segment: belt::Segment {
+                                        facing: Dir::South,
+                                        slope: belt::Slope::Horizontal,
+                                        part: belt::Part::Start,
+                                    },
+                                    items: belt::Inventory::fresh(vec![item]),
+                                    passengers: Default::default(),
+                                },
+                            );
+                        });
+                    };
+
+                    setup_belt(Kind::Custom("test:multi_out"));
+                    assert!(fan_on_belt(
+                        &mut server.level(),
+                        controller,
+                        Kind::Custom("test:multi_out")
+                    ));
+                    let saved =
+                        with_world(|world| world.dims[0].belts[&controller].items.to_save())
+                            .unwrap();
+                    assert_eq!(saved.items.len(), 2);
+                    assert_eq!(
+                        saved
+                            .items
+                            .iter()
+                            .map(|item| (item.item.as_str(), item.count, item.fan.time))
+                            .collect::<Vec<_>>(),
+                        [("minecraft:coal", 3, -1), ("minecraft:diamond", 2, -1)]
+                    );
+
+                    setup_belt(Kind::Custom("test:consume_out"));
+                    assert!(fan_on_belt(
+                        &mut server.level(),
+                        controller,
+                        Kind::Custom("test:consume_out")
+                    ));
+                    let saved =
+                        with_world(|world| world.dims[0].belts[&controller].items.to_save())
+                            .unwrap();
+                    assert!(saved.items.is_empty());
+
+                    setup_belt(Kind::Custom("test:refuse_out"));
+                    assert!(!fan_on_belt(
+                        &mut server.level(),
+                        controller,
+                        Kind::Custom("test:refuse_out")
+                    ));
+                    let saved =
+                        with_world(|world| world.dims[0].belts[&controller].items.to_save())
+                            .unwrap();
+                    assert_eq!(saved.items.len(), 1);
+                    assert_eq!(saved.items[0].item, "minecraft:coal");
+                    assert_eq!(saved.items[0].fan.time, -1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn custom_fan_preserves_sequenced_assembly_on_belt() {
+        isolated_assembly(
+            "glue::processing::fan::tests::custom_fan_preserves_sequenced_assembly_on_belt",
+            || {
+                struct SequencedFan;
+                impl addon::FanProcessingType for SequencedFan {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        false
+                    }
+                    fn can_process(&self, input: &addon::FanItem<'_>) -> bool {
+                        stacks::sequenced_progress(input.stack).is_some_and(|progress| {
+                            progress.id == "test:assembly" && progress.step == 1
+                        })
+                    }
+                    fn process(&self, input: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        let progress = stacks::sequenced_progress(input.stack)?;
+                        let mut out = stacks::stack(input.host, "minecraft:diamond", 1)?;
+                        stacks::set_sequenced_progress(
+                            &mut out,
+                            &progress.id,
+                            progress.step + 1,
+                            0.75,
+                        );
+                        Some(vec![out])
+                    }
+                }
+
+                let kind = Kind::Custom("test:sequenced_fan");
+                addon::register_fan_type("test:sequenced_fan", 100, &SequencedFan).unwrap();
+                let (mut server, world) = TestServer::with_carts(&[], |_| {});
+                let mut input = server.stack("minecraft:coal", 1);
+                stacks::set_sequenced_progress(&mut input, "test:assembly", 1, 0.5);
+                let input_key = items::key_of(&server, &input);
+                let controller = [0, 64, 0];
+                with_test_world(world, || {
+                    let mut item = belt::Item::new(&input_key, 1, 0, false);
+                    item.position = 0.5;
+                    item.fan = fan::Progress {
+                        by: Some(kind),
+                        time: 0,
+                    };
+                    with_world(|world| {
+                        let dim = &mut world.dims[0];
+                        dim.belt_of.insert(controller, controller);
+                        dim.belts.insert(
+                            controller,
+                            create_engine::world::Belt {
+                                chain: vec![controller, [0, 64, 1]],
+                                segment: belt::Segment {
+                                    facing: Dir::South,
+                                    slope: belt::Slope::Horizontal,
+                                    part: belt::Part::Start,
+                                },
+                                items: belt::Inventory::fresh(vec![item]),
+                                passengers: Default::default(),
+                            },
+                        );
+                    });
+                    assert!(fan_on_belt(&mut server.level(), controller, kind));
+                    let saved =
+                        with_world(|world| world.dims[0].belts[&controller].items.to_save())
+                            .unwrap();
+                    assert_eq!(saved.items.len(), 1);
+                    assert_eq!(saved.items[0].item, "minecraft:diamond");
+                    assert_eq!(
+                        saved.items[0].progress,
+                        Some(create_engine::sequenced::Progress {
+                            id: "test:assembly".into(),
+                            step: 2,
+                        })
+                    );
+                    assert_eq!(saved.items[0].fan.time, -1);
+                });
+            },
+        );
+    }
 }
