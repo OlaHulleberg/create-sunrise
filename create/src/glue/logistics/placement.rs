@@ -69,6 +69,14 @@ pub(crate) fn in_water(level: &dyn LevelHost, event: &StateForPlacementEvent<'_>
         .is_some_and(|w| event.fluid.source && event.fluid.fluid == w.fluid)
 }
 
+fn can_place_tunnel(level: &dyn LevelHost, below: [i32; 3]) -> bool {
+    let belt = level
+        .block_state(below)
+        .filter(|&state| states::aliased(state).is_none())
+        .and_then(|state| states::level_info(level, state)?.1.belt);
+    create_engine::tunnel::valid_position(belt)
+}
+
 struct Placement;
 
 #[crate::platform::sunrise_part]
@@ -106,12 +114,11 @@ impl BlockPart for Placement {
             let o = side.offset();
             [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]]
         };
-        if matches!(block, Block::AndesiteTunnel | Block::BrassTunnel) {
-            // `BeltTunnelItem.canPlace`.
-            let below = info_at(beside(Dir::Down)).and_then(|(_, i)| i.belt);
-            if !create_engine::tunnel::valid_position(below) {
-                return Some(None);
-            }
+        // `BeltTunnelItem.canPlace`.
+        if matches!(block, Block::AndesiteTunnel | Block::BrassTunnel)
+            && !can_place_tunnel(level, beside(Dir::Down))
+        {
+            return Some(None);
         }
         if block == Block::ItemVault {
             // ItemVaultBlock.getStateForPlacement: the axis of the vault it was placed against
@@ -657,6 +664,80 @@ pub fn tick_vault_layers(lv: &mut super::super::server::ServerLevel<'_>) {
 mod tests {
     use super::*;
     use create_engine::place::{Context, Nearby};
+
+    #[test]
+    fn an_alias_belt_keeps_its_outline_and_supports_funnels_but_not_tunnels() {
+        use crate::glue::logistics::{belt_collision, funnel, tunnel};
+        use crate::glue::server::update_all;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::funnel::BeltShape;
+
+        isolated_assembly(
+            "glue::logistics::placement::tests::an_alias_belt_keeps_its_outline_and_supports_funnels_but_not_tunnels",
+            || {
+                let props: states::tests::Props = &[
+                    ("casing", &["false", "true"]),
+                    ("facing", &["east", "south"]),
+                    ("part", &["start", "middle", "end"]),
+                    ("slope", &["horizontal", "upward"]),
+                ];
+                let mut extra = states::tests::every_state("create:belt", props, &[]);
+                extra.extend(states::tests::every_state(
+                    "addon:belt",
+                    props,
+                    &[("trim", "red")],
+                ));
+                extra.extend([
+                    ("create:andesite_funnel[extracting=true,facing=south,powered=false,waterlogged=false]", 0),
+                    ("create:andesite_belt_funnel[facing=south,powered=false,shape=retracted,waterlogged=false]", 0),
+                    ("create:andesite_belt_funnel[facing=south,powered=false,shape=pushing,waterlogged=false]", 1),
+                    ("create:andesite_tunnel[axis=x,shape=straight]", 0),
+                    ("create:andesite_tunnel[axis=z,shape=straight]", 1),
+                ]);
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:belt", Block::Belt).unwrap();
+                });
+                with_test_world(world, || {
+                    let own = server.state(
+                        "create:belt[casing=true,facing=south,part=middle,slope=horizontal]",
+                    );
+                    let alias = server.state("addon:belt[casing=true,facing=south,part=middle,slope=horizontal,trim=red2]");
+                    belt_collision::ready(&server);
+                    let (_, boxes) = belt_collision::outline(own).unwrap();
+                    assert_eq!(belt_collision::outline(alias), Some((own, boxes)));
+
+                    for (offset, state, shape, axis) in [
+                        (0, own, BeltShape::Retracted, Axis::Z),
+                        (5, alias, BeltShape::Pushing, Axis::X),
+                    ] {
+                        let below = [offset, 64, 0];
+                        let pos = [offset, 65, 0];
+                        assert!(server.level().set_state(below, state, update_all()));
+                        assert_eq!(can_place_tunnel(&server.level_view(), below), state == own);
+                        let funnel = server.state("create:andesite_funnel");
+                        assert!(server.level().set_state(pos, funnel, update_all()));
+                        with_world(|world| world.dims[0].funnel_shapes.push(pos)).unwrap();
+                        funnel::tick_funnel_shapes(&mut server.level());
+                        assert_eq!(
+                            funnel::funnel_at(&server.level(), pos).unwrap().belt,
+                            Some(shape)
+                        );
+
+                        let tunnel = server.state(if state == own {
+                            "create:andesite_tunnel[axis=x,shape=straight]"
+                        } else {
+                            "create:andesite_tunnel[axis=z,shape=straight]"
+                        });
+                        assert!(server.level().set_state(pos, tunnel, update_all()));
+                        with_world(|world| world.dims[0].tunnel_fresh.push(pos)).unwrap();
+                        tunnel::tick_tunnels(&mut server.level());
+                        assert_eq!(tunnel::tunnel_state(&server.level(), pos).unwrap().0, axis);
+                    }
+                });
+            },
+        );
+    }
 
     /// Vanilla blocks whose own placement turns them: a Create block made from one turns with it
     /// unless the port places it.

@@ -333,7 +333,8 @@ but keep none in an inventory of their own. The deployer, the saw and tanks come
   its connector item, loot and cut collision shape. Create supplies transport, the passenger outline and its belt
   renderer. The native port deliberately lets aliases form working chains where Java's stock `BeltBlock` checks
   `AllBlocks.BELT`. A stock connector still builds Create's belt. Arm selection and the assembly operator placement
-  helper still require the original belt.
+  helper still require the original belt. A funnel stays valid on your belt and takes the perpendicular shape
+  (pushing or pulling). A tunnel can't be placed on it. A piston moves the whole chain.
 - **Depot (from `6.0.11-0.2.2`):** `acts_as` registers the standard depot inventory for your block. Don't register a
   second container or use `Items` for other data. Only the held slot accepts input; the eight processing outputs can
   be extracted. Create draws the held and output items, so leave them out of your model. An arm doesn't select your
