@@ -116,6 +116,7 @@ pub mod controller;
 pub mod draw;
 mod footing;
 pub(crate) mod interface;
+mod landed_on;
 pub(super) mod lifts;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
@@ -1011,8 +1012,8 @@ impl Landing for Keeping<'_, '_> {
     fn shaft_type(&self, p: [i32; 3], state: u32) -> u32 {
         self.cells.shaft_type(p, state)
     }
-    fn destroy(&mut self, p: [i32; 3]) -> bool {
-        self.cells.destroy(p)
+    fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool {
+        self.cells.destroy(p, landing)
     }
     fn set(&mut self, p: [i32; 3], state: u32) -> bool {
         self.cells.set(p, state)
@@ -1043,8 +1044,9 @@ trait Landing {
     fn shaft_type(&self, _p: [i32; 3], state: u32) -> u32 {
         state
     }
-    /// `Level.destroyBlock(p, true)`; false when the block was not broken.
-    fn destroy(&mut self, p: [i32; 3]) -> bool;
+    /// `Level.destroyBlock(p, true)` for `landing` to take its place; false when the block was
+    /// not broken.
+    fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool;
     /// `Level.setBlock(p, state, flags)`; false when nothing was placed.
     fn set(&mut self, p: [i32; 3], state: u32) -> bool;
     /// The moving block dropped as an item at `p`.
@@ -1065,7 +1067,7 @@ fn land_blocks(
             }
             let state = if brittles { state } else { world.fit(p, state) };
             let dest = world.cell(p);
-            if !dest.free && (brittles || dest.unbreakable || !world.destroy(p)) {
+            if !dest.free && (brittles || dest.unbreakable || !world.destroy(p, state)) {
                 world.drop_block(p, state);
                 continue;
             }
@@ -1153,14 +1155,27 @@ impl Landing for Cells<'_, '_> {
     }
 
     /// The engine hears now that a Create block went, as of one that lands ([`Self::set`]).
-    fn destroy(&mut self, p: [i32; 3]) -> bool {
-        if self.lv.create_block(p).is_none() {
-            return self.lv.destroy_block(p, true);
-        }
-        let old = self.lv.block(p);
-        let gone = crate::glue::kinetics::write_now(self.lv, p, |lv| lv.destroy_block(p, true));
-        if gone {
-            crate::glue::broken_for_landing(self.lv, p, old);
+    fn destroy(&mut self, p: [i32; 3], landing: u32) -> bool {
+        let held = match (self.lv.block_state(p), unnum(landing)) {
+            (Some(old), Some(new)) if landed_on::stands_again(&*self.lv.host, old, new) => {
+                landed_on::take(self.lv, p)
+            }
+            _ => None,
+        };
+        let gone = if self.lv.create_block(p).is_none() {
+            self.lv.destroy_block(p, true)
+        } else {
+            let old = self.lv.block(p);
+            let gone = crate::glue::kinetics::write_now(self.lv, p, |lv| lv.destroy_block(p, true));
+            if gone {
+                crate::glue::broken_for_landing(self.lv, p, old);
+            }
+            gone
+        };
+        match held {
+            Some(held) if gone => held.drop(self.lv, p),
+            Some(held) => held.put_back(self.lv, p),
+            None => {}
         }
         gone
     }
@@ -1910,7 +1925,7 @@ mod tests {
                 _ => state,
             }
         }
-        fn destroy(&mut self, p: [i32; 3]) -> bool {
+        fn destroy(&mut self, p: [i32; 3], _: u32) -> bool {
             self.log.push(format!("destroy {p:?}"));
             if self.keeps.contains(&p) {
                 return false;

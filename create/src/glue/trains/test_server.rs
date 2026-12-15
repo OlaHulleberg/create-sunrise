@@ -261,6 +261,22 @@ impl Hooks for CartRegistration {
 static KINETIC: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
     std::sync::OnceLock::new();
 
+thread_local! {
+    /// The types of the game's own block entities a test's level holds.
+    static GAME_KINDS: std::cell::RefCell<Vec<(&'static str, crate::platform::BlockEntityTypeKey)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Names the types of the game's own block entities a test places
+/// ([`TestServer::game_entity`]), at registration.
+pub(in crate::glue) fn game_kinds(r: &mut dyn Registrar, ids: &[&'static str]) {
+    let keys: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, r.block_entity_type_key(id)))
+        .collect();
+    GAME_KINDS.with_borrow_mut(|k| k.extend(keys));
+}
+
 /// A mob or seat stand-in of a seat test: its UUID, what it rides, its saved data
 /// (`EntityRef::nbt`), whether it was taken away, and whether it is saved with its chunk
 /// (`EntityRef::set_persistent`).
@@ -770,6 +786,21 @@ impl TestServer {
         self.set_entity_kind(pos, kind);
         self.entity_data.insert(pos, data);
         self.entity_blocks.insert(self.state(name).block(), kind);
+    }
+
+    /// The block of state `name` at `pos` with one of the game's block entities, of type `kind`,
+    /// saving `data`. The type is one [`game_kinds`] named.
+    pub(in crate::glue) fn game_entity(
+        &mut self,
+        pos: [i32; 3],
+        name: &str,
+        kind: &str,
+        data: Compound,
+    ) {
+        self.place(pos, name);
+        let key = GAME_KINDS.with_borrow(|k| k.iter().find(|(id, _)| *id == kind).unwrap().1);
+        self.set_entity_kind(pos, key);
+        self.entity_data.insert(pos, data);
     }
 
     /// A barrel block with a block entity that exposes no item handler.
@@ -1868,7 +1899,12 @@ impl KeysBackend for TestServer {
     }
 
     fn block_entity_type_key_id(&self, key: crate::platform::BlockEntityTypeKey) -> Option<&str> {
-        (KINETIC.get() == Some(&key)).then_some(crate::glue::kinetics::TYPE)
+        (KINETIC.get() == Some(&key))
+            .then_some(crate::glue::kinetics::TYPE)
+            .or_else(|| {
+                GAME_KINDS
+                    .with_borrow(|kinds| kinds.iter().find(|(_, k)| *k == key).map(|(id, _)| *id))
+            })
     }
 }
 
@@ -1974,6 +2010,14 @@ impl BlockEntitiesBackendMut for TestServer {
         let saved = saved.clone();
         self.load_entity(pos, &saved);
         Ok(true)
+    }
+
+    /// No block entity of the fake level waits for a loot table.
+    fn block_entity_unpack_loot_table(
+        &mut self,
+        _: BlockEntityRef,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        Ok(false)
     }
 
     fn block_entity_set_changed(

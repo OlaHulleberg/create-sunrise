@@ -374,7 +374,7 @@ pub(crate) fn is_storage(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 /// The slots of the vault or toolbox block entity `e`, taken out of it (left empty, so it
 /// spills nothing when its block goes). A slot that cannot be read or emptied fails the whole
 /// take, which leaves every slot as it was.
-fn take_slots(
+pub(super) fn take_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,
@@ -396,7 +396,7 @@ fn take_slots(
 
 /// Writes `stored` into up to `size` slots of block entity `e`, each stack to its own slot;
 /// the stacks it refused (and any past `size`).
-fn put_slots(
+pub(super) fn put_slots(
     lv: &mut ServerLevel<'_>,
     e: crate::platform::BlockEntityRef,
     size: usize,

@@ -137,6 +137,43 @@ Played afterwards on `a287edd2`, in single player and on a dedicated server with
 
 Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
+## Landing on a block of the same kind (branch `fix/landing-items`, #1031), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. The host drops nothing where a block was broken and
+the same block stands again after the tick, in any state (a chest turned another way too), with a new block entity. It takes one copper chest for another as the same.
+
+| Case | Before | Now |
+|---|---|---|
+| A double chest, depot and barrel landing on a double chest, depot and barrel, from a bearing, piston and minecart | The 18 dirt in the standing ones gone | All 18 drop, the 42 gold carried lands |
+| The same from a train taken apart by `/create_debug station` (outside the level's tick) | 18 dropped | 18 drop |
+| On one in the same state, and on one turned (bearing): chest, trapped chest, copper chest, barrel, hopper, dispenser, dropper, furnace, brewing stand, crafter, campfire, lectern, jukebox, chiseled bookshelf, unopened loot chest; depot, vault, basin and its waiting items, millstone, mechanical crafter, chute, smart chute, ejector, deployer's overflow, schematicannon, frogport, postbox | Contents gone | What breaking it by command drops, once; a hopper or basin that lands takes up the stack that falls in it |
+| The same: shulker box, toolbox, saw, deployer's hand, packager, arm, stock ticker's payments, chain conveyor, content observer, table cloth | Right | The same |
+| A copper chest landing on another of the copper chests (single player) | Contents gone | Drop once |
+| Oak planks landing on each of the blocks above; another block of the same block entity type landing (a depot on a vault, millstone on a basin, chute on a smart chute, postbox on one of another colour, trapped chest on a chest and others; single player) | Planks: right; the others not run | Right |
+| A single chest landing on half of a double one (single player) | Not run | That half's items drop, the other half keeps its own |
+
+A chain conveyor's package does drop when something lands on it. Where that is inside a block, the package breaks there and
+its contents drop, as Create's does; the one seen to vanish had been empty.
+
+Turned ones on the server were only 16 of those. An addon's depot and Create's landing on each other, and the addon's on its own (single player), drop once too. Not run:
+belts landing on belts, and a furnace's stored experience, which
+is still lost (API_GAPS.md). An item drain loses the stack on it, landed on or broken by command alike; Create
+drops it (`ItemDrainBlock.onRemove`). Not changed here.
+
+## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a client. Nothing was lost, before this branch or now: the
+report gave Create's saw a top-level `Items`, which Create's saw doesn't have (`SawBlockEntity.write` keeps `Inventory`),
+so the saw never held them (a debug log showed an empty saw taken). An addon's saw without slots keeps that key as data of
+its own, so it showed there again. The unit test is new; no code changed.
+
+- Four saws with items in `Inventory`, on a bearing, piston, train and minecart: 42 of 42 gold landed on each.
+- A log and a gold ingot thrown on a turning saw, taken by a bearing in mid-cut: both landed with it.
+- Millstone, basin, mechanical crafter, deployer (hand and overflow), toolbox, chute, smart chute, depot, vault, weighted
+  ejector, mechanical arm, frogport, postbox and packager on a bearing: each landed with what it held. An item drain's
+  stack rode, then ran off where it landed, with no wall to stop it. A press has no items of its own, and a crushing wheel controller
+  can't be taken, as in Create.
+
 ## What moving structures carry and what data reads replace (branch `fix/carried-data`, #1019, #1020, #1021, #1022, #1038), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a client, with Create's blocks and an addon's that `acts_as`
@@ -186,11 +223,12 @@ Not right yet, seen here and the same before:
   gunpowder. On a cart both keep theirs.
 - An item vault three long lands turned a quarter as three vaults; its items stay.
 - A track signal already riding in a world an earlier build saved has no direction saved, and lands without turning it.
-- Create's mechanical saw loses the items in it when a structure takes it. A depot, vault, saw or vanilla chest that one of its
-  own kind lands on loses what the standing one held. No package was seen to drop from a chain conveyor a block landed on.
+
+What a standing depot, vault or chest loses to one of its own kind, and the saw's items, are in the sections above.
 
 Unit tests only: a frogport's target and animated package, a postbox's station, and a conveyor's chain to another read from
-changed data. Not run: a train or cart landing Create's on an addon's.
+changed data. A train and a cart landing Create's blocks on an addon's,
+and the reverse, were played afterwards on the merged branch, in single player and on the server: nothing was lost.
 
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 

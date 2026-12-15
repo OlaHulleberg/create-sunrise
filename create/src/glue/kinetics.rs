@@ -153,6 +153,11 @@ pub(super) fn forget_written(dim: usize, pos: [i32; 3]) {
     WRITTEN_NOW.with_borrow_mut(|m| m.remove(&(dim, pos)));
 }
 
+/// Forgets every write (the world closed).
+pub(super) fn forget_all_written() {
+    WRITTEN_NOW.with_borrow_mut(|m| m.clear());
+}
+
 /// Level `dim`'s writes that [`write_now`] gave the engine whose notice never came, forgotten:
 /// each cell and the state the engine has there.
 pub(super) fn take_written_now(dim: usize) -> Vec<([i32; 3], u32)> {
