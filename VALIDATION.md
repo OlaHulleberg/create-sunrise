@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Blocks on moving structures keep their parts (branch `fix/moving-parts`, #921), in game on Dev `814d486`
+
+2026-12-15, each block beside the same one at rest. SP is single player; server is a dedicated server with one joined client.
+
+| Case | Before | Now | Played |
+| --- | --- | --- | --- |
+| Open sliding doors on a train and an elevator | Holes, on both | Slid or folded aside, sliding both ways; the same doors stand open after the train is taken apart | SP, server |
+| A sliding door clicked on a turning bearing | Swings open on a hinge | Slides open and turns with it | SP, server |
+| Pipes, pumps, valves, smart and glass pipes | Bare block | Arms, rims, casings, pointers, the fluid in glass; a cut pipe ends in a rim | SP: bearing, elevator, cart, train on a curve |
+| Toolbox, bells, clock, sticker, lever, diodes, links, handles, crank, backtank, funnels, tunnels, ejector, press, mixer, packager, postbox, frogport, gauges, cloths, hatch, placard, whistle, water wheels | Parts missing | As at rest | SP: bearing, elevator, cart, train on a curve; server: bearing |
+| Cogs and shafts | Teeth overlap (from the code and a test, not clear in the shots) | Mesh | SP, server |
+| Blaze burner | Faces its front, no hat | Looks at the player, or ahead with a train hat when it runs a moving train; keeps its goggles | SP, server |
+| Elevator floor panel | Needle at two of eight places (from the code, not clear in the shots) | Turns as it rides, rests on arrival | SP |
+
+A steam engine shows no piston while it rides, as in Create, which takes its powered shaft as a plain one.
+
+Cost, CPU of the game's main client thread per frame on a busy shared machine, so rough. The whole test world (two 845 block
+bearings, small boards, trains): 4.9 to 6.9 ms before, 6.6 to 7.7 ms now looking away from the boards. One such bearing with 338
+blocks with parts, added to a world without it and looking away: turning steadily +1.0 ms before, +2.1 ms now; with a harvester
+on it, +0.7 before, +2.5 now. Logging showed the steady one drawn once and kept, so its extra cost is the larger kept picture.
+One carrying something that moves (an actor, a lit blaze, a door on its way, an invalid signal's blinking light) is redrawn
+each frame.
+
+Connected textures still show plain borders on a moving structure (seen: a carriage's railway casings).
+
+Not played: an addon's block that acts as one of Create's (a test covers a cog and a pipe), a gantry, two clients at once, and on a server the
+curve, the cart, the pipes on an elevator and the floor panel.
+
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
