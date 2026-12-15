@@ -390,6 +390,8 @@ deployer's overflow slots; don't register another container or store other data 
   - Beyond a Java subclass, Create's steam engine runs on your tank, both kinds of storage ride contraptions
     with their contents, and a three-wide vault gets the large look. Use Create's matching item on the end of
     your wide vault or tank to fill a whole layer with Create's blocks. Your item places one block at a time.
+  - **The block entity type given to `acts_as`:** a tank whose block entity is not that type but another addon
+    type's loses its fluid when a moving structure takes it, and a vault drops its items.
   - **Connected textures:** if each finish connects only to itself, a mixed vault can lose its end faces and a
     mixed tank its top. Keep each finish's own sheets in the block atlas, but let each finish's rules connect to
     both blocks. For example, use `"connect": {"height": {"same": true, "of": ["mymod:copper_vault", "mymod:aged_vault"]}}`
