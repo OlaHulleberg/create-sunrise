@@ -16,6 +16,7 @@ use create_engine::elevator::column_of;
 use create_engine::kinetics::Dir;
 use create_engine::lifts::ContactNames;
 use create_engine::network::Place;
+use create_engine::observe::Observer;
 use create_engine::pos::saturating_add as add;
 use std::collections::HashSet;
 
@@ -99,6 +100,29 @@ const CASES: &[Case] = &[
             .flatten()
         },
         drops: &["create:filter"],
+    },
+    Case {
+        name: "create:content_observer[facing=north,powered=true,target=wall]",
+        fill: |s, pos| {
+            // Lit by what it looks at, which stays behind.
+            let now = s.level().game_time();
+            with_world(|w| w.dims[0].detectors.observer_look(pos, Some(4), now, true));
+        },
+        held: |s, pos| {
+            let now = s.level().game_time();
+            let left = |o: &Observer| {
+                o.sustained
+                    .map_or(o.off_at.map(|t| t - now), |n| Some(n.into()))
+            };
+            with_world(|w| {
+                Some(format!(
+                    "{:?}",
+                    left(w.dims[0].detectors.observers.get(&pos)?)
+                ))
+            })
+            .flatten()
+        },
+        drops: &[],
     },
 ];
 
