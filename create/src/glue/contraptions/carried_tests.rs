@@ -238,6 +238,7 @@ fn tick(s: &mut TestServer) {
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
     crate::glue::fluids::drop_drained(&mut s.level());
+    crate::glue::logistics::Arms.level_tick(&mut s.level());
 }
 
 /// The block placed at `pos` and filled; what it holds.
