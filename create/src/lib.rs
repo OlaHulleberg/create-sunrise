@@ -302,7 +302,7 @@ impl Hooks for Create {
         // tick goes on (`CommonEvents.onServerWorldTick`: the railways).
         let running = world::running();
         glue::kinetics::show_freeze(&mut lv);
-        glue::forget_unheard(lv.dim);
+        glue::settle_unheard(&mut lv);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);

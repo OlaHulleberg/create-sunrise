@@ -67,13 +67,13 @@ thread_local! {
     static BRACKETS: std::cell::RefCell<Vec<(usize, [i32; 3])>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// Writes of the mod's own that the engine takes as they are made ([`write_now`]), by level
-    /// and cell: the state the first of them replaced, and whether the engine has the change yet.
+    /// and cell: the state the first of them replaced, and the one the engine has since the last.
     static WRITTEN_NOW: std::cell::RefCell<WrittenNow> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// By level and cell, a write's replaced state and whether the engine has the change.
-type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, bool)>;
+/// By level and cell, a write's replaced state and the one the engine has since, None until then.
+type WrittenNow = std::collections::HashMap<(usize, [i32; 3]), (u32, Option<u32>)>;
 
 /// A write that Create makes inside another block's `setBlock` or tick, where what follows reads
 /// it at once (`BeltBlock.onRemove`'s cascade, `initBelt`'s `destroyBlock`). The host tells the
@@ -87,10 +87,10 @@ pub(crate) fn write_now(
 ) -> bool {
     let dim = lv.dim;
     let old = lv.block_state(pos).map_or(0, states::id_or_none);
-    let earlier = WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, false)));
+    let earlier = WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (old, None)));
     let written = write(lv);
     let pending = WRITTEN_NOW.with_borrow_mut(|m| {
-        let pending = m.get(&(dim, pos)).is_some_and(|(_, taken)| !taken);
+        let pending = m.get(&(dim, pos)).is_some_and(|(_, has)| has.is_none());
         if pending && !written {
             match earlier {
                 Some(e) => m.insert((dim, pos), e),
@@ -102,15 +102,24 @@ pub(crate) fn write_now(
     if written && pending {
         let new = lv.block_state(pos).map_or(0, states::id_or_none);
         let first = earlier.map_or(old, |(first, _)| first);
-        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, true)));
+        WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, Some(new))));
         with_world(|w| apply_change(w, dim, pos, old, new, false));
     }
     written
 }
 
-/// Whether the engine has a write at `pos` whose notice is still to come.
+/// Whether a write at `pos` is still without its notice.
 pub(crate) fn was_written_now(dim: usize, pos: [i32; 3]) -> bool {
     WRITTEN_NOW.with_borrow(|m| m.contains_key(&(dim, pos)))
+}
+
+/// The state the engine has at `pos` since a write that replaced `old` there, whose notice is
+/// still to come.
+pub(super) fn written_now(dim: usize, pos: [i32; 3], old: u32) -> Option<u32> {
+    WRITTEN_NOW.with_borrow(|m| match m.get(&(dim, pos)) {
+        Some(&(first, has)) if first == old => has,
+        _ => None,
+    })
 }
 
 /// Applies a block change to the engine. Replacing a block with a different Minecraft block
@@ -139,9 +148,24 @@ fn apply_change(
     }
 }
 
-/// Forgets the writes [`write_now`] gave the engine whose notice never came.
-pub(super) fn forget_written_now(dim: usize) {
-    WRITTEN_NOW.with_borrow_mut(|m| m.retain(|(d, _), _| *d != dim));
+/// Forgets the write at `pos`: its notice came.
+pub(super) fn forget_written(dim: usize, pos: [i32; 3]) {
+    WRITTEN_NOW.with_borrow_mut(|m| m.remove(&(dim, pos)));
+}
+
+/// Level `dim`'s writes that [`write_now`] gave the engine whose notice never came, forgotten:
+/// each cell and the state the engine has there.
+pub(super) fn take_written_now(dim: usize) -> Vec<([i32; 3], u32)> {
+    let mut unheard = Vec::new();
+    WRITTEN_NOW.with_borrow_mut(|m| {
+        m.retain(|(d, pos), (_, has)| {
+            if *d == dim {
+                unheard.extend(has.map(|has| (*pos, has)));
+            }
+            *d != dim
+        });
+    });
+    unheard
 }
 
 static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
@@ -383,13 +407,10 @@ impl Subsystem for Kinetics {
         new: u32,
         flags: crate::platform::BlockUpdateFlags,
     ) {
-        let taken = WRITTEN_NOW.with_borrow_mut(|m| match m.get(&(dim, pos)) {
-            Some(&(from, taken)) if from == old => {
-                m.remove(&(dim, pos));
-                taken
-            }
-            _ => false,
-        });
+        let taken = written_now(dim, pos, old) == Some(new);
+        if WRITTEN_NOW.with_borrow(|m| m.get(&(dim, pos)).is_some_and(|(first, _)| *first == old)) {
+            forget_written(dim, pos);
+        }
         let watched = with_world(|w| {
             if !taken {
                 apply_change(

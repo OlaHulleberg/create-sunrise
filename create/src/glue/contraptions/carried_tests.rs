@@ -505,10 +505,63 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
                         fell.retain(|i| known.contains(i));
                         assert_eq!(fell, case.drops, "{what}");
                         clear_at(&mut s, name, B);
-                        crate::glue::forget_unheard(0);
+                        crate::glue::settle_unheard(&mut s.level());
                     }
                 }
             });
+        },
+    );
+}
+
+/// What landed is told of as gone, whether the host tells of it (what stood there was something
+/// else) or not (the same stood there, or nothing did and nothing does again).
+#[test]
+fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
+    in_world(
+        "what_lands_and_goes_before_the_next_pass_leaves_nothing",
+        |s, case| {
+            let name = case.name;
+            for (stood, gone_before_the_notice) in [(name, false), (name, true)] {
+                let what = format!("{name} on {stood}, {gone_before_the_notice}");
+                stand(s, case, A);
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.place(A, AIR);
+                notice(s, A, name, AIR);
+                if stood != AIR {
+                    s.place(B, stood);
+                    notice(s, B, AIR, stood);
+                }
+                tick(s);
+
+                s.held_notices = Some(Vec::new());
+                let at = |o| add(B, o);
+                actors::expect_back(&mut s.level(), KEY, at, |_| true);
+                let land = [(B, super::num(s.state(name)))];
+                assert!(super::put_back_blocks(&mut s.level(), &land).contains(&B));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                if !gone_before_the_notice {
+                    s.release_notices();
+                    s.held_notices = Some(Vec::new());
+                }
+                assert!((case.held)(s, B).is_some(), "{what}");
+                // What stood there has dropped its own.
+                tick(s);
+                s.dropped_items.clear();
+                let air = s.state(AIR);
+                assert!(
+                    s.level()
+                        .set_state(B, air, crate::glue::server::update_all())
+                );
+                s.release_notices();
+                crate::glue::settle_unheard(&mut s.level());
+                tick(s);
+                crate::glue::items::Items.level_tick(&mut s.level());
+                assert_eq!((case.held)(s, B), None, "{what}");
+                let engine = with_world(|w| w.block_at(0, B));
+                assert_eq!(engine, Some(None), "{what}");
+                assert_eq!(items(s), case.drops, "{what}");
+                s.dropped_items.clear();
+            }
         },
     );
 }
