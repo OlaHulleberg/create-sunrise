@@ -553,7 +553,7 @@ impl crate::platform::BlockPart for TankShape {
 
 /// `Contraption.removeBlocksFromWorld`: a moving structure's cells leave the world with
 /// `UPDATE_KNOWN_SHAPE`, then `markAndNotifyBlock` updates their neighbours' shapes as air. The
-/// API can't update the shapes of a cell already written (API_GAPS.md), so a Create tank left
+/// API can't update the shapes of a cell already written (API_GAPS.md), so any tank with `TankShape` left
 /// standing over a cell that went is told here (`FluidTankBlock.updateShape` from below, by a
 /// block that isn't a tank): its boiler reads its heat again.
 pub(crate) fn cells_taken_under_tanks(
@@ -564,13 +564,10 @@ pub(crate) fn cells_taken_under_tanks(
         .into_iter()
         .map(|p| [p[0], p[1] + 1, p[2]])
         .filter(|&above| {
-            // Create's own tank: the part is on its blocks only, not on one acting as it.
             matches!(
                 info_at(lv, above),
                 Some((Block::FluidTank | Block::CreativeFluidTank, _))
-            ) && lv
-                .block_state(above)
-                .is_some_and(|s| crate::glue::states::aliased(s).is_none())
+            )
         })
         .collect();
     if tanks.is_empty() {
@@ -767,6 +764,43 @@ pub(in crate::glue) mod tests {
         super::tick_boilers(&mut s.level());
         assert_eq!(with_world(|w| w.take_heat_checks(0)), Some(vec![]));
         assert!(with_world(|w| w.dims[0].boilers.contains_key(&TANK_AT)) == Some(true));
+    }
+
+    #[test]
+    fn taking_a_lit_heater_cools_both_stock_and_addon_boilers() {
+        isolated_assembly(
+            "glue::fluids::pipes::tests::taking_a_lit_heater_cools_both_stock_and_addon_boilers",
+            || {
+                const COPPER_TANK: &str = "mymod:copper_tank[bottom=true,shape=window,top=true]";
+                const LIT: &str = "mymod:campfire[lit=true]";
+                let extra = [(ENGINE, 0), (TANK, 0), (COPPER_TANK, 0), (LIT, 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "mymod:copper_tank", Block::FluidTank).unwrap();
+                    registrar.block_key("mymod:campfire");
+                });
+                server.tag_block("minecraft:campfires", LIT);
+                server.tag_block("create:passive_boiler_heaters", LIT);
+                with_test_world(world, || {
+                    for (east, name) in [(0, TANK), (4, COPPER_TANK)] {
+                        let below = [east, 63, 0];
+                        let tank = [east, 64, 0];
+                        server.place(below, LIT);
+                        for (pos, block) in [(tank, name), ([east, 64, 1], ENGINE)] {
+                            let state = server.state(block);
+                            assert!(server.level().set_state(pos, state, update_all()));
+                        }
+                        let heated =
+                            || with_world(|world| world.dims[0].boilers[&tank].data.passive_heat);
+                        super::tick_boilers(&mut server.level());
+                        assert_eq!(heated(), Some(true));
+                        server.place(below, AIR);
+                        super::cells_taken_under_tanks(&server.level(), [below]);
+                        super::tick_boilers(&mut server.level());
+                        assert_eq!(heated(), Some(false));
+                    }
+                });
+            },
+        );
     }
 
     /// `Contraption.removeBlocksFromWorld`'s `markAndNotifyBlock`: a cell taken from under a

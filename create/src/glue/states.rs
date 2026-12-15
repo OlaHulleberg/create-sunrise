@@ -313,6 +313,7 @@ static BLOCK_PARTS: Mutex<Vec<Recorded>> = Mutex::new(Vec::new());
 /// A block of another mod acting as one of Create's (`create::api::blocks::acts_as`).
 #[derive(Clone, Debug)]
 struct Alias {
+    kind: Option<crate::platform::BlockEntityTypeKey>,
     key: BlockKey,
     name: String,
     block: Block,
@@ -348,7 +349,17 @@ pub enum AliasRefusal {
 
 /// Makes the block `name` act as Create's `block`: its states read as `block`'s with the same
 /// properties ([`id`]), and it has every part attached to `block`. Registration only.
+#[cfg(test)]
 pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), AliasRefusal> {
+    add_alias_with_kind(r, name, block, None)
+}
+
+pub fn add_alias_with_kind(
+    r: &mut dyn Registrar,
+    name: &str,
+    block: Block,
+    kind: Option<crate::platform::BlockEntityTypeKey>,
+) -> Result<(), AliasRefusal> {
     if KEYS.get().is_none() {
         return Err(AliasRefusal::NoCreate);
     }
@@ -366,6 +377,7 @@ pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), 
         r.attach_block_part(key, kind, Arc::clone(part));
     }
     aliases.push(Alias {
+        kind,
         key,
         name: name.to_owned(),
         block,
@@ -462,6 +474,7 @@ pub struct States {
 
 /// A block acting as one of Create's, as read at world open.
 struct Aliased {
+    kind: Option<crate::platform::BlockEntityTypeKey>,
     /// Create's block, and its key.
     block: Block,
     create: BlockKey,
@@ -527,6 +540,8 @@ impl States {
         let own_end = FIRST + by_id.len() as u32;
         let mut canonical = Vec::new();
         let mut aliases = SlotMap::default();
+        let mut storage_types = Vec::new();
+        let mut storage_states = HashMap::new();
         for alias in ALIASES.read().unwrap_or_else(|e| e.into_inner()).iter() {
             let create = keys[alias.block as usize];
             let (Some(&(first, _)), Some(ours)) = (base.get(&create), variants.get(&create)) else {
@@ -547,6 +562,18 @@ impl States {
             let ours: Vec<&[(String, String)]> = ours.iter().map(|(_, p)| p.as_slice()).collect();
             match map_alias(&theirs, &ours) {
                 Ok(ordinals) => {
+                    if matches!(alias.block, Block::ItemVault | Block::FluidTank) {
+                        let family = storage_types
+                            .iter()
+                            .position(|kind| *kind == alias.kind)
+                            .unwrap_or_else(|| {
+                                storage_types.push(alias.kind);
+                                storage_types.len() - 1
+                            });
+                        let start = FIRST + by_id.len() as u32;
+                        storage_states
+                            .extend((start..start + ordinals.len() as u32).map(|id| (id, family)));
+                    }
                     base.insert(
                         alias.key,
                         (FIRST + by_id.len() as u32, ordinals.len() as u32),
@@ -560,6 +587,7 @@ impl States {
                     aliases.insert(
                         alias.key,
                         Aliased {
+                            kind: alias.kind,
                             block: alias.block,
                             create,
                         },
@@ -573,12 +601,13 @@ impl States {
             }
         }
         let parsed: Vec<(&str, Vec<(&str, &str)>)> = names.iter().map(|t| split(t)).collect();
-        let table = StateTable::new(
+        let mut table = StateTable::new(
             FIRST,
             parsed
                 .iter()
                 .map(|(name, props)| (*name, props.iter().copied())),
         );
+        table.storage_types = storage_states;
         Some((
             States {
                 base,
@@ -703,6 +732,19 @@ pub fn aliased(state: BlockState) -> Option<Block> {
         .aliases
         .get(&state.block())
         .map(|a| a.block)
+}
+
+pub fn alias_kind(state: BlockState) -> Option<crate::platform::BlockEntityTypeKey> {
+    if !any_alias() {
+        return None;
+    }
+    STATES
+        .read()
+        .ok()?
+        .as_ref()?
+        .aliases
+        .get(&state.block())?
+        .kind
 }
 
 /// The state to write in place of `written`, one of Create's, where `current` is: `current`
@@ -842,6 +884,97 @@ pub fn placement_view(
 #[cfg(test)]
 pub(in crate::glue) mod tests {
     use super::{PARTIALS, map_alias, placement_view, split};
+
+    pub(in crate::glue) const VAULTS: [&str; 4] = [
+        "create:item_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:copper_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:aged_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:iron_vault[axis=x,facing=up,large=false,open=false]",
+    ];
+    pub(in crate::glue) const TANKS: [&str; 4] = [
+        "create:fluid_tank[bottom=true,shape=window,top=true]",
+        "mymod:copper_tank[bottom=true,shape=window,top=true]",
+        "mymod:aged_tank[bottom=true,shape=window,top=true]",
+        "mymod:iron_tank[bottom=true,shape=window,top=true]",
+    ];
+
+    pub(in crate::glue) fn storage_rig() -> (
+        crate::glue::trains::test_server::TestServer,
+        create_engine::world::CreateWorld,
+    ) {
+        use crate::glue::trains::test_server::TestServer;
+        let extra: Vec<_> = VAULTS
+            .into_iter()
+            .chain(TANKS)
+            .map(|name| (name, 0))
+            .collect();
+        TestServer::with_extra_states(&[], &extra, |registrar| {
+            crate::glue::kinetics::register_kinetics(registrar);
+            for (states, copper, iron) in [
+                (VAULTS, "mymod:copper_vaults", "mymod:iron_vaults"),
+                (TANKS, "mymod:copper_tanks", "mymod:iron_tanks"),
+            ] {
+                let [stock, fresh, aged, other] = states.map(|text| split(text).0);
+                for (id, blocks) in [(copper, &[fresh, aged][..]), (iron, &[other][..])] {
+                    let kind = registrar.block_entity_type(id).blocks(blocks).build();
+                    for block in blocks {
+                        crate::api::blocks::acts_as(registrar, block, &kind, stock).unwrap();
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn storage_joins_by_registered_type_on_placement_and_reload() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::states::tests::storage_joins_by_registered_type_on_placement_and_reload",
+            || {
+                let (server, mut world) = storage_rig();
+                let row = [0, 1, 2, 3].map(|east| [east, 64, 0]);
+                let column = [64, 65, 66, 67].map(|height| [0, height, 2]);
+                let vaults = VAULTS.map(|name| super::id(server.state(name)).unwrap());
+                let tanks = TANKS.map(|name| super::id(server.state(name)).unwrap());
+                let blocks = row
+                    .into_iter()
+                    .zip(vaults)
+                    .chain(column.into_iter().zip(tanks));
+                for (pos, state) in blocks.clone() {
+                    world.apply_block_change(0, pos, 0, state, false);
+                    world.tick_vaults(0);
+                }
+                let check = |world: &create_engine::world::CreateWorld| {
+                    for (index, controller) in [0, 1, 1, 3].into_iter().enumerate() {
+                        assert_eq!(
+                            world.dims[0].vaults.controller_of(row[index]),
+                            Some(row[controller])
+                        );
+                        assert_eq!(
+                            world.dims[0].tanks.controller(column[index]),
+                            Some(column[controller])
+                        );
+                    }
+                };
+                check(&world);
+                let saved_vaults = world.dims[0].vaults.column(0, 0);
+                let saved_tanks = world.column_tanks(0, 0, 0);
+                world.column_unloaded(0, 0, 0);
+                world.column_loaded(0, 0, 0);
+                world.dims[0].vaults.load(saved_vaults.into_iter());
+                world.load_tanks(0, saved_tanks.into_iter());
+                for (pos, state) in blocks {
+                    world.block_loaded(0, pos, state);
+                }
+                check(&world);
+                for (pos, state) in [(row[2], vaults[2]), (column[2], tanks[2])] {
+                    world.apply_block_change(0, pos, state, 0, false);
+                    world.apply_block_change(0, pos, 0, state, false);
+                }
+                world.tick_vaults(0);
+                check(&world);
+            },
+        );
+    }
 
     fn props(text: &str) -> Vec<(String, String)> {
         super::owned_props(text)
@@ -1011,7 +1144,36 @@ pub(in crate::glue) mod tests {
     pub(in crate::glue) type Props = &'static [(&'static str, &'static [&'static str])];
 
     /// The kinetic machines a block may act as, with each one's properties and values.
-    const MACHINES: [(create_engine::Block, &str, Props); 15] = [
+    const MACHINES: [(create_engine::Block, &str, Props); 17] = [
+        (
+            create_engine::Block::ItemVault,
+            "item_vault",
+            &[
+                ("axis", &["x", "z"]),
+                ("facing", &["up", "down", "north", "south", "west", "east"]),
+                ("large", BOOL),
+                ("open", BOOL),
+            ],
+        ),
+        (
+            create_engine::Block::FluidTank,
+            "fluid_tank",
+            &[
+                ("bottom", BOOL),
+                (
+                    "shape",
+                    &[
+                        "window",
+                        "plain",
+                        "window_nw",
+                        "window_sw",
+                        "window_ne",
+                        "window_se",
+                    ],
+                ),
+                ("top", BOOL),
+            ],
+        ),
         (
             create_engine::Block::ChainConveyor,
             "chain_conveyor",
@@ -1523,13 +1685,6 @@ pub(in crate::glue) mod tests {
             acts("mymod:copper_crafter", "create:mechanical_crafter"),
             Err(ActsAsError::Unsupported {
                 create_block: "create:mechanical_crafter".into()
-            })
-        );
-        // Nor the fluid tank: the pipes, the pump and the valve are a family, the tanks another.
-        assert_eq!(
-            acts("mymod:copper_tank", "create:fluid_tank"),
-            Err(ActsAsError::Unsupported {
-                create_block: "create:fluid_tank".into()
             })
         );
         // This game has Create's states but not its kinetic block entity type: a block may act
