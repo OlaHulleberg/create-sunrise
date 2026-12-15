@@ -9,6 +9,29 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Blocks that can't land on their place (branch `fix/landing-drops`, #1025, #1026), in game on Dev `814d486`
+
+2026-12-15, on a bearing, a piston, a minecart contraption and a train, in single player and on a dedicated server with a
+client in survival. "Blocked" is bedrock on the block's place as the structure lands.
+
+| Case | Before | Now |
+|---|---|---|
+| Shafts landing at a standing steam engine | A cart lands them and drops them too; the others drop nothing | Land, nothing drops |
+| Glass or encased fluid pipe, girder with a shaft, belt funnel, encased shaft or cogwheel, blocked | Nothing drops | A pipe, a girder and a shaft, a funnel, a shaft or cogwheel |
+| Elevator contact, standing gearbox, unlit burner, blocked | Drop themselves | Redstone contact, vertical gearbox, empty burner |
+| Dyed nixie tube or sail, blocked | Nothing, and the red sail | The plain one |
+| Brass tunnel, blocked | Its side filters are lost | They drop, with the tunnel and its items |
+| Door or bed, blocked | Two | One, also with only one half blocked |
+| Double slab, three candles, blocked | One | Two, three |
+| Belt of three whose middle is blocked, on a cart | Two connectors | Three connectors and two shafts, as the others and Create |
+
+A shaft and its engine riding together, rails that pop as their neighbours land, and the pipes, contact, tunnel and
+gearboxes landing free lose nothing and drop nothing twice. A filter dropped above a running belt is picked up by it.
+
+Differs from Create: a tunnel's filters drop, as other blocks' do here. A vanilla block drops itself, not its loot
+(stone, ore, glass): see `API_GAPS.md`. Not tried: a save from before, a restart on the way, gantries, pulleys, two
+players. Create itself was read, not played beside it.
+
 ## Four of Create's blocks' own state on a client and a server (#1009, #1010, #997, #1016), in game on Dev `814d486`
 
 Branch `fix/small-023`, from `2541f7e6` (with #1017's chain drops). Checked against Create's source at the pin,
@@ -447,14 +470,19 @@ or audible review):
 | The tank's boiler counts | One engine, one whistle, passive heat, on both rows | The same |
 | Server restarted, nothing rebuilt | Not tried | The same counts retained |
 
-In the reviewer's play on the pre-fix head: standing still, the addon engine, whistle and burner match Create's
+In the reviewer's play before the review fixes: standing still, the addon engine, whistle and burner match Create's
 (sustained power with mixed builds, restarts, placing and mining by hand, fuelling a burner by hand, basin heat and
-comparators; Create's own unchanged). The review fixes after that play (whistle attachment/brittleness on moving
-structures, train horn discovery and pitch for addon whistles, carried addon burner's blaze draw, and the whistle and
-burner goggles display guards) are new code and were not part of that play.
+comparators; Create's own unchanged).
 
-Not tried in game: an arm putting fuel in a burner, the whistle by ear, catching a blaze, bearings, pulleys and
-minecart contraptions, and the post-review fixes above. `./run.sh fuzz check` wasn't run.
+The review fixes were played afterwards on the merged head, in single player and on a dedicated server with a client in
+survival, each restarted once. A piston carries addon whistles, with extensions or on a tank's side, out and back and
+nothing drops. The horn of a train whose only whistle is the addon's awards its advancement; without a whistle it
+doesn't. A carried addon burner shows its blaze. An engine, whistle or burner with an unrelated block entity gets no
+display data from Create, and Create's own blocks work as before. Such an engine still turns its shaft from its saved
+speed after a reload, though the boiler no longer counts it.
+
+Not tried in game: the whistle and the horn by ear, an arm putting fuel in a burner, catching a blaze, bearings, pulleys,
+minecart contraptions, two players, and a chunk unloading without a restart. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
 

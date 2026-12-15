@@ -124,6 +124,33 @@ const CASES: &[Case] = &[
         },
         drops: &[],
     },
+    Case {
+        name: "create:brass_tunnel[axis=x,shape=straight]",
+        fill: |s, pos| {
+            // Only a filter item was the player's to give back; the diamond never left them.
+            let sides = [
+                (Dir::East, "create:filter"),
+                (Dir::West, "create:package_filter"),
+                (Dir::North, "minecraft:diamond"),
+            ];
+            for (side, item) in sides {
+                let filter = filters::filter_of(s, &s.stack_of(item, 1));
+                with_world(|w| w.dims[0].tunnel_filters.insert((pos, side), filter));
+            }
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let filters = &w.dims[0].tunnel_filters;
+                let sides: Vec<_> = Dir::ALL
+                    .into_iter()
+                    .filter_map(|side| Some((side, filters.get(&(pos, side))?.describe())))
+                    .collect();
+                (!sides.is_empty()).then(|| format!("{sides:?}"))
+            })
+            .flatten()
+        },
+        drops: &["create:package_filter", "create:filter"],
+    },
 ];
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {

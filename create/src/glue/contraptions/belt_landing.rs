@@ -408,42 +408,74 @@ isolated!(
     }
 );
 
-// `Block.dropResources` of the blocks Create gives no item: the item their loot gives.
+// `Block.dropResources` of the blocks whose loot isn't their own item, most of them without one.
 #[test]
-fn a_block_create_gives_no_item_drops_its_loot() {
+fn a_block_whose_loot_is_another_item_drops_that() {
     isolated_assembly(
-        "glue::contraptions::belt_landing::a_block_create_gives_no_item_drops_its_loot",
+        "glue::contraptions::belt_landing::a_block_whose_loot_is_another_item_drops_that",
         || {
-            let cases = [
+            let cases: [(&str, &[&str]); 11] = [
                 (
                     "create:small_bogey[axis=x,waterlogged=false]",
-                    "create:railway_casing",
-                ),
-                (
-                    "create:large_bogey[axis=x,waterlogged=false]",
-                    "create:railway_casing",
+                    &["create:railway_casing"],
                 ),
                 (
                     "create:lectern_controller[facing=north,has_book=true,powered=false]",
-                    "minecraft:lectern",
+                    &["minecraft:lectern"],
                 ),
                 (
                     "create:lit_blaze_burner[flame_type=regular]",
-                    "create:empty_blaze_burner",
+                    &["create:empty_blaze_burner"],
                 ),
                 (
                     "create:mechanical_piston_head[facing=east,type=normal]",
-                    "create:piston_extension_pole",
+                    &["create:piston_extension_pole"],
                 ),
+                (
+                    "create:glass_fluid_pipe[alt=false,axis=x,waterlogged=false]",
+                    &["create:fluid_pipe"],
+                ),
+                (
+                    "create:metal_girder_encased_shaft[axis=x,bottom=false,top=false,waterlogged=false]",
+                    &["create:metal_girder", "create:shaft"],
+                ),
+                (
+                    "create:brass_belt_funnel[facing=east,powered=false,shape=extended,waterlogged=false]",
+                    &["create:brass_funnel"],
+                ),
+                (
+                    "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]",
+                    &["create:redstone_contact"],
+                ),
+                ("create:gearbox[axis=x]", &["create:vertical_gearbox"]),
+                (
+                    "create:blaze_burner[blaze=none,facing=north]",
+                    &["create:empty_blaze_burner"],
+                ),
+                ("create:belt", &["create:belt_connector"]),
             ];
+            let cases = cases.map(|(state, items)| match state {
+                "create:belt" => (BELT, items),
+                _ => (state, items),
+            });
             let extra: Vec<(&str, u16)> = cases.iter().map(|(state, _)| (*state, 0)).collect();
-            let items = [
-                "create:railway_casing",
-                "create:empty_blaze_burner",
-                "create:piston_extension_pole",
-                "minecraft:lectern",
-            ];
+            let items: Vec<&str> = cases
+                .iter()
+                .flat_map(|(_, items)| *items)
+                .copied()
+                .collect();
             let (mut s, world) = TestServer::with_create(&extra, &items);
+            let own = s.stack_of("minecraft:diamond", 1).item();
+            for (state, _) in cases {
+                // The contact, the gearbox and the burner have an item of their own as well.
+                if ["elevator_contact", "gearbox", ":blaze_burner"]
+                    .iter()
+                    .any(|b| state.contains(b))
+                {
+                    let block = s.state(state).block();
+                    s.block_items.push((block, own));
+                }
+            }
             with_test_world(world, || {
                 let states: Vec<_> = cases.iter().map(|(state, _)| s.state(state)).collect();
                 {
@@ -452,8 +484,8 @@ fn a_block_create_gives_no_item_drops_its_loot() {
                         lv.drop_block([i as i32, 64, 0], state);
                     }
                 }
-                for (i, (_, item)) in cases.iter().enumerate() {
-                    assert_eq!(dropped_at(&s, [i as i32, 64, 0]), [*item]);
+                for (i, (state, items)) in cases.iter().enumerate() {
+                    assert_eq!(dropped_at(&s, [i as i32, 64, 0]), *items, "{state}");
                 }
             });
         },

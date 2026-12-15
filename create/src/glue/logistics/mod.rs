@@ -65,8 +65,8 @@ pub use arms::Arms;
 #[cfg(test)]
 pub(crate) use belt::handle_insertion;
 pub(crate) use belt::{
-    belt_name, belt_segment, belt_stack, direct_input_accepts, direct_input_at,
-    drop_skipped_segment, insert_into_from, put_on_from_above, set_casing,
+    belt_name, belt_segment, belt_stack, direct_input_accepts, direct_input_at, insert_into_from,
+    put_on_from_above, set_casing, skipped_segment_loot,
 };
 // `BeltBlock.getDrops`, wherever a segment drops.
 pub(crate) use belt::{pulley_drop, register_drops as register_belt_drops};

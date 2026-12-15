@@ -841,29 +841,42 @@ impl ServerLevel<'_> {
         is_passable_name(self.block_name(pos).as_deref())
     }
 
-    /// Drops the block of `state` as an item at the middle of `pos`, if it has an item; a belt
-    /// segment by `BeltBlock.getDrops`.
+    /// Drops the block of `state` at the middle of `pos` ([`Self::dropped_items`]).
     pub(crate) fn drop_block(&mut self, pos: [i32; 3], state: BlockState) {
-        if state.block() == states::key(Block::Belt) {
-            crate::glue::logistics::drop_skipped_segment(self, pos);
-            return;
-        }
-        if let Some(item) = self.dropped_item(state) {
-            self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);
+        for stack in self.dropped_items(pos, state) {
+            self.drop_stack(center(pos), [0.0; 3], stack, 10);
         }
     }
 
-    /// The item the block of `state` drops as: its own, or what the loot of a block Create gives
-    /// no item gives.
-    pub(crate) fn dropped_item(&self, state: BlockState) -> Option<crate::platform::ItemKey> {
-        own_item(&*self.host, state).or_else(|| {
-            let name = match states::aliased(state) {
-                Some(block) => format!("create:{}", block.name()),
-                None => state_name_props(&*self.host, state)?.0,
-            };
-            let item = create_engine::block_item::picked_or_dropped(&name)?;
-            crate::glue::packages::body::item_key(&*self.host, item)
-        })
+    /// What the block of `state` drops at `pos` without its block entity
+    /// (`Block.dropResources(state, world, pos, null)`): the loot Create gives its block, else
+    /// the block's own item. Another mod's block acting as Create's drops its own item, or
+    /// Create's loot when it has none.
+    pub(crate) fn dropped_items(&mut self, pos: [i32; 3], state: BlockState) -> Vec<ItemStack> {
+        if state.block() == states::key(Block::Belt) {
+            return crate::glue::logistics::skipped_segment_loot(self, pos);
+        }
+        let host = &*self.host;
+        let (name, props) = state_name_props(host, state).unwrap_or_default();
+        let prop = |key: &str| {
+            let (_, value) = props.iter().find(|(k, _)| k == key)?;
+            Some(value.as_str())
+        };
+        let own = own_item(host, state);
+        let acts_as = states::aliased(state);
+        if acts_as.is_none() || own.is_none() {
+            let name = acts_as.map_or(name, |block| format!("create:{}", block.name()));
+            if let Some(items) = create_engine::block_item::loot(&name, prop) {
+                return items
+                    .iter()
+                    .filter_map(|item| crate::glue::packages::body::item_key(host, item))
+                    .map(ItemStack::of)
+                    .collect();
+            }
+        }
+        own.and_then(|item| ItemStack::new(item, create_engine::block_item::own_count(prop)))
+            .into_iter()
+            .collect()
     }
 
     /// An item entity at `at` with `motion` (`new ItemEntity(..)`, `setDeltaMovement`), picked
@@ -1938,6 +1951,76 @@ mod tests {
         assert_eq!(
             states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
             Ok(())
+        );
+    }
+
+    /// Another mod's block acting as Create's drops its own item where it can't land, and only
+    /// without one what Create's loot gives.
+    #[test]
+    fn another_mods_block_drops_its_own_item_before_creates_loot() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::another_mods_block_drops_its_own_item_before_creates_loot",
+            || {
+                const COPPER: &str = "mymod:copper_gearbox[axis=x]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[("create:gearbox[axis=x]", 0), (COPPER, 0)],
+                    |r| {
+                        states::add_alias(r, "mymod:copper_gearbox", Block::Gearbox).unwrap();
+                    },
+                );
+                with_test_world(world, || {
+                    let copper = s.state(COPPER);
+                    s.level().drop_block([0, 64, 0], copper);
+                    // The diamond stands in for the other mod's gearbox item.
+                    let own = s.stack_of("minecraft:diamond", 1).item();
+                    s.block_items.push((copper.block(), own));
+                    s.level().drop_block([0, 64, 0], copper);
+                    let dropped: Vec<_> = s.dropped_items.iter().map(|(_, id)| &**id).collect();
+                    assert_eq!(dropped, ["create:vertical_gearbox", "minecraft:diamond"]);
+                });
+            },
+        );
+    }
+
+    /// A door's two halves drop one door, a double slab two slabs.
+    #[test]
+    fn a_state_of_more_or_less_than_one_item_drops_that_many() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::tests::a_state_of_more_or_less_than_one_item_drops_that_many",
+            || {
+                const DOOR: [&str; 2] = [
+                    "minecraft:oak_door[facing=east,half=lower,hinge=left,open=false,powered=false]",
+                    "minecraft:oak_door[facing=east,half=upper,hinge=left,open=false,powered=false]",
+                ];
+                const SLAB: &str = "minecraft:oak_slab[type=double,waterlogged=false]";
+                let extra = [(DOOR[0], 0), (DOOR[1], 1), (SLAB, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    r.block_key("minecraft:oak_door");
+                    r.block_key("minecraft:oak_slab");
+                });
+                let item = s.stack_of("minecraft:diamond", 1).item();
+                for name in [DOOR[0], SLAB] {
+                    let block = s.state(name).block();
+                    s.block_items.push((block, item));
+                }
+                with_test_world(world, || {
+                    let mut counts = |name| {
+                        let state = s.state(name);
+                        let stacks = s.level().dropped_items([0, 64, 0], state);
+                        stacks.iter().map(ItemStack::count).collect::<Vec<_>>()
+                    };
+                    assert_eq!(counts(DOOR[0]), [1]);
+                    assert!(counts(DOOR[1]).is_empty());
+                    assert_eq!(counts(SLAB), [2]);
+                });
+            },
         );
     }
 
