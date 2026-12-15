@@ -1013,7 +1013,7 @@ pub(super) fn chunk_load(dim: usize, data: &Compound) {
         for c in hoses.as_chunks::<6>().0 {
             let tank = Tank {
                 fluid: fluid(c[4]),
-                amount: c[5].clamp(0, create_engine::hose::CAPACITY as i32) as u32,
+                amount: c[5].clamp(0, create_engine::hose::MOST as i32) as u32,
             };
             p.hose_saved
                 .insert([c[0], c[1], c[2]], ((c[3].max(0) as f32) / 1000.0, tank));

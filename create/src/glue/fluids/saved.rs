@@ -17,7 +17,7 @@ use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 const TANK: &str = "FluidTank";
 const BOILER: &str = "BoilerState";
 const SMART_PIPE: &str = "SmartPipe";
-const HOSE: &str = "HosePulley";
+pub(super) const HOSE: &str = "HosePulley";
 const CREATIVE: &str = "CreativeTank";
 const SPOUT: &str = "SpoutTank";
 const DRAIN: &str = "DrainTank";
@@ -155,6 +155,22 @@ pub(super) fn processing_ticks(c: &Compound) -> i32 {
     int(c, "ProcessingTicks").max(0)
 }
 
+/// `HosePulleyBlockEntity.write`: its hose's `Offset` and its tank.
+pub(super) fn hose_to_tag(offset: f32, tank: Tank) -> Compound {
+    let mut c = fluid_tank(tank.fluid.map(|f| (f, tank.amount)), None);
+    c.insert("Offset".into(), Tag::Float(offset.to_bits()));
+    c
+}
+
+/// What [`hose_to_tag`] wrote, the tank within the most it holds and the hose never above its pulley.
+pub(super) fn hose_of(c: &Compound) -> (f32, Tank) {
+    let tank = Tank {
+        fluid: fluid_of(c),
+        amount: int(c, "Amount").clamp(0, create_engine::hose::MOST as i32) as u32,
+    };
+    (float(c, "Offset").max(0.0), tank)
+}
+
 /// What `SpoutBlockEntity.write` saved: its fluid and `ProcessingTicks`.
 fn spout_of(c: &Compound) -> create_engine::spout::Spout {
     create_engine::spout::Spout {
@@ -231,11 +247,9 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
         });
         let staged = plumbing.hose_saved.iter().map(|(p, s)| (p, s.0, s.1));
         for (p, offset, tank) in hoses.chain(staged).filter(|(p, _, _)| here(p)) {
-            let mut c = fluid_tank(tank.fluid.map(|f| (f, tank.amount)), None);
-            c.insert("Offset".into(), Tag::Float(offset.to_bits()));
             out.entry(*p)
                 .or_default()
-                .insert(HOSE.into(), Tag::Compound(c));
+                .insert(HOSE.into(), Tag::Compound(hose_to_tag(offset, tank)));
         }
         let creative = plumbing.creative.iter().chain(&plumbing.creative_saved);
         for (p, f) in creative.filter(|(p, _)| here(p)) {
@@ -352,11 +366,8 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
             p.filter_changes.push(pos);
         }
         if let Some(c) = compound(HOSE) {
-            let tank = Tank {
-                fluid: fluid_of(c),
-                amount: int(c, "Amount").clamp(0, create_engine::hose::CAPACITY as i32) as u32,
-            };
-            w.read_hose(dim, pos, float(c, "Offset").max(0.0), tank);
+            let (offset, tank) = hose_of(c);
+            w.read_hose(dim, pos, offset, tank);
         }
         let d = &mut w.dims[dim];
         if let Some(c) = compound(SPOUT) {

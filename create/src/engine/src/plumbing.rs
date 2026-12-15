@@ -99,8 +99,7 @@ impl Plumbing {
             self.filter_changes.push(pos);
             saved = true;
         }
-        if self.hoses.remove(&pos).is_some() {
-            self.hose_busy.retain(|p| *p != pos);
+        if self.take_hose(pos).is_some() {
             self.hose_changes.push(pos);
             saved = true;
         }
@@ -112,6 +111,13 @@ impl Plumbing {
             self.whistling.retain(|p| *p != pos);
         }
         saved
+    }
+
+    /// The hose pulley at `pos` taken away with what it holds; it ticks no more.
+    pub fn take_hose(&mut self, pos: [i32; 3]) -> Option<Hose> {
+        let hose = self.hoses.remove(&pos)?;
+        self.hose_busy.retain(|p| *p != pos);
+        Some(hose)
     }
 
     /// A column unloaded: what is kept for its blocks is saved already.
@@ -174,5 +180,22 @@ mod tests {
         assert_eq!(p.tick_valves(|_| Some(true), |_| {}), [(pos, false)]);
         assert!(!p.removed(pos));
         assert!(p.valves.is_empty());
+    }
+
+    #[test]
+    fn a_hose_taken_away_ticks_no_more() {
+        let pos = [0, 0, 0];
+        let mut p = Plumbing::default();
+        let hose = Hose {
+            offset: 2.25,
+            moving: true,
+            ..Hose::default()
+        };
+        p.hoses.insert(pos, hose);
+        p.hose_busy(pos);
+        assert_eq!(p.hose_busy, [pos]);
+        assert_eq!(p.take_hose(pos).map(|h| h.offset), Some(2.25));
+        assert!(p.hoses.is_empty() && p.hose_busy.is_empty());
+        assert!(p.take_hose(pos).is_none());
     }
 }

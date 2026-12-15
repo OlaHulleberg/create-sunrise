@@ -1,9 +1,10 @@
 //! What the fluid blocks keep for a block that rides a moving structure
 //! (`Subsystem::carry_out`, Create's block entity NBT): a spout's tank, an item drain's tank and
 //! held stack (`SmartFluidTankBehaviour`, `HeldItem`, `ProcessingTicks`), a smart fluid pipe's
-//! filter (`FilteringBehaviour`) and a creative fluid tank's fluid. (A fluid tank's contents
-//! ride with its tank: `contraptions::actors`.)
+//! filter (`FilteringBehaviour`), a creative fluid tank's fluid and a hose pulley's hose and tank
+//! (`Offset`, `Tank`). (A fluid tank's contents ride with its tank: `contraptions::actors`.)
 
+use super::saved::{HOSE, hose_of, hose_to_tag};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
@@ -86,6 +87,11 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                     out.insert(CREATIVE.into(), Tag::Int(code));
                 }
             }
+            Block::HosePulley => {
+                if let Some(h) = d.plumbing.take_hose(pos) {
+                    out.insert(HOSE.into(), Tag::Compound(hose_to_tag(h.offset, h.tank)));
+                }
+            }
             _ => {}
         }
     });
@@ -144,6 +150,12 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             if let Some(Tag::Int(f)) = data.get(&CREATIVE.into()) {
                 let fluid = Codes::fluid(&super::fluid_keys(data, CREATIVE), *f);
                 with_world(|w| w.read_creative_tank(dim, pos, fluid, None));
+            }
+        }
+        Block::HosePulley => {
+            if let Some(Tag::Compound(c)) = data.get(&HOSE.into()) {
+                let (offset, tank) = hose_of(c);
+                with_world(|w| w.read_hose(dim, pos, offset, tank));
             }
         }
         _ => {}
@@ -212,6 +224,104 @@ mod tests {
                     assert_eq!(drain.held, Some(h));
                     assert_eq!(drain.processing, t);
                 }
+            }
+        }
+    }
+
+    /// Create's hose pulley and a block acting as one, taken by a structure, saved with it and
+    /// put back, the world told of the landed block after or before.
+    #[test]
+    fn a_hose_pulley_rides_with_its_hose_and_fluid() {
+        use crate::glue::contraptions::actors;
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use create_engine::tank::Tank;
+        isolated_assembly(
+            "glue::fluids::carried::tests::a_hose_pulley_rides_with_its_hose_and_fluid",
+            || {
+                const NAMES: [&str; 2] = [
+                    "create:hose_pulley[facing=north]",
+                    "mymod:pulley[facing=north]",
+                ];
+                const KEY: [i32; 3] = [1, 70, 1];
+                let props: states::tests::Props =
+                    &[("facing", &["north", "south", "west", "east"])];
+                let extra: Vec<_> = ["create:hose_pulley", "mymod:pulley"]
+                    .into_iter()
+                    .flat_map(|name| states::tests::every_state(name, props, &[]))
+                    .collect();
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    states::add_alias(r, "mymod:pulley", Block::HosePulley).unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let tank = Tank {
+                        fluid: Some(Fluid::Lava),
+                        amount: 1600,
+                    };
+                    let hose = |pos| {
+                        with_world(|w| {
+                            let h = w.dims[0].plumbing.hoses.get(&pos)?;
+                            Some((h.offset, h.tank))
+                        })
+                        .flatten()
+                    };
+                    for name in NAMES {
+                        for told_first in [false, true] {
+                            let (from, to) = ([4, 64, 4], [9, 64, 4]);
+                            let [air, pulley] = [AIR, name].map(|n| states::id_or_none(s.state(n)));
+                            s.place(from, name);
+                            with_world(|w| {
+                                w.apply_block_change(0, from, air, pulley, false);
+                                w.read_hose(0, from, 2.25, tank);
+                            });
+                            assert_eq!(hose(from), Some((2.25, tank)), "{name}");
+
+                            actors::carry_storage(&mut s.level(), KEY, from, &[([0; 3], 0)]);
+                            s.place(from, AIR);
+                            with_world(|w| w.apply_block_change(0, from, pulley, air, false));
+                            assert_eq!(hose(from), None, "{name}");
+                            let saved = actors::storage_to_nbt(&s.level(), KEY);
+                            actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+
+                            s.place(to, name);
+                            let tell =
+                                || with_world(|w| w.apply_block_change(0, to, air, pulley, false));
+                            if told_first {
+                                tell();
+                            }
+                            let at = |o: [i32; 3]| [to[0] + o[0], to[1] + o[1], to[2] + o[2]];
+                            actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                            if !told_first {
+                                tell();
+                            }
+                            assert_eq!(hose(to), Some((2.25, tank)), "{name} {told_first}");
+                            s.place(to, AIR);
+                            with_world(|w| w.apply_block_change(0, to, pulley, air, false));
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_carried_hose_is_read_within_its_bounds() {
+        use create_engine::hose::MOST;
+        for (offset, want) in [
+            (f32::NAN, 0.0),
+            (-2.0, 0.0),
+            (f32::INFINITY, 0.0),
+            (2.5, 2.5),
+        ] {
+            for (amount, held) in [(-1, 0), (700, 700), (1999, 1999), (i32::MAX, MOST)] {
+                let c = Compound::from([
+                    ("Offset".into(), Tag::Float(offset.to_bits())),
+                    ("Amount".into(), Tag::Int(amount)),
+                    ("FluidName".into(), Tag::String("minecraft:water".into())),
+                ]);
+                let (o, t) = hose_of(&c);
+                assert_eq!((o, t.fluid, t.amount), (want, Some(Fluid::Water), held));
             }
         }
     }

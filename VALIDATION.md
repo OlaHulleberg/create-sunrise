@@ -9,6 +9,31 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Hose pulleys on moving structures (branch `fix/carried-hose-pulley`, #995), in game on Dev `814d486`
+
+A structure took a hose pulley without its hose and tank, which the engine keeps apart from the block's own data. They now
+ride with it, saved with the structure, and the hose is drawn while it rides.
+
+2026-12-15, Create's pulley and an addon's (`probe:pulley`, `acts_as` a hose pulley, with a field of its own), in single
+player and on a dedicated server with a client.
+
+| Case | Before | Now |
+|---|---|---|
+| Piston, bearing, gantry and train, water 500 mB at 2 blocks or lava 1250 mB at 3 | Landed with no hose and an empty tank, the addon's own field kept | Hose, fluid and field as they were |
+| The same, the game or server closed and opened again while all four carried them | Not run | The same |
+| The hose while it rides | Not drawn | Drawn at its length; before and after the restart |
+| Let down by a motor, filled from a pool by a pump (1568 or 1600 mB), pushed off it by a piston, restarted on the way, then pumped out | Not run | All of it lands and comes out into a tank |
+| Taken by the piston while its hose runs, 0.11 to 0.72 blocks down (single player) | Not run | Rides at that length, lands at rest on the nearest whole block |
+
+The pumped case found a second loss: a drawn bucket goes past the tank's 1500 mB (Create's `setFluid`, up to 1999), and
+reading a saved pulley cut it to 1500. Any save and load did that, moving or not; a unit test covers the read.
+
+Differs from Create: there a hose taken while it runs stays between two blocks after landing. Here a kinetic block's first
+speed report rounds it, as it already did when a world loads.
+
+Not run: elevators, rope pulleys and minecart contraptions (the same carry code), a bearing that tilts the hose, a pulley of a
+mod other than the probe.
+
 ## Items on moving elevators (branch `fix/elevator-items`, #986), in game on Dev `814d486`
 
 Two causes, both from a log of each tick. An item at rest makes a move of its own every fourth tick only.
