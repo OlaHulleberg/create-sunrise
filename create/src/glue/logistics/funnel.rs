@@ -184,7 +184,11 @@ pub fn belt_movement_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
 
 /// The facing of a belt that carries items below `pos` (`BeltFunnelBlock.isOnValidBelt`).
 fn belt_facing_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
-    let (_, info) = info_at(lv, [pos[0], pos[1] - 1, pos[2]])?;
+    let below = [pos[0], pos[1] - 1, pos[2]];
+    if lv.block_state(below)?.block() != crate::glue::states::key(Block::Belt) {
+        return None;
+    }
+    let (_, info) = info_at(lv, below)?;
     let seg = info.belt?;
     seg.transports().then_some(seg.facing)
 }

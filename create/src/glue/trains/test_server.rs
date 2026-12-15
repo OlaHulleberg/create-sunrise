@@ -585,8 +585,13 @@ impl TestServer {
         let mods: crate::platform::Mods = mods.into();
         crate::platform::__private::install(mods.clone());
         crate::platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        let overrides: std::collections::HashSet<_> = extra
+            .iter()
+            .map(|(text, ordinal)| (states::split(text).0, *ordinal))
+            .collect();
         let states = CART_STATES
             .into_iter()
+            .filter(|(text, ordinal)| !overrides.contains(&(states::split(text).0, *ordinal)))
             .chain(extra.iter().copied())
             .map(|(text, ordinal)| {
                 let key = crate::platform::__private::part_tests::block_key(states::split(text).0);

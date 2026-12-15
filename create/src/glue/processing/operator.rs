@@ -43,7 +43,10 @@ fn operates_on(
     state: impl FnOnce() -> Option<BlockState>,
 ) -> bool {
     match block {
-        Block::Belt => info.belt.is_some_and(|s| s.slope == Slope::Horizontal),
+        Block::Belt => {
+            info.belt.is_some_and(|s| s.slope == Slope::Horizontal)
+                && state().is_some_and(|state| states::aliased(state).is_none())
+        }
         Block::Depot => state().is_some_and(|state| states::aliased(state).is_none()),
         Block::Basin | Block::WeightedEjector => true,
         _ => false,
@@ -246,6 +249,54 @@ mod tests {
                             "{name} full"
                         );
                     }
+                });
+            },
+        );
+    }
+    #[test]
+    fn a_belt_alias_forms_a_powered_chain_without_becoming_an_arm_or_operator_target() {
+        use crate::glue::logistics::arms;
+        use crate::glue::server::update_all;
+        use crate::glue::states;
+        use crate::glue::trains::test_server::{MOTOR, TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::Block;
+
+        isolated_assembly(
+            "glue::processing::operator::tests::a_belt_alias_forms_a_powered_chain_without_becoming_an_arm_or_operator_target",
+            || {
+                let props: states::tests::Props = &[
+                    ("facing", &["south", "east", "west"]),
+                    ("part", &["start", "middle", "end"]),
+                    ("slope", &["horizontal", "vertical"]),
+                ];
+                let mut extra = states::tests::every_state("addon:belt", props, &[]);
+                extra.extend(states::tests::every_state("create:belt", props, &[]));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    states::add_alias(registrar, "addon:belt", Block::Belt).unwrap();
+                });
+                with_test_world(world, || {
+                    let motor = server.state(MOTOR);
+                    assert!(server.level().set_state([-1, 64, 0], motor, update_all()));
+                    for (index, part) in ["start", "middle", "end"].into_iter().enumerate() {
+                        let state = server.state(&format!(
+                            "addon:belt[facing=south,part={part},slope=horizontal]"
+                        ));
+                        let pos = [0, 64, index as i32];
+                        assert!(server.level().set_state(pos, state, update_all()));
+                        assert!(!operates_on(server.level().info(pos).unwrap(), || Some(
+                            state
+                        )));
+                        assert!(arms::arm_point(&server.level(), pos).is_none());
+                    }
+                    with_world(|world| {
+                        let mut turns = world.block_entity_ticks(0, 0);
+                        while turns.next(world).is_some() {}
+                        world.tick(0, &mut Vec::new());
+                        assert_eq!(world.belt_chain(0, [0, 64, 1]).unwrap().len(), 3);
+                        assert_ne!(world.speed(0, [0, 64, 0]).unwrap(), 0.0);
+                    })
+                    .unwrap();
                 });
             },
         );

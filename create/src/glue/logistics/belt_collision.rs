@@ -59,15 +59,23 @@ impl BlockPart for BeltCollision {
         if whole != Some(true) {
             return;
         }
-        let Some(boxes) = OUTLINES.get().and_then(|o| o.get(&event.state)) else {
+        let state = if event.state.block() == states::key(Block::Belt) {
+            event.state
+        } else {
+            let Some(state) = states::as_create(event.state) else {
+                return;
+            };
+            state
+        };
+        let Some(boxes) = OUTLINES.get().and_then(|o| o.get(&state)) else {
             return;
         };
         let shape = SHAPES.with_borrow_mut(|cache| {
-            if let Some(shape) = cache.get(&event.state) {
+            if let Some(shape) = cache.get(&state) {
                 return Some(shape.clone());
             }
             let shape = VoxelShape::try_from_boxes(boxes).ok()?;
-            cache.insert(event.state, shape.clone());
+            cache.insert(state, shape.clone());
             Some(shape)
         });
         if let Some(shape) = shape {

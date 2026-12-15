@@ -287,7 +287,11 @@ fn keep_side_filters(lv: &mut ServerLevel<'_>, pos: [i32; 3], open: (Axis, tunne
 /// to `Axis::X` (`getTunnelState` starts from `defaultBlockState()`).
 fn shape_tunnel(lv: &mut ServerLevel<'_>, pos: [i32; 3], at_once: bool, check_survive: bool) {
     let belt_below = |lv: &ServerLevel<'_>, p: [i32; 3]| {
-        info_at(lv, [p[0], p[1] - 1, p[2]]).and_then(|(_, i)| i.belt)
+        let below = [p[0], p[1] - 1, p[2]];
+        if lv.block_state(below)?.block() != crate::glue::states::key(Block::Belt) {
+            return None;
+        }
+        info_at(lv, below).and_then(|(_, i)| i.belt)
     };
     let cased = |lv: &ServerLevel<'_>, p: [i32; 3]| {
         let Some(state) = lv.block_state([p[0], p[1] - 1, p[2]]) else {
