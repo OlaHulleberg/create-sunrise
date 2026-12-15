@@ -297,9 +297,14 @@ impl Subsystem for Contraptions {
 
     /// The option on a contraption block's value box (`ScrollOptionBehaviour`: a bearing's or
     /// piston's movement mode, a windmill's direction, a clock's hands) and a chassis' range
-    /// (`ChassisScrollValueBehaviour`) ride with it.
-    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _b: Block, out: &mut Compound) {
+    /// (`ChassisScrollValueBehaviour`) ride with it, and an elevator contact's names and doors.
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {
         let dim = lv.dim;
+        if b == Block::ElevatorContact
+            && let Some(contact) = lifts::carry_contact(dim, pos)
+        {
+            out.insert(CONTACTS[0].1.into(), contact);
+        }
         let (option, range) = with_world(|w| {
             let d = &mut w.dims[dim];
             (d.scroll_options.remove(&pos), d.chassis_range.remove(&pos))
@@ -320,11 +325,15 @@ impl Subsystem for Contraptions {
         &self,
         lv: &mut ServerLevel<'_>,
         pos: [i32; 3],
-        _b: Block,
+        b: Block,
         data: &Compound,
         _turn: create_engine::contraption::Transform,
     ) {
         let dim = lv.dim;
+        if b == Block::ElevatorContact && data.contains_key(&CONTACTS[0].1.into()) {
+            lifts::contacts_load(lv, &super::entity_data::join(data, pos, "Pos", &CONTACTS));
+            with_world(|w| w.dims[dim].lifts.contacts_changed.push(pos));
+        }
         let int = |k: &str| match data.get(&k.into()) {
             Some(crate::platform::Tag::Int(v)) => Some(*v),
             _ => None,

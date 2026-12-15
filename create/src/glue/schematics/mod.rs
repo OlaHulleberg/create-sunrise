@@ -139,6 +139,12 @@ impl Dim {
         self.wakes.insert((at, pos));
         self.wake_of.insert(pos, at);
     }
+    fn forget(&mut self, pos: [i32; 3]) {
+        self.cannons.remove(&pos);
+        self.unwake(pos);
+        self.sent.remove(&pos);
+        self.sent_data.remove(&pos);
+    }
     fn unwake(&mut self, pos: [i32; 3]) {
         if let Some(old) = self.wake_of.remove(&pos) {
             self.wakes.remove(&(old, pos));
@@ -550,11 +556,7 @@ impl Subsystem for Schematics {
         chunk: [i32; 2],
         out: &mut super::entity_data::Entities,
     ) {
-        let mut data = Compound::new();
-        column_data(lv, chunk, &mut data);
-        if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
-            super::entity_data::split(own, "Pos", &SAVED, out);
-        }
+        save_cannons(lv, |p| [p[0] >> 4, p[2] >> 4] == chunk, out);
     }
 
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
@@ -575,6 +577,41 @@ impl Subsystem for Schematics {
         }
     }
 
+    /// A cannon rides with what its block entity saves, the blocks it has in flight too.
+    fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, out: &mut Compound) {
+        if block != Block::Schematicannon {
+            return;
+        }
+        let mut saved = super::entity_data::Entities::new();
+        save_cannons(lv, |p| *p == pos, &mut saved);
+        out.extend(saved.into_values().flatten());
+        with(lv.dim, |d| d.forget(pos));
+    }
+
+    fn carry_in(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        data: &Compound,
+        _turn: create_engine::contraption::Transform,
+    ) {
+        self.load_entity(lv, pos, block, data);
+    }
+
+    /// `SchematicannonRenderer` in `renderBlockEntities`, its barrel at rest.
+    fn draw_carried(
+        &self,
+        _host: &dyn ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
+        if block == Block::Schematicannon {
+            let (_, yaw) = decode_aim(&ints(event.entity.nbt().get(&AIM.into())));
+            draw_barrel(&mut *event.draw, cn::aim(event.pos, None, yaw));
+        }
+    }
+
     /// A column left a level: its cannons are forgotten (kept in its save).
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         if !present() {
@@ -584,10 +621,7 @@ impl Subsystem for Schematics {
         with(dim, |d| {
             let gone: Vec<[i32; 3]> = d.cannons.keys().filter(|p| inside(p)).copied().collect();
             for p in gone {
-                d.cannons.remove(&p);
-                d.unwake(p);
-                d.sent.remove(&p);
-                d.sent_data.remove(&p);
+                d.forget(p);
             }
         });
     }
@@ -1686,17 +1720,9 @@ fn cannon_button(
     });
 }
 
-/// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
-/// are told where barrels point now. Nothing runs without a cannon.
-fn level_tick(lv: &mut ServerLevel<'_>) {
-    upload::level_tick(lv);
-    quill::run_saves(lv);
-    settings::answer(lv);
+/// The cannons placed, removed and woken since the level's last tick.
+pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
     let dim = lv.dim;
-    if !present() && EVENTS.with_borrow(Vec::is_empty) {
-        return;
-    }
-    let now = now(lv);
     let events: Vec<Event> = EVENTS.with_borrow_mut(|e| {
         let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(e)
             .into_iter()
@@ -1721,12 +1747,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
                     persist::mark_pos_unsaved(dim, pos);
                 }
             }
-            Event::Changed(_, pos, false) => with(dim, |d| {
-                d.unwake(pos);
-                d.sent.remove(&pos);
-                d.sent_data.remove(&pos);
-                d.cannons.remove(&pos);
-            }),
+            Event::Changed(_, pos, false) => with(dim, |d| d.forget(pos)),
             Event::Placed(_, pos, yaw) => with(dim, |d| {
                 if let Some(c) = d.cannons.get_mut(&pos) {
                     c.default_yaw = yaw;
@@ -1747,6 +1768,20 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             }),
         }
     }
+}
+
+/// The level's tick: cannons placed, removed and woken, then those whose tick is due; clients
+/// are told where barrels point now. Nothing runs without a cannon.
+fn level_tick(lv: &mut ServerLevel<'_>) {
+    upload::level_tick(lv);
+    quill::run_saves(lv);
+    settings::answer(lv);
+    let dim = lv.dim;
+    if !present() && EVENTS.with_borrow(Vec::is_empty) {
+        return;
+    }
+    let now = now(lv);
+    handle_events(lv, now);
     let due: Vec<[i32; 3]> = with(dim, |d| {
         let mut due = Vec::new();
         while let Some(&(t, pos)) = d.wakes.first() {
@@ -1799,6 +1834,21 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// The barrel of a cannon turned to `yaw` and `pitch`.
+fn draw_barrel(draw: &mut dyn crate::platform::BlockEntityDrawContext, (yaw, pitch): (f32, f32)) {
+    let Some(&(connector, pipe)) = BARREL.get() else {
+        return;
+    };
+    let turn = (yaw + 90.0).rem_euclid(360.0);
+    let up = [("facing", "up")];
+    draw.push();
+    draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5, 0.0, 0.5]);
+    crate::glue::states::draw_block(&mut *draw, connector, &up);
+    draw.rotate_about([0.0, 0.0, 1.0], pitch, [0.5, 15.0 / 16.0, 0.5]);
+    crate::glue::states::draw_block(&mut *draw, pipe, &up);
+    draw.pop();
+}
+
 /// The cannon's and the table's block entities: the barrel drawn where it aims
 /// (`SchematicannonRenderer`), their server-side menu actions, and column data once they load.
 struct SchematicEntity;
@@ -1838,22 +1888,9 @@ impl BlockEntityPart for SchematicEntity {
         if event.block != "create:schematicannon" {
             return;
         }
-        let Some(&(connector, pipe)) = BARREL.get() else {
-            return;
-        };
-        let a = ints(event.entity.nbt().get(&AIM.into()));
-        let (target, default_yaw) = decode_aim(&a);
-        let (yaw, pitch) = cn::aim(event.pos, target, default_yaw);
-        let turn = (yaw + 90.0).rem_euclid(360.0);
-        let draw = &mut *event.draw;
-        let up = [("facing", "up")];
-        draw.push();
-        draw.rotate_about([0.0, 1.0, 0.0], turn, [0.5, 0.0, 0.5]);
-        crate::glue::states::draw_block(&mut *draw, connector, &up);
-        draw.rotate_about([0.0, 0.0, 1.0], pitch, [0.5, 15.0 / 16.0, 0.5]);
-        crate::glue::states::draw_block(&mut *draw, pipe, &up);
-        draw.pop();
-        draw.keep();
+        let (target, default_yaw) = decode_aim(&ints(event.entity.nbt().get(&AIM.into())));
+        draw_barrel(&mut *event.draw, cn::aim(event.pos, target, default_yaw));
+        event.draw.keep();
     }
 
     /// `SchematicannonMenu.quickMoveStack` and `SchematicTableMenu`'s: from the player's
@@ -2835,10 +2872,14 @@ fn describe(c: &Cannon) -> String {
     )
 }
 
-/// A column's cannons (`write`: state, status, fuel, options, progress, the barrel's rest and the
-/// blocks in flight; the printer itself starts over when loaded, as Create's server does), as an
-/// older version saved them under `create_schematics`: what their block entities keep.
-fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+/// The cannons at positions `here` holds for (`write`: state, status, fuel, options, progress, the
+/// barrel's rest and the blocks in flight; the printer itself starts over when loaded, as Create's
+/// server does): what their block entities keep.
+fn save_cannons(
+    lv: &ServerLevel<'_>,
+    here: impl Fn(&[i32; 3]) -> bool,
+    out: &mut super::entity_data::Entities,
+) {
     if !present() {
         return;
     }
@@ -2850,11 +2891,7 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
             .unwrap_or_else(|| sch::AIR.to_owned())
     };
     let list: Vec<Tag> = with(lv.dim, |d| {
-        let mut cannons: Vec<&Cannon> = d
-            .cannons
-            .values()
-            .filter(|c| [c.pos[0] >> 4, c.pos[2] >> 4] == chunk)
-            .collect();
+        let mut cannons: Vec<&Cannon> = d.cannons.values().filter(|c| here(&c.pos)).collect();
         cannons.sort_by_key(|c| c.pos);
         cannons
             .into_iter()
@@ -2951,9 +2988,8 @@ fn column_data(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
             })
             .collect()
     });
-    if !list.is_empty() {
-        data.insert(KEY.into(), Tag::compound([("cannons", Tag::List(list))]));
-    }
+    let lists = Compound::from([("cannons".into(), Tag::List(list))]);
+    super::entity_data::split(&lists, "Pos", &SAVED, out);
 }
 
 /// Cannons back, ticked at once (`read`; the schematic in slot 0 loads again, the cannon paused
@@ -3064,6 +3100,37 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
             d.wake(pos, now);
         }
     });
+}
+
+/// A paused cannon with fuel, options of its own and a block in flight, for tests.
+#[cfg(test)]
+pub(super) fn fill_cannon(pos: [i32; 3]) {
+    let mut c = cannon_from_nums(pos, &[77, 1, 1, 1, 12, 30, 0]);
+    c.state = cn::State::Paused;
+    c.status = cn::Status::Paused;
+    c.missing = Some("minecraft:dirt".into());
+    c.flying.push(cn::Flying {
+        target: [40, 70, 40],
+        state: 0,
+        belt_to: None,
+        casings: Vec::new(),
+        stack: Some(("minecraft:stone".into(), 1)),
+        data: None,
+        entity: None,
+        total: 90,
+        land_at: 60,
+    });
+    with(0, |d| d.cannons.insert(pos, c));
+}
+
+#[cfg(test)]
+pub(super) fn cannon_text(
+    s: &mut crate::glue::trains::test_server::TestServer,
+    pos: [i32; 3],
+) -> Option<String> {
+    let mut saved = super::entity_data::Entities::new();
+    save_cannons(&s.level(), |p| *p == pos, &mut saved);
+    saved.remove(&pos).map(|c| format!("{c:?}"))
 }
 
 #[cfg(test)]

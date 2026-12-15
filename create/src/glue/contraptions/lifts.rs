@@ -1235,7 +1235,7 @@ fn trigger_contact(lv: &mut ServerLevel<'_>, c: [i32; 3], now: i64) {
 /// `ElevatorContactBlockEntity.tick`'s `deferNameGenerator` (`ElevatorColumn.initNames`), and
 /// the contacts whose names or floor changed: saved, sent to those looking at their screen,
 /// and the display links reading them told (`notifyGatherers`).
-fn contact_names(lv: &mut ServerLevel<'_>) {
+pub(super) fn contact_names(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let due = with_world(|w| std::mem::take(&mut w.dims[dim].lifts.names_due)).unwrap_or_default();
     for key in due {
@@ -2411,22 +2411,8 @@ pub(super) fn contacts_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
         here.sort_by_key(|(p, _)| **p);
         here.into_iter()
             .map(|(p, c)| {
-                let mut t = Compound::new();
+                let mut t = contact_to_tag(c);
                 t.insert("Pos".into(), Tag::IntArray(p.to_vec()));
-                t.insert("ShortName".into(), Tag::String(c.short.as_str().into()));
-                t.insert("LongName".into(), Tag::String(c.long.as_str().into()));
-                t.insert(
-                    "LastReportedCurrentFloor".into(),
-                    Tag::String(c.floor.as_str().into()),
-                );
-                let door = create_engine::lifts::DOOR_CONTROLS
-                    .get(usize::from(c.door))
-                    .copied()
-                    .unwrap_or("all");
-                t.insert(
-                    "DoorControl".into(),
-                    Tag::String(door.to_uppercase().as_str().into()),
-                );
                 Tag::Compound(t)
             })
             .collect()
@@ -2437,6 +2423,26 @@ pub(super) fn contacts_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
     } else {
         data.insert("create_contacts".into(), Tag::List(list));
     }
+}
+
+fn contact_to_tag(c: &create_engine::lifts::ContactNames) -> Compound {
+    let door = create_engine::lifts::DOOR_CONTROLS
+        .get(usize::from(c.door))
+        .copied()
+        .unwrap_or("all");
+    let text = |s: &str| Tag::String(s.into());
+    Compound::from([
+        ("ShortName".into(), text(&c.short)),
+        ("LongName".into(), text(&c.long)),
+        ("LastReportedCurrentFloor".into(), text(&c.floor)),
+        ("DoorControl".into(), text(&door.to_uppercase())),
+    ])
+}
+
+/// What the elevator contact at `pos` holds, taken with it, as its block entity saves it.
+pub(super) fn carry_contact(dim: usize, pos: [i32; 3]) -> Option<Tag> {
+    let names = with_world(|w| w.dims[dim].lifts.take_contact(pos)).flatten()?;
+    Some(Tag::List(vec![Tag::Compound(contact_to_tag(&names))]))
 }
 
 /// What `contacts_save` wrote.

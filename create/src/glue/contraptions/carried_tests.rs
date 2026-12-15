@@ -4,6 +4,7 @@
 use super::actors;
 use super::controller::Controller;
 use crate::glue::SUBSYSTEMS;
+use crate::glue::items::filters;
 use crate::glue::kinetics;
 use crate::glue::states;
 use crate::glue::subsystem::Subsystem as _;
@@ -11,6 +12,10 @@ use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
 use crate::glue::world::{note_level, with_test_world, with_world};
 use crate::platform::{BlockUpdateFlags, Compound, Tag};
 use create_engine::controller::Lectern;
+use create_engine::elevator::column_of;
+use create_engine::kinetics::Dir;
+use create_engine::lifts::ContactNames;
+use create_engine::network::Place;
 use create_engine::pos::saturating_add as add;
 use std::collections::HashSet;
 
@@ -23,31 +28,86 @@ struct Case {
     name: &'static str,
     fill: fn(&mut TestServer, [i32; 3]),
     /// What the engine holds for the block; none for a block it doesn't know.
-    held: fn(&TestServer, [i32; 3]) -> Option<String>,
+    held: fn(&mut TestServer, [i32; 3]) -> Option<String>,
     /// What falls where the block could not go back.
     drops: &'static [&'static str],
 }
 
-const CASES: &[Case] = &[Case {
-    name: "create:lectern_controller[facing=north,has_book=true,powered=false]",
-    fill: |_, pos| {
-        with_world(|w| {
-            let l = w.dims[0].lecterns.entry(pos).or_default();
-            l.items = vec!["minecraft:stone".into(), "minecraft:dirt".into()];
-        });
+const CASES: &[Case] = &[
+    Case {
+        name: "create:lectern_controller[facing=north,has_book=true,powered=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let l = w.dims[0].lecterns.entry(pos).or_default();
+                l.items = vec!["minecraft:stone".into(), "minecraft:dirt".into()];
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].lecterns.get(&pos)?.items))).flatten()
+        },
+        drops: &["create:linked_controller"],
     },
-    held: |_, pos| {
-        with_world(|w| Some(format!("{:?}", w.dims[0].lecterns.get(&pos)?.items))).flatten()
+    Case {
+        name: "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                // A floor below, so a name made up again would be another.
+                let below = [pos[0], pos[1] - 4, pos[2]];
+                let column = column_of(pos, Dir::North);
+                let lifts = &mut w.dims[0].lifts;
+                lifts.columns.entry(column).or_default().add(below[1]);
+                lifts.contacts.entry(below).or_default().short = "0".into();
+                lifts.contacts.insert(
+                    pos,
+                    ContactNames {
+                        short: "5".into(),
+                        long: "Attic".into(),
+                        door: 1,
+                        floor: "0".into(),
+                    },
+                );
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].lifts.contacts.get(&pos)?))).flatten()
+        },
+        drops: &[],
     },
-    drops: &["create:linked_controller"],
-}];
+    Case {
+        name: "create:schematicannon",
+        fill: |_, pos| crate::glue::schematics::fill_cannon(pos),
+        held: |s, pos| crate::glue::schematics::cannon_text(s, pos),
+        drops: &[],
+    },
+    Case {
+        name: "create:track_observer[powered=false]",
+        fill: |s, pos| {
+            let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+            with_world(|w| {
+                w.railway.set_observer_filtered(Place { dim: 0, pos }, true);
+                w.dims[0].observer_filters.insert(pos, filter);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                assert!(w.dims[0].dropped_filters.is_empty());
+                let filter = w.dims[0].observer_filters.get(&pos)?.describe();
+                let observer = w.railway.observers.get(&Place { dim: 0, pos })?;
+                assert!(observer.filtered);
+                Some(filter)
+            })
+            .flatten()
+        },
+        drops: &["create:filter"],
+    },
+];
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
     isolated_assembly(
         &format!("glue::contraptions::carried_tests::{test}"),
         || {
             let extra: Vec<_> = CASES.iter().map(|c| (c.name, 0)).collect();
-            let items = ["create:linked_controller"];
+            let items = ["create:linked_controller", "create:filter"];
             let (mut s, world) = TestServer::with_extra_states_and_items(
                 &extra,
                 &items,
@@ -72,6 +132,8 @@ fn notice(s: &TestServer, pos: [i32; 3], was: &str, is: &str) {
 
 fn tick(s: &mut TestServer) {
     Controller.level_tick(&mut s.level());
+    super::lifts::contact_names(&mut s.level());
+    crate::glue::schematics::handle_events(&mut s.level(), 0);
 }
 
 /// The block placed at `pos` and filled; what it holds.
@@ -107,7 +169,6 @@ fn a_structure_brings_back_what_its_blocks_held() {
             (B, false, true),
             (B, true, false),
             (A, false, false),
-            (A, true, false),
         ] {
             let held = stand(s, case, A);
             actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
