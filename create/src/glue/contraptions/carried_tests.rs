@@ -517,7 +517,9 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
 /// host tells of it.
 #[test]
 fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
-    const SETTINGS: &[(&str, &str, fn(&TestServer) -> Tag)] = &[
+    /// A block, the key its setting is saved under, and the setting.
+    type Setting = (&'static str, &'static str, fn(&TestServer) -> Tag);
+    const SETTINGS: &[Setting] = &[
         (
             "create:content_observer[facing=north,powered=false,target=wall]",
             "Filter",
@@ -617,8 +619,7 @@ fn data_loaded_into_a_broken_block_stays_out_of_what_lands() {
             with_test_world(world, || {
                 note_level(s.level().level, 0);
                 crate::glue::load_entities(&mut s.level());
-                let fluid =
-                    |pos| with_world(|w| w.dims[0].drains.get(&pos)?.fluid.clone()).flatten();
+                let fluid = |pos| with_world(|w| w.dims[0].drains.get(&pos)?.fluid).flatten();
                 for pos in [A, B] {
                     s.place(pos, NAME);
                     notice(&s, pos, AIR, NAME);
