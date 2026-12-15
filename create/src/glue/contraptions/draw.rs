@@ -901,18 +901,22 @@ pub(crate) fn draw_blocks(
     let level = matches!(lighting, Lighting::Sampled(_))
         .then(|| host.level(host.dimension()))
         .flatten();
-    if let Lighting::Host = lighting {
-        draw.level_light();
-    }
     for b in blocks {
         let props: Vec<(&str, &str)> = b
             .props
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        if let Lighting::Sampled(pose) = lighting {
-            draw.set_light(pose.light(host, level.as_ref(), b.at));
-        }
+        let light = match lighting {
+            Lighting::Sampled(pose) => Some(pose.light(host, level.as_ref(), b.at)),
+            Lighting::Host => None,
+        };
+        // Parts with a light of their own leave it set, for what follows them too.
+        let relight = |draw: &mut dyn BlockEntityDrawContext| match light {
+            Some(light) => draw.set_light(light),
+            None => draw.level_light(),
+        };
+        relight(draw);
         draw.push();
         draw.translate(b.at);
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
@@ -921,6 +925,7 @@ pub(crate) fn draw_blocks(
             && block != create_engine::Block::DisplayBoard
         {
             animated |= draw_carried(host, draw, anchor, blocks, b, block, entity);
+            relight(draw);
         }
         if !block_hidden(b) {
             let own = b
@@ -1070,6 +1075,7 @@ fn draws_without_data(block: create_engine::Block) -> bool {
                 | B::GantryCarriage
                 | B::HandCrank
                 | B::HauntedBell
+                | B::LargeWaterWheel
                 | B::MechanicalMixer
                 | B::MechanicalPress
                 | B::MysteriousCuckooClock
@@ -1083,6 +1089,7 @@ fn draws_without_data(block: create_engine::Block) -> bool {
                 | B::Repackager
                 | B::SteamWhistle
                 | B::Sticker
+                | B::WaterWheel
                 | B::WeightedEjector
         )
 }
@@ -3493,6 +3500,48 @@ mod carried_draw_tests {
         );
     }
 
+    /// A lit signal's light is its own: its block and the blocks after it keep the level's.
+    #[test]
+    fn a_carried_light_does_not_light_other_blocks() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_light_does_not_light_other_blocks",
+            || {
+                const UP: states::tests::Props = &[("facing", &["up"])];
+                let mut all = states::tests::every_state(
+                    "create:track_signal",
+                    &[("powered", &["false"]), ("type", &["entry_signal"])],
+                    &[],
+                );
+                all.extend(states::tests::every_state(
+                    "create:part_signal_indicator_on",
+                    UP,
+                    &[],
+                ));
+                let signal = all[0].0;
+                let (s, world) = TestServer::with_create(&all, &[]);
+                with_test_world(world, || {
+                    let red = Compound::from([(
+                        crate::glue::trains::tracks::LIGHT.into(),
+                        Tag::Byte(create_engine::trains::LIGHT_RED as i8),
+                    )]);
+                    let blocks = [(signal, [0; 3]), (signal, [1, 0, 0])];
+                    let (lines, _) = drawn_with(&s, &blocks, vec![red.clone(), red], 0);
+                    let mut light = "";
+                    let mut lit = Vec::new();
+                    for line in &lines {
+                        if line == "level_light" || line.starts_with("light ") {
+                            light = line;
+                        } else if line == "other" {
+                            lit.push(light);
+                        }
+                    }
+                    let each = ["light 0xf000f0", "level_light"];
+                    assert_eq!(lit, [each, each].concat(), "{lines:?}");
+                });
+            },
+        );
+    }
+
     /// `WaterWheelRenderer` on a moving structure: the wheel keeps its wood.
     #[test]
     fn a_carried_water_wheel_is_drawn_in_its_wood() {
@@ -3501,11 +3550,16 @@ mod carried_draw_tests {
             || {
                 let mut all =
                     states::tests::every_state("create:water_wheel", &[("facing", &["up"])], &[]);
-                all.extend(states::tests::every_state(
+                for part in [
                     "create:part_water_wheel_birch",
-                    &[("facing", &["up"])],
-                    &[],
-                ));
+                    "create:part_water_wheel_spruce",
+                ] {
+                    all.extend(states::tests::every_state(
+                        part,
+                        &[("facing", &["up"])],
+                        &[],
+                    ));
+                }
                 let wheel = all[0].0;
                 let (s, world) = TestServer::with_create(&all, &[]);
                 with_test_world(world, || {
@@ -3516,10 +3570,13 @@ mod carried_draw_tests {
                             Tag::String("minecraft:birch_planks".into()),
                         )])),
                     )]);
-                    let (lines, _) = drawn_with(&s, &[(wheel, [0; 3])], vec![birch], 0);
-                    // Its block and its wheel.
-                    let blocks = lines.iter().filter(|l| *l == "other").count();
-                    assert_eq!(blocks, 2, "{lines:?}");
+                    // One that holds no wood is spruce.
+                    for entities in [vec![birch], Vec::new()] {
+                        let (lines, _) = drawn_with(&s, &[(wheel, [0; 3])], entities, 0);
+                        // Its block and its wheel.
+                        let blocks = lines.iter().filter(|l| *l == "other").count();
+                        assert_eq!(blocks, 2, "{lines:?}");
+                    }
                 });
             },
         );
