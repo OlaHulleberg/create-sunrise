@@ -876,6 +876,32 @@ fn backtank_item(block: Block) -> Option<ItemKey> {
     })
 }
 
+/// `BacktankBlock.getCloneItemStack`: the backtank `entity` at `pos` with the components it was
+/// placed with, its air and its Capacity level.
+pub(crate) fn picked(
+    host: &dyn crate::platform::Host,
+    entity: Option<crate::platform::BlockEntityRef>,
+    dim: usize,
+    pos: [i32; 3],
+    block: Block,
+) -> Option<ItemStack> {
+    let mut stack = ItemStack::new(backtank_item(block)?, 1)?;
+    if let Some(Tag::Compound(kept)) = entity
+        .and_then(|e| e.data(host))
+        .and_then(|mut data| data.remove(&"components".into()))
+    {
+        let _ = stack.apply_components(&kept);
+    }
+    let tank = with_world(|w| w.dims[dim].backtanks.get(&pos).copied())
+        .flatten()
+        .unwrap_or_default();
+    if let Err(error) = set_stack_air(&mut stack, tank.air) {
+        crate::create_log!("[create] picked backtank air could not be written: {error:?}");
+    }
+    set_capacity(&mut stack, tank.capacity);
+    Some(stack)
+}
+
 /// The air stored on a backtank stack (0 when none), in `minecraft:custom_data`.
 fn stack_air(stack: &ItemStack) -> i32 {
     let data = stack

@@ -36,6 +36,7 @@ pub mod outline;
 pub mod owned;
 pub mod packages;
 pub mod persist;
+pub(crate) mod pick;
 pub mod pipelines;
 pub mod processing;
 pub mod redstone;

@@ -225,6 +225,7 @@ pub(crate) fn register_kinetics(r: &mut dyn Registrar) {
         }
     });
     super::transmission::register(r);
+    super::pick::register(r);
     super::sequencer::register(r);
 }
 

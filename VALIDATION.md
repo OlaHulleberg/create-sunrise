@@ -9,6 +9,25 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Middle-clicking Create's blocks (branch `fix/drain-and-pick`, #1035), in game on Dev `814d486`
+
+2026-12-15, every `getCloneItemStack` in Create's Java at the pin, in single player and on a dedicated server with a
+joined client: picked in creative, again with the item in the hotbar, and in survival without it, with it in the hotbar
+and with it in the main inventory.
+
+| Block | Before | Now |
+|---|---|---|
+| Glass and encased fluid pipe, belt funnels, belt, rope, pulley magnet, whistle extension, water wheel's outer part, powered shaft, dyed nixie tube | Nothing | Fluid pipe, funnel, belt connector, rope pulley (both), steam whistle, large water wheel, shaft, nixie tube |
+| Elevator contact, dyed sail, unlit blaze burner | Themselves | Redstone contact, white sail, empty burner |
+| Encased shaft, encased cogwheel | Themselves | By the face looked at: the shaft or cogwheel, or the casing |
+| Copycat step and panel with a material | The copycat | The material; the copycat when sneaking |
+| Backtank, clipboard, toolbox | Empty ones | With their air, enchantments and name, pages, or contents and name |
+| Glass pipe or encased shaft, its item in a toolbox near by, in survival | Nothing | The toolbox hands it over |
+
+Bogeys, lectern controller, lit burner, piston head and gearboxes gave the right item before and still do. A toolbox
+punched into the inventory now keeps its name. The pick carries no face, so the port follows the player's look on the
+server. Not tried: an addon's block acting as one of these (a unit test covers the rule), two players.
+
 ## What lies on an item drain drops when it goes (branch `fix/drain-and-pick`, #1036), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after. Nine gold

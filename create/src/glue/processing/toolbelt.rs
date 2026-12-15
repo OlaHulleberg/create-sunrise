@@ -1130,8 +1130,8 @@ pub(crate) fn player_tick(host: &mut dyn ServerHost, player: PlayerRef) {
     }
 }
 
-/// `ToolboxHandlerClient.onPickItem`, out of creative: a block's own item, or an entity's picked
-/// item (`EntityRef::pick_result`; a package's box comes through `packages`).
+/// `ToolboxHandlerClient.onPickItem`, out of creative: what the block is picked as, or an entity's
+/// picked item (`EntityRef::pick_result`; a package's box comes through `packages`).
 pub(crate) fn pick_item(
     host: &mut dyn ServerHost,
     event: &mut crate::platform::PlayerPickItemEvent<'_>,
@@ -1152,9 +1152,7 @@ pub(crate) fn pick_item(
         let Some(lv) = level_of(host, player, &mut dimension) else {
             return Flow::Continue;
         };
-        lv.block_state(event.pos)
-            .and_then(|state| lv.host.block_item(state.block()))
-            .and_then(|i| ItemStack::new(i, 1))
+        player.clone_item_stack(&*lv.host, lv.level, event.pos, false)
     };
     let Some(result) = result else {
         return Flow::Continue;
@@ -1339,30 +1337,29 @@ pub(crate) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
 // ---------------------------------------------------------------------------------------------
 // The toolbox as an item
 
-/// The toolbox's contents and compartment kinds as its item keeps them, the toolbox emptied (so
-/// its removal spills nothing); None when the toolbox refused to be emptied.
-fn take_contents(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Compound> {
-    let f = filters(lv, pos);
-    let id = uuid(lv, pos);
-    let slots = stored(lv, pos);
-    let mut items = Vec::new();
-    let mut clear = Vec::new();
-    for (i, s) in slots.into_iter().enumerate() {
-        let Some(s) = s else { continue };
-        if let Some(mut nbt) = s.to_nbt(&*lv.host) {
-            nbt.insert("Slot".into(), Tag::Byte(i as i8));
-            items.push(Tag::Compound(nbt));
+/// `ToolboxBlock.getCloneItemStack`: the toolbox `entity` as an item, with what it holds, its id
+/// and its name.
+pub(crate) fn picked(host: &dyn Host, entity: BlockEntityRef, block: Block) -> Option<ItemStack> {
+    let mut stack = super::stacks::stack(host, &format!("create:{}", block.name()), 1)?;
+    let data = entity.data(host).unwrap_or_default();
+    let get = |key: &str| data.get(&key.into()).cloned();
+    let mut contents = Compound::new();
+    contents.insert(
+        "Items".into(),
+        get("Items").unwrap_or_else(|| Tag::List(Vec::new())),
+    );
+    for (key, saved) in [("Compartments", "Compartments"), (UUID_KEY, "UniqueId")] {
+        if let Some(tag) = get(saved) {
+            contents.insert(key.into(), tag);
         }
-        clear.push((i, None));
     }
-    if !lv.set_slots(pos, &clear) {
-        return None;
+    with_contents(&mut stack, &contents);
+    if let Some(Tag::Compound(kept)) = get("components")
+        && let Some(name) = kept.get(&"minecraft:custom_name".into()).cloned()
+    {
+        let _ = stack.apply_components(&Compound::from([("minecraft:custom_name".into(), name)]));
     }
-    let mut c = Compound::new();
-    c.insert("Items".into(), Tag::List(items));
-    c.insert("Compartments".into(), write_kinds(&f));
-    c.insert(UUID_KEY.into(), uuid_tag(id));
-    Some(c)
+    Some(stack)
 }
 
 /// The toolbox item with `contents` (`TOOLBOX_INVENTORY`, none kept for an empty toolbox) and
@@ -1470,14 +1467,18 @@ pub(crate) fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> Flow {
         }
         sync(lv.host, p);
     }
-    let Some(item) = super::stacks::stack(&*lv.host, &format!("create:{}", block.name()), 1) else {
+    uuid(&mut lv, pos);
+    let Some(item) = lv
+        .host
+        .block_entity(lv.level, pos)
+        .and_then(|e| picked(&*lv.host, e, block))
+    else {
         return Flow::Continue;
     };
-    let Some(contents) = take_contents(&mut lv, pos) else {
+    let clear: Vec<_> = (0..tb::STORED).map(|i| (i, None)).collect();
+    if !lv.set_slots(pos, &clear) {
         return Flow::Cancel;
-    };
-    let mut item = item;
-    with_contents(&mut item, &contents);
+    }
     lv.destroy_block(pos, false);
     if !is_toolbox(&lv, pos) {
         lv.give(player, item);
@@ -2254,6 +2255,56 @@ mod tests {
     use crate::platform::{Identifier, prelude::ItemsHost, testing::FakeHost};
 
     const TOOLBOX_ID: &str = "create:toolbox";
+
+    /// `ToolboxBlock.getCloneItemStack`.
+    #[test]
+    fn a_toolbox_is_picked_with_what_it_holds() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        const POS: [i32; 3] = [4, 64, 4];
+        const STATE: &str = "create:brown_toolbox[facing=north,waterlogged=false]";
+        isolated_assembly(
+            "glue::processing::toolbelt::tests::a_toolbox_is_picked_with_what_it_holds",
+            || {
+                let names = ["create:brown_toolbox", "minecraft:diamond"];
+                let (mut s, world) = TestServer::with_create(&[(STATE, 0)], &names);
+                crate::glue::world::with_test_world(world, || {
+                    let mut slot = s.stack("minecraft:diamond", 5).to_nbt(&s).unwrap();
+                    slot.insert("Slot".into(), Tag::Byte(0));
+                    let items = Tag::List(vec![Tag::Compound(slot)]);
+                    let named = Compound::from([(
+                        "minecraft:custom_name".into(),
+                        Tag::String("Bo".into()),
+                    )]);
+                    s.place(POS, STATE);
+                    s.stand_entity(POS);
+                    s.entity_data.insert(
+                        POS,
+                        Compound::from([
+                            ("Items".into(), items.clone()),
+                            ("UniqueId".into(), uuid_tag(7)),
+                            ("components".into(), Tag::Compound(named.clone())),
+                        ]),
+                    );
+                    let lv = s.level();
+                    let entity = lv.host.block_entity(lv.level, POS).unwrap();
+                    let stack = picked(&*lv.host, entity, Block::BrownToolbox).unwrap();
+                    let kept = stack.components().unwrap().as_nbt();
+                    let name = "minecraft:custom_name".into();
+                    assert_eq!(kept.get(&name), named.get(&name));
+                    let Some(Tag::Compound(custom)) = kept.get(&"minecraft:custom_data".into())
+                    else {
+                        panic!("{kept:?}");
+                    };
+                    assert_eq!(custom.get(&UUID_KEY.into()), Some(&uuid_tag(7)));
+                    let Some(Tag::Compound(held)) = custom.get(&ITEM_KEY.into()) else {
+                        panic!("{custom:?}");
+                    };
+                    assert_eq!(held.get(&"Items".into()), Some(&items));
+                });
+            },
+        );
+    }
 
     #[test]
     fn a_client_that_started_over_is_sent_its_equipped_slots_again() {
