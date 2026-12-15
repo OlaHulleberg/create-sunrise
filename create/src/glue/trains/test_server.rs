@@ -764,6 +764,11 @@ impl TestServer {
         }
     }
 
+    /// A block entity at `pos`, of no kind.
+    pub(in crate::glue) fn stand_entity(&mut self, pos: [i32; 3]) {
+        self.fake.level.block_entity(pos);
+    }
+
     pub(in crate::glue) fn set_entity_kind(
         &mut self,
         pos: [i32; 3],

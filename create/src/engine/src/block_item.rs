@@ -1,6 +1,6 @@
 //! What the blocks drop that Create gives a loot other than their own item (`.loot(..)` in
-//! `AllBlocks` and `BuilderTransformers`, `GearboxBlock.getDrops`), and what the ones without an
-//! item are picked as (`Block.getCloneItemStack`) and cost a schematicannon
+//! `AllBlocks` and `BuilderTransformers`, `GearboxBlock.getDrops`), and what they
+//! are picked as (`Block.getCloneItemStack`) and cost a schematicannon
 //! (`AbstractBogeyBlock.getRequiredItems`).
 
 /// The items Create's `block` drops, one of each, its state's properties read with `prop`; None
@@ -49,12 +49,36 @@ pub fn own_count<'a>(prop: impl Fn(&str) -> Option<&'a str>) -> u32 {
     }
 }
 
-/// The item a block Create gives no item is picked as: the one it drops.
-pub fn picked(block: &str) -> Option<&'static str> {
-    match loot(block, |_| None)? {
-        [item] => Some(item),
-        _ => None,
+/// What `getCloneItemStack` gives for Create's `block` where it isn't its own item; None where it
+/// is, or nothing. `face` is the axis of the face looked at: an encased shaft or cogwheel shows
+/// its casing on the others.
+pub fn picked<'a>(
+    block: &str,
+    prop: impl Fn(&str) -> Option<&'a str>,
+    face: Option<&str>,
+) -> Option<&'static str> {
+    let name = block.strip_prefix("create:")?;
+    let casing = match name {
+        _ if name.starts_with("andesite_encased_") => "create:andesite_casing",
+        _ if name.starts_with("brass_encased_") => "create:brass_casing",
+        _ => "",
+    };
+    if let Some(face) = face
+        && !casing.is_empty()
+        && (Some(face) == prop("axis")) == name.ends_with("cogwheel")
+    {
+        return Some(casing);
     }
+    Some(match name {
+        "belt" => "create:belt_connector",
+        "rope" | "pulley_magnet" => "create:rope_pulley",
+        "steam_whistle_extension" => "create:steam_whistle",
+        "water_wheel_structure" => "create:large_water_wheel",
+        _ => match loot(block, prop)? {
+            [item] => item,
+            _ => return None,
+        },
+    })
 }
 
 /// The item a schematicannon needs to print the block (`ItemRequirement`): a bogey's
@@ -62,7 +86,7 @@ pub fn picked(block: &str) -> Option<&'static str> {
 /// for a lectern and a linked controller.
 pub fn schematic_requirement(block: &str) -> Option<&'static str> {
     match block {
-        "create:large_bogey" | "create:small_bogey" => picked(block),
+        "create:large_bogey" | "create:small_bogey" => picked(block, |_| None, None),
         _ => None,
     }
 }
@@ -83,12 +107,65 @@ mod tests {
                 "create:piston_extension_pole",
             ),
         ] {
-            assert_eq!(picked(block), Some(item), "{block}");
+            assert_eq!(picked(block, |_| None, None), Some(item), "{block}");
             assert_eq!(loot(block, |_| None), Some(&[item][..]), "{block}");
         }
-        assert_eq!(picked("create:metal_girder_encased_shaft"), None);
-        assert_eq!(picked("create:blaze_burner"), None);
-        assert_eq!(picked("minecraft:stone"), None);
+    }
+
+    #[test]
+    fn a_block_is_picked_as_create_s_get_clone_item_stack_gives() {
+        for (block, item) in [
+            ("glass_fluid_pipe", Some("create:fluid_pipe")),
+            ("encased_fluid_pipe", Some("create:fluid_pipe")),
+            ("andesite_belt_funnel", Some("create:andesite_funnel")),
+            ("brass_belt_funnel", Some("create:brass_funnel")),
+            ("elevator_contact", Some("create:redstone_contact")),
+            ("belt", Some("create:belt_connector")),
+            ("rope", Some("create:rope_pulley")),
+            ("pulley_magnet", Some("create:rope_pulley")),
+            ("steam_whistle_extension", Some("create:steam_whistle")),
+            ("water_wheel_structure", Some("create:large_water_wheel")),
+            ("powered_shaft", Some("create:shaft")),
+            ("red_sail", Some("create:white_sail")),
+            ("blue_nixie_tube", Some("create:nixie_tube")),
+            ("white_sail", None),
+            ("sail_frame", None),
+            ("nixie_tube", None),
+            ("metal_girder_encased_shaft", None),
+            ("blaze_burner", None),
+            ("gearbox", None),
+        ] {
+            let block = format!("create:{block}");
+            assert_eq!(picked(&block, |_| None, Some("x")), item, "{block}");
+        }
+        assert_eq!(picked("minecraft:stone", |_| None, None), None);
+        let pick = |block, value, face| picked(block, move |_| Some(value), face);
+        let burner = "create:blaze_burner";
+        let empty = Some("create:empty_blaze_burner");
+        assert_eq!(pick(burner, "none", None), empty);
+        assert_eq!(pick(burner, "kindled", None), None);
+        let vertical = Some("create:vertical_gearbox");
+        assert_eq!(pick("create:gearbox", "z", Some("z")), vertical);
+        assert_eq!(pick("create:gearbox", "y", Some("z")), None);
+    }
+
+    #[test]
+    fn an_encased_block_is_picked_by_the_face_looked_at() {
+        for metal in ["andesite", "brass"] {
+            let casing = format!("create:{metal}_casing");
+            for (kind, end, side) in [
+                ("shaft", "create:shaft", casing.as_str()),
+                ("cogwheel", casing.as_str(), "create:cogwheel"),
+                ("large_cogwheel", casing.as_str(), "create:large_cogwheel"),
+            ] {
+                let block = format!("create:{metal}_encased_{kind}");
+                let pick = |face| picked(&block, |_| Some("x"), face);
+                assert_eq!(pick(Some("x")), Some(end), "{block}");
+                assert_eq!(pick(Some("y")), Some(side), "{block}");
+                let inside = format!("create:{kind}");
+                assert_eq!(pick(None), Some(inside.as_str()), "{block}");
+            }
+        }
     }
 
     #[test]

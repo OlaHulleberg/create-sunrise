@@ -78,6 +78,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 pub use client::animated;
+#[cfg(test)]
+pub(crate) use machines::drop_drained;
 pub(crate) use machines::insert_into_drain_sim;
 
 /// Whether emptying `item` gives water (`GenericItemEmptying.emptyItem(..).getFluid()`): a
@@ -245,6 +247,14 @@ impl Subsystem for Fluids {
         carried::carry_in(lv, pos, block, data);
     }
 
+    fn carry_drops(
+        &self,
+        lv: &ServerLevel<'_>,
+        data: &Compound,
+    ) -> Vec<crate::platform::ItemStack> {
+        carried::carry_drops(lv, data)
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         // Builder's tea and the potion exist only in tanks (`VirtualFluid`): their look files
         // have no `world`, so they declare nothing themselves. Their flowing forms are virtual
@@ -327,6 +337,7 @@ impl Subsystem for Fluids {
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         handler::learn_others(&*lv.host);
         crate::glue::processing::recipes::read_pending_tags(&*lv.host);
+        machines::drop_drained(lv);
         open_end::tick(lv);
         place::tick_layers(lv);
         pipes::tick_boilers(lv);

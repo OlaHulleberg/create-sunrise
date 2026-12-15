@@ -138,6 +138,15 @@ impl Default for Options {
 }
 
 impl Options {
+    /// The options from the numbers they are saved as.
+    pub fn saved(replace_mode: i32, skip_missing: i32, replace_block_entities: i32) -> Self {
+        Self {
+            replace_mode: replace_mode.clamp(0, i32::from(REPLACE_EMPTY)) as u8,
+            skip_missing: skip_missing != 0,
+            replace_block_entities: replace_block_entities != 0,
+        }
+    }
+
     /// `applyImplicitComponents`' default for a cannon placed from an item without options.
     pub fn placed() -> Self {
         Self {

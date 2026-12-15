@@ -521,13 +521,20 @@ fn use_hatch(
     Some(InteractionResult::Success)
 }
 
+/// `ClipboardBlock.getCloneItemStack`: the clipboard at `pos` with its pages.
+pub(crate) fn picked_clipboard(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    pos: [i32; 3],
+) -> Option<ItemStack> {
+    with(dim, |d| d.clipboards.get(&pos).cloned()).or_else(|| stack_of(host, "create:clipboard", 1))
+}
+
 /// `ClipboardBlock.breakAndCollect`: the clipboard leaves the world without drops and goes to
 /// the player's hand (or inventory) with its pages.
 fn collect_clipboard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some(stack) = with(dim, |d| d.clipboards.get(&pos).cloned())
-        .or_else(|| stack_of(&*lv.host, "create:clipboard", 1))
-    else {
+    let Some(stack) = picked_clipboard(&*lv.host, dim, pos) else {
         return;
     };
     let Some(air) = lv.host.block_state_id("minecraft:air") else {

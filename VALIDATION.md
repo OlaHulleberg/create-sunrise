@@ -9,6 +9,77 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once
+more with toolboxes, backtanks and cannons placed, saved and broken after a restart. The items had a name, lore and
+enchantments.
+
+| Block, broken by | Before | Now |
+|---|---|---|
+| Toolbox, `/setblock .. destroy` and TNT | Loses its name | Keeps name, contents and id |
+| Backtank, mined | Keeps its air and Capacity | Keeps everything |
+| Backtank, `/setblock .. destroy`, TNT, wrench | A bare one, its air lost | Keeps everything |
+| Backtank, put on by hand | Keeps its air and Capacity | Keeps everything |
+| Schematicannon, mined, `/setblock .. destroy`, TNT | Loses its options | Keeps them, and has them when placed again |
+| A shop's table cloth, TNT | A plain cloth | Still the shop's, as by mining |
+| Mechanical arm holding nine gold that lands on bedrock | The gold is lost | The arm and the gold drop, once |
+
+TNT doesn't break a netherite backtank. A clipboard kept everything before too; a copycat and a shaft lose their name, as in
+Create. An arm that lands keeps its stack.
+
+A drain with a stack on it, before and after alike: the stack is there after a restart, also on a train that was running. A
+train and a minecart contraption land it with the stack on a free place, and on bedrock the drain and the stack drop once.
+Where a train's drain lands on another drain the standing one's stack drops; a minecart contraption's loses it (#1031).
+
+Not fixed: a belt's end blown up loses its shaft and a cart assembler its rail, and a toolbox that lands from a structure
+loses its name. Not tried: gantries, pulleys, two players.
+
+## Middle-clicking Create's blocks (branch `fix/drain-and-pick`, #1035), in game on Dev `814d486`
+
+2026-12-15, every `getCloneItemStack` in Create's Java at the pin, in single player and on a dedicated server with a
+joined client: picked in creative, again with the item in the hotbar, and in survival without it, with it in the hotbar
+and with it in the main inventory.
+
+| Block | Before | Now |
+|---|---|---|
+| Glass and encased fluid pipe, belt funnels, belt, rope, pulley magnet, whistle extension, water wheel's outer part, powered shaft, dyed nixie tube | Nothing | Fluid pipe, funnel, belt connector, rope pulley (both), steam whistle, large water wheel, shaft, nixie tube |
+| Elevator contact, dyed sail, unlit blaze burner | Themselves | Redstone contact, white sail, empty burner |
+| Encased shaft, encased cogwheel | Themselves | By the face looked at: the shaft or cogwheel, or the casing |
+| Copycat step and panel with a material | The copycat | The material; the copycat when sneaking |
+| Backtank, clipboard, toolbox | Empty ones | With their air, enchantments and name, pages, or contents and name |
+| Glass pipe or encased shaft, its item in a toolbox near by, in survival | Nothing | The toolbox hands it over |
+
+Bogeys, lectern controller, lit burner, piston head and gearboxes gave the right item before and still do. A toolbox
+punched into the inventory now keeps its name. The pick carries no face, so the port follows the player's look on the
+server. Not tried: an addon's block acting as one of these (a unit test covers the rule), two players.
+
+## What lies on an item drain drops when it goes (branch `fix/drain-and-pick`, #1036), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after. Nine gold
+ingots lie on the drain.
+
+| The drain goes by | Before | Now |
+|---|---|---|
+| Mining in survival, TNT, `/setblock` and `/fill` with `destroy` | The drain drops, the gold is lost | Both drop, once |
+| Mining in creative | The gold is lost | The gold drops |
+| A sneaking wrench | The drain to the player, the gold lost | The gold drops |
+| Plain or `strict` `/setblock` and `/fill` | Nothing drops | Nothing drops, as a chest's, depot's or vault's contents |
+| `/clone .. move` | The copy has the gold | The same; a mechanical arm's stack no longer also drops |
+| A bearing or mechanical piston takes it | The gold rides and lands with it, then runs off where nothing stands beside, as on any drain | The same |
+| A plank or depot lands on it | The gold is lost | It drops, once |
+| It lands where bedrock stands | The drain drops, the gold is lost | Both drop (Create loses the gold) |
+
+A damaged, named and enchanted sword keeps its components. The game's piston doesn't move a drain. A drain landing on a
+drain still loses the standing one's stack; with #1029 and #1037 merged in, in single player, it dropped once there too,
+and nothing in the table or on arms landing on arms dropped twice. Of that merge only the SDK check and the mod's own
+tests were run.
+
+Broken with items on the way, by mining, `/setblock .. destroy` and `/fill .. destroy`, every item was found again, before
+and after: a belt's start, middle and end, the belt under and the brass tunnel holding a stack it was sharing out, a chute
+and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
+bottles and the depot or belt under it. Not tried: gantries, pulleys.
+
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
@@ -157,8 +228,8 @@ its contents drop, as Create's does; the one seen to vanish had been empty.
 
 Turned ones on the server were only 16 of those. An addon's depot and Create's landing on each other, and the addon's on its own (single player), drop once too. Not run:
 belts landing on belts, and a furnace's stored experience, which
-is still lost (API_GAPS.md). An item drain loses the stack on it, landed on or broken by command alike; Create
-drops it (`ItemDrainBlock.onRemove`). Not changed here.
+is still lost (API_GAPS.md). What an item drain
+holds is in its own section (#1036).
 
 ## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
 

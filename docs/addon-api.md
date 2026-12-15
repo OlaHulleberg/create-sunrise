@@ -379,14 +379,14 @@ deployer's overflow slots; don't register another container or store other data 
   As a subclass would, your conveyor gives back the chains that joined it: dropped when it is destroyed, to the player
   when a sneaking wrench takes it, none in creative. Your loot table only holds the conveyor itself.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
-  `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
-  doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than
-  `create:vertical_gearbox`. A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
+  `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, and the belt
+  connector doesn't connect one. A steam engine powers only Create's own shaft (`SteamEngineBlock.isShaftValid`): your
   shaft in front of one stays your block and isn't driven by it. Copper casing encases only Create's own fluid pipe
   (`EncasingRegistry` lists casings for `AllBlocks.FLUID_PIPE` alone): a click on your pipe places the casing as a
   block, as on any other block.
-- **Picking pipes:** middle-clicking your glass or encased pipe picks your own item. This is a choice of the port:
-  a Java subclass would inherit `getCloneItemStack` and give `create:fluid_pipe`.
+- **Picking:** middle-clicking your block picks its own item, whatever it acts as. This is a choice of the port: a
+  Java subclass would inherit `getCloneItemStack`, so a glass pipe would give `create:fluid_pipe`. A block without an
+  item gives Create's pick where that isn't the Create block itself (a gearbox on its side, a belt, a pipe).
 - **Placement helper:** your shaft or cog item extends a line of shafts, as Create's do (`ShaftBlock.PlacementHelper`
   takes any `AbstractSimpleShaftBlock` item), and places your block. A click on your shaft with a shaft item extends
   its line too, but the placement preview shows only on Create's own shafts, as upstream.

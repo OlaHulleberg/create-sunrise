@@ -888,9 +888,25 @@ impl Subsystem for Stock {
     ) -> Flow {
         if let Some(dim) = level_index(event.dimension.key().id()) {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
-            shop::drops(dim, pos, &mut event.drops);
+            // A cloth drops itself alone (what lay on it drops when it goes).
+            let dropped = || event.drops.get(0)?.stack()?.project();
+            if let Some(stack) = shop::programmed(dim, pos, dropped)
+                && let Some(mut d) = event.drops.get_mut(0)
+            {
+                let _ = d.set_stack(stack);
+            }
         }
         Flow::Continue
+    }
+
+    /// The same for a cloth an explosion breaks.
+    fn loot_drops(&self, event: &mut crate::platform::LootDropsEvent<'_, '_>) {
+        if let Some((pos, _)) = event.context.block
+            && let Some(dim) = level_index(event.context.dimension)
+            && let Some(stack) = shop::programmed(dim, pos, || event.drops.get(0))
+        {
+            let _ = event.drops.set(0, stack);
+        }
     }
 
     fn block_changed(

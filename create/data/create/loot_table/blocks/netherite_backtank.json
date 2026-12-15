@@ -9,11 +9,19 @@
           "name": "create:netherite_backtank",
           "modifier": [
             {
+              "type": "minecraft:copy_components",
+              "source": "block_entity"
+            },
+            {
+              "type": "minecraft:copy_custom_data",
               "source": "block_entity",
-              "include": [
-                "create:banktank_air"
-              ],
-              "type": "minecraft:copy_components"
+              "ops": [
+                {
+                  "source": "Air",
+                  "target": "\"create:backtank_air\"",
+                  "op": "replace"
+                }
+              ]
             }
           ]
         }

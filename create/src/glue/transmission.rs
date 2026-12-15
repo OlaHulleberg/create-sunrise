@@ -21,7 +21,7 @@ use super::states;
 use super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemKey, ItemStack,
+    BlockClick, BlockState, HostBlockStates, HostSide, InteractionResult, ItemKey,
     OnItemUseFirstEvent, PlayerRef, Registrar, SoundSource, UseItemOnEvent,
 };
 use create_engine::Block;
@@ -43,75 +43,6 @@ pub fn register(r: &mut dyn Registrar) {
     r.item_part(cog, CogItem(false));
     let large = r.item_key("create:large_cogwheel");
     r.item_part(large, CogItem(true));
-    states::block_part(r, Block::Gearbox, GearboxPick);
-    for block in [
-        Block::SmallBogey,
-        Block::LargeBogey,
-        Block::LecternController,
-        Block::LitBlazeBurner,
-        Block::MechanicalPistonHead,
-    ] {
-        states::block_part(r, block, NoItemPick);
-    }
-}
-
-/// `GearboxBlock.getCloneItemStack`: a gearbox on a horizontal axis is picked as the vertical
-/// gearbox. (Its drops are the loot table's, which `create-data prepare` gives the same rule.)
-struct GearboxPick;
-
-fn pick_gearbox(host: &dyn crate::platform::Host, state: BlockState) -> Option<ItemStack> {
-    if states::aliased(state).is_some() {
-        return None;
-    }
-    let axis =
-        with_world(|w| w.table.get(states::id(state)?).and_then(|(_, i)| i.axis)).flatten()?;
-    if axis == Axis::Y {
-        return None;
-    }
-    let key =
-        host.item_key(&crate::platform::Identifier::parse("create:vertical_gearbox").ok()?)?;
-    ItemStack::new(key, 1)
-}
-
-#[crate::platform::sunrise_part]
-impl crate::platform::BlockPart for GearboxPick {
-    fn clone_item_stack(
-        &self,
-        host: &dyn crate::platform::Host,
-        event: &mut crate::platform::CloneItemStackEvent<'_>,
-    ) -> Option<ItemStack> {
-        pick_gearbox(host, event.state)
-    }
-}
-
-/// `getCloneItemStack` of `StandardBogeyBlock`, `LecternControllerBlock`, `LitBlazeBurnerBlock`
-/// and `MechanicalPistonHeadBlock`: blocks Create gives no item are picked as the
-/// item their loot gives.
-struct NoItemPick;
-
-fn pick_no_item(
-    host: &dyn crate::platform::Host,
-    state: BlockState,
-    block: &str,
-) -> Option<ItemStack> {
-    let name = match states::aliased(state) {
-        Some(block) => format!("create:{}", block.name()),
-        None => block.to_owned(),
-    };
-    let item = create_engine::block_item::picked(&name)?;
-    let key = host.item_key(&crate::platform::Identifier::parse(item).ok()?)?;
-    ItemStack::new(key, 1)
-}
-
-#[crate::platform::sunrise_part]
-impl crate::platform::BlockPart for NoItemPick {
-    fn clone_item_stack(
-        &self,
-        host: &dyn crate::platform::Host,
-        event: &mut crate::platform::CloneItemStackEvent<'_>,
-    ) -> Option<ItemStack> {
-        pick_no_item(host, event.state, event.block)
-    }
 }
 
 fn axis_name(a: Axis) -> &'static str {
@@ -691,89 +622,11 @@ pub fn wrench_used(
 
 #[cfg(test)]
 mod tests {
-    use super::{goes_powered, pick_gearbox, pick_no_item, simple_shaft_item};
-    use crate::glue::names::Named as _;
+    use super::{goes_powered, simple_shaft_item};
     use crate::glue::states::add_alias;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
     use create_engine::Block;
-
-    fn register_copper_gearbox(r: &mut dyn crate::platform::Registrar) {
-        assert_eq!(add_alias(r, "mymod:copper_gearbox", Block::Gearbox), Ok(()));
-    }
-
-    #[test]
-    fn gearbox_pick_skips_blocks_acting_as_a_gearbox() {
-        isolated_assembly(
-            "glue::transmission::tests::gearbox_pick_skips_blocks_acting_as_a_gearbox",
-            || {
-                let extra = [
-                    ("create:gearbox[axis=x]", 0),
-                    ("create:gearbox[axis=y]", 1),
-                    ("create:gearbox[axis=z]", 2),
-                    ("mymod:copper_gearbox[axis=x]", 0),
-                    ("mymod:copper_gearbox[axis=y]", 1),
-                    ("mymod:copper_gearbox[axis=z]", 2),
-                ];
-                let (s, world) =
-                    TestServer::with_extra_states(&[], &extra, register_copper_gearbox);
-                with_test_world(world, || {
-                    assert!(pick_gearbox(&s, s.state("create:gearbox[axis=x]")).is_some());
-                    assert!(pick_gearbox(&s, s.state("create:gearbox[axis=y]")).is_none());
-                    assert!(pick_gearbox(&s, s.state("mymod:copper_gearbox[axis=x]")).is_none());
-                });
-            },
-        );
-    }
-
-    /// `getCloneItemStack` of the blocks Create gives no item: the item their loot gives.
-    #[test]
-    fn a_block_create_gives_no_item_is_picked_as_its_loot() {
-        isolated_assembly(
-            "glue::transmission::tests::a_block_create_gives_no_item_is_picked_as_its_loot",
-            || {
-                let cases = [
-                    (
-                        "create:small_bogey[axis=x,waterlogged=false]",
-                        "create:railway_casing",
-                    ),
-                    (
-                        "create:large_bogey[axis=x,waterlogged=false]",
-                        "create:railway_casing",
-                    ),
-                    (
-                        "create:lectern_controller[facing=north,has_book=true,powered=false]",
-                        "minecraft:lectern",
-                    ),
-                    (
-                        "create:lit_blaze_burner[flame_type=regular]",
-                        "create:empty_blaze_burner",
-                    ),
-                    (
-                        "create:mechanical_piston_head[facing=east,type=normal]",
-                        "create:piston_extension_pole",
-                    ),
-                ];
-                let extra: Vec<(&str, u16)> = cases.iter().map(|(state, _)| (*state, 0)).collect();
-                let items = [
-                    "create:railway_casing",
-                    "create:empty_blaze_burner",
-                    "create:piston_extension_pole",
-                    "minecraft:lectern",
-                ];
-                let (s, world) = TestServer::with_create(&extra, &items);
-                with_test_world(world, || {
-                    for (state, item) in cases {
-                        let block = crate::glue::states::split(state).0;
-                        let stack = pick_no_item(&s, s.state(state), block)
-                            .unwrap_or_else(|| panic!("{state} picked nothing"));
-                        assert_eq!(stack.count(), 1, "{state}");
-                        assert_eq!(stack.item().name(&s), item, "{state}");
-                    }
-                });
-            },
-        );
-    }
 
     fn register_copper_shaft(r: &mut dyn crate::platform::Registrar) {
         assert_eq!(add_alias(r, "mymod:copper_shaft", Block::Shaft), Ok(()));
