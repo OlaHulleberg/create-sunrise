@@ -49,6 +49,40 @@ const CASES: &[Case] = &[
         drops: &["create:linked_controller"],
     },
     Case {
+        name: "create:item_drain",
+        fill: |_, pos| {
+            with_world(|w| {
+                let d = w.dims[0].drains.get_mut(&pos).unwrap();
+                create_engine::drain::insert(d, "create:filter", 3, Dir::North, &[]);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].drains.get(&pos)?.held.as_ref()?)))
+                .flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Case {
+        name: "create:mechanical_arm[ceiling=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let mut arm = create_engine::arm::Arm::new(false);
+                arm.held = Some(("create:filter".into(), 3));
+                w.dims[0].arms.read(pos, arm);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                Some(format!(
+                    "{:?}",
+                    w.dims[0].arms.arms.get(&pos)?.held.as_ref()?
+                ))
+            })
+            .flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Case {
         name: "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]",
         fill: |_, pos| {
             with_world(|w| {
@@ -119,6 +153,25 @@ const CASES: &[Case] = &[
                     "{:?}",
                     left(w.dims[0].detectors.observers.get(&pos)?)
                 ))
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
+    // `MechanicalMixerBlockEntity.write`'s `Running` and `Ticks`.
+    Case {
+        name: "create:mechanical_mixer",
+        fill: |_, pos| {
+            with_world(|w| {
+                let m = w.dims[0].mixers.get_mut(&pos).unwrap();
+                m.start(0);
+                m.running_ticks = 15;
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let m = w.dims[0].mixers.get(&pos).filter(|m| m.running)?;
+                Some(m.running_ticks.to_string())
             })
             .flatten()
         },
@@ -203,6 +256,8 @@ fn tick(s: &mut TestServer) {
     crate::glue::copycat::Copycats.level_tick(&mut s.level());
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
+    crate::glue::fluids::drop_drained(&mut s.level());
+    crate::glue::logistics::Arms.level_tick(&mut s.level());
 }
 
 /// The block placed at `pos` and filled; what it holds.

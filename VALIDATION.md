@@ -37,6 +37,100 @@ Connected textures still show plain borders on a moving structure (seen: a carri
 Not played: an addon's block that acts as one of Create's (a test covers a cog and a pipe), a gantry, two clients at once, and on a server the
 curve, the cart, the pipes on an elevator and the floor panel.
 
+## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
+
+2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a
+dedicated server with a joined client. Now: on both, but the signal and the two worlds saved before (a drain's ghost, a
+mixer's head) in single player only.
+
+| Block | Before | Now |
+|---|---|---|
+| A drain whose stack leaves as it lands, client near by or coming back later | The stack stays drawn on it, also after a restart | Nothing is drawn; the stack lies on the ground, once |
+| The same drain in a world saved before | | Clears as the world loads |
+| Mixer in its cycle that lands without its drive | Its head stays down in the basin | Its cycle ends and the head comes up, as in Create; one saved with its head down comes up as the world loads |
+| Tank that lands without its boiler's whistle | Still shown as a boiler in 10 of 30 landings | In none of 17 |
+| Station, signal and observer broken and put back on the same place | No mark on the track | The mark |
+| Frogport put back | No goggles, turned the wrong way | As placed first |
+| Postbox and packager put back | No flag or tray position sent | Sent |
+
+Gauges, portable interfaces, depots, spouts, presses, crafters and basins that landed showed what a newly placed block
+with the same contents shows. A gauge that lands without a drive keeps its dial until it is driven, as in Create. A shop's
+table cloth mined, blown up and broken by `/setblock .. destroy` was placed again and still sold (server).
+
+Not tried: a datapack that puts another drop before the cloth's (a unit test covers it), two players, trains and minecart
+contraptions, the tank saved as a boiler by an older build (it shows as one until its boiler changes).
+
+## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once
+more with toolboxes, backtanks and cannons placed, saved and broken after a restart. The items had a name, lore and
+enchantments.
+
+| Block, broken by | Before | Now |
+|---|---|---|
+| Toolbox, `/setblock .. destroy` and TNT | Loses its name | Keeps name, contents and id |
+| Backtank, mined | Keeps its air and Capacity | Keeps everything |
+| Backtank, `/setblock .. destroy`, TNT, wrench | A bare one, its air lost | Keeps everything |
+| Backtank, put on by hand | Keeps its air and Capacity | Keeps everything |
+| Schematicannon, mined, `/setblock .. destroy`, TNT | Loses its options | Keeps them, and has them when placed again |
+| A shop's table cloth, TNT | A plain cloth | Still the shop's, as by mining |
+| Mechanical arm holding nine gold that lands on bedrock | The gold is lost | The arm and the gold drop, once |
+
+TNT doesn't break a netherite backtank. A clipboard kept everything before too; a copycat and a shaft lose their name, as in
+Create. An arm that lands keeps its stack.
+
+A drain with a stack on it, before and after alike: the stack is there after a restart, also on a train that was running. A
+train and a minecart contraption land it with the stack on a free place, and on bedrock the drain and the stack drop once.
+Where a train's drain lands on another drain the standing one's stack drops; a minecart contraption's loses it (#1031).
+
+Not fixed: a belt's end blown up loses its shaft and a cart assembler its rail, and a toolbox that lands from a structure
+loses its name. Not tried: gantries, pulleys, two players.
+
+## Middle-clicking Create's blocks (branch `fix/drain-and-pick`, #1035), in game on Dev `814d486`
+
+2026-12-15, every `getCloneItemStack` in Create's Java at the pin, in single player and on a dedicated server with a
+joined client: picked in creative, again with the item in the hotbar, and in survival without it, with it in the hotbar
+and with it in the main inventory.
+
+| Block | Before | Now |
+|---|---|---|
+| Glass and encased fluid pipe, belt funnels, belt, rope, pulley magnet, whistle extension, water wheel's outer part, powered shaft, dyed nixie tube | Nothing | Fluid pipe, funnel, belt connector, rope pulley (both), steam whistle, large water wheel, shaft, nixie tube |
+| Elevator contact, dyed sail, unlit blaze burner | Themselves | Redstone contact, white sail, empty burner |
+| Encased shaft, encased cogwheel | Themselves | By the face looked at: the shaft or cogwheel, or the casing |
+| Copycat step and panel with a material | The copycat | The material; the copycat when sneaking |
+| Backtank, clipboard, toolbox | Empty ones | With their air, enchantments and name, pages, or contents and name |
+| Glass pipe or encased shaft, its item in a toolbox near by, in survival | Nothing | The toolbox hands it over |
+
+Bogeys, lectern controller, lit burner, piston head and gearboxes gave the right item before and still do. A toolbox
+punched into the inventory now keeps its name. The pick carries no face, so the port follows the player's look on the
+server. Not tried: an addon's block acting as one of these (a unit test covers the rule), two players.
+
+## What lies on an item drain drops when it goes (branch `fix/drain-and-pick`, #1036), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after. Nine gold
+ingots lie on the drain.
+
+| The drain goes by | Before | Now |
+|---|---|---|
+| Mining in survival, TNT, `/setblock` and `/fill` with `destroy` | The drain drops, the gold is lost | Both drop, once |
+| Mining in creative | The gold is lost | The gold drops |
+| A sneaking wrench | The drain to the player, the gold lost | The gold drops |
+| Plain or `strict` `/setblock` and `/fill` | Nothing drops | Nothing drops, as a chest's, depot's or vault's contents |
+| `/clone .. move` | The copy has the gold | The same; a mechanical arm's stack no longer also drops |
+| A bearing or mechanical piston takes it | The gold rides and lands with it, then runs off where nothing stands beside, as on any drain | The same |
+| A plank or depot lands on it | The gold is lost | It drops, once |
+| It lands where bedrock stands | The drain drops, the gold is lost | Both drop (Create loses the gold) |
+
+A damaged, named and enchanted sword keeps its components. The game's piston doesn't move a drain. A drain landing on a
+drain still loses the standing one's stack; with #1029 and #1037 merged in, in single player, it dropped once there too,
+and nothing in the table or on arms landing on arms dropped twice. Of that merge only the SDK check and the mod's own
+tests were run.
+
+Broken with items on the way, by mining, `/setblock .. destroy` and `/fill .. destroy`, every item was found again, before
+and after: a belt's start, middle and end, the belt under and the brass tunnel holding a stack it was sharing out, a chute
+and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
+bottles and the depot or belt under it. Not tried: gantries, pulleys.
+
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more
@@ -185,8 +279,8 @@ its contents drop, as Create's does; the one seen to vanish had been empty.
 
 Turned ones on the server were only 16 of those. An addon's depot and Create's landing on each other, and the addon's on its own (single player), drop once too. Not run:
 belts landing on belts, and a furnace's stored experience, which
-is still lost (API_GAPS.md). An item drain loses the stack on it, landed on or broken by command alike; Create
-drops it (`ItemDrainBlock.onRemove`). Not changed here.
+is still lost (API_GAPS.md). What an item drain
+holds is in its own section (#1036).
 
 ## A saw's items on a moving structure (branch `fix/landing-items`, #1030), in game on Dev `814d486`
 
@@ -567,6 +661,48 @@ taking both ends kept them joined. The far end not loaded, on the server: 12 cha
 
 Not tried: a break or wrench refused by another mod or by spawn protection. The chain's break particles as a joined
 conveyor goes (`ChainConveyorBlockEntity.remove` on the client) are still not drawn.
+
+## Addon API: extra kinetic connections, a forwarder and propagation locations (branch `addon-api-propagation`)
+
+`create::api::kinetics` gains two ways to connect kinetic parts outside the usual shaft and cog rules,
+neither with a second solver. `register_forwarder` passes a shaft through a block with no block entity on
+the axes its callback returns (X, Y, Z order; one intervening block only — no corners, chains of
+forwarders or forwarded cog meshes; the last registration wins and the block cannot also `register_part`
+or `acts_as`). `KineticPart::with_propagation` declares, from a part's usual `register_part` callback, a
+driven partner at a relative offset on a namespaced channel: matched pairs (opposite offsets, reciprocal
+signed ratios) override ordinary transmission between that pair and count the driven part's impact at its
+driven speed, and unmatched declarations leave ordinary connections alone. See `docs/addon-propagation.md`.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `RotationPropagator.getRotationSpeedModifier`: a block entity's custom `propagateRotationTo` modifier wins over the stock rules | Extension modifiers take precedence the same way: a matched propagation pair's ratio first, then a forwarder pair two blocks apart; stock shaft and cog pairs keep the ported stock rules |
+| Axis-aligned shaft to shaft multiplies the two axis modifiers (plain shafts pass speed and sign unchanged; gearbox faces transform it) | Unchanged, including for a gearbox that sees a forwarder face |
+| Cog to cog reverses at −1, large cog to small at −2 and small to large at −0.5, large gear to large gear at ±1 by their relative axis signs | Unchanged for stock pairs; a matched propagation pair uses its declared reciprocal ratios instead |
+| `propagateNewSource` destroys the block on opposing signs, a cycle mismatch past epsilon, overspeed, or a flicker score over 128 | The same solver resolves conflicts and overspeed arriving over a forwarder or propagation link; the forwarder's middle holds no speed, stress or network membership |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `67b8f983` (928 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1677 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the four queued behind it (Dev
+`814d486`; the code files this change touches are identical in the staging tree and on this branch, so the
+change is the same, and the rigs were rerun on the review-fixed code with the same readings): the probe's
+rigs, placed by command and queried for speed, not a visual review. A
+creative motor at 16 RPM through a shaft and the probe's forwarder cross to a shaft reads 16.0 at the far
+shaft. The same motor driving a probe gear whose declared partner three blocks east is geared −5.0/−0.2
+reads 16.0 at the source gear and −80.0 at a shaft on the far gear. The same readings in single player
+and on a dedicated server (console only), every sample from tick 60 to 320, and on the server again at
+tick 10 after a restart with nothing rebuilt.
+
+Not tried in game: driving a propagation pair backwards, a gearbox against a forwarder, and conflicting
+or overspeed links (unit tests cover those cases, including a gearbox behind a forwarder whose source
+chunk loads late and with the forwarder gone, and a gearbox driven through a link reversing its outputs
+per face). `./run.sh fuzz check` wasn't run.
 
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 

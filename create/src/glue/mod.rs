@@ -36,6 +36,7 @@ pub mod outline;
 pub mod owned;
 pub mod packages;
 pub mod persist;
+pub(crate) mod pick;
 pub mod pipelines;
 pub mod processing;
 pub mod redstone;
@@ -50,6 +51,8 @@ pub mod trains;
 pub mod transmission;
 pub mod world;
 
+#[cfg(test)]
+mod shown_tests;
 #[cfg(test)]
 #[path = "../test_support/temp_dir.rs"]
 mod temp_dir;
@@ -260,6 +263,9 @@ pub(crate) fn broken_for_landing(lv: &mut server::ServerLevel<'_>, pos: [i32; 3]
         .filter(|&i| SUBSYSTEMS[i].broken_for_landing(lv, pos, old))
         .collect();
     BROKEN.with_borrow_mut(|b| b.insert((lv.dim, pos), took));
+    for s in SUBSYSTEMS {
+        s.entity_gone(lv.dim, pos);
+    }
 }
 
 /// A level's pass begins: forgets the writes and landings before it whose notice never came. The
@@ -311,9 +317,15 @@ fn tell_change(
     flags: crate::platform::BlockUpdateFlags,
     took: Option<Vec<usize>>,
 ) {
+    // One broken for a landing was told of as it broke; what landed may have been shown since.
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    let entity_gone = took.is_none() && old != 0 && block(old) != block(new);
     for (i, s) in SUBSYSTEMS.iter().enumerate() {
         let gone = took.as_ref().is_some_and(|t| t.contains(&i));
         let old = if gone { 0 } else { old };
+        if entity_gone {
+            s.entity_gone(dim, pos);
+        }
         if (old, new) != (0, 0) {
             s.block_changed(dim, pos, old, new, flags);
         }

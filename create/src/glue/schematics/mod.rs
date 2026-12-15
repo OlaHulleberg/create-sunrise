@@ -110,6 +110,8 @@ const TABLE_MENU: &str = "create:schematic_table";
 /// The key in a cannon's block entity data under which clients find where its barrel aims:
 /// `[has a target, x, y, z, resting yaw's bits]`.
 const AIM: &str = "Aim";
+/// The custom data under which a cannon's item keeps its options (`SCHEMATICANNON_OPTIONS`).
+const OPTIONS_KEY: &str = "create:schematicannon_options";
 
 /// `Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE`, as `placeSchematicBlock` sets a block.
 fn place_flags() -> BlockUpdateFlags {
@@ -156,8 +158,8 @@ impl Dim {
 enum Event {
     /// A cannon placed (true) or removed (false) at a position.
     Changed(usize, [i32; 3], bool),
-    /// Placed from an item by a player looking at this yaw (`setPlacedBy`).
-    Placed(usize, [i32; 3], f32),
+    /// Placed by a player looking at this yaw (`setPlacedBy`), from an item with these options.
+    Placed(usize, [i32; 3], f32, Options),
     /// Its slots (true) or neighbours changed.
     Wake(usize, [i32; 3], bool),
 }
@@ -243,14 +245,7 @@ fn decode_aim(a: &[i32]) -> (Option<[i32; 3]>, f32) {
 /// entities, blocks placed, blocks to place, resting yaw's bits). Counts are never negative.
 fn cannon_from_nums(pos: [i32; 3], n: &[i32]) -> Cannon {
     let num = |i: usize| n.get(i).copied().unwrap_or(0);
-    let mut cannon = Cannon::new(
-        pos,
-        Options {
-            replace_mode: num(1).clamp(0, 3) as u8,
-            skip_missing: num(2) != 0,
-            replace_block_entities: num(3) != 0,
-        },
-    );
+    let mut cannon = Cannon::new(pos, Options::saved(num(1), num(2), num(3)));
     cannon.fuel = num(0).max(0);
     cannon.blocks_placed = num(4).max(0);
     cannon.blocks_to_place = num(5).max(0);
@@ -1749,10 +1744,10 @@ pub(super) fn handle_events(lv: &mut ServerLevel<'_>, now: u64) {
                 }
             }
             Event::Changed(_, pos, false) => with(dim, |d| d.forget(pos)),
-            Event::Placed(_, pos, yaw) => with(dim, |d| {
+            Event::Placed(_, pos, yaw, options) => with(dim, |d| {
                 if let Some(c) = d.cannons.get_mut(&pos) {
                     c.default_yaw = yaw;
-                    c.options = Options::placed();
+                    c.options = options;
                     d.sent.remove(&pos);
                     d.wake(pos, now);
                 }
@@ -2099,8 +2094,27 @@ impl ItemPart for CannonItem {
         let yaw = player.entity().rotation(&*host).map_or(0.0, |r| r[0]);
         let sneaking = player.is_secondary_use_active(&*host) == Some(true);
         let yaw = cn::placed_yaw(yaw, sneaking);
-        EVENTS.with_borrow_mut(|e| e.push(Event::Placed(dim, event.pos, yaw)));
+        let options = item_options(event.stack);
+        EVENTS.with_borrow_mut(|e| e.push(Event::Placed(dim, event.pos, yaw, options)));
     }
+}
+
+/// The options a mined cannon's item keeps (`SchematicannonBlockEntity.applyImplicitComponents`;
+/// its loot table writes them).
+fn item_options(stack: &ItemStack) -> Options {
+    let custom = super::items::custom(stack);
+    let Some(Tag::Compound(kept)) = custom.get(&OPTIONS_KEY.into()) else {
+        return Options::placed();
+    };
+    let num = |key: &str| match kept.get(&key.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    Options::saved(
+        num("replace_mode"),
+        num("skip_missing"),
+        num("replace_block_entities"),
+    )
 }
 
 fn nbt_file(name: &str) -> String {
@@ -3285,6 +3299,23 @@ mod hardening_tests {
         let c = cannon_from_nums([0; 3], &[]);
         assert_eq!((c.fuel, c.blocks_placed, c.blocks_to_place), (0, 0, 0));
         assert_eq!(c.default_yaw, 0.0);
+    }
+
+    /// `applyImplicitComponents`: the options a mined cannon's drop keeps (its loot table), else
+    /// the ones of a fresh item.
+    #[test]
+    fn a_cannon_s_item_keeps_its_options() {
+        use crate::glue::trains::test_server::TestServer;
+        let (s, _) = TestServer::with_carts(&[], |_| {});
+        let mut stack = s.stack("minecraft:stone", 1);
+        assert_eq!(item_options(&stack), Options::placed());
+        let kept = Compound::from([
+            ("replace_mode".into(), Tag::Int(3)),
+            ("skip_missing".into(), Tag::Int(0)),
+            ("replace_block_entities".into(), Tag::Int(1)),
+        ]);
+        crate::glue::items::set_custom(&mut stack, &[(OPTIONS_KEY, Some(Tag::Compound(kept)))]);
+        assert_eq!(item_options(&stack), Options::saved(3, 0, 1));
     }
 
     #[test]

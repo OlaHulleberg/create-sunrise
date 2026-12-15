@@ -267,6 +267,13 @@ pub fn forget() {
     MARKS.with_borrow_mut(HashMap::clear);
 }
 
+/// The station, signal or observer at `pos` is gone.
+pub(super) fn forget_at(dim: usize, pos: [i32; 3]) {
+    SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    DIRS.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    MARKS.with_borrow_mut(|m| m.remove(&(dim, pos)));
+}
+
 /// A marker as the data carries it: track offset, pose, kind, light.
 type Marker = ([i32; 3], OverlayPose, u8, i32);
 

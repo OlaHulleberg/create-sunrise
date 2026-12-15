@@ -31,7 +31,7 @@ use super::info_at;
 use super::items::{self, face, random_angle, stack_limit, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
-use crate::platform::{Compound, PlayerRef, ServerHost, Tag};
+use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
 use create_engine::Block;
 use create_engine::arm::{self, Kind, Point, Stack};
 use create_engine::depot;
@@ -69,12 +69,12 @@ impl Subsystem for Arms {
     ) {
         let dim = lv.dim;
         if block == create_engine::Block::MechanicalArm {
-            // `ArmBlockEntity.write`: its points (from it), phase and held stack; taken, so
-            // the stack doesn't drop as the arm goes.
+            // `ArmBlockEntity.write`: its points (from it), phase and held stack; only the stack is
+            // taken, so it doesn't drop as the arm goes and an arm that stays gets it back.
             let a = with_world(|w| {
-                let arms = &mut w.dims[dim].arms;
-                let a = arms.arms.get(&pos).cloned()?;
-                arms.removed(pos);
+                let arm = w.dims[dim].arms.arms.get_mut(&pos)?;
+                let a = arm.clone();
+                arm.held = None;
                 Some(a)
             })
             .flatten();
@@ -132,6 +132,19 @@ impl Subsystem for Arms {
         let e = ejector_of(h, vertical, max);
         let dim = lv.dim;
         with_world(|w| w.read_ejector(dim, pos, e));
+    }
+
+    /// The stack in the hand of an arm that could not go back, as a broken one drops it; Create
+    /// loses it there.
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        let Some(Tag::Compound(c)) = data.get(&CARRIED_ARM.into()) else {
+            return Vec::new();
+        };
+        arm_from_tag(c)
+            .and_then(|(_, a)| a.held)
+            .and_then(|(item, n)| items::stack_of(&*lv.host, &item, u32::from(n)))
+            .into_iter()
+            .collect()
     }
 
     /// Everything kept for the closed world: the stood-on and chosen-point notes.

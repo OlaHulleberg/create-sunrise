@@ -262,6 +262,7 @@ pub(crate) fn register_kinetics(r: &mut dyn Registrar) {
         }
     });
     super::transmission::register(r);
+    super::pick::register(r);
     super::sequencer::register(r);
 }
 
@@ -418,6 +419,12 @@ impl Subsystem for Kinetics {
         }
         let watched = with_world(|w| {
             if !taken {
+                let kind = |id| states::state(id).map(crate::platform::BlockState::block);
+                if flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+                    && kind(old) != kind(new)
+                {
+                    w.clear_content(dim, pos);
+                }
                 apply_change(
                     w,
                     dim,
@@ -448,10 +455,11 @@ impl Subsystem for Kinetics {
         with_world(|w| w.neighbor_changed(dim, pos, state));
     }
 
-    /// Before the rest of the level tick: cranks and valves
+    /// Before the rest of the level tick: forwarders, cranks and valves
     /// turning down, water wheels, split shafts following redstone, chain drives and sequenced
     /// gearshifts. The solve is `Solve`'s, later.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        super::addon_parts::discover_forwarders(lv);
         tick_inputs(lv);
     }
 }
@@ -1257,6 +1265,7 @@ pub(super) fn refresh_sequencer_signals(lv: &mut ServerLevel<'_>) {
 /// A level's solve: the network solved, the blocks Create breaks broken, and every changed
 /// part's speed put in its block entity's data for its clients.
 fn tick_solve(lv: &mut ServerLevel<'_>) {
+    super::addon_parts::discover_forwarders(lv);
     let dim = lv.dim;
     refresh_sequencer_signals(lv);
     let mut events = Vec::new();

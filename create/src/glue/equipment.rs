@@ -34,11 +34,11 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
-    AttributeModifier, AttributeOperation, BlockDropsEvent, BlockPart, BreakBlockEvent, Compound,
-    EntityRef, EquipmentSlot, Flow, GameMode, Hand, HostSide, HostTransaction, Identifier, ItemKey,
-    ItemPart, ItemPlace, ItemStack, LevelHost, LivingRef, ModifierLifetime, PlayerRef,
-    PlayerTickPostEvent, Registrar, RegistrationContext, ServerHost, SetPlacedByEvent, SoundSource,
-    StackError, Tag, TagKey, TransactionContext,
+    AttributeModifier, AttributeOperation, BlockPart, BreakBlockEvent, Compound, EntityRef,
+    EquipmentSlot, Flow, GameMode, Hand, HostSide, HostTransaction, Identifier, ItemKey, ItemPart,
+    ItemPlace, ItemStack, LivingRef, ModifierLifetime, PlayerRef, PlayerTickPostEvent, Registrar,
+    RegistrationContext, ServerHost, SetPlacedByEvent, SoundSource, StackError, Tag, TagKey,
+    TransactionContext,
 };
 use create_engine::Block;
 use create_engine::equipment::{
@@ -114,9 +114,6 @@ thread_local! {
     /// (`NetheriteDivingHandler.setFireImmune`).
     static SERVER_FIRE_GRANTS: RefCell<HashMap<u128, EntityRef>> = RefCell::new(HashMap::new());
     static CLIENT_FIRE_GRANT: std::cell::Cell<Option<EntityRef>> = const { std::cell::Cell::new(None) };
-    /// Backtanks a player is breaking with air in them, by level and position: their drop takes
-    /// the air (`CopyComponentsFunction` of `BACKTANK_AIR`).
-    static BREAKING: RefCell<HashMap<(usize, [i32; 3]), eq::Backtank>> = RefCell::new(HashMap::new());
     /// Players (entity ids) whose diving helmet gives them breath this tick.
     static BREATHING: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// Bodies the server moves wearing netherite diving boots, by entity id, as their last tick
@@ -333,8 +330,8 @@ impl Subsystem for Equipment {
     }
 
     /// `BacktankBlock.useItemOn`: a player not sneaking, with no block in the main hand and
-    /// nothing worn on the chest, puts a placed backtank on (`getCloneItemStack`: its air and
-    /// Capacity kept), with an item pickup sound; the block goes without drops.
+    /// nothing worn on the chest, puts a placed backtank on (`getCloneItemStack`), with
+    /// an item pickup sound; the block goes without drops.
     fn right_click_block(
         &self,
         host: HostSide,
@@ -367,19 +364,10 @@ impl Subsystem for Equipment {
         if sneaking || block_in_hand || worn {
             return Flow::Continue;
         }
-        let dim = lv.dim;
-        let tank = with_world(|w| w.dims[dim].backtanks.get(&pos).copied()).flatten();
-        let Some(mut stack) = backtank_item(block).and_then(|k| ItemStack::new(k, 1)) else {
+        let entity = host.block_entity(lv.level, pos);
+        let Some(stack) = picked(host, entity, lv.dim, pos, block) else {
             return Flow::Continue;
         };
-        if let Some(tank) = tank {
-            if let Err(error) = set_stack_air(&mut stack, tank.air) {
-                crate::create_log!(
-                    "[create] picked-up backtank air could not be written: {error:?}"
-                );
-            }
-            set_capacity(&mut stack, tank.capacity);
-        }
         // Worn first: a refused write leaves the backtank where it stands.
         if living
             .set_equipment(lv.host, EquipmentSlot::Chest, Some(stack))
@@ -432,7 +420,6 @@ impl Subsystem for Equipment {
         REACH.with_borrow_mut(Vec::clear);
         HITTERS.with_borrow_mut(Vec::clear);
         SERVER_FIRE_GRANTS.with_borrow_mut(HashMap::clear);
-        BREAKING.with_borrow_mut(HashMap::clear);
         BREATHING.with_borrow_mut(Vec::clear);
         SERVER_LAVA_BOOTS.with_borrow_mut(HashMap::clear);
     }
@@ -725,7 +712,7 @@ impl Subsystem for Equipment {
         }
     }
 
-    /// A player breaks a block (`BreakEvent`): a grip wears; a backtank's drop keeps its air.
+    /// A player breaks a block (`BreakEvent`): a grip wears.
     fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
         if event.cancelled {
             return Flow::Continue;
@@ -734,49 +721,6 @@ impl Subsystem for Equipment {
             return Flow::Continue;
         };
         wear_extendo(host, player);
-        if backtank_block(event.state).is_none() {
-            return Flow::Continue;
-        }
-        let Some(dim) = player_dim(&*host, player) else {
-            return Flow::Continue;
-        };
-        let pos = event.pos;
-        if let Some(tank) = with_world(|w| w.dims[dim].backtanks.get(&pos).copied()).flatten()
-            && (tank.air != 0 || tank.capacity != 0)
-        {
-            BREAKING.with_borrow_mut(|b| b.insert((dim, pos), tank));
-        }
-        Flow::Continue
-    }
-
-    /// The broken backtank's drop takes its air and Capacity level.
-    fn block_drops(&self, _level: &dyn LevelHost, event: &mut BlockDropsEvent<'_>) -> Flow {
-        let Some((block, _)) = backtank_block(event.state) else {
-            return Flow::Continue;
-        };
-        let Some(dim) = level_index(event.dimension.key().id()) else {
-            return Flow::Continue;
-        };
-        let pos = [event.pos.x, event.pos.y, event.pos.z];
-        let Some(tank) = BREAKING.with_borrow_mut(|b| b.remove(&(dim, pos))) else {
-            return Flow::Continue;
-        };
-        let item = backtank_item(block);
-        let found = event
-            .drops
-            .iter()
-            .position(|d| d.stack().map(|s| s.item()) == item);
-        if let Some(mut drop) = found.and_then(|i| event.drops.get_mut(i))
-            && let Some(mut stack) = drop.stack().and_then(|s| s.project())
-        {
-            if let Err(error) = set_stack_air(&mut stack, tank.air) {
-                crate::create_log!("[create] dropped backtank air could not be written: {error:?}");
-            }
-            set_capacity(&mut stack, tank.capacity);
-            if let Err(error) = drop.set_stack(stack) {
-                crate::create_log!("[create] the dropped backtank could not be written: {error:?}");
-            }
-        }
         Flow::Continue
     }
 
@@ -843,11 +787,6 @@ impl BlockPart for BacktankPlacement {
     }
 }
 
-fn player_dim(host: &dyn ServerHost, player: PlayerRef) -> Option<usize> {
-    let dimension = player.dimension(host)?;
-    level_index(&dimension.to_string())
-}
-
 /// The gear a stack is, by its item once seen.
 fn gear(host: &dyn ServerHost, stack: Option<ItemStack>) -> Gear {
     let Some(stack) = stack else {
@@ -886,6 +825,32 @@ fn backtank_item(block: Block) -> Option<ItemKey> {
     } else {
         copper
     })
+}
+
+/// `BacktankBlock.getCloneItemStack`: the backtank `entity` at `pos` with the components it was
+/// placed with, its air and its Capacity level.
+pub(crate) fn picked(
+    host: &dyn crate::platform::Host,
+    entity: Option<crate::platform::BlockEntityRef>,
+    dim: usize,
+    pos: [i32; 3],
+    block: Block,
+) -> Option<ItemStack> {
+    let mut stack = ItemStack::new(backtank_item(block)?, 1)?;
+    if let Some(Tag::Compound(kept)) = entity
+        .and_then(|e| e.data(host))
+        .and_then(|mut data| data.remove(&"components".into()))
+    {
+        let _ = stack.apply_components(&kept);
+    }
+    let tank = with_world(|w| w.dims[dim].backtanks.get(&pos).copied())
+        .flatten()
+        .unwrap_or_default();
+    if let Err(error) = set_stack_air(&mut stack, tank.air) {
+        crate::create_log!("[create] picked backtank air could not be written: {error:?}");
+    }
+    set_capacity(&mut stack, tank.capacity);
+    Some(stack)
 }
 
 /// The air stored on a backtank stack (0 when none), in `minecraft:custom_data`.

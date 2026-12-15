@@ -502,6 +502,10 @@ impl Subsystem for Processing {
         deployer::placed(dim, pos);
     }
 
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        basin::mixer_gone(dim, pos);
+    }
+
     fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext) {
         stacks::publish_items(cx);
         recipes::publish(cx);

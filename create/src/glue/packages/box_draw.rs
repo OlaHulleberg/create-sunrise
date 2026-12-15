@@ -69,7 +69,7 @@ thread_local! {
     static ENDED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
 }
 
-/// The block at `pos` came or went with a moving structure: its clients are told afresh.
+/// The block at `pos` came or went: its clients are told afresh.
 pub(super) fn forget(dim: usize, pos: [i32; 3]) {
     TRAYS.with_borrow_mut(|t| t.remove(&(dim, pos)));
     FLAGS.with_borrow_mut(|f| f.remove(&(dim, pos)));

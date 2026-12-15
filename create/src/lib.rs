@@ -544,6 +544,16 @@ impl Hooks for Create {
         until_cancel(|s| s.block_drops(level, event))
     }
 
+    fn loot_drops(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::LootDropsEvent<'_, '_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.loot_drops(&*host, event);
+        }
+    }
+
     fn entity_interact(
         &self,
         mut host: HostSide,
