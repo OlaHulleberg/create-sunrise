@@ -403,6 +403,13 @@ pub trait Subsystem: Sync {
     /// respawn): what a client keeps for the level it is in is sent again.
     fn player_entered_level(&self, _host: &mut dyn ServerHost, _player: PlayerRef) {}
 
+    /// `player`'s client was given `entity`. The game is walking its tracker: send, but change no
+    /// entity.
+    fn player_start_tracking(&self, _host: &mut dyn ServerHost, _player: u128, _entity: u32) {}
+
+    /// `player`'s client was told to forget `entity`; either may be gone. As above.
+    fn player_stop_tracking(&self, _host: &mut dyn ServerHost, _player: u128, _entity: u32) {}
+
     /// Bytes on one of Create's channels from a player's client. True when this subsystem owns
     /// `channel` (the others are not asked).
     fn client_message(

@@ -872,12 +872,13 @@ mod tests {
         // (coordinate 0) and the trailing one (+3); level 1 (range min -2) shows both, the
         // leading at its own anchor, the trailing carried with the carriage 3 blocks behind the
         // pivot (`CarriageContraptionEntityRenderer.translateBogey`); level 2 has neither.
-        assert_eq!(m0.bogeys, [None, None]);
+        let bogey = |m: &Motion, b: usize| m.bogeys[b].expect("in the level");
+        assert!([0, 1].iter().all(|b| !bogey(&m0, *b).shown));
+        assert!([0, 1].iter().all(|b| bogey(&m1, *b).shown));
         assert_eq!(m2.bogeys, [None, None]);
-        let shown = |m: &Motion, b: usize| m.bogeys[b].expect("shown");
-        assert_eq!(shown(&m1, 0).0, BogeySize::Small);
-        assert!(near(shown(&m1, 0).1.at, [101.25, 64.0, 0.5]));
-        assert!(near(shown(&m1, 1).1.at, [98.25, 64.0, 0.5]));
+        assert_eq!(bogey(&m1, 0).size, BogeySize::Small);
+        assert!(near(bogey(&m1, 0).pose.at, [101.25, 64.0, 0.5]));
+        assert!(near(bogey(&m1, 1).pose.at, [98.25, 64.0, 0.5]));
         let mut fixed = m1.clone();
         fixed.bogeys[1] = None;
         assert_eq!(Motion::decode(&fixed.encode()), Ok(fixed));

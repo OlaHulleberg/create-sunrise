@@ -398,6 +398,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) clip: Option<crate::platform::ClipOutcome>,
     /// The fake players told to act and who each acted for, in order.
     pub(in crate::glue) acted: Vec<(u128, u128)>,
+    /// The players the level has (`online_players`).
+    pub(in crate::glue) online: Vec<u128>,
     /// What `create:net` sent: to whom, the channel and the bytes.
     pub(in crate::glue) sent: Vec<(u128, String, Vec<u8>)>,
     /// Every player's persistent data.
@@ -500,6 +502,7 @@ impl TestServer {
             sneaking: false,
             clip: None,
             acted: Vec::new(),
+            online: Vec::new(),
             sent: Vec::new(),
             player_data: Compound::new(),
             action_bars: Vec::new(),
@@ -2356,9 +2359,13 @@ impl LevelEntitiesBackend for TestServer {
     fn level_visit_online_players(
         &self,
         _: LevelRef,
-        _: &mut dyn FnMut(PlayerRef) -> ControlFlow<()>,
+        visit: &mut dyn FnMut(PlayerRef) -> ControlFlow<()>,
     ) -> Result<ControlFlow<()>, LevelReadError> {
-        Ok(ControlFlow::Continue(()))
+        Ok(self
+            .online
+            .iter()
+            .filter_map(|uuid| PlayersHost::player(self, *uuid))
+            .try_for_each(visit))
     }
 
     fn level_entity_by_uuid(&self, _: LevelRef, uuid: EntityUuid) -> Option<EntityRef> {
