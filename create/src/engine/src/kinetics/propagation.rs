@@ -76,8 +76,12 @@ impl Kinetics {
                 desired
             };
         }
+        let offset = sub(b.pos, a.pos);
+        if let Some(ratio) = self.extra_ratio(a.pos, b.pos) {
+            return a.state.theoretical * ratio;
+        }
         // RotationPropagator.getRotationSpeedModifier's axis connection.
-        if let Some(d) = Dir::from_offset(sub(b.pos, a.pos))
+        if let Some(d) = Dir::from_offset(offset).or_else(|| self.forwarded_face(a.pos, offset))
             && a.part.shafts & d.bit() != 0
             && b.part.shafts & d.opposite().bit() != 0
         {
@@ -256,6 +260,7 @@ impl Kinetics {
         for pos in self.far.get(&n.pos).into_iter().flatten() {
             potential.extend(self.at.get(pos));
         }
+        self.extra_dependents(n.pos, &mut potential);
         let removed = n.pos;
         // Java collects the positions once and reads each entity's source at its own turn,
         // after the earlier dependents' propagateMissingSource calls.
