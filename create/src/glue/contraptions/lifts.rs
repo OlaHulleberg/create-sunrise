@@ -283,6 +283,13 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
             // A clock's hands go back turned to 0, where they started.
             Held::Clock(_) => pos,
         };
+        let sound_at = match &held {
+            Held::Pulley(_) | Held::Elevator(_) => origin,
+            Held::Clock(c) => add(pos, c.facing.offset()),
+        };
+        if !matches!(&held, Held::Pulley(p) if p.blocks.is_empty()) {
+            super::contraption_sound(lv, sound_at, false);
+        }
         let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
         // What rode with it (its storage too, kept apart from its actors) goes back.
         let mut carried = PULLEY_CARRIED
@@ -465,14 +472,25 @@ pub(super) fn clock_hands_set(lv: &mut ServerLevel<'_>, pos: [i32; 3], index: u8
 /// `ClockworkBearingBlockEntity.assemble`: the hour hand and the minute hand leave the world.
 fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) {
     let dim = lv.dim;
-    let mut hands = match create_engine::clock::gather(pos, facing, |p| found(lv, p)) {
+    let mut hands = match create_engine::clock::gather_loaded(
+        pos,
+        facing,
+        |p| super::reach(lv, p),
+        |p| found(lv, p),
+    ) {
         Ok(Some(hands)) => hands,
-        Ok(None) => return,
+        Ok(None) => {
+            // `ClockworkBearingBlockEntity.assemble` cleared it after `assembleClockworkAt`
+            // found nothing.
+            super::set_exception(lv, pos, None);
+            return;
+        }
         Err(r) => {
             super::set_exception(lv, pos, Some(&r));
             return;
         }
     };
+    super::set_exception(lv, pos, None);
     let mut all = hands.hour.clone();
     if let Some((_, m)) = &hands.minute {
         all.extend(m.iter().copied());
@@ -480,7 +498,6 @@ fn assemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32
     let Some(air) = super::preflight_cells(lv, all.iter().map(|(o, _)| add(pos, *o))) else {
         return;
     };
-    super::set_exception(lv, pos, None);
     let (taken_parts, failed_storage) = actors::carry_storage(lv, pos, pos, &all);
     let (mut extras, original_glue) = actors::carry_extras(lv, pos, &all, |p| p == pos);
     actors::board_seats(lv, pos, pos, &all);
@@ -532,6 +549,9 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     CLOCK_SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+    // `ClockworkBearingBlockEntity.disassemble`: each hand's contraption goes back, and
+    // `AbstractContraptionEntity.disassemble` sounds from the hour hand's anchor.
+    super::contraption_sound(lv, add(pos, c.facing.offset()), false);
     let held = Held::Clock(c);
     let written = lift_put_back(lv, pos, pos, &held.put_back(pos));
     actors::release_storage(lv, pos, |o| add(pos, o), |p| written.contains(&p));
@@ -541,32 +561,6 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
     draw::hide(lv, pos);
     mark_unsaved(lv, pos);
-}
-
-/// For a pulley not yet started: whether its block at `local` (offsets from `anchor`) is a
-/// breaker that can break the block at `cell`, as `breaker_clears` once it runs.
-fn breaker_below(
-    lv: &ServerLevel<'_>,
-    blocks: &[([i32; 3], u32)],
-    anchor: [i32; 3],
-    local: [i32; 3],
-    cell: [i32; 3],
-) -> bool {
-    use create_engine::actors::{Actor, Kind};
-    let Some((_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
-        return false;
-    };
-    let Some((block, info)) = create_info(*state) else {
-        return false;
-    };
-    let (Some(kind), Some(facing)) = (Kind::of(block), info.facing) else {
-        return false;
-    };
-    let one = Carried {
-        actors: vec![Actor::new(local, kind, facing, 0)],
-        ..Carried::default()
-    };
-    actors::breaker_clears(lv, anchor, &one, local, cell)
 }
 
 /// Where offset 0 of a pulley's structure is now: its anchor, `offset - initial` lower.
@@ -704,6 +698,9 @@ pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     use create_engine::pulley::{self, MAX_ROPE_LENGTH, Pulley};
     let dim = lv.dim;
+    // `LinearActuatorBlockEntity.tick`: a normal return from `assemble` forgets the last
+    // failure, even one that stops at the end of its rope.
+    super::set_exception(lv, pos, None);
     let mut i = 1;
     while i <= MAX_ROPE_LENGTH && rope_waterlogged(lv, below(pos, i)).is_some() {
         i += 1;
@@ -714,13 +711,14 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     }
     let anchor = below(pos, offset + 1);
-    let blocks = match pulley::gather(anchor, offset, |p| found(lv, p)) {
-        Ok(b) => b,
-        Err(r) => {
-            super::set_exception(lv, pos, Some(&r));
-            return;
-        }
-    };
+    let blocks =
+        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
+            Ok(b) => b,
+            Err(r) => {
+                super::set_exception(lv, pos, Some(&r));
+                return;
+            }
+        };
     let mut p = Pulley::new(anchor, offset, range, blocks);
     p.rpm = rpm;
     p.limit = with_world(|w| w.dims[dim].kinetics.sequence_limit(pos, true)).flatten();
@@ -728,7 +726,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     if rpm > 0.0
         && !p.blocks.is_empty()
         && p.collides(offset as f32 + 1.0, true, &|c, l| {
-            lv.passable(c) || breaker_below(lv, &p.blocks, anchor, l, c)
+            lv.passable(c) || super::breaker_at(lv, &p.blocks, anchor, l, c)
         })
     {
         return;
@@ -742,7 +740,6 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     let Some((air, water)) = super::preflight_targets(lv, &targets) else {
         return;
     };
-    super::set_exception(lv, pos, None);
     // `removeRopes`: rope in water leaves water.
     let cleared_rope = remove_ropes(lv, &ropes, air, water);
     // Its actors, storage, glue and controls ride with it (`Contraption.addBlock`).
@@ -818,6 +815,11 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     p.offset = grid as f32;
     draw::set_pulley_rest(lv, pos, grid);
     let origin = p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range));
+    // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands; a bare
+    // rope has no contraption.
+    if !p.blocks.is_empty() {
+        super::contraption_sound(lv, origin, false);
+    }
     let held = Held::Pulley(p);
     let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
     // What rode with it goes back with its blocks (`disassemble`).
@@ -1198,6 +1200,12 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
         // `triggerContact`: an elevator contact there that isn't lit lights on its next tick.
         if let Some(c) = reached {
             trigger_contact(lv, c, now);
+            // `ElevatorPulleyBlockEntity.tick`: arriving at a floor sounds at the magnet.
+            if let Some(offset) =
+                with_world(|w| w.dims[dim].lifts.elevators.get(&pos).map(|e| e.offset)).flatten()
+            {
+                super::contraption_sound_v(lv, below(pos, offset as i32), false, 0.75, 0.8);
+            }
         }
         if settled || resumed {
             show_elevator(lv, pos);
@@ -1469,15 +1477,28 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if speed(dim, pos) == 0.0 {
         return;
     }
+    // `LinearActuatorBlockEntity.tick`: a normal return from `assemble` forgets the last
+    // failure, and the checks below set it again.
+    super::set_exception(lv, pos, None);
     let mut i = 1;
     while i <= MAX_ROPE_LENGTH && lv.passable(below(pos, i)) {
         i += 1;
     }
     let offset = i - 1;
     let anchor = below(pos, offset + 1);
-    let Ok(mut blocks) = pulley::gather(anchor, offset, |p| found(lv, p)) else {
+    let mut blocks =
+        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
+            Ok(b) => b,
+            Err(r) => {
+                super::set_exception(lv, pos, Some(&r));
+                return;
+            }
+        };
+    // `ElevatorContraption.assemble`: no structure is no failed assembly, nothing to say
+    // (`blocks.size() <= 0` returns false before the checks).
+    if blocks.is_empty() {
         return;
-    };
+    }
     // `ElevatorContraption.capture`: its redstone contacts facing sideways; one, no more.
     let contacts: Vec<([i32; 3], Dir)> = blocks
         .iter()
@@ -1488,6 +1509,10 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             _ => None,
         })
         .collect();
+    if let Some(r) = elevator::assemble_refused(contacts.len(), false) {
+        super::set_exception(lv, pos, Some(&r));
+        return;
+    }
     let [(local, facing)] = contacts[..] else {
         return;
     };
@@ -1499,7 +1524,8 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             .get(&column)
             .is_some_and(|c| c.active)
     });
-    if conflict != Some(false) {
+    if let Some(r) = elevator::assemble_refused(1, conflict == Some(true)) {
+        super::set_exception(lv, pos, Some(&r));
         return;
     }
     let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(anchor, *o))) else {
@@ -1604,6 +1630,8 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let origin = e.placed_at();
+    // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands.
+    super::contraption_sound(lv, origin, false);
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     let held = Held::Elevator(e);
@@ -2883,5 +2911,291 @@ mod tests {
         assert!(PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
         put_lift(&mut lv, pos, Carried::default());
         assert!(!PULLEY_CARRIED.with_borrow(|m| m.contains_key(&(0, pos))));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Elevators: a failed start says why, and a stop sounds.
+
+    const ELEVATOR: &str = "create:elevator_pulley[facing=north]";
+    const CONTACT_WEST: &str = "create:redstone_contact[facing=west,powered=false,powering=false]";
+    const CONTACT_EAST: &str = "create:redstone_contact[facing=east,powered=false,powering=false]";
+
+    /// The `LastException` of the block entity at `pos`: its message key, arguments and
+    /// position.
+    fn exception(s: &TestServer, pos: [i32; 3]) -> Option<(String, Vec<String>, Option<i64>)> {
+        use crate::platform::Tag;
+        let Tag::Compound(c) = s
+            .entity_data
+            .get(&pos)?
+            .get(&super::super::LAST_EXCEPTION.into())?
+        else {
+            return None;
+        };
+        let text = |k: &str| match c.get(&k.into()) {
+            Some(Tag::String(s)) => Some(s.to_string_lossy()),
+            _ => None,
+        };
+        let args = match c.get(&"Args".into()) {
+            Some(Tag::List(l)) => l
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::String(s) => Some(s.to_string_lossy()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let position = match c.get(&"Position".into()) {
+            Some(Tag::Long(p)) => Some(*p),
+            _ => None,
+        };
+        Some((text("Key")?, args, position))
+    }
+
+    /// An elevator pulley at `pulley` with a block entity and a motor west of it turning at 16
+    /// rpm, over `anchor_name` right below it.
+    fn elevator(
+        s: &mut TestServer,
+        pulley: [i32; 3],
+        motor: [i32; 3],
+        anchor: [i32; 3],
+        anchor_name: &str,
+    ) {
+        use crate::glue::trains::test_server::MOTOR;
+        s.place(pulley, ELEVATOR);
+        s.fake.level.block_entity(pulley);
+        s.entity_data.insert(pulley, Compound::new());
+        s.place(motor, MOTOR);
+        s.place(anchor, anchor_name);
+        let (p, m, a) = (
+            super::super::num(s.state(ELEVATOR)),
+            super::super::num(s.state(MOTOR)),
+            super::super::num(s.state(anchor_name)),
+        );
+        with_world(|w| {
+            w.apply_block_change(0, pulley, 0, p, false);
+            w.apply_block_change(0, motor, 0, m, false);
+            w.apply_block_change(0, anchor, 0, a, false);
+            w.read_motor_setting(0, motor, 16);
+            w.tick(0, &mut Vec::new());
+        });
+    }
+
+    fn elevator_assembles(s: &mut TestServer, pulley: [i32; 3]) {
+        with_world(|w| w.dims[0].request_assembly(create_engine::Block::ElevatorPulley, pulley));
+        crate::glue::contraptions::anchor_turn(&mut s.level(), pulley);
+    }
+
+    fn extra_states() -> [(&'static str, u16); 3] {
+        [(ELEVATOR, 0), (CONTACT_WEST, 0), (CONTACT_EAST, 1)]
+    }
+
+    /// An elevator without a contact says so, and a contact added for the next start clears it.
+    #[test]
+    fn an_elevator_without_a_contact_says_so_and_forgets_it_once_it_has_one() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_without_a_contact_says_so_and_forgets_it_once_it_has_one",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 69, 0]);
+                    elevator(&mut s, pulley, motor, anchor, STONE);
+                    elevator_assembles(&mut s, pulley);
+                    let (key, args, _) = exception(&s, pulley).expect("a reason");
+                    assert_eq!(key, "no_contacts");
+                    assert!(args.is_empty(), "{args:?}");
+                    assert!(with_world(|w| w.dims[0].lifts.elevators.is_empty()) == Some(true));
+
+                    s.place(anchor, CONTACT_WEST);
+                    elevator_assembles(&mut s, pulley);
+                    assert_eq!(exception(&s, pulley), None, "a successful start clears it");
+                    assert!(
+                        with_world(|w| w.dims[0].lifts.elevators.contains_key(&pulley))
+                            == Some(true),
+                        "the elevator runs"
+                    );
+                });
+            },
+        );
+    }
+
+    /// Two horizontal contacts on the structure refuse the start with `too_many_contacts`.
+    #[test]
+    fn an_elevator_with_too_many_contacts_says_so() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::glue::Glue;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_with_too_many_contacts_says_so",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 69, 0]);
+                    elevator(&mut s, pulley, motor, anchor, STONE);
+                    s.place([1, 69, 0], CONTACT_WEST);
+                    s.place([-1, 69, 0], CONTACT_EAST);
+                    with_world(|w| {
+                        w.dims[0].glue.push(Glue::span(anchor, [1, 69, 0]));
+                        w.dims[0].glue.push(Glue::span([-1, 69, 0], anchor));
+                    });
+                    elevator_assembles(&mut s, pulley);
+                    let (key, _, _) = exception(&s, pulley).expect("a reason");
+                    assert_eq!(key, "too_many_contacts");
+                    assert!(with_world(|w| w.dims[0].lifts.elevators.is_empty()) == Some(true));
+                });
+            },
+        );
+    }
+
+    /// Another elevator already active in the structure's column refuses the start with
+    /// `column_conflict`.
+    #[test]
+    fn an_elevator_in_an_active_column_says_so() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_in_an_active_column_says_so",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 69, 0]);
+                    elevator(&mut s, pulley, motor, anchor, CONTACT_WEST);
+                    let (column, _) =
+                        create_engine::elevator::contraption_column(anchor, [0, 0, 0], Dir::West);
+                    with_world(|w| {
+                        w.dims[0].lifts.columns.entry(column).or_default().active = true
+                    });
+                    elevator_assembles(&mut s, pulley);
+                    let (key, _, _) = exception(&s, pulley).expect("a reason");
+                    assert_eq!(key, "column_conflict");
+                    assert!(with_world(|w| w.dims[0].lifts.elevators.is_empty()) == Some(true));
+                });
+            },
+        );
+    }
+
+    /// An elevator clicked apart sounds once, at the block its structure lands at.
+    #[test]
+    fn an_elevator_sounds_once_as_it_stops() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_sounds_once_as_it_stops",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 69, 0]);
+                    elevator(&mut s, pulley, motor, anchor, CONTACT_WEST);
+                    elevator_assembles(&mut s, pulley);
+                    assert!(
+                        with_world(|w| w.dims[0].lifts.elevators.contains_key(&pulley))
+                            == Some(true),
+                        "the elevator runs"
+                    );
+                    elevator_clicked(&mut s.level(), pulley);
+                    assert!(
+                        with_world(|w| w.dims[0].lifts.elevators.is_empty()) == Some(true),
+                        "the elevator comes apart"
+                    );
+                    assert_eq!(
+                        s.sounds
+                            .iter()
+                            .filter(|s| *s == "create:contraption_disassemble")
+                            .count(),
+                        1
+                    );
+                });
+            },
+        );
+    }
+
+    /// An elevator arriving at a floor sounds once at the magnet (`.75` and `.8`).
+    #[test]
+    fn an_elevator_arriving_sounds_once_at_its_magnet() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_arriving_sounds_once_at_its_magnet",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 69, 0]);
+                    elevator(&mut s, pulley, motor, anchor, CONTACT_WEST);
+                    elevator_assembles(&mut s, pulley);
+                    let (column, now) = with_world(|w| {
+                        let l = &w.dims[0].lifts;
+                        let e = l.elevators.get(&pulley)?;
+                        Some((e.column, l.columns.get(&e.column)?.target?))
+                    })
+                    .flatten()
+                    .expect("a running elevator with a floor");
+                    with_world(|w| {
+                        w.dims[0].lifts.columns.get_mut(&column).unwrap().target = Some(now - 3)
+                    });
+                    for _ in 0..600 {
+                        tick_elevators(&mut s.level());
+                        if s.sounds
+                            .iter()
+                            .any(|s| s == "create:contraption_disassemble")
+                        {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        s.sounds
+                            .iter()
+                            .filter(|s| *s == "create:contraption_disassemble")
+                            .count(),
+                        1,
+                        "it arrives at the floor below"
+                    );
+                });
+            },
+        );
+    }
+
+    /// A clockwork bearing's hands sound once as they come back, at the hour hand's anchor.
+    #[test]
+    fn a_clockwork_bearing_sounds_once_as_its_hands_come_back() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::a_clockwork_bearing_sounds_once_as_its_hands_come_back",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let pos = [0, 70, 0];
+                    let stone = s.state(STONE);
+                    let c = create_engine::lifts::RunningClock {
+                        clock: create_engine::clock::Clock {
+                            hands: create_engine::clock::Hands::from_index(0),
+                            ..Default::default()
+                        },
+                        facing: Dir::South,
+                        rpm: 16.0,
+                        hour: vec![([0, 1, 0], super::super::num(stone))],
+                        minute: None,
+                    };
+                    with_world(|w| w.dims[0].lifts.clocks.insert(pos, c));
+                    disassemble_clock(&mut s.level(), pos);
+                    assert_eq!(s.level().block_state([0, 71, 0]), Some(stone));
+                    assert_eq!(
+                        s.sounds
+                            .iter()
+                            .filter(|s| *s == "create:contraption_disassemble")
+                            .count(),
+                        1
+                    );
+                });
+            },
+        );
     }
 }

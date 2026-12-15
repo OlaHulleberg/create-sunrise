@@ -106,6 +106,147 @@ chutes. A chute whose stack waits under a fan pulling up still reads its data ea
 Not tried after review: the creative pick-block key itself, a structure block's own load, a toolbox across dimensions.
 No test covers the cloth's use of the turn to the camera, only the turn's angle.
 
+## Structures say why they won't start, and sound as they start and stop (#886, branch `fix/structure-messages`), in game on Dev `814d486`
+
+Create's `AssemblyException` at `b62e837` is now what a failed start says for the elevator (no horizontal contact,
+too many, another elevator in the column), the piston (no poles, too many) and a structure reaching into an unloaded
+chunk, as well as the existing unmovable block, too large and too few sails reasons. They use the same `LastException`
+data, wrench/goggle overlay and clearing (`AssemblyException.write`; `LinearActuatorBlockEntity.tick`,
+`MechanicalBearingBlockEntity.assemble`, `GantryCarriageBlockEntity.tryAssemble`, `MechanicalPistonBlock.tick`), with
+Create's keys and arguments and the exception's position where Create keeps one (no `/create highlight` exists in the
+port yet). Bearings, pistons, gantries, pulleys, elevators and clockwork bearings play `CONTRAPTION_ASSEMBLE` and
+`CONTRAPTION_DISASSEMBLE` as `playOnServer` does (volume 1, pitch 1, to everyone near), once per start or stop; a rope
+pulley, elevator and clockwork bearing start silently in Create and so here, and an elevator arriving at a floor also
+sounds at `.75`/`.8`. A chassis glued or unglued with a slime ball, a sticker attached to a block extending or pulling
+back, and a piston made sticky play `SLIME_ADDED` at Create's volume and pitch (once per chassis side changed, `.35`
+volume on the sticker).
+
+After review: cells above or below the world are passed over, not refused as an unloaded chunk (`moveBlock`'s
+`isOutsideBuildHeight`; a retracting piston stops its frontier there, as `addToInitialFrontier` does). A gantry sounds
+its stop where it stops (`disassemble` at `blockPosition()`), and a bare rope stops silently (`PulleyBlockEntity` has no
+contraption to disassemble). A gantry carriage and a piston no longer start when their structure would run into the
+world a block on (`isCollidingWithWorld` in `tryAssemble` and `assemble`): a carriage behind another one used to start
+and stop about ten times a second, now with sounds. Pulleys already had the check; bearings turn and have none in
+Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
+sound for bearings and pistons (the block entity's own, at the block); the port plays one.
+
+## Addon API: depots for `acts_as` (branch `addon-api-depot`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:depot` (another mod's block as a subclass of `DepotBlock`), with
+`facing` and `open`. The call registers the standard nine-slot depot inventory for the addon's own block key; only
+the held slot accepts input, and the container owns `Items` (no second container). This is not a general inventory
+API, and not support for a custom ten-slot depot. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `DepotBehaviour` handles belt input and `SharedDepotBlockMethods` handles items landing on it | Both work on an alias, as on a subclass |
+| `AssemblyOperatorBlockItem.operatesOn` and `AllArmInteractionPointTypes.DepotType` check `AllBlocks.DEPOT` by identity | An arm doesn't select an alias depot, and placing an assembly operator on one doesn't move the click two blocks up, in prediction or on the server; processing above an alias depot is not disabled |
+| `DepotMountedStorage` uses a depot block entity and a separately registered mounted-storage type | Not exposed: no mounted-storage registry is added, and the port's existing slot transport remains in use on contraptions |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5b37792f` (841 glue tests; new: the depot alias's nine-slot container is registered for its key (inputs: the held slot only), an empty alias takes a belt item and a full one refuses it, and the alias is neither an assembly operator's target nor an arm's point) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its depot acting as Create's, beside Create's own, both placed by command), queried state and
+block entity data, not a visual review:
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Two iron ingots dropped on each depot | Both hold them in slot 0 | Both hold them in slot 0 |
+| A belt feeding the depot (creative motor at 64 rpm, three segments) | The ingot rode the belt into the probe's depot, slot 0; Create's row was not rigged this way | Not tried |
+| A hopper below each depot | Not tried | Both hoppers extracted the two ingots; both depots emptied |
+| A hopper above (two gold ingots), below-hopper then removed | Not tried | Both depots admitted one gold into slot 0 and left the second in the hopper |
+| Server restarted, nothing rebuilt | Not tried | Both depots kept the gold in slot 0 |
+
+Not tried in game: an arm or assembly operator click on an alias depot, a depot on a moving contraption, survival
+placement. `./run.sh fuzz check` wasn't run.
+
+## Addon API: hose pulleys for `acts_as` (branch `addon-api-hose`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:hose_pulley` (another mod's block as a subclass of `HosePulleyBlock`),
+with horizontal `facing`. It uses Create's shaft, hose and fluid handler. Checked against Create's source at the pin,
+`b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `HosePulleyBlock` connects the shaft clockwise and the pipe counterclockwise from `facing` | The same, on the alias: the shaft east of a north-facing pulley drives it, the pipe west is its fluid port |
+| `FluidTransportBehaviour.getRenderedRimAttachment` asks for the face's fluid capability, then excludes exactly `AllBlocks.HOSE_PULLEY` | A pipe meeting an addon's pulley at its port draws a drain attachment (rim 5); only Create's own pulley gets the special rim (3). Other faces expose no handler, on either |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (859 glue tests, 2 + 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1641 + 1) |
+| `create/` | `cargo-sunrise-mod-814d486 sunrise-mod check` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+
+The new tests fail without the change: the piston and elevator reasons, the clearing on a pole and on a successful
+start, the unloaded-chunk position, the assemble and disassemble sounds for a bearing, piston, gantry, pulley, elevator,
+elevator floor arrival and clockwork bearing, and the slime sounds for a chassis, sticker and sticky piston. After review,
+each of these fails with its fix reverted: a bearing at the top of the world, a sticky piston pulling back from the top
+(engine), the gantry's stop sound where it stops, a bare rope's silent stop, and a blocked gantry and a blocked piston
+staying still and silent until the way is free (the gantry started ten times in twenty rounds, the piston once).
+After the second review, cocoa ahead of a gantry no longer stops it starting (`isCollidingWithWorld` skips cocoa);
+the test fails with the fix reverted.
+
+In game, headless, single player and a dedicated server with a client; the text was read with a temporary WARN line in
+the client's overlay and the sound calls with one in the sound helper, both removed before this commit:
+
+| Check | Result |
+|---|---|
+| Single player, a retracted piston with no pole behind it, driven: the client overlay and `/data get` read "The Piston is missing some extension Poles" | The reason is there; a pole placed behind it cleared it at once, before the next start |
+| The same piston clicked after the pole: it extended, the sound log showed one assemble and one disassemble at the piston, 1.0/1.0, and no reason was left in the data or on the client | Pass |
+| Saved, quit and reopened: the reason of a second piston was still in `/data get` and on the client | Pass |
+| Dedicated server with a client: the same piston's reason reached the client and `/data get`; after `save-all`, a server stop/start and a rejoin, both still had it; a pole and a click cleared it and one assemble and one disassemble were logged | Pass |
+| A bearing with a motor placed after it: one assemble at the bearing; the motor removed: one disassemble, at the same place | Pass |
+
+After review, on a build with temporary DEBUG logs of the sound calls, the client's received sounds and the start check
+(removed before the commit), single player and a dedicated server with a client:
+
+| Check | Result |
+|---|---|
+| A sticky piston facing up with its head at y319, run out and pulled back | Both ways, no reason; one assemble and one disassemble each; the client heard both |
+| A gantry carriage facing up at y319 | Started, ran to the shaft's end, its stop sound there |
+| A bearing at y319 facing south with an extended sticker above it; one facing up with nothing above | The first starts and stops with one sound each, no reason; the second has no reason and no sound |
+| A gantry run from x22 to x50, the client player at x48 | Stop sound at [50,153,20], heard by the client (the start, 26 blocks away, not heard) |
+| Three carriages at the shaft's end, the motor driving them there, 6 s | None moved, no sound on the server or the client, no reason; the start check ran once per carriage |
+| The end carriage broken, the motor replaced | The next carriage started, ran one block and stopped, one sound each; the one behind it stayed (checked in the same tick, before the way cleared) |
+| An extended piston with a block behind it, driven back for 4 s; then the block gone and the motor replaced | Stayed extended and silent; then pulled back with one sound each |
+| A bare rope pulley down and stopped (server and client) | Silent |
+| A rope pulley with a block, a bearing, a piston, a gantry: started and stopped | One stop sound each, and one start sound each but the pulley's (Create has none) |
+
+An empty-hand click on a gantry carriage (`GantryCarriageBlock.useItemOn`, which queues a start in Create) does nothing in
+the port; that was so before this branch. The screenshots of these runs don't frame the structures; the results come from
+block reads and the logs. Not run again after review: the reason texts on screen and the slime sounds.
+
+Not tried in game before review: the gantry, rope pulley and elevator sounds and the elevator floor arrival, the slime sounds, and
+whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
+logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
+after the run.
+
+
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `6fbc0fe0` (840 glue tests; new: only Create's own pulley has the special rim on its pipe side, over all six faces of both; the fluid-alias mapping test now covers the pulley too) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (three blocks acting as the spout, drain and pulley, on one shared block entity type) beside
+Create's own, both rows placed by command at y=200: a west-facing creative motor (`ScrollValue:-64`) east of the
+pulley, a shaft, the pulley facing north, a straight pipe west of it. Queried state and block entity data, not a
+visual review:
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| The hose extends at 64 rpm | Both rows together, to offset 102.0 when the motors were taken away | Both rows together, to 84.0 |
+| The pipe's east rim, at the pulley's port | 5 on the probe's row, 3 on Create's, as expected | The same |
+| Saved and reopened / server restarted, nothing rebuilt | Offsets 102.0 and both rims retained | Offsets 84.0 and both rims retained |
+
+Not tried in game: drawing fluid through the extended hose, survival placement. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: spouts and item drains for `acts_as` (branch `addon-api-stores`)
 
 `create::api::blocks::acts_as` takes two more Create blocks: `create:spout` and `create:item_drain` (another mod's

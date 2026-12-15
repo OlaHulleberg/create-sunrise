@@ -377,6 +377,12 @@ pub(super) fn save_depots(lv: &mut ServerLevel<'_>) {
     })
     .unwrap_or_default();
     for (pos, saved) in records {
+        let entity = lv.host.block_entity(lv.level, pos);
+        if super::super::states::any_alias()
+            && !super::super::kinetics::alias_entity_kept(lv, pos, entity)
+        {
+            continue;
+        }
         lv.write_entity_field(pos, "DepotState", saved_to_nbt(saved));
     }
 }

@@ -461,6 +461,9 @@ pub struct Dimension {
     pub pistons: HashMap<[i32; 3], Moving>,
     /// Pistons loaded moving, stalled or going on again: clients see them after their next turn.
     pub piston_changes: Vec<[i32; 3]>,
+    /// Pistons whose exception a pole placed behind them clears (`MechanicalPistonBlock.tick`
+    /// after its `neighborChanged`), for the host to forget it.
+    pub piston_exception_clears: Vec<[i32; 3]>,
     /// Anchors whose structure was turned round or stopped (`Contraption.stop` in
     /// `onSpeedChanged`): the host stops its actors before they tick again.
     pub turned_structures: Vec<[i32; 3]>,
@@ -2202,6 +2205,32 @@ impl CreateWorld {
             self.table.get(old).map(|(b, _)| b),
             self.table.get(new).map(|(b, _)| b),
         );
+        // `MechanicalPistonBlock.neighborChanged` and `tick`: a pole placed behind a piston
+        // forgets the failure it last showed, before it starts again.
+        if new_block == Some(Block::PistonExtensionPole)
+            && let Some((_, pole)) = self.table.get(new)
+            && let Some(axis) = pole.facing.map(|f| f.axis())
+        {
+            for d in crate::kinetics::Dir::ALL {
+                if d.axis() != axis {
+                    continue;
+                }
+                let o = d.offset();
+                let piston_pos = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+                let piston = self.dims[dim]
+                    .states
+                    .get(&piston_pos)
+                    .and_then(|state| self.table.get(*state));
+                if piston.is_some_and(|(block, info)| {
+                    matches!(
+                        block,
+                        Block::MechanicalPiston | Block::StickyMechanicalPiston
+                    ) && info.facing == Some(d)
+                }) {
+                    self.dims[dim].piston_exception_clears.push(piston_pos);
+                }
+            }
+        }
         // `BeltInventory.eject` reads the speed the belt turned at before the segment left.
         let belt_rpm = self
             .table
