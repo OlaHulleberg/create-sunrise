@@ -217,6 +217,39 @@ and stop about ten times a second, now with sounds. Pulleys already had the chec
 Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
 sound for bearings and pistons (the block entity's own, at the block); the port plays one.
 
+## Addon API: vaults and tanks for `acts_as` (branch `addon-api-storage`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:item_vault` and `create:fluid_tank`. Each vault block gets its
+standard 20 slots from the call (don't register another container); tank display data is guarded like the pipes'.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `ConnectivityHandler.partAt` requires the same block entity type, not just a matching shape | The same: registered types map to world-local storage groups (stock storage has no addon group, and the type index is not persisted), checked at the search frontier, in the candidate volume, and when a controller is resolved; membership is cleared on removal (the controller resolved first) and on column unload. Two finishes sharing the addon's type join; neither joins Create's own storage |
+| Mounted storage and multiblock attachment read the vault/tank block | Aliases included, through the mapped state; a vault carried on a contraption rides as mounted storage unless its block entity is another type, and tank display data is not published to one |
+| Train structure detection reads block names | Native name checks retained alongside the mapped aliases (the existing train structure tests caught a regression here) |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `f3a993b2` (886 glue tests; the machine mapping now covers the vault and tank) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1659 + 1; new: vaults form only with the same block entity type, through split, rejoin, controller replacement and column unload) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its vault and tank beside Create's own, placed by command — queried state and block entity
+data, not a visual review):
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Three vault blocks in a row, a fourth of Create's own touching the probe's row at its end | Length 3 on both rows; the probe's row does not take the fourth | The same |
+| Middle block taken away, then put back | Length 1, then 3 again, on both rows | The same |
+| Three diamonds in slot 19 of each controller | Survived the split and rejoin on both rows | Survived, and the restart |
+| Two-high tanks | Height 2 on both rows | The same, retained after the restart |
+
+Not tried in game: filling the vaults or tanks through hoppers and pipes, column unload of a live column, a vault
+or tank on a moving contraption, survival placement. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: conveyors, boards and interfaces for `acts_as` (branch `addon-api-logistics`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:chain_conveyor`, `create:display_board`,
