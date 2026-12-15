@@ -250,7 +250,7 @@ API, and remove it once the API has it and the port uses it.
   shape. A chain drive set down beside a running chain looked for its source in between and stood still, so the glue
   shapes Create's chain drives itself after each write of its own (`chain_drives::write`). Other blocks' shapes come late
   but right. Create uses: vanilla `Level.setBlock`, which runs `updateNeighbourShapes` before it returns, into
-  `ChainDriveBlock.updateShape` ([`ChainDriveBlock.java:84`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainDrive/ChainDriveBlock.java#L84)). No Sunrise issue yet.
+  `ChainDriveBlock.updateShape` ([`ChainDriveBlock.java:84`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainDrive/ChainDriveBlock.java#L84)). sunrise#8350.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
   `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading
