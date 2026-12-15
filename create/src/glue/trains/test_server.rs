@@ -25,6 +25,8 @@ use std::ops::ControlFlow;
 
 pub(super) const MIN_Y: i32 = -64;
 pub(super) const HEIGHT: i32 = 384;
+/// The highest block of the fake level.
+pub(in crate::glue) const TOP_Y: i32 = MIN_Y + HEIGHT - 1;
 
 pub(in crate::glue) const AIR: &str = "minecraft:air";
 pub(in crate::glue) const BARREL: &str = "minecraft:barrel";
@@ -400,6 +402,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) action_bars: Vec<(u128, crate::platform::Text)>,
     /// The sounds played in the level, in order.
     pub(in crate::glue) sounds: Vec<String>,
+    /// Where each of `sounds` played.
+    pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
@@ -492,6 +496,7 @@ impl TestServer {
             player_data: Compound::new(),
             action_bars: Vec::new(),
             sounds: Vec::new(),
+            sounds_at: Vec::new(),
         }
     }
 
@@ -1398,13 +1403,14 @@ impl LevelEffectsBackendMut for TestServer {
         &mut self,
         _: LevelRef,
         sound: &str,
-        _: [f64; 3],
+        at: [f64; 3],
         _: crate::platform::SoundSource,
         _: f32,
         _: f32,
         _: Option<PlayerRef>,
     ) -> bool {
         self.sounds.push(sound.to_owned());
+        self.sounds_at.push(at);
         true
     }
 

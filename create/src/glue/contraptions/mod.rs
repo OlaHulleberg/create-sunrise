@@ -737,6 +737,49 @@ fn center(p: [i32; 3]) -> [f64; 3] {
     p.map(|v| f64::from(v) + 0.5)
 }
 
+/// Where `p` lies for a structure's search: in a loaded chunk, in one that isn't, or above or
+/// below the world, which `Level.isLoaded` also answers false for.
+pub(super) fn reach(lv: &ServerLevel<'_>, p: [i32; 3]) -> create_engine::contraption::Reach {
+    use create_engine::contraption::Reach;
+    if lv.is_loaded(p) {
+        return Reach::Loaded;
+    }
+    match lv.level.height(&*lv.host) {
+        Some((min, height)) if p[1] < min || p[1] >= min.saturating_add(height) => Reach::Outside,
+        _ => Reach::Unloaded,
+    }
+}
+
+/// `AllSoundEvents.CONTRAPTION_ASSEMBLE` or `CONTRAPTION_DISASSEMBLE` as `playOnServer` plays
+/// them: at the block, volume 1, pitch 1, to everyone near it (the source is blocks).
+pub(super) fn contraption_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], assembling: bool) {
+    contraption_sound_v(lv, pos, assembling, 1.0, 1.0);
+}
+
+/// [`contraption_sound`] at another volume and pitch, as Create plays one at an elevator floor
+/// (`.75` and `.8`).
+pub(super) fn contraption_sound_v(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    assembling: bool,
+    volume: f32,
+    pitch: f32,
+) {
+    lv.level.play_sound(
+        &mut *lv.host,
+        if assembling {
+            "create:contraption_assemble"
+        } else {
+            "create:contraption_disassemble"
+        },
+        center(pos),
+        crate::platform::SoundSource::Blocks,
+        volume,
+        pitch,
+        None,
+    );
+}
+
 fn is_passable_name(name: Option<&str>) -> bool {
     name.is_some_and(|name| {
         crate::glue::is_air(name) || matches!(name, "minecraft:water" | "minecraft:lava")
@@ -1108,6 +1151,51 @@ fn preflight_writes<S: Eq>(
             && seen.insert(p)
             && state_at(p).is_some_and(|live| live != target)
     })
+}
+
+/// For a structure not yet started: whether its block at `local` (offsets from `anchor`) is a
+/// breaker that can break the block at `cell`, as `breaker_clears` once it runs.
+fn breaker_at(
+    lv: &ServerLevel<'_>,
+    blocks: &[([i32; 3], u32)],
+    anchor: [i32; 3],
+    local: [i32; 3],
+    cell: [i32; 3],
+) -> bool {
+    use create_engine::actors::{Actor, Carried, Kind};
+    let Some((_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
+        return false;
+    };
+    let Some((block, info)) = create_info(*state) else {
+        return false;
+    };
+    let (Some(kind), Some(facing)) = (Kind::of(block), info.facing) else {
+        return false;
+    };
+    let one = Carried {
+        actors: vec![Actor::new(local, kind, facing, 0)],
+        ..Carried::default()
+    };
+    actors::breaker_clears(lv, anchor, &one, local, cell)
+}
+
+/// `ContraptionCollider.isCollidingWithWorld` before a structure of `blocks` (offsets from
+/// `anchor`) starts going `dir`: a cell its leading blocks would enter is unloaded, or holds a
+/// block it can't pass that none of its breakers there can break. Cocoa never stops it.
+pub(super) fn collides_at_start(
+    lv: &ServerLevel<'_>,
+    anchor: [i32; 3],
+    dir: Dir,
+    blocks: &[([i32; 3], u32)],
+) -> bool {
+    create_engine::piston::start_cells(anchor, dir, blocks)
+        .into_iter()
+        .any(|(cell, local)| {
+            !lv.is_loaded(cell)
+                || (lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
+                    && !lv.moved_through(cell)
+                    && !breaker_at(lv, blocks, anchor, local, cell))
+        })
 }
 
 pub(super) fn preflight_cells(

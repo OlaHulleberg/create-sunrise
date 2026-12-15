@@ -68,9 +68,51 @@ pub(super) fn piped(lv: &ServerLevel<'_>, p: [i32; 3], side: Option<Dir>) -> Pip
             false,
         ),
         Block::PortableFluidInterface => other(true, false),
-        Block::HosePulley => other(true, true),
+        Block::HosePulley => {
+            let pipe = info.facing.map(create_engine::hose::pipe_side);
+            let own = lv
+                .block_state(p)
+                .is_some_and(|state| state.block() == states::key(block));
+            let fluid = create_engine::fluid_handler::answers(block, side, pipe);
+            other(fluid, own)
+        }
         _ => other(false, false),
     }
+}
+
+#[test]
+fn only_creates_hose_pulley_has_the_special_rim_on_its_pipe_side() {
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    isolated_assembly(
+        "glue::fluids::rims::only_creates_hose_pulley_has_the_special_rim_on_its_pipe_side",
+        || {
+            let names = ["create:hose_pulley", "addon:pulley"];
+            let props: states::tests::Props = &[("facing", &["north", "south", "west", "east"])];
+            let extra: Vec<_> = names
+                .into_iter()
+                .flat_map(|name| states::tests::every_state(name, props, &[]))
+                .collect();
+            let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                states::add_alias(registrar, "addon:pulley", Block::HosePulley).unwrap();
+            });
+            with_test_world(world, || {
+                let pos = [0, 64, 0];
+                for name in names {
+                    server.place(pos, &format!("{name}[facing=north]"));
+                    for side in Dir::ALL {
+                        let neighbour = piped(&server.level(), pos, Some(side));
+                        let pipe = Piped::Pipe(side.opposite().bit());
+                        let drain = name == "addon:pulley" && side == Dir::West;
+                        assert_eq!(
+                            fluids::rim(pipe, side.opposite(), neighbour) == Rim::Drain,
+                            drain
+                        );
+                    }
+                }
+            });
+        },
+    );
 }
 
 /// The blocks that changed near pipes this tick show their pieces again.
