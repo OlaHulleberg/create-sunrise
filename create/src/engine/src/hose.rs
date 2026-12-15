@@ -27,6 +27,8 @@ pub const VALIDATION_TIMER: i64 = {
 };
 /// `HosePulleyBlockEntity.internalTank`'s capacity.
 pub const CAPACITY: u32 = 1500;
+/// The most that tank holds: `drainInternal` adds a drawn bucket past its capacity (`setFluid`).
+pub const MOST: u32 = 2 * BUCKET;
 /// `fillInfinite` (false): a bottomless body takes what is poured without growing.
 pub const FILL_INFINITE: bool = false;
 /// `fluidFillPlaceFluidSourceBlocks` (true).

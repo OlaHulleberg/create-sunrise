@@ -422,6 +422,8 @@ deployer's overflow slots; don't register another container or store other data 
   fluid port ends in a drain there, the end piece a pipe shows where it meets a block holding fluid, such as a tank. Only Create's
   own pulley gets a plain rim instead (`FluidTransportBehaviour.getRenderedRimAttachment`). The hose is shown only by
   the block entity type you name in `acts_as`.
+  A moving structure carries your pulley's hose and fluid and puts them back with it, as Create's own (from
+  `6.0.11-0.2.3`; before, both lost them), and shows the hose while it rides.
 
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 
