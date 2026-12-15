@@ -9,6 +9,29 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
+
+2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a
+dedicated server with a joined client. Now: on both, but the signal and the two worlds saved before (a drain's ghost, a
+mixer's head) in single player only.
+
+| Block | Before | Now |
+|---|---|---|
+| A drain whose stack leaves as it lands, client near by or coming back later | The stack stays drawn on it, also after a restart | Nothing is drawn; the stack lies on the ground, once |
+| The same drain in a world saved before | | Clears as the world loads |
+| Mixer in its cycle that lands without its drive | Its head stays down in the basin | Its cycle ends and the head comes up, as in Create; one saved with its head down comes up as the world loads |
+| Tank that lands without its boiler's whistle | Still shown as a boiler in 10 of 30 landings | In none of 17 |
+| Station, signal and observer broken and put back on the same place | No mark on the track | The mark |
+| Frogport put back | No goggles, turned the wrong way | As placed first |
+| Postbox and packager put back | No flag or tray position sent | Sent |
+
+Gauges, portable interfaces, depots, spouts, presses, crafters and basins that landed showed what a newly placed block
+with the same contents shows. A gauge that lands without a drive keeps its dial until it is driven, as in Create. A shop's
+table cloth mined, blown up and broken by `/setblock .. destroy` was placed again and still sold (server).
+
+Not tried: a datapack that puts another drop before the cloth's (a unit test covers it), two players, trains and minecart
+contraptions, the tank saved as a boiler by an older build (it shows as one until its boiler changes).
+
 ## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once

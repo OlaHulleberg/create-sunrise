@@ -133,6 +133,10 @@ impl Subsystem for Trains {
         CHANGES.take();
     }
 
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        super::station_draw::forget_at(dim, pos);
+    }
+
     fn wrench_used(
         &self,
         lv: &mut ServerLevel<'_>,
