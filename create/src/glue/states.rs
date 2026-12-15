@@ -474,6 +474,7 @@ pub struct States {
 
 /// A block acting as one of Create's, as read at world open.
 struct Aliased {
+    kind: Option<crate::platform::BlockEntityTypeKey>,
     /// Create's block, and its key.
     block: Block,
     create: BlockKey,
@@ -586,6 +587,7 @@ impl States {
                     aliases.insert(
                         alias.key,
                         Aliased {
+                            kind: alias.kind,
                             block: alias.block,
                             create,
                         },
@@ -732,6 +734,19 @@ pub fn aliased(state: BlockState) -> Option<Block> {
         .map(|a| a.block)
 }
 
+pub fn alias_kind(state: BlockState) -> Option<crate::platform::BlockEntityTypeKey> {
+    if !any_alias() {
+        return None;
+    }
+    STATES
+        .read()
+        .ok()?
+        .as_ref()?
+        .aliases
+        .get(&state.block())?
+        .kind
+}
+
 /// The state to write in place of `written`, one of Create's, where `current` is: `current`
 /// with `written`'s properties when `current`'s block acts as `written`'s, so the other mod's
 /// block stays wherever the glue writes a state of Create's block by its properties
@@ -869,6 +884,97 @@ pub fn placement_view(
 #[cfg(test)]
 pub(in crate::glue) mod tests {
     use super::{PARTIALS, map_alias, placement_view, split};
+
+    pub(in crate::glue) const VAULTS: [&str; 4] = [
+        "create:item_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:copper_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:aged_vault[axis=x,facing=up,large=false,open=false]",
+        "mymod:iron_vault[axis=x,facing=up,large=false,open=false]",
+    ];
+    pub(in crate::glue) const TANKS: [&str; 4] = [
+        "create:fluid_tank[bottom=true,shape=window,top=true]",
+        "mymod:copper_tank[bottom=true,shape=window,top=true]",
+        "mymod:aged_tank[bottom=true,shape=window,top=true]",
+        "mymod:iron_tank[bottom=true,shape=window,top=true]",
+    ];
+
+    pub(in crate::glue) fn storage_rig() -> (
+        crate::glue::trains::test_server::TestServer,
+        create_engine::world::CreateWorld,
+    ) {
+        use crate::glue::trains::test_server::TestServer;
+        let extra: Vec<_> = VAULTS
+            .into_iter()
+            .chain(TANKS)
+            .map(|name| (name, 0))
+            .collect();
+        TestServer::with_extra_states(&[], &extra, |registrar| {
+            crate::glue::kinetics::register_kinetics(registrar);
+            for (states, copper, iron) in [
+                (VAULTS, "mymod:copper_vaults", "mymod:iron_vaults"),
+                (TANKS, "mymod:copper_tanks", "mymod:iron_tanks"),
+            ] {
+                let [stock, fresh, aged, other] = states.map(|text| split(text).0);
+                for (id, blocks) in [(copper, &[fresh, aged][..]), (iron, &[other][..])] {
+                    let kind = registrar.block_entity_type(id).blocks(blocks).build();
+                    for block in blocks {
+                        crate::api::blocks::acts_as(registrar, block, &kind, stock).unwrap();
+                    }
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn storage_joins_by_registered_type_on_placement_and_reload() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::states::tests::storage_joins_by_registered_type_on_placement_and_reload",
+            || {
+                let (server, mut world) = storage_rig();
+                let row = [0, 1, 2, 3].map(|east| [east, 64, 0]);
+                let column = [64, 65, 66, 67].map(|height| [0, height, 2]);
+                let vaults = VAULTS.map(|name| super::id(server.state(name)).unwrap());
+                let tanks = TANKS.map(|name| super::id(server.state(name)).unwrap());
+                let blocks = row
+                    .into_iter()
+                    .zip(vaults)
+                    .chain(column.into_iter().zip(tanks));
+                for (pos, state) in blocks.clone() {
+                    world.apply_block_change(0, pos, 0, state, false);
+                    world.tick_vaults(0);
+                }
+                let check = |world: &create_engine::world::CreateWorld| {
+                    for (index, controller) in [0, 1, 1, 3].into_iter().enumerate() {
+                        assert_eq!(
+                            world.dims[0].vaults.controller_of(row[index]),
+                            Some(row[controller])
+                        );
+                        assert_eq!(
+                            world.dims[0].tanks.controller(column[index]),
+                            Some(column[controller])
+                        );
+                    }
+                };
+                check(&world);
+                let saved_vaults = world.dims[0].vaults.column(0, 0);
+                let saved_tanks = world.column_tanks(0, 0, 0);
+                world.column_unloaded(0, 0, 0);
+                world.column_loaded(0, 0, 0);
+                world.dims[0].vaults.load(saved_vaults.into_iter());
+                world.load_tanks(0, saved_tanks.into_iter());
+                for (pos, state) in blocks {
+                    world.block_loaded(0, pos, state);
+                }
+                check(&world);
+                for (pos, state) in [(row[2], vaults[2]), (column[2], tanks[2])] {
+                    world.apply_block_change(0, pos, state, 0, false);
+                    world.apply_block_change(0, pos, 0, state, false);
+                }
+                world.tick_vaults(0);
+                check(&world);
+            },
+        );
+    }
 
     fn props(text: &str) -> Vec<(String, String)> {
         super::owned_props(text)

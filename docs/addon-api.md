@@ -326,7 +326,7 @@ What `acts_as` gives your block automatically:
 | `create:display_board` | `down`, `facing` (north, south, west, east), `up`, `waterlogged` |
 | `create:portable_fluid_interface` | `facing` (down, up, north, south, west, east) |
 | `create:portable_storage_interface` | `facing` (down, up, north, south, west, east) |
-| `create:item_vault` | `axis` (x, z), `facing` (up, down, north, south, west, east), `large`, `open` |
+| `create:item_vault` | `axis` (x, z), `large`; `facing` (up, down, north, south, west, east) and `open` (required by the port's template, not present in Java) |
 | `create:fluid_tank` | `bottom`, `shape` (window, plain, window_nw, window_sw, window_ne, window_se), `top` |
 
 The press, mixer, drill, harvester and plough are the first of Create's machines: they keep nothing in an inventory and
@@ -382,9 +382,18 @@ deployer's overflow slots; don't register another container or store other data 
   properties and custom NBT fields on its block entity, including a key `Items` where its block entity has no item
   slots. Where your block entity has slots, `Items` rides as those slots, as Create's does: anything else you keep
   under `Items` is lost on a contraption (a Java subclass keeps its whole NBT), so keep it under another key.
-- **Vaults and tanks (from `6.0.11-0.2.3`):** each vault block has 20 slots. Like Java's `ConnectivityHandler`,
-  each multiblock joins only parts with the same block entity type. Two finishes using your shared type can join;
-  neither joins Create's own storage. Create's placement helpers still use Create's items.
+- **Vaults and tanks (from `6.0.11-0.2.3`):** `acts_as` gives each vault block 20 slots. Don't register your own
+  container or use the `Items` key for your data. As in Java's `ConnectivityHandler`, only parts with the same
+  block entity type join. Two finishes sharing your type can join; neither joins Create's own storage.
+  - Beyond a Java subclass, Create's steam engine runs on your tank, both kinds of storage ride contraptions
+    with their contents, and a three-wide vault gets the large look. Use Create's matching item on the end of
+    your wide vault or tank to fill a whole layer with Create's blocks. Your item places one block at a time.
+  - **Connected textures:** if each finish connects only to itself, a mixed vault can lose its end faces and a
+    mixed tank its top. Keep each finish's own sheets in the block atlas, but let each finish's rules connect to
+    both blocks. For example, use `"connect": {"height": {"same": true, "of": ["mymod:copper_vault", "mymod:aged_vault"]}}`
+    and `"connect_group": true` for both vault finishes, in place of Create's `"connect": "state"`. For tanks,
+    list both tank ids instead and replace `"connect": "block"` on all three sheets: sides, top and inner.
+    Keep `"connect_group": true` so touching multiblocks still draw a seam between them.
 - **Machines:** your machine works as Create's does: a press over a depot, belt or basin, a mixer over a basin, and a
   drill, harvester or plough on a moving contraption. On a contraption:
   - A harvester or plough acting as Create's is an `AttachedActorBlock`, as upstream's subclasses are: it hangs on to

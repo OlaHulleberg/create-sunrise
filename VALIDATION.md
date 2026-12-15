@@ -226,13 +226,13 @@ Checked against Create's source at the pin, `b62e837`:
 | Upstream (at `b62e837`) | Here |
 |---|---|
 | `ConnectivityHandler.partAt` requires the same block entity type, not just a matching shape | The same: registered types map to world-local storage groups (stock storage has no addon group, and the type index is not persisted), checked at the search frontier, in the candidate volume, and when a controller is resolved; membership is cleared on removal (the controller resolved first) and on column unload. Two finishes sharing the addon's type join; neither joins Create's own storage |
-| Mounted storage and multiblock attachment read the vault/tank block | Aliases included, through the mapped state; a vault carried on a contraption rides as mounted storage unless its block entity is another type, and tank display data is not published to one |
-| Train structure detection reads block names | Native name checks retained alongside the mapped aliases (the existing train structure tests caught a regression here) |
+| Java registers mounted storage per block; a subclass alone doesn't inherit that registration | `acts_as` includes vaults and tanks as mounted storage with their contents when their block entity matches the registered type. Multiblock attachment reads the mapped state |
+| Furnace cart fuel selection distinguishes vaults | In `trains/carts.rs`, the mapped vault check replaces the `create:item_vault` name check and covers both Create's vault and aliases |
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `f3a993b2` (886 glue tests; the machine mapping now covers the vault and tank) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `f3a993b2` (889 glue tests; the machine mapping now covers the vault and tank; new: a lit heater taken from under a stock and an addon boiler cools both, storage joins by registered type on placement and reload for vaults and tanks, and addon storage rides a contraption only with its registered block entity type) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1659 + 1; new: vaults form only with the same block entity type, through split, rejoin, controller replacement and column unload) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
@@ -248,7 +248,10 @@ data, not a visual review):
 | Two-high tanks | Height 2 on both rows | The same, retained after the restart |
 
 Not tried in game: filling the vaults or tanks through hoppers and pipes, column unload of a live column, a vault
-or tank on a moving contraption, survival placement. `./run.sh fuzz check` wasn't run.
+or tank on a moving contraption, survival placement. The review's boiler case (lit campfires driven out from
+under a tank on a piston) was not rerun in game here; the unit test above covers the cells-taken update for both
+tank kinds, and each of its three mutations (the own-tank filter restored, the type index unpopulated, the
+mounted-storage kind check weakened) fails its test. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: conveyors, boards and interfaces for `acts_as` (branch `addon-api-logistics`), in game on Dev `814d486`
 
