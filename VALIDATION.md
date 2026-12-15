@@ -82,17 +82,29 @@ sounds at `.75`/`.8`. A chassis glued or unglued with a slime ball, a sticker at
 back, and a piston made sticky play `SLIME_ADDED` at Create's volume and pitch (once per chassis side changed, `.35`
 volume on the sticker).
 
+After review: cells above or below the world are passed over, not refused as an unloaded chunk (`moveBlock`'s
+`isOutsideBuildHeight`; a retracting piston stops its frontier there, as `addToInitialFrontier` does). A gantry sounds
+its stop where it stops (`disassemble` at `blockPosition()`), and a bare rope stops silently (`PulleyBlockEntity` has no
+contraption to disassemble). A gantry carriage and a piston no longer start when their structure would run into the
+world a block on (`isCollidingWithWorld` in `tryAssemble` and `assemble`): a carriage behind another one used to start
+and stop about ten times a second, now with sounds. Pulleys already had the check; bearings turn and have none in
+Create. As in Create, such a carriage tries again on a speed change, not when the way clears. Create plays a second stop
+sound for bearings and pistons (the block entity's own, at the block); the port plays one.
+
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass (846 glue tests) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1640 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (859 glue tests, 2 + 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1641 + 1) |
 | `create/` | `cargo-sunrise-mod-814d486 sunrise-mod check` | Pass |
 | `create/src/engine/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
 
 The new tests fail without the change: the piston and elevator reasons, the clearing on a pole and on a successful
 start, the unloaded-chunk position, the assemble and disassemble sounds for a bearing, piston, gantry, pulley, elevator,
-elevator floor arrival and clockwork bearing, and the slime sounds for a chassis, sticker and sticky piston.
+elevator floor arrival and clockwork bearing, and the slime sounds for a chassis, sticker and sticky piston. After review,
+each of these fails with its fix reverted: a bearing at the top of the world, a sticky piston pulling back from the top
+(engine), the gantry's stop sound where it stops, a bare rope's silent stop, and a blocked gantry and a blocked piston
+staying still and silent until the way is free (the gantry started ten times in twenty rounds, the piston once).
 
 In game, headless, single player and a dedicated server with a client; the text was read with a temporary WARN line in
 the client's overlay and the sound calls with one in the sound helper, both removed before this commit:
@@ -105,7 +117,26 @@ the client's overlay and the sound calls with one in the sound helper, both remo
 | Dedicated server with a client: the same piston's reason reached the client and `/data get`; after `save-all`, a server stop/start and a rejoin, both still had it; a pole and a click cleared it and one assemble and one disassemble were logged | Pass |
 | A bearing with a motor placed after it: one assemble at the bearing; the motor removed: one disassemble, at the same place | Pass |
 
-Not tried in game: the gantry, rope pulley and elevator sounds and the elevator floor arrival, the slime sounds, and
+After review, on a build with temporary DEBUG logs of the sound calls, the client's received sounds and the start check
+(removed before the commit), single player and a dedicated server with a client:
+
+| Check | Result |
+|---|---|
+| A sticky piston facing up with its head at y319, run out and pulled back | Both ways, no reason; one assemble and one disassemble each; the client heard both |
+| A gantry carriage facing up at y319 | Started, ran to the shaft's end, its stop sound there |
+| A bearing at y319 facing south with an extended sticker above it; one facing up with nothing above | The first starts and stops with one sound each, no reason; the second has no reason and no sound |
+| A gantry run from x22 to x50, the client player at x48 | Stop sound at [50,153,20], heard by the client (the start, 26 blocks away, not heard) |
+| Three carriages at the shaft's end, the motor driving them there, 6 s | None moved, no sound on the server or the client, no reason; the start check ran once per carriage |
+| The end carriage broken, the motor replaced | The next carriage started, ran one block and stopped, one sound each; the one behind it stayed (checked in the same tick, before the way cleared) |
+| An extended piston with a block behind it, driven back for 4 s; then the block gone and the motor replaced | Stayed extended and silent; then pulled back with one sound each |
+| A bare rope pulley down and stopped (server and client) | Silent |
+| A rope pulley with a block, a bearing, a piston, a gantry: started and stopped | One stop sound each, and one start sound each but the pulley's (Create has none) |
+
+An empty-hand click on a gantry carriage (`GantryCarriageBlock.useItemOn`, which queues a start in Create) does nothing in
+the port; that was so before this branch. The screenshots of these runs don't frame the structures; the results come from
+block reads and the logs. Not run again after review: the reason texts on screen and the slime sounds.
+
+Not tried in game before review: the gantry, rope pulley and elevator sounds and the elevator floor arrival, the slime sounds, and
 whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
 logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
 after the run.
