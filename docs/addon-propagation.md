@@ -6,14 +6,14 @@ outside the usual shaft and cog rules. Neither requires a second network solver.
 
 ## Crossing shafts without a block entity
 
-Register the block during mod registration, on both sides. The callback sees its state and properties,
-with empty `data`. Return the axes to pass in **X, Y, Z** order. For a Create Connected-style cross
-connector that passes the two axes perpendicular to its `axis`:
+Register the block from `Hooks::register`, on both sides, with the registrar as `register_part` takes it.
+The callback sees its state and properties, with empty `data`. Return the axes to pass in **X, Y, Z**
+order. For a Create Connected-style cross connector that passes the two axes perpendicular to its `axis`:
 
 ```rust
 use create::api::kinetics::register_forwarder;
 
-register_forwarder("example:cross", |query| match query.property("axis") {
+register_forwarder(r, "example:cross", |query| match query.property("axis") {
     Some("x") => [false, true, true],
     Some("y") => [true, false, true],
     Some("z") => [true, true, false],
@@ -24,7 +24,8 @@ register_forwarder("example:cross", |query| match query.property("axis") {
 With `axis=y`, west and east turn together, north and south separately. Each pair needs opposing shaft
 ends. A gearbox sees the face toward the connector and keeps its usual reversals. The middle position
 has no speed, stress, network membership or block entity of Create's. Removing or changing the block
-updates the affected pairs. On load Create checks the middle when both endpoints are present.
+updates the affected pairs. A forwarder placed between two networks turning opposite ways breaks a shaft
+at one end, not the forwarder. On load Create checks the middle when both endpoints are present.
 
 Only one intervening block is supported. No corners, chains of forwarders or forwarding a cog mesh.
 The last registration wins; the block cannot also `register_part` or `acts_as` another block.
@@ -63,7 +64,9 @@ the addon's own data. Keep the inputs in the block state or the addon's saved da
 Only loaded nodes connect; Create neither loads chunks nor checks obstructions along an offset.
 
 The first eight declarations count, first valid one per offset. Empty channels, zero offsets, components
-outside `-64..=64`, nonfinite ratios and magnitudes outside `0.000001..=1_000_000` are ignored. The
-product of the two ratios must be within `f32::EPSILON` of one. Use the usual Create limits for actual
-RPM: conflicting sources and overspeed can break parts. There is no arbitrary world callback during
-propagation, no one-sided link to a stock block, and no new placement, rendering or transport behaviour.
+outside `-64..=64`, nonfinite ratios and magnitudes outside `0.000001..=1_000_000` are ignored, with a
+warning in the log once per declaration. The product of the two ratios must be within `f32::EPSILON` of
+one: write the reciprocal as `1.0 / r`, since `3.0` with a hand-typed `0.333333` never connects. Use the
+usual Create limits for actual RPM: conflicting sources and overspeed can break parts. There is no
+arbitrary world callback during propagation, no one-sided link to a stock block, and no new placement,
+rendering or transport behaviour.

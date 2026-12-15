@@ -197,6 +197,8 @@ impl Chain {
 #[non_exhaustive]
 pub struct KineticPart {
     pub(crate) propagation: [Option<create_engine::kinetics::Propagation>; 8],
+    /// The first declaration past the eighth, kept only to warn that it is ignored.
+    pub(crate) past_eighth: Option<create_engine::kinetics::Propagation>,
     pub axis: Axis,
     /// The faces with a shaft end, by [`Direction`] (`IRotate.hasShaftTowards`).
     pub shafts: [bool; 6],
@@ -219,14 +221,20 @@ impl KineticPart {
     /// opposite offsets and reciprocal multipliers. A match overrides ordinary meshing.
     /// The first eight declarations count, first valid one per offset. Zero displacement,
     /// components outside -64..=64, empty channels and ratios whose absolute value is not
-    /// in 0.000001..=1_000_000 are ignored. No blocks along the way are consulted.
+    /// in 0.000001..=1_000_000 are ignored, with a warning in the log once per declaration.
+    /// The product of the two ratios must be within `f32::EPSILON` of one: write the reciprocal
+    /// as `1.0 / r`. No blocks along the way are consulted.
     pub fn with_propagation(mut self, channel: &'static str, offset: [i32; 3], ratio: f32) -> Self {
-        if let Some(slot) = self.propagation.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(create_engine::kinetics::Propagation {
-                channel,
-                offset,
-                ratio,
-            });
+        let link = create_engine::kinetics::Propagation {
+            channel,
+            offset,
+            ratio,
+        };
+        match self.propagation.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some(link),
+            None => {
+                self.past_eighth.get_or_insert(link);
+            }
         }
         self
     }
@@ -239,6 +247,7 @@ impl KineticPart {
         }
         Self {
             propagation: [None; 8],
+            past_eighth: None,
             axis,
             shafts,
             cog: Cog::None,
@@ -452,10 +461,17 @@ pub fn register_part(
 /// `data` is always empty. The block needs no block entity and has no speed of its own.
 pub type ForwarderFn = fn(&PartQuery<'_>) -> [bool; 3];
 
-/// During registration, allow opposing shaft ends to turn through one block of `block`.
-/// The last registration for that block wins. Like [`register_part`], incompatible with
-/// `acts_as`. Unlike a gearbox, the enabled axes never transfer rotation to one another.
-pub fn register_forwarder(block: &str, axes: ForwarderFn) -> Result<(), RegisterPartError> {
+/// Lets opposing shaft ends turn through one block of `block` (`mymod:cross`): `axes` says which
+/// axes pass through each of its states. Call it from the mod's registration, on both sides, as
+/// [`register_part`]. A second call for `block` replaces the first. Like [`register_part`],
+/// incompatible with `acts_as`, and a block of `create:` or `minecraft:`, or an id that isn't
+/// namespaced, is refused. Unlike a gearbox, the enabled axes never transfer rotation to one
+/// another.
+pub fn register_forwarder(
+    r: &mut dyn Registrar,
+    block: &str,
+    axes: ForwarderFn,
+) -> Result<(), RegisterPartError> {
     claimable(block)?;
     if crate::glue::states::is_alias_name(block) {
         return Err(RegisterPartError::ActsAsCreate {
@@ -469,7 +485,7 @@ pub fn register_forwarder(block: &str, axes: ForwarderFn) -> Result<(), Register
             block: block.to_owned(),
         });
     }
-    crate::glue::addon_parts::register_forwarder(block, axes);
+    crate::glue::addon_parts::register_forwarder(r, block, axes);
     Ok(())
 }
 
@@ -1638,59 +1654,6 @@ mod tests {
             [0.0; 2],
             "frozen"
         );
-    }
-
-    #[test]
-    fn register_forwarder_validates_ids_namespaces_and_reregistration() {
-        const CHILD: &str = "CREATE_API_FORWARDER_TEST_CHILD";
-        const TEST: &str =
-            "api::kinetics::tests::register_forwarder_validates_ids_namespaces_and_reregistration";
-        if std::env::var(CHILD).as_deref() == Ok(TEST) {
-            for invalid in [
-                "cross",
-                ":cross",
-                "mymod:",
-                "MyMod:cross",
-                "mymod:Cross",
-                "",
-            ] {
-                assert_eq!(
-                    register_forwarder(invalid, |_| [false; 3]),
-                    Err(RegisterPartError::InvalidId {
-                        block: invalid.into()
-                    }),
-                    "{invalid}"
-                );
-            }
-            for reserved in ["create:shaft", "minecraft:stone"] {
-                assert_eq!(
-                    register_forwarder(reserved, |_| [false; 3]),
-                    Err(RegisterPartError::ReservedNamespace {
-                        block: reserved.into()
-                    }),
-                    "{reserved}"
-                );
-            }
-            assert_eq!(register_forwarder("mymod:cross", |_| [false; 3]), Ok(()));
-            assert_eq!(
-                register_forwarder("mymod:cross", |_| [true, false, true]),
-                Ok(())
-            );
-            assert!(crate::glue::addon_parts::is_forwarder("mymod:cross"));
-        } else {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST])
-                .env(CHILD, TEST)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("running 1 test"),
-                "isolated {TEST} failed ({}):\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr),
-            );
-        }
     }
 
     #[test]

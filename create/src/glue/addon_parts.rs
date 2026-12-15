@@ -24,7 +24,9 @@ static PARTS: RwLock<Vec<(String, PartFn)>> = RwLock::new(Vec::new());
 static FORWARDERS: RwLock<Vec<(String, ForwarderFn)>> = RwLock::new(Vec::new());
 static FORWARDING: AtomicBool = AtomicBool::new(false);
 
-pub fn register_forwarder(block: &str, axes: ForwarderFn) {
+/// Registers `block` as a forwarder whose states pass the axes `axes` gives. The registrar only
+/// proves the call comes from registration: a forwarder has no block entity to attach a part to.
+pub fn register_forwarder(_r: &mut dyn Registrar, block: &str, axes: ForwarderFn) {
     let mut list = FORWARDERS
         .write()
         .unwrap_or_else(|error| error.into_inner());
@@ -135,8 +137,67 @@ fn part_fn(block: &str) -> Option<PartFn> {
 
 /// What `f` makes of `state`, written as `text`, with its block entity's `data`.
 fn ask(f: PartFn, state: BlockState, text: &str, data: &Compound) -> Option<KineticPart> {
-    let (_, properties) = super::states::split(text);
-    f(&PartQuery::new(state, &properties, data))
+    let (block, properties) = super::states::split(text);
+    let part = f(&PartQuery::new(state, &properties, data));
+    if let Some(part) = &part {
+        warn_ignored_links(block, part);
+    }
+    part
+}
+
+/// Warns once for each propagation location of `block`'s parts that the engine ignores
+/// (`KineticPart::with_propagation`): the same declaration asked again warns no more. The
+/// number of warnings given.
+fn warn_ignored_links(block: &str, part: &KineticPart) -> usize {
+    use create_engine::kinetics::{Ignored, Propagation};
+    if part.past_eighth.is_none() && part.propagation[0].is_none() {
+        return 0;
+    }
+    let declared = part
+        .propagation
+        .into_iter()
+        .flatten()
+        .chain(part.past_eighth);
+    let (_, ignored) = Propagation::sort(declared);
+    if ignored.is_empty() {
+        return 0;
+    }
+    /// A warned link: the block, then the link's channel, offset and ratio bits.
+    type WarnedLink = (String, &'static str, [i32; 3], u32);
+    static WARNED: Mutex<Vec<WarnedLink>> = Mutex::new(Vec::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut count = 0;
+    for (link, why) in ignored {
+        let key = (
+            block.to_owned(),
+            link.channel,
+            link.offset,
+            link.ratio.to_bits(),
+        );
+        if warned.contains(&key) {
+            continue;
+        }
+        warned.push(key);
+        count += 1;
+        let why = match why {
+            Ignored::PastEighth => "only a part's first eight count",
+            Ignored::Invalid => {
+                "its channel is empty, its offset is zero or reaches past 64, or its ratio's \
+                 magnitude is outside 0.000001..=1000000"
+            }
+            Ignored::SameOffset => "an earlier one at the same offset counts",
+        };
+        log::warn!(
+            "create: {block} declares a propagation location ({:?}, {:?}, {}) that is ignored: \
+             {why}. Both parts name the same channel, opposite offsets and ratios whose product \
+             is within f32::EPSILON of 1: write the reciprocal as 1.0 / r (3.0 with a typed \
+             0.333333 never connects)",
+            link.channel,
+            link.offset,
+            link.ratio,
+        );
+    }
+    count
 }
 
 /// Before Create's own subsystems hear a block change at `pos`: the part of a registered block
@@ -424,7 +485,7 @@ mod tests {
                 let (mut server, world) =
                     TestServer::with_extra_states(&[], &[(OPEN, 0), (CLOSED, 1)], |registrar| {
                         registrar.block_key("test:cross");
-                        register_forwarder("test:cross", |query| {
+                        register_forwarder(registrar, "test:cross", |query| {
                             assert!(query.data.is_empty());
                             [query.property("open") == Some("true"), false, true]
                         })
@@ -494,6 +555,24 @@ mod tests {
     }
 
     #[test]
+    fn an_ignored_propagation_location_warns_once() {
+        let mut part = KineticPart::shaft(Axis::Z)
+            .with_propagation("test:warn", [0; 3], 1.0)
+            .with_propagation("test:warn", [1, 0, 0], 1.0)
+            .with_propagation("test:warn", [1, 0, 0], 2.0);
+        for x in 2..=6 {
+            part = part.with_propagation("test:warn", [x, 0, 0], 1.0);
+        }
+        let part = part.with_propagation("test:warn", [9, 0, 0], 1.0);
+        assert_eq!(part.past_eighth.map(|link| link.offset), Some([9, 0, 0]));
+        assert_eq!(warn_ignored_links("test:warned", &part), 3);
+        assert_eq!(warn_ignored_links("test:warned", &part), 0, "asked again");
+        let fine = KineticPart::shaft(Axis::Z).with_propagation("test:warn", [3, 0, 0], 1.0 / 3.0);
+        assert_eq!(warn_ignored_links("test:warned", &fine), 0);
+        assert_eq!(warn_ignored_links("test:warned_too", &part), 3);
+    }
+
+    #[test]
     fn a_block_entity_type_takes_creates_part_once() {
         let mut seen = Vec::new();
         assert!(first(&mut seen, 1));
@@ -529,13 +608,16 @@ mod tests {
 
                     assert_eq!(register_part(r, "test:motor", &motors, |_| None), Ok(()));
                     assert_eq!(
-                        register_forwarder("test:motor", |_| [true; 3]),
+                        register_forwarder(r, "test:motor", |_| [true; 3]),
                         Err(RegisterPartError::ConflictingRole {
                             block: "test:motor".into()
                         })
                     );
 
-                    assert_eq!(register_forwarder("test:cross_be", |_| [true; 3]), Ok(()));
+                    assert_eq!(
+                        register_forwarder(r, "test:cross_be", |_| [true; 3]),
+                        Ok(())
+                    );
                     assert_eq!(
                         register_part(r, "test:cross_be", &crosses, |_| None),
                         Err(RegisterPartError::ConflictingRole {
@@ -548,7 +630,7 @@ mod tests {
                         Ok(())
                     );
                     assert_eq!(
-                        register_forwarder("test:copper_shaft", |_| [true; 3]),
+                        register_forwarder(r, "test:copper_shaft", |_| [true; 3]),
                         Err(RegisterPartError::ActsAsCreate {
                             block: "test:copper_shaft".into()
                         })
@@ -560,16 +642,16 @@ mod tests {
                         })
                     );
 
-                    for bad in ["cross", ":cross", "test:", "Test:cross", ""] {
+                    for bad in ["cross", ":cross", "test:", "Test:cross", "test:Cross", ""] {
                         assert_eq!(
-                            register_forwarder(bad, |_| [false; 3]),
+                            register_forwarder(r, bad, |_| [false; 3]),
                             Err(RegisterPartError::InvalidId { block: bad.into() }),
                             "{bad}"
                         );
                     }
                     for reserved in ["create:shaft", "minecraft:stone"] {
                         assert_eq!(
-                            register_forwarder(reserved, |_| [false; 3]),
+                            register_forwarder(r, reserved, |_| [false; 3]),
                             Err(RegisterPartError::ReservedNamespace {
                                 block: reserved.into()
                             }),
@@ -578,11 +660,12 @@ mod tests {
                     }
 
                     // Re-registration replaces the callback; last registration wins.
-                    assert_eq!(register_forwarder("test:cross", |_| [false; 3]), Ok(()));
+                    assert_eq!(register_forwarder(r, "test:cross", |_| [false; 3]), Ok(()));
                     assert_eq!(
-                        register_forwarder("test:cross", |_| [true, false, false]),
+                        register_forwarder(r, "test:cross", |_| [true, false, false]),
                         Ok(())
                     );
+                    assert!(is_forwarder("test:cross"));
                 });
 
                 let middle = [1, 64, 0];
@@ -619,7 +702,7 @@ mod tests {
                 const OPEN: &str = "test:cross[open=true]";
                 let (mut server, world) = TestServer::with_extra_states(&[], &[(OPEN, 0)], |r| {
                     r.block_key("test:cross");
-                    register_forwarder("test:cross", |query| {
+                    register_forwarder(r, "test:cross", |query| {
                         [query.property("open") == Some("true"), false, false]
                     })
                     .unwrap();

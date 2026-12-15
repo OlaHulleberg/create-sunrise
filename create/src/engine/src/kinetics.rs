@@ -3,7 +3,7 @@
 //! Per-node sources and network identities follow Create's block entity propagation.
 
 mod extra;
-pub use extra::Propagation;
+pub use extra::{Ignored, Propagation};
 mod gearshift;
 mod legacy_load;
 mod networks;
@@ -109,6 +109,23 @@ impl Dir {
     }
     pub fn from_offset(o: [i32; 3]) -> Option<Dir> {
         Dir::ALL.into_iter().find(|d| d.offset() == o)
+    }
+    /// `Direction.getNearest`: the direction closest to `o` (the greatest dot product), the
+    /// first in [`Dir::ALL`] of equals, whatever the distance; north for no offset.
+    pub fn nearest(o: [i32; 3]) -> Dir {
+        let mut nearest = (Dir::North, 0);
+        for d in Dir::ALL {
+            let dot: i64 = d
+                .offset()
+                .into_iter()
+                .zip(o)
+                .map(|(a, b)| i64::from(a) * i64::from(b))
+                .sum();
+            if dot > nearest.1 {
+                nearest = (d, dot);
+            }
+        }
+        nearest.0
     }
     pub fn from_axis(axis: Axis, positive: bool) -> Dir {
         match (axis, positive) {
@@ -745,7 +762,6 @@ impl Kinetics {
             || !self.changed.is_empty()
             || !self.waiting.is_empty()
             || !self.deferred_addons.is_empty()
-            || !self.extra.restored.is_empty()
             || self.networks.has_dirty()
     }
 
@@ -1045,8 +1061,8 @@ impl Kinetics {
         } else {
             addon || extra_active || !self.can_connect_non_cardinal(id, source, offset)
         };
-        if should_track && !self.extra.restored.contains(&(id, stamp)) {
-            self.extra.restored.push((id, stamp));
+        if should_track {
+            self.extra.track(id, stamp);
         }
     }
 
@@ -1318,7 +1334,7 @@ impl Kinetics {
             return;
         };
         self.extra.links.remove(&pos);
-        self.extra.restored.retain(|&(entry_id, _)| entry_id != id);
+        self.extra.untrack(id, self.nodes[id as usize].stamp);
         self.order.remove(pos);
         self.networks.clear_entity_dirty(id, &self.nodes);
         self.nodes[id as usize].waiting = None;
@@ -1343,7 +1359,7 @@ impl Kinetics {
         let mut breaks = Vec::new();
         self.handle_removed(id, &mut breaks);
         self.extra.links.remove(&pos);
-        self.extra.restored.retain(|&(entry_id, _)| entry_id != id);
+        self.extra.untrack(id, self.nodes[id as usize].stamp);
         self.nodes[id as usize].waiting = None;
         self.nodes[id as usize].waiting_links = None;
         self.pending_events.extend(breaks);
@@ -1514,17 +1530,11 @@ impl Kinetics {
             .is_some_and(|&id| self.nodes[id as usize].state.source.is_some())
     }
 
-    /// DirectionalShaftHalvesBlockEntity.getSourceFacing.
+    /// DirectionalShaftHalvesBlockEntity.getSourceFacing: the face nearest the source, however
+    /// far it is and whether or not what joins them (a forwarder, a link) is known yet.
     pub fn source_facing(&self, pos: [i32; 3]) -> Option<Dir> {
         let n = &self.nodes[*self.at.get(&pos)? as usize];
-        let source = n.state.source?;
-        let offset = sub(source, pos);
-        Dir::from_offset(offset).or_else(|| {
-            self.extra_ratio(source, pos)
-                .is_none()
-                .then(|| self.forwarded_face(pos, offset))
-                .flatten()
-        })
+        Some(Dir::nearest(sub(n.state.source?, pos)))
     }
 
     /// The speed of the shaft end on `face`, using the entity's source-relative modifier

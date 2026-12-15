@@ -9,13 +9,75 @@ pub struct Propagation {
     pub ratio: f32,
 }
 
+/// Why [`Kinetics::set_propagation`] ignores a declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ignored {
+    /// Past a part's first eight declarations.
+    PastEighth,
+    /// An empty channel, a zero offset, a component outside `-64..=64`, or a ratio that isn't
+    /// finite or whose magnitude is outside `0.000001..=1_000_000`.
+    Invalid,
+    /// An earlier declaration of the part counts at the same offset.
+    SameOffset,
+}
+
+impl Propagation {
+    /// One part's declarations that count, in order, and the others with why they don't.
+    pub fn sort(
+        links: impl IntoIterator<Item = Propagation>,
+    ) -> (Vec<Propagation>, Vec<(Propagation, Ignored)>) {
+        let mut valid: Vec<Propagation> = Vec::new();
+        let mut ignored = Vec::new();
+        for (i, link) in links.into_iter().enumerate() {
+            let why = if i >= 8 {
+                Some(Ignored::PastEighth)
+            } else if link.offset == [0; 3]
+                || link.channel.is_empty()
+                || link.offset.iter().any(|value| value.unsigned_abs() > 64)
+                || !(0.000001..=1_000_000.0).contains(&link.ratio.abs())
+            {
+                Some(Ignored::Invalid)
+            } else if valid.iter().any(|other| other.offset == link.offset) {
+                Some(Ignored::SameOffset)
+            } else {
+                None
+            };
+            match why {
+                Some(why) => ignored.push((link, why)),
+                None => valid.push(link),
+            }
+        }
+        (valid, ignored)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Connections {
     pub links: HashMap<Pos, Vec<Propagation>>,
     pub forwarding: bool,
+    /// Middles to ask about, in the order found; `probed` holds the same for lookups.
     probes: Vec<Pos>,
+    probed: HashSet<Pos>,
     pub axes: HashMap<Pos, [bool; 3]>,
-    pub restored: Vec<(u32, u64)>,
+    /// Loaded nodes whose saved source is checked once both have ticked, in the order noted.
+    /// `tracked` holds the live ones for lookups; an entry of a node that went stays here until
+    /// the next check passes over it.
+    restored: Vec<(u32, u64)>,
+    tracked: HashSet<(u32, u64)>,
+}
+
+impl Connections {
+    /// Notes the node `id` of incarnation `stamp` for [`Kinetics::check_restored_connections`].
+    pub(super) fn track(&mut self, id: u32, stamp: u64) {
+        if self.tracked.insert((id, stamp)) {
+            self.restored.push((id, stamp));
+        }
+    }
+
+    /// The node `id` of incarnation `stamp` went: it needs no check.
+    pub(super) fn untrack(&mut self, id: u32, stamp: u64) {
+        self.tracked.remove(&(id, stamp));
+    }
 }
 
 impl Kinetics {
@@ -23,6 +85,7 @@ impl Kinetics {
         for (id, stamp) in std::mem::take(&mut self.extra.restored) {
             let node = &self.nodes[id as usize];
             if !node.live || node.stamp != stamp || node.state.source.is_none() {
+                self.extra.tracked.remove(&(id, stamp));
                 continue;
             }
             if node.state.lifecycle.is_new() {
@@ -37,6 +100,7 @@ impl Kinetics {
                 self.extra.restored.push((id, stamp));
                 continue;
             }
+            self.extra.tracked.remove(&(id, stamp));
             if !self.far.contains_key(&node.pos)
                 && !self.get_connected_neighbours(id).contains(&source)
             {
@@ -49,21 +113,9 @@ impl Kinetics {
         let Some(&id) = self.at.get(&pos) else {
             return;
         };
-        let mut valid = Vec::new();
-        for link in links.into_iter().take(8) {
-            if link.offset == [0; 3]
-                || link.channel.is_empty()
-                || link.offset.iter().any(|value| value.unsigned_abs() > 64)
-                || sub(add(pos, link.offset), pos) != link.offset
-                || !(0.000001..=1_000_000.0).contains(&link.ratio.abs())
-                || valid
-                    .iter()
-                    .any(|other: &Propagation| other.offset == link.offset)
-            {
-                continue;
-            }
-            valid.push(link);
-        }
+        let (mut valid, _) = Propagation::sort(links);
+        // Past the edge of the world, an offset reaches no block.
+        valid.retain(|link| sub(add(pos, link.offset), pos) == link.offset);
         if self.nodes[id as usize].waiting.is_some() {
             self.nodes[id as usize].waiting_links = Some(valid);
             return;
@@ -78,9 +130,8 @@ impl Kinetics {
                 && n.state.lifecycle.is_new()
                 && n.state.source.is_some()
                 && !valid.is_empty()
-                && !self.extra.restored.contains(&(id, n.stamp))
             {
-                self.extra.restored.push((id, n.stamp));
+                self.extra.track(id, n.stamp);
             }
         }
         let old = self
@@ -183,7 +234,7 @@ impl Kinetics {
                 if !self.has_part(middle)
                     && !self.extra.axes.contains_key(&middle)
                     && self.has_part(add(middle, face.offset()))
-                    && !self.extra.probes.contains(&middle)
+                    && self.extra.probed.insert(middle)
                 {
                     self.extra.probes.push(middle);
                 }
@@ -192,6 +243,7 @@ impl Kinetics {
     }
 
     pub fn forwarding_probes(&mut self) -> Vec<Pos> {
+        self.extra.probed.clear();
         std::mem::take(&mut self.extra.probes)
     }
 
@@ -504,7 +556,10 @@ mod tests {
         assert!(reloaded.restore_state(load, orig_fwd.saved_state(load).unwrap()));
         settle(&mut reloaded);
         assert_eq!(reloaded.speed(load), Some(16.0));
-        assert!(reloaded.has_dirty(), "restored node awaits unloaded source");
+        assert!(
+            !reloaded.has_dirty(),
+            "a node awaiting its unloaded source re-solves nothing until the source loads"
+        );
 
         // Source chunk loads later without the forwarder open.
         reloaded.set(motor, motor_part);
@@ -513,14 +568,21 @@ mod tests {
         assert_eq!(reloaded.speed(load), Some(0.0));
         assert!(!reloaded.has_dirty());
 
-        // Unloading a node waiting for its source also clears extra.restored.
+        // Unloading a node waiting for its source stops tracking it.
         let mut unloaded = Kinetics::new();
         unloaded.set(load, load_part);
         assert!(unloaded.restore_state(load, orig_fwd.saved_state(load).unwrap()));
         settle(&mut unloaded);
-        assert!(unloaded.has_dirty());
+        let id = unloaded.at[&load];
+        let entry = (id, unloaded.nodes[id as usize].stamp);
+        assert!(unloaded.extra.tracked.contains(&entry));
         unloaded.unload(load);
-        assert!(!unloaded.has_dirty());
+        assert!(!unloaded.extra.tracked.contains(&entry));
+        // A part placed in its slot is a new incarnation; the old entry is passed over.
+        unloaded.set(load, load_part);
+        assert_eq!(unloaded.at[&load], id);
+        settle(&mut unloaded);
+        assert!(unloaded.extra.restored.is_empty() && unloaded.extra.tracked.is_empty());
 
         // Case 2: with_propagation link removed on the source before its chunk loads.
         let mut orig_link = Kinetics::new();
@@ -537,7 +599,7 @@ mod tests {
         reloaded_link.set_propagation(far_load, [link([-20, 0, 0], 0.5)]);
         settle(&mut reloaded_link);
         assert_eq!(reloaded_link.speed(far_load), Some(32.0));
-        assert!(reloaded_link.has_dirty());
+        assert!(!reloaded_link.has_dirty());
 
         // Source chunk loads without its link.
         reloaded_link.set(motor, driver(Axis::Z, 16.0));
@@ -570,8 +632,145 @@ mod tests {
         assert_eq!(probes.iter().filter(|&&p| p == [20, 0, 0]).count(), 1);
     }
 
+    /// A Y-axis gearbox at `[2, 0, 0]` driven from `[0, 0, 0]` through a forwarder at
+    /// `[1, 0, 0]`, with shafts on its other three faces.
+    fn gearbox_behind_a_forwarder() -> [(Pos, Part); 5] {
+        [
+            ([0, 0, 0], driver(Axis::X, 16.0)),
+            ([2, 0, 0], Part::gearbox(Axis::Y)),
+            ([3, 0, 0], Part::shaft(Axis::X)),
+            ([2, 0, -1], Part::shaft(Axis::Z)),
+            ([2, 0, 1], Part::shaft(Axis::Z)),
+        ]
+    }
+
+    fn assert_gearbox_outputs(graph: &Kinetics, gearbox: Pos, speed: f32) {
+        assert_eq!(graph.speed(gearbox), Some(speed));
+        for (face, sign) in [
+            (Dir::West, 1.0),
+            (Dir::South, 1.0),
+            (Dir::East, -1.0),
+            (Dir::North, -1.0),
+        ] {
+            assert_eq!(
+                graph.face_speed(gearbox, face),
+                Some(sign * speed),
+                "{face:?}"
+            );
+            let output = add(gearbox, face.offset());
+            if graph.has_part(output) {
+                assert_eq!(graph.speed(output), Some(sign * speed), "{face:?}");
+            }
+        }
+    }
+
     #[test]
-    fn source_facing_returns_none_when_propagation_link_overrides_a_forwarder() {
+    fn sort_keeps_the_first_eight_and_says_why_the_others_are_ignored() {
+        let declared = [
+            link([3, 0, 0], 5.0),
+            link([3, 0, 0], 0.2),
+            link([0; 3], 1.0),
+            link([65, 0, 0], 1.0),
+            link([1, 0, 0], f32::INFINITY),
+            link([1, 0, 0], 2e6),
+            Propagation {
+                channel: "",
+                ..link([1, 0, 0], 1.0)
+            },
+            link([1, 0, 0], 1.0),
+            link([2, 0, 0], 1.0),
+        ];
+        let (valid, ignored) = Propagation::sort(declared);
+        assert_eq!(valid, [declared[0], declared[7]]);
+        assert_eq!(
+            Propagation::sort([link([1, 0, 0], f32::NAN)]).1[0].1,
+            Ignored::Invalid
+        );
+        assert_eq!(
+            ignored,
+            [
+                (declared[1], Ignored::SameOffset),
+                (declared[2], Ignored::Invalid),
+                (declared[3], Ignored::Invalid),
+                (declared[4], Ignored::Invalid),
+                (declared[5], Ignored::Invalid),
+                (declared[6], Ignored::Invalid),
+                (declared[8], Ignored::PastEighth),
+            ]
+        );
+    }
+
+    #[test]
+    fn nearest_is_the_greatest_dot_product_first_of_equals() {
+        assert_eq!(Dir::nearest([-3, 0, 0]), Dir::West);
+        assert_eq!(Dir::nearest([0, 0, 64]), Dir::South);
+        assert_eq!(Dir::nearest([2, -5, 1]), Dir::Down);
+        // Ties go to the first in `Dir::ALL` (Down, Up, North, South, West, East).
+        assert_eq!(Dir::nearest([1, 1, 0]), Dir::Up);
+        assert_eq!(Dir::nearest([1, 0, -1]), Dir::North);
+        assert_eq!(Dir::nearest([-1, -1, -1]), Dir::Down);
+        assert_eq!(Dir::nearest([0; 3]), Dir::North);
+        assert_eq!(Dir::nearest([i32::MIN, 0, i32::MAX]), Dir::West);
+    }
+
+    #[test]
+    fn a_gearbox_driven_through_a_link_reverses_its_outputs_by_the_nearest_face() {
+        // DirectionalShaftHalvesBlockEntity.getSourceFacing is Direction.getNearest of the
+        // source's offset, whatever the distance: three blocks west is west.
+        let mut graph = Kinetics::new();
+        let motor = [-3, 0, 0];
+        let gearbox = [0; 3];
+        graph.set(motor, driver(Axis::Y, 16.0));
+        graph.set(gearbox, Part::gearbox(Axis::Y));
+        for face in [Dir::West, Dir::East, Dir::North, Dir::South] {
+            graph.set(face.offset(), Part::shaft(face.axis()));
+        }
+        graph.set_propagation(motor, [link([3, 0, 0], 1.0)]);
+        graph.set_propagation(gearbox, [link([-3, 0, 0], 1.0)]);
+        settle(&mut graph);
+        assert_eq!(graph.source_facing(gearbox), Some(Dir::West));
+        assert_gearbox_outputs(&graph, gearbox, 16.0);
+    }
+
+    #[test]
+    fn a_gearbox_behind_a_forwarder_survives_its_source_chunk_loading_late() {
+        let parts = gearbox_behind_a_forwarder();
+        let (motor, gearbox) = ([0, 0, 0], [2, 0, 0]);
+        let middle = [1, 0, 0];
+        let mut original = Kinetics::new();
+        for (pos, part) in parts {
+            original.set(pos, part);
+        }
+        original.set_forwarding(middle, [true, false, false]);
+        settle(&mut original);
+        assert_eq!(original.source_facing(gearbox), Some(Dir::West));
+        assert_gearbox_outputs(&original, gearbox, 16.0);
+
+        for forwarder in [true, false] {
+            // The gearbox's chunk loads first: its source is two blocks away and not loaded, so
+            // no forwarder is known yet. It keeps reversing its outputs by the nearest face.
+            let mut reloaded = Kinetics::new();
+            for &(pos, part) in &parts[1..] {
+                reloaded.set(pos, part);
+                assert!(reloaded.restore_state(pos, original.saved_state(pos).unwrap()));
+            }
+            settle(&mut reloaded);
+            assert_eq!(reloaded.source_facing(gearbox), Some(Dir::West));
+            assert_gearbox_outputs(&reloaded, gearbox, 16.0);
+
+            // The source's chunk loads, with the forwarder still there or gone.
+            reloaded.set(motor, parts[0].1);
+            assert!(reloaded.restore_state(motor, original.saved_state(motor).unwrap()));
+            reloaded.set_forwarding(middle, [forwarder, false, false]);
+            settle(&mut reloaded);
+            let speed = if forwarder { 16.0 } else { 0.0 };
+            assert_gearbox_outputs(&reloaded, gearbox, speed);
+            assert_eq!(reloaded.speed(motor), Some(16.0));
+        }
+    }
+
+    #[test]
+    fn source_facing_is_the_nearest_face_when_a_propagation_link_overrides_a_forwarder() {
         let mut graph = Kinetics::new();
         let motor = [0, 0, 0];
         let middle = [1, 0, 0];
@@ -583,9 +782,9 @@ mod tests {
         graph.set_propagation(load, [link([-2, 0, 0], 0.5)]);
         settle(&mut graph);
         assert_eq!(graph.speed(load), Some(32.0));
-        assert_eq!(graph.source_facing(load), None);
+        assert_eq!(graph.source_facing(load), Some(Dir::West));
 
-        // Removing the link falls back to the forwarder, which reports the face.
+        // Removing the link falls back to the forwarder: the same face.
         graph.set_propagation(motor, []);
         settle(&mut graph);
         assert_eq!(graph.speed(load), Some(16.0));
