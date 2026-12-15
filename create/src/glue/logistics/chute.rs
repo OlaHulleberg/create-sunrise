@@ -654,17 +654,18 @@ pub(super) fn forget_column(dim: usize, chunk: [i32; 2]) {
 /// (`create_engine::chute::shows_item`) and where (`CHUTE_ITEM`), when that changed. `motion`: how
 /// fast it moved its stack this tick, when it ticked with one.
 fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>) {
-    if chute_facing(lv, pos) != Some(Dir::Down) {
-        return;
-    }
-    let Some((block, _)) = chute_at(lv, pos) else {
-        return;
+    let smart = match info_at(lv, pos) {
+        Some((Block::SmartChute, _)) => true,
+        Some((Block::Chute, i)) if i.facing.unwrap_or(Dir::Down) == Dir::Down => false,
+        _ => return,
     };
     let dim = lv.dim;
     let moving = with_world(|w| w.dims[dim].chutes.get(&pos).copied()).flatten();
     let position = moving.unwrap_or(0.5);
-    let smart = block == Block::SmartChute;
-    let window = !smart && chute_shape(lv, pos) == Some(create_engine::chute::Shape::Window);
+    // A quiet chute has no window: its shape changing would have changed its block.
+    let quiet = QUIET.with_borrow(|q| q.contains(&(dim, pos)));
+    let window =
+        !smart && !quiet && chute_shape(lv, pos) == Some(create_engine::chute::Shape::Window);
     // Below a plain chute's middle a stack shows while fans pull it up from below, which only
     // happens with no fan under the chute: nothing pushes it down then, so it rises.
     let may_show = window
@@ -673,6 +674,9 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
         } else {
             position <= 0.5 && motion.is_none_or(|m| m > 0.0)
         };
+    if quiet && !may_show {
+        return;
+    }
     let stack = if may_show { chute_stack(lv, pos) } else { None };
     let pull = if smart || window || stack.is_none() {
         0.0
@@ -680,7 +684,7 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
         bottom_pull(lv, pos)
     };
     let stack = stack.filter(|_| create_engine::chute::shows_item(smart, window, pull, position));
-    if !window && stack.is_none() && QUIET.with_borrow(|q| q.contains(&(dim, pos))) {
+    if quiet && stack.is_none() {
         return;
     }
     let Some(e) = lv.host.block_entity(lv.level, pos) else {
