@@ -114,7 +114,7 @@ pub(crate) mod carried;
 pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
-mod footing;
+pub mod footing;
 pub(crate) mod interface;
 mod landed_on;
 pub(super) mod lifts;

@@ -8,7 +8,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::glue::contraptions::{actors, colliders, contacts};
+use crate::glue::contraptions::{actors, colliders, contacts, footing};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use create_engine::actors::Carried;
@@ -259,18 +259,22 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             if touching.contains(&e.id())
                 || !(on_ground || grounded.contains(&e.id()))
                 || carrier.is_some_and(|c| contacts::rides(dim, c, e))
+                || footing::rides(dim, e.id())
             {
-                continue;
-            }
-            let v = e.delta_movement(host).unwrap_or_default();
-            let diff: [f64; 3] = std::array::from_fn(|i| motion[i] - v[i]);
-            let mut damage = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
-            if damage <= 0.35 {
                 continue;
             }
             let player = e
                 .kind(host)
                 .is_some_and(|k| k.name(host) == "minecraft:player");
+            let mut v = e.delta_movement(host).unwrap_or_default();
+            if player {
+                v = create_engine::trains::unpushed(v, motion);
+            }
+            let diff: [f64; 3] = std::array::from_fn(|i| motion[i] - v[i]);
+            let mut damage = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+            if damage <= 0.35 {
+                continue;
+            }
             if player
                 && let Some(p) = e.uuid(&mut *lv.host).and_then(|u| lv.host.player(u))
                 && (crate::glue::items::creative(&*lv.host, p)
@@ -377,7 +381,7 @@ mod tests {
                 world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
                 let at = |x: f64| Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0]);
                 let middle = at(21.0).to_world([0.5, 1.2, 0.5]);
-                let people = [1u128, 2].map(|uuid| {
+                let people = [1u128, 2, 4].map(|uuid| {
                     s.fake.join(uuid, 100 + uuid as u32);
                     s.standing.push((uuid, middle));
                     s.player(uuid).unwrap().entity()
@@ -385,8 +389,12 @@ mod tests {
                 s.in_reach = people.to_vec();
                 let seat = s.mob(ITEM_DISPLAY, 3, Default::default());
                 s.mounted = Some((people[1], seat));
+                // The client of the first pushed them ahead of the train already.
+                s.velocity = [1.0, 0.0, 0.0];
                 with_test_world(world, || {
                     let mut lv = s.level();
+                    // Their client has them on the train still.
+                    footing::rode(lv.dim, people[2].id());
                     run_over(&mut lv, id, 0, &at(20.0));
                     run_over(&mut lv, id, 0, &at(21.0));
                 });

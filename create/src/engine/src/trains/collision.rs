@@ -6,6 +6,17 @@ use super::geometry::{distance, length, sub, unit};
 use super::railway::Railway;
 use crate::bezier::Vec3;
 
+/// What a player did themselves of `went`, the move their client told of: a client pushes its player out
+/// of a carriage, so along with it, before the server finds them in its way.
+pub fn unpushed(went: Vec3, carriage: Vec3) -> Vec3 {
+    let own: Vec3 = std::array::from_fn(|i| went[i] - carriage[i]);
+    if length(own) < length(went) {
+        own
+    } else {
+        went
+    }
+}
+
 /// `ContraptionCollider.handleDamageFromTrain`'s ending: the motion of an entity a carriage runs
 /// over. `entity` is its motion, `carriage` the carriage's, `damage` the damage done (the length
 /// of the difference of the two, doubled for a monster): the entity's motion, plus the carriage's
@@ -216,6 +227,15 @@ mod tests {
         // The entity's own motion and the difference are in it: (0, .5, 0) + (0, .5, 2) + (0, -.5, .5).
         let moving = super::run_over_motion([0.0, 0.5, 0.0], [0.0, 0.0, 0.5], 0.5);
         assert_eq!(moving, [0.0, 0.5, 2.5]);
+    }
+
+    #[test]
+    fn who_a_client_pushed_ahead_of_a_carriage_did_not_move_themselves() {
+        let carriage = [0.8, 0.0, 0.0];
+        assert_eq!(super::unpushed(carriage, carriage), [0.0; 3]);
+        for own in [[0.0; 3], [0.2, 0.0, 0.0], [-0.2, 0.0, 0.1]] {
+            assert_eq!(super::unpushed(own, carriage), own);
+        }
     }
 
     #[test]

@@ -38,7 +38,8 @@ API, and remove it once the API has it and the port uses it.
   `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
   A player on a moving structure floats to the server as well. They are not kicked, because a dedicated server puts a
   small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
-  structure up to half a second late; Create zeroes `aboveGroundTickCount`
+  structure up to half a second late and, once they ride it, for 2 seconds in which it hears nothing of them; Create
+  zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
   Someone riding a horse that stands on a moving structure is kicked after 4 seconds ("kicked for floating a vehicle
   too long"), as a collider under the vehicle doesn't stop that count, and someone in a boat on a train. A boat on a
@@ -46,6 +47,12 @@ API, and remove it once the API has it and the port uses it.
   `aboveGroundVehicleTickCount` with the player's motion packet
   ([`ClientMotionPacket.java:36`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/sync/ClientMotionPacket.java#L36)).
   sunrise-org/sunrise#5073.
+- **Taking a player's moves on a structure for what they are** (`ServerGamePacketListenerImpl`'s "moved too quickly"
+  check): after a connection stalls for over half a second, a train's passenger on foot has gone further than a server
+  takes in one tick. It refuses the moves and puts the player back where it last had them, off the train. Nothing tells
+  of the refusal and nothing allows more. So the client notes the places it told the server of, knows by one of them
+  that it was put back, and goes to the train again by at most 9 blocks a tick (`contact::Trail`). The server only adds a
+  line to its log. An event before the check, with the allowance to set, would close this.
 - **Moving a vehicle on the server without its velocity going back to the player who steers it**: the server takes the
   velocity of a ridden boat or mount from its client's moves, measured from where a structure has carried it to by then,
   and sends it to that client, which takes it up. On a moving structure that is the fall the client had just stopped, and
