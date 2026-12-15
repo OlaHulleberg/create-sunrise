@@ -2440,6 +2440,11 @@ pub(crate) fn return_refused_cargo(
                     data.deployer = Some(dp);
                 }
             }
+            if data.block == Some(Block::HosePulley)
+                && lv.create_block(p) == Some(Block::HosePulley)
+            {
+                with_world(|w| w.stand_hose(dim, p));
+            }
             if data.block == Some(Block::Belt)
                 && let Some(engine) = data.engine.as_mut()
             {

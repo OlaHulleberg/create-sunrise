@@ -299,6 +299,30 @@ mod tests {
                             s.place(to, AIR);
                             with_world(|w| w.apply_block_change(0, to, pulley, air, false));
                         }
+
+                        // One that refuses to leave keeps working where it stands.
+                        let (at, air) = ([4, 64, 4], states::id_or_none(s.state(AIR)));
+                        let pulley = states::id_or_none(s.state(name));
+                        s.place(at, name);
+                        with_world(|w| {
+                            w.apply_block_change(0, at, air, pulley, false);
+                            w.read_hose(0, at, 2.25, tank);
+                        });
+                        let (parts, _) =
+                            actors::carry_storage(&mut s.level(), KEY, at, &[([0; 3], 0)]);
+                        assert_eq!(hose(at), None, "{name}");
+                        let refused = std::collections::HashSet::from([at]);
+                        actors::return_refused_cargo(
+                            &mut s.level(),
+                            KEY,
+                            at,
+                            &[],
+                            &parts,
+                            &refused,
+                        );
+                        assert_eq!(hose(at), Some((2.25, tank)), "{name} refused");
+                        s.place(at, AIR);
+                        with_world(|w| w.apply_block_change(0, at, pulley, air, false));
                     }
                 });
             },

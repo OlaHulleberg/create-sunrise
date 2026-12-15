@@ -5181,6 +5181,17 @@ impl CreateWorld {
         }
     }
 
+    /// The pulley at `pos` whose hose was taken stands after all: it has one again, turning as its
+    /// network does, for [`Self::read_hose`] to fill.
+    pub fn stand_hose(&mut self, dim: usize, pos: [i32; 3]) {
+        let speed = self.speed(dim, pos).unwrap_or(0.0);
+        let p = &mut self.dims[dim].plumbing;
+        p.hoses.entry(pos).or_default();
+        if speed != 0.0 {
+            p.hose_speeds.push((pos, speed));
+        }
+    }
+
     /// `CreativeFluidTankBlockEntity.read`: a placed tank's fluid at once, its tank's too when it
     /// is the controller (its shape is the world's); one not found yet takes `fluid` and `multi`
     /// when it is.
@@ -13371,6 +13382,14 @@ mod tests {
         assert!(
             speeds.iter().any(|(p, s)| *p == hose && s.abs() == 16.0),
             "{speeds:?}"
+        );
+        // Taken by a structure it then refuses to leave with: it turns on.
+        assert!(w.dims[0].plumbing.take_hose(hose).is_some());
+        w.stand_hose(0, hose);
+        assert!(w.dims[0].plumbing.hoses.contains_key(&hose));
+        assert_eq!(
+            w.dims[0].plumbing.hose_speeds.first(),
+            speeds.iter().find(|(p, _)| *p == hose)
         );
         w.block_changed(0, tank, 0, 13);
         assert_eq!(w.dims[0].plumbing.creative.get(&tank), Some(&None));
