@@ -673,8 +673,8 @@ item on arrival, not while held. Re-registering a block replaces its callback an
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `71f185be` (950 glue tests) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1681 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `395eff75` (952 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1683 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
@@ -684,10 +684,18 @@ In game, on the combined staging stack that carries this change with the rest of
 below-belt code in it is the same): the probe's cutter directly below a depot, placed by command and
 summoning two iron ingots onto the depot. The cutter is asked on arrival with `block_pos` at the cutter
 below the depot and holds the ingots; once held it converts both, exactly once, in single player and on
-a dedicated server (console only), the count unchanged from tick 60 to 320.
+a dedicated server (console only), the count unchanged from tick 60 to 320; the rigs were rerun after
+the review fix below with the same readings.
 
-Not tried in game: a machine below a belt segment (the rig is over a depot), an upper machine passing
-above a lower one, and a blocked space above the item (unit tests cover those cases).
+In the review it was played with a probe addon, in single player and on a server: a machine below a belt
+and below a depot holds, converts, removes and passes as documented; with a machine above as well the
+lower one was never asked, also when the upper one passed, for Create's press and deployer too. Breaking
+the machine or the belt while an item is held, stopping and resuming the belt, reopening the world and
+unloading the chunk lost and doubled nothing. Two item losses found then — a belt reversed while a
+machine holds an item, and one conversion returning 200 items on a belt — also happen with a machine
+above and in how a belt throws items off its end, and are not from this change.
+
+Not tried in game here: a blocked space above the item (a unit test covers it).
 `./run.sh fuzz check` wasn't run.
 
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`

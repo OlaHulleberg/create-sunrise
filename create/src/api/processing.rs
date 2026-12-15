@@ -179,7 +179,9 @@ pub fn register_belt_processing(
 }
 
 /// Registers a machine directly below a belt or depot. An upper machine takes priority,
-/// even when it passes. Re-registering the block replaces both its position and callback.
+/// even when it passes. A belt asks it only where the belt is horizontal, as Create's belt asks
+/// its machines, so one below a sloped belt is never asked. Re-registering the block replaces both
+/// its position and callback.
 pub fn register_belt_processing_below(
     block: &str,
     process: ProcessFn,

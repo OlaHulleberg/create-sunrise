@@ -514,7 +514,8 @@ processing::register_belt_processing("mymod:energiser", energise)?;
 - `pos` is the belt segment or depot. `block_pos` is the registered block two above it, or one
   below for `register_belt_processing_below`. Only one machine gets the stack per call. An upper
   machine takes priority even when it passes. Both positions respect a blocked space above the
-  item on arrival, not while held.
+  item on arrival, not while held. A belt asks its machines only where it is horizontal, as Create's
+  does, so a machine below a sloped belt is never asked.
 - `locked` is whether the item is held there being worked (`handleHeldItem`) rather than arriving
   (`handleReceivedItem`).
 - `Pass` lets it move on, `Hold` keeps it in place and `Remove` takes it away (Create's
