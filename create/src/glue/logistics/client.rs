@@ -2326,6 +2326,20 @@ fn depot_items(
 #[cfg(test)]
 mod tests {
     use super::decompose;
+
+    /// `DepotRenderer.renderItem` for an upright item: turned about the vertical to face the
+    /// camera (`atan2(diff.x, diff.z) + PI`), not turned without one.
+    #[test]
+    fn an_upright_item_turns_to_face_the_camera() {
+        use super::facing_camera;
+        let at = [0.5, 0.5, 0.5];
+        let turn = |eye: [f32; 3]| facing_camera(at, Some(eye)).rem_euclid(360.0);
+        assert!((turn([0.5, 1.0, 5.0]) - 0.0).abs() < 1e-3);
+        assert!((turn([5.0, 1.0, 0.5]) - 90.0).abs() < 1e-3);
+        assert!((turn([0.5, 1.0, -5.0]) - 180.0).abs() < 1e-3);
+        assert!((turn([-5.0, 1.0, 0.5]) - 270.0).abs() < 1e-3);
+        assert_eq!(facing_camera(at, None), 0.0);
+    }
     use create_engine::math::{Mat4, Quat, Vec3};
 
     #[test]

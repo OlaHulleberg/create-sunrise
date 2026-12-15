@@ -686,3 +686,54 @@ fn a_copied_filter_shows_the_held_one() {
         },
     );
 }
+
+/// An older version's save, or data placed with a block, shows the filter a content observer,
+/// threshold switch or creative crate keeps in it once the data is read.
+#[test]
+fn saved_filters_are_shown_once_read() {
+    use crate::platform::{Compound, Tag};
+    const OBSERVER: &str = "create:content_observer[facing=north,powered=false,target=wall]";
+    const CRATE: &str = "create:creative_crate";
+    let at = |dx| [POS[0] + dx, POS[1], POS[2]];
+    run(
+        "glue::deployer_clicks::saved_filters_are_shown_once_read",
+        &[(OBSERVER, 0), (CRATE, 0)],
+        &["minecraft:diamond"],
+        |s| {
+            let key = crate::glue::logistics::FILTER_SHOWN;
+            let diamond = Tag::String("minecraft:diamond".into());
+            let filter = Compound::from([
+                ("id".into(), diamond.clone()),
+                ("count".into(), Tag::Int(1)),
+            ]);
+            for (dx, name, block, data) in [
+                (
+                    0,
+                    OBSERVER,
+                    create_engine::Block::ContentObserver,
+                    ("Filter", Tag::Compound(filter)),
+                ),
+                (
+                    2,
+                    CRATE,
+                    create_engine::Block::CreativeCrate,
+                    ("Supply", diamond.clone()),
+                ),
+            ] {
+                place(s, at(dx), name);
+                s.fake.level.block_entity(at(dx));
+                s.entity_data.insert(at(dx), Compound::new());
+                let data = Compound::from([(data.0.into(), data.1)]);
+                crate::glue::entity_data::merged(&s.level(), at(dx), block, &data);
+            }
+            crate::glue::entity_data::load(&mut s.level(), [0, 0], false);
+            for dx in [0, 2] {
+                assert_eq!(
+                    s.entity_data[&at(dx)].get(&key.into()),
+                    Some(&diamond),
+                    "{dx}"
+                );
+            }
+        },
+    );
+}

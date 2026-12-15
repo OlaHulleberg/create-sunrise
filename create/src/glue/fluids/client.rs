@@ -410,13 +410,12 @@ fn draw_hose(event: &mut crate::glue::Submit<'_>) {
         return;
     };
     let draw = &mut *event.draw;
-    let moved = if per_tick == 0.0 {
+    let ticks = if per_tick == 0.0 {
         0.0
     } else {
-        let ticks = (draw.game_time() - at) as f32 + draw.partial();
-        per_tick * ticks.max(0.0)
+        (draw.game_time() - at) as f32 + draw.partial()
     };
-    for piece in create_engine::hose::pieces(offset + moved) {
+    for piece in create_engine::hose::moving_pieces(offset, per_tick, ticks) {
         let (name, down) = match piece {
             Piece::Magnet(d) => ("part_hose_magnet", d),
             Piece::HalfMagnet(d) => ("part_hose_half_magnet", d),

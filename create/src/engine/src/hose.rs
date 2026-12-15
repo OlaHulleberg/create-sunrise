@@ -797,6 +797,12 @@ pub fn pieces(offset: f32) -> Vec<Piece> {
     out
 }
 
+/// The pieces of a hose told to be down `offset` blocks and moving `per_tick` blocks a tick,
+/// `ticks` later (`getInterpolatedOffset`): the magnet and every piece of hose glide together.
+pub fn moving_pieces(offset: f32, per_tick: f32, ticks: f32) -> Vec<Piece> {
+    pieces(offset + per_tick * ticks.max(0.0))
+}
+
 /// The channel hoses are sent to clients on: each pulley's offset and blocks a tick it moves,
 /// or none for a pulley gone.
 pub const CHANNEL: &str = "create:hose";
@@ -1202,6 +1208,9 @@ mod tests {
                 .collect();
             assert!(ropes.last().is_some_and(|d| *d <= 1.0), "{down}: {ropes:?}");
         }
+        // Moving, the hose goes down with the magnet.
+        assert_eq!(moving_pieces(2.0, 0.25, 2.0), pieces(2.5));
+        assert_eq!(moving_pieces(2.0, 0.25, -1.0), pieces(2.0));
         let all = [([1, -2, 3], Some((2.5, 0.25))), ([4, 5, 6], None)];
         let m = encode(&all);
         assert_eq!(m.len(), 1);
