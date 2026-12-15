@@ -384,6 +384,12 @@ impl Subsystem for Kinetics {
         });
         let watched = with_world(|w| {
             if !taken {
+                let kind = |id| states::state(id).map(crate::platform::BlockState::block);
+                if flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+                    && kind(old) != kind(new)
+                {
+                    w.clear_content(dim, pos);
+                }
                 apply_change(
                     w,
                     dim,

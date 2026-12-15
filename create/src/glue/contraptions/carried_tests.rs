@@ -48,6 +48,20 @@ const CASES: &[Case] = &[
         drops: &["create:linked_controller"],
     },
     Case {
+        name: "create:item_drain",
+        fill: |_, pos| {
+            with_world(|w| {
+                let d = w.dims[0].drains.get_mut(&pos).unwrap();
+                create_engine::drain::insert(d, "create:filter", 3, Dir::North, &[]);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| Some(format!("{:?}", w.dims[0].drains.get(&pos)?.held.as_ref()?)))
+                .flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Case {
         name: "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]",
         fill: |_, pos| {
             with_world(|w| {
@@ -161,6 +175,7 @@ fn tick(s: &mut TestServer) {
     Controller.level_tick(&mut s.level());
     super::lifts::contact_names(&mut s.level());
     crate::glue::schematics::handle_events(&mut s.level(), 0);
+    crate::glue::fluids::drop_drained(&mut s.level());
 }
 
 /// The block placed at `pos` and filled; what it holds.

@@ -4,10 +4,11 @@
 //! filter (`FilteringBehaviour`), a creative fluid tank's fluid and a hose pulley's hose and tank
 //! (`Offset`, `Tank`). (A fluid tank's contents ride with its tank: `contraptions::actors`.)
 
+use super::machines::stack_of;
 use super::saved::{HOSE, hose_of, hose_to_tag};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::fluids::SmartFilter;
 use create_engine::tank::{Codes, Fluid};
@@ -102,6 +103,17 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
 /// set of bounds).
 fn held_of(c: &Compound) -> Option<(create_engine::drain::Held, i32)> {
     super::saved::held_of(c).map(|h| (h, super::saved::processing_ticks(c)))
+}
+
+/// What lay on a drain that could not go back, dropped as a broken one's (Create loses it there).
+pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+    let Some(Tag::Compound(c)) = data.get(&DRAIN_ITEM.into()) else {
+        return Vec::new();
+    };
+    held_of(c)
+        .and_then(|(h, _)| stack_of(&*lv.host, &h.item, u32::from(h.count)))
+        .into_iter()
+        .collect()
 }
 
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {

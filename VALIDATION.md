@@ -9,6 +9,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What lies on an item drain drops when it goes (branch `fix/drain-and-pick`, #1036), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after. Nine gold
+ingots lie on the drain.
+
+| The drain goes by | Before | Now |
+|---|---|---|
+| Mining in survival, TNT, `/setblock` and `/fill` with `destroy` | The drain drops, the gold is lost | Both drop, once |
+| Mining in creative | The gold is lost | The gold drops |
+| A sneaking wrench | The drain to the player, the gold lost | The gold drops |
+| Plain or `strict` `/setblock` and `/fill` | Nothing drops | Nothing drops, as a chest's, depot's or vault's contents |
+| `/clone .. move` | The copy has the gold | The same; a mechanical arm's stack no longer also drops |
+| A bearing or mechanical piston takes it | The gold rides and lands with it, then runs off where nothing stands beside, as on any drain | The same |
+| A plank or depot lands on it | The gold is lost | It drops, once |
+| It lands where bedrock stands | The drain drops, the gold is lost | Both drop (Create loses the gold) |
+
+A damaged, named and enchanted sword keeps its components. The game's piston doesn't move a drain. A drain landing on a
+drain still loses the standing one's stack; with #1029 and #1037 merged in, in single player, it dropped once there too,
+and nothing in the table or on arms landing on arms dropped twice. Of that merge only the SDK check and the mod's own
+tests were run.
+
+Broken with items on the way, by mining, `/setblock .. destroy` and `/fill .. destroy`, every item was found again, before
+and after: a belt's start, middle and end, the belt under and the brass tunnel holding a stack it was sharing out, a chute
+and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
+bottles and the depot or belt under it. Once, on the server with the fix, the diamonds a mined smart chute had dropped
+were missing from a second count of the ground a second later; the reason wasn't found, and 38 more tries on each build
+found them all. Not tried: gantries, pulleys, trains, a restart with a stack on the drain.
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
 The game runs one main-thread payload handler a frame and holds every packet behind it. At 10 fps a running train sent more

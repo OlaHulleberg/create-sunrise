@@ -234,6 +234,8 @@ pub struct Dimension {
     /// (`DepotBehaviour.destroy`).
     pub depot_incoming: HashMap<[i32; 3], Vec<crate::depot::Incoming>>,
     pub depot_drops: Vec<([i32; 3], String, u8)>,
+    /// What lay on removed item drains, to drop where they were (`ItemDrainBlock.onRemove`).
+    pub drain_drops: Vec<([i32; 3], String, u8)>,
     /// Depots whose held stack still slides.
     pub sliding: Vec<[i32; 3]>,
     block_entities: BlockEntityOrder,
@@ -2386,7 +2388,12 @@ impl CreateWorld {
                 // Replaced by another of Create's blocks (which keeps the kinetic block entity
                 // type): the drain, spout, saw, mixer or press that was there is gone, as on its
                 // removal.
-                Block::ItemDrain => d.drains.remove(&pos).is_some(),
+                Block::ItemDrain => d.drains.remove(&pos).is_some_and(|drain| {
+                    // `ItemDrainBlock.onRemove`: its stack drops.
+                    d.drain_drops
+                        .extend(drain.held.map(|h| (pos, h.item, h.count)));
+                    true
+                }),
                 Block::Spout => d.spouts.remove(&pos).is_some(),
                 Block::MechanicalMixer => d.mixers.remove(&pos).is_some(),
                 Block::MechanicalPress => d.presses.remove(&pos).is_some(),
@@ -2639,6 +2646,19 @@ impl CreateWorld {
             && new_block != Some(Block::Belt)
         {
             self.belt_removed(dim, pos, seg, belt_rpm);
+        }
+    }
+
+    /// `Clearable.tryClear` of the block entity at `pos`, as `/setblock`, `/fill` and `/clone move`
+    /// do before they replace its block: the drain's and the arm's stack
+    /// (`ItemDrainBlockEntity`, `ArmBlockEntity`), which nothing then drops.
+    pub fn clear_content(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        if let Some(drain) = d.drains.get_mut(&pos) {
+            drain.held = None;
+        }
+        if let Some(arm) = d.arms.arms.get_mut(&pos) {
+            arm.held = None;
         }
     }
 
@@ -11323,10 +11343,23 @@ mod tests {
         let mut w = CreateWorld::new(table);
         let (drain, funnel) = (2, 3);
         let pos = [0, 64, 0];
-        w.block_changed(0, pos, 0, drain);
-        assert!(w.dims[0].drains.contains_key(&pos));
-        w.block_changed(0, pos, drain, funnel);
-        assert!(!w.dims[0].drains.contains_key(&pos));
+        let gold = ("minecraft:gold_ingot".to_owned(), 9);
+        for (new, cleared) in [(funnel, false), (0, false), (funnel, true), (0, true)] {
+            w.block_changed(0, pos, 0, drain);
+            let d = w.dims[0].drains.get_mut(&pos).unwrap();
+            let side = crate::kinetics::Dir::North;
+            assert_eq!(crate::drain::insert(d, &gold.0, gold.1, side, &[]), 9);
+            if cleared {
+                w.clear_content(0, pos);
+            }
+            w.block_changed(0, pos, drain, new);
+            assert!(!w.dims[0].drains.contains_key(&pos));
+            let drops = std::mem::take(&mut w.dims[0].drain_drops);
+            let want = (!cleared).then(|| (pos, gold.0.clone(), gold.1));
+            assert_eq!(drops, Vec::from_iter(want), "{new} {cleared}");
+            w.block_changed(0, pos, new, 0);
+            assert!(w.dims[0].drain_drops.is_empty());
+        }
     }
 
     /// `p1-press-depot-start-tick`: gold ingots land on a depot under a press turned at 64 rpm

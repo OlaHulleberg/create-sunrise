@@ -393,6 +393,16 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
+/// What lay on drains that went drops where they were (`ItemDrainBlock.onRemove`).
+pub(crate) fn drop_drained(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let drops = with_world(|w| std::mem::take(&mut w.dims[dim].drain_drops)).unwrap_or_default();
+    for (pos, item, count) in drops {
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        crate::glue::logistics::items::drop_item(lv, at, [0.0; 3], &item, u32::from(count), 10);
+    }
+}
+
 /// `insert_into_drain`, or (`simulate`) what it would leave without taking any.
 pub(crate) fn insert_into_drain_sim(
     lv: &mut ServerLevel<'_>,
@@ -613,5 +623,68 @@ mod tests {
             .is_none()
         );
         assert!(legacy_drain_item(&entry(Tag::Int(1), cogwheel(), 1, belt, 0)).is_none());
+    }
+
+    /// `ItemDrainBlock.onRemove`, for Create's drain and another mod's, whatever takes its place.
+    #[test]
+    fn what_lies_on_a_drain_drops_once_when_it_goes() {
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::glue::{SUBSYSTEMS, kinetics, states};
+        use crate::platform::BlockUpdateFlags as Flags;
+        use create_engine::{Block, kinetics::Dir};
+
+        const POS: [i32; 3] = [4, 64, 4];
+        const NAMES: [&str; 2] = ["create:item_drain", "addon:item_drain"];
+        const DEPOT: &str = "create:depot";
+
+        fn write(s: &mut TestServer, is: &str, flags: Flags) {
+            let old = s.level().block(POS);
+            s.place(POS, is);
+            let new = s.level().block(POS);
+            for sub in SUBSYSTEMS {
+                sub.block_changed(0, POS, old, new, flags);
+            }
+        }
+
+        isolated_assembly(
+            "glue::fluids::machines::tests::what_lies_on_a_drain_drops_once_when_it_goes",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(NAMES[0], 0), (NAMES[1], 0), (DEPOT, 0)],
+                    &["create:filter"],
+                    |r| {
+                        kinetics::register_kinetics(r);
+                        states::add_alias(r, NAMES[1], Block::ItemDrain).unwrap();
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let mut named = s.stack_of("create:filter", 1);
+                    let name = ("minecraft:custom_name".into(), Tag::String("Bo".into()));
+                    named.set_components(Compound::from([name])).unwrap();
+                    let named = crate::glue::logistics::items::key_of(&s, &named);
+                    assert!(named.contains('#'), "{named}");
+                    let cleared = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                    for [name, other] in [NAMES, [NAMES[1], NAMES[0]]] {
+                        for (item, n) in [("create:filter", 3), (&named, 1)] {
+                            for new in [AIR, DEPOT, other] {
+                                for flags in [Flags::NEIGHBORS, cleared] {
+                                    write(&mut s, name, Flags::NEIGHBORS);
+                                    let lv = &mut s.level();
+                                    let left = insert_into_drain(lv, POS, Dir::North, item, n);
+                                    assert_eq!(left, Some(0));
+                                    write(&mut s, new, flags);
+                                    write(&mut s, AIR, Flags::NEIGHBORS);
+                                    drop_drained(&mut s.level());
+                                    drop_drained(&mut s.level());
+                                    let fell: Vec<u32> = s.dropped.drain(..).map(|d| d.1).collect();
+                                    let want = (flags != cleared).then_some(u32::from(n));
+                                    assert_eq!(fell, Vec::from_iter(want), "{name} {new} {n}");
+                                }
+                            }
+                        }
+                    }
+                });
+            },
+        );
     }
 }
