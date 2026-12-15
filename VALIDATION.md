@@ -31,8 +31,12 @@ reading a saved pulley cut it to 1500. Any save and load did that, moving or not
 Differs from Create: there a hose taken while it runs stays between two blocks after landing. Here a kinetic block's first
 speed report rounds it, as it already did when a world loads.
 
-Not run: elevators, rope pulleys and minecart contraptions (the same carry code), a bearing that tilts the hose, a pulley of a
-mod other than the probe.
+In review (single player only): rope pulley, elevator and minecart contraption, a bearing that tilts a 12-block hose, breaking the
+structure on the way, an unloaded chunk and `/clone` all kept up to 1999 mB exact. Landing on a pulley of the other kind
+(Create's on an addon's, or the reverse) still loses it (#1019).
+
+Not run in game: a pulley that the game refuses to remove when its structure starts; a unit test covers that it keeps its
+hose and fluid and turns on. Nor a pulley of a mod other than the probe.
 
 ## Items on moving elevators (branch `fix/elevator-items`, #986), in game on Dev `814d486`
 
