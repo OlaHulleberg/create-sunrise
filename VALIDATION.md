@@ -67,6 +67,41 @@ only). Not run on a dedicated server.
 
 `cargo sunrise-mod check`, fmt, clippy, 832 glue tests and 1637 engine tests pass.
 
+## Addon API: depots for `acts_as` (branch `addon-api-depot`), in game on Dev `814d486`
+
+`create::api::blocks::acts_as` takes `create:depot` (another mod's block as a subclass of `DepotBlock`), with
+`facing` and `open`. The call registers the standard nine-slot depot inventory for the addon's own block key; only
+the held slot accepts input, and the container owns `Items` (no second container). This is not a general inventory
+API, and not support for a custom ten-slot depot. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `DepotBehaviour` handles belt input and `SharedDepotBlockMethods` handles items landing on it | Both work on an alias, as on a subclass |
+| `AssemblyOperatorBlockItem.operatesOn` and `AllArmInteractionPointTypes.DepotType` check `AllBlocks.DEPOT` by identity | An arm doesn't select an alias depot, and placing an assembly operator on one doesn't move the click two blocks up, in prediction or on the server; processing above an alias depot is not disabled |
+| `DepotMountedStorage` uses a depot block entity and a separately registered mounted-storage type | Not exposed: no mounted-storage registry is added, and the port's existing slot transport remains in use on contraptions |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5b37792f` (841 glue tests; new: a depot alias takes belt input but is not an assembly operator or arm target, including rejection by an occupied depot) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, a probe mod (its depot acting as Create's, beside Create's own, both placed by command), queried state and
+block entity data, not a visual review:
+
+| Case | Single player | Dedicated server (console only, no client joined) |
+|---|---|---|
+| Two iron ingots dropped on each depot | Both hold them in slot 0 | Both hold them in slot 0 |
+| A belt feeding the depot (creative motor at 64 rpm, three segments) | The ingot rode the belt into the probe's depot, slot 0; Create's row was not rigged this way |
+| A hopper below each depot | Not tried | Both hoppers extracted the two ingots; both depots emptied |
+| A hopper above (two gold ingots), below-hopper then removed | Not tried | Both depots admitted one gold into slot 0 and left the second in the hopper |
+| Server restarted, nothing rebuilt | Not tried | Both depots kept the gold in slot 0 |
+
+Not tried in game: an arm or assembly operator click on an alias depot, a depot on a moving contraption, survival
+placement. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: hose pulleys for `acts_as` (branch `addon-api-hose`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:hose_pulley` (another mod's block as a subclass of `HosePulleyBlock`),
