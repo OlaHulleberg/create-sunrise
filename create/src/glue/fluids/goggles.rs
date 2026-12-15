@@ -26,33 +26,31 @@ fn tank_of(data: Compound) -> Option<Multi> {
     tank_in(&data)
 }
 
-/// The Create block at `pos` this client shows.
-fn block_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Block> {
-    let state = host.level(host.dimension())?.block_state(host, pos)?;
-    super::super::client_state(host, state).map(|(block, _)| block)
+/// The controller of the tank the tank block at `pos` is part of, and its tank: the corner
+/// toward negative x and z of the lowest tank whose tank reaches `pos`, at its own height
+/// rather than the lowest one under it, since a tank standing on another tank is its own
+/// (`FluidTankBlockEntity.getControllerBE`).
+pub(super) fn tank_controller(host: &dyn ClientHost, pos: [i32; 3]) -> Option<([i32; 3], Multi)> {
+    controller_of(pos, |p| data_at(host, p).and_then(tank_of))
 }
 
-/// The controller of the tank the tank block at `pos` is part of, and its tank: below the
-/// lowest block of its column, the corner toward negative x and z whose tank reaches `pos`.
-pub(super) fn tank_controller(host: &dyn ClientHost, pos: [i32; 3]) -> Option<([i32; 3], Multi)> {
-    let tank = |p: [i32; 3]| block_at(host, p) == Some(Block::FluidTank);
-    let mut bottom = pos;
-    for _ in 0..MAX_HEIGHT {
-        let below = [bottom[0], bottom[1] - 1, bottom[2]];
-        if !tank(below) {
-            break;
-        }
-        bottom = below;
-    }
-    for dx in 0..MAX_WIDTH {
-        for dz in 0..MAX_WIDTH {
-            let c = [bottom[0] - dx, bottom[1], bottom[2] - dz];
-            let Some(m) = data_at(host, c).and_then(tank_of) else {
-                continue;
-            };
-            let w = i32::from(m.width);
-            if dx < w && dz < w && pos[1] - c[1] < i32::from(m.height) {
-                return Some((c, m));
+/// The controller whose tank reaches `pos` (`tank_at` gives a controller's tank), nearest above
+/// first: the tank the block is part of, not one it stands on.
+fn controller_of(
+    pos: [i32; 3],
+    tank_at: impl Fn([i32; 3]) -> Option<Multi>,
+) -> Option<([i32; 3], Multi)> {
+    for dy in 0..MAX_HEIGHT {
+        for dx in 0..MAX_WIDTH {
+            for dz in 0..MAX_WIDTH {
+                let c = [pos[0] - dx, pos[1] - dy, pos[2] - dz];
+                let Some(m) = tank_at(c) else {
+                    continue;
+                };
+                let w = i32::from(m.width);
+                if dx < w && dz < w && dy < i32::from(m.height) {
+                    return Some((c, m));
+                }
             }
         }
     }
@@ -187,4 +185,68 @@ fn engine_lines(host: &dyn ClientHost, pos: [i32; 3]) -> Option<Vec<Vec<(String,
             (" at current speed".to_owned(), 0x55_5555),
         ],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(width: u8, height: u8) -> Multi {
+        Multi {
+            width,
+            height,
+            ..Multi::default()
+        }
+    }
+
+    /// The tank a block is in, not the one under it: a single tank on a 2x2, and the tallest
+    /// tank (32 high) with another of its width on top, which cannot join it.
+    #[test]
+    fn the_controller_is_the_tank_the_block_is_in() {
+        let mut tanks = std::collections::HashMap::new();
+        // A 2x2 tank at y 100, a single one on its north-west corner at y 101.
+        tanks.insert([30, 100, 30], one(2, 1));
+        tanks.insert([30, 101, 30], one(1, 1));
+        // A 3 wide, 2 high tank at y 100 and a 1 wide one on it at y 102.
+        tanks.insert([40, 100, 40], one(3, 2));
+        tanks.insert([40, 102, 40], one(1, 1));
+        let of = |p| tanks.get(&p).copied();
+        assert_eq!(
+            controller_of([30, 101, 30], of),
+            Some(([30, 101, 30], one(1, 1)))
+        );
+        // A block of the big tank under it, its own tank's corner.
+        assert_eq!(
+            controller_of([31, 100, 31], of),
+            Some(([30, 100, 30], one(2, 1)))
+        );
+        // The top of the 2x2 tank under the small one.
+        assert_eq!(
+            controller_of([30, 100, 30], of),
+            Some(([30, 100, 30], one(2, 1)))
+        );
+        assert_eq!(
+            controller_of([40, 102, 40], of),
+            Some(([40, 102, 40], one(1, 1)))
+        );
+        assert_eq!(
+            controller_of([42, 101, 42], of),
+            Some(([40, 100, 40], one(3, 2)))
+        );
+        // A 32 high tank with another of its width on top.
+        let mut tall = std::collections::HashMap::new();
+        tall.insert([50, 100, 50], one(1, 32));
+        tall.insert([50, 132, 50], one(1, 1));
+        let of = |p| tall.get(&p).copied();
+        assert_eq!(
+            controller_of([50, 131, 50], of),
+            Some(([50, 100, 50], one(1, 32)))
+        );
+        assert_eq!(
+            controller_of([50, 132, 50], of),
+            Some(([50, 132, 50], one(1, 1)))
+        );
+        // No controller at all.
+        assert_eq!(controller_of([0, 0, 0], of), None);
+    }
 }
