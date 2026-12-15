@@ -58,10 +58,18 @@ Each new test fails with its fix taken out: the controller scan finds nothing fo
 no analog check, `check_gantry_shaft` queues nothing, and a destroyed conveyor sends no particles. The comparator's
 orientation and the gantry's blocked start were taken from the game, not the tests.
 
-Not tried in game: a vault wider than one block with a comparator at its side, a comparator on a vault block that is
-not the controller, goggles on a tank whose controller's block entity is another mod's type, mining a conveyor and
-picking one up with the wrench (destroyed with `/setblock`), a conveyor destroyed by an explosion, more than one
-client, and a restart of the server with a comparator beside a vault.
+Played afterwards on `a287edd2`, in single player and on a dedicated server with one joined client, beside main
+`33e21e0e` where a comparison is given:
+
+| Case | Result |
+|---|---|
+| A conveyor with two chains picked up with the wrench, one mined, one blown up with TNT | Particles along each chain, sent once per chain (from a temporary log line, since removed). In survival the wrench gives 1 conveyor and 4 chains, mining 1 and 2. TNT left 7 of 8 chains; the one at the blast was destroyed |
+| A 3x3x3 vault with five comparators, three of them not at the controller | All five read 0 empty, 1 with one item, 8 half full and 15 full, follow hoppers and a funnel, and fit each part after one block is broken. The same after a restart of the server |
+| 20 hoppers filling that vault | 4.1 to 6.5 ms a tick, main 6.4 to 10.6; no comparator flickered |
+| Another mod's vault and tank | The comparators follow both; goggles show each tank's own fluid on and under Create's |
+| Goggles at the top of a 3x3x32 tank | 2,304,000 mB; 39.5 to 39.7 frames a second, as on main |
+
+Not tried in game: goggles on a tank whose controller's block entity is another mod's type, and more than one client.
 
 ## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
 
