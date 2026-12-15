@@ -2836,7 +2836,21 @@ mod carried_draw_tests {
 
     /// What a structure of `names` draws at client tick `now`, and whether it is still moving.
     fn drawn(s: &TestServer, names: &[(&str, [i32; 3])], now: i64) -> (Vec<String>, bool) {
+        drawn_with(s, names, Vec::new(), now)
+    }
+
+    /// [`drawn`], its blocks' entities holding `entities`.
+    fn drawn_with(
+        s: &TestServer,
+        names: &[(&str, [i32; 3])],
+        entities: Vec<Compound>,
+        now: i64,
+    ) -> (Vec<String>, bool) {
         let c = Compound::from([
+            (
+                "Entities".into(),
+                Tag::List(entities.into_iter().map(Tag::Compound).collect()),
+            ),
             (
                 "Blocks".into(),
                 Tag::IntArray(names.iter().flat_map(|(_, at)| *at).collect()),
@@ -2893,6 +2907,37 @@ mod carried_draw_tests {
                     let (open, moving) = at(true, false, 20);
                     assert!(open.contains(&slid(13.0 / 16.0, -1.0 / 32.0)), "{open:?}");
                     assert_eq!((panels(&open), moving), (2, false));
+                });
+            },
+        );
+    }
+    /// `PipeAttachmentModel` in the structure's model: a carried pipe's arms and rims.
+    #[test]
+    fn a_carried_pipe_draws_its_pieces() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_carried_pipe_draws_its_pieces",
+            || {
+                let up: states::tests::Props = &[("facing", &["up"])];
+                let mut states = states::tests::every_state("create:fluid_pipe", &[], &[]);
+                for part in ["connection_west", "rim_connector_east", "rim_east"] {
+                    let name = format!("create:part_pipe_{part}").leak();
+                    states.extend(states::tests::every_state(name, up, &[]));
+                }
+                let (s, world) = TestServer::with_create(&states, &[]);
+                with_test_world(world, || {
+                    use create_engine::fluids::Rim;
+                    let rim = |r| Rim::ALL.iter().position(|x| *x == r).unwrap() as i32;
+                    let mut pieces = vec![0; 7];
+                    pieces[Dir::West.index() as usize] = rim(Rim::Connection);
+                    pieces[Dir::East.index() as usize] = rim(Rim::Rim);
+                    let key = crate::glue::fluids::rims::RIMS;
+                    let data = Compound::from([(key.into(), Tag::IntArray(pieces))]);
+                    let pipe = [("create:fluid_pipe", [0; 3])];
+                    let blocks = |(lines, _): (Vec<String>, bool)| {
+                        lines.iter().filter(|l| *l == "other").count()
+                    };
+                    assert_eq!(blocks(drawn(&s, &pipe, 0)), 1);
+                    assert_eq!(blocks(drawn_with(&s, &pipe, vec![data], 0)), 4);
                 });
             },
         );
