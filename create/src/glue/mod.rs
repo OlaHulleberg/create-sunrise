@@ -244,6 +244,25 @@ pub static SUBSYSTEMS: &[&dyn Subsystem] = &[
     &debug_info::DebugInfo,
 ];
 
+/// `LevelTickEvent.Post` for level `dim` if the game doesn't tick it in this server tick.
+pub fn idle_tick(host: &mut dyn ServerHost, dim: usize) {
+    if !world::take_turn(dim) {
+        return;
+    }
+    let Some(dimension) = world::level_id(dim) else {
+        return;
+    };
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let running = world::running();
+    for s in SUBSYSTEMS {
+        if running || s.runs_frozen() {
+            s.idle_tick(&mut lv);
+        }
+    }
+}
+
 thread_local! {
     /// The columns of each level whose saved data the subsystems have been given.
     static COLUMNS: RefCell<HashSet<(usize, [i32; 2])>> = RefCell::new(HashSet::new());

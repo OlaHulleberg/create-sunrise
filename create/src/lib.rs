@@ -159,6 +159,7 @@ impl Hooks for Create {
         match event.phase {
             crate::platform::ServerTickPhase::ServerTickStart { world_running } => {
                 world::set_running(world_running);
+                world::begin_tick();
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
                 }
@@ -168,6 +169,9 @@ impl Hooks for Create {
                 glue::trains::portal::resolve(host);
                 glue::packages::riding::server_tick(host);
                 glue::packages::drop_spilled(host);
+                for dim in 0..world::with_world(|w| w.dims.len()).unwrap_or(0) {
+                    glue::idle_tick(host, dim);
+                }
             }
             _ => {}
         }
@@ -262,6 +266,14 @@ impl Hooks for Create {
         let Some(dimension) = event.level.dimension().id(&*host).map(str::to_owned) else {
             return;
         };
+        let Some(dim) = world::level_index(&dimension) else {
+            return;
+        };
+        // The overworld ticks first: what Create runs from its tick comes before this level's.
+        if dim != 0 {
+            glue::idle_tick(host, 0);
+        }
+        world::note_ticked(dim);
         let Some(mut lv) = ServerLevel::new(host, &dimension) else {
             return;
         };

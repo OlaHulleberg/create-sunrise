@@ -64,6 +64,11 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    Contraption anchors (bearings, pistons, pulleys) and cart assemblers assemble and move at their own turns there too
    (`contraptions::anchor_turn`, `carts::assembler_turn`); their actors run before the walk, as Java's entities tick
    before its block entities.
+   The game doesn't tick a level nobody is in and nothing is force-loaded in, the overworld too. What Create runs from
+   the level's own tick and not from loaded blocks (the railway, mail at stations, contraption controls, ...) then runs
+   from `Subsystem::idle_tick`: the overworld's before the first other level's tick, else at the end of the server tick.
+   So each level has one turn in every server tick (`world::take_turn`). Such a level can be read but not written: what
+   the trains change in its blocks waits for its own tick (`railway.rs`, `Changes`).
 4. **Clients.** The server writes what clients draw into block entity data (synced keys) or sends it on
    `create:net`; client hooks and block entity parts draw it.
 5. **Saving.** After all subsystem ticks, `write_entities` publishes live entity state (including

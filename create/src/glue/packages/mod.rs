@@ -497,6 +497,10 @@ impl Subsystem for Packages {
         station_ports::level_tick(lv);
     }
 
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        station_ports::idle_tick(lv);
+    }
+
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
         if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
             chunk_load(lv, own);

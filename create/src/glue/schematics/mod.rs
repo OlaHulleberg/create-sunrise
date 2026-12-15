@@ -533,6 +533,10 @@ impl Subsystem for Schematics {
         level_tick(lv);
     }
 
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        settings::answer(lv);
+    }
+
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
         if let Some(Tag::Compound(own)) = data.get(&KEY.into()) {
             chunk_load(lv, own);

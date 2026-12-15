@@ -10,12 +10,13 @@ use crate::platform::testing::{FakeHost, FakeJournal};
 use crate::platform::{
     AttachmentStore, BackendMutRef, BackendRef, BlockCapabilitySite, BlockEntityRef, BlockKey,
     BlockShapeKind, BlockSide, BlockState, BlockStateError, BlockStateRange, BlockUpdateFlags,
-    Compound, CriterionTest, EntityRef, EntitySpawn, EntityTypeKey, EntityUuid, FluidKey,
-    FluidState, Hand, Hooks, Host, Identifier, ItemKey, ItemStack, ItemStackView, LevelHost,
-    LevelReadError, LevelRef, LevelWriteError, MinecartRef, ModEntry, MoveWriteError,
-    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryName,
-    RemovalReason, ServerHost, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint,
-    TagKey, TagMembers, Tags, TransactionContext, TransactionScopeError, TriggerCriterionError,
+    Compound, CreativeModeTabs, CreativeTabReadError, CriterionTest, DimensionKey, EntityRef,
+    EntitySpawn, EntityTypeKey, EntityUuid, FluidKey, FluidState, Hand, Hooks, Host, HostSide,
+    Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
+    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NeighbourUpdate, PlayerRef,
+    PushReaction, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost,
+    ServerTickPhase, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, TagKey,
+    TagMembers, Tags, TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -331,6 +332,9 @@ pub(in crate::glue) struct TestServer {
     /// The level is parked while another is in place, as every level but the overworld is at a
     /// world save: it is not in place, and its entities' passengers and data cannot be read.
     pub(in crate::glue) parked: bool,
+    /// The Nether is there too, its blocks the one level's, and in place while that is parked.
+    pub(in crate::glue) nether: bool,
+    frozen: bool,
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
     /// The level's game time.
@@ -450,6 +454,8 @@ impl TestServer {
             not_ticking: HashSet::new(),
             refuse_persistent: false,
             parked: false,
+            nether: false,
+            frozen: false,
             unreadable: false,
             game_time: 0,
             spawned: Vec::new(),
@@ -947,6 +953,30 @@ impl TestServer {
         with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data));
     }
 
+    /// A server tick through the mod's hooks, in which the game ticks `levels` (with the Nether
+    /// there, [`Self::nether`]).
+    pub(in crate::glue) fn server_tick(&mut self, world_running: bool, levels: &[&str]) {
+        let context = crate::platform::__private::built::LifecycleContext {
+            authority: crate::platform::Authority::DedicatedServer,
+            epoch: self.fake.level.level().epoch(),
+            tick: crate::platform::TickId::new(0),
+        };
+        let context = context.into();
+        let start = ServerTickPhase::ServerTickStart { world_running };
+        (self.whole_transactions, self.parked) = (true, true);
+        self.frozen = !world_running;
+        self.game_time += 1;
+        crate::platform::dispatch_server_tick(self, &context, start);
+        for dimension in levels {
+            let level = EntitiesHost::level(self, dimension).unwrap();
+            self.parked = level.dimension() == DimensionKey::NETHER;
+            crate::platform::dispatch_level_tick_pre(HostSide::Server(self), level);
+            crate::platform::dispatch_level_tick_post(HostSide::Server(self), level);
+        }
+        let end = ServerTickPhase::ServerTickEnd { world_running };
+        crate::platform::dispatch_server_tick(self, &context, end);
+    }
+
     pub(in crate::glue) fn level(&mut self) -> ServerLevel<'_> {
         self.level_as(0, "minecraft:overworld")
     }
@@ -972,6 +1002,7 @@ crate::platform::__mod_api_impl_host_areas!(
         entities,
         block_entities,
         block_states,
+        config,
         item_entities,
         items,
         keys,
@@ -1053,6 +1084,12 @@ impl Host for TestServer {
 }
 
 /// The fake level's tags are the SDK fake's, with the blocks a test tagged.
+impl ConfigHost for TestServer {
+    fn dist(&self) -> crate::platform::Dist {
+        crate::platform::Dist::Client
+    }
+}
+
 impl TagsHost for TestServer {
     fn tags(&self) -> &dyn Tags {
         self
@@ -1153,7 +1190,14 @@ impl crate::platform::BackendMut for TestServer {}
 impl EntitiesHost for TestServer {
     /// The one fake level is the overworld.
     fn level(&self, dimension: &str) -> Option<LevelRef> {
-        (dimension == "minecraft:overworld").then(|| self.fake.level.level())
+        let level = self.fake.level.level();
+        match dimension {
+            "minecraft:overworld" => Some(level),
+            "minecraft:the_nether" if self.nether => {
+                Some(LevelRef::new(level.epoch(), DimensionKey::NETHER))
+            }
+            _ => None,
+        }
     }
 
     /// A mob or stand-in taken away no longer resolves, as a removed entity's ID does not.
@@ -1219,12 +1263,20 @@ impl PlayersServerHost for TestServer {
 }
 
 impl ConfigServerHost for TestServer {
+    fn tick_rate_is_frozen(&self) -> Option<bool> {
+        Some(self.frozen)
+    }
+
     fn world_dir(&self) -> Option<std::path::PathBuf> {
         self.world.as_ref().map(|dir| dir.path().to_owned())
     }
 }
 
 impl ServicesServerHost for TestServer {
+    fn commands(&mut self) -> &mut dyn crate::platform::Commands {
+        self.fake.commands()
+    }
+
     fn players(&self) -> &dyn crate::platform::Players {
         &self.fake.players
     }
@@ -1437,6 +1489,14 @@ impl LevelBlockUpdatesBackendMut for TestServer {
 impl ModStateHost for TestServer {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         self.fake.attachments()
+    }
+
+    /// The fake keeps no index of what holds an attachment.
+    fn attachment_query(
+        &self,
+        _: &crate::platform::AttachmentCaptureKey<'_>,
+    ) -> Result<crate::platform::AttachmentBatch, crate::platform::AttachmentError> {
+        Err(crate::platform::AttachmentError::TypeMismatch)
     }
 }
 
@@ -1679,6 +1739,13 @@ impl LevelHost for LevelView<'_> {
 }
 
 impl ItemsHost for TestServer {
+    fn creative_tabs(
+        &mut self,
+        _: crate::platform::CreativeTabPermissions,
+    ) -> Result<std::sync::Arc<CreativeModeTabs>, CreativeTabReadError> {
+        Err(CreativeTabReadError::Unavailable)
+    }
+
     fn item_key(&self, id: &Identifier) -> Option<ItemKey> {
         self.fake.item_key(id)
     }
@@ -1711,6 +1778,10 @@ impl ItemsHost for TestServer {
 
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
+    fn entity_type_keys(&self) -> Vec<EntityTypeKey> {
+        Vec::new()
+    }
+
     fn block_key(&self, id: &str) -> Option<BlockKey> {
         self.states
             .iter()
@@ -1903,14 +1974,17 @@ impl ItemsBackend for TestServer {
 /// The fake level is the one in place, unless a test parked it.
 impl LevelTickingBackend for TestServer {
     fn level_in_place(&self, level: LevelRef) -> bool {
+        if level.dimension() == DimensionKey::NETHER {
+            return self.nether && self.parked;
+        }
         !self.parked && LevelTickingBackend::level_in_place(&self.fake, level)
     }
 
     fn level_entity_ticking(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
-        Some(
+        self.level_in_place(level).then(|| {
             self.level_is_loaded(level, pos)
-                && !self.not_ticking.contains(&[pos[0] >> 4, pos[2] >> 4]),
-        )
+                && !self.not_ticking.contains(&[pos[0] >> 4, pos[2] >> 4])
+        })
     }
 }
 
@@ -1919,8 +1993,12 @@ impl LevelDimensionBackend for TestServer {
         Some((MIN_Y, HEIGHT))
     }
 
-    fn dimension_key_id(&self, key: crate::platform::DimensionKey) -> Option<&str> {
-        (key == crate::platform::DimensionKey::OVERWORLD).then_some("minecraft:overworld")
+    fn dimension_key_id(&self, key: DimensionKey) -> Option<&str> {
+        match key {
+            DimensionKey::OVERWORLD => Some("minecraft:overworld"),
+            DimensionKey::NETHER if self.nether => Some("minecraft:the_nether"),
+            _ => None,
+        }
     }
 }
 
@@ -2110,7 +2188,7 @@ impl LevelBlocksBackendMut for TestServer {
         state: BlockState,
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError> {
-        if self.unavailable.contains(&pos) {
+        if self.unavailable.contains(&pos) || !self.level_in_place(level) {
             return Err(LevelWriteError::Unavailable);
         }
         self.writes.push((pos, state, flags));

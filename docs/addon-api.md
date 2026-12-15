@@ -362,7 +362,8 @@ families.
   - the wrench on your encased pipe takes the casing off, leaving `create:fluid_pipe`;
   - copper casing on your glass pipe leaves `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`), with no sound,
     as on Create's own.
-- **Spouts and item drains:** Create provides the tank and the drain's travelling stack, not item slots. A spout
+- **Spouts and item drains (from `6.0.11-0.2.2`):** Create provides the tank and the drain's travelling stack, not item
+  slots, and draws the spout's nozzle and fluid and the drain's fluid and item, so your model leaves them out. A spout
   fills items and accepts fluid except from below. A drain empties items and offers fluid for extraction except from
   above. As in Java, an ordinary block item doesn't inherit the spout item's two-block placement helper.
 
