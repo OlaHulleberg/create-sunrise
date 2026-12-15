@@ -366,6 +366,8 @@ deployer's overflow slots; don't register another container or store other data 
   handler and renderer do. Boards of both kinds join, display links write to an addon board, addon and Create
   interfaces pair up, addon interfaces work on moving structures, and a packager refuses an addon storage interface
   as it does Create's.
+  As a subclass would, your conveyor gives back the chains that joined it: dropped when it is destroyed, to the player
+  when a sneaking wrench takes it, none in creative. Your loot table only holds the conveyor itself.
 - **Where Create asks for its own block:** outside the exceptions above, a check against Create's own block (such as
   `AllBlocks.SHAFT.has`) doesn't take yours. A casing doesn't encase a block acting as a shaft, the belt connector
   doesn't connect one, and middle-clicking an aliased horizontal gearbox picks your block rather than
