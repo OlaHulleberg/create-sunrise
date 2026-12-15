@@ -1435,6 +1435,14 @@ fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
         return c;
     }
     let mut c = d.own.clone().unwrap_or_default();
+    // Its filter in its slot, which a structure taken by an older version doesn't carry.
+    if let Some(id) = d
+        .block
+        .and_then(|b| crate::glue::logistics::saved_filter(b, &c))
+    {
+        let key = crate::glue::logistics::FILTER_SHOWN;
+        c.insert(key.into(), Tag::String(id.as_str().into()));
+    }
     // The tank as it is now, not as it was taken (`FluidTankMountedStorage.afterSync`).
     if let Some(tank) = &d.tank {
         c.extend(crate::glue::fluids::tank_data(Some(tank)));
@@ -5906,6 +5914,87 @@ mod tests {
             Some(&Tag::String("minecraft:sign".into()))
         );
         assert!(shown.get(&"front_text".into()).is_some());
+    }
+
+    /// An older version's save shows no filter in a roller's slot: it is shown as the column
+    /// with the roller loads.
+    #[test]
+    fn an_older_save_s_roller_shows_its_filter_as_its_column_loads() {
+        use crate::glue::deployer_clicks::{POS, place, run};
+        use crate::glue::trains::test_server::{ROLLER, TestServer};
+        use crate::glue::world::with_world;
+        run(
+            "glue::contraptions::actors::tests::an_older_save_s_roller_shows_its_filter_as_its_column_loads",
+            &[(ROLLER, 0)],
+            &[],
+            |s| {
+                place(s, POS, ROLLER);
+                s.fake.level.block_entity(POS);
+                s.entity_data.insert(POS, Compound::new());
+                let cobble = Some("minecraft:cobblestone".to_owned());
+                with_world(|w| w.dims[0].rollers.insert(POS, (cobble, Default::default())));
+                use crate::glue::subsystem::Subsystem as _;
+                let load = |s: &mut TestServer, chunk| {
+                    super::super::Contraptions.chunk_load(&mut s.level(), chunk, &Compound::new());
+                };
+                load(s, [1, 0]);
+                assert_eq!(s.entity_data[&POS].get(&FILTER_KEY.into()), None);
+                load(s, [0, 0]);
+                let shown = Tag::String("minecraft:cobblestone".into());
+                assert_eq!(s.entity_data[&POS].get(&FILTER_KEY.into()), Some(&shown));
+            },
+        );
+    }
+
+    const FILTER_KEY: &str = crate::glue::logistics::FILTER_SHOWN;
+
+    /// A crate, content observer or threshold switch taken by an older version carries no shown
+    /// filter: its clients are shown the one in its saved data.
+    #[test]
+    fn a_riding_block_shows_the_filter_in_its_saved_data() {
+        let key = crate::glue::logistics::FILTER_SHOWN;
+        let filter = Tag::compound([("id", Tag::String("minecraft:gold_ingot".into()))]);
+        for (block, own, shown) in [
+            (
+                Block::CreativeCrate,
+                ("Supply", Tag::String("minecraft:diamond".into())),
+                "minecraft:diamond",
+            ),
+            (
+                Block::ContentObserver,
+                ("Filter", filter.clone()),
+                "minecraft:gold_ingot",
+            ),
+            (
+                Block::StockpileSwitch,
+                ("Filter", filter),
+                "minecraft:gold_ingot",
+            ),
+        ] {
+            let d = BlockData::<crate::platform::ItemStack> {
+                block: Some(block),
+                own: Some(Compound::from([(own.0.into(), own.1)])),
+                ..BlockData::default()
+            };
+            let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+            assert_eq!(
+                data.get(&key.into()),
+                Some(&Tag::String(shown.into())),
+                "{block:?}"
+            );
+        }
+        let d = BlockData::<crate::platform::ItemStack> {
+            block: Some(Block::CreativeCrate),
+            ..BlockData::default()
+        };
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        assert_eq!(data.get(&key.into()), Some(&Tag::String("".into())));
+        let d = BlockData::<crate::platform::ItemStack> {
+            block: Some(Block::Depot),
+            ..BlockData::default()
+        };
+        let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
+        assert_eq!(data.get(&key.into()), None);
     }
 
     #[test]

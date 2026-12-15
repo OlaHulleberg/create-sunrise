@@ -619,14 +619,10 @@ pub(crate) fn show_filter(
     show_filter_id(lv, pos, &id);
 }
 
-/// Shows the filter a content observer, threshold switch or creative crate keeps in its saved
-/// `fields` (any other block's is held by the world: [`show_held_filter`]).
-pub(crate) fn show_saved_filter(
-    lv: &mut ServerLevel<'_>,
-    pos: [i32; 3],
-    block: create_engine::Block,
-    fields: &Compound,
-) {
+/// The filter a content observer, threshold switch or creative crate keeps in its saved
+/// `fields`, as it is shown (an empty id: none); None for any other block (whose filter the world
+/// holds: [`show_held_filter`]).
+pub(crate) fn saved_filter(block: create_engine::Block, fields: &Compound) -> Option<String> {
     use create_engine::Block;
     let id = match block {
         Block::CreativeCrate => fields.get(&"Supply".into()),
@@ -634,13 +630,24 @@ pub(crate) fn show_saved_filter(
             Some(Tag::Compound(c)) => c.get(&"id".into()),
             _ => None,
         },
-        _ => return,
+        _ => return None,
     };
-    let id = match id {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => Default::default(),
-    };
-    show_changed_filter(lv, pos, &id);
+    Some(match id {
+        Some(Tag::String(s)) => s.to_string_lossy().to_string(),
+        _ => String::new(),
+    })
+}
+
+/// Shows the filter the block at `pos` keeps in its saved `fields` ([`saved_filter`]).
+pub(crate) fn show_saved_filter(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: create_engine::Block,
+    fields: &Compound,
+) {
+    if let Some(id) = saved_filter(block, fields) {
+        show_changed_filter(lv, pos, &id);
+    }
 }
 
 /// Whether the world holds the filter `block` shows, not its block entity's data.
