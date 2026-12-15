@@ -121,7 +121,8 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
     });
 }
 
-/// The filter item a block that could not go back leaves (`FilteringBehaviour.destroy`).
+/// The filter item a block that could not go back leaves, as a broken one does
+/// (`FilteringBehaviour.destroy`); Create loses it there.
 pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
     let host = &*lv.host;
     data.get(&FILTER.into())

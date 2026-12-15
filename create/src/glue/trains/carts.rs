@@ -2212,22 +2212,24 @@ fn put_back(lv: &mut ServerLevel<'_>, rider: EntityRef, at: [f64; 3], mut on: On
     let mut placed = HashMap::new();
     for (p, state) in blocks {
         if written.contains(&p) {
-            placed.insert(p, state.block());
+            placed.insert(p, state);
         }
     }
     for (p, state) in dropped {
-        if let Some(item) =
-            crate::glue::contraptions::unnum(state).and_then(|s| lv.host.block_item(s.block()))
+        if let Some(item) = crate::glue::contraptions::unnum(state).and_then(|s| lv.dropped_item(s))
         {
             drops.push((p, ItemStack::of(item)));
         }
     }
     // A later write's neighbour update can replace a cell placed before it: its item drops too.
     placed.retain(|&p, expected| {
-        if lv.block_state(p).is_some_and(|s| s.block() == *expected) {
+        if lv
+            .block_state(p)
+            .is_some_and(|s| s.block() == expected.block())
+        {
             return true;
         }
-        if let Some(item) = lv.host.block_item(*expected) {
+        if let Some(item) = lv.dropped_item(*expected) {
             drops.push((p, ItemStack::of(item)));
         }
         false
@@ -4224,6 +4226,37 @@ mod tests {
                         get(&drop.stack, "id"),
                         Some(&Tag::String("minecraft:diamond".into()))
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn put_back_drops_the_loot_of_a_lost_block_that_has_no_item() {
+        isolated_assembly(
+            "glue::trains::carts::tests::put_back_drops_the_loot_of_a_lost_block_that_has_no_item",
+            || {
+                const LECTERN: &str =
+                    "create:lectern_controller[facing=north,has_book=true,powered=false]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[[0.5, 64.0, 0.5]],
+                    &[(LECTERN, 0)],
+                    register_attachments,
+                );
+                let nc = cart(&s, 0);
+                let cell = [0, 65, 0];
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.place(cell, LECTERN);
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    let rider = s.rider.expect("assembly must spawn a rider");
+                    let on = payload(&mut s, rider).expect("the contraption rides the cart");
+                    let barrel = s.state(BARREL);
+                    s.replaces.push((cell, cell, barrel));
+                    put_back(&mut s.level(), rider, nc.pos, (*on).clone());
+                    let drops = pending_drops(&mut s, rider);
+                    let ids: Vec<_> = drops.iter().map(|d| get(&d.stack, "id")).collect();
+                    assert_eq!(ids, [Some(&Tag::String("minecraft:lectern".into()))]);
                 });
             },
         );

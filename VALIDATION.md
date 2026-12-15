@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Lecterns, contacts, cannons and observers on moving structures (branch `fix/carried-settings`, #1012, #1013), in game on Dev `814d486`
+
+What the engine keeps for a block apart from its own data was left behind when a structure took it. The lectern's linked
+controller fell where it stood and was there again after landing.
+
+2026-12-15, in single player and on a dedicated server with a client: a lectern with a controller and three keys, a named
+elevator contact, a paused schematicannon with fuel and options, and a track observer with a filter, on a piston, a bearing,
+a gantry, a train and a minecart contraption. In both, the game or server was closed and opened again while all five rode.
+
+| Case | Before (no restart) | Now |
+|---|---|---|
+| Lectern | Controller dropped at the start, and an empty one in the lectern after landing | The one controller and its keys ride and land |
+| Elevator contact | Name "0", no description, door side all | As set |
+| Schematicannon | Options reset, stopped, one gunpowder used to refuel | As set, still paused |
+| Track observer | Filter dropped, none in use | Filter kept and in use |
+| Drawn while it rides | No controller, no cannon barrel | Both |
+| Bearing or cart whose blocks can't land (bedrock) | Not run | One controller, one filter and each block's item drop |
+| Bearing or piston broken, or cart killed, on the way | Not run | Everything lands, nothing drops |
+| Lectern taken while a player uses it | Not run | The player is let go; it lands unpowered and can be used again |
+
+The bedrock case found another loss: a block Create gives no item (lectern with a controller, bogey, lit blaze burner, piston
+head) dropped nothing where it couldn't land, as the game answers air for its item. The first three were seen dropping
+`minecraft:lectern`, `create:railway_casing` and `create:empty_blaze_burner` now; the piston head has a unit test only.
+
+Still lost, seen on a server: a content observer taken while lit lands lit and stays so with nothing before it, as its
+countdown doesn't ride. A millstone, press and drill start their work over, and a chute's item its way down; ones beside
+them that stayed put did not.
+
+Differs from Create: a lectern or observer that can't land drops its controller or filter too. Create drops the block alone
+there (`Block.dropResources` without its block entity) and the rest is lost.
+
+Not run in game: an addon's block that `acts_as` one of these, a contraption picked up as an item, and a block the game
+refuses to remove when its structure starts (a unit test covers that one).
+
 ## Hose pulleys on moving structures (branch `fix/carried-hose-pulley`, #995), in game on Dev `814d486`
 
 A structure took a hose pulley without its hose and tank, which the engine keeps apart from the block's own data. They now

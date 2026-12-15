@@ -848,18 +848,22 @@ impl ServerLevel<'_> {
             crate::glue::logistics::drop_skipped_segment(self, pos);
             return;
         }
-        let item = self.host.block_item(state.block()).or_else(|| {
+        if let Some(item) = self.dropped_item(state) {
+            self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);
+        }
+    }
+
+    /// The item the block of `state` drops as: its own, or what the loot of a block Create gives
+    /// no item gives.
+    pub(crate) fn dropped_item(&self, state: BlockState) -> Option<crate::platform::ItemKey> {
+        own_item(&*self.host, state).or_else(|| {
             let name = match states::aliased(state) {
                 Some(block) => format!("create:{}", block.name()),
                 None => state_name_props(&*self.host, state)?.0,
             };
             let item = create_engine::block_item::picked_or_dropped(&name)?;
             crate::glue::packages::body::item_key(&*self.host, item)
-        });
-        let Some(item) = item else {
-            return;
-        };
-        self.drop_stack(center(pos), [0.0; 3], ItemStack::of(item), 10);
+        })
     }
 
     /// An item entity at `at` with `motion` (`new ItemEntity(..)`, `setDeltaMovement`), picked
@@ -882,6 +886,12 @@ impl ServerLevel<'_> {
             .with_random(&mut *self.host, |r| r.next_float())
             .unwrap_or(0.5)
     }
+}
+
+/// The item of the block of `state`; the game answers air for a block with none (`Block.asItem`).
+fn own_item(host: &dyn Host, state: BlockState) -> Option<crate::platform::ItemKey> {
+    host.block_item(state.block())
+        .filter(|i| i.name(host) != "minecraft:air")
 }
 
 /// Whether the block of state `id` is brittle (`BlockMovementChecks.isBrittle`): it hangs on to

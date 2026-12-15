@@ -1,4 +1,4 @@
-//! The four blocks Create registers without an item (`AllBlocks` chains without `.item()`), and
+//! The five blocks Create registers without an item (`AllBlocks` chains without `.item()`), and
 //! the item each stands for: what `Block.getCloneItemStack` picks, what `Block.getDrops`' loot
 //! table drops, and what a schematicannon needs for one (`AbstractBogeyBlock.getRequiredItems`).
 
@@ -6,6 +6,7 @@
 pub fn picked_or_dropped(block: &str) -> Option<&'static str> {
     Some(match block {
         "create:large_bogey" | "create:small_bogey" => "create:railway_casing",
+        "create:lectern_controller" => "minecraft:lectern",
         "create:lit_blaze_burner" => "create:empty_blaze_burner",
         "create:mechanical_piston_head" => "create:piston_extension_pole",
         _ => return None,
@@ -13,8 +14,8 @@ pub fn picked_or_dropped(block: &str) -> Option<&'static str> {
 }
 
 /// The item a schematicannon needs to print the block (`ItemRequirement`): a bogey's
-/// `getRequiredItems` asks for one, the other three have no item and no requirement, so its
-/// `defaultOf` refuses them.
+/// `getRequiredItems` asks for one. The others give none here; Create's lectern controller asks
+/// for a lectern and a linked controller.
 pub fn schematic_requirement(block: &str) -> Option<&'static str> {
     match block {
         "create:large_bogey" | "create:small_bogey" => picked_or_dropped(block),
@@ -31,6 +32,7 @@ mod tests {
         for (block, item) in [
             ("create:large_bogey", "create:railway_casing"),
             ("create:small_bogey", "create:railway_casing"),
+            ("create:lectern_controller", "minecraft:lectern"),
             ("create:lit_blaze_burner", "create:empty_blaze_burner"),
             (
                 "create:mechanical_piston_head",
