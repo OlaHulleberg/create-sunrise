@@ -158,7 +158,7 @@ pub fn flush(lv: &mut ServerLevel<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::super::railway::Trains;
     use super::super::saved;
     use super::super::test_server::{TestServer, isolated_assembly};
@@ -179,7 +179,7 @@ mod tests {
     }
 
     /// A one-carriage train on a straight of track along x, running east at `speed`.
-    fn straight(speed: f64) {
+    pub(in crate::glue) fn straight(speed: f64) -> u32 {
         with_world(|w| {
             for x in -40..=40 {
                 w.railway.set_track(at(x), TrackShape::Xo);
@@ -206,11 +206,12 @@ mod tests {
                 conductors: Vec::new(),
                 block_conductors: Vec::new(),
             });
+            id
         })
-        .expect("a world");
+        .expect("a world")
     }
 
-    fn front(w: &create_engine::world::CreateWorld) -> [f64; 3] {
+    pub(in crate::glue) fn front(w: &create_engine::world::CreateWorld) -> [f64; 3] {
         let t = &w.railway.trains[0];
         t.train.points[0].at(&w.railway.net.graph)
     }

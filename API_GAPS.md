@@ -16,6 +16,11 @@ API, and remove it once the API has it and the port uses it.
 
 ## Entities and movement
 
+- **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and
+  `visit_passengers` answer nothing, an item display's handle doesn't resolve and `EntityRef::discard` returns false for
+  a mob (tried on Dev `814d486`). `Carriage.removeAndSaveEntity` takes a mob off a carriage that leaves such a level, as
+  it is. The port sends on the data the seat last read, up to a second old, and the mob left behind stands there until
+  its level ticks again and it is removed; neither is ever saved or seen. Asked in sunrise-org/sunrise#8346.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from

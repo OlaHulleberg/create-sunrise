@@ -21,7 +21,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::network::Place;
-use create_engine::trains::Event;
+use create_engine::trains::{Crash, Event, SignalState};
 use std::cell::RefCell;
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
@@ -44,6 +44,31 @@ thread_local! {
     /// a level it entered the whole train.
     static SENT: RefCell<std::collections::HashMap<u32, Vec<usize>>> =
         RefCell::new(std::collections::HashMap::new());
+    static CHANGES: RefCell<Changes> = RefCell::default();
+}
+
+/// What the railway's tick changed in the levels' blocks, until each level's own tick writes it:
+/// only the level the game ticks can be written. The last change of a block stands.
+#[derive(Default)]
+struct Changes {
+    observers: Vec<(Place, bool)>,
+    lights: Vec<(Place, Option<SignalState>)>,
+    signal_types: Vec<Place>,
+    /// Of this tick only.
+    crashes: Vec<Crash>,
+}
+
+fn keep_last<T: Copy>(kept: &mut Vec<T>, new: Vec<T>, place: impl Fn(&T) -> Place) {
+    for n in new {
+        kept.retain(|k| place(k) != place(&n));
+        kept.push(n);
+    }
+}
+
+fn take_here<T: Copy>(all: &mut Vec<T>, here: impl Fn(&T) -> bool) -> Vec<T> {
+    let mine = all.iter().copied().filter(&here).collect();
+    all.retain(|t| !here(t));
+    mine
 }
 
 impl Subsystem for Trains {
@@ -97,6 +122,7 @@ impl Subsystem for Trains {
         super::actors::forget();
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
+        CHANGES.take();
     }
 
     fn wrench_used(
@@ -280,20 +306,14 @@ impl Subsystem for Trains {
         riding::chunk_left_ticking(lv, chunk);
     }
 
+    fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
+        run_trains(lv);
+        riding::idle_tick(lv);
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        let loaded = railway_data::open(lv);
-        let removed =
-            with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();
-        super::station_map::stations_removed(lv, &removed);
-        // A player who joined before the first overworld tick was sent an empty table and no
-        // trains; tell everyone what the load put back.
-        if loaded {
-            super::station_map::broadcast(lv);
-            send_all_trains(lv);
-        }
-        // The controls drive before the trains move; their HUD hears of the move after.
-        super::controls::before_trains(lv);
-        tick_trains(lv);
+        run_trains(lv);
+        apply_changes(lv);
         super::actors::tick(lv);
         super::cargo::tick_interfaces(lv);
         super::carriage_draw::tick(lv);
@@ -697,6 +717,23 @@ pub fn railway_ready() {
     }
 }
 
+/// `ControlsServerHandler.tick`, then `GlobalRailwayManager.tick`.
+fn run_trains(lv: &mut ServerLevel<'_>) {
+    let loaded = railway_data::open(lv);
+    let removed =
+        with_world(|w| std::mem::take(&mut w.railway.removed_stations)).unwrap_or_default();
+    super::station_map::stations_removed(lv, &removed);
+    // A player who joined before the first overworld tick was sent an empty table and no
+    // trains; tell everyone what the load put back.
+    if loaded {
+        super::station_map::broadcast(lv);
+        send_all_trains(lv);
+    }
+    // The controls drive before the trains move; their HUD hears of the move after.
+    super::controls::before_trains(lv);
+    tick_trains(lv);
+}
+
 /// The trains and signals: nothing without trains unless track or a signal changed; the graph
 /// is built again first if track changed. Clients are told of a train as it needs
 /// (`TrainOnTrack::due`); trains found on the graph again (loaded) are sent whole; signal
@@ -729,7 +766,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             powered.insert(p);
         }
     }
-    let seated = riding::passengers();
+    let seated = riding::passengers(&*lv.host);
     super::conductor::refresh(lv.host);
     let levels = with_world(|w| w.dims.len()).unwrap_or(0);
     let mut probes = Vec::new();
@@ -764,12 +801,12 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         w.railway.tick(&mut events);
         // A station's comparators read `trainPresent`.
         for p in w.railway.present_changes() {
-            w.dims[p.dim].analog_checks.push(p.pos);
+            check_analog(w, p);
         }
         crashes = std::mem::take(&mut w.railway.crashes);
         let lights = std::mem::take(&mut w.railway.lights_changed);
         for (p, _) in lights.iter().filter(|l| l.1.is_some()) {
-            w.dims[p.dim].analog_checks.push(p.pos);
+            check_analog(w, *p);
         }
         observed.append(&mut w.railway.observer_changes);
         signal_types = std::mem::take(&mut w.railway.signal_types_changed);
@@ -822,17 +859,18 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     .unwrap_or_default();
     events.clear();
     EVENTS.set(events);
-    if observed.is_empty()
-        && fresh.is_empty()
-        && due.is_empty()
-        && left.is_empty()
-        && lights.is_empty()
-        && crashes.is_empty()
-        && signal_types.is_empty()
-    {
+    for c in &crashes {
+        award_crash(lv.host, c);
+    }
+    CHANGES.with_borrow_mut(|c| {
+        keep_last(&mut c.observers, observed, |o| o.0);
+        keep_last(&mut c.lights, lights, |l| l.0);
+        keep_last(&mut c.signal_types, signal_types, |p| *p);
+        c.crashes.clone_from(&crashes);
+    });
+    if fresh.is_empty() && due.is_empty() && left.is_empty() && crashes.is_empty() {
         return;
     }
-    // What changed is applied in the level it is in.
     for dim in 0..levels {
         let Some(id) = level_id(dim) else {
             continue;
@@ -840,14 +878,6 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         let Some(mut at) = ServerLevel::new(&mut *lv.host, &id) else {
             continue;
         };
-        // `TrackObserverBlockEntity.tick`: the block's `powered` follows its observer
-        // (`setBlock(..., UPDATE_ALL)`).
-        for &(place, lit) in observed.iter().filter(|o| o.0.dim == dim) {
-            if observer_powered(at.block(place.pos)).is_some_and(|p| p != lit) {
-                let value = if lit { "true" } else { "false" };
-                at.set_property(place.pos, "powered", value, update_all());
-            }
-        }
         for (list, full) in [(&fresh, true), (&due, false)] {
             let ids: Vec<u32> = list.iter().filter(|t| t.0 == dim).map(|t| t.1).collect();
             if !ids.is_empty() {
@@ -857,19 +887,48 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         for &(_, id) in left.iter().filter(|l| l.0 == dim) {
             send_train_clear(&mut at, id);
         }
-        tracks::lights_changed(&mut at, &lights);
-        super::signal::set_types(&mut at, &signal_types);
         for c in crashes.iter().filter(|c| c.dim == dim) {
-            crashed(&mut at, c);
+            send_trains(&mut at, &c.trains, false);
         }
     }
 }
 
-/// `Train.collideWithOtherTrains` and `crash` after two trains met: a blast that breaks nothing
-/// where they met when they came together faster than 0.2 blocks a tick (`explode`, `NONE`,
-/// `min(3 × speed, 5)`); each train's seated players but its drivers get `TRAIN_CRASH`, a
-/// driver driving backwards `TRAIN_CRASH_BACKWARDS`. Their clients see them stop.
-fn crashed(lv: &mut ServerLevel<'_>, c: &create_engine::trains::Crash) {
+/// The station or signal at `p` is looked at by its comparators in its level's next tick.
+fn check_analog(w: &mut create_engine::world::CreateWorld, p: Place) {
+    let checks = &mut w.dims[p.dim].analog_checks;
+    if !checks.contains(&p.pos) {
+        checks.push(p.pos);
+    }
+}
+
+/// What the railway's ticks changed in this level's blocks since its last tick.
+fn apply_changes(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    let c = CHANGES.with_borrow_mut(|c| Changes {
+        observers: take_here(&mut c.observers, |o| o.0.dim == dim),
+        lights: take_here(&mut c.lights, |l| l.0.dim == dim),
+        signal_types: take_here(&mut c.signal_types, |p| p.dim == dim),
+        crashes: take_here(&mut c.crashes, |c| c.dim == dim),
+    });
+    // `TrackObserverBlockEntity.tick`: the block's `powered` follows its observer
+    // (`setBlock(..., UPDATE_ALL)`).
+    for (place, lit) in c.observers {
+        if observer_powered(lv.block(place.pos)).is_some_and(|p| p != lit) {
+            let value = if lit { "true" } else { "false" };
+            lv.set_property(place.pos, "powered", value, update_all());
+        }
+    }
+    tracks::lights_changed(lv, &c.lights);
+    super::signal::set_types(lv, &c.signal_types);
+    for c in &c.crashes {
+        explode(lv, c);
+    }
+}
+
+/// `Train.collideWithOtherTrains` after two trains met: a blast that breaks nothing where they
+/// met when they came together faster than 0.2 blocks a tick (`explode`, `NONE`,
+/// `min(3 × speed, 5)`).
+fn explode(lv: &mut ServerLevel<'_>, c: &Crash) {
     if c.combined_speed > 0.2 {
         let radius = (3.0 * c.combined_speed).min(5.0) as f32;
         let _ = lv.level.explode(
@@ -882,25 +941,29 @@ fn crashed(lv: &mut ServerLevel<'_>, c: &create_engine::trains::Crash) {
             crate::platform::ExplosionSettings::default(),
         );
     }
+}
+
+/// `Train.crash`: each train's seated players but its drivers get `TRAIN_CRASH`, a driver
+/// driving backwards `TRAIN_CRASH_BACKWARDS`.
+fn award_crash(host: &mut dyn ServerHost, c: &Crash) {
     for (k, &train) in c.trains.iter().enumerate() {
         let drivers = super::controls::drivers(train);
         for (_, _, rider, _) in riding::riders_of(train) {
             if drivers.contains(&rider) {
                 continue;
             }
-            if let Some(p) = lv.host.player(rider) {
-                crate::glue::advancements::award(&mut *lv.host, p, "train_crash");
+            if let Some(p) = host.player(rider) {
+                crate::glue::advancements::award(&mut *host, p, "train_crash");
             }
         }
         if c.backwards[k] {
             for d in drivers {
-                if let Some(p) = lv.host.player(d) {
-                    crate::glue::advancements::award(&mut *lv.host, p, "train_crash_backwards");
+                if let Some(p) = host.player(d) {
+                    crate::glue::advancements::award(&mut *host, p, "train_crash_backwards");
                 }
             }
         }
     }
-    send_trains(lv, &c.trains, false);
 }
 
 /// What the schedules' conditions about to be looked at read of the world (`Probes`): the
@@ -996,10 +1059,13 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                 }
                 // The station's own level (`Train.getCurrentStation` is in its dimension).
                 Condition::Unloaded => station.map_or(0, |s| {
-                    let ticking = level_id(s.dim)
-                        .and_then(|id| lv.host.level(&id))
-                        .and_then(|l| l.entity_ticking(&*lv.host, s.pos))
-                        .unwrap_or(true);
+                    let level = level_id(s.dim).and_then(|id| lv.host.level(&id));
+                    // Only the level in place tells whether it ticks a position.
+                    let ticking = level.is_some_and(|l| {
+                        l.entity_ticking(&*lv.host, s.pos).unwrap_or_else(|| {
+                            crate::glue::world::ticking(s.dim) && l.is_loaded(&*lv.host, s.pos)
+                        })
+                    });
                     i32::from(!ticking)
                 }),
                 _ => 0,
@@ -1280,6 +1346,129 @@ mod tests {
                         "any fluid, water, lava"
                     );
                     with_world(|w| w.railway.trains.clear());
+                });
+            },
+        );
+    }
+
+    const OVERWORLD: &str = "minecraft:overworld";
+    const NETHER: &str = "minecraft:the_nether";
+
+    /// `Level.tick` of the overworld runs the railway in every tick of vanilla's server; the
+    /// game leaves a level with nobody in it and nothing force-loaded out.
+    #[test]
+    fn trains_move_once_in_every_server_tick_whatever_levels_tick() {
+        use super::super::railway_data::tests::{front, straight};
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        isolated_assembly(
+            "glue::trains::railway::tests::trains_move_once_in_every_server_tick_whatever_levels_tick",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.nether = true;
+                s.unloaded.extend((-3..3).map(|x| [x, 0]));
+                with_test_world(world, || {
+                    straight(0.5);
+                    let x = || with_world(|w| front(w)[0]).unwrap();
+                    let mut move_in = |running, levels: &[&str]| {
+                        let at = x();
+                        s.server_tick(running, levels);
+                        x() - at
+                    };
+                    let first = move_in(true, &[OVERWORLD]);
+                    let mut last = move_in(true, &[OVERWORLD]);
+                    let slower = first - last;
+                    assert!(last > 0.4 && slower > 0.0, "{first}, {last}");
+                    for (running, levels) in [
+                        (true, &[OVERWORLD, NETHER][..]),
+                        (true, &[NETHER]),
+                        (true, &[NETHER]),
+                        (true, &[]),
+                        (false, &[OVERWORLD]),
+                        (false, &[NETHER]),
+                        (false, &[]),
+                        (true, &[OVERWORLD]),
+                    ] {
+                        let moved = move_in(running, levels);
+                        assert!(
+                            (moved - (last - slower)).abs() < 1e-5,
+                            "{moved} after {last}: running {running}, {levels:?}"
+                        );
+                        last = moved;
+                    }
+                });
+            },
+        );
+    }
+
+    /// The block is written in its own level's tick: only the level in place takes writes.
+    #[test]
+    fn an_observer_of_a_level_that_does_not_tick_lights_when_it_does() {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::network::Place;
+        const DARK: &str = "create:track_observer[powered=false,waterlogged=false]";
+        const LIT: &str = "create:track_observer[powered=true,waterlogged=false]";
+        isolated_assembly(
+            "glue::trains::railway::tests::an_observer_of_a_level_that_does_not_tick_lights_when_it_does",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(DARK, 0), (LIT, 1)], &[]);
+                s.nether = true;
+                let pos = [3, 64, 1];
+                s.place(pos, DARK);
+                let lit = s.state(LIT);
+                with_test_world(world, || {
+                    for (dim, idle, own) in [(0, NETHER, OVERWORLD), (1, OVERWORLD, NETHER)] {
+                        s.place(pos, DARK);
+                        with_world(|w| w.railway.observer_changes.push((Place { dim, pos }, true)));
+                        s.server_tick(true, &[idle]);
+                        assert_ne!(s.blocks[&pos], lit, "{idle} ticks");
+                        s.server_tick(true, &[own]);
+                        assert_eq!(s.blocks[&pos], lit, "{own} ticks");
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_station_of_a_level_that_does_not_tick_is_unloaded() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::network::Place;
+        use create_engine::schedule::{Condition, Entry, Schedule, State};
+        isolated_assembly(
+            "glue::trains::railway::tests::a_station_of_a_level_that_does_not_tick_is_unloaded",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.nether = true;
+                with_test_world(world, || {
+                    straight(0.0);
+                    with_world(|w| {
+                        let pos = [0, 64, 1];
+                        let t = &mut w.railway.trains[0];
+                        t.train.at_station = Some(Place { dim: 0, pos });
+                        t.schedule = Some(Schedule {
+                            entries: vec![Entry::station("A", vec![vec![Condition::Unloaded]])],
+                            cyclic: true,
+                            saved_progress: 0,
+                        });
+                        t.runtime.state = State::PostTransit;
+                        t.runtime.progress = vec![(0, 0)];
+                    });
+                    let mut unloaded = |parked| {
+                        s.parked = parked;
+                        probe_schedules(&mut s.level())[0].1.measures[0].1
+                    };
+                    crate::glue::world::begin_tick();
+                    crate::glue::world::note_ticked(0);
+                    assert_eq!(unloaded(false), 0);
+                    assert_eq!(unloaded(true), 0, "parked after its tick");
+                    crate::glue::world::begin_tick();
+                    crate::glue::world::begin_tick();
+                    assert_eq!(unloaded(true), 1, "no tick for two");
                 });
             },
         );

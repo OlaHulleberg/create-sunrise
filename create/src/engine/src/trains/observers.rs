@@ -46,6 +46,13 @@ impl Railway {
         }
     }
 
+    /// The observer's block came in, perhaps as it was before the light last changed.
+    pub fn show_observer(&mut self, pos: Place) {
+        if let Some(o) = self.observers.get(&pos) {
+            self.observer_changes.push((pos, o.lit));
+        }
+    }
+
     /// `setFilterAndNotify`: whether the observer's filter holds anything.
     pub fn set_observer_filtered(&mut self, pos: Place, filtered: bool) {
         if let Some(o) = self.observers.get_mut(&pos) {
