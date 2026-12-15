@@ -62,6 +62,26 @@ const CASES: &[Case] = &[
         drops: &["create:filter"],
     },
     Case {
+        name: "create:mechanical_arm[ceiling=false]",
+        fill: |_, pos| {
+            with_world(|w| {
+                let mut arm = create_engine::arm::Arm::new(false);
+                arm.held = Some(("create:filter".into(), 3));
+                w.dims[0].arms.read(pos, arm);
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                Some(format!(
+                    "{:?}",
+                    w.dims[0].arms.arms.get(&pos)?.held.as_ref()?
+                ))
+            })
+            .flatten()
+        },
+        drops: &["create:filter"],
+    },
+    Case {
         name: "create:elevator_contact[calling=false,facing=north,powered=false,powering=false]",
         fill: |_, pos| {
             with_world(|w| {
