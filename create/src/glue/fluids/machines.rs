@@ -366,15 +366,7 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     f64::from(pos[2]) + 0.5 + o[2] * 0.75,
                 ];
                 let motion = [o[0] / 8.0, o[1] / 8.0 + 1.0 / 8.0, o[2] / 8.0];
-                let _ = lv.level.spawn_item_with_motion(
-                    &mut *lv.host,
-                    at[0],
-                    at[1],
-                    at[2],
-                    stack,
-                    motion,
-                    10,
-                );
+                lv.drop_stack(at, motion, stack, 10);
             }
             0
         }
