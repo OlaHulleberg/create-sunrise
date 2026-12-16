@@ -214,6 +214,7 @@ already smouldering by the first read.
 
 Not run in game: a dedicated server, or with the consumer addons (Central Kitchen, Ratatouille).
 `./run.sh fuzz check` wasn't run.
+
 ## Addon API: goggles wearing predicates, items and addon goggle tooltips (branch `addon-api-goggles`)
 
 `create::api::goggles` adds what Create opens to addons for engineers' goggles:
@@ -223,16 +224,24 @@ item tooltips and rotation indicator sparks use it), and `register_goggle_toolti
 adds lines to the goggle overlay for an addon block, with `for_goggles(text, indent)` indenting them
 past the overlay's goggles icon. The callback receives the block state and properties, the block
 entity's synced client data (empty without one) and whether the local player is sneaking; returning
-`false` discards the lines and a second registration for the same block replaces the first. Malformed
-ids are refused, as are `create:` and `minecraft:` blocks for tooltips. See `docs/addon-goggles.md`.
+`false` discards its lines (a difference from Java's combined goggle/hovering early-return rule; see
+below) and a second registration for the same block replaces the first. Malformed ids are refused,
+as are `create:` and `minecraft:` blocks for tooltips. See `docs/addon-goggles.md`.
 
 Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Here |
 |---|---|
 | `GogglesItem.addIsWearingPredicate` adds to a static list (whose first entry checks `AllItems.GOGGLES` in the head slot); `GogglesItem.isWearingGoggles(player)` is true when any predicate matches. `GoggleOverlayRenderer`, `KineticStats` and `RotationIndicatorParticle` call it | `add_is_wearing_predicate` and `add_wearing_item` register custom predicates and head-slot item ids; `is_wearing_goggles(host, player)` checks Create's `create:goggles` head slot, then registered items, then predicates, and the overlay, kinetic-stats tooltip and indicator sparks all call it. Duplicate function pointers/ids are ignored, re-entrant calls from a predicate return `false`, and no registry lock is held while a predicate runs |
-| `IHaveGoggleInformation.addToGoggleTooltip(tooltip, isPlayerSneaking)` runs when goggles are worn and returns whether its lines are shown; `GoggleOverlayRenderer` skips an empty or `false` tooltip; `LangBuilder.forGoggles(tooltip, indent)` indents lines | `register_goggle_tooltip(block, callback)` runs per block id for plain addon blocks (with or without a block entity), kinetic parts and `acts_as` blocks; Create's own lines run first for kinetic parts and aliases, the callback appends `Text`, and `false` discards what it added. `for_goggles(text, indent)` prefixes four spaces plus `indent` |
+| `IHaveGoggleInformation.addToGoggleTooltip(tooltip, isPlayerSneaking)` runs when goggles are worn. `GoggleOverlayRenderer` adds a separate `goggleAddedInformation` flag and only returns early when both goggle information and hovering information are present and both said no, so a goggle-only block that adds lines and returns `false` still shows them, while a kinetic block returning `false` with hovering information hides the whole overlay. `LangBuilder.forGoggles(tooltip, indent)` indents lines | `register_goggle_tooltip(block, callback)` runs per block id for plain addon blocks (with or without a block entity), kinetic parts and `acts_as` blocks; Create's own lines run first for kinetic parts and aliases, the callback appends `Text`, and `false` discards only the callback's lines while Create's own lines and the overlay stay. `for_goggles(text, indent)` prefixes four spaces plus `indent` |
 | `IHaveGoggleInformation` also defaults `containedFluidTooltip`; `IHaveHoveringInformation`, `IHaveCustomOverlayIcon` and `IProxyHoveringInformation` are separate interfaces, and `AllItems.GOGGLES.isIn(stack)` checks stay Create's | Only goggle-gated `addToGoggleTooltip` lines, `for_goggles` and the wearing check/items are exposed. Custom wearing items/predicates do not change blocks' own `create:goggles` item checks, matching Java. Plain function-pointer callbacks; hovering lines, custom overlay icons, proxy blocks and fluid-container helpers are not included |
+
+**Difference from Java:** `false` from a tooltip callback discards only that callback's lines;
+Create's own lines for kinetic parts and aliases remain and the overlay is still drawn. Java's
+`GoggleOverlayRenderer` only returns early when goggle information and hovering information are both
+present and both returned false, so a port of a Java block that adds lines and returns `false` must
+return `true` here to keep its lines (and a kinetic block in Java returning `false` with no warning
+hides its own lines and overlay, where here Create's lines stay).
 
 | Where | Check | Result |
 |---|---|---|

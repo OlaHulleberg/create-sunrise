@@ -66,12 +66,7 @@ pub(crate) fn is_wearing_goggles(host: &dyn Host, player: PlayerRef) -> bool {
         l.with_equipment(host, EquipmentSlot::Head, |s| s.project())
             .flatten()
     });
-    if super::items::is(head.as_ref(), super::items::Item::Goggles)
-        || (super::items::key(super::items::Item::Goggles).is_none()
-            && head
-                .as_ref()
-                .is_some_and(|s| s.item().id(host) == Some("create:goggles")))
-    {
+    if super::items::is(head.as_ref(), super::items::Item::Goggles) {
         return true;
     }
     if ANY_WEARING_ITEM.load(Ordering::Relaxed)
@@ -259,6 +254,7 @@ mod tests {
             "glue::goggles::tests::custom_wearing_item_and_predicate_work_and_guard_recursion",
             || {
                 add_wearing_item("mymod:brass_goggles").unwrap();
+                add_wearing_item("create:goggles").unwrap();
                 add_is_wearing_predicate(recursive_predicate);
                 add_is_wearing_predicate(holding_compass);
 

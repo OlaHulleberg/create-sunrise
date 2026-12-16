@@ -1217,6 +1217,7 @@ mod tests {
                         })
                         .unwrap();
                         register_goggle_tooltip("mymod:custom_motor", motor_extra_tip).unwrap();
+                        add_wearing_item("create:goggles").unwrap();
                     });
                 let pos = [2, 64, 2];
                 server.with_entity(

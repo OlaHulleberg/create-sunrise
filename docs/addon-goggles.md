@@ -61,13 +61,23 @@ fn capacitor_tooltip(q: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
 register_goggle_tooltip("example:capacitor", capacitor_tooltip)?;
 ```
 
+`Charge` in this example is whatever the addon's block entity puts in its synced client update tag
+(see [Syncing update tags](addon-api.md#syncing-update-tags-synced_keys)); otherwise `q.data` has no
+`Charge` entry.
+
 - Works on plain addon blocks (with or without a block entity; `q.data` is empty without one),
   kinetic parts registered with `kinetics::register_part`, and blocks registered with
   `blocks::acts_as`.
 - For kinetic parts and `acts_as` blocks, Create's own goggle lines appear first and your callback
   appends its lines afterwards.
-- Returning `false` discards any lines added by that call. Registering the same block id again
-  replaces the previous callback.
+- **Difference from Java:** returning `false` discards the lines added by that call, but Create's
+  own lines for kinetic parts and `acts_as` blocks stay, and the overlay still shows them. Create's
+  `GoggleOverlayRenderer` instead combines the result with hovering information and only returns
+  early when both are present and both said no: a Java block that adds lines and returns `false`
+  still shows them, and a kinetic block with hovering information returning `false` with no warning
+  hides the whole overlay. An addon port that adds lines and returns `false` in Java should return
+  `true` here to keep them.
+- Registering the same block id again replaces the previous callback.
 - Blocks in `create:` or `minecraft:` and malformed ids are refused.
 - Only goggle-gated block tooltips (`IHaveGoggleInformation.addToGoggleTooltip`), `for_goggles`, and
   wearing checks/items are included here. Non-goggle hovering tooltips

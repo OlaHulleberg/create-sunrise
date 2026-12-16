@@ -173,8 +173,15 @@ pub type GoggleTooltipFn = fn(&TooltipQuery<'_>, &mut Vec<Text>) -> bool;
 /// Works for plain addon blocks (with or without a block entity), kinetic parts registered with
 /// [`kinetics::register_part`](super::kinetics::register_part), and blocks registered with
 /// [`blocks::acts_as`](super::blocks::acts_as). For kinetic parts and `acts_as` blocks, Create's
-/// own goggle lines appear first, and `tooltip` appends its lines; if `tooltip` returns `false`,
-/// its lines are discarded.
+/// own goggle lines appear first, and `tooltip` appends its lines.
+///
+/// **Difference from Java:** returning `false` discards only the lines `tooltip` added; Create's
+/// own lines for a kinetic part or an `acts_as` block still show, and so does the overlay. In
+/// Create's `GoggleOverlayRenderer`, returning `false` is combined with hovering information and
+/// only returns early when both are present and both said no, so a Java block that adds lines and
+/// returns `false` can still show them (or, with hovering information, hide the whole overlay).
+/// An addon port that adds lines and returns `false` in Java should return `true` here to keep
+/// them.
 ///
 /// A second call for `block` replaces the first. Blocks in `create:` or `minecraft:`, or
 /// malformed ids, are refused.
