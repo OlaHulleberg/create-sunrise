@@ -36,6 +36,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
+use crate::glue::contraptions::footing;
 use crate::glue::contraptions::moving_seats::{Joined, sitting_pose};
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
@@ -635,17 +636,23 @@ fn seat_on(stand: u32) -> Option<Seat> {
 }
 
 /// A rider got off `vehicle`: if it is one of ours, it moves first to where Create lets them off
-/// (`ContraptionDismountLocation`), so the game puts them there.
+/// (`ContraptionDismountLocation`), so the game puts them there, and off the ground, where no
+/// train runs them over.
 pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32, rider: u32) {
     let Some(s) = seat_on(vehicle) else {
         return;
     };
     if let Some(rider) = host.entity(rider) {
         sitting_pose(host, rider, false);
+        let _ = rider.set_on_ground(host, false);
     }
     if let (Some(f), Some(stand)) = (frame(s.dim, s.at), host.entity(vehicle)) {
-        stand.teleport_to(host, f.dismount(s.at.local), None);
-        crate::glue::advancements::let_off(host, s.rider, f.dismount(s.at.local));
+        let at = f.dismount(s.at.local);
+        stand.teleport_to(host, at, None);
+        if host.player(s.rider).is_some() {
+            footing::let_off(s.dim, rider, at);
+        }
+        crate::glue::advancements::let_off(host, s.rider, at);
     }
     super::railway_data::mark_unsaved();
 }
@@ -1182,6 +1189,12 @@ pub(super) mod tests {
         world: &mut create_engine::world::CreateWorld,
     ) -> u32 {
         one_car_train_in(world, 0)
+    }
+
+    /// `rider` sits on the seat `at`, on `stand`.
+    pub(in crate::glue::trains) fn seated(rider: u128, at: Target, stand: EntityRef) {
+        let state = State::Seated { stand: stand.id() };
+        SEATS.with_borrow_mut(|s| s.push(waiting(state, at, rider)));
     }
 
     /// [`one_car_train`] in level `dim`.

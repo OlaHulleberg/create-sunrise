@@ -551,6 +551,14 @@ impl Afloat {
         }
     }
 
+    /// Just let off a structure's seat at `at`: they ride it until they stand on the ground.
+    pub fn let_off(at: V) -> Afloat {
+        Afloat {
+            borne: RIDES,
+            ..Afloat::at(at)
+        }
+    }
+
     /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
     /// the `ground` or not, which ends their ride: whether they may still need a footing.
     pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
@@ -2330,6 +2338,9 @@ mod tests {
         );
         assert!((0..160).all(|_| rider.stays(false, false, false) && !rider.rides()));
         assert!(!rider.stays(false, false, false), "in the air for 10");
+        let mut off = Afloat::let_off([0.0; 3]);
+        assert!(off.rides() && off.stays(false, false, false) && off.rides());
+        assert!(!off.stays(false, false, true) && !off.rides(), "let off");
         let mut hit = Afloat::at([0.0; 3]);
         assert!((0..3).all(|_| hit.stays(true, true, false) && !hit.rides()));
         assert!(!hit.stays(false, false, false));

@@ -33,6 +33,15 @@ pub fn rides(dim: usize, id: u32) -> bool {
     STANDING.with_borrow(|m| m.get(&(dim, id)).is_some_and(|on| on.afloat.rides()))
 }
 
+/// The player `id` was let off a structure's seat at `at`.
+pub fn let_off(dim: usize, id: u32, at: [f64; 3]) {
+    let afloat = Afloat::let_off(at);
+    STANDING.with_borrow_mut(|m| {
+        let footing = m.remove(&(dim, id)).and_then(|on| on.footing);
+        m.insert((dim, id), Standing { afloat, footing });
+    });
+}
+
 #[cfg(test)]
 pub fn rode(dim: usize, id: u32) {
     let mut afloat = Afloat::at([0.0; 3]);
