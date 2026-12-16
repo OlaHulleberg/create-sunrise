@@ -8,9 +8,7 @@ use super::railway::decode_state_names;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
-use create_engine::trains::{
-    BogeySize, Drawn, LocalRange, Motion, Stance, block_coord, elapsed_since,
-};
+use create_engine::trains::{BogeySize, Clock, Drawn, LocalRange, Motion, Stance, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
@@ -32,8 +30,7 @@ struct ClientTrain {
     spacing: Vec<i32>,
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
-    tick: u32,
-    elapsed: f64,
+    clock: Clock,
     /// `hasSchedule`.
     scheduled: bool,
 }
@@ -63,7 +60,7 @@ pub fn tick(host: &dyn ClientHost) {
     let stands = host.is_paused() || host.tick_rate().is_some_and(frozen);
     for t in trains().values_mut() {
         if !stands {
-            t.elapsed += 1.0;
+            t.clock.tick();
         }
         t.step();
         if !stands {
@@ -81,7 +78,7 @@ fn forward(f: &Frame) -> [f64; 3] {
 
 impl ClientTrain {
     fn step(&mut self) {
-        let elapsed = self.elapsed;
+        let elapsed = self.clock.elapsed();
         for (car, _) in self.cars_at.iter_mut().flatten() {
             car.tick(elapsed);
         }
@@ -91,8 +88,10 @@ impl ClientTrain {
     }
 
     fn take(&mut self, m: Motion) {
-        let elapsed = elapsed_since(m.tick, self.tick, self.elapsed);
-        (self.tick, self.elapsed) = (m.tick, elapsed);
+        let moving = |d: &Drawn| d.per_tick() != [0.0; 3];
+        let moves = self.cars_at.iter().flatten().any(|(d, _)| moving(d));
+        self.clock.hear(m.tick, moves);
+        let elapsed = self.clock.elapsed();
         let next = |was: Option<Drawn>, pose| match was {
             Some(mut d) => {
                 d.correct(pose, elapsed);
@@ -178,8 +177,7 @@ pub fn trains_from_server(d: &[u8]) {
             shown: Vec::new(),
             spacing: Vec::new(),
             wheels: Vec::new(),
-            tick: m.tick,
-            elapsed: 0.0,
+            clock: Clock::new(m.tick),
             scheduled: m.scheduled,
         });
         t.cars = cars;
@@ -420,8 +418,7 @@ mod tests {
             shown: Vec::new(),
             spacing: Vec::new(),
             wheels: Vec::new(),
-            tick,
-            elapsed: 0.0,
+            clock: Clock::new(tick),
         }
     }
 
@@ -503,7 +500,7 @@ mod tests {
         t.wheels[1] = [-10.0, -30.0];
         // Ten ticks on, at a block a tick, and halfway to the last.
         for _ in 0..10 {
-            t.elapsed += 1.0;
+            t.clock.tick();
             t.step();
         }
         trains().insert(id, t);
@@ -611,7 +608,7 @@ mod tests {
             ..train(100)
         };
         t.take(motion.clone());
-        t.elapsed += 1.0;
+        t.clock.tick();
         t.step();
         let up = 64.0 + 7.0 / 32.0;
         let all: Vec<Coupling> = t.couplings(0.5).collect();

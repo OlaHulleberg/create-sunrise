@@ -115,7 +115,7 @@ pub(crate) mod carried;
 pub(crate) mod chassis;
 pub mod controller;
 pub mod draw;
-mod footing;
+pub mod footing;
 pub(crate) mod interface;
 mod landed_on;
 pub(super) mod lifts;
@@ -445,6 +445,10 @@ impl Subsystem for Contraptions {
     ) -> bool {
         if channel == actors::THROW_CHANNEL {
             actors::thrown(host, data);
+            return true;
+        }
+        if channel == contacts::TELEPORT {
+            contacts::teleported();
             return true;
         }
         if channel != superglue::CHANNEL {

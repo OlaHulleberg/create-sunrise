@@ -8,7 +8,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use crate::glue::contraptions::{actors, colliders, contacts};
+use crate::glue::contraptions::{actors, colliders, contacts, footing};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use create_engine::actors::Carried;
@@ -171,7 +171,9 @@ pub fn disassembled(lv: &mut ServerLevel<'_>, train: u32) {
 /// blocks a tick (and faster than the entity, by as much) is hurt by 16 times that difference
 /// (twice for a monster; not a creative or spectating player), with a critical hit's sound, and
 /// thrown along the carriage's way and up; one it kills gives the driver `TRAIN_ROADKILL`.
-/// Hurts with Create's `run_over` damage type. One that rides the carriage is spared.
+/// Hurts with Create's `run_over` damage type. One that rides any carriage of the train is spared
+/// (`EntityContraptionInteractionMixin`'s `ContraptionGrounded`), and a player on it lately until
+/// they stand on the level's ground ([`footing::rides`]).
 fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
     let dim = lv.dim;
     let key = (dim, train, car);
@@ -180,16 +182,18 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             .unwrap_or((frame.pivot, Vec::new(), Vec::new()));
     let motion: [f64; 3] = std::array::from_fn(|i| frame.pivot[i] - last[i]);
     let speed = (motion[0] * motion[0] + motion[1] * motion[1] + motion[2] * motion[2]).sqrt();
-    let carrier = colliders::carrier(dim, colliders::Owner::Carriage(train, car));
     let mut now_touching = Vec::new();
     let mut now_grounded = Vec::new();
     if speed > 0.35 {
-        let blocks = with_world(|w| {
+        let (blocks, cars) = with_world(|w| {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
-            t.cars.get(car).cloned()
+            Some((t.cars.get(car).cloned()?, t.cars.len()))
         })
         .flatten()
         .unwrap_or_default();
+        let carriers: Vec<_> = (0..cars)
+            .filter_map(|c| colliders::carrier(dim, colliders::Owner::Carriage(train, c)))
+            .collect();
         let solid: std::collections::HashSet<[i32; 3]> = blocks.iter().map(|(o, _)| *o).collect();
         // The carriage's box in the world, from its blocks' corners.
         let mut lo = [f64::MAX; 3];
@@ -254,23 +258,31 @@ fn run_over(lv: &mut ServerLevel<'_>, train: u32, car: usize, frame: &Frame) {
             if !meets {
                 continue;
             }
-            now_touching.push(e.id());
+            if touching.contains(&e.id()) {
+                now_touching.push(e.id());
+                continue;
+            }
             // A player's is what their client last said, maybe from after the carriage met them.
-            if touching.contains(&e.id())
-                || !(on_ground || grounded.contains(&e.id()))
-                || carrier.is_some_and(|c| contacts::rides(dim, c, e))
+            // Who jumped off ahead of it is hurt as they land.
+            if !(on_ground || grounded.contains(&e.id()))
+                || carriers.iter().any(|c| contacts::rides(dim, *c, e))
+                || footing::rides(dim, e.id())
             {
                 continue;
             }
-            let v = e.delta_movement(host).unwrap_or_default();
+            now_touching.push(e.id());
+            let player = e
+                .kind(host)
+                .is_some_and(|k| k.name(host) == "minecraft:player");
+            let mut v = e.delta_movement(host).unwrap_or_default();
+            if player {
+                v = create_engine::trains::unpushed(v, motion);
+            }
             let diff: [f64; 3] = std::array::from_fn(|i| motion[i] - v[i]);
             let mut damage = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
             if damage <= 0.35 {
                 continue;
             }
-            let player = e
-                .kind(host)
-                .is_some_and(|k| k.name(host) == "minecraft:player");
             if player
                 && let Some(p) = e.uuid(&mut *lv.host).and_then(|u| lv.host.player(u))
                 && (crate::glue::items::creative(&*lv.host, p)
@@ -366,6 +378,90 @@ mod tests {
         );
     }
 
+    /// A train of four carriages at 0.8 blocks a tick in single player, and who stands at the rear
+    /// end of the second, where the third reaches: who is hurt. They rode for `ticks`, as told by
+    /// `footing` or by the carriage's contacts; they `hop` off ahead of the third at the end.
+    fn hurt_by_the_next_carriage(ticks: u32, footing: bool, hop: bool) -> bool {
+        use crate::glue::contraptions::contacts::{Placing, Shape};
+        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let id = super::super::riding::tests::one_car_train(&mut world);
+        let stone = num(s.state(STONE));
+        world.railway.trains[0].cars = vec![vec![([0, 0, 0], stone), ([0, 1, 0], stone)]; 4];
+        s.fake.join(1, 101);
+        let rider = s.player(1).unwrap().entity();
+        s.standing.push((1, [0.0; 3]));
+        s.online = vec![1];
+        s.in_reach = vec![rider];
+        with_test_world(world, || {
+            let owner = colliders::Owner::Carriage(id, 1);
+            let pose = create_engine::collider::Pose::translated([0, 0, 0].map(f64::from));
+            let carrier = colliders::Carrier::Own(colliders::CARRIAGE);
+            let none = Vec::new;
+            colliders::place(&mut s.level(), owner, carrier, pose, 0, none, |_| None);
+            let carrier = colliders::carrier(0, owner).unwrap();
+            let floor = vec![[-4.0, -0.5, -1.5, 4.0, 0.5, 1.5]];
+            let shape = Shape::new(floor, [0.0; 3], HashMap::new(), HashMap::new());
+            let shape = std::sync::Arc::new(shape);
+            let turn = [0.0, 0.0, 0.0, 1.0];
+            let at = |tick: u32| [f64::from(tick) * 0.8, 65.5, 0.5];
+            let next = |tick: u32| {
+                let [x, y, z] = at(tick);
+                Frame::new([x - 4.3, y - 0.5, z], [1.0, 0.0, 0.0], [1, 0])
+            };
+            for tick in 1..=ticks {
+                let [x, y, z] = at(tick);
+                s.standing[0].1 = [x - 3.8, y + 0.5, z];
+                // A client tells of the carriage's motion too; a mob only falls.
+                s.velocity = if footing {
+                    [0.8, 0.0, 0.0]
+                } else {
+                    [0.0, -0.08, 0.0]
+                };
+                let placing = [Placing {
+                    carrier,
+                    shape: shape.clone(),
+                    at: at(tick),
+                    rotation: turn,
+                    before: (at(tick - 1), turn),
+                    mounted: false,
+                    held: None,
+                }];
+                if footing {
+                    footing::tick(&mut s.level(), &placing);
+                } else {
+                    contacts::server_pass(&mut s.level(), &placing);
+                }
+            }
+            run_over(&mut s.level(), id, 2, &next(ticks - 1));
+            run_over(&mut s.level(), id, 2, &next(ticks));
+            if hop {
+                assert!(s.hurts.is_empty(), "still in the air");
+                footing::landed(0, rider.id());
+                s.standing[0].1[0] += 0.8;
+                run_over(&mut s.level(), id, 2, &next(ticks + 1));
+            }
+        });
+        crate::glue::Subsystem::world_closed(&colliders::Colliders);
+        forget();
+        s.hurts.iter().any(|h| h.0 == rider)
+    }
+
+    #[test]
+    fn no_carriage_runs_over_who_rides_another_in_single_player() {
+        isolated_assembly(
+            "glue::trains::actors::tests::no_carriage_runs_over_who_rides_another_in_single_player",
+            || {
+                assert!(!hurt_by_the_next_carriage(20, true, false), "rode a while");
+                assert!(!hurt_by_the_next_carriage(2, false, false), "just got on");
+                assert!(hurt_by_the_next_carriage(2, true, false), "not told of");
+                assert!(
+                    hurt_by_the_next_carriage(20, true, true),
+                    "off on the track"
+                );
+            },
+        );
+    }
+
     #[test]
     fn a_train_hurts_who_stands_in_its_way_and_not_who_rides() {
         isolated_assembly(
@@ -377,7 +473,7 @@ mod tests {
                 world.railway.trains[0].cars = vec![vec![([0, 1, 0], stone)]];
                 let at = |x: f64| Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0]);
                 let middle = at(21.0).to_world([0.5, 1.2, 0.5]);
-                let people = [1u128, 2].map(|uuid| {
+                let people = [1u128, 2, 4].map(|uuid| {
                     s.fake.join(uuid, 100 + uuid as u32);
                     s.standing.push((uuid, middle));
                     s.player(uuid).unwrap().entity()
@@ -385,8 +481,12 @@ mod tests {
                 s.in_reach = people.to_vec();
                 let seat = s.mob(ITEM_DISPLAY, 3, Default::default());
                 s.mounted = Some((people[1], seat));
+                // The client of the first pushed them ahead of the train already.
+                s.velocity = [1.0, 0.0, 0.0];
                 with_test_world(world, || {
                     let mut lv = s.level();
+                    // Their client has them on the train still.
+                    footing::rode(lv.dim, people[2].id());
                     run_over(&mut lv, id, 0, &at(20.0));
                     run_over(&mut lv, id, 0, &at(21.0));
                 });

@@ -9,6 +9,216 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Standing on a moving train (branch `fix/train-player-contact`, #1001), in game on Dev `814d486`
+
+**Every ride of the first three rounds had damage resistance on**, so they show who was lost or slipped, not who was hurt; a rider struck by their own
+train kept their health. Single player was played with one carriage only, where the next one can't strike. Health was
+watched without resistance in the fourth round, at the end of this section.
+
+A log of each client tick (train, player, floor, boats, messages) showed eight causes:
+
+- **The client's train jumped.** It kept its clock within a tick of the last message, so one that came late drew the train
+  back and the next ones forward. `trains::Clock` now runs on, and slows down only if messages stay late two ticks in a row.
+- **The server put the player back.** After a stall of over half a second their moves come in at once, the server refuses
+  them ("moved too quickly") and has them where it last heard of them, off the train. The client now takes them along
+  again, in hops of under 5 blocks a tick, and over a boat that is in the way there (`contact::Trail`; API_GAPS.md).
+- **The server's copy of a player it doesn't hear from** stayed behind: the train ran it over, or it was kicked for floating.
+  Who has stood on it for 10 ticks is now not run over until they stand on the level's own ground, or for 2 seconds after it last held
+  them (fourth round, below), and on a dedicated server has a footing for those and up to 10 while they hang in the air.
+- **Boats trailed the train on the client**, up to 4.8 blocks, and pushed the player. The server now says where on a
+  structure each boat lies that no player steers, and clients draw it there.
+- **The server held the player with the train's speed and a fall that never ended.** It sends that when they are hit: they flew
+  off, in single player through the floor. It now holds no motion sideways.
+- **Create's collider loses who stands on a fast or climbing carriage.** It takes a player along only after it has found
+  them on the carriage where that now is. From about 0.9 blocks a tick who stands near the rear end is not found there, and on
+  a slope it gives them the carriage's climb as a jump and leaves them in the air. The port's collider, translated from that
+  code, loses them at the same ticks when fed the carriage's recorded places alone. A structure that goes over 0.3 blocks
+  sideways in a tick now takes along who stood on it before the collider looks (`contact::carry`). Who jumps is still left behind.
+- **The footing came up to the player's feet on a slope** and dragged them along by blocks. It now rises only with the structure.
+  Nor does it follow a player over a boat, where it stood in their way down.
+- **Some on the track went unhurt**, 4 of 48 on earlier builds of this fix and 1 of 8 on main in single player. Their client had pushed them to the train's speed before
+  the server looked, and it hurts by the difference. The server now leaves that push out (`trains::unpushed`), as Create does.
+
+**Where the port differs from Create on purpose**: the clock (`CarriageSyncData` closes a third of the gap a tick), the way back
+after a stall, the 2 seconds, the boats' places, and that a fast structure takes a player along first, once even where two
+carriages touch them. By its code, Create has none of these.
+
+2026-12-15, a joined client on a dedicated server on one machine, flight not allowed; a proxy delayed or stopped the link
+between them. "Before" is the branch #1007 came from (`fix/train-packets`), which lacks only a gantry change of main's at `67b8f983`. Thrown
+off / legs of 100 blocks on a level, straight track, one carriage; then the slip on the train of those who stayed (mean / largest, blocks).
+
+| Case, at 30 fps unless said | Before | Now |
+|---|---|---|
+| On foot, alone | 0 / 8, 0 / 0 | 0 / 8, 0 / 0 |
+| Beside a boat | 0 / 8, 0.08 / 0.42 | 0 / 8, 0 / 0 |
+| Beside an item and a boat with a zombie that hits them | 1 / 8, 1.43 / 4.27 | 0 / 8, 0.01 / 0.03 |
+| Beside an item | Not run | 0 / 8, 0 / 0 |
+| Walking ahead and back (one tick of a key is 0.22) | 0 / 8, 0.35 / 0.64 * | 0 / 8, 0.24 / 1.08 |
+| 10 fps: alone; beside a boat | 0 / 8, 0 / 0; 0 / 8, 0.49 / 2.07 * | 0 / 8, 0 / 0; 0 / 8, 0 / 0 |
+| 10 fps: beside the boat with the zombie | 3 / 4, 1.85 / 1.85 | 0 / 8, 0.05 / 0.25 |
+| 10 fps: walking ahead and back | 0 / 8, 0 / 0 * | 0 / 8, 0.03 / 0.21 |
+| Stalls of 1 s every 4 s: alone; beside a boat | 4 / 4; 4 / 4 | 0 / 8, 0 / 0; 0 / 8, 0 / 0 |
+| Stalls of 1.6 s: alone; beside a boat | 3 / 3; 3 / 3 | 0 / 10, 0 / 0; 0 / 10, 0 / 0 |
+| 100 ms each way: alone; beside a boat | Not run; 1 / 5, 0.92 / 3.37 | 0 / 6, 0 / 0; 0 / 6, 0 / 0 |
+| Single player: alone; a boat; the boat with the zombie | Not run | 0 / 6, 0 / 0; 0 / 6, 0 / 0; 0 / 6, 0.01 / 0.03 |
+
+\* With flight allowed on the server, which only keeps it from kicking who floats.
+
+**Slope, curve, two carriages, two players.** A train of two carriages over 280 blocks with an S-curve and a slope of 5 blocks up in 24,
+and back down, up to 1.1 blocks a tick; two joined clients stand on either carriage, each at 6 random places. "Before" is main at
+`67b8f983`:
+
+| | Before | Now |
+|---|---|---|
+| Up, 30 fps | 12 / 12 (8 on the slope, 4 on the level) | 0 / 12, 0.01 / 0.01 |
+| Down, 30 fps | 5 / 12, 1.36 / 2.95 | 0 / 12, 0.04 / 0.32 |
+| Up, 10 fps | 6 / 6 (4 on the slope, 2 on the level) | 0 / 6, 0.01 / 0.01 |
+| Down, 10 fps | 0 / 6, 0.72 / 0.84 | 0 / 6, 0.01 / 0.01 |
+
+Nobody was lost on the curve. The 0.32 is one player at the front end of the second carriage going down the slope, where the first
+carriage's end touches them too.
+
+"Now" in both tables was played before the last change, the one for who is on the track. With it, again on the server at 30 fps: up 0 / 6, 0.11 /
+0.63, down 0 / 6, 0.01 / 0.02; on the level alone 0 / 4, 0 / 0, with the zombie 0 / 4, 0.01 / 0.01, walking 0 / 4, 0.32 / 0.43. The
+0.63 is one player who drifted by 0.03 to 0.05 a tick; why was not traced.
+And once more with main at `395eff75`: up 0 / 4, 0.01 / 0.01, down 0 / 4, 0.01 / 0.01, alone 0 / 4, 0 / 0, with the zombie 0 / 4, 0.01 / 0.02, walking 0 / 4, 0.16 / 0.21;
+in single player alone 0 / 6, 0 / 0, beside a boat 0 / 6, 0 / 0, with the zombie 0 / 6, 0.01 / 0.05, walking 0 / 6, 0.18 / 0.43.
+10 fps, the stalls, the delay and jumping were not played again after the last change.
+
+A walk is the same on the moving train as on a still one: in every tick of 16 walks (before the last change) the player went as far on
+the train as their own step. On the final code everything stays on an elevator at 32 and 256 rpm, a piston up and down and sideways at 64 and a bearing at 8, on the server and
+in single player: an item, a zombie, a villager, boats (empty, with a zombie, with a villager) and a player on foot.
+Only the player is up to 0.26 blocks off after the piston goes sideways, as before.
+
+Someone on foot on the track is hit, 32 of 32 on the server (before: 23 of 23) and 8 of 8 in single player (before: 7 of 8).
+
+A player who jumps on the moving train is left behind, before and now (2 of 2 each), as Create's collider takes only who touches a
+structure along (`ContraptionCollider.java:280-311`).
+
+Left: who hears nothing for over 2 seconds may still be run over. A guest in a LAN world gets no footing, as nobody is kicked there.
+
+**After a review (second round).** The numbers above for stalls are for a level, straight track. Stalls on slopes and curves still lose riders
+(#1052): the client's train runs straight on until it hears where the track went. The changes since then, each traced in game first:
+
+- **The way back could go on for ever.** A client that stood still for 2.2 s or more had told of places over 9 blocks apart, found none in
+  reach and hung in the air until the server kicked it. Its way back now has a place every few blocks, and it gives up if it isn't back
+  after 40 ticks. A rider the server takes back each time may go on.
+- **The server's count of ticks in the air ran on.** It goes by the last move it took. The player now stays where they were put for 3 ticks, on their
+  footing, before they go on; and the footing reaches as far along a level way as the server lets them go
+  (only after a silence since the third round, below).
+- **A `/tp` to where the player boarded** within 5 seconds was taken for a put-back. The server now tells the client of it first.
+- **A hit moved a rider** by the difference between their client's train and the server's: 0.45 blocks in a tick at 10 fps.
+- **Boats** are told by `#minecraft:boat` and vanilla's chest boats by type, no longer by the end of their name.
+
+2026-12-16, the same rig. "First round" is `2968910a`. Kicked or lost / rides:
+
+| Case, dedicated server, level track unless said | Main `395eff75` | First round | Now |
+|---|---|---|---|
+| Client frozen 1.0 and 1.8 s, lost | Not run | Not run | 0 / 12 |
+| Frozen 2.2 s | Not run | kicked 4 / 4 | 0 / 6 lost |
+| Frozen 2.6 s | Not run | left behind 4 / 4 | 3 / 6 left behind, none kicked |
+| Frozen 4 s | Not run | Not run | 6 / 6 left behind, none kicked |
+| `/tp` to the boarding spot after 2.5 to 4.5 s | Not run | dragged to the train 5 / 5 | left there 5 / 5 |
+| Stalls of 1 s: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, 0 |
+| 100 ms each way: alone; beside a boat | Not run | 0 / 6; 0 / 8 | 0 / 8; 0 / 8 |
+| 10 fps: alone; a boat; the boat with the zombie | Not run | 0 / 8, 0; 0 / 8, 0; 0 / 8, 0.25 at most | 0 / 8 *; 0 / 8 *; 0 / 6, 0 |
+| Slope and curve, no stalls, 30 and 10 fps | Not run | Not run | 0 / 8 and 0 / 8, 0.42 at most |
+| The same line (four carriages), stalls of 1 and 1.6 s | Not run | lost 7 / 8 (30 fps) | still lost 14 / 16, none kicked |
+| The same line, stalls of 1.2 to 4 s, half the time or more, 30 and 10 fps, kicked | 0 / 20 (30 fps only; all soon fell off) | Not run | 1 / 120 |
+| Connection dead for 4.4 s from just after a slope, kicked | 10 / 16 | Not run | 1 / 8 |
+
+Jumping: left behind 3 / 3, none kicked. Walking: 0 / 6 lost. Single player, alone and beside a boat: 0 / 6 each. Elevators, pistons and the bearing, on the server and in
+single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of `5042f4a9` (but for a type's name), except what has a \*
+and the walk, the elevators, pistons and bearing: those before the limit on the way back was last changed.
+
+While a connection stalls, a client draws another rider behind where they stand, as their moves don't arrive: at the first stall by up to 5.6
+blocks on main and 5.4 now. Just after it, for half a second, it is up
+to 21 now, as the server puts that rider back and they return; on main they are lost.
+
+Left: the last row, and the 1 in 120 is the same: the last move came in the tick after a way down, and then none for 82 ticks. The
+server counts from the last move it took, and nobody has a footing there yet.
+
+Not run: a real network, trains with more than four carriages, loops and upright curves, a Create game to compare with.
+
+**After a re-check (third round).** The footing lay up to 10 blocks ahead of every rider on a level way all the time. It stopped a player
+who stood a block lower in that line (79 to 137 put-backs a ride, none on main), and one who crossed ahead of a platform on a sideways piston.
+
+- **It now goes as far ahead as the structure went without a move of the rider's**, and stays so for 2 seconds. A fixed number of ticks doesn't
+  tell a stall from steady moves: without any stall, gaps of 1 and 2 ticks came at 10 fps and at 100 ms each way.
+- **It keeps out of the way of other players**, also as far as a stall of theirs may bring them on.
+- **It ends sooner** when the player left the structure by flying, in water or on a ladder: after 2 seconds (at once since the fourth round). By reading, it was up to 10.
+
+2026-12-16, dedicated server, main `87b8f20f` merged in. Lost or kicked / riders, unless said:
+
+| Case | Main `87b8f20f` | Now |
+|---|---|---|
+| B on the floor 2, 3.5 and 5 blocks ahead of A, who is a block higher, 2 rides each | B never put back; A off the block in 2 of the 6 | B never put back, A stays on |
+| The same with A on a single block: B stands, walks across, walks past, 2 rides each | Not run | B never put back, all stay on |
+| B walks across A's line, and past A, 2 rides each | B off the train in 1 of the 2 across | B never put back, all stay on |
+| The same with A's client frozen twice for 1.5 s, B 5 blocks ahead | A lost 2 / 2 | A back 5 / 5, up to 1.2 off; B never put back |
+| B crosses ahead of a sideways piston's platform at 64 and 16 rpm, 2 each | Walks across 4 / 4 | Walks across 4 / 4 |
+| Clients frozen 1.0 and 2.2 s | Not run | 0 / 6 and 0 / 6 |
+| Stalls of 1 s on level track: alone; beside a boat | Not run | 0 / 8; 0 / 8 |
+| 100 ms each way, alone | Not run | 0 / 8 |
+| 10 fps beside the boat with the zombie | Not run | 0 / 6 |
+| Slopes and curve, 30 fps, no stalls | Not run | 0 / 8, 0.42 off at most |
+| Hilly line, stalls of 1.2 to 4 s, kicked, 30 and 10 fps | Not run | 0 / 20 and 0 / 20; all lost, as before (#1052) |
+| Elevator at 32 and 256 rpm, piston up and down, bearing, once each | Not run | All stay |
+| Piston sideways at 64 rpm, the player | 3 / 3 stay, up to 0.26 off | 4 / 4 stay, up to 0.5 off |
+
+A's 1.2 off comes from the game's own pushing between players: 0.00 off in 5 / 5 rides with a team's `collisionRule` at `never`, and in
+4 / 4 without B.
+
+Off the train by flying, and by `/tp` into water and onto a ladder: once each, the footing was gone after 2 seconds. The code before was not played
+that way, so whether the ladder's own shape would have done is open.
+
+Left: a piston at 64 rpm that turns from up to down puts its rider back once for 4 ticks, as the re-check found. Not run in this round: single
+player, walking and jumping, the dead connection after a slope, the two players at 10 fps or with 100 ms, two clients that stall together on different heights.
+
+**After a play test (fourth round).** In single player the next carriage of their own train struck riders near the end of one: the train's speed was
+taken out of the player's (`trains::unpushed`), and who rides was only known on a dedicated server. The rule now, on every kind of server: a train
+runs over nobody who is on any of its carriages (up to 3 ticks after the last contact), nor a player who rode a structure for 10 ticks and whom it last held up to
+2 seconds ago. Standing on the level's own ground, flying, swimming or climbing ends that at once. Who is in the air isn't struck until they land. In Create
+the client spares a player whose feet are over a block of any contraption (`EntityContraptionInteractionMixin`,
+`ContraptionCollider.handleDamageFromTrain`); the 2 seconds are the port's own, for a player the server hears from late.
+
+2026-12-16, no resistance, 20 health, nothing healing between, four carriages, 30 fps: level from x 230, a curve, and slopes up and down. Standing at
+the rear, middle and front of the second and third carriage. "Before" is `ab08de66`.
+
+| Case | Before | Now: hurt / rides, health |
+|---|---|---|
+| Single player, standing, up and down | 5 / 5 struck, 3 died | 0 / 36, all 20 |
+| LAN, the host and a guest, standing | Not run | 0 / 12, all 20 |
+| Dedicated, two clients, standing | Not run | 0 / 24, all 20 |
+| Dedicated, one client, standing | Not run | 0 / 2, all 20 |
+| Walking to and fro over a gap between carriages, single player | Not run | 2 / 12, by falls: 18; none by the train |
+| The same, dedicated | Not run | 2 / 4, by falls: 19 and 18; none by the train |
+| Jumping on the spot as the train sets off, single player | Main: 8 / 12, one to 8 at the front end, the others by falls: 18 and 19 | 7 / 12, by falls: 18 and 19; none by the train |
+| The same, dedicated, two clients | Not run | 7 / 12, by falls: 18 and 19; none by the train |
+| Client frozen for 1 and 2.2 s, level, dedicated (players heal, strikes not logged) | Not run | All 12 aboard, 20 before and after |
+| Player beside a boat, with mobs aboard, 2 round trips each in single player and dedicated | Not run | Not hurt on any ride |
+| On the track, walking into the front, or put on the track straight from a ride: single player | 2 / 2 on the track | 9 / 9, all died |
+| The same, dedicated | Not run | 9 / 9, all died |
+| Jumping off the front onto the rails, single player; dedicated | Not run | 6 / 6; 6 / 6, left with 0 to 15 |
+
+A debug log of every strike tells falls from the train. Those who jump land on the carriage's higher blocks or behind it as the train gains speed, and then
+come down 4 to 5 blocks onto a deck or the track: 14 of the 14 falls, traced tick by tick. A jump at speed came down on the train again, unhurt, 3 / 3 in single player and
+3 / 3 dedicated. The walks crossed each of the three gaps, some riders stood between two carriages for several ticks, and none was struck; 6 of 12 and 1 of 4 were still aboard
+at the end, the others had walked or fallen off. Nobody walked the whole length: blocks on the carriages stop a straight walk after one gap. Eight more rides
+(four each in single player and dedicated) from the last carriage forward over a gap and then back off the rear end, and four in single player nearer the sides: none struck, three fell to 19.
+
+Riders at the front end drift going down the slopes: each top tosses them up and the end of the carriage ahead pushes them. In single player they ended 1 block off, 3 / 3;
+dedicated once 3.3; as LAN host once 6.3, on the carriage ahead. None was hurt. Two players close together slipped up to 2.9 blocks and one alone none;
+that they push each other is likely, not traced.
+
+Mobs: villager, husk and pig on the second and third carriage. None aboard was run over. Going up, the villager at the rear slid off unhurt,
+and the pig at the rear fell between the carriages onto the track and was run over, each time. On main the villagers went to 5 and 14, and the pig fell off too.
+One husk hit the player between two rides.
+
+Not played: flying, swimming or climbing off the train with this rule (a test covers standing on the ground), somebody in a seat (passengers are skipped; by reading), stalls on slopes and with LAN, a guest on another machine, a real network,
+and in this round 10 fps, 100 ms, elevators, pistons and bearings. All rides were before main's `0077c12a` was merged in,
+which touches how trains are drawn and not who is hurt; only the checks were run with it.
+
 ## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
 
 `create::api::kinetics::client::spin_phase` turns what is drawn next about an axis through the block's
