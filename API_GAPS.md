@@ -41,7 +41,7 @@ API, and remove it once the API has it and the port uses it.
   structure up to half a second late and, once they ride it, for 2 seconds in which it hears nothing of them, or 10 if
   they hang in the air where it left them. The server counts on from the last move it took, so a footing that wasn't in
   reach of that one is no help: a connection that is dead for over 4 seconds from just after a slope still gets its
-  player kicked. Create zeroes `aboveGroundTickCount`
+  player kicked. Nor does it reach far ahead where another player stands lower in that line, as it would stop them. Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
   Someone riding a horse that stands on a moving structure is kicked after 4 seconds ("kicked for floating a vehicle
   too long"), as a collider under the vehicle doesn't stop that count, and someone in a boat on a train. A boat on a

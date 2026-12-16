@@ -100,7 +100,8 @@ seconds. A guest in a LAN world gets neither the footing nor the 2 seconds.
   reach and hung in the air until the server kicked it. Its way back now has a place every few blocks, and it gives up if it isn't back
   after 40 ticks. A rider the server takes back each time may go on.
 - **The server's count of ticks in the air ran on.** It goes by the last move it took. The player now stays where they were put for 3 ticks, on their
-  footing, before they go on; and the footing reaches as far along a level way as the server lets them go.
+  footing, before they go on; and the footing reaches as far along a level way as the server lets them go
+  (only after a silence since the third round, below).
 - **A `/tp` to where the player boarded** within 5 seconds was taken for a put-back. The server now tells the client of it first.
 - **A hit moved a rider** by the difference between their client's train and the server's: 0.45 blocks in a tick at 10 fps.
 - **Boats** are told by `#minecraft:boat` and vanilla's chest boats by type, no longer by the end of their name.
@@ -123,7 +124,7 @@ seconds. A guest in a LAN world gets neither the footing nor the 2 seconds.
 | Connection dead for 4.4 s from just after a slope, kicked | 10 / 16 | Not run | 1 / 8 |
 
 Jumping: left behind 3 / 3, none kicked. Walking: 0 / 6 lost. Single player, alone and beside a boat: 0 / 6 each. Elevators, pistons and the bearing, on the server and in
-single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of this commit (but for a type's name), except what has a \*
+single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of `5042f4a9` (but for a type's name), except what has a \*
 and the walk, the elevators, pistons and bearing: those before the limit on the way back was last changed.
 
 While a connection stalls, a client draws another rider behind where they stand, as their moves don't arrive: at the first stall by up to 5.6
@@ -134,6 +135,36 @@ Left: the last row, and the 1 in 120 is the same: the last move came in the tick
 server counts from the last move it took, and nobody has a footing there yet.
 
 Not run: a real network, trains with more than four carriages, loops and upright curves, a Create game to compare with.
+
+**After a re-check (third round).** The footing lay up to 10 blocks ahead of every rider on a level way all the time. It stopped a player
+who stood a block lower in that line (79 to 137 put-backs a ride, none on main), and one who crossed ahead of a platform on a sideways piston.
+
+- **It now goes as far ahead as the structure went without a move of the rider's**, and stays so for 2 seconds. A fixed number of ticks doesn't
+  tell a stall from steady moves: without any stall, gaps of 1 and 2 ticks came at 10 fps and at 100 ms each way.
+- **It keeps out of the way of other players**, also as far as a stall of theirs may bring them on.
+- **It ends sooner** when the player left the structure by flying, in water or on a ladder: at once, no longer after up to 10 seconds.
+
+2026-12-16, dedicated server, main `87b8f20f` merged in. Lost or kicked / riders, unless said:
+
+| Case | Main `87b8f20f` | Now |
+|---|---|---|
+| B on the floor 2, 3.5 and 5 blocks ahead of A, who is a block higher, 2 rides each | B never put back | B never put back |
+| B walks across A's line, and past A, 2 rides each | B off the train in 1 of the 2 across | B never put back, all stay on |
+| The same with A's client frozen twice for 1.5 s, B 5 blocks ahead, 2 rides | A lost 2 / 2 | A back 2 / 2, B never put back |
+| B crosses ahead of a sideways piston's platform at 64 and 16 rpm, 2 each | Walks across 4 / 4 | Walks across 4 / 4 |
+| Clients frozen 1.0 and 2.2 s | Not run | 0 / 6 and 0 / 6 |
+| Stalls of 1 s on level track: alone; beside a boat | Not run | 0 / 8; 0 / 8 |
+| 100 ms each way, alone | Not run | 0 / 8 |
+| 10 fps beside the boat with the zombie | Not run | 0 / 6 |
+| Slopes and curve, 30 fps, no stalls | Not run | 0 / 8, 0.42 off at most |
+| Hilly line, stalls of 1.2 to 4 s, kicked, 30 and 10 fps | Not run | 0 / 20 and 0 / 20; all lost, as before (#1052) |
+| Elevator at 32 and 256 rpm, piston up and down, bearing, once each | Not run | All stay |
+| Piston sideways at 64 rpm, the player | 3 / 3 stay, up to 0.26 off | 4 / 4 stay, up to 0.5 off |
+
+Off the train by flying, into water and onto a ladder: once each, the footing is gone within a tick or two.
+
+Left: a piston at 64 rpm that turns from up to down puts its rider back once for 4 ticks, as the re-check found. Not run in this round: single
+player, walking and jumping, the dead connection after a slope, two clients that stall together on different heights.
 
 ## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
 
