@@ -114,21 +114,24 @@ seconds. A guest in a LAN world gets neither the footing nor the 2 seconds.
 | Frozen 2.6 s | Not run | left behind 4 / 4 | 3 / 6 left behind, none kicked |
 | Frozen 4 s | Not run | Not run | 6 / 6 left behind, none kicked |
 | `/tp` to the boarding spot after 2.5 to 4.5 s | Not run | dragged to the train 5 / 5 | left there 5 / 5 |
-| Stalls of 1 s: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, slip at most 0.36 |
-| 100 ms each way: alone; beside a boat | Not run | Not run; 0 / 8 | 0 / 8; 0 / 8 |
-| 10 fps: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, 0 |
-| Slope and curve, no stalls, 30 and 10 fps | Not run | Not run | 0 / 8 and 0 / 8, 0.48 at most |
-| The same line (four carriages), stalls of 1 and 1.6 s | Not run | lost 7 / 8 (30 fps) | still lost 15 / 16, none kicked |
-| The same line, stalls of 1.2 to 4 s, half the time or more, 30 and 10 fps, kicked | 0 / 20 (30 fps only; all soon fell off) | Not run | 0 / 40 |
-| Connection dead for 4.4 s from just after a slope, kicked | 5 / 8 | Not run | 2 / 8 |
+| Stalls of 1 s: alone; a boat; the boat with the zombie | Not run | Not run | 0 / 8 each, 0 |
+| 100 ms each way: alone; beside a boat | Not run | 0 / 6; 0 / 8 | 0 / 8; 0 / 8 |
+| 10 fps: alone; a boat; the boat with the zombie | Not run | 0 / 8, 0; 0 / 8, 0; 0 / 8, 0.25 at most | 0 / 8 *; 0 / 8 *; 0 / 6, 0 |
+| Slope and curve, no stalls, 30 and 10 fps | Not run | Not run | 0 / 8 and 0 / 8, 0.42 at most |
+| The same line (four carriages), stalls of 1 and 1.6 s | Not run | lost 7 / 8 (30 fps) | still lost 14 / 16, none kicked |
+| The same line, stalls of 1.2 to 4 s, half the time or more, 30 and 10 fps, kicked | 0 / 20 (30 fps only; all soon fell off) | Not run | 1 / 120 |
+| Connection dead for 4.4 s from just after a slope, kicked | 10 / 16 | Not run | 1 / 8 |
 
 Jumping: left behind 3 / 3, none kicked. Walking: 0 / 6 lost. Single player, alone and beside a boat: 0 / 6 each. Elevators, pistons and the bearing, on the server and in
-single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of this commit (but for a type's name).
+single player: everything stays, the player up to 0.26 off after the piston goes sideways. All on the code of this commit (but for a type's name), except what has a \*
+and the walk, the elevators, pistons and bearing: those before the limit on the way back was last changed.
 
 While a connection stalls, a client draws another rider behind where they stand, as their moves don't arrive: at the first stall by up to 5.6
-blocks on main and 5.4 now. Just after it, for half a second, it is up to 21 now, while the server puts that rider back.
+blocks on main and 5.4 now. Just after it, for half a second, it is up
+to 21 now, as the server puts that rider back and they return; on main they are lost.
 
-Left: the last row. The server counts from the last move it took, and nobody has a footing in the first ticks after a way down.
+Left: the last row, and the 1 in 120 is the same: the last move came in the tick after a way down, and then none for 82 ticks. The
+server counts from the last move it took, and nobody has a footing there yet.
 
 Not run: a real network, trains with more than four carriages, loops and upright curves, a Create game to compare with.
 
