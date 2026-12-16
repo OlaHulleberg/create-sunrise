@@ -142,13 +142,14 @@ who stood a block lower in that line (79 to 137 put-backs a ride, none on main),
 - **It now goes as far ahead as the structure went without a move of the rider's**, and stays so for 2 seconds. A fixed number of ticks doesn't
   tell a stall from steady moves: without any stall, gaps of 1 and 2 ticks came at 10 fps and at 100 ms each way.
 - **It keeps out of the way of other players**, also as far as a stall of theirs may bring them on.
-- **It ends sooner** when the player left the structure by flying, in water or on a ladder: at once, no longer after up to 10 seconds.
+- **It ends sooner** when the player left the structure by flying, in water or on a ladder: after 2 seconds. By reading, it was up to 10.
 
 2026-12-16, dedicated server, main `87b8f20f` merged in. Lost or kicked / riders, unless said:
 
 | Case | Main `87b8f20f` | Now |
 |---|---|---|
-| B on the floor 2, 3.5 and 5 blocks ahead of A, who is a block higher, 2 rides each | B never put back | B never put back |
+| B on the floor 2, 3.5 and 5 blocks ahead of A, who is a block higher, 2 rides each | B never put back; A off the block in 2 of the 6 | B never put back, A stays on |
+| The same with A on a single block: B stands, walks across, walks past, 2 rides each | Not run | B never put back, all stay on |
 | B walks across A's line, and past A, 2 rides each | B off the train in 1 of the 2 across | B never put back, all stay on |
 | The same with A's client frozen twice for 1.5 s, B 5 blocks ahead | A lost 2 / 2 | A back 5 / 5, up to 1.2 off; B never put back |
 | B crosses ahead of a sideways piston's platform at 64 and 16 rpm, 2 each | Walks across 4 / 4 | Walks across 4 / 4 |
@@ -161,13 +162,14 @@ who stood a block lower in that line (79 to 137 put-backs a ride, none on main),
 | Elevator at 32 and 256 rpm, piston up and down, bearing, once each | Not run | All stay |
 | Piston sideways at 64 rpm, the player | 3 / 3 stay, up to 0.26 off | 4 / 4 stay, up to 0.5 off |
 
-Where A ended up 1.2 off, the game's own pushing between players did it as A came past B: 0.00 off in 5 / 5 rides with a team's
-`collisionRule` at `never`, and in 4 / 4 without B.
+A's 1.2 off comes from the game's own pushing between players: 0.00 off in 5 / 5 rides with a team's `collisionRule` at `never`, and in
+4 / 4 without B.
 
-Off the train by flying, into water and onto a ladder: once each, the footing is gone within a tick or two.
+Off the train by flying, and by `/tp` into water and onto a ladder: once each, the footing was gone after 2 seconds. The code before was not played
+that way, so whether the ladder's own shape would have done is open.
 
 Left: a piston at 64 rpm that turns from up to down puts its rider back once for 4 ticks, as the re-check found. Not run in this round: single
-player, walking and jumping, the dead connection after a slope, two clients that stall together on different heights.
+player, walking and jumping, the dead connection after a slope, the two players at 10 fps or with 100 ms, two clients that stall together on different heights.
 
 ## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
 
