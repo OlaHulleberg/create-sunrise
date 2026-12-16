@@ -3,6 +3,7 @@
 //! values the server told.
 
 use super::super::items::{self, Item};
+use super::super::kept::Kept;
 use super::super::kinetics;
 use super::super::net;
 use super::super::states;
@@ -17,7 +18,6 @@ use create_engine::Block as B;
 use create_engine::board::{self, Board, Hold, Layout, Settings, Step};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// A value board open on this client (`ValueSettingsScreen`).
 struct OpenBoard {
@@ -64,14 +64,14 @@ thread_local! {
     static HOLD: RefCell<Option<Held>> = const { RefCell::new(None) };
     static BOARD: RefCell<Option<OpenBoard>> = const { RefCell::new(None) };
     /// Values of the value boxes this client has seen set, by block.
-    static VALUES: RefCell<HashMap<[i32; 3], i32>> = RefCell::new(HashMap::new());
+    static VALUES: RefCell<Kept<i32>> = RefCell::new(Kept::default());
 }
 
 /// The client left its world.
 pub(super) fn reset() {
     HOLD.with_borrow_mut(|h| *h = None);
     BOARD.with_borrow_mut(|b| *b = None);
-    VALUES.with_borrow_mut(HashMap::clear);
+    VALUES.with_borrow_mut(Kept::clear);
 }
 
 /// The value the server last told for the value box at `pos`.
@@ -101,7 +101,7 @@ pub(super) fn values_from_server(data: &[u8]) {
         return;
     }
     let pos = [x, y, z];
-    VALUES.with_borrow_mut(|m| m.insert(pos, v));
+    VALUES.with_borrow_mut(|m| m.insert(pos, v, 0));
     // The setting a held press or an open board waits for (`getValueSettings`).
     HOLD.with_borrow_mut(|h| {
         if let Some(h) = h.as_mut().filter(|h| h.pos == pos) {

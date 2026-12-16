@@ -1,11 +1,13 @@
 //! A train's motion as clients get it (`TrainPacket`, `CarriageContraptionEntity`'s synced position and
 //! rotation): the poses, their message, when to send them.
 
+use super::assembly::MAX_BOGEY_COUNT;
 use super::carriage::BogeySize;
 use super::dimensional::{LocalRange, bogey_coord};
 use super::navigation::Control;
 use super::train::{CarBlocks, Run, Train, TrainOnTrack};
 use crate::bezier::Vec3;
+use crate::contraption::MAX_BLOCKS;
 use crate::network::Network;
 
 /// What happened to a train in a tick, for the glue: how it ran, and whether it set off or its
@@ -118,8 +120,32 @@ pub struct Motion {
 
 const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
-/// Blocks a message carries at most (a message stays under 32 KiB).
-const MAX_SENT_BLOCKS: usize = 1800;
+/// The blocks of the biggest train a station assembles, a carriage on each bogey: the most a message
+/// carries, 655 KB of the 1 MiB it may have.
+const MAX_TRAIN_BLOCKS: usize = MAX_BOGEY_COUNT * MAX_BLOCKS;
+
+/// The most carriages, and bogeys, a message has: twice what a station assembles.
+const MAX_CARS: usize = 2 * MAX_BOGEY_COUNT;
+
+/// How far a block is from its carriage's leading bogey at most, or a carriage from the next. A
+/// carriage's blocks hold together, so a real one is within `MAX_BLOCKS`.
+const MAX_OFFSET: u32 = 1 << 15;
+
+/// A little over vanilla's 30,000,000.
+const MAX_COORDINATE: f64 = 3.1e7;
+
+/// Blocks a tick: hundreds of times Create's fastest train.
+const MAX_STEP: f32 = 1024.0;
+
+/// The most trains a client keeps, and blocks in all of them: the trains of the one level it is in.
+/// 1,048,576 blocks are 16 MiB, 25 of the biggest trains or 2048 of 512 blocks.
+const MAX_KEPT_TRAINS: usize = 2048;
+const MAX_KEPT_BLOCKS: usize = 1 << 20;
+
+/// Whether a client that knows `trains` other trains, of `blocks` blocks in all, keeps one of `more`.
+pub fn has_room(trains: usize, blocks: usize, more: usize) -> bool {
+    trains < MAX_KEPT_TRAINS && blocks.saturating_add(more) <= MAX_KEPT_BLOCKS
+}
 
 const POSE_BYTES: usize = 32 + 20 * MOTION_UPDATE_TICKS as usize;
 
@@ -140,7 +166,7 @@ fn get_pose(d: &[u8], k: usize) -> Option<Pose> {
     let r = d.get(k..k + POSE_BYTES)?;
     let float = |i: usize| f64::from_le_bytes(r[i..i + 8].try_into().unwrap_or([0; 8]));
     let single = |i: usize| f32::from_le_bytes(r[i..i + 4].try_into().unwrap_or([0; 4]));
-    Some(Pose {
+    let pose = Pose {
         at: [float(0), float(8), float(16)],
         yaw: single(24),
         pitch: single(28),
@@ -152,7 +178,15 @@ fn get_pose(d: &[u8], k: usize) -> Option<Pose> {
                 pitch: single(at + 16),
             }
         }),
-    })
+    };
+    // False for NaN too.
+    let turn = |v: f32| v.abs() <= 360.0;
+    let fits = pose.at.iter().all(|v| v.abs() <= MAX_COORDINATE)
+        && turn(pose.yaw)
+        && turn(pose.pitch)
+        && (pose.steps.iter())
+            .all(|s| s.by.iter().all(|v| v.abs() <= MAX_STEP) && turn(s.yaw) && turn(s.pitch));
+    fits.then_some(pose)
 }
 
 impl Motion {
@@ -181,7 +215,7 @@ impl Motion {
     /// bogey's byte (0 not here, 1 small, 2 large, 2 more when hidden), then (when here) its pose;
     /// then each carriage's first bogey and whether it has a second; then each carriage's block
     /// count and blocks, and the gaps between the carriages. A message of the id alone clears the
-    /// train.
+    /// train. Carriages, bogeys and blocks over the number [`Motion::decode`] takes are left out.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             12 + (POSE_BYTES + 9) * self.cars.len() + (POSE_BYTES + 1) * self.bogeys.len(),
@@ -194,10 +228,10 @@ impl Motion {
                 .position(|h| *h == self.heading)
                 .unwrap_or(0) as u8,
         );
-        out.push(self.cars.len().min(255) as u8);
-        out.push(self.bogeys.len().min(255) as u8);
+        out.push(self.cars.len().min(MAX_CARS) as u8);
+        out.push(self.bogeys.len().min(MAX_CARS) as u8);
         out.push(u8::from(self.blocks.is_some()) + 2 * u8::from(self.scheduled));
-        for c in self.cars.iter().take(255) {
+        for c in self.cars.iter().take(MAX_CARS) {
             out.push(u8::from(c.is_some()));
             if let Some(c) = c {
                 put_pose(&mut out, &c.pose);
@@ -205,7 +239,7 @@ impl Motion {
                 out.extend_from_slice(&c.range.max.to_le_bytes());
             }
         }
-        for bogey in self.bogeys.iter().take(255) {
+        for bogey in self.bogeys.iter().take(MAX_CARS) {
             match bogey {
                 Some(b) => {
                     out.push(
@@ -216,13 +250,13 @@ impl Motion {
                 None => out.push(0),
             }
         }
-        for (first, two) in self.shapes.iter().take(255) {
+        for (first, two) in self.shapes.iter().take(MAX_CARS) {
             out.push(*first);
             out.push(u8::from(*two));
         }
         if let Some(cars) = &self.blocks {
-            let mut left = MAX_SENT_BLOCKS;
-            for car in cars.iter().take(self.cars.len().min(255)) {
+            let mut left = MAX_TRAIN_BLOCKS;
+            for car in cars.iter().take(self.cars.len().min(MAX_CARS)) {
                 let n = car.len().min(left);
                 left -= n;
                 out.extend_from_slice(&(n as u32).to_le_bytes());
@@ -233,7 +267,7 @@ impl Motion {
                     out.extend_from_slice(&s.to_le_bytes());
                 }
             }
-            for gap in 1..self.cars.len().min(255) {
+            for gap in 1..self.cars.len().min(MAX_CARS) {
                 let gap = self.spacing.get(gap - 1).copied().unwrap_or(0);
                 out.extend_from_slice(&gap.to_le_bytes());
             }
@@ -241,31 +275,44 @@ impl Motion {
         out
     }
 
-    /// The motion in a message, or the id of a train to clear.
+    /// The motion in a message, or the id of a train to clear. A message that is cut short or over a
+    /// limit is refused whole, its blocks counted before they are allocated, and clears nothing: a player
+    /// may ride that train.
     pub fn decode(d: &[u8]) -> Result<Motion, Option<u32>> {
         let word = |k: usize| -> Option<[u8; 4]> { d.get(k..k + 4)?.try_into().ok() };
         let Some(id) = word(0).map(u32::from_le_bytes) else {
             return Err(None);
         };
-        if d.len() < 12 {
+        if d.len() == 4 {
             return Err(Some(id));
+        }
+        Self::decode_body(id, d).ok_or(None)
+    }
+
+    fn decode_body(id: u32, d: &[u8]) -> Option<Motion> {
+        let word = |k: usize| -> Option<[u8; 4]> { d.get(k..k + 4)?.try_into().ok() };
+        if d.len() < 12 {
+            return None;
         }
         let tick = word(4).map_or(0, u32::from_le_bytes);
         let heading = HEADINGS[usize::from(d[8]).min(3)];
         let (n_cars, n_bogeys, with_blocks) =
             (usize::from(d[9]), usize::from(d[10]), d[11] & 1 != 0);
+        if n_cars > MAX_CARS || n_bogeys > MAX_CARS {
+            return None;
+        }
         let scheduled = d[11] & 2 != 0;
         let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
-            let here = *d.get(k).ok_or(Some(id))? != 0;
+            let here = *d.get(k)? != 0;
             k += 1;
             if !here {
                 cars.push(None);
                 continue;
             }
-            let pose = get_pose(d, k).ok_or(Some(id))?;
-            let range = d.get(k + POSE_BYTES..k + POSE_BYTES + 8).ok_or(Some(id))?;
+            let pose = get_pose(d, k)?;
+            let range = d.get(k + POSE_BYTES..k + POSE_BYTES + 8)?;
             let i =
                 |j: usize| i32::from_le_bytes([range[j], range[j + 1], range[j + 2], range[j + 3]]);
             cars.push(Some(CarPose {
@@ -279,7 +326,7 @@ impl Motion {
         }
         let mut bogeys = Vec::with_capacity(n_bogeys);
         for _ in 0..n_bogeys {
-            let (size, shown) = match *d.get(k).ok_or(Some(id))? {
+            let (size, shown) = match *d.get(k)? {
                 0 => {
                     bogeys.push(None);
                     k += 1;
@@ -294,40 +341,47 @@ impl Motion {
                     b < 3,
                 ),
             };
-            let pose = get_pose(d, k + 1).ok_or(Some(id))?;
+            let pose = get_pose(d, k + 1)?;
             bogeys.push(Some(BogeyPose { size, pose, shown }));
             k += POSE_BYTES + 1;
         }
         let mut shapes = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
-            let r = d.get(k..k + 2).ok_or(Some(id))?;
+            let r = d.get(k..k + 2)?;
             shapes.push((r[0], r[1] != 0));
             k += 2;
         }
         let mut spacing = Vec::new();
         let blocks = if with_blocks {
+            let near = |v: &i32| v.unsigned_abs() <= MAX_OFFSET;
+            let mut left = MAX_TRAIN_BLOCKS;
             let mut all = Vec::with_capacity(n_cars);
             for _ in 0..n_cars {
-                let n = word(k).map_or(0, u32::from_le_bytes) as usize;
+                let n = u32::from_le_bytes(word(k)?) as usize;
                 k += 4;
-                let mut car = Vec::with_capacity(n.min(MAX_SENT_BLOCKS));
-                for _ in 0..n {
-                    let Some(r) = d.get(k..k + 16) else { break };
+                left = left.checked_sub(n)?;
+                let sent = d.get(k..k + 16 * n)?;
+                k += 16 * n;
+                let mut car = Vec::with_capacity(n);
+                for r in sent.as_chunks::<16>().0 {
                     let i = |j: usize| i32::from_le_bytes([r[j], r[j + 1], r[j + 2], r[j + 3]]);
-                    car.push(([i(0), i(4), i(8)], i(12) as u32));
-                    k += 16;
+                    let offset = [i(0), i(4), i(8)];
+                    if !offset.iter().all(near) {
+                        return None;
+                    }
+                    car.push((offset, i(12) as u32));
                 }
                 all.push(car);
             }
             for _ in 1..n_cars {
-                spacing.push(i32::from_le_bytes(word(k).ok_or(Some(id))?));
+                spacing.push(Some(i32::from_le_bytes(word(k)?)).filter(near)?);
                 k += 4;
             }
             Some(all)
         } else {
             None
         };
-        Ok(Motion {
+        (k == d.len()).then_some(Motion {
             id,
             tick,
             heading,
@@ -541,7 +595,7 @@ mod tests {
         assert_eq!(Motion::decode(&unseen.encode()), Ok(unseen));
         let mut bytes = motion.encode();
         bytes.truncate(bytes.len() - 1);
-        assert_eq!(Motion::decode(&bytes), Err(Some(9)));
+        assert_eq!(Motion::decode(&bytes), Err(None));
     }
 
     #[test]
@@ -595,5 +649,160 @@ mod tests {
         assert_eq!(yaw_pitch([0.0, 0.0, 1.0], [1, 0]).0, -90.0);
         let (_, pitch) = yaw_pitch([0.0, 1.0, 1.0], [0, 1]);
         assert!((pitch - 45.0).abs() < 1e-9);
+    }
+
+    /// A train of `cars` standing carriages.
+    fn standing(cars: Vec<CarBlocks>, spacing: Vec<i32>) -> Motion {
+        let car = CarPose {
+            pose: Pose::default(),
+            range: LocalRange::WHOLE,
+        };
+        Motion {
+            id: 9,
+            tick: 1200,
+            heading: [1, 0],
+            cars: vec![Some(car); cars.len()],
+            bogeys: vec![None; cars.len()],
+            shapes: vec![(0, false); cars.len()],
+            blocks: Some(cars),
+            spacing,
+            scheduled: false,
+        }
+    }
+
+    /// Where the blocks of [`standing`]'s trains begin in their message.
+    fn blocks_at(cars: usize) -> usize {
+        12 + cars * (1 + POSE_BYTES + 8) + cars + 2 * cars
+    }
+
+    #[test]
+    fn the_biggest_train_a_station_assembles_round_trips() {
+        let car = |c: usize| {
+            (0..MAX_BLOCKS as i32)
+                .map(|i| ([i, 300, -(c as i32)], 5 + i as u32))
+                .collect::<Vec<_>>()
+        };
+        let train = standing((0..MAX_BOGEY_COUNT).map(car).collect(), vec![6; 19]);
+        let bytes = train.encode();
+        assert!(bytes.len() < 1 << 20, "{}", bytes.len());
+        assert!(Motion::decode(&bytes) == Ok(train));
+    }
+
+    #[test]
+    fn what_is_over_the_numbers_a_message_has_is_not_sent() {
+        let car = vec![([0, 1, 2], 7); MAX_TRAIN_BLOCKS / 2 + 1];
+        let train = standing(vec![car.clone(), car], vec![6]);
+        let back = Motion::decode(&train.encode()).unwrap().blocks.unwrap();
+        let sent: Vec<usize> = back.iter().map(Vec::len).collect();
+        assert_eq!(sent, [MAX_TRAIN_BLOCKS / 2 + 1, MAX_TRAIN_BLOCKS / 2 - 1]);
+        let long = standing(vec![vec![]; MAX_CARS + 1], vec![6; MAX_CARS]);
+        let back = Motion::decode(&long.encode()).unwrap();
+        assert_eq!((back.cars.len(), back.spacing.len()), (MAX_CARS, 39));
+    }
+
+    #[test]
+    fn a_count_over_the_blocks_sent_or_the_budget_is_refused() {
+        let bytes = standing(vec![vec![([0, 1, 2], 7); 3]; 2], vec![6]).encode();
+        let at = blocks_at(2);
+        assert_eq!(bytes[at..at + 4], 3u32.to_le_bytes());
+        for count in [4, 7, MAX_TRAIN_BLOCKS as u32 + 1, u32::MAX] {
+            let mut d = bytes.clone();
+            d[at..at + 4].copy_from_slice(&count.to_le_bytes());
+            assert_eq!(Motion::decode(&d), Err(None), "{count}");
+        }
+        // Each carriage within the budget and all its blocks there, the two together over it.
+        let half = MAX_TRAIN_BLOCKS / 2 + 1;
+        let mut d = bytes[..at].to_vec();
+        for _ in 0..2 {
+            d.extend_from_slice(&(half as u32).to_le_bytes());
+            d.resize(d.len() + 16 * half, 0);
+        }
+        d.extend_from_slice(&6i32.to_le_bytes());
+        assert_eq!(Motion::decode(&d), Err(None));
+    }
+
+    #[test]
+    fn more_carriages_or_bogeys_than_a_train_has_are_refused() {
+        // Whole messages, of carriages and bogeys that are not in this level.
+        let decoded = |cars: u8, bogeys: u8| {
+            let mut d = vec![0; 12 + 3 * usize::from(cars) + usize::from(bogeys)];
+            (d[9], d[10]) = (cars, bogeys);
+            Motion::decode(&d).map(|m| (m.cars.len(), m.bogeys.len()))
+        };
+        assert_eq!(decoded(40, 40), Ok((40, 40)));
+        for (cars, bogeys) in [(41, 1), (255, 1), (1, 41), (1, 255)] {
+            assert_eq!(decoded(cars, bogeys), Err(None));
+        }
+    }
+
+    /// A player may ride the train: only the message of its id alone takes it away.
+    #[test]
+    fn a_message_cut_short_or_with_more_behind_it_is_refused_and_clears_nothing() {
+        let bytes = standing(vec![vec![([0, 1, 2], 7); 3]; 2], vec![6]).encode();
+        assert!(Motion::decode(&bytes).is_ok());
+        for n in 0..bytes.len() {
+            let cleared = (n == 4).then_some(9);
+            assert_eq!(Motion::decode(&bytes[..n]), Err(cleared), "{n}");
+        }
+        assert_eq!(Motion::decode(&[&bytes[..], &[0]].concat()), Err(None));
+    }
+
+    #[test]
+    fn blocks_and_carriages_out_of_reach_are_refused() {
+        let far = MAX_OFFSET as i32;
+        let train = |offset, gap| standing(vec![vec![(offset, 7)], vec![]], vec![gap]);
+        let edge = train([far, -far, 0], -far);
+        assert_eq!(Motion::decode(&edge.encode()), Ok(edge));
+        for v in [far + 1, -far - 1, i32::MAX, i32::MIN] {
+            for offset in [[v, 0, 0], [0, v, 0], [0, 0, v]] {
+                assert_eq!(Motion::decode(&train(offset, 6).encode()), Err(None));
+            }
+            assert_eq!(Motion::decode(&train([0; 3], v).encode()), Err(None));
+        }
+    }
+
+    #[test]
+    fn poses_out_of_the_world_are_refused() {
+        let decoded = |change: &dyn Fn(&mut Pose)| {
+            let mut m = standing(vec![vec![]], vec![]);
+            let mut pose = Pose::default();
+            change(&mut pose);
+            m.cars[0] = Some(CarPose {
+                pose,
+                range: LocalRange::WHOLE,
+            });
+            let car = Motion::decode(&m.encode()).is_ok();
+            m.cars[0] = None;
+            m.bogeys[0] = Some(BogeyPose {
+                size: BogeySize::Small,
+                pose,
+                shown: true,
+            });
+            assert_eq!(Motion::decode(&m.encode()).is_ok(), car);
+            car
+        };
+        assert!(decoded(&|p| {
+            p.at = [30_000_000.0, -30_000_000.0, 320.0];
+            (p.yaw, p.pitch) = (-180.0, 90.0);
+            p.steps[2].by = [-50.0, 0.0, 50.0];
+        }));
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300] {
+            let single = v as f32;
+            assert!(!decoded(&|p| p.at[1] = v));
+            assert!(!decoded(&|p| p.yaw = single));
+            assert!(!decoded(&|p| p.pitch = single));
+            assert!(!decoded(&|p| p.steps[0].by[2] = single));
+            assert!(!decoded(&|p| p.steps[1].yaw = single));
+            assert!(!decoded(&|p| p.steps[2].pitch = single));
+        }
+    }
+
+    #[test]
+    fn a_client_keeps_a_bounded_number_of_trains_and_blocks() {
+        assert!(has_room(MAX_KEPT_TRAINS - 1, 0, 0));
+        assert!(!has_room(MAX_KEPT_TRAINS, 0, 0));
+        assert!(has_room(24, 24 * MAX_TRAIN_BLOCKS, MAX_TRAIN_BLOCKS));
+        assert!(!has_room(0, MAX_KEPT_BLOCKS, 1));
+        assert!(!has_room(0, 1, usize::MAX));
     }
 }

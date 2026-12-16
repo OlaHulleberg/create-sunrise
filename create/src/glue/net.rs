@@ -32,20 +32,21 @@ fn id() -> PayloadId {
     PayloadId(PAYLOAD.to_owned())
 }
 
-fn encode(channel: &str, data: &[u8]) -> PayloadBytes {
+/// The payload, none for a body over `MAX_BODY`: the receiver refuses it, so it is not sent.
+fn encode(channel: &str, data: &[u8]) -> Option<PayloadBytes> {
+    if data.len() > MAX_BODY {
+        crate::create_log!(
+            "[create] a message of {} bytes on {channel} is too large to send",
+            data.len()
+        );
+        return None;
+    }
     let mut w = Writer::new();
     w.limit(MAX_BODY + 4096);
     w.put_str(channel);
-    if data.len() <= MAX_BODY {
-        w.put_len(data.len());
-        w.put_bytes(data);
-    }
-    // Within the limit by construction: a channel name and at most `MAX_BODY` bytes.
-    PayloadBytes(if w.error().is_none() {
-        w.into_bytes()
-    } else {
-        Vec::new()
-    })
+    w.put_len(data.len());
+    w.put_bytes(data);
+    w.error().is_none().then(|| PayloadBytes(w.into_bytes()))
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
@@ -271,7 +272,9 @@ fn trim(host: &mut dyn ServerHost) {
 
 /// Sends `data` on `channel` to `player`'s client, after whatever already waits for them.
 pub fn send_to_player(host: &mut dyn ServerHost, player: PlayerRef, channel: &str, data: &[u8]) {
-    send(host, player, encode(channel, data), None);
+    if let Some(bytes) = encode(channel, data) {
+        send(host, player, bytes, None);
+    }
 }
 
 /// Sends `data` on `channel` to each of `players`.
@@ -281,8 +284,11 @@ pub fn send_to_players(
     channel: &str,
     data: &[u8],
 ) {
+    let Some(bytes) = encode(channel, data) else {
+        return;
+    };
     for &p in players {
-        send_to_player(host, p, channel, data);
+        send(host, p, PayloadBytes(bytes.0.clone()), None);
     }
 }
 
@@ -296,8 +302,12 @@ pub fn send_latest_to_players(
     data: &[u8],
 ) {
     let state = [channel.as_bytes(), &[0], key].concat();
+    let Some(bytes) = encode(channel, data) else {
+        return;
+    };
     for &p in players {
-        send(host, p, encode(channel, data), Some(state.clone()));
+        let bytes = PayloadBytes(bytes.0.clone());
+        send(host, p, bytes, Some(state.clone()));
     }
 }
 
@@ -345,8 +355,7 @@ pub fn clear() {
 
 /// Sends `data` on `channel` to the server, from the client. False when it was not taken.
 pub fn send_to_server(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
-    host.send_payload_to_server(&id(), encode(channel, data))
-        .is_ok()
+    encode(channel, data).is_some_and(|bytes| host.send_payload_to_server(&id(), bytes).is_ok())
 }
 
 /// `BlockEntityConfigurationPacket.handle`'s checks on a client's message naming the block at
@@ -587,11 +596,26 @@ mod tests {
 
     #[test]
     fn messages_keep_their_channel_and_bytes() {
-        let bytes = encode("create:depot", &[1, 2, 3]);
+        let bytes = encode("create:depot", &[1, 2, 3]).unwrap();
         assert_eq!(
             decode(&bytes.0),
             Some(("create:depot".to_owned(), vec![1, 2, 3]))
         );
         assert_eq!(decode(&[0xff]), None);
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_not_sent() {
+        let mut host = stalled(1);
+        host.room = usize::MAX;
+        let players = host.players.clone();
+        let whole = vec![7; MAX_BODY];
+        let over = vec![7; MAX_BODY + 1];
+        send_to_player(&mut host, players[0], "create:a", &over);
+        send_to_players(&mut host, &players, "create:a", &over);
+        send_latest_to_players(&mut host, &players, "create:a", &[1], &over);
+        send_to_player(&mut host, players[0], "create:b", &whole);
+        flush(&mut host);
+        assert!(host.delivered == [(1, "create:b".to_owned(), whole)]);
     }
 }

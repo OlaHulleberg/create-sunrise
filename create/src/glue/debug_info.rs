@@ -1,6 +1,10 @@
 //! `/create debuginfo` (`DebugInfoCommand`, `DebugInformation`, `ServerDebugInfoPacket`): the
 //! server sends the player who asks its report on `create:debuginfo`; the client puts its own
-//! report above it and copies the whole text to the clipboard.
+//! report above it and shows a chat line that copies the whole text when it is clicked.
+//!
+//! Create's client puts the text on the clipboard itself as the message comes. Here it doesn't, on
+//! purpose: any server can send the message, asked or not, and only the player should change their
+//! clipboard. A new report takes the place of the one before it in the chat.
 //!
 //! Create also reports the client's graphics, the operating system, memory, CPU and graphics
 //! cards. The API names no graphics adapter, renderer or graphics mode, so the Graphics section
@@ -10,7 +14,7 @@
 
 use super::net;
 use super::subsystem::{CommandCall, Subsystem};
-use crate::platform::text::TextStyle;
+use crate::platform::text::{TextClick, TextHover, TextStyle};
 use crate::platform::wire::{Reader, Writer};
 use crate::platform::{
     ClientHost, Command, CommandSource, Flow, Host, PlayerRef, ServerHost, Text,
@@ -48,16 +52,32 @@ impl Subsystem for DebugInfo {
             return false;
         }
         if let Some(server) = decode(data) {
-            let text = di::client_and_server(&report(&*host), &server);
-            host.set_clipboard_text(&text);
-            let mut style = TextStyle::default();
-            style.color = Some("#A3DF55".to_owned());
-            let _ = host.chat_line(
-                Text::translate("create.command.debuginfo.saved_to_clipboard", Vec::new())
-                    .with_style(style),
-            );
+            match di::client_and_server(&report(&*host), &server) {
+                Some(text) => show(host, text),
+                None => crate::create_log!("[create] a debug report over the limit was left out"),
+            }
         }
         true
+    }
+}
+
+/// The chat's line for the latest report.
+const LINE: &str = "debuginfo";
+
+/// The report in the chat: its first lines while the mouse is on it, all of it to the clipboard on
+/// a click.
+fn show(host: &mut dyn ClientHost, text: String) {
+    let mut style = TextStyle::default();
+    style.color = Some("#A3DF55".to_owned());
+    let preview = Text::literal(di::preview(&text));
+    style.hover = Some(TextHover::Text(Box::new(preview)));
+    style.click = Some(TextClick::CopyToClipboard(text));
+    let copy = Text::translate("chat.copy.click", Vec::new());
+    let copy = Text::translate("chat.square_brackets", vec![copy]).with_style(style);
+    host.chat_remove_tagged(LINE);
+    let line = Text::literal("Debug information: ").append(copy);
+    if let Err(e) = host.chat_line_tagged(LINE, line) {
+        crate::create_log!("[create] the debug report can't be shown: {e}");
     }
 }
 
@@ -125,6 +145,76 @@ fn decode(data: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::TextFormError;
+    use crate::platform::prelude::*;
+    use crate::platform::text::TextContent;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Client {
+        chat: Vec<(String, Text)>,
+        clipboard: RefCell<Option<String>>,
+    }
+
+    crate::platform::__mod_api_impl_host_areas!(Client, except(config));
+    crate::platform::__mod_api_impl_client_host_areas!(Client, except(client_input, network));
+    impl Host for Client {}
+    impl ClientHost for Client {}
+    impl ConfigHost for Client {
+        fn game_version(&self) -> &'static str {
+            "game"
+        }
+        fn sunrise_version(&self) -> &'static str {
+            "sunrise"
+        }
+    }
+    impl ClientInputClientHost for Client {
+        fn set_clipboard_text(&self, text: &str) -> bool {
+            self.clipboard.replace(Some(text.to_owned()));
+            true
+        }
+    }
+    impl NetworkClientHost for Client {
+        fn chat_line(&mut self, line: Text) -> Result<(), TextFormError> {
+            self.chat.push((String::new(), line));
+            Ok(())
+        }
+        fn chat_line_tagged(&mut self, tag: &str, line: Text) -> Result<(), TextFormError> {
+            self.chat.push((tag.to_owned(), line));
+            Ok(())
+        }
+        fn chat_remove_tagged(&mut self, tag: &str) -> usize {
+            let before = self.chat.len();
+            self.chat.retain(|(t, _)| t != tag);
+            before - self.chat.len()
+        }
+    }
+
+    /// Any server can send a report, as often as it likes.
+    #[test]
+    fn a_report_waits_in_one_chat_line_for_a_click() {
+        let mut client = Client::default();
+        let mut send = |text: &str| {
+            assert!(DebugInfo.server_message(&mut client, di::CHANNEL, &encode(text)));
+        };
+        for n in 0..1000 {
+            send(&format!("report {n}"));
+        }
+        send(&"x".repeat(900_000));
+        assert_eq!(*client.clipboard.borrow(), None);
+        let [(_, line)] = &client.chat[..] else {
+            panic!("{} lines", client.chat.len());
+        };
+        let copy = &line.children[0].style;
+        let Some(TextClick::CopyToClipboard(text)) = &copy.click else {
+            panic!("{copy:?}");
+        };
+        assert!(text.contains("Client Info") && text.ends_with("report 999"));
+        let Some(TextHover::Text(shown)) = &copy.hover else {
+            panic!("{copy:?}");
+        };
+        assert_eq!(shown.content, TextContent::Literal(di::preview(text)));
+    }
 
     #[test]
     fn the_server_report_round_trips() {

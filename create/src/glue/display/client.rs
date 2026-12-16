@@ -4,6 +4,7 @@
 //! through its block entity's draw context, a board's as world text in its alpha
 //! (`submit_boards`).
 
+use crate::glue::kept::Kept;
 use crate::glue::pipelines::{Pose, Textured};
 use crate::glue::redstone::pose;
 use crate::glue::{client_state, kinetics, models, states};
@@ -45,8 +46,8 @@ struct ClientBoard {
 #[derive(Default)]
 struct ClientDisplays {
     /// Each tube's two characters.
-    nixies: HashMap<[i32; 3], (String, String)>,
-    boards: HashMap<[i32; 3], ClientBoard>,
+    nixies: Kept<(String, String)>,
+    boards: Kept<ClientBoard>,
     /// Boards with flaps still turning.
     active: Vec<[i32; 3]>,
     /// Each cycle's flap options in the client's language, read once.
@@ -78,6 +79,18 @@ fn options(host: &dyn ClientHost) -> Vec<Vec<String>> {
     })
 }
 
+/// What a board's lines hold on a client: a line's key and sections, each with its text and flaps.
+fn board_bytes(lines: &[display::Layout]) -> usize {
+    let section = |s: &display::Section| {
+        std::mem::size_of::<display::ShownSection>()
+            + s.text.as_ref().map_or(0, String::len)
+            + 2 * s.flaps()
+    };
+    (lines.iter())
+        .map(|l| l.key.len() + l.sections.iter().map(section).sum::<usize>())
+        .sum()
+}
+
 /// `NixieTubeBlockEntity.read` / `FlapDisplayBlockEntity.read` on a client.
 pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
     if channel != display::CHANNEL {
@@ -98,7 +111,9 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                         index,
                         redstone,
                     };
-                    c.nixies.insert(pos, n.displayed());
+                    let shown = n.displayed();
+                    let bytes = shown.0.len() + shown.1.len();
+                    c.nixies.insert(pos, shown, bytes);
                 }
                 Shown::Board {
                     pos,
@@ -108,7 +123,9 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
                     colour,
                     glowing,
                 } => {
-                    let b = c.boards.entry(pos).or_default();
+                    let Some(b) = c.boards.slot(pos, board_bytes(&lines)) else {
+                        continue;
+                    };
                     // A new size forgets the lines (`lines = null`).
                     if b.x_size != x_size || b.y_size != y_size {
                         let max = Board {

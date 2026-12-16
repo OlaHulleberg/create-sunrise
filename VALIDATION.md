@@ -9,6 +9,41 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a server can do to a client (branch `fix/client-limits`, #1071), in game on Dev `814d486`
+
+2026-12-16. "Hostile server" is a dedicated server built for this run only, which sends the messages named; the same one
+for the client of main (`87b8f20f`) and the client here.
+
+| Case | Main | Here |
+|---|---|---|
+| `/create debuginfo`, single player and server | The clipboard is replaced | It stays until the chat line is clicked, then holds the whole report |
+| Reports nobody asked for: 5 in single player, 20 and one of 900 KB from the hostile server | The clipboard is replaced each time | It stays; one line in the chat, for the last report |
+| Broken messages (a count of 4 billion, no number for a position, cut short) for the train the player sits on | The train is gone, the player falls to the ground | The train stays; they stand on it and open its chest |
+| 5,000 trains that aren't there, 500 at a time | Plays on | Plays on; the train ridden stays |
+| One message of 36 bytes: a display board with a section 1.5 billion pixels wide | 400 MB more memory | None |
+| 6, then 20 trains of 40,000 blocks in one tick, and 100 of 2,000 | Plays on | Plays on |
+| A train of 1,938 blocks: clicks on 24 barrels | 17 open: blocks after the 1,800th were not sent | 24 open, single player and server |
+| A train assembled, its chest opened, ridden 90 blocks, left and joined again, ridden back, taken apart | Works (server) | Works (single player and server) |
+
+5,000 trains sent in one tick instead disconnected the client here once, and once not: Sunrise refused a message ("payload create:net refused: Backpressure").
+
+Differs from Create: its client puts the report on the clipboard itself (`ServerDebugInfoPacket`). Here the report waits
+in the chat for a click, as any server can send one.
+
+| Most a client takes | |
+|---|---|
+| A train | 40,960 blocks (20 bogeys of 2,048 each, Create's limits), 40 carriages, blocks within 32,768 of their carriage |
+| All trains of the level it is in | 2,048 trains, 1,048,576 blocks; over it a new one is not shown, a known one goes on |
+| Block states on trains | 65,536 |
+| Each kind of block it is told of (depots, belts, arms, displays and so on) | 65,536 places, 32 MiB; over it new ones are not shown |
+| One message | 1 MiB, and the server doesn't send a larger one |
+
+19 parts of the fix were taken out one at a time, among them every limit in the table, and a test failed each time. No test
+covers the stacks an open stock keeper lists (65,536 at most) or a schematic file over 512 MiB. `cargo sunrise-mod check`, fmt, clippy, the mod's (1009), the
+engine's (1706) and `tools/create-data`'s tests pass.
+Not played: the caps on places and on state numbers (tests only), and two players on one train.
+`./run.sh fuzz check` wasn't run.
+
 ## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
 
 2026-12-16, in single player and on a dedicated server with a joined client, the same script on main and here. In single

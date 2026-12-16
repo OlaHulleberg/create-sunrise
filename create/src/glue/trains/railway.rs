@@ -31,6 +31,10 @@ pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
 /// client: each id, then its state as `/setblock` writes it.
 pub const STATES_CHANNEL: &str = "create:train_states";
 
+/// States are numbered from 1 as they are first met on a train (`super::car_id`), so this is also the
+/// most a client keeps: vanilla has 35,723 states in all.
+const MAX_STATES: u32 = 1 << 16;
+
 const CONNECTIONS: &str = "Connections";
 const BOUND_LOCATION: &str = "BoundLocation";
 const BOUND_DIMENSION: &str = "BoundDimension";
@@ -722,7 +726,7 @@ fn state_names(host: &dyn Host, cars: &[Vec<([i32; 3], u32)>]) -> Vec<u8> {
         .iter()
         .flatten()
         .map(|(_, s)| *s)
-        .filter(|&s| s < states::FIRST)
+        .filter(|&s| s < MAX_STATES)
         .collect();
     seen.sort_unstable();
     seen.dedup();
@@ -747,7 +751,9 @@ pub fn decode_state_names(mut d: &[u8]) -> Vec<(u32, String)> {
         let Some(text) = d.get(6..6 + n) else {
             break;
         };
-        out.push((id, String::from_utf8_lossy(text).into_owned()));
+        if id < MAX_STATES {
+            out.push((id, String::from_utf8_lossy(text).into_owned()));
+        }
         d = &d[6 + n..];
     }
     out
@@ -1284,7 +1290,7 @@ pub(in crate::glue) fn use_observer(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_state_names;
+    use super::{MAX_STATES, decode_state_names};
 
     #[test]
     fn state_names_read_back() {
@@ -1301,6 +1307,18 @@ mod tests {
                 (7, "minecraft:stone".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn states_numbered_over_the_limit_are_not_kept() {
+        let mut d = Vec::new();
+        for id in (0..3 * MAX_STATES).chain([u32::MAX]) {
+            d.extend_from_slice(&id.to_le_bytes());
+            d.extend_from_slice(&1u16.to_le_bytes());
+            d.push(b's');
+        }
+        let ids: Vec<u32> = decode_state_names(&d).into_iter().map(|s| s.0).collect();
+        assert!(ids == (0..MAX_STATES).collect::<Vec<_>>());
     }
 
     #[test]
