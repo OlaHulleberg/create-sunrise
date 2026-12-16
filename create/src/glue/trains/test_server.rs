@@ -69,8 +69,12 @@ pub(in crate::glue) const SHAFT_X: &str = "create:shaft[axis=x,waterlogged=false
 pub(super) const MINECART: &str = "minecraft:minecart";
 pub(super) const VILLAGER: &str = "minecraft:villager";
 pub(super) const ITEM_DISPLAY: &str = "minecraft:item_display";
+const ITEM: &str = "minecraft:item";
 /// The first id of the seat tests' entities, past any cart's.
 const SEAT_KINDS_FROM: u32 = 900;
+/// The id of the item entity that declares the kind, and past it those spawned with
+/// [`TestServer::item_entities`] set.
+const ITEM_ENTITIES_FROM: u32 = 7000;
 /// The first id of the fake players' entities.
 /// A block's own answer to a click on the server.
 pub(in crate::glue) type BlockUse = fn(
@@ -340,6 +344,9 @@ pub(in crate::glue) struct TestServer {
     /// Each item spawned in the level, and the loot of each block broken with its drops: where,
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
+    /// When set, each item spawned in the level is also an entity of the fake level, handed
+    /// back to the spawner and listed here; otherwise the spawn hands back none.
+    pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
     pub(super) carts: Vec<FakeCart>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
@@ -484,6 +491,7 @@ impl TestServer {
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
+            item_entities: None,
             carts: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
@@ -691,6 +699,8 @@ impl TestServer {
         // The kinds seat tests put in the level, declared before the table is frozen.
         server.fake.level.entity(SEAT_KINDS_FROM, VILLAGER);
         server.fake.level.entity(SEAT_KINDS_FROM + 1, ITEM_DISPLAY);
+        // And the kind of the item entities spawned with `item_entities` set.
+        server.fake.level.entity(ITEM_ENTITIES_FROM, ITEM);
         server.fake.level.entity(
             SEAT_KINDS_FROM + 2,
             crate::glue::contraptions::seats::ENTITY_TYPE,
@@ -2605,7 +2615,14 @@ impl LevelEntitiesBackendMut for TestServer {
             .unwrap_or("?")
             .to_owned();
         self.dropped_items.push(([x, y, z], id));
-        Ok(None)
+        let Some(spawned) = self.item_entities.as_mut() else {
+            return Ok(None);
+        };
+        let id = ITEM_ENTITIES_FROM + 1 + spawned.len() as u32;
+        self.fake.level.entity(id, ITEM);
+        let entity = self.fake.entity(id);
+        spawned.extend(entity);
+        Ok(entity)
     }
 }
 

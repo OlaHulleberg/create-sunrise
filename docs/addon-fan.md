@@ -50,9 +50,12 @@ register_fan_type("example:freezing", 350, &Freezing).unwrap();
 ## Catalysts
 
 The server checks `is_valid_at` when it rebuilds a current. `Catalyst` includes the server,
-level, position, state, block id and optional fluid id. Tag names omit `#`. A full collision
-shape still blocks air unless the block belongs to `create:fan_transparent`. A catalyst does
-not itself open a path through a solid block.
+level, position, state, block id and optional fluid id. The handler decides what counts: no
+catalyst tag is derived from the type id. `block_tagged` and `fluid_tagged` test tags of names
+it chooses; Create's own types read per-type `fan_processing_catalysts` tags, the pattern the
+example follows. Tag names omit `#`. A full collision shape still blocks air unless the block
+belongs to `create:fan_transparent`. A catalyst does not itself open a path through a solid
+block.
 
 The highest priority that matches at each position wins. Create registers splashing (400),
 haunting (300), smoking (200) and blasting (100) first. Ties keep registration order. Thus
@@ -68,13 +71,20 @@ as Dragons Plus's ending and freezing or Dreams & Desires' sanding, seething and
 without installing any of those recipes or effects.
 
 Return `None` for no conversion, `Some(vec![])` to consume the input, or valid output stacks
-split to their item limits (at most 64 per stack). An oversized output refuses the conversion.
-On a depot the first result stays in place, the rest go into output slots and overflow drops.
-On a belt the new stacks ride on; extra loose stacks inherit the original motion. Create saves
-the type id and countdown on transported stacks and item entities. Missing types do not resume.
+split to their limits. Each stack must fit both its own limit (its `max_stack_size` component,
+if it has one) and its item's default limit: 32 ender pearls are refused even with a component
+that allows 64, because ender pearls stack to 16. An oversized output refuses the whole
+conversion and is logged. A refused conversion or a `None` is not tried again while the item
+stays in that type's air. On a depot the first result stays in place, the rest go into output
+slots and overflow drops. On a belt the new stacks ride on. A loose item's first result rides on
+with its progress; the other results are new item entities with the original motion and no fan
+progress. Create saves the type id and countdown on transported stacks and item entities.
+Missing types do not resume.
 
 `affect_entity` runs for non-item entities in the current. `affect_block` is a native extension:
 once per loaded cell of a custom segment per fan tick, including its catalyst. Overlapping fans
 can visit the same cell. Use the supplied server and level for writes. `spawn_processing_particles`
-runs on the server at the item position; throttle particle sends there. `morph_air_flow` runs on
-the client and returns RGBA, not arbitrary extra particles. An unknown type renders as plain air.
+runs on the server at the item position; throttle particle sends there. It runs before the item
+is processed: a stack it changes or takes is read again first, so a taken stack gives no result.
+`morph_air_flow` runs on the client and returns RGBA, not arbitrary extra particles. An unknown
+type renders as plain air.

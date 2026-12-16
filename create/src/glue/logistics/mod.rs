@@ -2114,12 +2114,34 @@ mod belt_save_tests {
     }
 
     #[test]
-    fn pre_pr6_belt_nbt_missing_fan_loads_cleanly() {
-        let inv =
-            Inventory::from_saved(vec![Item::new("minecraft:iron_ingot", 3, 90, false)], true);
-        let mut tag = belt_to_tag(&inv);
-        tag.remove(&"fan".into());
-        assert_eq!(belt_from_tag(&tag), Some(inv));
+    fn a_belt_saved_without_fan_progress_loads() {
+        let mut item = Item::new("minecraft:iron_ingot", 3, 90, false);
+        item.fan = create_engine::fan::Progress {
+            by: Some(create_engine::fan::Kind::Haunting),
+            time: 23,
+        };
+        let inv = Inventory::from_saved(vec![item], true);
+        let mut bare = inv.clone();
+        bare.items[0].fan = create_engine::fan::Progress::default();
+        let saved = belt_to_tag(&inv);
+        assert_eq!(belt_from_tag(&saved), Some(inv.clone()));
+        // An older save: the fan entry without its type and time.
+        let mut older = saved.clone();
+        let Some(Tag::List(fan)) = older.get_mut(&"fan".into()) else {
+            panic!("the progress is saved under `fan`");
+        };
+        for entry in fan.iter_mut() {
+            let Tag::Compound(entry) = entry else {
+                panic!("a fan entry is a compound");
+            };
+            assert!(entry.remove(&"FanProcessingType".into()).is_some());
+            assert!(entry.remove(&"FanProcessingTime".into()).is_some());
+        }
+        assert_eq!(belt_from_tag(&older), Some(bare.clone()));
+        // A save from before belts kept fan progress at all.
+        let mut oldest = saved;
+        assert!(oldest.remove(&"fan".into()).is_some());
+        assert_eq!(belt_from_tag(&oldest), Some(bare));
     }
 
     #[test]
