@@ -332,7 +332,9 @@ struct Alias {
     name: String,
     block: Block,
     keep_own_renderer: bool,
-    replacement: Option<(BlockKey, String)>,
+    /// The block to write when Create uncases or converts this one with a wrench, by name: a
+    /// block of a mod that isn't installed has no key, so it is looked up when a world opens.
+    replacement: Option<String>,
 }
 
 /// The blocks acting as Create's, in the order they were registered.
@@ -395,7 +397,6 @@ pub fn add_alias_with_options(
         return Err(AliasRefusal::Already(a.block));
     }
     let key = r.block_key(name);
-    let replacement = config.replacement.map(|rep| (r.block_key(&rep), rep));
     super::logistics::register_alias_container(r, key, block);
     if block == Block::Deployer {
         r.block_container(&key, super::processing::deployer_overflow());
@@ -410,7 +411,7 @@ pub fn add_alias_with_options(
         name: name.to_owned(),
         block,
         keep_own_renderer: config.keep_own_renderer,
-        replacement,
+        replacement: config.replacement,
     });
     Ok(())
 }
@@ -616,17 +617,18 @@ impl States {
                         canonical.push(id);
                         names.push(names[(id - FIRST) as usize].clone());
                     }
-                    let replacement = alias.replacement.as_ref().and_then(|(rep_key, rep_name)| {
-                        if facts.states_of(*rep_key).is_some() {
-                            Some(*rep_key)
-                        } else {
+                    let replacement = alias.replacement.as_deref().and_then(|rep_name| {
+                        let key = host
+                            .block_key(rep_name)
+                            .filter(|key| facts.states_of(*key).is_some());
+                        if key.is_none() {
                             log::warn!(
                                 "create: {}'s replacement {} isn't in this game",
                                 alias.name,
                                 rep_name
                             );
-                            None
                         }
+                        key
                     });
                     aliases.insert(
                         alias.key,
@@ -793,8 +795,7 @@ pub fn alias_kind(state: BlockState) -> Option<crate::platform::BlockEntityTypeK
         .kind
 }
 
-/// Whether `state` is an alias registered to keep its own block-entity renderer rather than
-/// Create's draws.
+/// Whether `state` is an alias registered to keep its own standing block-entity renderer.
 pub fn keeps_renderer(state: BlockState) -> bool {
     if !any_alias() {
         return false;
@@ -1966,8 +1967,11 @@ pub(in crate::glue) mod tests {
                     &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
                     &[("wood", "oak")],
                 ));
-                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                extra.push(("create:shaft[axis=x,waterlogged=false]", 0));
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
                     crate::glue::kinetics::register_kinetics(r);
+                    // The replacement's own mod declares it; the alias only names it.
+                    let _ = r.block_key("mymod:wooden_shaft");
                     let shared = r
                         .block_entity_type("mymod:shared_encased")
                         .blocks(&["mymod:own_encased_shaft", "mymod:shared_encased_shaft"])
@@ -2008,7 +2012,8 @@ pub(in crate::glue) mod tests {
                         ),
                         Ok(())
                     );
-                    // Missing replacement block is accepted at registration and falls back at open.
+                    // A replacement of a mod that isn't installed is accepted at registration
+                    // (its key isn't requested) and falls back to Create's block at open.
                     assert_eq!(
                         acts_as_with(
                             r,
@@ -2020,6 +2025,25 @@ pub(in crate::glue) mod tests {
                         Ok(())
                     );
                 });
+                // The game refuses to start when a mod requests the key of a block nobody
+                // registered (`mod create requested unknown block ...`): resolving with no
+                // blocks known names every requested key, never the absent replacement.
+                let requested = crate::platform::__private::resolve_block_keys(
+                    std::iter::empty(),
+                    |_| unreachable!(),
+                )
+                .unwrap_err();
+                let requested_key = |id: &str| {
+                    requested
+                        .iter()
+                        .any(|error| error.split_whitespace().last() == Some(id))
+                };
+                assert!(requested_key("mymod:own_encased_shaft"));
+                assert!(!requested_key("mymod:absent_shaft"));
+                assert_eq!(
+                    crate::platform::prelude::KeysHost::block_key(&s, "mymod:absent_shaft"),
+                    None
+                );
                 with_test_world(world, || {
                     let own = s.state("mymod:own_encased_shaft[axis=z,wood=oak2]");
                     let shared = s.state("mymod:shared_encased_shaft[axis=x]");
@@ -2034,6 +2058,20 @@ pub(in crate::glue) mod tests {
                         s.state("mymod:wooden_shaft[axis=z,waterlogged=false,wood=oak2]")
                     );
                     assert_eq!(super::replacement_state(&s, shared, &[("axis", "x")]), None);
+
+                    let pos = [0, 64, 0];
+                    s.place(pos, "mymod:shared_encased_shaft[axis=x]");
+                    assert!(crate::glue::transmission::wrench_used(
+                        &mut s.level(),
+                        pos,
+                        create_engine::Block::AndesiteEncasedShaft,
+                        create_engine::kinetics::Dir::North,
+                        true,
+                    ));
+                    assert_eq!(
+                        s.blocks[&pos],
+                        s.state("create:shaft[axis=x,waterlogged=false]")
+                    );
                 });
             },
         );

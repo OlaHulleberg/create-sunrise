@@ -744,6 +744,8 @@ mod tests {
 
                 let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
                     crate::glue::kinetics::register_kinetics(r);
+                    let _ = r.block_key("mymod:wooden_shaft");
+                    let _ = r.block_key("mymod:wooden_cogwheel");
                     let kind = r
                         .block_entity_type("mymod:encased")
                         .blocks(&[

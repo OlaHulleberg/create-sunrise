@@ -1744,7 +1744,9 @@ impl BlockEntityPart for KineticEntity {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        if let Some(mut event) = crate::glue::Submit::of(event) {
+            self.submit(host, &mut event);
+        }
     }
 }
 
@@ -1782,9 +1784,6 @@ impl KineticEntity {
     }
 
     fn submit(&self, host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-        if states::keeps_renderer(event.state) {
-            return;
-        }
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };
@@ -3208,28 +3207,27 @@ mod saved_state_tests {
 
                     // Create's draw skips `own` (and does not call `keep()`), while drawing `default`.
                     let mut cap = Capture::default();
-                    let mut ev = crate::glue::Submit {
-                        pos: [0, 64, 0],
-                        block: "mymod:own_shaft",
-                        state: own,
-                        entity: detached.view(),
-                        draw: &mut cap,
-                        riding: None,
-                    };
-                    KineticEntity.submit(&client, &mut ev);
+                    let event = crate::glue::Submit::standing(
+                        [0, 64, 0],
+                        "mymod:own_shaft",
+                        own,
+                        detached.view(),
+                        &mut cap,
+                    );
+                    assert!(event.is_none());
                     assert!(cap.blocks.is_empty());
                     assert_eq!(cap.kept, 0);
 
                     let mut cap = Capture::default();
-                    let mut ev = crate::glue::Submit {
-                        pos: [1, 64, 0],
-                        block: "mymod:default_shaft",
-                        state: default,
-                        entity: detached.view(),
-                        draw: &mut cap,
-                        riding: None,
-                    };
-                    KineticEntity.submit(&client, &mut ev);
+                    let mut event = crate::glue::Submit::standing(
+                        [1, 64, 0],
+                        "mymod:default_shaft",
+                        default,
+                        detached.view(),
+                        &mut cap,
+                    )
+                    .expect("Create draws the default alias");
+                    KineticEntity.submit(&client, &mut event);
                     assert_eq!(cap.blocks, vec![default]);
                     assert_eq!(cap.kept, 1);
 

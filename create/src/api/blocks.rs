@@ -124,14 +124,14 @@ impl std::error::Error for ActsAsError {}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AliasOptions {
-    /// Keep the block's own block-entity renderer instead of Create's drawn parts, fluids,
-    /// machine parts, logistics visuals, brackets, display boards/nixies, chain conveyors or
-    /// contraption block-entity draws. Create still syncs kinetic update tags, overstress
-    /// effects and sound scapes.
+    /// Keep the standing block's own block-entity renderer instead of Create's draws.
+    /// Create still supplies render bounds, kinetic update tags, overstress effects and sound
+    /// scapes, and draws its parts when the block rides a contraption or train.
     pub keep_own_renderer: bool,
     /// Block id to write instead of Create's default block when Create uncases or converts the
     /// block with a wrench (supported for encased shafts, encased cogwheels, encased large
-    /// cogwheels, encased fluid pipes, glass fluid pipes and fluid pipes).
+    /// cogwheels, encased fluid pipes, glass fluid pipes and fluid pipes). If the replacement
+    /// is absent when a world opens, Create logs a warning and uses its default block.
     pub replacement: Option<String>,
 }
 
@@ -142,7 +142,7 @@ impl AliasOptions {
         Self::default()
     }
 
-    /// Keep the block's own block-entity renderer instead of Create's draws.
+    /// Keep the standing block's own block-entity renderer instead of Create's draws.
     pub fn keep_own_renderer(mut self) -> Self {
         self.keep_own_renderer = true;
         self

@@ -3013,7 +3013,9 @@ impl BlockEntityPart for ConveyorDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         if !conveyor_drawn(event.state) {
             return;
         }
@@ -3071,7 +3073,7 @@ impl BlockEntityPart for ConveyorDraw {
         _host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
-        if !conveyor_drawn(event.state) {
+        if !states::acts_as(event.state, Block::ChainConveyor) {
             return;
         }
         let pos = event.pos;

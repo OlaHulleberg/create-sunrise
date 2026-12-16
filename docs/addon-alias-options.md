@@ -36,7 +36,7 @@ By default, `acts_as` attaches Create's block-entity draws to the alias's block 
 (turning shafts and cogs, machine heads, fluid rims/flows/cogs, logistics visuals, brackets,
 display boards/nixies, chain conveyors and contraption block-entity draws). Pass
 `AliasOptions::new().keep_own_renderer()` to `acts_as_with` to keep those Create renderers from
-drawing for that alias block while keeping Create's kinetic update-tag sync, overstress effects,
+drawing for that standing alias block while keeping Create's kinetic update-tag sync, overstress effects,
 `client::flash_color` and sound scapes:
 
 ```rust
@@ -63,11 +63,11 @@ acts_as_with(
   `create:source_face`, `Gen`, `Freezes`), overstress puffs, `client::flash_color` and sound
   scapes stay active. Attach your own `BlockEntityPart` before `acts_as_with` and start its tag
   from `create::api::kinetics::synced_keys` if you also send custom NBT keys.
-- **Limits:** `keep_own_renderer` also skips Create's `value_text` scroll-option rendering,
-  display-board world text and contraption block-entity part/actor drawing for that alias,
-  delegating contraption rendering to the block entity's own renderer (`SceneBlockEntity`). Create's
-  private internal NBT fields (such as pipe rims, fluid flow state or machine stroke timers) are
-  not part of `create::api`.
+- **Rendering scope:** `keep_own_renderer` also skips standing display-board world text but keeps
+  Create's render bounds. On a moving contraption or train, Create draws the alias's parts and
+  actors as it does for other aliases.
+- **Limits:** Create's private internal NBT fields (such as pipe rims, fluid flow state or machine
+  stroke timers) are not part of `create::api`.
 
 ## Per-alias uncasing and wrench replacements (`AliasOptions::with_replacement`)
 
@@ -103,8 +103,9 @@ acts_as_with(
   and `waterlogged`). Properties absent from the replacement block (such as `top_shaft` and
   `bottom_shaft` when uncasing an encased cogwheel, or `waterlogged` on a non-waterloggable
   shaft) are skipped.
-- **Validation:** malformed ids return `ActsAsError::InvalidId`. If the replacement block is absent
-  when a world opens, Create logs a warning and falls back to Create's default replacement block.
+- **Validation:** malformed ids return `ActsAsError::InvalidId`. The replacement need not be
+  installed at registration. If Create can't resolve it when a world opens, it logs a warning
+  and falls back to Create's default replacement block.
 - **Limits:** encasing an alias shaft, cogwheel or straight pipe with Create's casings still
   refuses (`EncasingRegistry` covers Create's own blocks only); clicking an alias glass pipe with
   `create:copper_casing` still produces `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`);

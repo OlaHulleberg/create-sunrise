@@ -296,10 +296,9 @@ impl BlockEntityPart for DisplayEntity {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
-        if states::keeps_renderer(event.state) {
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
             return;
-        }
+        };
         let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
@@ -328,9 +327,6 @@ impl BlockEntityPart for DisplayEntity {
         _host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
-        if states::keeps_renderer(event.state) {
-            return;
-        }
         let size = DISPLAYS.with_borrow(|d| d.boards.get(&event.pos).map(|b| (b.x_size, b.y_size)));
         if let Some((x, y)) = size {
             let (x, y) = (x as f32, y as f32);

@@ -85,7 +85,9 @@ impl BlockEntityPart for ClothDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        if let Some(mut event) = crate::glue::Submit::of(event) {
+            self.submit(host, &mut event);
+        }
     }
 }
 
