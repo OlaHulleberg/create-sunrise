@@ -648,6 +648,7 @@ fn is_link(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
     state_at(host, pos)
         .and_then(|state| crate::glue::client_state(host, state))
         .is_some_and(|(block, _)| block == Block::RedstoneLink)
+        || crate::glue::redstone::addon_links::is_client_frequency_block(host, pos)
 }
 
 fn state_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<BlockState> {
@@ -815,7 +816,8 @@ impl ItemPart for ControllerItem {
     }
 
     /// The client answers as the server will: an answer of none has it use the item as well, and
-    /// the server then switches off the mode the click started.
+    /// the server then switches off the mode the click started. Addon Redstone Link blocks with
+    /// slots can be bound too, a port extension.
     fn on_item_use_first(
         &self,
         host: HostSide<'_>,
@@ -839,7 +841,8 @@ impl ItemPart for ControllerItem {
         in_click_level(host, click, |lv| {
             let state = lv.block_state(pos)?;
             let block = lv.create_block(pos);
-            let link = block == Some(Block::RedstoneLink);
+            let link = block == Some(Block::RedstoneLink)
+                || crate::glue::redstone::addon_links::has_slots_at(lv.dim, pos);
             let does = ct::use_first(target(&*lv.host, link, block, state), user);
             match does {
                 ct::Use::Bind => {

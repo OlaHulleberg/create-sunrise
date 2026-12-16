@@ -217,6 +217,7 @@ impl Hooks for Create {
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);
@@ -228,6 +229,7 @@ impl Hooks for Create {
             glue::block_changed(dim, pos, old, new, event.flags);
         }
         glue::addon_parts::placed(level, dim, pos, event.old, event.new, event.flags);
+        glue::redstone::addon_links::placed(level, dim, pos, event.old, event.new, event.flags);
     }
 
     fn fluid_tick(

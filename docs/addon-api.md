@@ -652,7 +652,23 @@ register_point(
 
 ---
 
-## 9. What comes next
+## 9. Redstone Link participants (`create::api::links`)
+
+For a block or controller that joins Create's Redstone Link networks (`LinkBehaviour`, `IRedstoneLinkable`,
+`RedstoneLinkNetworkHandler`), with slot tuning, drawing and clipboard copies (`RedstoneLinkFrequencySlot`,
+`LinkHandler`, `LinkRenderer`), as Create's own `create:redstone_link` and Linked Controller do. A registered state
+is a transmitter with a signal supplier or a receiver with a tick-delivered callback when the signal changes.
+Create tunes, draws, copies and persists its two frequency slots. Unlike in Java, a Linked Controller can bind to
+an addon's link as well as Create's own.
+
+See [Addon Redstone Links](addon-links.md) for the registration, callback and network rules. In short:
+`register_link(r, block, &kind, LinkFn)` from `Hooks::register` on both sides, `LinkParticipant::transmitter(slots,
+signal)` or `::receiver(slots, callback)`, `LinkSlots::new` for custom slots or `LinkSlots::redstone_link(facing)`
+for thin plates, and `notify_signal_change` / `refresh` after the block entity changes what the state would answer.
+
+---
+
+## 10. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

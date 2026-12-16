@@ -585,3 +585,8 @@ fn draw_clock_doors(
 pub(super) fn lever_state(pos: [i32; 3]) -> Option<u8> {
     CLIENT.with_borrow(|c| c.levers.get(&pos).map(|l| l.0))
 }
+
+/// The redstone link frequencies at `pos` as its client last heard them.
+pub(super) fn link_key(pos: [i32; 3]) -> Option<create_engine::link::Key> {
+    CLIENT.with_borrow(|c| c.links.get(&pos).map(|(_, k)| k.clone()))
+}

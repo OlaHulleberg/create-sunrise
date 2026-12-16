@@ -113,7 +113,15 @@ impl Links {
             return Vec::new();
         }
         let mut changed = self.remove(pos);
-        changed.extend(self.add(pos, Link { receiver, ..l }));
+        changed.extend(self.add(
+            pos,
+            Link {
+                receiver,
+                transmit: if receiver { 0 } else { l.transmit },
+                received: if receiver { l.received } else { 0 },
+                ..l
+            },
+        ));
         changed.sort();
         changed.dedup();
         changed
@@ -122,8 +130,26 @@ impl Links {
     /// `addToNetwork` of a transmitter with no block at `pos`, sending 15: the receivers whose
     /// signal changed.
     pub fn add_virtual(&mut self, id: u64, pos: [i32; 3], key: Key) -> Vec<[i32; 3]> {
-        self.virtuals.insert(id, (pos, key.clone(), 15));
+        self.add_virtual_with_strength(id, pos, key, 15)
+    }
+
+    /// `addToNetwork` of a transmitter with no block at `pos` and explicit `strength` (`0..=15`):
+    /// the receivers whose signal changed.
+    pub fn add_virtual_with_strength(
+        &mut self,
+        id: u64,
+        pos: [i32; 3],
+        key: Key,
+        strength: i32,
+    ) -> Vec<[i32; 3]> {
+        self.virtuals
+            .insert(id, (pos, key.clone(), strength.clamp(0, 15)));
         self.update(pos, &key)
+    }
+
+    /// Whether virtual transmitter `id` is currently registered.
+    pub fn has_virtual(&self, id: u64) -> bool {
+        self.virtuals.contains_key(&id)
     }
 
     /// Whether a receiver is in the network of `key` (`getNetworkOf` with a `LinkBehaviour`
@@ -148,6 +174,35 @@ impl Links {
         if let Some(v) = self.virtuals.get_mut(&id) {
             v.2 = strength;
         }
+    }
+
+    /// Updates a virtual transmitter's `pos` and `strength` (`0..=15`) and updates receivers in
+    /// range of either position (`None` if `id` is unknown).
+    pub fn update_virtual(
+        &mut self,
+        id: u64,
+        pos: [i32; 3],
+        strength: i32,
+    ) -> Option<Vec<[i32; 3]>> {
+        let (old_pos, key, old_strength) = self.virtuals.get_mut(&id)?;
+        let prev_pos = *old_pos;
+        let prev_strength = *old_strength;
+        let key = key.clone();
+        let strength = strength.clamp(0, 15);
+        *old_pos = pos;
+        *old_strength = strength;
+        if prev_pos == pos && prev_strength == strength {
+            return Some(Vec::new());
+        }
+        let mut changed = if prev_pos != pos {
+            self.update(prev_pos, &key)
+        } else {
+            Vec::new()
+        };
+        changed.extend(self.update(pos, &key));
+        changed.sort();
+        changed.dedup();
+        Some(changed)
     }
 
     /// `removeFromNetwork` of a transmitter with no block: the receivers whose signal changed.
@@ -264,34 +319,70 @@ pub fn slot_offset(facing: Dir, first: bool) -> [f64; 3] {
     l
 }
 
+/// `ValueBoxTransform.Dual.testHit`: within `scale / 3.5` of each slot (`second` tested first).
+pub fn hit_slot_at(
+    first: Option<([f64; 3], f32)>,
+    second: Option<([f64; 3], f32)>,
+    local: [f64; 3],
+) -> Option<bool> {
+    // LinkHandler tests the second slot first.
+    [(false, second), (true, first)]
+        .into_iter()
+        .find_map(|(is_first, slot)| {
+            let (o, scale) = slot?;
+            let d = (0..3)
+                .map(|i| (local[i] - o[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            (d < f64::from(scale) / 3.5).then_some(is_first)
+        })
+}
+
 /// `ValueBoxTransform.Dual.testHit`: within `scale / 3.5` (scale .4975) of the slot.
 pub fn hit_slot(facing: Dir, local: [f64; 3]) -> Option<bool> {
-    // LinkHandler tests the second slot first.
-    [false, true].into_iter().find(|&first| {
-        let o = slot_offset(facing, first);
-        let d = (0..3)
-            .map(|i| (local[i] - o[i]).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        d < 0.4975 / 3.5
-    })
+    hit_slot_at(
+        Some((slot_offset(facing, true), 0.4975)),
+        Some((slot_offset(facing, false), 0.4975)),
+        local,
+    )
 }
 
 /// `LinkHandler.onBlockActivated`'s slots for a fake player whose look ends at `local` in the
 /// block, on `face` of what it met: one it hits, and `fakePlayerChoice`, the first slot when the
 /// second is nearer (as Create has it), else the second.
-pub fn fake_slots(facing: Dir, local: [f64; 3], face: Dir) -> Vec<bool> {
+pub fn fake_slots_at(
+    first: Option<([f64; 3], f32)>,
+    second: Option<([f64; 3], f32)>,
+    local: [f64; 3],
+    face: Dir,
+) -> Vec<bool> {
     let n = face.offset();
     let at: [f64; 3] = std::array::from_fn(|i| local[i] + f64::from(n[i]) * 0.25);
-    let far = |first| -> f64 {
-        let o = slot_offset(facing, first);
-        (0..3).map(|i| (at[i] - o[i]).powi(2)).sum()
+    let dist_sq = |o: [f64; 3]| -> f64 { (0..3).map(|i| (at[i] - o[i]).powi(2)).sum() };
+    let choice = match (first, second) {
+        (Some((a, _)), Some((b, _))) => Some(dist_sq(a) > dist_sq(b)),
+        (Some(_), None) => Some(true),
+        (None, Some(_)) => Some(false),
+        (None, None) => None,
     };
-    let choice = far(true) > far(false);
+    let hit = hit_slot_at(first, second, local);
     [false, true]
         .into_iter()
-        .filter(|&first| hit_slot(facing, local) == Some(first) || choice == first)
+        .filter(|&is_first| {
+            let exists = if is_first { first } else { second }.is_some();
+            exists && (hit == Some(is_first) || choice == Some(is_first))
+        })
         .collect()
+}
+
+/// `LinkHandler.onBlockActivated`'s slots for a fake player on Create's Redstone Link.
+pub fn fake_slots(facing: Dir, local: [f64; 3], face: Dir) -> Vec<bool> {
+    fake_slots_at(
+        Some((slot_offset(facing, true), 0.4975)),
+        Some((slot_offset(facing, false), 0.4975)),
+        local,
+        face,
+    )
 }
 
 /// The mod message channel for links' frequencies, server to client.
@@ -349,32 +440,60 @@ pub fn decode(mut data: &[u8]) -> Vec<Shown> {
     out
 }
 
-/// `LinkRenderer.renderOnBlockEntity` for one slot: `ValueBoxTransform.transform` (the slot's
-/// offset, `RedstoneLinkFrequencySlot.rotate`, its .4975 scale), then
-/// `ValueBoxRenderer.renderItemIntoValueBox` (a flat item at half size pushed .15 back, a block
-/// item whole, each 1/64 larger). The pose the item's `FIXED` model is drawn with, in the block.
-pub fn slot_pose(facing: Dir, first: bool, block_item: bool) -> crate::math::Mat4 {
-    use crate::math::{Mat4, Vec3};
-    let o = slot_offset(facing, first);
-    let y_rot: f32 = match facing {
+/// `RedstoneLinkFrequencySlot.rotate`'s yaw angle in degrees for `facing`.
+pub fn slot_y_rot(facing: Dir) -> f32 {
+    match facing {
         Dir::Up | Dir::Down => 0.0,
         Dir::South => 180.0,
         Dir::West => 90.0,
         Dir::North => 360.0,
         Dir::East => -90.0,
-    };
-    let x_rot: f32 = match facing {
+    }
+}
+
+/// `RedstoneLinkFrequencySlot.rotate`'s pitch angle in degrees for `facing`.
+pub fn slot_x_rot(facing: Dir) -> f32 {
+    match facing {
         Dir::Up => 90.0,
         Dir::Down => 270.0,
         _ => 0.0,
-    };
-    let scale = if block_item { 1.0 } else { 0.5 } + 1.0 / 64.0;
+    }
+}
+
+/// `LinkRenderer.renderOnBlockEntity` for an arbitrary slot at `offset` with `y_rot`/`x_rot`
+/// (in degrees) and box `scale`.
+pub fn slot_pose_at(
+    offset: [f64; 3],
+    y_rot: f32,
+    x_rot: f32,
+    scale: f32,
+    block_item: bool,
+) -> crate::math::Mat4 {
+    use crate::math::{Mat4, Vec3};
+    let item_scale = if block_item { 1.0 } else { 0.5 } + 1.0 / 64.0;
     let z = if block_item { 0.0 } else { -0.15 };
-    Mat4::from_translation(Vec3::new(o[0] as f32, o[1] as f32, o[2] as f32))
-        * Mat4::from_rotation_y(y_rot.to_radians())
+    Mat4::from_translation(Vec3::new(
+        offset[0] as f32,
+        offset[1] as f32,
+        offset[2] as f32,
+    )) * Mat4::from_rotation_y(y_rot.to_radians())
         * Mat4::from_rotation_x(x_rot.to_radians())
-        * Mat4::from_scale(Vec3::splat(0.4975 * scale))
+        * Mat4::from_scale(Vec3::splat(scale * item_scale))
         * Mat4::from_translation(Vec3::new(0.0, 0.0, z))
+}
+
+/// `LinkRenderer.renderOnBlockEntity` for one slot: `ValueBoxTransform.transform` (the slot's
+/// offset, `RedstoneLinkFrequencySlot.rotate`, its .4975 scale), then
+/// `ValueBoxRenderer.renderItemIntoValueBox` (a flat item at half size pushed .15 back, a block
+/// item whole, each 1/64 larger). The pose the item's `FIXED` model is drawn with, in the block.
+pub fn slot_pose(facing: Dir, first: bool, block_item: bool) -> crate::math::Mat4 {
+    slot_pose_at(
+        slot_offset(facing, first),
+        slot_y_rot(facing),
+        slot_x_rot(facing),
+        0.4975,
+        block_item,
+    )
 }
 
 #[cfg(test)]
@@ -510,5 +629,39 @@ mod tests {
         let s = front(Dir::South);
         let u = front(Dir::Up);
         assert!(s.z.abs() > 0.99 && u.y.abs() > 0.99, "{s} {u}");
+    }
+
+    #[test]
+    fn custom_slots_and_moving_virtual_transmitters_update_both_ranges() {
+        let first = Some(([0.25, 0.75, 0.1], 0.5));
+        let second = Some(([0.75, 0.25, 0.1], 0.5));
+        assert_eq!(hit_slot_at(first, second, [0.25, 0.75, 0.1]), Some(true));
+        assert_eq!(hit_slot_at(first, second, [0.75, 0.25, 0.1]), Some(false));
+        assert_eq!(hit_slot_at(first, second, [0.5, 0.5, 0.5]), None);
+        assert_eq!(hit_slot_at(None, None, [0.25, 0.75, 0.1]), None);
+        assert_eq!(
+            fake_slots_at(first, None, [0.5, 0.5, 0.5], Dir::South),
+            [true]
+        );
+        assert!(fake_slots_at(None, None, [0.5, 0.5, 0.5], Dir::South).is_empty());
+
+        let mut l = Links::default();
+        let near = [0, 0, 0];
+        let far = [400, 0, 0];
+        l.add(near, link("a", true));
+        l.add(far, link("a", true));
+        let id = 1 << 63;
+        assert_eq!(
+            l.add_virtual_with_strength(id, [10, 0, 0], ("a".into(), String::new()), 11),
+            vec![near]
+        );
+        assert_eq!((l.received(near), l.received(far)), (11, 0));
+        // Move across the world: the old receiver goes dark, the new one wakes up.
+        let mut changed = l.update_virtual(id, [390, 0, 0], 6).unwrap();
+        changed.sort();
+        assert_eq!(changed, vec![near, far]);
+        assert_eq!((l.received(near), l.received(far)), (0, 6));
+        assert_eq!(l.remove_virtual(id), vec![far]);
+        assert_eq!(l.received(far), 0);
     }
 }

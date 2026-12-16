@@ -453,6 +453,13 @@ pub fn register_part(
             block: block.to_owned(),
         });
     }
+    if crate::glue::redstone::addon_links::is_registered_id(block)
+        || crate::glue::redstone::addon_links::has_type(kind)
+    {
+        return Err(RegisterPartError::ConflictingRole {
+            block: block.to_owned(),
+        });
+    }
     crate::glue::addon_parts::register(r, block, kind, part)
         .map_err(RegisterPartError::BlockEntityPart)
 }
@@ -481,6 +488,11 @@ pub fn register_forwarder(
     if crate::glue::addon_parts::is_registered_id(block)
         && !crate::glue::addon_parts::is_forwarder(block)
     {
+        return Err(RegisterPartError::ConflictingRole {
+            block: block.to_owned(),
+        });
+    }
+    if crate::glue::redstone::addon_links::is_registered_id(block) {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),
         });

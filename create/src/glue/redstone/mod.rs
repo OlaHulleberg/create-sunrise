@@ -27,6 +27,7 @@
 //! threshold switches as Create's are (`detectors::switch_seen`). The switch screen's link to
 //! Ponder is left out with Ponder, which the port does not have.
 
+pub(crate) mod addon_links;
 mod analog;
 mod carried;
 pub(crate) mod client;
@@ -215,6 +216,7 @@ impl Subsystem for Redstone {
     fn world_closed(&self) {
         parts::forget();
         analog::forget();
+        addon_links::world_closed();
     }
 
     /// `AnalogLeverBlockEntity.addToGoggleTooltip`: its signal strength.
@@ -273,8 +275,13 @@ impl Subsystem for Redstone {
         saved::live_fields(dim, now, pos, block, fields);
     }
 
+    fn write_entities(&self, lv: &mut ServerLevel<'_>) {
+        addon_links::mark_dirty_entities(lv);
+    }
+
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         analog::column_unloaded(dim, chunk);
+        addon_links::chunk_unload(dim, chunk);
     }
 
     fn carry_out(
@@ -313,6 +320,7 @@ impl Subsystem for Redstone {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        addon_links::load_pending(lv);
         parts::place_detectors(lv);
         ticks::tick_latches(lv);
         ticks::tick_controller_rails(lv);
@@ -349,16 +357,25 @@ impl Subsystem for Redstone {
 
     fn right_click_block(
         &self,
-        host: crate::platform::HostSide,
+        mut host: crate::platform::HostSide,
         event: &mut crate::platform::RightClickBlockEvent<'_>,
     ) -> Flow {
-        if let crate::platform::HostSide::Client(h) = &host
-            && link_use_predicted(&**h, event)
-        {
-            *event.cancellation_result = crate::platform::InteractionResult::Success;
+        match &host {
+            crate::platform::HostSide::Client(h)
+                if link_use_predicted(&**h, event) || addon_links::client_hit_slot(&**h, event) =>
+            {
+                *event.cancellation_result = crate::platform::InteractionResult::Success;
+                return Flow::Cancel;
+            }
+            _ => {}
+        }
+        if let Flow::Cancel = clipboard_values::right_click_block(host.reborrow(), event) {
             return Flow::Cancel;
         }
-        clipboard_values::right_click_block(host, event)
+        if let crate::platform::HostSide::Server(h) = host {
+            return addon_links::right_click_block(h, event);
+        }
+        Flow::Continue
     }
 
     fn interaction_key(

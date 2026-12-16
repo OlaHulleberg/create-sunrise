@@ -336,6 +336,53 @@ Not played: flying, swimming or climbing off the train with this rule (a test co
 and in this round 10 fps, 100 ms, elevators, pistons and bearings. All rides were before main's `0077c12a` was merged in,
 which touches how trains are drawn and not who is hurt; only the checks were run with it.
 
+## Addon API: Redstone Link participants (branch `addon-api-links`)
+
+`create::api::links` lets another mod's block or controller participate in Create's Redstone Link networks:
+register a block and its block entity type with `register_link`, return a `LinkParticipant::transmitter`
+with a signal supplier or `LinkParticipant::receiver` with a callback for each state (or `None` to opt out),
+and give it Create's two frequency slots or custom `[0.0, 1.0]` slots. Registered blocks join the same
+per-level networks as `create:redstone_link` within 256 blocks, tune by right-click, draw their slot items,
+clone through Create's clipboard, bind to a Linked Controller, leave networks on chunk unload and persist
+`FrequencyFirst`, `FrequencyLast`, `Transmit`, `Receive` and `LastKnownPosition` in block entity data.
+`refresh`, `notify_signal_change`, frequency reads and setters, `has_loaded_power`, `is_listened` and virtual
+transmitters cover controllers. Refused: malformed and `create:`/`minecraft:` ids, blocks acting as Create's,
+Create's own `create:kinetic` type, and blocks or types registered for another addon role (kinetic parts and
+belt processing refuse a link block in turn). See `docs/addon-links.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `LinkBehaviour.transmitter` / `receiver` (`IntSupplier` / `IntConsumer`); `RedstoneLinkNetworkHandler` calls receivers on joining and on each applicable network update | `LinkFn` picks the mode from block state and NBT. `SignalQuery` reads the transmitter's input; `SignalChange` gives the receiver its strength on the level tick, only when it changes. `refresh` re-evaluates the mode; `notify_signal_change` re-evaluates the transmitter's input |
+| `RedstoneLinkNetworkHandler`: configurable `linkRange` (default 256), strongest in-range signal, per-level networks, `hasAnyLoadedPower` across levels | Create's and addons' links share the same `link::Links` networks with a fixed range of 256. Chunk unload removes its links and updates nearby receivers. `is_listened` is a port helper asking whether any receiver listens on a frequency in a level (no direct Java network query; Java's `IRedstoneLinkable.isListening` is per link) |
+| `LinkBehaviour.write` / `read`: `FrequencyFirst`, `FrequencyLast`, `LastKnownPosition`; `RedstoneLinkBlockEntity.write` / `read`: `Transmit`, `Receive`. On a server read at a new position, the block entity skips restoring `Transmit` when it already has a level; joining the network recomputes the receiver's strength | Addon blocks save these five fields. Loading elsewhere keeps the frequencies, discards the saved strengths and recomputes them. If data arrives after the entity, it is applied on the level tick and a save before then preserves the incoming fields |
+| `RedstoneLinkFrequencySlot` / `ValueBoxTransform.Dual` place the slots; `LinkHandler` handles click tuning, `LinkRenderer` draws slot items, and `LinkBehaviour` handles clipboard values | `LinkSlots::redstone_link(facing)` for thin plates or custom `FrequencySlot` positions on an exposed face. Clicks (with client prediction), drawing and clipboard copy/paste are wired; no arbitrary `ValueBoxTransform` subclass or moving-contraption slot actors |
+| `LinkedControllerItem` binds only to Create's Redstone Link; `LinkedControllerServerHandler.ManualFrequencyEntry` transmits while a controller button is held | Linking a controller to an addon block is a port extension. Addons can also manage their own blockless transmitters with `add_virtual_transmitter`, `update_virtual_transmitter` and `remove_virtual_transmitter`; their entries last until removed or the world closes |
+| Frequency matching in `Frequency.equals`: item and `minecraft:dyed_color` | `frequency_key` keys a stack by item id plus dyed colour (the engine's existing scope; other custom components are not part of the network key). Saved frequency stacks decode without the item registry |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `bfb7a105` (1041 tests; 3 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1729 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with a link probe mod (run again on the final build): a registered relay block
+(`linkprobe:relay`) switched between transmitter and receiver from its block state. With both slots set to a
+redstone torch through `set_frequency`, the receiver callback saw 15 from a transmitter reading `power=high`,
+5 from `power=low` and 0 when off; `transmitted_signal`, `received_signal`, `frequencies` and
+`has_loaded_power` agreed. A virtual transmitter at strength 7, then moved and lowered to 3, gave the callback
+7 and 3; removing it gave 0 and `has_loaded_power` false. Switching the relay to receiver left the frequencies
+in place and `is_listened` true. `/data merge block` adding both frequency tags to an existing relay took
+effect on the next tick and `frequencies` read them back. `/clone` of a relay tuned since its last save
+kept both frequencies on the copy, retuning the source to coal and cloning again replaced the copy's
+first slot, clearing the source's first slot cloned an empty first slot, and clearing both cloned an empty
+link; the test server now merges nested compounds as `/data merge block` does. Not tried in game: interoperation with Create's own `create:redstone_link`
+(covered by a `TestServer` test), client-side slot drawing and clicks, Linked Controller binding, save/reload
+persistence, and a dedicated server. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
 
 `create::api::kinetics::client::spin_phase` turns what is drawn next about an axis through the block's

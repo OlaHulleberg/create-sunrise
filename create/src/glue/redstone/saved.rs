@@ -265,8 +265,8 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
     match block {
         Block::RedstoneLink => {
             let key = (
-                frequency_from_nbt(tag.get(&FREQUENCY_FIRST.into())),
-                frequency_from_nbt(tag.get(&FREQUENCY_LAST.into())),
+                key_from_nbt(Some(&*lv.host), tag.get(&FREQUENCY_FIRST.into())),
+                key_from_nbt(Some(&*lv.host), tag.get(&FREQUENCY_LAST.into())),
             );
             let transmit = int(TRANSMIT).clamp(0, 15);
             with_world(|w| w.read_link(dim, pos, key, transmit));
@@ -302,10 +302,44 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
     }
 }
 
-/// `LinkBehaviour.write`'s frequency slot: the item's stack, empty for none.
-fn frequency_to_nbt(item: &str) -> Tag {
+/// `BlockPos.asLong()` for `LastKnownPosition`.
+pub(super) fn pos_as_long([x, y, z]: [i32; 3]) -> i64 {
+    (i64::from(x) & 0x3FF_FFFF) << 38 | (i64::from(z) & 0x3FF_FFFF) << 12 | (i64::from(y) & 0xFFF)
+}
+
+/// Encodes a frequency key (`id` or `id#hex` from `logistics::items::key_of`) into an `ItemStack`
+/// NBT compound without needing the item registry.
+pub(super) fn key_to_nbt(item: &str) -> Tag {
     if item.is_empty() {
         return Tag::Compound(Compound::new());
+    }
+    if let Some((_, hex)) = item.split_once('#')
+        && hex.len().is_multiple_of(2)
+        && let Some(bytes) = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
+            .collect::<Option<Vec<u8>>>()
+        && let Ok((Tag::Compound(mut c), _)) = Tag::from_network_bytes(&bytes, None)
+    {
+        c.entry("count".into()).or_insert(Tag::Int(1));
+        return Tag::Compound(c);
+    }
+    // A potion named by its contents is saved as the bottle item holding them, as Java saves
+    // one, so the id is always a real item id.
+    if let Some((bottle, contents)) = create_engine::tank::split_potion_item(item)
+        && let Some(contents) = create_engine::potion::Contents::decode(contents)
+        && let Some(potion) = crate::glue::logistics::items::contents_tag(&contents)
+    {
+        return Tag::Compound(Compound::from([
+            ("id".into(), Tag::String(bottle.into())),
+            (
+                "components".into(),
+                Tag::Compound(Compound::from([(
+                    "minecraft:potion_contents".into(),
+                    potion,
+                )])),
+            ),
+            ("count".into(), Tag::Int(1)),
+        ]));
     }
     Tag::Compound(Compound::from([
         ("id".into(), Tag::String(item.into())),
@@ -313,14 +347,66 @@ fn frequency_to_nbt(item: &str) -> Tag {
     ]))
 }
 
-fn frequency_from_nbt(tag: Option<&Tag>) -> String {
-    match tag {
-        Some(Tag::Compound(c)) => match c.get(&"id".into()) {
-            Some(Tag::String(s)) => s.to_string_lossy(),
-            _ => String::new(),
-        },
-        _ => String::new(),
+/// Decodes a saved frequency stack compound (`FrequencyFirst` / `FrequencyLast`) into the key
+/// `logistics::items::key_of` names it by, without needing the item registry: the saved `id`,
+/// and its components' network bytes after `#`. A stack whose only component is its potion
+/// contents is named by its potion, as `key_of` does. With `host`, the stack is parsed and its
+/// colour (`minecraft:dyed_color`) kept exactly.
+pub(super) fn key_from_nbt(host: Option<&dyn crate::platform::Host>, tag: Option<&Tag>) -> String {
+    let Some(Tag::Compound(c)) = tag else {
+        return String::new();
+    };
+    if c.is_empty() {
+        return String::new();
     }
+    if let Some(host) = host
+        && c.contains_key(&"components".into())
+        && let Some(stack) = crate::platform::ItemStack::from_nbt(host, c)
+    {
+        return super::frequency_key(host, Some(&stack));
+    }
+    let id = match c.get(&"id".into()) {
+        Some(Tag::String(s)) => s.to_string_lossy(),
+        _ => return String::new(),
+    };
+    let Some(Tag::Compound(components)) = c.get(&"components".into()) else {
+        return id;
+    };
+    // The saved compound is the stack's network encoding with `count` added back by
+    // `key_to_nbt`; removing it and encoding again gives the same bytes `key_of` hex-encodes.
+    let mut nbt = c.clone();
+    nbt.remove(&"count".into());
+    let Ok(bytes) = Tag::Compound(nbt).to_network_bytes() else {
+        return id;
+    };
+    if bytes.is_empty() {
+        return id;
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let potion = potion_name_from_nbt(&id, components);
+    if components.len() == 1
+        && components.contains_key(&"minecraft:potion_contents".into())
+        && let Some(potion) = potion
+    {
+        return potion;
+    }
+    format!("{}#{hex}", potion.unwrap_or(id))
+}
+
+/// The name `key_of` gives a potion stack of `id` (`tank::potion_item`): the item and its
+/// `potion_contents` (none when absent), without the item registry. None for other items.
+fn potion_name_from_nbt(id: &str, components: &Compound) -> Option<String> {
+    create_engine::tank::Bottle::of_item(id)?;
+    let contents = components
+        .get(&"minecraft:potion_contents".into())
+        .map(crate::glue::logistics::items::contents_of_tag)
+        .unwrap_or_default();
+    Some(create_engine::tank::potion_item(id, &contents.encode()))
+}
+
+/// `LinkBehaviour.write`'s frequency slot: the item's stack, empty for none.
+fn frequency_to_nbt(item: &str) -> Tag {
+    key_to_nbt(item)
 }
 
 /// The `links` an older version saved with a column.
@@ -441,6 +527,39 @@ pub(super) fn redstone_from_nbt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frequency_keys_round_trip_through_nbt_without_a_host() {
+        let dyed = {
+            let c = Compound::from([
+                ("id".into(), Tag::String("minecraft:leather_boots".into())),
+                (
+                    "components".into(),
+                    Tag::Compound(Compound::from([(
+                        "minecraft:dyed_color".into(),
+                        Tag::Compound(Compound::from([("rgb".into(), Tag::Int(0xFF0000))])),
+                    )])),
+                ),
+            ]);
+            let bytes = Tag::Compound(c).to_network_bytes().unwrap();
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            format!("minecraft:leather_boots#{hex}")
+        };
+        let potion = create_engine::tank::potion_item("minecraft:potion", "minecraft:swiftness");
+        for key in ["minecraft:coal", dyed.as_str(), potion.as_str()] {
+            let saved = key_to_nbt(key);
+            assert_eq!(key_from_nbt(None, Some(&saved)), key, "{key}");
+            assert_eq!(
+                key_from_nbt(None, Some(&key_to_nbt(&key_from_nbt(None, Some(&saved))))),
+                key
+            );
+        }
+        assert_eq!(key_from_nbt(None, None), "");
+        assert_eq!(
+            key_from_nbt(None, Some(&Tag::Compound(Compound::new()))),
+            ""
+        );
+    }
 
     #[test]
     fn timers_saturate_on_extreme_game_times() {
