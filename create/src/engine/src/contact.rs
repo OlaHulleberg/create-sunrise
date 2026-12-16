@@ -552,15 +552,19 @@ impl Afloat {
     }
 
     /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
-    /// the `ground` or not: whether they may still need a footing.
+    /// the `ground` or not, which ends their ride: whether they may still need a footing.
     pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
-        self.borne = self.borne.saturating_add(u32::from(bore));
+        self.borne = if ground && !held {
+            0
+        } else {
+            self.borne.saturating_add(u32::from(bore))
+        };
         if held {
             self.off = 0;
         } else {
             self.off += 1;
         }
-        held || self.rides() || self.borne >= RIDES && !ground && self.off <= WAY_BACK
+        held || self.borne >= RIDES && self.off <= WAY_BACK
     }
 
     /// Whether they ride a structure, for all their client has told.
@@ -2312,9 +2316,18 @@ mod tests {
     fn a_rider_not_heard_from_stays_on_for_a_while_and_who_is_run_over_does_not() {
         let mut rider = Afloat::at([0.0; 3]);
         assert!((0..10).all(|_| rider.stays(true, true, false)) && rider.rides());
-        assert!((0..40).all(|_| rider.stays(false, false, true) && rider.rides()));
-        let mut landed = rider;
-        assert!(!landed.stays(false, false, true), "2 seconds");
+        assert!((0..40).all(|_| rider.stays(false, false, false) && rider.rides()));
+        let mut landed = Afloat::at([0.0; 3]);
+        (0..20).for_each(|_| assert!(landed.stays(true, true, false)));
+        assert!(
+            landed.stays(true, true, true) && landed.rides(),
+            "beside it"
+        );
+        assert!(!landed.stays(false, false, true) && !landed.rides());
+        assert!(
+            landed.stays(true, true, false) && !landed.rides(),
+            "met again"
+        );
         assert!((0..160).all(|_| rider.stays(false, false, false) && !rider.rides()));
         assert!(!rider.stays(false, false, false), "in the air for 10");
         let mut hit = Afloat::at([0.0; 3]);
