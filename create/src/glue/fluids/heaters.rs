@@ -4,9 +4,12 @@
 //! `create:passive_boiler_heaters` tag, as `SimpleRegistry.get` takes a block's own registration
 //! before any provider.
 
-use super::super::server::ServerLevel;
-use crate::api::boiler::{HeaterFn, HeaterQuery};
+use crate::api::boiler::{HeaterFn, HeaterQuery, NO_HEAT};
 use crate::glue::names::Named as _;
+use crate::glue::{block_in_tag, states};
+use crate::platform::{LevelRef, ServerHost};
+use create_engine::{Block, fan::Heat, steam};
+use std::cell::RefCell;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -36,21 +39,58 @@ pub(crate) fn heater_fn(block: &str) -> Option<HeaterFn> {
         .map(|(_, f)| *f)
 }
 
-/// `BoilerHeater.getHeat` of the block at `p` by its own registration: what it says, given its
-/// state and properties; None when no heater is registered for its block.
-pub(super) fn registered_heat(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<f32> {
-    if !ANY.load(Ordering::Acquire) {
-        return None;
+thread_local! {
+    static ACTIVE: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+}
+
+struct HeaterCall;
+
+impl Drop for HeaterCall {
+    fn drop(&mut self) {
+        ACTIVE.with_borrow_mut(Vec::pop);
     }
-    let state = lv.block_state(p)?;
-    let heat = heater_fn(&state.block().name(&*lv.host))?;
-    let text = lv.host.block_state_string(state).unwrap_or_default();
-    let (_, properties) = crate::glue::states::split(&text);
-    Some(heat(&HeaterQuery::new(
-        &*lv.host,
-        lv.level,
-        p,
-        state,
-        &properties,
-    )))
+}
+
+pub(crate) fn find_heat(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> f32 {
+    if !level.is_loaded(host, pos) {
+        return NO_HEAT;
+    }
+    let Some(state) = level.block_state(host, pos) else {
+        return NO_HEAT;
+    };
+    let block = state.block();
+    if ANY.load(Ordering::Acquire)
+        && let Some(heat) = heater_fn(&block.name(host))
+    {
+        let key = (level, pos);
+        if ACTIVE.with_borrow(|calls| calls.len() >= 32 || calls.contains(&key)) {
+            return NO_HEAT;
+        }
+        ACTIVE.with_borrow_mut(|calls| calls.push(key));
+        let _call = HeaterCall;
+        let text = host.block_state_string(state).unwrap_or_default();
+        let (_, properties) = states::split(&text);
+        return heat(&HeaterQuery::new(host, level, pos, state, &properties));
+    }
+    let blaze = || {
+        level
+            .block_property(host, pos, "blaze")
+            .and_then(Heat::from_name)
+    };
+    if states::key_of(Block::BlazeBurner) == Some(block)
+        || states::aliased(state) == Some(Block::BlazeBurner)
+    {
+        return blaze().map_or(steam::NO_HEAT, steam::blaze_burner_heat) as f32;
+    }
+    if block_in_tag(host.tags(), block, "create:passive_boiler_heaters") != Some(true) {
+        return NO_HEAT;
+    }
+    let lit = if block_in_tag(host.tags(), block, "minecraft:campfires") == Some(true) {
+        level
+            .block_property(host, pos, "lit")
+            .map(|value| value != "false")
+    } else {
+        None
+    };
+    steam::passive_heat(create_engine::basin::not_unheated(lit, blaze())) as f32
 }

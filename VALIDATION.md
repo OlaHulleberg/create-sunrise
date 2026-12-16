@@ -176,6 +176,45 @@ covers it for all but the wheels; none of it was played with an outsized stack.
 
 Not tried: an addon's item with a full stack other than 64, two players, belts on moving structures.
 
+## Addon API: reading a block's boiler heat without a boiler (branch `addon-api-heat-query`)
+
+`create::api::boiler::find_heat(host, level, pos)` reads one loaded block's boiler heat on the server,
+including a heater another mod registered, without registering it or placing a boiler. It asks the
+heater now, rather than reading a boiler's cached total, and returns the heater's own value before
+aggregation: fractional and negative callback values are returned unchanged. A block registration is
+asked before Create's blaze burner rule, which is asked before the `create:passive_boiler_heaters`
+tag. Unloaded positions and blocks without a heater return `NO_HEAT`, without loading chunks. A
+registered heater that asks for a position already being read, or a chain of more than 32 nested
+registered heaters, returns `NO_HEAT`. `boiler_heater` in the boiler evaluation now uses the same
+lookup. See the heat section of `docs/addon-api.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BoilerHeater.findHeat(Level, BlockPos, BlockState)`: registry lookup by block state; if a heater is registered, returns its `getHeat`, else `NO_HEAT` (`-1`). The value is the heater's own, before `BoilerData` aggregates it | `find_heat(host, level, pos)` reads the block state from the level at `pos` and calls a registered heater with `HeaterQuery` (`host`, `level`, `pos`, `state`, `properties`), or returns `NO_HEAT` for an unloaded block, a missing block or a block with no heater. Values are returned as supplied, not rounded or clamped |
+| `BoilerHeaters.registerDefaults`: registers `create:blaze_burner` to `BLAZE_BURNER`, then a `SimpleRegistry` provider for block tag `create:passive_boiler_heaters` to `PASSIVE`; a block registration wins over the tag | Registration first, then the blaze burner rule (including aliases acting as one), then the passive tag. A blaze burner maps `blaze`: `none` → `NO_HEAT`, `seething` → `2`, `fading`/`kindled` → `1`, `smouldering` → `PASSIVE_HEAT` (`0`). A passive-tag block gives `PASSIVE_HEAT`, or `NO_HEAT` when `BlockHelper.isNotUnheated` says it is out (an unlit campfire, or `blaze` of `none`) |
+| `BoilerHeaters.passive` / `BlockHelper.isNotUnheated`: passive heat unless an unlit campfire or a `blaze` property of `none` | The same unheated check in the engine's `not_unheated` / `passive_heat`; both the public read and a boiler's own evaluation use it |
+| Java has no re-entrancy guard around `findHeat` (it is normally called from boiler evaluation) | This port records active `(level, pos)` registered-heater calls: a recursive query of the same position, or nesting past 32 registered heaters, returns `NO_HEAT` so a callback that reads its neighbours unwinds safely |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `0077c12a` (1009 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with the heat probe mod and no boiler placed: at tick 130
+the probe logged `[2.0, 0.0, -1.0, 1.5, 2.0, -1.0]` for a seething burner with special fuel, magma,
+stone, a registered fractional heater, a registered heater that read that burner, and a heater asking
+about itself; at tick 180, after the burner was replaced with a smouldering one, it logged
+`[0.0, 0.0, -1.0, 1.5, 0.0, -1.0]`. In an earlier run a burner placed seething without fuel was
+already smouldering by the first read.
+
+Not run in game: a dedicated server, or with the consumer addons (Central Kitchen, Ratatouille).
+`./run.sh fuzz check` wasn't run.
+
 ## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
 
 2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a
