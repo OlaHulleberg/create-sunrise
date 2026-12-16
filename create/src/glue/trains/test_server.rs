@@ -408,6 +408,8 @@ pub(in crate::glue) struct TestServer {
     /// The velocity of the entities `in_reach`, and whether they were put on the ground.
     pub(in crate::glue) velocity: [f64; 3],
     pub(in crate::glue) grounded: bool,
+    /// Who was taken off the ground.
+    pub(in crate::glue) airborne: Vec<EntityRef>,
     /// Who was hurt, by which damage type and by how much, in order.
     pub(in crate::glue) hurts: Vec<(EntityRef, String, f32)>,
     /// The players a test made spectators.
@@ -525,6 +527,7 @@ impl TestServer {
             left: Vec::new(),
             velocity: [0.0; 3],
             grounded: false,
+            airborne: Vec::new(),
             hurts: Vec::new(),
             spectators: Vec::new(),
             block_tags: HashMap::new(),
@@ -2795,7 +2798,8 @@ impl EntityPositionBackend for TestServer {
     }
 
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
-        self.standing_at(entity).map(|_| true)
+        self.standing_at(entity)
+            .map(|_| !self.airborne.contains(&entity))
     }
 
     fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
@@ -3031,8 +3035,12 @@ impl EntityPositionBackendMut for TestServer {
         Ok(())
     }
 
-    fn entity_set_on_ground(&mut self, _: EntityRef, on: bool) -> Result<(), MoveWriteError> {
+    fn entity_set_on_ground(&mut self, e: EntityRef, on: bool) -> Result<(), MoveWriteError> {
         self.grounded = on;
+        self.airborne.retain(|a| *a != e);
+        if !on {
+            self.airborne.push(e);
+        }
         Ok(())
     }
 

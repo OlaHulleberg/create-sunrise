@@ -45,6 +45,40 @@ Still differs: the held controller is drawn the same switched on as off (`Linked
 raised hand, sinking buttons and bind mode's pulse).
 Not tried: several clients at one lectern, rebound movement keys, a link on a moving structure, and hearing the sounds.
 
+## Standing up from a seat on a moving train (branch `fix/seat-run-over`, #1080), in game on Dev `814d486`
+
+In the first tick off the seat the server still had the player on the ground, and neither the carriage nor the footing
+knew them as a rider yet, so their own carriage ran them over. Create lets a rider off in the air (`setOnGround(false)`) and
+strikes nobody there. The port now does so too, and a player let off counts as riding until they stand on the level's ground.
+At 0.3 blocks a tick nobody was struck because a train hurts only over 0.35. At 0.83 and more it was luck: the seat's block is
+past the player after one tick, and only another block behind it strikes them, as it did at full speed before the fix.
+
+2026-12-16, survival, 20 health, no effects, natural regeneration off; four carriages, seats on each of them, one with blocks before and
+behind it. Strikes are read from a log line where the train does its damage: every ride was on a build with that logging added, none on the plain commit.
+
+| Case | Before: struck | Now: struck |
+|---|---|---|
+| Stand up at 0.3 to 1.07 a tick, on the level, slopes and curves, ride on 10 s: single player | 11 of 13 | 0 of 15 |
+| The same on a dedicated server | 11 of 13 | 0 of 15 |
+| The same, 100 ms there and back | 2 of 2 | 0 of 5 |
+| The same, 200 ms there and back | Not run | 0 of 5 |
+| Stand up at 0.1 a tick, jump off ahead and land on the ground: single player / server | Not run | 1 of 1 / 1 of 1 |
+| Stand up and be teleported onto the track ahead: single player / server | Not run | 1 of 1 / 1 of 1 |
+| Stand on the track: single player / server | Not run | 1 of 1 / 1 of 1 |
+| Stand on the train for a whole ride: single player / server | 0 of 1 / not run | 0 of 4 / 0 of 4 |
+| A villager let off a seat at 0.54: single player / server | 0 of 1 / not run | 0 of 1 / 0 of 1 |
+
+The villager was struck once it was on the track. Getting off a seat on a sideways and an upward piston, a bearing and a gantry leaves the
+player on the structure, unhurt, in both modes.
+
+**Still open, and the same before:** who stands up at speed is put where the seat was that tick, and the train goes on. From a seat
+at either end of the train, or with blocks around it, they came off the train: 12 of 20 now and 11 of 14 before, both modes together.
+Off a high track that fall can kill.
+
+`cargo sunrise-mod check`, formatting, clippy and the tests of the mod, the engine and `tools/create-data` pass. The new test fails
+without either half of the fix. All of this was played on `5f52a073`; after the rebase onto #1073 three more stand-ups in each mode,
+0 of 6 struck. Not run: two players, seats on carriages crossing a portal, a real network.
+
 ## What a server can do to a client (branch `fix/client-limits`, #1071), in game on Dev `814d486`
 
 2026-12-16. "Hostile server" is a dedicated server built for this run only, which sends the messages named; the same one
