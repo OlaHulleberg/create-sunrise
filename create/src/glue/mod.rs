@@ -411,15 +411,35 @@ impl<'a> Submit<'a> {
         }
     }
 
-    pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
-        Submit {
-            pos: event.pos,
-            block: event.block,
-            state: event.state,
-            entity: event.entity,
-            draw: &mut *event.draw,
-            riding: None,
+    /// Begin Create's draw for a standing block entity, unless its alias supplies its own.
+    pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Option<Submit<'a>> {
+        Self::standing(
+            event.pos,
+            event.block,
+            event.state,
+            event.entity,
+            &mut *event.draw,
+        )
+    }
+
+    fn standing(
+        pos: [i32; 3],
+        block: &'a str,
+        state: crate::platform::BlockState,
+        entity: crate::platform::BlockEntityDataView<'a>,
+        draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
+    ) -> Option<Self> {
+        if states::keeps_renderer(state) {
+            return None;
         }
+        Some(Submit {
+            pos,
+            block,
+            state,
+            entity,
+            draw,
+            riding: None,
+        })
     }
 }
 

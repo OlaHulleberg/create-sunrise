@@ -3,6 +3,7 @@
 //! them after 80 ticks; Create sets that count back (`ContraptionCollider.collideEntities`,
 //! `aboveGroundTickCount`), which a mod can't (API_GAPS.md). So each player the server finds on a
 //! structure gets a small collider inside the blocks under their feet, where no client sees it.
+//! Who rides one is told on any server ([`rides`]).
 
 use super::super::server::ServerLevel;
 use super::contacts::Placing;
@@ -43,6 +44,16 @@ pub fn rode(dim: usize, id: u32) {
     STANDING.with_borrow_mut(|m| m.insert((dim, id), on));
 }
 
+/// The player `id` stands on the level's ground.
+#[cfg(test)]
+pub fn landed(dim: usize, id: u32) {
+    STANDING.with_borrow_mut(|m| {
+        if let Some(on) = m.get_mut(&(dim, id)) {
+            on.afloat.stays(false, false, true);
+        }
+    });
+}
+
 pub fn register(r: &mut dyn Registrar) {
     if let Err(e) = r.declare_general_entity(
         "contraption_footing",
@@ -69,9 +80,7 @@ pub fn world_closed() {
 }
 
 pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
-    if lv.host.dist() != Dist::DedicatedServer {
-        return;
-    }
+    let kicks = lv.host.dist() == Dist::DedicatedServer;
     let mut last: HashMap<(usize, u32), Standing> =
         STANDING.with_borrow_mut(|m| m.extract_if(|k, _| k.0 == lv.dim).collect());
     if structures.iter().any(|p| p.held.is_none()) {
@@ -109,7 +118,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
                 continue;
             }
             let placed = on.footing.take();
-            if on.afloat.needs_footing(at, takes) {
+            if on.afloat.needs_footing(at, takes) && kicks {
                 let others = bodies.iter().filter(|b| b.0 != key.1);
                 let others: Vec<_> = others.map(|b| b.1).collect();
                 on.footing = put(lv, placed, at, &on.afloat.footing(&others));

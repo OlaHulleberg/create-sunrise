@@ -313,7 +313,9 @@ impl BlockEntityPart for DisplayEntity {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
@@ -696,6 +698,7 @@ pub(super) fn submit_boards(
         }
         let here = level
             .block_state(host, pos)
+            .filter(|state| !states::keeps_renderer(*state))
             .and_then(|state| client_state(host, state))
             .map(|(block, _)| block);
         if here != Some(Block::DisplayBoard) {

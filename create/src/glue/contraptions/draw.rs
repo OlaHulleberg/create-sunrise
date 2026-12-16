@@ -964,6 +964,7 @@ pub(crate) fn draw_blocks(
         } else if let Some(entity) = &b.entity {
             draw_block_entity(draw, b.state, entity);
         }
+        // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
         if let Some((Block::BlazeBurner, info)) = b.create {
             animated |= draw_burner(host, draw, actors, blocks, b, &info);
         }
@@ -2785,7 +2786,9 @@ impl BlockEntityPart for StructurePart {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         let top = match event.block {
             "create:mechanical_bearing"
             | "create:windmill_bearing"
@@ -3457,7 +3460,7 @@ mod carried_draw_tests {
     }
 
     /// Another mod's block acting as one of Create's (`create::api::blocks::acts_as`) keeps its
-    /// own model and gets the parts and the angle Create's has.
+    /// own model and gets Create's parts and angle, even with its own standing renderer.
     #[test]
     fn a_carried_block_acting_as_creates_gets_its_parts() {
         isolated_assembly(
@@ -3479,19 +3482,43 @@ mod carried_draw_tests {
                     UP,
                     &[],
                 ));
+                let encased = "mymod:copper_encased_shaft[axis=y]";
+                all.extend([
+                    (encased, 0),
+                    ("create:andesite_encased_shaft[axis=y]", 0),
+                    ("create:shaft[axis=y,waterlogged=false]", 0),
+                ]);
                 let (cog, pipe) = (all[0].0, all[2].0);
                 let (s, world) = TestServer::with_extra_states(&[], &all, |r| {
                     for (name, block) in [
                         ("cogwheel", Block::Cogwheel),
                         ("fluid_pipe", Block::FluidPipe),
+                        ("encased_shaft", Block::AndesiteEncasedShaft),
                     ] {
-                        states::add_alias(r, &format!("mymod:copper_{name}"), block).unwrap();
+                        states::add_alias_with_options(
+                            r,
+                            &format!("mymod:copper_{name}"),
+                            block,
+                            None,
+                            states::AliasConfig {
+                                keep_own_renderer: true,
+                                replacement: None,
+                            },
+                        )
+                        .unwrap();
                     }
                 });
                 with_test_world(world, || {
                     let (lines, _) = drawn(&s, &[(cog, [0; 3]), (cog, [1, 0, 0])], 0);
                     let turn = "rotate [0.0, 1.0, 0.0] 22.5 [0.5, 0.5, 0.5]".to_owned();
                     assert!(lines.contains(&turn), "{lines:?}");
+
+                    let (lines, _) = drawn(&s, &[(encased, [0; 3])], 0);
+                    assert_eq!(
+                        lines.iter().filter(|line| *line == "other").count(),
+                        2,
+                        "{lines:?}"
+                    );
 
                     let mut pieces = vec![0; 7];
                     pieces[Dir::East.index() as usize] = create_engine::fluids::Rim::ALL

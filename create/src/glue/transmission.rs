@@ -566,12 +566,16 @@ pub fn wrench_used(
         // EncasedShaftBlock / EncasedCogwheelBlock.onSneakWrenched: the casing comes off with
         // the encased block's break particles, nothing drops.
         lv.destroy_effect(pos, state);
-        let water = if info.waterlogged { "true" } else { "false" };
-        if let Some(next) = state_of(
-            &*lv.host,
-            bare,
-            &[("axis", axis_name(axis)), ("waterlogged", water)],
-        ) {
+        let next = states::replacement_state(&*lv.host, state, &[("axis", axis_name(axis))])
+            .or_else(|| {
+                let water = if info.waterlogged { "true" } else { "false" };
+                state_of(
+                    &*lv.host,
+                    bare,
+                    &[("axis", axis_name(axis)), ("waterlogged", water)],
+                )
+            });
+        if let Some(next) = next {
             let _ = super::items::wrench::switch_state(lv, pos, next);
         }
         return true;
@@ -674,6 +678,165 @@ mod tests {
                     assert!(goes_powered(create, [0, 64, 3], Axis::X, engine_at));
                     assert!(!goes_powered(copper, [0, 64, 3], Axis::X, engine_at));
                     assert!(!goes_powered(create, [5, 64, 3], Axis::X, engine_at));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn sneak_wrenching_encased_alias_uses_per_alias_replacement_and_keeps_shared_props() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        use crate::glue::states::tests::every_state;
+        use create_engine::kinetics::Dir;
+        const BOOL: &[&str] = &["false", "true"];
+
+        isolated_assembly(
+            "glue::transmission::tests::sneak_wrenching_encased_alias_uses_per_alias_replacement_and_keeps_shared_props",
+            || {
+                let mut extra = every_state(
+                    "create:shaft",
+                    &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
+                    &[],
+                );
+                extra.extend(every_state(
+                    "create:andesite_encased_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[],
+                ));
+                extra.extend(every_state(
+                    "create:brass_encased_cogwheel",
+                    &[
+                        ("axis", &["x", "y", "z"]),
+                        ("top_shaft", BOOL),
+                        ("bottom_shaft", BOOL),
+                    ],
+                    &[],
+                ));
+                extra.extend(every_state(
+                    "mymod:wooden_shaft",
+                    &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
+                    &[("wood", "oak")],
+                ));
+                extra.extend(every_state(
+                    "mymod:andesite_encased_wooden_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[("wood", "oak")],
+                ));
+                extra.extend(every_state(
+                    "mymod:default_encased_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[],
+                ));
+                extra.extend(every_state(
+                    "mymod:wooden_cogwheel",
+                    &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
+                    &[("wood", "oak")],
+                ));
+                extra.extend(every_state(
+                    "mymod:brass_encased_wooden_cogwheel",
+                    &[
+                        ("axis", &["x", "y", "z"]),
+                        ("top_shaft", BOOL),
+                        ("bottom_shaft", BOOL),
+                    ],
+                    &[("wood", "oak")],
+                ));
+
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let _ = r.block_key("mymod:wooden_shaft");
+                    let _ = r.block_key("mymod:wooden_cogwheel");
+                    let kind = r
+                        .block_entity_type("mymod:encased")
+                        .blocks(&[
+                            "mymod:andesite_encased_wooden_shaft",
+                            "mymod:default_encased_shaft",
+                            "mymod:brass_encased_wooden_cogwheel",
+                        ])
+                        .build();
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:andesite_encased_wooden_shaft",
+                            &kind,
+                            "create:andesite_encased_shaft",
+                            AliasOptions::new().with_replacement("mymod:wooden_shaft"),
+                        ),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:default_encased_shaft",
+                            &kind,
+                            "create:andesite_encased_shaft",
+                            AliasOptions::new(),
+                        ),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:brass_encased_wooden_cogwheel",
+                            &kind,
+                            "create:brass_encased_cogwheel",
+                            AliasOptions::new().with_replacement("mymod:wooden_cogwheel"),
+                        ),
+                        Ok(())
+                    );
+                });
+
+                with_test_world(world, || {
+                    let flags = crate::glue::server::update_all();
+                    let at_shaft = [0, 64, 0];
+                    let at_default = [2, 64, 0];
+                    let at_cog = [4, 64, 0];
+
+                    let shaft_state =
+                        s.state("mymod:andesite_encased_wooden_shaft[axis=z,wood=oak2]");
+                    let default_state = s.state("mymod:default_encased_shaft[axis=y]");
+                    let cog_state = s.state(
+                        "mymod:brass_encased_wooden_cogwheel[axis=x,top_shaft=true,bottom_shaft=false,wood=oak2]",
+                    );
+                    assert!(s.level().set_state(at_shaft, shaft_state, flags));
+                    assert!(s.level().set_state(at_default, default_state, flags));
+                    assert!(s.level().set_state(at_cog, cog_state, flags));
+
+                    let mut lv = s.level();
+                    assert!(super::wrench_used(
+                        &mut lv,
+                        at_shaft,
+                        Block::AndesiteEncasedShaft,
+                        Dir::North,
+                        true,
+                    ));
+                    assert!(super::wrench_used(
+                        &mut lv,
+                        at_default,
+                        Block::AndesiteEncasedShaft,
+                        Dir::North,
+                        true,
+                    ));
+                    assert!(super::wrench_used(
+                        &mut lv,
+                        at_cog,
+                        Block::BrassEncasedCogwheel,
+                        Dir::North,
+                        true,
+                    ));
+
+                    assert_eq!(
+                        s.blocks[&at_shaft],
+                        s.state("mymod:wooden_shaft[axis=z,waterlogged=false,wood=oak2]")
+                    );
+                    assert_eq!(
+                        s.blocks[&at_default],
+                        s.state("create:shaft[axis=y,waterlogged=false]")
+                    );
+                    assert_eq!(
+                        s.blocks[&at_cog],
+                        s.state("mymod:wooden_cogwheel[axis=x,waterlogged=false,wood=oak2]")
+                    );
                 });
             },
         );

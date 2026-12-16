@@ -58,6 +58,10 @@ Not played: the caps on places and on state numbers (tests only), and two player
 
 ## Standing on a moving train (branch `fix/train-player-contact`, #1001), in game on Dev `814d486`
 
+**Every ride of the first three rounds had damage resistance on**, so they show who was lost or slipped, not who was hurt; a rider struck by their own
+train kept their health. Single player was played with one carriage only, where the next one can't strike. Health was
+watched without resistance in the fourth round, at the end of this section.
+
 A log of each client tick (train, player, floor, boats, messages) showed eight causes:
 
 - **The client's train jumped.** It kept its clock within a tick of the last message, so one that came late drew the train
@@ -66,7 +70,8 @@ A log of each client tick (train, player, floor, boats, messages) showed eight c
   them ("moved too quickly") and has them where it last heard of them, off the train. The client now takes them along
   again, in hops of under 5 blocks a tick, and over a boat that is in the way there (`contact::Trail`; API_GAPS.md).
 - **The server's copy of a player it doesn't hear from** stayed behind: the train ran it over, or it was kicked for floating.
-  Who has stood on it for 10 ticks is now not run over for 2 seconds, and has a footing for those and up to 10 while they hang in the air.
+  Who has stood on it for 10 ticks is now not run over until they stand on the level's own ground, or for 2 seconds after it last held
+  them (fourth round, below), and on a dedicated server has a footing for those and up to 10 while they hang in the air.
 - **Boats trailed the train on the client**, up to 4.8 blocks, and pushed the player. The server now says where on a
   structure each boat lies that no player steers, and clients draw it there.
 - **The server held the player with the train's speed and a fall that never ended.** It sends that when they are hit: they flew
@@ -137,8 +142,7 @@ Someone on foot on the track is hit, 32 of 32 on the server (before: 23 of 23) a
 A player who jumps on the moving train is left behind, before and now (2 of 2 each), as Create's collider takes only who touches a
 structure along (`ContraptionCollider.java:280-311`).
 
-Left: who hears nothing for over 2 seconds may still be run over. Who rode the train and now stands on the track is spared for 2
-seconds. A guest in a LAN world gets neither the footing nor the 2 seconds.
+Left: who hears nothing for over 2 seconds may still be run over. A guest in a LAN world gets no footing, as nobody is kicked there.
 
 **After a review (second round).** The numbers above for stalls are for a level, straight track. Stalls on slopes and curves still lose riders
 (#1052): the client's train runs straight on until it hears where the track went. The changes since then, each traced in game first:
@@ -189,7 +193,7 @@ who stood a block lower in that line (79 to 137 put-backs a ride, none on main),
 - **It now goes as far ahead as the structure went without a move of the rider's**, and stays so for 2 seconds. A fixed number of ticks doesn't
   tell a stall from steady moves: without any stall, gaps of 1 and 2 ticks came at 10 fps and at 100 ms each way.
 - **It keeps out of the way of other players**, also as far as a stall of theirs may bring them on.
-- **It ends sooner** when the player left the structure by flying, in water or on a ladder: after 2 seconds. By reading, it was up to 10.
+- **It ends sooner** when the player left the structure by flying, in water or on a ladder: after 2 seconds (at once since the fourth round). By reading, it was up to 10.
 
 2026-12-16, dedicated server, main `87b8f20f` merged in. Lost or kicked / riders, unless said:
 
@@ -217,6 +221,96 @@ that way, so whether the ladder's own shape would have done is open.
 
 Left: a piston at 64 rpm that turns from up to down puts its rider back once for 4 ticks, as the re-check found. Not run in this round: single
 player, walking and jumping, the dead connection after a slope, the two players at 10 fps or with 100 ms, two clients that stall together on different heights.
+
+**After a play test (fourth round).** In single player the next carriage of their own train struck riders near the end of one: the train's speed was
+taken out of the player's (`trains::unpushed`), and who rides was only known on a dedicated server. The rule now, on every kind of server: a train
+runs over nobody who is on any of its carriages (up to 3 ticks after the last contact), nor a player who rode a structure for 10 ticks and whom it last held up to
+2 seconds ago. Standing on the level's own ground, flying, swimming or climbing ends that at once. Who is in the air isn't struck until they land. In Create
+the client spares a player whose feet are over a block of any contraption (`EntityContraptionInteractionMixin`,
+`ContraptionCollider.handleDamageFromTrain`); the 2 seconds are the port's own, for a player the server hears from late.
+
+2026-12-16, no resistance, 20 health, nothing healing between, four carriages, 30 fps: level from x 230, a curve, and slopes up and down. Standing at
+the rear, middle and front of the second and third carriage. "Before" is `ab08de66`.
+
+| Case | Before | Now: hurt / rides, health |
+|---|---|---|
+| Single player, standing, up and down | 5 / 5 struck, 3 died | 0 / 36, all 20 |
+| LAN, the host and a guest, standing | Not run | 0 / 12, all 20 |
+| Dedicated, two clients, standing | Not run | 0 / 24, all 20 |
+| Dedicated, one client, standing | Not run | 0 / 2, all 20 |
+| Walking to and fro over a gap between carriages, single player | Not run | 2 / 12, by falls: 18; none by the train |
+| The same, dedicated | Not run | 2 / 4, by falls: 19 and 18; none by the train |
+| Jumping on the spot as the train sets off, single player | Main: 8 / 12, one to 8 at the front end, the others by falls: 18 and 19 | 7 / 12, by falls: 18 and 19; none by the train |
+| The same, dedicated, two clients | Not run | 7 / 12, by falls: 18 and 19; none by the train |
+| Client frozen for 1 and 2.2 s, level, dedicated (players heal, strikes not logged) | Not run | All 12 aboard, 20 before and after |
+| Player beside a boat, with mobs aboard, 2 round trips each in single player and dedicated | Not run | Not hurt on any ride |
+| On the track, walking into the front, or put on the track straight from a ride: single player | 2 / 2 on the track | 9 / 9, all died |
+| The same, dedicated | Not run | 9 / 9, all died |
+| Jumping off the front onto the rails, single player; dedicated | Not run | 6 / 6; 6 / 6, left with 0 to 15 |
+
+A debug log of every strike tells falls from the train. Those who jump land on the carriage's higher blocks or behind it as the train gains speed, and then
+come down 4 to 5 blocks onto a deck or the track: 14 of the 14 falls, traced tick by tick. A jump at speed came down on the train again, unhurt, 3 / 3 in single player and
+3 / 3 dedicated. The walks crossed each of the three gaps, some riders stood between two carriages for several ticks, and none was struck; 6 of 12 and 1 of 4 were still aboard
+at the end, the others had walked or fallen off. Nobody walked the whole length: blocks on the carriages stop a straight walk after one gap. Eight more rides
+(four each in single player and dedicated) from the last carriage forward over a gap and then back off the rear end, and four in single player nearer the sides: none struck, three fell to 19.
+
+Riders at the front end drift going down the slopes: each top tosses them up and the end of the carriage ahead pushes them. In single player they ended 1 block off, 3 / 3;
+dedicated once 3.3; as LAN host once 6.3, on the carriage ahead. None was hurt. Two players close together slipped up to 2.9 blocks and one alone none;
+that they push each other is likely, not traced.
+
+Mobs: villager, husk and pig on the second and third carriage. None aboard was run over. Going up, the villager at the rear slid off unhurt,
+and the pig at the rear fell between the carriages onto the track and was run over, each time. On main the villagers went to 5 and 14, and the pig fell off too.
+One husk hit the player between two rides.
+
+Not played: flying, swimming or climbing off the train with this rule (a test covers standing on the ground), somebody in a seat (passengers are skipped; by reading), stalls on slopes and with LAN, a guest on another machine, a real network,
+and in this round 10 fps, 100 ms, elevators, pistons and bearings. All rides were before main's `0077c12a` was merged in,
+which touches how trains are drawn and not who is hurt; only the checks were run with it.
+
+## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
+
+`create::api::kinetics::client::spin_phase` turns what is drawn next about an axis through the block's
+centre at `rpm * 0.3` degrees a tick from an explicit starting angle in degrees, for renderers that need
+more than `rotation_offset(pos, axis, cog)` (for example a powered shaft's extra 180 degrees).
+`create::api::blocks::{AliasOptions, acts_as_with}` leaves `acts_as` unchanged and adds two per-alias
+options: `keep_own_renderer` stops Create's standing block-entity draws for that alias block state (even when
+aliases share a block entity type) while keeping Create's synced update tag, overstress effects, flash
+colour and sound scapes, and `with_replacement(block)` picks the block written when Create uncases or
+converts the alias with a wrench (encased shafts and cogwheels, encased, glass and fluid pipes),
+copying properties shared between the two blocks and applying the conversion's structural properties.
+Create's default block is still written when no replacement is set or the named block is absent
+when a world opens; an absent replacement logs a warning. Unsupported Create targets and
+malformed ids are errors; Create's own private block-entity tags remain internal. See
+`docs/addon-alias-options.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `KineticBlockEntityRenderer.getRotationOffsetForPosition`: `KineticBlockEntityVisual.rotationOffset(state, axis, pos)` plus `KineticBlockEntity.getRotationAngleOffset(axis)` (e.g. `PoweredShaftBlockEntity`'s 180 degrees on even axis coordinates) | `client::spin` still uses `rotation_offset(pos, axis, cog)`; `client::spin_phase(draw, axis, rpm, phase)` takes the full angle in degrees, so a caller can pass `rotation_offset(...) + extra` or an explicit angle. Non-finite `rpm` or `phase` count as `0.0` |
+| A `BlockEntityRenderer` or Flywheel visual is chosen by block entity type, so an addon renderer on its own type is the only one drawing it | `acts_as` attaches Create's draws to the alias; `AliasOptions::keep_own_renderer` suppresses Create's standing draws for that alias state while Create's render bounds, kinetic tag sync, effects and carried draws stay on |
+| `EncasedShaftBlock`/`EncasedCogwheelBlock.onSneakWrenched` and pipe `onWrenched` always write Create's own block (shaft, cogwheel, glass fluid pipe or fluid pipe), keeping the shared properties | The same Create block by default; `with_replacement` lets an alias choose its own replacement block for those conversions, copying shared properties onto its default state and then applying the conversion's `axis` or pipe sides and `waterlogged`; malformed ids and Create targets that do not uncase or convert are refused |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `87b8f20f` (1008 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with the alias probe mod: the addon registered an encased
+shaft and a bare shaft on one block entity type, with its own renderer submitting the encased shaft at
+64 RPM from a 13.25 degree phase. Sneak-wrenching it gave the addon shaft, keeping `axis=x` and
+`oxidation=weathered`; the next Create shaft reported 64 RPM before and after. The same action on
+Create's andesite encased shaft gave `create:shaft` as usual.
+
+In a second single-player run on this branch (Dev `814d486`, the same alias probe), an alias encased
+shaft registered with `keep_own_renderer` was attached beside a stone block on a mechanical bearing's
+rotating face, driven by a creative motor. After the bearing was assembled the platform turned and the
+alias stayed with it and was drawn on the moving structure; two frames a step apart show it turning
+with the platform. Not measured visually: the drawn phase angle or overlapping draws, or a pixel
+comparison with the standing renderer. Not run in game: a dedicated server. `./run.sh fuzz check`
+wasn't run.
 
 ## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
 

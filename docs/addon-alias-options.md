@@ -1,0 +1,112 @@
+# Alias options and exact spin phase
+
+Use `create::api::blocks::acts_as_with` with `AliasOptions` when a block acting as one of
+Create's needs its own block-entity renderer or its own replacement block on uncasing and wrench
+conversions, and `create::api::kinetics::client::spin_phase` when a renderer needs an exact
+starting angle in degrees.
+
+## Exact spin phase (`client::spin_phase`)
+
+`client::spin(draw, pos, axis, cog, rpm)` always starts from `client::rotation_offset(pos, axis,
+cog)`. Call `client::spin_phase(draw, axis, rpm, phase)` to turn subsequent draws about `axis`
+through `[0.5; 3]` at `rpm * 0.3` degrees per tick from an exact `phase` in degrees (non-finite
+`rpm` or `phase` values count as `0.0`).
+
+```rust
+use create::api::kinetics::{self as ck, Axis, Cog};
+use mod_api::{BlockEntitySubmitEvent, ClientHost};
+
+fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
+    let Some(level) = host.level(host.dimension()) else { return };
+    let rpm = ck::client::speed(host, level, event.pos).unwrap_or(0.0);
+    // e.g. PoweredShaftBlockEntity-style alternating 180-degree offset on even axis coordinates:
+    let extra = if event.pos[0] % 2 == 0 { 180.0 } else { 0.0 };
+    let phase = ck::client::rotation_offset(event.pos, Axis::X, Cog::None) + extra;
+
+    ck::client::spin_phase(event.draw, Axis::X, rpm, phase);
+    event.draw.block(my_part_state);
+    event.draw.still();
+    event.draw.keep();
+}
+```
+
+## Keeping the alias's own renderer (`AliasOptions::keep_own_renderer`)
+
+By default, `acts_as` attaches Create's block-entity draws to the alias's block entity type
+(turning shafts and cogs, machine heads, fluid rims/flows/cogs, logistics visuals, brackets,
+display boards/nixies, chain conveyors and contraption block-entity draws). Pass
+`AliasOptions::new().keep_own_renderer()` to `acts_as_with` to keep those Create renderers from
+drawing for that standing alias block while keeping Create's kinetic update-tag sync, overstress effects,
+`client::flash_color` and sound scapes:
+
+```rust
+use create::api::blocks::{AliasOptions, acts_as_with};
+
+let kind = r
+    .block_entity_type("wooden_encased_shaft")
+    .blocks(&["wooden_encased_shaft"])
+    .build();
+// Attach your own BlockEntityPart before acts_as_with if it overrides block_entity_update_tag.
+r.block_entity_part(&kind, MyShaftRenderer)?;
+acts_as_with(
+    r,
+    "mymod:wooden_encased_shaft",
+    &kind,
+    "create:andesite_encased_shaft",
+    AliasOptions::new().keep_own_renderer(),
+)?;
+```
+
+- **Shared block entity types:** renderer suppression is per alias block state, so another alias
+  sharing the same `BlockEntityTypeKey` without `keep_own_renderer` still receives Create's draws.
+- **Sync and effects:** Create's `block_entity_update_tag` (`Speeds`, `Theory`, `Over`,
+  `create:source_face`, `Gen`, `Freezes`), overstress puffs, `client::flash_color` and sound
+  scapes stay active. Attach your own `BlockEntityPart` before `acts_as_with` and start its tag
+  from `create::api::kinetics::synced_keys` if you also send custom NBT keys.
+- **Rendering scope:** `keep_own_renderer` also skips standing display-board world text but keeps
+  Create's render bounds. On a moving contraption or train, Create draws the alias's parts and
+  actors as it does for other aliases.
+- **Limits:** Create's private internal NBT fields (such as pipe rims, fluid flow state or machine
+  stroke timers) are not part of `create::api`.
+
+## Per-alias uncasing and wrench replacements (`AliasOptions::with_replacement`)
+
+By default, uncasing an encased shaft/cogwheel/pipe or wrenching a straight/glass fluid pipe writes
+Create's own `create:shaft`, `create:cogwheel`, `create:large_cogwheel`, `create:fluid_pipe` or
+`create:glass_fluid_pipe`. Pass `AliasOptions::new().with_replacement("...")` to write a custom
+replacement block instead:
+
+```rust
+use create::api::blocks::{AliasOptions, acts_as_with};
+
+let kind = r
+    .block_entity_type("oak_encased_shaft")
+    .blocks(&["oak_encased_shaft"])
+    .build();
+acts_as_with(
+    r,
+    "mymod:oak_encased_shaft",
+    &kind,
+    "create:andesite_encased_shaft",
+    AliasOptions::new().with_replacement("mymod:oak_shaft"),
+)?;
+```
+
+- **Supported targets:** `create:andesite_encased_shaft`, `create:brass_encased_shaft`,
+  `create:andesite_encased_cogwheel`, `create:brass_encased_cogwheel`,
+  `create:andesite_encased_large_cogwheel`, `create:brass_encased_large_cogwheel`,
+  `create:encased_fluid_pipe`, `create:glass_fluid_pipe` and `create:fluid_pipe`. Other
+  `create_block` targets return `ActsAsError::UnsupportedReplacement`.
+- **Properties:** when replacing, Create starts from the replacement block's default state, copies
+  shared properties from the current alias state (including extra properties such as `wood` or
+  `waterlogged`), and applies the conversion's structural properties (`axis`, or pipe side flags
+  and `waterlogged`). Properties absent from the replacement block (such as `top_shaft` and
+  `bottom_shaft` when uncasing an encased cogwheel, or `waterlogged` on a non-waterloggable
+  shaft) are skipped.
+- **Validation:** malformed ids return `ActsAsError::InvalidId`. The replacement need not be
+  installed at registration. If Create can't resolve it when a world opens, it logs a warning
+  and falls back to Create's default replacement block.
+- **Limits:** encasing an alias shaft, cogwheel or straight pipe with Create's casings still
+  refuses (`EncasingRegistry` covers Create's own blocks only); clicking an alias glass pipe with
+  `create:copper_casing` still produces `create:encased_fluid_pipe` (`AxisPipeBlock.useItemOn`);
+  and `replacement` does not change middle-click picking or schematic item requirements.
