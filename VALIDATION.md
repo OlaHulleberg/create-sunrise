@@ -191,18 +191,21 @@ the rear, middle and front of the second and third carriage. "Before" is `ab08de
 | LAN, the host and a guest, standing | Not run | 0 / 12, all 20 |
 | Dedicated, two clients, standing | Not run | 0 / 24, all 20 |
 | Dedicated, one client, standing | Not run | 0 / 2, all 20 |
-| Walking along the train and over the gaps, single player | Not run | 2 / 12, by falls: 18; none by the train |
+| Walking to and fro over a gap between carriages, single player | Not run | 2 / 12, by falls: 18; none by the train |
 | The same, dedicated | Not run | 2 / 4, by falls: 19 and 18; none by the train |
-| Jumping on the spot as the train sets off, single player | Not run | 7 / 12, by falls: 18 and 19; none by the train |
+| Jumping on the spot as the train sets off, single player | Main: 8 / 12, one to 8 at the front end, the others by falls: 18 and 19 | 7 / 12, by falls: 18 and 19; none by the train |
 | The same, dedicated, two clients | Not run | 7 / 12, by falls: 18 and 19; none by the train |
-| Client frozen for 1 and 2.2 s, level, dedicated | Not run | 0 / 12, all 20 |
+| Client frozen for 1 and 2.2 s, level, dedicated (players heal, strikes not logged) | Not run | All 12 aboard, 20 before and after |
 | Player beside a boat, with mobs aboard, 2 round trips each in single player and dedicated | Not run | Not hurt on any ride |
 | On the track, walking into the front, or put on the track straight from a ride: single player | 2 / 2 on the track | 9 / 9, all died |
 | The same, dedicated | Not run | 9 / 9, all died |
 | Jumping off the front onto the rails, single player; dedicated | Not run | 6 / 6; 6 / 6, left with 0 to 15 |
 
-A debug log of every strike tells falls from the train. Who walks over a gap can fall through it, and who jumps as the train gains speed is left behind, as
-before: they land on the next carriage or the track. A jump at speed came down on the train again, unhurt, 3 / 3 in single player and 3 / 3 dedicated.
+A debug log of every strike tells falls from the train. Those who jump land on the carriage's higher blocks or behind it as the train gains speed, and then
+come down 4 to 5 blocks onto a deck or the track: 14 of the 14 falls, traced tick by tick. A jump at speed came down on the train again, unhurt, 3 / 3 in single player and
+3 / 3 dedicated. The walks crossed each of the three gaps, some riders stood between two carriages for several ticks, and none was struck; 6 of 12 and 1 of 4 were still aboard
+at the end, the others had walked or fallen off. Nobody walked the whole length: blocks on the carriages stop a straight walk after one gap. Eight more rides
+(four each in single player and dedicated) from the last carriage forward over a gap and then back off the rear end, and four in single player nearer the sides: none struck, three fell to 19.
 
 Riders at the front end drift going down the slopes: each top tosses them up and the end of the carriage ahead pushes them. In single player they ended 1 block off, 3 / 3;
 dedicated once 3.3; as LAN host once 6.3, on the carriage ahead. None was hurt. Two players close together slipped up to 2.9 blocks and one alone none;
