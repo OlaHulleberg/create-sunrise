@@ -582,7 +582,9 @@ fn use_link(
         }
         return false;
     }
-    if held == Some("create:linked_controller") {
+    // A controller's click passed on to `useWithoutItem` is still the controller's.
+    let in_hand = click.stack.map(|s| s.item().name(&*lv.host));
+    if in_hand.as_deref() == Some("create:linked_controller") {
         return false;
     }
     let fake =

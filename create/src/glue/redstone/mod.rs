@@ -79,19 +79,23 @@ pub(crate) fn link_receiving(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<bool
     Some(receiver && with_world(|w| w.dims[dim].links.received(pos)).unwrap_or(0) > 0)
 }
 
-/// `LinkHandler.onBlockActivated` on the client: a click with an item on a redstone link's
-/// frequency slot is the link's (the server tunes it), so the item is not used as well: armour
-/// is not put on, food not eaten (the click is taken, as Create cancels it on both sides).
+/// `LinkHandler.onBlockActivated` on the client: a click on a redstone link's frequency
+/// slot is the link's (the server tunes it), so the item is not used as well, nor the other
+/// hand's: armour is not put on, food not eaten (the click is taken, as Create cancels it on
+/// both sides).
 fn link_use_predicted(
     host: &dyn ClientHost,
     event: &crate::platform::RightClickBlockEvent<'_>,
 ) -> bool {
     let click = event.click;
-    let Some(stack) = click.stack else {
+    if click.stack.is_none() && click.hand != crate::platform::Hand::Main {
         return false;
-    };
-    let id = stack.item().name(host);
-    if matches!(id.as_str(), "create:wrench" | "create:linked_controller") {
+    }
+    let id = click.stack.map(|s| s.item().name(host));
+    if matches!(
+        id.as_deref(),
+        Some("create:wrench" | "create:linked_controller")
+    ) {
         return false;
     }
     let sneaking = host

@@ -6,6 +6,7 @@
 //! where the player stands, renewed every few ticks and dropped 30 ticks after the last word.
 
 use crate::link::{Key, Links};
+use crate::outline::Corners;
 
 /// `ControlsUtil.getControls()`: up, down, left, right, jump and sneak, by their default keys
 /// (W, S, A, D, space, left shift).
@@ -51,9 +52,97 @@ pub fn bind(items: &mut Vec<String>, b: u8, key: &Key) {
     }
 }
 
+/// The box round a block's shape at `pos` (`shape.bounds().move(pos)`), none for an empty shape.
+pub fn bounds(shape: &[[f64; 6]], pos: [i32; 3]) -> Option<Corners> {
+    let all = shape.iter().copied().reduce(|a, b| {
+        std::array::from_fn(|i| {
+            if i < 3 {
+                a[i].min(b[i])
+            } else {
+                a[i].max(b[i])
+            }
+        })
+    })?;
+    let at = |from: usize| std::array::from_fn(|i| f64::from(pos[i]) + all[from + i]);
+    Some((at(0), at(3)))
+}
+
+/// Where bind mode's prompt goes (`renderOverlay`, then the tooltip's own offset and height):
+/// the left and top of its text and the text's height, for `lines` lines `width` wide.
+pub fn prompt([w, h]: [f32; 2], width: f32, lines: usize) -> [f32; 3] {
+    let n = lines as f32;
+    let x = (w / 3.0).floor() - (width / 2.0).floor() + 12.0;
+    let y = h - n * 9.0 - 24.0 - 12.0;
+    [x, y, n * 10.0]
+}
+
 /// Buttons as a set (bit `b` for button `b`).
 pub fn buttons(mask: u8) -> impl Iterator<Item = u8> {
     (0..KEYS.len() as u8).filter(move |b| mask & (1 << b) != 0)
+}
+
+/// The block a controller is used on, as far as `LinkedControllerItem.onItemUseFirst` cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Link,
+    /// A lectern without a book.
+    Lectern,
+    LecternController,
+    Other,
+}
+
+/// Who uses a controller: `isShiftKeyDown`, `mayBuild`, and the hand it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct User {
+    pub sneaking: bool,
+    pub may_build: bool,
+    pub main_hand: bool,
+}
+
+/// What a right click with the controller does, the same on the client and the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// The client waits for a button to bind to the link.
+    Bind,
+    /// The controller goes on the lectern.
+    PutOn,
+    /// It changes places with the lectern's.
+    Swap,
+    /// Its frequency screen opens, for a player who may build.
+    Menu,
+    /// It is switched on or off; the click goes on.
+    Toggle,
+    Pass,
+}
+
+impl Use {
+    /// `InteractionResult.SUCCESS`: the click ends here. Else `PASS`.
+    pub fn success(self) -> bool {
+        !matches!(self, Use::Toggle | Use::Pass)
+    }
+}
+
+/// `LinkedControllerItem.onItemUseFirst`.
+pub fn use_first(target: Target, user: User) -> Use {
+    if user.may_build {
+        match (target, user.sneaking) {
+            (Target::LecternController, true) => return Use::Swap,
+            (Target::Link, false) => return Use::Bind,
+            (Target::Lectern, false) => return Use::PutOn,
+            (Target::LecternController, false) => return Use::Pass,
+            _ => {}
+        }
+    }
+    use_item(user)
+}
+
+/// `LinkedControllerItem.use`.
+pub fn use_item(user: User) -> Use {
+    match (user.sneaking, user.main_hand) {
+        (true, true) => Use::Menu,
+        (true, false) => Use::Pass,
+        (false, _) => Use::Toggle,
+    }
 }
 
 /// What a client sends its server.
@@ -264,13 +353,12 @@ impl Client {
 
     /// `tick` once the hand, lectern and screen checks passed: `held` are the buttons whose keys
     /// are down now (`ControlsUtil.isActuallyPressed`).
-    /// The packets to send, and whether any button went down or up (Create's click sound, with
-    /// its pitch: .75 for a press, .5 for a release).
-    pub fn tick(&mut self, held: u8) -> (Vec<ToServer>, Option<f32>) {
+    /// The packets to send, and the pitch of each click sound (.5 for a release, .75 for a press).
+    pub fn tick(&mut self, held: u8) -> (Vec<ToServer>, Vec<f32>) {
         let mut out = Vec::new();
-        let mut click = None;
+        let mut clicks = Vec::new();
         if self.mode == Mode::Idle {
-            return (out, click);
+            return (out, clicks);
         }
         self.cooldown = self.cooldown.saturating_sub(1);
         let new = held & !self.pressed;
@@ -283,7 +371,7 @@ impl Client {
                         press: false,
                         lectern: self.lectern,
                     });
-                    click = Some(0.5);
+                    clicks.push(0.5);
                 }
                 if new != 0 {
                     out.push(ToServer::Input {
@@ -292,7 +380,7 @@ impl Client {
                         lectern: self.lectern,
                     });
                     self.cooldown = PACKET_RATE;
-                    click = Some(0.75);
+                    clicks.push(0.75);
                 }
                 if self.cooldown == 0 && held != 0 {
                     out.push(ToServer::Input {
@@ -312,7 +400,7 @@ impl Client {
             Mode::Idle => {}
         }
         self.pressed = held;
-        (out, click)
+        (out, clicks)
     }
 }
 
@@ -448,6 +536,52 @@ mod tests {
     }
 
     #[test]
+    fn a_click_does_what_its_block_and_player_say() {
+        let user = |sneaking, may_build, main_hand| User {
+            sneaking,
+            may_build,
+            main_hand,
+        };
+        for main in [true, false] {
+            let stands = user(false, true, main);
+            assert_eq!(use_first(Target::Link, stands), Use::Bind);
+            assert_eq!(use_first(Target::Lectern, stands), Use::PutOn);
+            assert_eq!(use_first(Target::LecternController, stands), Use::Pass);
+            assert_eq!(use_first(Target::Other, stands), Use::Toggle);
+            let sneaks = user(true, true, main);
+            assert_eq!(use_first(Target::LecternController, sneaks), Use::Swap);
+            for other in [Target::Link, Target::Lectern, Target::Other] {
+                let opens = if main { Use::Menu } else { Use::Pass };
+                assert_eq!(use_first(other, sneaks), opens);
+            }
+            // An adventure player's click is the item's own use, whatever the block.
+            for t in [Target::Link, Target::Lectern, Target::LecternController] {
+                assert_eq!(use_first(t, user(false, false, main)), Use::Toggle);
+            }
+        }
+        assert_eq!(use_item(user(true, false, true)), Use::Menu);
+        assert!(Use::Bind.success() && Use::Menu.success());
+        assert!(!Use::Toggle.success() && !Use::Pass.success());
+    }
+
+    #[test]
+    fn a_links_outline_is_round_its_whole_shape() {
+        assert_eq!(bounds(&[], [0; 3]), None);
+        let shape = [
+            [0.25, 0.0, 0.5, 0.5, 0.25, 1.0],
+            [0.0, 0.125, 0.5, 0.25, 0.5, 0.75],
+        ];
+        let (min, max) = bounds(&shape, [10, -2, 3]).unwrap();
+        assert_eq!((min, max), ([10.0, -2.0, 3.5], [10.5, -1.5, 4.0]));
+    }
+
+    #[test]
+    fn the_prompt_stands_at_a_third_of_the_screen() {
+        assert_eq!(prompt([640.0, 360.0], 180.0, 3), [135.0, 297.0, 30.0]);
+        assert_eq!(prompt([427.0, 240.0], 175.0, 4), [67.0, 168.0, 40.0]);
+    }
+
+    #[test]
     fn buttons_map_to_their_frequency_pairs() {
         assert_eq!(button("key.keyboard.w"), Some(0));
         assert_eq!(button("key.keyboard.space"), Some(4));
@@ -509,7 +643,7 @@ mod tests {
         let mut c = Client::default();
         assert!(c.toggle().is_empty());
         assert!(c.active());
-        let (out, click) = c.tick(1);
+        let (out, clicks) = c.tick(1);
         assert_eq!(
             out,
             [ToServer::Input {
@@ -518,13 +652,13 @@ mod tests {
                 lectern: None
             }]
         );
-        assert_eq!(click, Some(0.75));
+        assert_eq!(clicks, [0.75]);
         // Held: nothing for four ticks, then a keep-alive.
         for _ in 0..4 {
             assert!(c.tick(1).0.is_empty());
         }
         assert_eq!(c.tick(1).0.len(), 1);
-        let (out, click) = c.tick(0);
+        let (out, clicks) = c.tick(0);
         assert_eq!(
             out,
             [ToServer::Input {
@@ -533,7 +667,7 @@ mod tests {
                 lectern: None
             }]
         );
-        assert_eq!(click, Some(0.5));
+        assert_eq!(clicks, [0.5]);
         // Toggled off while space is held: released.
         c.tick(1 << 4);
         assert_eq!(

@@ -221,6 +221,7 @@ fn plain_blocks(r: &mut dyn Registrar) {
         SPAWNER,
         GRASS,
         DISPENSER,
+        "minecraft:lectern",
         "minecraft:nether_portal",
         "minecraft:iron_chain",
     ] {

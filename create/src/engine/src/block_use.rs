@@ -28,12 +28,6 @@ pub fn station(sneaking: bool, held: Option<&str>) -> Option<Answer> {
     (!sneaking && held != Some(WRENCH)).then_some(Answer::Success)
 }
 
-/// `LecternControllerBlock.useItemOn`: sneaking takes the controller off; otherwise a player
-/// within reach (`LecternControllerBlockEntity.playerInRange`) uses it.
-pub fn lectern(sneaking: bool, in_reach: bool) -> Option<Answer> {
-    (sneaking || in_reach).then_some(Answer::Success)
-}
-
 /// `WindmillBearingBlock`, `MechanicalBearingBlock`, `ClockworkBearingBlock` and
 /// `ElevatorPulleyBlock.useItemOn`: a player who may not build, or who sneaks, fails; an empty
 /// hand takes the click, any item passes.
@@ -179,15 +173,6 @@ mod tests {
         );
         assert_eq!(station(true, None), None);
         assert_eq!(station(false, Some("create:wrench")), None);
-    }
-
-    /// `LecternControllerBlock.useItemOn`: a sneaking player's click is taken however far, a
-    /// standing one's only within reach.
-    #[test]
-    fn a_lectern_controller_takes_a_sneaking_click_or_one_within_reach() {
-        assert_eq!(lectern(true, false), Some(Answer::Success));
-        assert_eq!(lectern(false, true), Some(Answer::Success));
-        assert_eq!(lectern(false, false), None);
     }
 
     /// The bearings and the elevator pulley fail a player who may not build or sneaks, take an

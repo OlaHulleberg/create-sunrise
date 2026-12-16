@@ -15,7 +15,8 @@ const CONNECTED_TABLES: &str = "assets/create/sunrise/connected_tables/";
 /// the outliner's faces, the value boxes' icons (`AllSpecialTextures`, `AllIcons`) and milk's
 /// still texture (`create:fluid/<name>_still`, which the jar's atlas lists for its own fluids),
 /// and the cardboard of the chain packages' rigging (`PACKAGE_RIGGING`, item models drawn as a
-/// conveyor's terrain models; the item atlas is not the block atlas).
+/// conveyor's terrain models; the item atlas is not the block atlas), and the controller a
+/// lectern in use draws the same way.
 const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:special/checkerboard",
     "create:special/thin_checkerboard",
@@ -24,6 +25,8 @@ const BLOCK_ATLAS_SPRITES: &[&str] = &[
     "create:gui/icons",
     "create:fluid/milk_still",
     "create:item/package/cardboard",
+    "create:item/linked_controller",
+    "create:item/linked_controller_powered",
 ];
 
 pub(crate) const SPINNING_TOOLS: [(&str, &[&str]); 3] = [
