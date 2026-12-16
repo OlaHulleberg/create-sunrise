@@ -317,6 +317,13 @@ type Recorded = (Block, &'static str, Arc<dyn BlockPart>);
 /// block class's overrides.
 static BLOCK_PARTS: Mutex<Vec<Recorded>> = Mutex::new(Vec::new());
 
+/// Options for a block acting as one of Create's.
+#[derive(Clone, Debug, Default)]
+pub struct AliasConfig {
+    pub keep_own_renderer: bool,
+    pub replacement: Option<String>,
+}
+
 /// A block of another mod acting as one of Create's (`create::api::blocks::acts_as`).
 #[derive(Clone, Debug)]
 struct Alias {
@@ -324,6 +331,8 @@ struct Alias {
     key: BlockKey,
     name: String,
     block: Block,
+    keep_own_renderer: bool,
+    replacement: Option<(BlockKey, String)>,
 }
 
 /// The blocks acting as Create's, in the order they were registered.
@@ -361,11 +370,22 @@ pub fn add_alias(r: &mut dyn Registrar, name: &str, block: Block) -> Result<(), 
     add_alias_with_kind(r, name, block, None)
 }
 
+#[cfg(test)]
 pub fn add_alias_with_kind(
     r: &mut dyn Registrar,
     name: &str,
     block: Block,
     kind: Option<crate::platform::BlockEntityTypeKey>,
+) -> Result<(), AliasRefusal> {
+    add_alias_with_options(r, name, block, kind, AliasConfig::default())
+}
+
+pub fn add_alias_with_options(
+    r: &mut dyn Registrar,
+    name: &str,
+    block: Block,
+    kind: Option<crate::platform::BlockEntityTypeKey>,
+    config: AliasConfig,
 ) -> Result<(), AliasRefusal> {
     if KEYS.get().is_none() {
         return Err(AliasRefusal::NoCreate);
@@ -375,6 +395,7 @@ pub fn add_alias_with_kind(
         return Err(AliasRefusal::Already(a.block));
     }
     let key = r.block_key(name);
+    let replacement = config.replacement.map(|rep| (r.block_key(&rep), rep));
     super::logistics::register_alias_container(r, key, block);
     if block == Block::Deployer {
         r.block_container(&key, super::processing::deployer_overflow());
@@ -388,6 +409,8 @@ pub fn add_alias_with_kind(
         key,
         name: name.to_owned(),
         block,
+        keep_own_renderer: config.keep_own_renderer,
+        replacement,
     });
     Ok(())
 }
@@ -485,6 +508,8 @@ struct Aliased {
     /// Create's block, and its key.
     block: Block,
     create: BlockKey,
+    keep_own_renderer: bool,
+    replacement: Option<BlockKey>,
 }
 
 static STATES: RwLock<Option<States>> = RwLock::new(None);
@@ -591,12 +616,26 @@ impl States {
                         canonical.push(id);
                         names.push(names[(id - FIRST) as usize].clone());
                     }
+                    let replacement = alias.replacement.as_ref().and_then(|(rep_key, rep_name)| {
+                        if facts.states_of(*rep_key).is_some() {
+                            Some(*rep_key)
+                        } else {
+                            log::warn!(
+                                "create: {}'s replacement {} isn't in this game",
+                                alias.name,
+                                rep_name
+                            );
+                            None
+                        }
+                    });
                     aliases.insert(
                         alias.key,
                         Aliased {
                             kind: alias.kind,
                             block: alias.block,
                             create,
+                            keep_own_renderer: alias.keep_own_renderer,
+                            replacement,
                         },
                     );
                 }
@@ -752,6 +791,57 @@ pub fn alias_kind(state: BlockState) -> Option<crate::platform::BlockEntityTypeK
         .aliases
         .get(&state.block())?
         .kind
+}
+
+/// Whether `state` is an alias registered to keep its own block-entity renderer rather than
+/// Create's draws.
+pub fn keeps_renderer(state: BlockState) -> bool {
+    if !any_alias() {
+        return false;
+    }
+    let Ok(states) = STATES.read() else {
+        return false;
+    };
+    states
+        .as_ref()
+        .and_then(|s| s.aliases.get(&state.block()))
+        .is_some_and(|a| a.keep_own_renderer)
+}
+
+/// The per-alias replacement state when Create uncases or converts `current` with a wrench,
+/// preserving shared properties from `current` and applying `props`. `None` when `current`
+/// has no custom replacement (so Create's default block is written).
+pub fn replacement_state(
+    host: &dyn Host,
+    current: BlockState,
+    props: &[(&str, &str)],
+) -> Option<BlockState> {
+    if !any_alias() {
+        return None;
+    }
+    let rep_key = {
+        let states = STATES.read().ok()?;
+        states
+            .as_ref()?
+            .aliases
+            .get(&current.block())?
+            .replacement?
+    };
+    let mut next = host.block_state_default(rep_key)?;
+    let facts = host.block_states();
+    if let Some(text) = host.block_state_string(current) {
+        for (k, v) in split(&text).1 {
+            if let Ok(s) = next.with(&facts, k, v) {
+                next = s;
+            }
+        }
+    }
+    for (k, v) in props {
+        if let Ok(s) = next.with(&facts, k, v) {
+            next = s;
+        }
+    }
+    Some(next)
 }
 
 /// The state to write in place of `written`, one of Create's, where `current` is: `current`
@@ -1843,6 +1933,108 @@ pub(in crate::glue) mod tests {
             "glue::states::tests::acts_as_and_register_part_refuse_creates_kinetic_type",
             || {
                 let _ = TestServer::with_carts(&[], refusals_with_kinetic_type);
+            },
+        );
+    }
+
+    #[test]
+    fn acts_as_with_validates_options_and_resolves_replacements() {
+        use crate::api::blocks::{ActsAsError, AliasOptions, acts_as_with};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::states::tests::acts_as_with_validates_options_and_resolves_replacements",
+            || {
+                let mut extra = every_state(
+                    "create:andesite_encased_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[],
+                );
+                extra.extend(every_state(
+                    "mymod:own_encased_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[("wood", "oak")],
+                ));
+                extra.extend(every_state(
+                    "mymod:shared_encased_shaft",
+                    &[("axis", &["x", "y", "z"])],
+                    &[],
+                ));
+                extra.extend(every_state(
+                    "mymod:wooden_shaft",
+                    &[("axis", &["x", "y", "z"]), ("waterlogged", BOOL)],
+                    &[("wood", "oak")],
+                ));
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let shared = r
+                        .block_entity_type("mymod:shared_encased")
+                        .blocks(&["mymod:own_encased_shaft", "mymod:shared_encased_shaft"])
+                        .build();
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:bad_rep_id",
+                            &shared,
+                            "create:andesite_encased_shaft",
+                            AliasOptions::new().with_replacement("Not A Block"),
+                        ),
+                        Err(ActsAsError::InvalidId {
+                            block: "Not A Block".into(),
+                        })
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:bad_target",
+                            &shared,
+                            "create:gearbox",
+                            AliasOptions::new().with_replacement("mymod:wooden_shaft"),
+                        ),
+                        Err(ActsAsError::UnsupportedReplacement {
+                            create_block: "create:gearbox".into(),
+                        })
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:own_encased_shaft",
+                            &shared,
+                            "create:andesite_encased_shaft",
+                            AliasOptions::new()
+                                .keep_own_renderer()
+                                .with_replacement("mymod:wooden_shaft"),
+                        ),
+                        Ok(())
+                    );
+                    // Missing replacement block is accepted at registration and falls back at open.
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:shared_encased_shaft",
+                            &shared,
+                            "create:andesite_encased_shaft",
+                            AliasOptions::new().with_replacement("mymod:absent_shaft"),
+                        ),
+                        Ok(())
+                    );
+                });
+                with_test_world(world, || {
+                    let own = s.state("mymod:own_encased_shaft[axis=z,wood=oak2]");
+                    let shared = s.state("mymod:shared_encased_shaft[axis=x]");
+                    let stock = s.state("create:andesite_encased_shaft[axis=x]");
+                    assert!(super::keeps_renderer(own));
+                    assert!(!super::keeps_renderer(shared));
+                    assert!(!super::keeps_renderer(stock));
+
+                    let rep = super::replacement_state(&s, own, &[("axis", "z")]).unwrap();
+                    assert_eq!(
+                        rep,
+                        s.state("mymod:wooden_shaft[axis=z,waterlogged=false,wood=oak2]")
+                    );
+                    assert_eq!(super::replacement_state(&s, shared, &[("axis", "x")]), None);
+                });
             },
         );
     }

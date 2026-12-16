@@ -449,6 +449,9 @@ impl BlockEntityPart for MachineDraw {
 
 impl MachineDraw {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+        if states::keeps_renderer(event.state) {
+            return;
+        }
         crate::glue::fluids::client::learn_keys(host);
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;

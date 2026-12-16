@@ -234,6 +234,9 @@ impl BlockEntityPart for BracketEntity {
 
 impl BracketEntity {
     fn submit(&self, _host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+        if states::keeps_renderer(event.state) {
+            return;
+        }
         let Some(Tag::String(text)) = event.entity.nbt().get(&BRACKET.into()) else {
             return;
         };

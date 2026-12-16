@@ -608,6 +608,9 @@ impl PlacedActors {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::glue::Submit<'_>,
     ) {
+        if crate::glue::states::keeps_renderer(event.state) {
+            return;
+        }
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };

@@ -1250,6 +1250,9 @@ impl BlockEntityPart for LogisticsEntity {
         _host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
+        if states::keeps_renderer(event.state) {
+            return;
+        }
         let pos = event.pos;
         // `ChuteBlockEntity.createRenderBoundingBox`: what it lifts from up to 3 blocks below.
         if let Some(Tag::Float(at)) = event.entity.nbt().get(&super::chute::CHUTE_POSITION.into())
@@ -1278,6 +1281,9 @@ impl BlockEntityPart for LogisticsEntity {
 
 impl LogisticsEntity {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+        if states::keeps_renderer(event.state) {
+            return;
+        }
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };

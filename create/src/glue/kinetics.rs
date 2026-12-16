@@ -1736,6 +1736,20 @@ impl BlockEntityPart for KineticEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
+        Self::update_tag(event.pos, event.entity.nbt())
+    }
+
+    fn block_entity_submit(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
+    ) {
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl KineticEntity {
+    fn update_tag(pos: [i32; 3], nbt: &Compound) -> Option<Compound> {
         // The speeds, and what other subsystems keep in the same block entity for its clients:
         // every synced key, `absent()` for one the block entity doesn't hold (`synced`).
         let mut shown: Compound = [
@@ -1754,25 +1768,23 @@ impl BlockEntityPart for KineticEntity {
                 .flat_map(|s| s.synced_keys().iter().copied()),
         )
         .map(|k| {
-            let value = event.entity.nbt().get(&k.into()).cloned();
+            let value = nbt.get(&k.into()).cloned();
             (k.into(), value.unwrap_or_else(absent))
         })
         .collect();
         // `/tick freeze`: a new tag makes clients draw the parts again, at rest or turning.
         // How often a player looked at its value box: a new number makes clients draw it again
         // (`interaction::value_text`).
-        if let Some(n) = super::interaction::values::looks(event.pos) {
+        if let Some(n) = super::interaction::values::looks(pos) {
             shown.insert(super::interaction::values::LOOKS.into(), Tag::Int(n));
         }
         (!shown.is_empty()).then_some(shown)
     }
 
-    fn block_entity_submit(
-        &self,
-        host: &dyn ClientHost,
-        event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
-    ) {
-        let event = &mut crate::glue::Submit::of(event);
+    fn submit(&self, host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
+        if states::keeps_renderer(event.state) {
+            return;
+        }
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };
@@ -3020,6 +3032,210 @@ mod saved_state_tests {
                         draw_turning(&mut cap, Block::LargeCogwheel, copper_large, &d);
                     }
                     assert_eq!(cap.0, vec![copper_large]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn alias_with_keep_own_renderer_skips_creates_draw_but_keeps_sync() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{
+            BlockEntityDrawContext, BlockState, CubeFace, FluidBoxOptions, FluidStack,
+            ItemDisplayContext, ItemStack, ModelError, ModelPart, ModelRef, RenderTypeRef,
+            TerrainModelOptions, Text, TextFormError,
+        };
+
+        struct Client;
+        crate::platform::__mod_api_impl_host_areas!(Client);
+        crate::platform::__mod_api_impl_client_host_areas!(Client, except(client_view));
+        impl crate::platform::Host for Client {}
+        impl ClientHost for Client {}
+        impl crate::platform::prelude::ClientViewClientHost for Client {
+            fn tick_rate(&self) -> Option<crate::platform::ClientTickRate> {
+                None
+            }
+            fn crosshair_target(&self) -> Option<crate::platform::CrosshairTarget> {
+                None
+            }
+        }
+
+        #[derive(Default)]
+        struct Capture {
+            blocks: Vec<BlockState>,
+            kept: usize,
+        }
+
+        impl BlockEntityDrawContext for Capture {
+            fn push(&mut self) {}
+            fn pop(&mut self) {}
+            fn translate(&mut self, _: [f32; 3]) {}
+            fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+            fn scale(&mut self, _: [f32; 3]) {}
+            fn keep(&mut self) {
+                self.kept += 1;
+            }
+            fn partial(&self) -> f32 {
+                0.0
+            }
+            fn game_time(&self) -> i64 {
+                0
+            }
+            fn animation_time(&self) -> f64 {
+                0.0
+            }
+            fn light(&self) -> u32 {
+                0
+            }
+            fn set_light(&mut self, _: u32) {}
+            fn level_light(&mut self) {}
+            fn unlit(&mut self, _: bool) {}
+            fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+                true
+            }
+            fn textured_quad(
+                &mut self,
+                _: RenderTypeRef,
+                _: [[f32; 3]; 4],
+                _: [[f32; 2]; 4],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn cube(
+                &mut self,
+                _: [f32; 3],
+                _: [f32; 3],
+                _: [Option<CubeFace<'_>>; 6],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn block(&mut self, state: BlockState) -> bool {
+                self.blocks.push(state);
+                true
+            }
+            fn item(
+                &mut self,
+                _: &ItemStack,
+                _: ItemDisplayContext,
+                _: Option<f32>,
+                _: i32,
+            ) -> bool {
+                true
+            }
+            fn spin(&mut self, _: [f32; 3], _: [f32; 3], _: f32, _: f32) {}
+            fn still(&mut self) {}
+            fn model(&mut self, _: ModelRef, _: u32) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn terrain_model(
+                &mut self,
+                _: ModelRef,
+                _: TerrainModelOptions<'_>,
+            ) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn text(
+                &mut self,
+                _: &Text,
+                _: [f32; 2],
+                _: u32,
+                _: bool,
+                _: Option<u32>,
+            ) -> Result<f32, TextFormError> {
+                Ok(0.0)
+            }
+            fn text_width(&self, _: &Text) -> f32 {
+                0.0
+            }
+            fn model_part(&mut self, _: &ModelPart, _: &str, _: u32) -> bool {
+                true
+            }
+            fn fluid_box(&mut self, _: &FluidStack, _: [f32; 6], _: FluidBoxOptions) {}
+        }
+
+        isolated_assembly(
+            "glue::kinetics::saved_state_tests::alias_with_keep_own_renderer_skips_creates_draw_but_keeps_sync",
+            || {
+                let extra = [
+                    ("create:shaft[axis=x,waterlogged=false]", 0),
+                    ("mymod:own_shaft[axis=x,waterlogged=false]", 0),
+                    ("mymod:default_shaft[axis=x,waterlogged=false]", 0),
+                ];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    register_kinetics(r);
+                    let shared = r
+                        .block_entity_type("mymod:shared")
+                        .blocks(&["mymod:own_shaft", "mymod:default_shaft"])
+                        .build();
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:own_shaft",
+                            &shared,
+                            "create:shaft",
+                            AliasOptions::new().keep_own_renderer(),
+                        ),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:default_shaft",
+                            &shared,
+                            "create:shaft",
+                            AliasOptions::new(),
+                        ),
+                        Ok(())
+                    );
+                });
+                with_test_world(world, || {
+                    let own = s.state("mymod:own_shaft[axis=x,waterlogged=false]");
+                    let default = s.state("mymod:default_shaft[axis=x,waterlogged=false]");
+                    let nbt = Compound::from([(
+                        SPEEDS.into(),
+                        Tag::IntArray(vec![32.0_f32.to_bits() as i32, 0]),
+                    )]);
+                    let detached =
+                        crate::platform::DetachedBlockEntityData::new("mymod:shared", &nbt);
+
+                    // Populate client state table with the server's registered states before calling `submit`.
+                    assert!(super::super::client_state(&s, own).is_some());
+                    let client = Client;
+
+                    // Create's draw skips `own` (and does not call `keep()`), while drawing `default`.
+                    let mut cap = Capture::default();
+                    let mut ev = crate::glue::Submit {
+                        pos: [0, 64, 0],
+                        block: "mymod:own_shaft",
+                        state: own,
+                        entity: detached.view(),
+                        draw: &mut cap,
+                        riding: None,
+                    };
+                    KineticEntity.submit(&client, &mut ev);
+                    assert!(cap.blocks.is_empty());
+                    assert_eq!(cap.kept, 0);
+
+                    let mut cap = Capture::default();
+                    let mut ev = crate::glue::Submit {
+                        pos: [1, 64, 0],
+                        block: "mymod:default_shaft",
+                        state: default,
+                        entity: detached.view(),
+                        draw: &mut cap,
+                        riding: None,
+                    };
+                    KineticEntity.submit(&client, &mut ev);
+                    assert_eq!(cap.blocks, vec![default]);
+                    assert_eq!(cap.kept, 1);
+
+                    // Update-tag sync still emits Speeds/Theory/Over/Freezes for `own`.
+                    let synced = KineticEntity::update_tag([0, 64, 0], &nbt).expect("update tag");
+                    assert_eq!(synced.get(&SPEEDS.into()), nbt.get(&SPEEDS.into()));
                 });
             },
         );

@@ -9,6 +9,46 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
+
+`create::api::kinetics::client::spin_phase` turns what is drawn next about an axis through the block's
+centre at `rpm * 0.3` degrees a tick from an explicit starting angle in degrees, for renderers that need
+more than `rotation_offset(pos, axis, cog)` (for example a powered shaft's extra 180 degrees).
+`create::api::blocks::{AliasOptions, acts_as_with}` leaves `acts_as` unchanged and adds two per-alias
+options: `keep_own_renderer` stops Create's block-entity draws for that alias block state (even when
+aliases share a block entity type) while keeping Create's synced update tag, overstress effects, flash
+colour and sound scapes, and `with_replacement(block)` picks the block written when Create uncases or
+converts the alias with a wrench (encased shafts and cogwheels, encased, glass and fluid pipes),
+copying properties shared between the two blocks and applying the conversion's structural properties.
+Create's default block is still written when no replacement is set. Unsupported Create targets and
+malformed ids are errors; Create's own private block-entity tags remain internal. See
+`docs/addon-alias-options.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `KineticBlockEntityRenderer.getRotationOffsetForPosition`: `KineticBlockEntityVisual.rotationOffset(state, axis, pos)` plus `KineticBlockEntity.getRotationAngleOffset(axis)` (e.g. `PoweredShaftBlockEntity`'s 180 degrees on even axis coordinates) | `client::spin` still uses `rotation_offset(pos, axis, cog)`; `client::spin_phase(draw, axis, rpm, phase)` takes the full angle in degrees, so a caller can pass `rotation_offset(...) + extra` or an explicit angle. Non-finite `rpm` or `phase` count as `0.0` |
+| A `BlockEntityRenderer` or Flywheel visual is chosen by block entity type, so an addon renderer on its own type is the only one drawing it | `acts_as` attaches Create's draws to the alias; `AliasOptions::keep_own_renderer` suppresses Create's draws for that alias state (brackets, fluids, machines, logistics, displays, chain conveyors and contraption draws) while Create's kinetic tag sync and effects stay on |
+| `EncasedShaftBlock`/`EncasedCogwheelBlock.onSneakWrenched` and pipe `onWrenched` always write Create's own block (shaft, cogwheel, glass fluid pipe or fluid pipe), keeping the shared properties | The same Create block by default; `with_replacement` lets an alias choose its own replacement block for those conversions, copying shared properties onto its default state and then applying the conversion's `axis` or pipe sides and `waterlogged`; malformed ids and Create targets that do not uncase or convert are refused |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `87b8f20f` (1007 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with the alias probe mod: the addon registered an encased
+shaft and a bare shaft on one block entity type, with its own renderer submitting the encased shaft at
+64 RPM from a 13.25 degree phase. Sneak-wrenching it gave the addon shaft, keeping `axis=x` and
+`oxidation=weathered`; the next Create shaft reported 64 RPM before and after. The same action on
+Create's andesite encased shaft gave `create:shaft` as usual.
+
+Not measured visually: the drawn phase angle or overlapping draws. Not run in game: a dedicated server,
+or a moving-renderer (contraption) rig. `./run.sh fuzz check` wasn't run.
+
 ## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
 
 2026-12-16, in single player and on a dedicated server with a joined client, the same script on main and here. In single

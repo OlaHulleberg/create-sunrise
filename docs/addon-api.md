@@ -220,6 +220,8 @@ fn block_entity_update_tag(
 
 ### Drawing rotating parts (`client::spin`, `rotation_offset`, `flash_color`)
 
+See [alias options](addon-alias-options.md) to choose an exact phase or supply your own renderer.
+
 | Function | Purpose |
 |---|---|
 | `client::rotation_offset(pos, axis, cog) -> f32` | Starting phase in degrees (`KineticBlockEntityVisual.rotationOffset`) so shafts and cogs mesh with Create's |
@@ -294,7 +296,7 @@ What `acts_as` gives your block automatically:
 - When Create updates a property on the block (e.g. a clutch's `powered` or wrenching an axis), it stays your block
   with the updated property and keeps any extra properties of your own. When a Create rule replaces the block with a
   different Create block (e.g. wrenching the casing off an encased shaft), it becomes that Create block
-  (`create:shaft`), matching upstream Create.
+  (`create:shaft`) by default. See [alias options](addon-alias-options.md) for custom replacements.
 
 ### Supported Create blocks
 

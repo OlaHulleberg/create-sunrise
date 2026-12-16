@@ -465,7 +465,11 @@ impl Subsystem for Fluids {
         // `FluidPipeBlock.onWrenched`: a pipe made glass while something flows in it.
         let flowing = block == Block::FluidPipe && flows::has_flow(lv.dim, pos);
         let done = plumbing::wrench_pipe(lv, pos, block, clicked, point);
-        if flowing && lv.block_name(pos).as_deref() == Some("create:glass_fluid_pipe") {
+        if flowing
+            && lv
+                .block_state(pos)
+                .is_some_and(|s| crate::glue::states::acts_as(s, Block::GlassFluidPipe))
+        {
             crate::glue::advancements::award(lv.host, player, "glass_pipe");
         }
         done || plumbing::wrench_whistle(lv, pos, block)

@@ -461,7 +461,9 @@ pub(crate) struct Drawn {
 
 /// The state of `b` and what it carried, when it is a display board.
 pub(crate) fn carried_board(b: &Drawn) -> Option<(BlockState, &Compound)> {
-    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard) {
+    if b.create.map(|(block, _)| block) != Some(Block::DisplayBoard)
+        || super::super::states::keeps_renderer(b.state)
+    {
         return None;
     }
     match b.entity.as_ref()?.get(&super::actors::SHOWN_CARRIED.into()) {
@@ -919,9 +921,11 @@ pub(crate) fn draw_blocks(
         relight(draw);
         draw.push();
         draw.translate(b.at);
+        let own_renderer = super::super::states::keeps_renderer(b.state);
         // What its block entity holds first: a translucent model (a nixie tube's glass) then
         // blends over it rather than hiding it.
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
+            && !own_renderer
             && block != create_engine::Block::DisplayBoard
         {
             animated |= draw_carried(host, draw, anchor, blocks, b, block, entity);
@@ -940,7 +944,9 @@ pub(crate) fn draw_blocks(
                 draw.block(b.state);
             }
         }
-        if let Some((block, info)) = b.create {
+        if let Some((block, info)) = b.create
+            && !own_renderer
+        {
             let actor = actors.filter(|f| f.draws(block));
             draw_parts(host, draw, b, block, &info, &props, actor.is_some());
             match actor {
@@ -964,7 +970,8 @@ pub(crate) fn draw_blocks(
         } else if let Some(entity) = &b.entity {
             draw_block_entity(draw, b.state, entity);
         }
-        if let Some((Block::BlazeBurner, info)) = b.create {
+        // `BlazeBurnerMovementBehaviour.renderInContraption`: a carried burner's blaze.
+        if !own_renderer && let Some((Block::BlazeBurner, info)) = b.create {
             animated |= draw_burner(host, draw, actors, blocks, b, &info);
         }
         draw.pop();
@@ -2786,6 +2793,9 @@ impl BlockEntityPart for StructurePart {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
+        if super::super::states::keeps_renderer(event.state) {
+            return;
+        }
         let top = match event.block {
             "create:mechanical_bearing"
             | "create:windmill_bearing"

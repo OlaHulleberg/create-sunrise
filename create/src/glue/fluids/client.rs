@@ -243,6 +243,9 @@ impl BlockEntityPart for FluidEntity {
         host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
+        if crate::glue::states::keeps_renderer(event.state) {
+            return;
+        }
         let Some((block, _)) = crate::glue::client_state(host, event.state) else {
             return;
         };
@@ -273,6 +276,9 @@ impl BlockEntityPart for FluidEntity {
 
 impl FluidEntity {
     fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+        if crate::glue::states::keeps_renderer(event.state) {
+            return;
+        }
         learn_keys(host);
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
