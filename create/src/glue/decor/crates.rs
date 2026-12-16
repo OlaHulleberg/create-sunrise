@@ -47,7 +47,9 @@ impl BlockEntityPart for CrateDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         let info = create_engine::parts::StateInfo::default();
         let nbt = event.entity.nbt();
         draw_filter_boxes(event.draw, host, Block::CreativeCrate, &info, nbt, 0.0);

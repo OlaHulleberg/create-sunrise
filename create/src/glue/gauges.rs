@@ -283,7 +283,9 @@ impl BlockEntityPart for Animated {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };

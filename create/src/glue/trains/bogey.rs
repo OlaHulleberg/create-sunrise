@@ -54,9 +54,11 @@ impl BlockEntityPart for Bogey {
     }
 
     fn block_entity_submit(&self, host: &dyn ClientHost, event: &mut BlockEntitySubmitEvent<'_>) {
-        // `BogeyBlockEntityVisual.collectCrumblingInstances`.
-        event.draw.crumbling(true);
-        draw(host, &mut crate::glue::Submit::of(event));
+        if let Some(mut event) = crate::glue::Submit::of(event) {
+            // `BogeyBlockEntityVisual.collectCrumblingInstances`.
+            event.draw.crumbling(true);
+            draw(host, &mut event);
+        }
         event.draw.keep();
     }
 }

@@ -614,8 +614,17 @@ pub mod client {
         cog: Cog,
         rpm: f32,
     ) {
+        spin_phase(draw, axis, rpm, rotation_offset(pos, axis, cog));
+    }
+
+    /// `KineticBlockEntityRenderer.kineticRotationTransform`: what is drawn next, until
+    /// `draw.still()`, turns about `axis` through the block's centre at `rpm`, starting from the
+    /// exact angle `phase` in degrees (rather than computing [`rotation_offset`], e.g.
+    /// `rotation_offset(pos, axis, cog) + 180.0` for a powered shaft, or an explicit resting
+    /// angle). Non-finite `rpm` and `phase` count as `0.0`.
+    pub fn spin_phase(draw: &mut dyn BlockEntityDrawContext, axis: Axis, rpm: f32, phase: f32) {
         let rpm = if rpm.is_finite() { rpm } else { 0.0 };
-        let phase = rotation_offset(pos, axis, cog);
+        let phase = if phase.is_finite() { phase } else { 0.0 };
         draw.spin(axis_vector(engine_axis(axis)), [0.5; 3], rpm * 0.3, phase);
     }
 
@@ -1814,5 +1823,120 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn client_spin_phase_uses_exact_angle_and_sanitizes_non_finite() {
+        use crate::platform::{
+            BlockEntityDrawContext, BlockState, CubeFace, FluidBoxOptions, FluidStack,
+            ItemDisplayContext, ItemStack, ModelError, ModelPart, ModelRef, RenderTypeRef,
+            TerrainModelOptions, Text, TextFormError,
+        };
+
+        #[derive(Default)]
+        struct Spins(Vec<([f32; 3], [f32; 3], f32, f32)>);
+
+        impl BlockEntityDrawContext for Spins {
+            fn push(&mut self) {}
+            fn pop(&mut self) {}
+            fn translate(&mut self, _: [f32; 3]) {}
+            fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+            fn scale(&mut self, _: [f32; 3]) {}
+            fn keep(&mut self) {}
+            fn partial(&self) -> f32 {
+                0.0
+            }
+            fn game_time(&self) -> i64 {
+                0
+            }
+            fn animation_time(&self) -> f64 {
+                0.0
+            }
+            fn light(&self) -> u32 {
+                0
+            }
+            fn set_light(&mut self, _: u32) {}
+            fn level_light(&mut self) {}
+            fn unlit(&mut self, _: bool) {}
+            fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+                true
+            }
+            fn textured_quad(
+                &mut self,
+                _: RenderTypeRef,
+                _: [[f32; 3]; 4],
+                _: [[f32; 2]; 4],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn cube(
+                &mut self,
+                _: [f32; 3],
+                _: [f32; 3],
+                _: [Option<CubeFace<'_>>; 6],
+                _: u32,
+            ) -> bool {
+                true
+            }
+            fn block(&mut self, _: BlockState) -> bool {
+                true
+            }
+            fn item(
+                &mut self,
+                _: &ItemStack,
+                _: ItemDisplayContext,
+                _: Option<f32>,
+                _: i32,
+            ) -> bool {
+                true
+            }
+            fn spin(&mut self, axis: [f32; 3], pivot: [f32; 3], rate: f32, phase: f32) {
+                self.0.push((axis, pivot, rate, phase));
+            }
+            fn still(&mut self) {}
+            fn model(&mut self, _: ModelRef, _: u32) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn terrain_model(
+                &mut self,
+                _: ModelRef,
+                _: TerrainModelOptions<'_>,
+            ) -> Result<(), ModelError> {
+                Ok(())
+            }
+            fn text(
+                &mut self,
+                _: &Text,
+                _: [f32; 2],
+                _: u32,
+                _: bool,
+                _: Option<u32>,
+            ) -> Result<f32, TextFormError> {
+                Ok(0.0)
+            }
+            fn text_width(&self, _: &Text) -> f32 {
+                0.0
+            }
+            fn model_part(&mut self, _: &ModelPart, _: &str, _: u32) -> bool {
+                true
+            }
+            fn fluid_box(&mut self, _: &FluidStack, _: [f32; 6], _: FluidBoxOptions) {}
+        }
+
+        let mut spins = Spins::default();
+        client::spin(&mut spins, [0, 64, 0], super::Axis::X, Cog::None, 32.0);
+        client::spin_phase(&mut spins, super::Axis::X, 32.0, 180.0 + 22.5);
+        client::spin_phase(&mut spins, super::Axis::Y, f32::NAN, f32::INFINITY);
+        client::spin_phase(&mut spins, super::Axis::Z, -16.0, 45.0);
+        assert_eq!(
+            spins.0,
+            vec![
+                ([1.0, 0.0, 0.0], [0.5; 3], 32.0 * 0.3, 22.5),
+                ([1.0, 0.0, 0.0], [0.5; 3], 32.0 * 0.3, 202.5),
+                ([0.0, 1.0, 0.0], [0.5; 3], 0.0, 0.0),
+                ([0.0, 0.0, 1.0], [0.5; 3], -16.0 * 0.3, 45.0),
+            ]
+        );
     }
 }
