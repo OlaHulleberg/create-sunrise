@@ -677,7 +677,7 @@ fn send_trains_to(
     full: bool,
     to_all: bool,
 ) {
-    if players.is_empty() || ids.is_empty() {
+    if ids.is_empty() {
         return;
     }
     let tick = MOVED.get();
@@ -690,13 +690,25 @@ fn send_trains_to(
                 continue;
             }
             let full = full || t.fresh;
+            if to_all && full {
+                // With nobody in the level too: who comes into it is sent its trains.
+                t.fresh = false;
+                SENT.with_borrow_mut(|sent| {
+                    let levels = sent.entry(t.id).or_default();
+                    if !levels.contains(&dim) {
+                        levels.push(dim);
+                    }
+                });
+            }
+            if players.is_empty() {
+                continue;
+            }
             let (tracking, others) = super::tracking::split(dim, t.id, players);
             if tracking.is_empty() && !full {
                 continue;
             }
             let m = t.motion(&r.net, tick, full, dim);
             if to_all {
-                t.fresh = false;
                 t.sent(tick, &m);
             }
             out.push((m, tracking, others));
@@ -1469,6 +1481,71 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// How often player 1 is sent a train whole, in a world that runs a few ticks before and after `act`.
+    fn times_sent_whole(
+        test: &str,
+        online_before: bool,
+        act: fn(&mut super::super::test_server::TestServer),
+    ) {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::trains::Motion;
+        isolated_assembly(&format!("glue::trains::railway::tests::{test}"), || {
+            let (mut s, world) = TestServer::with_create(&[], &[]);
+            with_test_world(world, || {
+                s.join(1);
+                s.online = if online_before { vec![1] } else { vec![] };
+                s.unloaded.extend((-3..3).map(|x| [x, 0]));
+                let ticks = |s: &mut TestServer| {
+                    for _ in 0..3 {
+                        s.server_tick(true, &[OVERWORLD]);
+                    }
+                };
+                ticks(&mut s);
+                act(&mut s);
+                ticks(&mut s);
+                let whole = (s.sent.iter().filter(|m| m.1 == super::TRAIN_CHANNEL))
+                    .filter(|m| Motion::decode(&m.2).unwrap().blocks.is_some())
+                    .count();
+                assert_eq!(whole, 1);
+            });
+        });
+    }
+
+    #[test]
+    fn the_first_player_after_a_start_is_sent_a_train_once() {
+        times_sent_whole(
+            "the_first_player_after_a_start_is_sent_a_train_once",
+            false,
+            |s| {
+                use crate::glue::subsystem::Subsystem as _;
+                use crate::platform::prelude::PlayersHost as _;
+                super::super::railway_data::tests::straight(0.5);
+                for _ in 0..3 {
+                    s.server_tick(true, &[OVERWORLD]);
+                }
+                s.online = vec![1];
+                let player = s.player(1).unwrap();
+                super::Trains.player_joined(s, player);
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_assembled_is_sent_once() {
+        times_sent_whole("a_train_assembled_is_sent_once", true, |s| {
+            let id = super::super::railway_data::tests::straight(0.0);
+            super::send_trains(&mut s.level(), &[id], true);
+        });
+    }
+
+    #[test]
+    fn a_train_found_on_the_track_is_sent_once() {
+        times_sent_whole("a_train_found_on_the_track_is_sent_once", true, |_| {
+            super::super::railway_data::tests::straight(0.0);
+        });
     }
 
     #[test]
