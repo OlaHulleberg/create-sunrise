@@ -18,6 +18,9 @@ use crate::kinetics::Dir;
 /// The movement behaviours ported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Addon {
+        state: u32,
+    },
     Drill,
     Saw,
     Harvester,
@@ -79,7 +82,7 @@ impl Kind {
             Kind::Deployer => 2.0,
             Kind::Contact => 0.65,
             Kind::Interface { .. } => crate::psi::REACH,
-            Kind::Campfire { .. } => 0.0,
+            Kind::Campfire { .. } | Kind::Addon { .. } => 0.0,
         }
     }
 
@@ -87,6 +90,7 @@ impl Kind {
     pub fn item(self) -> &'static str {
         match self {
             Kind::Drill => "create:mechanical_drill",
+            Kind::Addon { .. } => "",
             Kind::Saw => "create:mechanical_saw",
             Kind::Harvester => "create:mechanical_harvester",
             Kind::Plough => "create:mechanical_plough",
@@ -510,9 +514,24 @@ impl Actor {
     pub fn active(&self) -> bool {
         match self.kind {
             Kind::Roller => !self.disabled && pointing_towards(self.relative_motion, self.facing),
-            Kind::Interface { .. } | Kind::Campfire { .. } => !self.disabled,
+            Kind::Interface { .. } | Kind::Campfire { .. } | Kind::Addon { .. } => !self.disabled,
             _ => !self.disabled && !pointing_towards(self.relative_motion, self.facing.opposite()),
         }
+    }
+
+    /// An addon actor's first active tick, and the cell it visits before ticking, if any.
+    pub fn tick_addon(&mut self, position: [f64; 3]) -> Option<(bool, Option<[i32; 3]>)> {
+        if !self.active() {
+            return None;
+        }
+        let start = self.position.is_none();
+        let cell = position.map(|value| value.floor() as i32);
+        let visit = self.trigger(position, cell);
+        self.position = Some(position);
+        if visit {
+            self.first_movement = false;
+        }
+        Some((start, visit.then_some(cell)))
     }
 
     /// An interface's tick (`PortableStorageInterfaceMovement`): `visitNewPosition` when it
@@ -923,6 +942,7 @@ impl Actor {
             self.stall = false;
         }
         match self.kind {
+            Kind::Addon { .. } => self.first_movement = true,
             Kind::Deployer => self.stall = false,
             Kind::Contact => {
                 if let Some(last) = self.reference.take() {
@@ -1360,6 +1380,36 @@ pub fn set_active(actors: &mut [Actor], filter: &Filter, enable: bool, effects: 
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn addon_actor_visits_in_either_direction_and_obeys_controls() {
+        let mut actor = Actor::new([0; 3], Kind::Addon { state: 42 }, Dir::Up, 0);
+        actor.item = Some("example:bench".into());
+        assert_eq!(actor.tick_addon([0.5; 3]), Some((true, None)));
+        assert_eq!(
+            actor.tick_addon([0.5, 0.4, 0.5]),
+            Some((false, Some([0; 3])))
+        );
+        assert_eq!(
+            actor.tick_addon([0.5, -0.1, 0.5]),
+            Some((false, Some([0, -1, 0])))
+        );
+        let mut actors = [actor];
+        set_active(
+            &mut actors,
+            &Some("example:other".into()),
+            false,
+            &mut Vec::new(),
+        );
+        assert!(actors[0].active());
+        set_active(
+            &mut actors,
+            &Some("example:bench".into()),
+            false,
+            &mut Vec::new(),
+        );
+        assert_eq!(actors[0].tick_addon([2.5; 3]), None);
+    }
 
     /// Stone (hardness 1.5) and sand (0.5, falling) by position; drills break both.
     struct World(HashMap<[i32; 3], (f32, bool)>);

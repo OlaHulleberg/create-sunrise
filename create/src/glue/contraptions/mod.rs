@@ -98,6 +98,7 @@
 
 pub mod actor_draw;
 pub mod actors;
+pub(crate) mod addon;
 pub(super) mod bearings;
 pub mod colliders;
 pub mod contacts;
@@ -1610,6 +1611,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
         attached: movement_checks::attached(class_name(state, &name), &props)
+            | addon::attached(&name, &props)
             | joined_sides(lv.dim, p, &name, state),
         unsupportive: movement_checks::unsupportive(class_name(state, &name), &props, || {
             facts.tags.brittle
