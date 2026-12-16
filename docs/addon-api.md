@@ -8,6 +8,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Types:** `create::api` takes and returns only `mod_api` types and its own value types, never `create_engine`'s.
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
+See also [mechanical arm points](addon-arms.md).
+
 ## Setup
 
 Declare `create` under `[dependencies]` in your mod's `sunrise-mod.toml` (no entry in `Cargo.toml` is needed;
@@ -346,7 +348,8 @@ deployer's overflow slots; don't register another container or store other data 
   `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
   (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
-- **Processing (from `6.0.11-0.2.2`):** a deployer or saw isn't an arm point, and a chute only counts Create's own
+- **Processing (from `6.0.11-0.2.2`):** a deployer or saw isn't one of Create's own arm points (give it one with
+  [`arms::register_point`](#8-mechanical-arm-points-createapiarms)), and a chute only counts Create's own
   fan for push and pull. A working fan still processes items. To support replacement machines the port intentionally
   treats crushing wheel aliases as partners for the stock controller and uses the deployer's actual facing for its
   hand. Java's stock `CrushingWheelBlock` and `DeployerBlockEntity.getMovementVector` use exact registry checks
@@ -355,20 +358,23 @@ deployer's overflow slots; don't register another container or store other data 
 - **Belts (from `6.0.11-0.2.2`):** place a complete chain of segments with consistent `part`, `facing` and `slope`. Your addon supplies
   its connector item, loot and cut collision shape. Create supplies transport, the passenger outline and its belt
   renderer. The native port deliberately lets aliases form working chains where Java's stock `BeltBlock` checks
-  `AllBlocks.BELT`. A stock connector still builds Create's belt. Arm selection and the assembly operator placement
-  helper still require the original belt. A funnel stays valid on your belt and takes the perpendicular shape
+  `AllBlocks.BELT`. A stock connector still builds Create's belt. Create's own arm point and the assembly operator
+  placement helper still require the original belt; give your belt an arm point with
+  [`arms::register_point`](#8-mechanical-arm-points-createapiarms). A funnel stays valid on your belt and takes the perpendicular shape
   (pushing or pulling). A tunnel can't be placed on it. A piston moves the whole chain.
 - **Depot (from `6.0.11-0.2.2`):** `acts_as` registers the standard depot inventory for your block. Don't register a
   second container or use `Items` for other data. Only the held slot accepts input; the eight processing outputs can
-  be extracted. Create draws the held and output items, so leave them out of your model. An arm doesn't select your
-  depot, and placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
+  be extracted. Create draws the held and output items, so leave them out of your model. Create's own arm point
+  doesn't take your depot (give it one with [`arms::register_point`](#8-mechanical-arm-points-createapiarms)), and
+  placing an assembly operator on it doesn't move the click two blocks up: `DepotType` and
   `AssemblyOperatorBlockItem` check for Create's own depot, not the block entity class. Beyond a Java subclass, your
   depot also reads on display links and can be clicked while riding a contraption.
 - **Steam (from `6.0.11-0.2.3`):** these three need the block entity type given to `acts_as`; with a wrong or missing
   one, after a restart an engine keeps giving power without fire or water and a burner never goes out. Beyond a Java
   subclass, a boiler accepts opted-in engines and whistles even where Java's `BoilerData` checks the original blocks,
   your burner heats boilers, your engine gives power, and Create's extensions stand on your whistle. As in Java, the
-  shaft must still be Create's, an arm selects only Create's own blaze burner, only Create's whistle item adds an
+  shaft must still be Create's, Create's own arm point takes only Create's own blaze burner (give yours one with
+  [`arms::register_point`](#8-mechanical-arm-points-createapiarms)), only Create's whistle item adds an
   extension, flint and steel on an empty addon burner makes Create's lit burner, and an addon burner can't conduct a
   train. The lit burner and whistle extension are separate blocks, not new targets.
 - **Conveyors and interfaces (from `6.0.11-0.2.3`):** beyond a Java subclass, the port lets opted-in chain conveyors
@@ -603,13 +609,46 @@ burner's heat and burn time directly, which needs more of the burner than this s
 
 ---
 
-## 8. What comes next
+## 8. Mechanical arm points (`create::api::arms`)
+
+From `6.0.11-0.2.3`. For a block a mechanical arm takes from or delivers to, as Create's own points do
+(`ArmInteractionPointType`, `ArmInteractionPoint`). The addon keeps its inventory and its rules; Create keeps the
+selection, range, motion and the held stack. The full contract is in [mechanical arm points](addon-arms.md).
+
+| Item | Create anchor |
+|---|---|
+| `register_point(block, InteractionPoint)` | `ArmInteractionPointType` registration |
+| `InteractionPoint::new(can_create, insert)` | `canCreatePoint`, `insert` (a `DepositOnlyArmInteractionPoint`) |
+| `.with_input(Input::new(slots, extract))` | `getSlotCount`, `extract` |
+| `.with_top_face()` | `TopFaceArmInteractionPoint` (the claw aims at the centre otherwise) |
+| `Transfer::Simulate`, `Transfer::Commit` | the `simulate` flag |
+
+```rust
+use create::api::arms::{Input, InteractionPoint, register_point};
+
+// Inside Hooks::register, with the addon's own `take_dish` and `add_ingredient`:
+register_point(
+    "kitchen:pot",
+    InteractionPoint::new(|_, _| true, add_ingredient).with_input(Input::new(|_, _| 1, take_dish)),
+)?;
+```
+
+- **Insert:** return what didn't fit, `None` if all fit, the offered stack on refusal. On `Transfer::Simulate`, a
+  remainder of the same item is the unaccepted part, and a different item counts as the whole stack accepted
+  (`getDistributableAmount`). On `Transfer::Commit`, a different item replaces what the arm holds.
+- **Writes:** only on `Transfer::Commit`; read through `transfer.host()` in either mode.
+- **Ids:** valid `namespace:path`, outside `create:` and `minecraft:`. Create's own points come first; an `acts_as`
+  belt, depot, deployer, saw or blaze burner has none of Create's and may register its own.
+
+---
+
+## 9. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
 addon needs, one area at a time.
 
 **Not needed in `create::api`:**
-- **Items:** Create's funnels, chutes, belts, and mechanical arms already interact with other mods through Sunrise's
-  `ITEMS` capability.
+- **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
+  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
 - **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
