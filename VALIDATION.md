@@ -9,6 +9,53 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a server can do to a client (branch `fix/client-limits`, #1071), in game on Dev `814d486`
+
+2026-12-16. "Hostile server" is a dedicated server built for this run only, which sends the messages named; the same one
+for the client of main (`87b8f20f`) and the client here.
+
+| Case | Main | Here |
+|---|---|---|
+| `/create debuginfo`, single player and server | The clipboard is replaced | It stays until the chat line is clicked, then holds the whole report |
+| Reports nobody asked for: 5 in single player, 20 and one of 900 KB from the hostile server | The clipboard is replaced each time | It stays; one line in the chat, for the last report |
+| Broken messages (a count of 4 billion, no number for a position, cut short) for the train the player sits on | The train is gone, the player falls to the ground | The train stays; they stand on it and open its chest |
+| 5,000 trains that aren't there, 500 at a time | Plays on | Plays on; the train ridden stays |
+| One message of 36 bytes: a display board with a section 1.5 billion pixels wide | 400 MB more memory | None |
+| 6, then 20 trains of 40,000 blocks in one tick, and 100 of 2,000 | Plays on | Plays on |
+| A train of 1,938 blocks: clicks on 24 barrels | 17 open: blocks after the 1,800th were not sent | 24 open, single player and server |
+| A train assembled, its chest opened, ridden 90 blocks, left and joined again, ridden back, taken apart | Works (server) | Works (single player and server) |
+
+A client disconnects when more arrives at once than Sunrise holds for it ("payload create:net refused: Backpressure"). In
+the review a level with about 16 MB of trains (a million blocks) could not be joined; #1074 is to spread them over ticks.
+5,000 trains of one block in one tick, 0.7 MB, disconnected the client once and once not; why so few bytes did isn't known.
+
+Differs from Create: its client puts the report on the clipboard itself (`ServerDebugInfoPacket`). Here the report waits
+in the chat for a click, as any server can send one.
+
+| Most a client takes | |
+|---|---|
+| A train | 40,960 blocks (20 bogeys of 2,048 each, Create's limits), 40 carriages, blocks within 32,768 of their carriage |
+| All trains of the level it is in | 2,048 trains, 1,048,576 blocks; over it a new one is not shown, a known one goes on |
+| Block states on trains | 65,536 |
+| Each kind of block it is told of (depots, belts, arms, displays and so on) | 65,536 places, 32 MiB; over it new ones are not shown |
+| One message | 1 MiB, and the server doesn't send a larger one |
+
+19 parts of the fix were taken out one at a time, among them every limit in the table, and a test failed each time. No test
+covers the stacks an open stock keeper lists (65,536 at most) or a schematic file over 512 MiB.
+
+After the review, with #1050 merged in:
+
+- A belt or depot that is known and refused for room keeps its segments and goes on sliding (test only).
+- The hover over the report shows the server's first 20 lines; a click still copies both reports. Seen in single player and on the server.
+- A train went whole to the first player after a server start twice, and twice to the level it was assembled in. Now once (tests
+  count the messages; both fail without the change).
+- Played in single player and on a server with a joined client: a train assembled, its chest opened, ridden 90 blocks, left and
+  joined again, ridden back, taken apart; on the server also the first join after it was started again, and a ride.
+
+`cargo sunrise-mod check`, fmt, clippy, the mod's (1014), the engine's (1726) and `tools/create-data`'s (74) tests pass on the merge.
+Not played: the caps on places and on state numbers (tests only), and two players on one train.
+`./run.sh fuzz check` wasn't run.
+
 ## Standing on a moving train (branch `fix/train-player-contact`, #1001), in game on Dev `814d486`
 
 **Every ride of the first three rounds had damage resistance on**, so they show who was lost or slipped, not who was hurt; a rider struck by their own

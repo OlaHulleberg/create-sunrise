@@ -6,6 +6,7 @@
 
 use super::pose;
 use super::ticks::CUCKOO_CHANNEL;
+use crate::glue::kept::{Kept, MAX_PLACES};
 use crate::glue::{client_state, kinetics, models, states};
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, InteractionResult,
@@ -44,9 +45,9 @@ struct Hands {
 #[derive(Default)]
 struct Client {
     /// Each link's facing and frequency items.
-    links: HashMap<[i32; 3], (Dir, create_engine::link::Key)>,
+    links: Kept<(Dir, create_engine::link::Key)>,
     /// Each lever's state, face and facing.
-    levers: HashMap<[i32; 3], (u8, Face, Dir)>,
+    levers: Kept<(u8, Face, Dir)>,
     /// The levers' random source (the client level's `random` in Create).
     lever_rng: Option<create_engine::processing::Rng>,
     /// Each lever's `clientState` (`LerpedFloat`): this tick's value and the last.
@@ -78,7 +79,8 @@ pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[
                 if key.0.is_empty() && key.1.is_empty() {
                     c.links.remove(&pos);
                 } else {
-                    c.links.insert(pos, (facing, key));
+                    let bytes = key.0.len() + key.1.len();
+                    c.links.insert(pos, (facing, key), bytes);
                 }
             }
         });
@@ -90,10 +92,11 @@ pub(super) fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[
         };
         CLIENT.with_borrow_mut(|c| {
             for (pos, state, face, facing) in levers {
-                match state {
-                    Some(s) => c.levers.insert(pos, (s, face, facing)),
-                    None => c.levers.remove(&pos),
-                };
+                if let Some(s) = state {
+                    c.levers.insert(pos, (s, face, facing), 0);
+                } else {
+                    c.levers.remove(&pos);
+                }
             }
         });
         return true;
@@ -117,7 +120,9 @@ fn cuckoo_from_server(data: &[u8]) {
     let pos = [i(0), i(4), i(8)];
     CLIENT.with_borrow_mut(|c| {
         c.cuckoos.retain(|a| a.0 != pos);
-        c.cuckoos.push((pos, kind, 0));
+        if c.cuckoos.len() < MAX_PLACES {
+            c.cuckoos.push((pos, kind, 0));
+        }
     });
 }
 
@@ -165,7 +170,7 @@ fn tick_lever_dust(host: &mut dyn ClientHost) {
             .lever_rng
             .get_or_insert_with(|| create_engine::processing::Rng::new(0x1e7e_5eed));
         let mut lit = Vec::new();
-        for (pos, (state, face, facing)) in &c.levers {
+        for (pos, (state, face, facing)) in c.levers.iter() {
             if *state > 0 && rng.next_float() < ASKED && rng.next_float() < 0.25 {
                 lit.push((*pos, *face, *facing));
             }

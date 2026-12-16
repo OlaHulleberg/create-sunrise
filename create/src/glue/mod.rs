@@ -25,6 +25,7 @@ pub mod goggles;
 pub mod interaction;
 pub mod items;
 pub(crate) mod journal;
+mod kept;
 pub mod keys;
 pub mod kinetics;
 pub(crate) mod lang;

@@ -8,7 +8,9 @@ use super::railway::decode_state_names;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
-use create_engine::trains::{BogeySize, Clock, Drawn, LocalRange, Motion, Stance, block_coord};
+use create_engine::trains::{
+    BogeySize, Clock, Drawn, LocalRange, Motion, Stance, block_coord, has_room,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
@@ -167,7 +169,14 @@ pub fn trains_from_server(d: &[u8]) {
         }
     };
     let mut trains = trains();
-    if let Some(cars) = m.blocks.take() {
+    let cars = m.blocks.take().filter(|cars| {
+        let blocks = |cars: &[Vec<_>]| cars.iter().map(Vec::len).sum::<usize>();
+        let others = trains.iter().filter(|(id, _)| **id != m.id);
+        let known = others.clone().map(|(_, t)| blocks(&t.cars)).sum();
+        // Over it the train stays as it is known, or unknown.
+        has_room(others.count(), known, blocks(cars))
+    });
+    if let Some(cars) = cars {
         let t = trains.entry(m.id).or_insert_with(|| ClientTrain {
             cars: Vec::new(),
             heading: m.heading,
@@ -516,6 +525,81 @@ mod tests {
         assert_eq!(trailing.size, BogeySize::Large);
         assert_eq!(trailing.frame.pivot, [16.5, 64.0, 0.0]);
         assert_eq!(trailing.wheel, -20.0);
+    }
+
+    /// A server may name any number of trains; those known keep going, and so does the one ridden.
+    #[test]
+    fn trains_over_the_room_are_not_kept_and_known_ones_still_move() {
+        use crate::glue::trains::test_server::isolated_assembly;
+
+        isolated_assembly(
+            "glue::trains::client::tests::trains_over_the_room_are_not_kept_and_known_ones_still_move",
+            || {
+                let message = |id: u32, x: f64, blocks: Option<usize>| {
+                    let pose = Pose {
+                        at: [x, 64.0, 0.0],
+                        ..Pose::default()
+                    };
+                    Motion {
+                        id,
+                        tick: 1,
+                        heading: [1, 0],
+                        cars: vec![Some(CarPose {
+                            pose,
+                            range: LocalRange::WHOLE,
+                        })],
+                        bogeys: vec![None],
+                        shapes: vec![(0, false)],
+                        blocks: blocks.map(|n| vec![vec![([0, 1, 0], 7); n]]),
+                        spacing: Vec::new(),
+                        scheduled: false,
+                    }
+                    .encode()
+                };
+                let kept = || {
+                    let t = trains();
+                    let blocks = t
+                        .values()
+                        .flat_map(|t| &t.cars)
+                        .map(Vec::len)
+                        .sum::<usize>();
+                    (t.len(), blocks)
+                };
+                let of = |id: u32| {
+                    let t = trains();
+                    let t = t.get(&id)?;
+                    let at = t.cars_at[0].map(|c| c.0.at(1.0).at[0]);
+                    Some((t.cars[0].len(), at))
+                };
+                for id in 0..5000 {
+                    trains_from_server(&message(id, 5.0, Some(1)));
+                }
+                assert_eq!(kept(), (2048, 2048));
+                trains_from_server(&message(7, 500.0, Some(2)));
+                assert_eq!(of(7), Some((2, Some(500.0))));
+                trains_from_server(&4u32.to_le_bytes());
+                trains_from_server(&message(4999, 5.0, Some(1)));
+                assert_eq!((of(4), of(4999)), (None, Some((1, Some(5.0)))));
+
+                reset();
+                for id in 0..60 {
+                    trains_from_server(&message(id, 5.0, Some(40_000)));
+                }
+                let (n, blocks) = kept();
+                assert_eq!((n, blocks), (26, 26 * 40_000));
+                // Over it with more blocks, the train keeps those it has and runs on.
+                trains_from_server(&message(3, 5.0, Some(1)));
+                trains_from_server(&message(40, 5.0, Some(30_000)));
+                trains_from_server(&message(3, 600.0, Some(40_000)));
+                assert_eq!(of(3), Some((1, Some(600.0))));
+
+                // What is refused takes no train away.
+                let whole = message(3, 700.0, Some(1));
+                trains_from_server(&whole[..whole.len() - 1]);
+                trains_from_server(&message(3, f64::NAN, Some(1)));
+                assert_eq!(of(3), Some((1, Some(600.0))));
+            },
+        );
     }
 
     #[test]

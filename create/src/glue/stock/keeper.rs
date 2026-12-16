@@ -788,7 +788,7 @@ pub(super) fn open_screen(
 
 fn read_entries(host: &dyn ClientHost, r: &mut Reader<'_>) -> Vec<Entry> {
     let n = r.bytes(2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-    let mut out = Vec::with_capacity(usize::from(n));
+    let mut out = Vec::new();
     for _ in 0..n {
         let (Some((stack, count)), Some(cat), Some(nt)) = (r.stack(host), r.u8(), r.u8()) else {
             break;
@@ -803,6 +803,9 @@ fn read_entries(host: &dyn ClientHost, r: &mut Reader<'_>) -> Vec<Entry> {
     }
     out
 }
+
+/// The most stacks an open screen lists, whatever number of messages they come in.
+const MAX_ENTRIES: usize = 1 << 16;
 
 /// The server's stock, and the screen closing.
 pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
@@ -849,9 +852,17 @@ pub(super) fn server_message(host: &mut dyn ClientHost, channel: &str, data: &[u
             o.incoming = Some(entries);
             o.links = links.unwrap_or(o.links);
         } else if let Some(i) = o.incoming.as_mut() {
-            i.extend(entries);
+            i.extend(
+                entries
+                    .into_iter()
+                    .take(MAX_ENTRIES.saturating_sub(i.len())),
+            );
         } else if let Some(s) = o.stock.as_mut() {
-            s.extend(entries);
+            s.extend(
+                entries
+                    .into_iter()
+                    .take(MAX_ENTRIES.saturating_sub(s.len())),
+            );
         }
     });
     true

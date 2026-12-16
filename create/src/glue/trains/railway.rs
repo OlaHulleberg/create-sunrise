@@ -31,6 +31,10 @@ pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
 /// client: each id, then its state as `/setblock` writes it.
 pub const STATES_CHANNEL: &str = "create:train_states";
 
+/// States are numbered from 1 as they are first met on a train (`super::car_id`), so this is also the
+/// most a client keeps: vanilla has 35,723 states in all.
+const MAX_STATES: u32 = 1 << 16;
+
 const CONNECTIONS: &str = "Connections";
 const BOUND_LOCATION: &str = "BoundLocation";
 const BOUND_DIMENSION: &str = "BoundDimension";
@@ -673,7 +677,7 @@ fn send_trains_to(
     full: bool,
     to_all: bool,
 ) {
-    if players.is_empty() || ids.is_empty() {
+    if ids.is_empty() {
         return;
     }
     let tick = MOVED.get();
@@ -686,13 +690,25 @@ fn send_trains_to(
                 continue;
             }
             let full = full || t.fresh;
+            if to_all && full {
+                // With nobody in the level too: who comes into it is sent its trains.
+                t.fresh = false;
+                SENT.with_borrow_mut(|sent| {
+                    let levels = sent.entry(t.id).or_default();
+                    if !levels.contains(&dim) {
+                        levels.push(dim);
+                    }
+                });
+            }
+            if players.is_empty() {
+                continue;
+            }
             let (tracking, others) = super::tracking::split(dim, t.id, players);
             if tracking.is_empty() && !full {
                 continue;
             }
             let m = t.motion(&r.net, tick, full, dim);
             if to_all {
-                t.fresh = false;
                 t.sent(tick, &m);
             }
             out.push((m, tracking, others));
@@ -722,7 +738,7 @@ fn state_names(host: &dyn Host, cars: &[Vec<([i32; 3], u32)>]) -> Vec<u8> {
         .iter()
         .flatten()
         .map(|(_, s)| *s)
-        .filter(|&s| s < states::FIRST)
+        .filter(|&s| s < MAX_STATES)
         .collect();
     seen.sort_unstable();
     seen.dedup();
@@ -747,7 +763,9 @@ pub fn decode_state_names(mut d: &[u8]) -> Vec<(u32, String)> {
         let Some(text) = d.get(6..6 + n) else {
             break;
         };
-        out.push((id, String::from_utf8_lossy(text).into_owned()));
+        if id < MAX_STATES {
+            out.push((id, String::from_utf8_lossy(text).into_owned()));
+        }
         d = &d[6 + n..];
     }
     out
@@ -1284,7 +1302,7 @@ pub(in crate::glue) fn use_observer(
 
 #[cfg(test)]
 mod tests {
-    use super::decode_state_names;
+    use super::{MAX_STATES, decode_state_names};
 
     #[test]
     fn state_names_read_back() {
@@ -1301,6 +1319,18 @@ mod tests {
                 (7, "minecraft:stone".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn states_numbered_over_the_limit_are_not_kept() {
+        let mut d = Vec::new();
+        for id in (0..3 * MAX_STATES).chain([u32::MAX]) {
+            d.extend_from_slice(&id.to_le_bytes());
+            d.extend_from_slice(&1u16.to_le_bytes());
+            d.push(b's');
+        }
+        let ids: Vec<u32> = decode_state_names(&d).into_iter().map(|s| s.0).collect();
+        assert!(ids == (0..MAX_STATES).collect::<Vec<_>>());
     }
 
     #[test]
@@ -1451,6 +1481,71 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// How often player 1 is sent a train whole, in a world that runs a few ticks before and after `act`.
+    fn times_sent_whole(
+        test: &str,
+        online_before: bool,
+        act: fn(&mut super::super::test_server::TestServer),
+    ) {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::trains::Motion;
+        isolated_assembly(&format!("glue::trains::railway::tests::{test}"), || {
+            let (mut s, world) = TestServer::with_create(&[], &[]);
+            with_test_world(world, || {
+                s.join(1);
+                s.online = if online_before { vec![1] } else { vec![] };
+                s.unloaded.extend((-3..3).map(|x| [x, 0]));
+                let ticks = |s: &mut TestServer| {
+                    for _ in 0..3 {
+                        s.server_tick(true, &[OVERWORLD]);
+                    }
+                };
+                ticks(&mut s);
+                act(&mut s);
+                ticks(&mut s);
+                let whole = (s.sent.iter().filter(|m| m.1 == super::TRAIN_CHANNEL))
+                    .filter(|m| Motion::decode(&m.2).unwrap().blocks.is_some())
+                    .count();
+                assert_eq!(whole, 1);
+            });
+        });
+    }
+
+    #[test]
+    fn the_first_player_after_a_start_is_sent_a_train_once() {
+        times_sent_whole(
+            "the_first_player_after_a_start_is_sent_a_train_once",
+            false,
+            |s| {
+                use crate::glue::subsystem::Subsystem as _;
+                use crate::platform::prelude::PlayersHost as _;
+                super::super::railway_data::tests::straight(0.5);
+                for _ in 0..3 {
+                    s.server_tick(true, &[OVERWORLD]);
+                }
+                s.online = vec![1];
+                let player = s.player(1).unwrap();
+                super::Trains.player_joined(s, player);
+            },
+        );
+    }
+
+    #[test]
+    fn a_train_assembled_is_sent_once() {
+        times_sent_whole("a_train_assembled_is_sent_once", true, |s| {
+            let id = super::super::railway_data::tests::straight(0.0);
+            super::send_trains(&mut s.level(), &[id], true);
+        });
+    }
+
+    #[test]
+    fn a_train_found_on_the_track_is_sent_once() {
+        times_sent_whole("a_train_found_on_the_track_is_sent_once", true, |_| {
+            super::super::railway_data::tests::straight(0.0);
+        });
     }
 
     #[test]

@@ -15,6 +15,7 @@
 
 use super::basin as basin_glue;
 use super::stacks;
+use crate::glue::kept::Kept;
 use crate::glue::kinetics::{self, dir_name};
 use crate::glue::states;
 use crate::platform::{
@@ -33,9 +34,9 @@ use std::sync::OnceLock;
 thread_local! {
     /// Running presses: their cycle, run on from the server's last word, and whether the head
     /// waits at its lowest point for the server to say it pressed.
-    static PRESSES: RefCell<HashMap<[i32; 3], (press::Press, bool)>> = RefCell::new(HashMap::new());
+    static PRESSES: RefCell<Kept<(press::Press, bool)>> = RefCell::new(Kept::default());
     /// Each deployer as the server last sent it, ticking as its own `tick` does.
-    static DEPLOYERS: RefCell<HashMap<[i32; 3], deployer::Shown>> = RefCell::new(HashMap::new());
+    static DEPLOYERS: RefCell<Kept<deployer::Shown>> = RefCell::new(Kept::default());
     /// Each basin's ingredient swirl: angle, speed, and the client tick they are at.
     static SPINS: RefCell<HashMap<[i32; 3], (f32, f32, u64)>> = RefCell::new(HashMap::new());
     /// This client's ticks, for the basins' swirls.
@@ -342,10 +343,11 @@ pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) ->
     if channel == deployer::CHANNEL {
         DEPLOYERS.with_borrow_mut(|d| {
             for s in deployer::decode(data) {
-                if s.deployer.is_none() {
-                    d.remove(&s.pos);
+                if let Some(deployer) = &s.deployer {
+                    let bytes = deployer.held.as_ref().map_or(0, |h| h.0.len());
+                    d.insert(s.pos, s, bytes);
                 } else {
-                    d.insert(s.pos, s);
+                    d.remove(&s.pos);
                 }
             }
         });
@@ -357,8 +359,8 @@ pub fn server_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8]) ->
 /// The client left its world.
 pub fn reset() {
     super::burner_draw::reset();
-    PRESSES.with_borrow_mut(HashMap::clear);
-    DEPLOYERS.with_borrow_mut(HashMap::clear);
+    PRESSES.with_borrow_mut(Kept::clear);
+    DEPLOYERS.with_borrow_mut(Kept::clear);
     SPINS.with_borrow_mut(HashMap::clear);
 }
 
@@ -368,7 +370,7 @@ fn presses_from_server(data: &[u8]) {
         let waiting = p.running && p.ticks < press::CYCLE / 2;
         PRESSES.with_borrow_mut(|c| {
             if p.running {
-                c.insert(pos, (p, waiting));
+                c.insert(pos, (p, waiting), 0);
             } else {
                 c.remove(&pos);
             }
@@ -405,7 +407,7 @@ pub fn tick(host: &mut dyn ClientHost) {
         }
         PRESSES.with_borrow_mut(|c| {
             if p.running {
-                c.insert(pos, (p, waiting));
+                c.insert(pos, (p, waiting), 0);
             } else {
                 c.remove(&pos);
             }

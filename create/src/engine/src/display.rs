@@ -2771,6 +2771,12 @@ impl Reader<'_> {
     }
 }
 
+/// The most blocks a board sent to clients is wide or high: [`controller_status`] stops at 33.
+const MAX_BOARD: i32 = 64;
+
+/// The widest section sent to clients, in pixels: four times the 1024 of a summary over 32 blocks.
+const MAX_SECTION: f32 = 4096.0;
+
 pub fn decode(data: &[u8]) -> Vec<Shown> {
     let mut r = Reader(data);
     let mut out = Vec::new();
@@ -2791,8 +2797,8 @@ pub fn decode(data: &[u8]) -> Vec<Shown> {
             }
             1 => {
                 let pos = r.pos()?;
-                let x_size = r.i32()?;
-                let y_size = r.i32()?;
+                let mut size = || r.i32().filter(|n| (1..=MAX_BOARD).contains(n));
+                let (x_size, y_size) = (size()?, size()?);
                 let n = r.u8()?;
                 let (mut lines, mut colour, mut glowing) = (Vec::new(), Vec::new(), Vec::new());
                 for _ in 0..n {
@@ -2803,7 +2809,7 @@ pub fn decode(data: &[u8]) -> Vec<Shown> {
                     let m = r.u8()?;
                     let mut sections = Vec::new();
                     for _ in 0..m {
-                        let size = r.f32()?;
+                        let size = r.f32()?.clamp(-MAX_SECTION, MAX_SECTION);
                         let cycle = *Cycle::ALL.get(usize::from(r.u8()?))?;
                         let f = r.u8()?;
                         let text = r.str()?;
@@ -4524,5 +4530,36 @@ mod tests {
         let sizes: Vec<f32> = l.sections.iter().map(|s| s.size).collect();
         assert_eq!(sizes, vec![7.0, 20.0, 49.0, 56.0, 28.0]);
         assert!(l.sections[4].right_aligned);
+    }
+
+    fn board_of(x_size: i32, y_size: i32, size: f32) -> Shown {
+        Shown::Board {
+            pos: [1, 2, 3],
+            x_size,
+            y_size,
+            lines: vec![Layout {
+                key: "Default".into(),
+                sections: vec![Section::new(size, Cycle::Alphabet, false, false)],
+            }],
+            colour: vec![None],
+            glowing: vec![false],
+        }
+    }
+
+    /// The flaps of a section are allocated from its width.
+    #[test]
+    fn a_board_wider_than_any_is_refused_and_a_section_is_cut() {
+        let largest = board_of(32, 33, 1024.0);
+        assert_eq!(decode(&encode(std::slice::from_ref(&largest))), [largest]);
+        for (x, y) in [(65, 1), (1, 65), (0, 1), (1, -1), (i32::MAX, i32::MAX)] {
+            assert_eq!(decode(&encode(&[board_of(x, y, 1.0)])), []);
+        }
+        for size in [f32::MAX, f32::INFINITY, f32::MIN, f32::NAN] {
+            let shown = decode(&encode(&[board_of(1, 1, size)]));
+            let [Shown::Board { lines, .. }] = &shown[..] else {
+                panic!("{shown:?}");
+            };
+            assert!(lines[0].sections[0].flaps() <= 1024);
+        }
     }
 }

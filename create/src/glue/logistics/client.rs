@@ -4,6 +4,7 @@
 //! (`ArmRenderer`) and ejectors' plates and stacks in flight (`EjectorRenderer`). Each is drawn
 //! by the kinetic block entity's renderer every frame, between the last tick and the next.
 
+use super::super::kept::Kept;
 use super::super::states;
 use super::BELT_COLOR;
 use super::items::stack_of;
@@ -64,17 +65,17 @@ struct ClientEjector {
 
 #[derive(Default)]
 struct Client {
-    depots: HashMap<[i32; 3], ClientDepot>,
+    depots: Kept<ClientDepot>,
     sliding: Vec<[i32; 3]>,
     /// Depots holding a stack that stands upright, facing the camera.
     upright_depots: std::collections::HashSet<[i32; 3]>,
-    belts: HashMap<[i32; 3], ClientBelt>,
+    belts: Kept<ClientBelt>,
     /// The controller of each belt segment, and what each controller carries
     /// (`BeltBlockEntity.passengers`), for collision.
     segments: HashMap<[i32; 3], [i32; 3]>,
-    riders: HashMap<[i32; 3], Vec<u32>>,
-    arms: HashMap<[i32; 3], ClientArm>,
-    ejectors: HashMap<[i32; 3], ClientEjector>,
+    riders: Kept<Vec<u32>>,
+    arms: Kept<ClientArm>,
+    ejectors: Kept<ClientEjector>,
     /// The speeds the kinetic block entities last drew with, for the ticks.
     speeds: HashMap<[i32; 3], f32>,
     /// Client ticks so far (`AnimationTickHolder.ticks`): belts scroll their texture by them.
@@ -570,7 +571,8 @@ pub fn logistics_message(_host: &mut dyn ClientHost, channel: &str, data: &[u8])
                     if passengers.is_empty() {
                         c.riders.remove(&controller);
                     } else {
-                        c.riders.insert(controller, passengers);
+                        let bytes = 4 * passengers.len();
+                        c.riders.insert(controller, passengers, bytes);
                     }
                 });
             }
@@ -775,6 +777,7 @@ pub fn arms_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bo
                         c.arms.remove(&s.pos);
                     } else {
                         let progress = s.progress;
+                        let bytes = s.held.as_ref().map_or(0, String::len) + s.points.len() * 16;
                         c.arms.insert(
                             s.pos,
                             ClientArm {
@@ -782,6 +785,7 @@ pub fn arms_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bo
                                 progress,
                                 prev: progress,
                             },
+                            bytes,
                         );
                     }
                 });
@@ -795,8 +799,9 @@ pub fn arms_message(host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bo
                     if s.gone {
                         c.ejectors.remove(&s.pos);
                     } else {
+                        let bytes = s.flying.iter().map(|(_, item)| item.len() + 32).sum();
                         c.ejectors
-                            .insert(s.pos, ClientEjector { shown: s, ticks: 0 });
+                            .insert(s.pos, ClientEjector { shown: s, ticks: 0 }, bytes);
                     }
                 });
             }
@@ -925,44 +930,62 @@ fn depots_from_server(data: &[u8]) {
     for c in depot::decode(data) {
         let pos = c.pos;
         CLIENT.with_borrow_mut(|cl| {
-            cl.sliding.retain(|p| *p != pos);
             if c.stacks.is_empty() {
+                cl.sliding.retain(|p| *p != pos);
                 cl.depots.remove(&pos);
                 return;
             }
-            if c.held.sliding() && c.stacks.iter().any(|s| s.0 == 0) {
+            let slides = c.held.sliding() && c.stacks.iter().any(|s| s.0 == 0);
+            let bytes = c.stacks.iter().map(|s| s.1.len() + 32).sum();
+            let depot = ClientDepot {
+                prev: c.held,
+                contents: c,
+            };
+            if !cl.depots.insert(pos, depot, bytes) {
+                return;
+            }
+            cl.sliding.retain(|p| *p != pos);
+            if slides {
                 cl.sliding.push(pos);
             }
-            cl.depots.insert(
-                pos,
-                ClientDepot {
-                    prev: c.held,
-                    contents: c,
-                },
-            );
         });
     }
+}
+
+/// What a belt holds on a client: its segments' places and its items.
+fn belt_bytes(b: &belt::Contents) -> usize {
+    let items = &b.items.items;
+    usize::from(b.length) * 2 * std::mem::size_of::<[i32; 3]>()
+        + items
+            .iter()
+            .map(|i| i.item.len() + std::mem::size_of_val(i))
+            .sum::<usize>()
 }
 
 fn belts_from_server(data: &[u8]) {
     for contents in belt::decode(data) {
         let c = contents.controller;
         CLIENT.with_borrow_mut(|cl| {
-            if let Some(old) = cl.belts.get(&c) {
-                for p in old.contents.chain() {
-                    if cl.segments.get(&p) == Some(&c) {
-                        cl.segments.remove(&p);
-                    }
-                }
-            }
+            let old: Vec<[i32; 3]> = (cl.belts.get(&c).into_iter())
+                .flat_map(|b| b.contents.chain())
+                .collect();
+            let segments: Vec<[i32; 3]> = contents.chain().collect();
             if contents.length == 0 {
                 cl.belts.remove(&c);
                 cl.riders.remove(&c);
-                return;
+            } else {
+                let prev = contents.items.items.iter().map(|i| i.position).collect();
+                let bytes = belt_bytes(&contents);
+                if !cl.belts.insert(c, ClientBelt { contents, prev }, bytes) {
+                    return;
+                }
             }
-            cl.segments.extend(contents.chain().map(|p| (p, c)));
-            let prev = contents.items.items.iter().map(|i| i.position).collect();
-            cl.belts.insert(c, ClientBelt { contents, prev });
+            for p in old {
+                if cl.segments.get(&p) == Some(&c) {
+                    cl.segments.remove(&p);
+                }
+            }
+            cl.segments.extend(segments.into_iter().map(|p| (p, c)));
         });
     }
 }
@@ -1095,7 +1118,8 @@ pub fn tick_client_belts(host: &mut dyn ClientHost) {
         contents
             .items
             .tick(i32::from(contents.length), speed, horizontal, &mut side);
-        CLIENT.with_borrow_mut(|cl| cl.belts.insert(c, b));
+        let bytes = belt_bytes(&b.contents);
+        CLIENT.with_borrow_mut(|cl| cl.belts.insert(c, b, bytes));
     }
 }
 
@@ -2345,6 +2369,85 @@ fn depot_items(
 #[cfg(test)]
 mod tests {
     use super::decompose;
+
+    /// A belt and a depot there is no more room for stay as they are known.
+    #[test]
+    fn what_is_refused_for_room_keeps_what_it_had() {
+        use super::{CLIENT, ClientBelt, ClientDepot, belt, belts_from_server, depots_from_server};
+        use crate::glue::kept::MAX_BYTES;
+        use create_engine::kinetics::Dir;
+        use create_engine::{belt::Segment, depot};
+
+        let belt = |length: u16, items: usize| belt::Contents {
+            controller: [1, 64, 1],
+            segment: Segment {
+                facing: Dir::East,
+                slope: belt::Slope::Horizontal,
+                part: belt::Part::Start,
+            },
+            length,
+            ending: belt::Ending::Eject,
+            items: belt::Inventory::fresh(vec![item(); items]),
+        };
+        fn item() -> belt::Item {
+            belt::Item::new("minecraft:stone", 1, 0, false)
+        }
+        let depot = |position: f32, item: &str| depot::Contents {
+            pos: [9, 64, 9],
+            held: depot::Held {
+                position,
+                ..depot::Held::new(0, false)
+            },
+            stacks: vec![(0, item.to_owned(), 1)],
+        };
+        let send = |b: &belt::Contents, d: &depot::Contents| {
+            for m in belt::encode(std::slice::from_ref(b)) {
+                belts_from_server(&m);
+            }
+            for m in depot::encode(std::slice::from_ref(d)) {
+                depots_from_server(&m);
+            }
+        };
+        let known = || {
+            CLIENT.with_borrow(|c| {
+                let mut places: Vec<_> = c.segments.keys().copied().collect();
+                places.sort_unstable();
+                (
+                    places,
+                    c.belts[&[1, 64, 1]].contents.length,
+                    c.sliding.clone(),
+                )
+            })
+        };
+        super::reset_logistics();
+        send(&belt(3, 0), &depot(0.1, "a"));
+        let first = known();
+        assert_eq!((first.0.len(), first.1, first.2.len()), (3, 3, 1));
+        CLIENT.with_borrow_mut(|c| {
+            let full = ClientBelt {
+                contents: belt(1, 0),
+                prev: Vec::new(),
+            };
+            assert!(c.belts.insert([0; 3], full, MAX_BYTES - 72));
+            let full = ClientDepot {
+                prev: depot::Held::new(0, false),
+                contents: depot(0.5, "a"),
+            };
+            assert!(c.depots.insert([0; 3], full, MAX_BYTES - 33));
+        });
+        send(&belt(5, 4), &depot(0.5, "a longer name"));
+        assert_eq!(known(), first);
+        CLIENT.with_borrow_mut(|c| {
+            c.belts.remove(&[0; 3]);
+            c.depots.remove(&[0; 3]);
+        });
+        send(&belt(5, 4), &depot(0.5, "a longer name"));
+        let last = known();
+        assert_eq!((last.0.len(), last.1, last.2.len()), (5, 5, 0));
+        send(&belt(0, 0), &depot(0.5, "a"));
+        assert!(CLIENT.with_borrow(|c| c.segments.is_empty()));
+        super::reset_logistics();
+    }
 
     /// `DepotRenderer.renderItem` for an upright item: turned about the vertical to face the
     /// camera (`atan2(diff.x, diff.z) + PI`), not turned without one.

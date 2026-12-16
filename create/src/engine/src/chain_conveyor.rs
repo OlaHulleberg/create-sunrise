@@ -1232,7 +1232,7 @@ pub fn decode(data: &[u8]) -> Option<([i32; 3], Vec<Drawn>)> {
         *v = i32::from_le_bytes(take(4)?.try_into().ok()?);
     }
     let n = u16::from_le_bytes(take(2)?.try_into().ok()?);
-    let mut out = Vec::with_capacity(n as usize);
+    let mut out = Vec::new();
     for _ in 0..n {
         let id = u32::from_le_bytes(take(4)?.try_into().ok()?);
         let looping = take(1)?[0] != 0;

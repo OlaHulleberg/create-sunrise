@@ -40,6 +40,7 @@ pub(crate) mod port_screen;
 pub(crate) mod riding;
 mod station_ports;
 
+use super::kept::{Kept, MAX_PLACES};
 use super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::states;
 use super::subsystem::Subsystem;
@@ -110,7 +111,7 @@ thread_local! {
     /// The largest stack of each item a port held, for what comparators read of it.
     static MAXES: RefCell<HashMap<ItemKey, u32>> = RefCell::new(HashMap::new());
     /// The client's conveyors' packages, by conveyor.
-    static SHOWN: RefCell<HashMap<[i32; 3], Shown>> = RefCell::new(HashMap::new());
+    static SHOWN: RefCell<Kept<Shown>> = RefCell::new(Kept::default());
     /// The animation clock of the last frame a conveyor was drawn in.
     static FRAME: Cell<f64> = const { Cell::new(0.0) };
     /// Conveyors whose packages are all gone: drawn once more without them.
@@ -753,11 +754,19 @@ impl Subsystem for Packages {
                 if drawn.is_empty() {
                     // Drawn once more without them, then kept.
                     if s.remove(&pos).is_some() {
-                        CLEARED.with_borrow_mut(|c| c.push(pos));
+                        CLEARED.with_borrow_mut(|c| {
+                            if c.len() < MAX_PLACES && !c.contains(&pos) {
+                                c.push(pos);
+                            }
+                        });
                     }
                 } else {
+                    let bytes = drawn
+                        .iter()
+                        .map(|d| d.item.len() + std::mem::size_of_val(d))
+                        .sum();
                     let drawn = drawn.into_iter().map(|d| (d, None)).collect();
-                    s.insert(pos, Shown { since: None, drawn });
+                    s.insert(pos, Shown { since: None, drawn }, bytes);
                 }
             });
         }
@@ -904,7 +913,7 @@ impl Subsystem for Packages {
         riding::reset_client();
         clicks::client_reset();
         port_screen::reset();
-        SHOWN.with_borrow_mut(HashMap::clear);
+        SHOWN.with_borrow_mut(Kept::clear);
         CLEARED.with_borrow_mut(Vec::clear);
         SYNCED.set(false);
         box_draw::client_reset();

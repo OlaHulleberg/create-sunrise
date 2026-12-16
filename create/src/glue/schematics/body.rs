@@ -166,15 +166,22 @@ pub(super) fn decode_structure(
     structure
 }
 
-/// Like `SchematicItem.loadSchematic`, reading an existing template has no compressed size cap.
+/// Like `SchematicItem.loadSchematic`, which takes 512 MiB unpacked and has no limit packed: a file
+/// larger than that is not read either.
 fn read_structure(
     dir: &DataDir,
     file: Leaf<'_>,
     keep: impl Fn(&PaletteState) -> bool,
 ) -> Option<Structure> {
-    let (mut handle, _) = dir.read_file(file).ok()?;
-    let mut bytes = Vec::new();
-    handle.read_to_end(&mut bytes).ok()?;
+    let (handle, _) = dir.read_file(file).ok()?;
+    let bytes = read_at_most(handle, Limits::FILE.unpacked as u64).ok()?;
+    if bytes.is_none() {
+        crate::create_log!(
+            "[create] Failed to read schematic {}: too large",
+            file.name()
+        );
+    }
+    let bytes = bytes?;
     decode_structure(file.name(), &bytes, keep)
 }
 
@@ -277,14 +284,15 @@ fn read_bounded(dir: &DataDir, file: Leaf<'_>) -> Result<Vec<u8>, UploadError> {
     if !sch::size_allowed(meta.len()) {
         return Err(UploadError::TooLarge(meta.len()));
     }
-    let mut bytes = Vec::new();
     // The file could grow after the fstat; its actual bytes are what count.
-    handle.take(UPLOAD_BYTES + 1).read_to_end(&mut bytes)?;
-    let size = bytes.len() as u64;
-    if !sch::size_allowed(size) {
-        return Err(UploadError::TooLarge(size));
-    }
-    Ok(bytes)
+    read_at_most(handle, UPLOAD_BYTES)?.ok_or(UploadError::TooLarge(UPLOAD_BYTES + 1))
+}
+
+/// All of `from`, none when it is over `max` bytes: no more than that is read.
+fn read_at_most(from: impl Read, max: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    from.take(max + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
 /// A file of `schematics/` to upload.
@@ -843,5 +851,13 @@ mod tests {
         let saved = Uploaded::new("Alex", "stands.nbt").unwrap();
         assert!(read_uploaded(instance.path(), saved, |_| true).is_none());
         assert!(save(Limits::UPLOAD.entities).is_ok());
+    }
+
+    #[test]
+    fn no_more_than_the_limit_is_read() {
+        let read = |n: u64| read_at_most(io::repeat(7).take(n), 10).unwrap();
+        assert_eq!(read(10), Some(vec![7; 10]));
+        assert_eq!(read(11), None);
+        assert_eq!(read_at_most(io::repeat(7), 10).unwrap(), None);
     }
 }
