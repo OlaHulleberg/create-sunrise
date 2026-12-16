@@ -600,6 +600,11 @@ pub(super) fn click(lv: &mut ServerLevel<'_>, player: u128, at: Target, wrench: 
         return;
     }
     if !spectator {
+        if let (Some(player), Some(block)) = (host.player(player), state(id))
+            && crate::glue::contraptions::addon::interact(lv, player, Hand::Main, block, at.local)
+        {
+            return;
+        }
         open_storage(lv, player, at);
     }
 }

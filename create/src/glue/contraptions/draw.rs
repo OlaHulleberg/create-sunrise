@@ -2343,6 +2343,14 @@ pub fn use_key(
             }
             return Flow::Cancel;
         }
+        if p.blocks
+            .iter()
+            .find(|(offset, _)| *offset == p.local)
+            .is_some_and(|(_, state)| super::addon::of(&*host, *state).interaction.is_some())
+        {
+            send(host, None);
+            return Flow::Cancel;
+        }
         match interactor_of(&*host, p.local, &p.blocks) {
             Some(Interactor::Simple(_)) => {
                 if let Some(o) = simple_click(&*host, p.local, &p.blocks) {
