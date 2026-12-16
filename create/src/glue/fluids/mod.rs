@@ -462,10 +462,17 @@ impl Subsystem for Fluids {
             with_world(|w| w.toggle_tank_windows(dim, pos));
             return true;
         }
-        // `FluidPipeBlock.onWrenched`: a pipe made glass while something flows in it.
-        let flowing = block == Block::FluidPipe && flows::has_flow(lv.dim, pos);
+        // `FluidPipeBlock.onWrenched`: a flowing pipe that was converted, not an axis-end click.
+        let flowing = if block == Block::FluidPipe && flows::has_flow(lv.dim, pos) {
+            lv.block_state(pos)
+        } else {
+            None
+        };
         let done = plumbing::wrench_pipe(lv, pos, block, clicked, point);
-        if flowing && lv.block_name(pos).as_deref() == Some("create:glass_fluid_pipe") {
+        if done
+            && let Some(before) = flowing
+            && lv.block_state(pos).is_some_and(|after| after != before)
+        {
             crate::glue::advancements::award(lv.host, player, "glass_pipe");
         }
         done || plumbing::wrench_whistle(lv, pos, block)
@@ -988,6 +995,103 @@ fn all() -> BlockUpdateFlags {
 /// Deliver committed shape updates before the level starts scheduled ticks.
 pub(crate) fn tick_pipe_shapes(lv: &mut ServerLevel<'_>) {
     pipes::tick_pipe_shapes(lv);
+}
+
+#[cfg(test)]
+mod wrench_tests {
+    use super::*;
+    use crate::api::blocks::{AliasOptions, acts_as_with};
+    use crate::glue::states::tests::{PIPE, every_state};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::prelude::PlayersHost;
+    use create_engine::fluids::{Cell as PipeCell, transport::Flow};
+    use create_engine::kinetics::Dir;
+
+    #[test]
+    fn flowing_pipe_awards_glass_pipe_only_when_converted() {
+        isolated_assembly(
+            "glue::fluids::wrench_tests::flowing_pipe_awards_glass_pipe_only_when_converted",
+            || {
+                const PIPE_STATE: &str = "mymod:pipe[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=true]";
+                const REPLACEMENT: &str = "mymod:replacement";
+                const PLAYER: u128 = 7;
+                let mut extra = every_state("create:fluid_pipe", PIPE, &[]);
+                extra.extend(every_state("mymod:pipe", PIPE, &[]));
+                extra.push((REPLACEMENT, 0));
+                let (mut server, world) = TestServer::with_extra_states(&[], &extra, |registrar| {
+                    crate::glue::kinetics::register_kinetics(registrar);
+                    let _ = registrar.block_key(REPLACEMENT);
+                    let kind = registrar
+                        .block_entity_type("mymod:pipe")
+                        .blocks(&["mymod:pipe"])
+                        .build();
+                    acts_as_with(
+                        registrar,
+                        "mymod:pipe",
+                        &kind,
+                        "create:fluid_pipe",
+                        AliasOptions::new().with_replacement(REPLACEMENT),
+                    )
+                    .unwrap();
+                });
+                server.join(PLAYER);
+                let player = server.player(PLAYER).unwrap();
+                let pos = [0, 64, 0];
+                let point = [0.5, 64.5, 0.5];
+                server.place(pos, PIPE_STATE);
+                with_test_world(world, || {
+                    with_world(|world| {
+                        let transport = &mut world.dims[0].fluid_transport;
+                        transport.register(
+                            pos,
+                            PipeCell::Pipe(Dir::East.bit() | Dir::West.bit()),
+                            0.0,
+                        );
+                        transport
+                            .pipes
+                            .get_mut(&pos)
+                            .unwrap()
+                            .connection(Dir::East)
+                            .unwrap()
+                            .flow = Some(Flow {
+                            fluid: Fluid::Water,
+                            inbound: true,
+                            progress: 1.0,
+                            complete: true,
+                        });
+                    });
+
+                    assert!(Fluids.wrench_used(
+                        &mut server.level(),
+                        player,
+                        pos,
+                        Block::FluidPipe,
+                        Dir::East,
+                        point,
+                        false
+                    ));
+                    assert_eq!(server.blocks[&pos], server.state(PIPE_STATE));
+                    assert!(server.criteria.is_empty());
+
+                    assert!(Fluids.wrench_used(
+                        &mut server.level(),
+                        player,
+                        pos,
+                        Block::FluidPipe,
+                        Dir::North,
+                        point,
+                        false
+                    ));
+                    assert_eq!(server.blocks[&pos], server.state(REPLACEMENT));
+                    assert_eq!(
+                        server.criteria,
+                        [(PLAYER, "create:glass_pipe_builtin".to_owned())]
+                    );
+                });
+            },
+        );
+    }
 }
 
 #[cfg(test)]

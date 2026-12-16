@@ -683,7 +683,9 @@ pub(super) fn wrench_pipe(
                 ("axis", axis_name(axis)),
                 ("waterlogged", flag(info.waterlogged)),
             ];
-            if let Some(next) = state_with(lv, "create:glass_fluid_pipe", &props) {
+            let next = super::super::states::replacement_state(&*lv.host, state, &props)
+                .or_else(|| state_with(lv, "create:glass_fluid_pipe", &props));
+            if let Some(next) = next {
                 super::pipes::replace_pipe_state(lv, pos, next);
             }
             true
@@ -699,7 +701,9 @@ pub(super) fn wrench_pipe(
                 .map(|d| (dir_name(d), flag(d.axis() == axis)))
                 .chain([("waterlogged", flag(info.waterlogged))])
                 .collect();
-            if let Some(next) = state_with(lv, "create:fluid_pipe", &props) {
+            let next = super::super::states::replacement_state(&*lv.host, state, &props)
+                .or_else(|| state_with(lv, "create:fluid_pipe", &props));
+            if let Some(next) = next {
                 super::pipes::replace_pipe_state(lv, pos, next);
                 connect_pipe(lv, pos, Some(Dir::from_axis(axis, true)));
             }
@@ -722,7 +726,9 @@ pub(super) fn wrench_pipe(
                 .into_iter()
                 .map(|d| (dir_name(d), flag(sides & d.bit() != 0)))
                 .collect();
-            if let Some(next) = state_with(lv, "create:fluid_pipe", &props) {
+            let next = super::super::states::replacement_state(&*lv.host, state, &props)
+                .or_else(|| state_with(lv, "create:fluid_pipe", &props));
+            if let Some(next) = next {
                 lv.set_state(pos, next, all());
                 connect_pipe(lv, pos, Some(first));
             }
@@ -1228,5 +1234,127 @@ mod tests {
         );
         assert!(server.destroyed.is_empty(), "not destroy_block");
         assert_eq!(server.blocks.get(&[0, 1, 0]), Some(&water));
+    }
+
+    #[test]
+    fn wrenching_pipe_aliases_uses_per_alias_replacement() {
+        use crate::api::blocks::{AliasOptions, acts_as_with};
+        use crate::glue::states::tests::{ENCASED_PIPE, PIPE, every_state};
+        use crate::glue::trains::test_server::isolated_assembly;
+
+        const GLASS: crate::glue::states::tests::Props = &[
+            ("alt", &["false", "true"]),
+            ("axis", &["x", "y", "z"]),
+            ("waterlogged", &["false", "true"]),
+        ];
+
+        isolated_assembly(
+            "glue::fluids::plumbing::tests::wrenching_pipe_aliases_uses_per_alias_replacement",
+            || {
+                let mut extra = every_state("create:fluid_pipe", PIPE, &[]);
+                extra.extend(every_state("create:encased_fluid_pipe", ENCASED_PIPE, &[]));
+                extra.extend(every_state("create:glass_fluid_pipe", GLASS, &[]));
+                extra.extend(every_state("mymod:copper_pipe", PIPE, &[]));
+                extra.extend(every_state("mymod:copper_encased_pipe", ENCASED_PIPE, &[]));
+                extra.extend(every_state("mymod:copper_glass_pipe", GLASS, &[]));
+
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let kind = r
+                        .block_entity_type("mymod:pipes")
+                        .blocks(&[
+                            "mymod:copper_pipe",
+                            "mymod:copper_encased_pipe",
+                            "mymod:copper_glass_pipe",
+                        ])
+                        .build();
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:copper_encased_pipe",
+                            &kind,
+                            "create:encased_fluid_pipe",
+                            AliasOptions::new().with_replacement("mymod:copper_pipe"),
+                        ),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:copper_glass_pipe",
+                            &kind,
+                            "create:glass_fluid_pipe",
+                            AliasOptions::new().with_replacement("mymod:copper_pipe"),
+                        ),
+                        Ok(())
+                    );
+                    assert_eq!(
+                        acts_as_with(
+                            r,
+                            "mymod:copper_pipe",
+                            &kind,
+                            "create:fluid_pipe",
+                            AliasOptions::new().with_replacement("mymod:copper_glass_pipe"),
+                        ),
+                        Ok(())
+                    );
+                });
+
+                crate::glue::world::with_test_world(world, || {
+                    let flags = crate::glue::server::update_all();
+                    let at_encased = [0, 64, 0];
+                    let at_glass = [2, 64, 0];
+                    let at_pipe = [4, 64, 0];
+
+                    let encased_state = s.state(
+                        "mymod:copper_encased_pipe[down=false,east=true,north=false,south=false,up=false,west=true]",
+                    );
+                    let glass_state =
+                        s.state("mymod:copper_glass_pipe[alt=false,axis=x,waterlogged=false]");
+                    let pipe_state = s.state(
+                        "mymod:copper_pipe[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=true]",
+                    );
+                    assert!(s.level().set_state(at_encased, encased_state, flags));
+                    assert!(s.level().set_state(at_glass, glass_state, flags));
+                    assert!(s.level().set_state(at_pipe, pipe_state, flags));
+
+                    let mut lv = s.level();
+                    assert!(wrench_pipe(
+                        &mut lv,
+                        at_encased,
+                        Block::EncasedFluidPipe,
+                        Dir::North,
+                        [0.5, 64.5, 0.5],
+                    ));
+                    assert!(wrench_pipe(
+                        &mut lv,
+                        at_glass,
+                        Block::GlassFluidPipe,
+                        Dir::North,
+                        [2.5, 64.5, 0.5],
+                    ));
+                    assert!(wrench_pipe(
+                        &mut lv,
+                        at_pipe,
+                        Block::FluidPipe,
+                        Dir::North,
+                        [4.5, 64.5, 0.5],
+                    ));
+
+                    assert_eq!(
+                        s.blocks[&at_encased],
+                        s.state("mymod:copper_pipe[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=true]")
+                    );
+                    assert_eq!(
+                        s.blocks[&at_glass],
+                        s.state("mymod:copper_pipe[down=false,east=true,north=false,south=false,up=false,waterlogged=false,west=true]")
+                    );
+                    assert_eq!(
+                        s.blocks[&at_pipe],
+                        s.state("mymod:copper_glass_pipe[alt=false,axis=x,waterlogged=false]")
+                    );
+                });
+            },
+        );
     }
 }

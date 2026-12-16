@@ -110,7 +110,9 @@ impl BlockEntityPart for BulbDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         if event.state.block() != states::key(Block::DisplayLink) {
             return;
         }

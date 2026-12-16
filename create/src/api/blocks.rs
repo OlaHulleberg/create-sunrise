@@ -84,6 +84,9 @@ pub enum ActsAsError {
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
+    /// `options.replacement` was given for a Create block that never uncases or converts into
+    /// another block with a wrench.
+    UnsupportedReplacement { create_block: String },
 }
 
 impl std::fmt::Display for ActsAsError {
@@ -105,11 +108,67 @@ impl std::fmt::Display for ActsAsError {
                 "`{block}` already acts as one of Create's blocks, is a kinetic part or a belt processing machine, or has a kinetic part's block entity type"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
+            Self::UnsupportedReplacement { create_block } => {
+                write!(
+                    f,
+                    "`{create_block}` has no uncasing or wrench conversion to replace"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for ActsAsError {}
+
+/// Options for [`acts_as_with`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AliasOptions {
+    /// Keep the standing block's own block-entity renderer instead of Create's draws.
+    /// Create still supplies render bounds, kinetic update tags, overstress effects and sound
+    /// scapes, and draws its parts when the block rides a contraption or train.
+    pub keep_own_renderer: bool,
+    /// Block id to write instead of Create's default block when Create uncases or converts the
+    /// block with a wrench (supported for encased shafts, encased cogwheels, encased large
+    /// cogwheels, encased fluid pipes, glass fluid pipes and fluid pipes). If the replacement
+    /// is absent when a world opens, Create logs a warning and uses its default block.
+    pub replacement: Option<String>,
+}
+
+impl AliasOptions {
+    /// Default options: Create draws its parts for the alias and writes Create's blocks on
+    /// uncasing or wrench conversion.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keep the standing block's own block-entity renderer instead of Create's draws.
+    pub fn keep_own_renderer(mut self) -> Self {
+        self.keep_own_renderer = true;
+        self
+    }
+
+    /// Replace this alias with `block` when Create uncases or converts it with a wrench.
+    pub fn with_replacement(mut self, block: impl Into<String>) -> Self {
+        self.replacement = Some(block.into());
+        self
+    }
+}
+
+fn supports_replacement(block: Block) -> bool {
+    matches!(
+        block,
+        Block::AndesiteEncasedShaft
+            | Block::BrassEncasedShaft
+            | Block::AndesiteEncasedCogwheel
+            | Block::BrassEncasedCogwheel
+            | Block::AndesiteEncasedLargeCogwheel
+            | Block::BrassEncasedLargeCogwheel
+            | Block::EncasedFluidPipe
+            | Block::GlassFluidPipe
+            | Block::FluidPipe
+    )
+}
 
 /// Makes `block` (`mymod:copper_shaft`), whose block entity type is `kind`, act as Create's
 /// `create_block` (`create:shaft`), as a block class extending Create's would. Call it at
@@ -146,6 +205,18 @@ pub fn acts_as(
     kind: &BlockEntityTypeKey,
     create_block: &str,
 ) -> Result<(), ActsAsError> {
+    acts_as_with(r, block, kind, create_block, AliasOptions::default())
+}
+
+/// Like [`acts_as`], with [`AliasOptions`] to keep the block's own renderer or choose the
+/// replacement block written when Create uncases or converts it with a wrench.
+pub fn acts_as_with(
+    r: &mut dyn Registrar,
+    block: &str,
+    kind: &BlockEntityTypeKey,
+    create_block: &str,
+    options: AliasOptions,
+) -> Result<(), ActsAsError> {
     use super::kinetics::RegisterPartError;
     super::kinetics::claimable(block).map_err(|e| match e {
         RegisterPartError::ReservedNamespace { block } => ActsAsError::ReservedNamespace { block },
@@ -164,6 +235,16 @@ pub fn acts_as(
             create_block: create_block.to_owned(),
         });
     }
+    if let Some(rep) = &options.replacement {
+        if !super::is_id(rep) {
+            return Err(ActsAsError::InvalidId { block: rep.clone() });
+        }
+        if !supports_replacement(create) {
+            return Err(ActsAsError::UnsupportedReplacement {
+                create_block: create_block.to_owned(),
+            });
+        }
+    }
     if crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
@@ -180,7 +261,11 @@ pub fn acts_as(
             block: block.to_owned(),
         });
     }
-    crate::glue::states::add_alias_with_kind(r, block, create, Some(*kind)).map_err(
+    let config = crate::glue::states::AliasConfig {
+        keep_own_renderer: options.keep_own_renderer,
+        replacement: options.replacement,
+    };
+    crate::glue::states::add_alias_with_options(r, block, create, Some(*kind), config).map_err(
         |e| match e {
             crate::glue::states::AliasRefusal::NoCreate => ActsAsError::NoCreate,
             crate::glue::states::AliasRefusal::Already(_) => ActsAsError::AlreadyRegistered {

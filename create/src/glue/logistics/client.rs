@@ -1241,7 +1241,9 @@ impl BlockEntityPart for LogisticsEntity {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        self.submit(host, &mut crate::glue::Submit::of(event));
+        if let Some(mut event) = crate::glue::Submit::of(event) {
+            self.submit(host, &mut event);
+        }
     }
 
     /// A belt's controller draws all its items: it is in view while any of the belt is.

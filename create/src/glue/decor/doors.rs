@@ -108,7 +108,9 @@ impl BlockEntityPart for DoorEntity {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        let Some(event) = &mut crate::glue::Submit::of(event) else {
+            return;
+        };
         if draw_panel(host, event, false) {
             event.draw.keep();
         }
