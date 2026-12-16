@@ -892,21 +892,21 @@ full block id, a second registration replacing only that callback: movement beha
 visits and ticks, with the actor's centre position and motion), `controlled`, a moving interaction for
 use while riding, attachment faces toward the support, seats, and simple mounted storage over an unsided
 `ITEMS` handler. Bearings, linear structures, minecart contraptions and carriages share the actor path;
-clockwork bearings do not tick actors, matching Create's own actors. See `docs/addon-contraptions.md`.
+Create ticks actors on clockwork bearings too, this port not yet (#1062). See `docs/addon-contraptions.md`.
 Checked against Create's source at the pin, `b62e837`:
 
 | Upstream (at `b62e837`) | Here |
 |---|---|
-| `MovementBehaviour` lifecycle: `startMoving`, `tick`, `visitNewPosition`, `stopMoving`, with `canBeDisabledVia` naming the item that disables it | `MovementEvent` StartMoving/Tick/VisitNewPosition/StopMoving on the same actor path (bearings, linear structures, minecart contraptions and carriages; clockwork bearings do not tick actors, as Create's); `controlled(item)` takes that disabling item id as its filter |
+| `MovementBehaviour` lifecycle: `startMoving`, `tick`, `visitNewPosition`, `stopMoving`, with `canBeDisabledVia` naming the item that disables it | `MovementEvent` StartMoving/Tick/VisitNewPosition/StopMoving on the same actor path (bearings, linear structures, minecart contraptions and carriages; not clockwork bearings in this port yet, #1062, though Create ticks them there); `controlled(item)` takes that disabling item id as its filter |
 | `MovingInteractionBehaviour.handlePlayerInteraction` returns whether the use was handled | `use_panel` receives level, player, hand, local offset and state after reach and spectator checks; true consumes the click and swings the hand, false allows normal handling |
 | `SimpleMountedStorageType` mounts a block's unsided item-handler capability (modifiable) | `register_simple_storage` uses the existing simple mounted storage path over an unsided `ITEMS` handler allowing exact extraction and reinsertion; stacks join the structure's shared inventory, and refused stacks drop on landing rather than disappearing |
 | Seat actors seat passengers on moving structures (`SeatMovementBehaviour`) | Seats use the same moving passenger and landing rules; no stationary click handler or dyeing is installed |
-| (Java behaviours are classes on the actor's block entity) | Extension: behaviours register separately by full block id in `Hooks::register` on both sides, without the block acting as a Create block; a second registration replaces only that callback, actors are rebuilt from the structure's blocks rather than saved callback numbers, and ids must be outside `minecraft:` and `create:` |
+| (Java behaviours are classes registered per block in `MovementBehaviour.REGISTRY`) | Extension: behaviours register separately by full block id in `Hooks::register` on both sides, without the block acting as a Create block; a second registration replaces only that callback, actors are rebuilt from the structure's blocks rather than saved callback numbers, and ids must be outside `minecraft:` and `create:` |
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `044df649` (986 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `044df649` (987 glue tests) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1687 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |

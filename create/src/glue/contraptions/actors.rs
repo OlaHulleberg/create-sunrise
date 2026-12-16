@@ -536,6 +536,19 @@ fn own_slots(
     own.into_iter().map(|(_, i)| i).collect()
 }
 
+/// Whether the `own` slots of `items` are the container of the block at `pos` itself, each
+/// naming its slot there (`ResourceHandler::backing`), so its saved `Items` are what it holds. A
+/// handler that names no backing (a mod's own list behind `ITEMS`) is not.
+fn own_container(
+    host: &mut dyn ServerHost,
+    items: &dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    own: &[usize],
+    pos: [i32; 3],
+) -> bool {
+    own.iter()
+        .all(|&i| items.backing(host, i).is_some_and(|b| b.pos == pos))
+}
+
 /// Restore storage only after its block has been placed. Return unaccepted stacks to the caller.
 pub(crate) fn restore_storage(
     lv: &mut ServerLevel<'_>,
@@ -549,6 +562,12 @@ pub(crate) fn restore_storage(
 }
 
 /// The carried `stored` items written into the resolved storage `target`; the stacks it refused.
+///
+/// The saved `Items` are written whole only where every slot is the block's own container slot
+/// (`ResourceHandler::backing` at `pos`); a handler over a list of its own takes them through
+/// insertion. A stack goes to its own slot first, then to any of the block's own slots (one
+/// saved past the block's slots too, as a tagged container padded to 27), never to the other
+/// half of a double chest; only what fits none of them is handed back.
 fn restore_storage_to(
     lv: &mut ServerLevel<'_>,
     target: StorageTarget,
@@ -562,7 +581,10 @@ fn restore_storage_to(
         return stored.into_iter().flatten().collect();
     };
     let own = own_slots(&mut *lv.host, &*items, pos);
-    if own.len() == stored.len() && set_items(lv, pos, &stored) {
+    if own.len() == stored.len()
+        && own_container(&mut *lv.host, &*items, &own, pos)
+        && set_items(lv, pos, &stored)
+    {
         return Vec::new();
     }
     lv.host
@@ -572,17 +594,20 @@ fn restore_storage_to(
                 let Some(stack) = s else {
                     continue;
                 };
-                let Some(&i) = own.get(j) else {
-                    left.push(stack.clone());
-                    continue;
-                };
                 let resource = crate::platform::ItemResource::of(stack);
-                let refused = insert_all(stack.count(), i, |at, n| {
-                    match at {
-                        Some(i) => items.insert_at(host, tx, i, &resource, n),
-                        None => items.insert(host, tx, &resource, n),
-                    }
-                    .map_err(|_| ())
+                let refused = insert_all(stack.count(), own.get(j).copied(), |at, n| {
+                    let Some(i) = at else {
+                        let mut went = 0u32;
+                        for &i in &own {
+                            if went >= n {
+                                break;
+                            }
+                            let more = items.insert_at(host, tx, i, &resource, n - went);
+                            went = went.saturating_add(more.map_err(|_| ())?);
+                        }
+                        return Ok(went);
+                    };
+                    items.insert_at(host, tx, i, &resource, n).map_err(|_| ())
                 })?;
                 if let Some(rest) = resource.to_stack(refused) {
                     left.push(rest);
@@ -659,18 +684,22 @@ fn items_of(host: &dyn ServerHost, data: &Compound, size: usize) -> Slots {
     slots
 }
 
-/// How many of `n` items neither `insert` into slot `Some(slot)` nor then into any slot (`None`,
-/// for what the first left) took; `insert` is given where and how many, and returns what went
-/// in. Never underflows, whatever a handler says went in, and an empty stack asks for nothing.
+/// How many of `n` items neither `insert` into slot `Some(slot)`, if given, nor then into any
+/// slot (`None`, for what the first left) took; `insert` is given where and how many, and
+/// returns what went in. Never underflows, whatever a handler says went in, and an empty stack
+/// asks for nothing.
 fn insert_all(
     n: u32,
-    slot: usize,
+    slot: Option<usize>,
     mut insert: impl FnMut(Option<usize>, u32) -> Result<u32, ()>,
 ) -> Result<u32, ()> {
     if n == 0 {
         return Ok(0);
     }
-    let mut went = insert(Some(slot), n)?;
+    let mut went = match slot {
+        Some(slot) => insert(Some(slot), n)?,
+        None => 0,
+    };
     if went < n {
         went = went.saturating_add(insert(None, n - went)?);
     }
@@ -7041,18 +7070,29 @@ mod tests {
                 None => rest.map(|r| r.min(n)),
             }
         };
-        assert_eq!(insert_all(0, 4, put(Err(()), Err(()))), Ok(0));
-        assert_eq!(insert_all(5, 4, put(Ok(5), Err(()))), Ok(0));
+        assert_eq!(insert_all(0, Some(4), put(Err(()), Err(()))), Ok(0));
+        assert_eq!(insert_all(5, Some(4), put(Ok(5), Err(()))), Ok(0));
         assert_eq!(
-            insert_all(5, 4, put(Ok(9), Err(()))),
+            insert_all(5, Some(4), put(Ok(9), Err(()))),
             Ok(0),
             "more than asked"
         );
-        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(2))), Ok(1));
-        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(u32::MAX))), Ok(0));
-        assert_eq!(insert_all(5, 4, put(Ok(0), Ok(0))), Ok(5));
-        assert_eq!(insert_all(5, 4, put(Err(()), Ok(5))), Err(()));
-        assert_eq!(insert_all(5, 4, put(Ok(1), Err(()))), Err(()));
+        assert_eq!(insert_all(5, Some(4), put(Ok(2), Ok(2))), Ok(1));
+        assert_eq!(insert_all(5, Some(4), put(Ok(2), Ok(u32::MAX))), Ok(0));
+        assert_eq!(insert_all(5, Some(4), put(Ok(0), Ok(0))), Ok(5));
+        assert_eq!(insert_all(5, Some(4), put(Err(()), Ok(5))), Err(()));
+        assert_eq!(insert_all(5, Some(4), put(Ok(1), Err(()))), Err(()));
+        // A stack saved past the block's slots goes straight to any slot.
+        let anywhere = |rest: Result<u32, ()>| {
+            move |at: Option<usize>, n: u32| match at {
+                Some(_) => panic!("no slot of its own"),
+                None => rest.map(|r| r.min(n)),
+            }
+        };
+        assert_eq!(insert_all(5, None, anywhere(Ok(5))), Ok(0));
+        assert_eq!(insert_all(5, None, anywhere(Ok(3))), Ok(2));
+        assert_eq!(insert_all(0, None, anywhere(Err(()))), Ok(0));
+        assert_eq!(insert_all(5, None, anywhere(Err(()))), Err(()));
     }
 
     #[test]
@@ -8095,21 +8135,198 @@ mod tests {
                     assert_eq!(restored[0], Some(diamond.clone()));
                     assert_eq!(restored[8], Some(coal.clone()));
 
-                    let mut overflow = vec![None; 11];
-                    overflow[0] = Some(diamond.clone());
-                    overflow[10] = Some(coal.clone());
-                    let dropped = restore_storage(&mut s.level(), dest, overflow);
-                    assert_eq!(dropped, vec![coal]);
-                    assert_eq!(
+                    // Saved past its nine slots (a tagged container is padded to 27): goes
+                    // into a free slot of its own rather than dropping.
+                    let mut wide = vec![None; 11];
+                    wide[0] = Some(diamond.clone());
+                    wide[10] = Some(coal.clone());
+                    let dropped = restore_storage(&mut s.level(), dest, wide.clone());
+                    assert!(dropped.is_empty(), "{dropped:?}");
+                    let slots = |s: &TestServer, at| {
                         s.fake
                             .level
-                            .block_entity_at(dest)
+                            .block_entity_at(at)
                             .unwrap()
                             .items
                             .as_ref()
                             .unwrap()
-                            .slots[0],
-                        Some(diamond)
+                            .slots
+                            .clone()
+                    };
+                    let landed = slots(&s, dest);
+                    assert_eq!(landed[0], Some(diamond.clone()));
+                    assert_eq!(landed[1], Some(coal.clone()));
+
+                    // Only what fits none of its slots is handed back.
+                    let full = [9, 64, 5];
+                    s.container(full, CRATE, 9);
+                    let gems = s.stack("minecraft:diamond", 64);
+                    for i in 0..9 {
+                        s.put_slot(full, i, Some(gems.clone()));
+                    }
+                    let dropped = restore_storage(&mut s.level(), full, wide);
+                    assert_eq!(dropped, vec![diamond, coal]);
+                    assert_eq!(slots(&s, full), vec![Some(gems); 9]);
+                });
+            },
+        );
+    }
+
+    /// A mod's storage whose block entity declares no slots and answers `ITEMS` over a list of its
+    /// own takes what lands through its handler: its unused `Items` are not written. A handler
+    /// that is half of a double chest (`backing` names another block for its other slots) gets
+    /// nothing in that half; what its own half can't take is handed back.
+    #[test]
+    fn addon_storage_with_its_own_handler_takes_what_lands_in_its_own_slots() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{
+            BlockEntityTypeKey, BlockSide, ITEMS, ItemResource, Overanswered, ResourceHandler,
+            StorageSlot, TransactionContext, TransactionError,
+        };
+        use std::cell::{Cell, RefCell};
+
+        const SHELF: &str = "example:shelf";
+        const HALF: &str = "example:half_chest";
+
+        thread_local! {
+            static LISTS: RefCell<HashMap<[i32; 3], Vec<Option<ItemStack>>>> =
+                RefCell::default();
+            static KIND: Cell<Option<BlockEntityTypeKey>> = const { Cell::new(None) };
+        }
+
+        /// The list kept for the block at `at`; with `other`, its slots from 9 on are that
+        /// block's, as a double chest's handler shows its other half.
+        struct List {
+            at: BlockSide,
+            other: Option<[i32; 3]>,
+        }
+
+        impl ResourceHandler<ItemResource> for List {
+            fn size(&self, _: &mut dyn ServerHost) -> usize {
+                LISTS.with_borrow(|l| l[&self.at.pos].len())
+            }
+            fn resource(&self, _: &mut dyn ServerHost, i: usize) -> Option<ItemResource> {
+                LISTS.with_borrow(|l| l[&self.at.pos][i].as_ref().map(ItemResource::of))
+            }
+            fn amount(&self, _: &mut dyn ServerHost, i: usize) -> u32 {
+                LISTS.with_borrow(|l| l[&self.at.pos][i].as_ref().map_or(0, ItemStack::count))
+            }
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+                64
+            }
+            fn backing(&self, _: &mut dyn ServerHost, i: usize) -> Option<StorageSlot> {
+                let other = self.other?;
+                let (pos, slot) = if i < 9 {
+                    (self.at.pos, i)
+                } else {
+                    (other, i - 9)
+                };
+                Some(StorageSlot {
+                    level: self.at.level,
+                    pos,
+                    slot,
+                })
+            }
+            fn insert_at(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                i: usize,
+                resource: &ItemResource,
+                n: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                LISTS.with_borrow_mut(|l| {
+                    let slot = &mut l.get_mut(&self.at.pos).unwrap()[i];
+                    let had = match slot {
+                        None => 0,
+                        Some(s) if resource.matches(s) => s.count(),
+                        Some(_) => return Ok(0),
+                    };
+                    let went = n.min(64 - had);
+                    if went > 0 {
+                        *slot = resource.to_stack(had + went);
+                    }
+                    Ok(went)
+                })
+            }
+            fn extract_at(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                _: usize,
+                _: &ItemResource,
+                _: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                Ok(0)
+            }
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::addon_storage_with_its_own_handler_takes_what_lands_in_its_own_slots",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(SHELF, 0), (HALF, 0)], |r| {
+                        let (shelf, half) = (r.block_key(SHELF), r.block_key(HALF));
+                        let kind = r.block_entity_type(SHELF).blocks(&[SHELF, HALF]).build();
+                        KIND.set(Some(kind));
+                        r.block_capability(&ITEMS, &shelf, |_, at, _, _, offer| {
+                            offer.offer(|| {
+                                Box::new(List { at, other: None })
+                                    as Box<dyn ResourceHandler<ItemResource>>
+                            });
+                        });
+                        r.block_capability(&ITEMS, &half, |_, at, _, _, offer| {
+                            let other = Some([at.pos[0] + 1, at.pos[1], at.pos[2]]);
+                            offer.offer(|| {
+                                Box::new(List { at, other })
+                                    as Box<dyn ResourceHandler<ItemResource>>
+                            });
+                        });
+                        api::register_simple_storage(r, SHELF).unwrap();
+                        api::register_simple_storage(r, HALF).unwrap();
+                    });
+                let kind = KIND.get().unwrap();
+                let (shelf, half) = ([5, 64, 5], [9, 64, 5]);
+                let diamond = s.stack("minecraft:diamond", 3);
+                let coal = s.stack("minecraft:coal", 2);
+                let gems = s.stack("minecraft:diamond", 64);
+                s.with_entity(shelf, SHELF, kind, Compound::new());
+                s.with_entity(half, HALF, kind, Compound::new());
+                // The test server's own transactions, so a saved `Items` write could stand.
+                s.whole_transactions = true;
+                LISTS.with_borrow_mut(|l| {
+                    l.insert(shelf, vec![None; 9]);
+                    let mut both = vec![Some(gems.clone()); 9];
+                    both.extend(vec![None; 9]);
+                    l.insert(half, both);
+                });
+
+                with_test_world(world, || {
+                    let mut stored = vec![None; 9];
+                    stored[0] = Some(diamond.clone());
+                    stored[8] = Some(coal.clone());
+                    let refused = restore_storage(&mut s.level(), shelf, stored);
+                    assert!(refused.is_empty(), "{refused:?}");
+                    let list = LISTS.with_borrow(|l| l[&shelf].clone());
+                    assert_eq!(list[0], Some(diamond.clone()));
+                    assert_eq!(list[8], Some(coal.clone()));
+                    assert!(
+                        s.entity_data[&shelf].get(&"Items".into()).is_none(),
+                        "the unused Items are not written"
+                    );
+
+                    let mut stored = vec![None; 27];
+                    stored[0] = Some(coal.clone());
+                    stored[10] = Some(diamond.clone());
+                    let refused = restore_storage(&mut s.level(), half, stored);
+                    assert_eq!(refused, vec![coal, diamond]);
+                    let list = LISTS.with_borrow(|l| l[&half].clone());
+                    assert_eq!(list[..9], vec![Some(gems); 9]);
+                    assert!(
+                        list[9..].iter().all(Option::is_none),
+                        "other half: {list:?}"
                     );
                 });
             },

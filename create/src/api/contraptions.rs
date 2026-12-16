@@ -5,6 +5,11 @@ use crate::platform::{BlockState, Direction, Hand, LevelRef, PlayerRef, Registra
 
 /// A server-side `MovementBehaviour` call. A run starts on the first active tick and ends
 /// when stopped or disabled. Unloading a level need not deliver a stop.
+///
+/// `StartMoving` comes on the first active tick, again after a reload, and again after every
+/// stop (Create calls it once, at assembly). When a drive stops, one landing gives
+/// `StopMoving`, `StartMoving`, `Tick`, `StopMoving`. Turning an actor off by contraption
+/// controls sends `StopMoving` (Create only cancels its stall there).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MovementEvent {
@@ -66,8 +71,8 @@ impl std::error::Error for RegisterError {}
 
 /// Register during `Hooks::register`. Replaces the previous movement function for this block.
 /// A Create actor inherited through `acts_as` keeps its own behaviour. Opt its filter item
-/// into controls separately with [`controlled`]. Clockwork bearings do not tick actors
-/// (matching Create's own actors).
+/// into controls separately with [`controlled`]. Create ticks actors on clockwork bearings
+/// too; this port does not yet (#1062).
 pub fn register_movement_behaviour(
     _: &mut dyn Registrar,
     block: &str,
@@ -94,16 +99,16 @@ pub fn register_attachment(
     addon::register(block, |entry| entry.attached = Some(attached))
 }
 
-/// Treat this block as a moving seat, like `#create:seats`. Does not add stationary use.
+/// Treat this block as a moving seat, like `#create:seats`. Does not add stationary use. A
+/// package that lands on the standing block is seated, though players and mobs are not.
 pub fn register_seat(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.seat = true)
 }
 
 /// Like `#create:simple_mounted_storage` for a block entity with an unsided item handler.
 ///
-/// Mounted menu opening supports chest row multiples (`9, 18, 27, 36, 45, 54`, with 27- and
-/// 54-slot container screens currently registered), while any slot count still works for
-/// actor storage and restoration.
+/// Only 27 and 54 slots open a mounted menu today; any other count opens nothing and the click
+/// is used up. Any slot count still works for actor storage and restoration.
 pub fn register_simple_storage(_: &mut dyn Registrar, block: &str) -> Result<(), RegisterError> {
     addon::register(block, |entry| entry.storage = true)
 }
