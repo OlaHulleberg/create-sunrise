@@ -1105,6 +1105,52 @@ Not tried in game here: a passenger seated on the probe seat, use of the moving 
 actor stopped or reversed by its item, clockwork bearings, and linear, minecart and carriage structures
 (unit tests cover the actor paths). `./run.sh fuzz check` wasn't run.
 
+## Addon API: fan processing types for other mods (branch `addon-api-fan`)
+
+`create::api::fan::register_fan_type` registers an addon fan processing type with a stable id in the
+addon's own namespace and a priority (invalid ids and `minecraft:`/`create:` ids are errors;
+re-registering replaces priority and handler). Create registers splashing, haunting, smoking and blasting
+first at 400/300/200/100, and the highest priority matching at each position wins. The handler answers
+catalyst checks (block, block tag or fluid tag), a cheap read-only `can_process`, whole-stack `process`
+on completion, and optionally entity and block effects, particles and client air-flow morphing.
+Transported stacks and item entities save the type id and countdown, missing types do not resume, and
+`Inventory::saved_eq` counts fan progress as a saved change now that the belt format saves it. See
+`docs/addon-fan.md`.
+
+For Create's own fan types this change also brings: loose progress survives leaving the air, burning up a
+loose item no longer gives the advancement, and named stacks in a depot's outputs keep their name — all
+as in Java. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `FanProcessingType`: `isValidAt(level, pos)`, `canProcess(stack, level)`, `process(stack, level)`, plus optional particles, air-flow morphing and entity effects | The same split: `is_valid_at` (catalyst by block, block tag or fluid tag), cheap read-only `can_process`, whole-stack `process` on completion, and optional entity/block effects, particles and client morphing; this port's `affect_block` is a native extension Java does not have |
+| Types sorted by priority descending (`FanProcessingTypeRegistry`); the first valid at a position wins (`FanProcessingType.getAt`) | Create's four register first at 400/300/200/100 (splashing, haunting, smoking, blasting); the highest priority matching at each position wins, ties keep registration order, and priorities do not compete across positions along the flow |
+| Catalysts are the per-type block/fluid tags (`fan_processing_catalysts/*`); a full collision shape still blocks air unless transparent | The handler's `is_valid_at` decides: it may test a block, or a block or fluid tag of names it chooses (`block_tagged`, `fluid_tagged`; Java's per-type `fan_processing_catalysts` tags are the pattern), and no tag is derived from the type id; transparency is `create:fan_transparent`, as in Create |
+| A type id that no longer resolves does not resume (`FanProcessingType.parse` over the registry) | Transported stacks and item entities save type id and countdown; a missing type resets the progress instead of resuming |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `b4936ae6` (1002 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`; the code files this change touches are identical there and on this branch apart from a doc
+comment in `engine/src/belt.rs` — the `saved_eq` comparison itself is the same): the probe's fan rig —
+a creative motor and encased fan blowing through iron bars at a loose iron ingot and a depot holding
+two more, with the probe's own gilding type registered at priority 500 over the bars. In single player
+both convert (the loose ingot, then the depot's two, logged with their counts; the depot's at about 156
+ticks); on a dedicated server (console only) the same scene converted at about 158 ticks. A depot filled
+with `data merge` after the load gets items but no held state and is passed by the fan; main does the
+same, so that is not from this change.
+
+Not tried in game here: a fan type over a belt (the rig blows at a loose item and a depot), the built-in
+types beside the probe's at their priorities, and a world restarted with fan progress saved (unit tests
+cover the save/load round-trips, including an unknown type id clearing the progress).
+`./run.sh fuzz check` wasn't run.
+
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.

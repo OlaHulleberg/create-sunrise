@@ -172,7 +172,7 @@ pub(super) fn reset() {
 
 /// The server's `create:air`: the fans of the level this client shows, all of them.
 pub(super) fn from_server(data: &[u8]) {
-    if let Some(fans) = fan::decode_seen(data) {
+    if let Some(fans) = fan::decode_seen(data, crate::api::fan::resolve) {
         shared(|s| s.fans = fans);
     }
 }
@@ -342,6 +342,16 @@ impl ParticleProvider for AirFlow {
     }
 }
 
+fn sanitize_rgba(rgba: [f32; 4]) -> [f32; 4] {
+    rgba.map(|channel| {
+        if channel.is_finite() {
+            channel.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    })
+}
+
 /// One air flow particle: the fan that spawned it.
 struct AirFlowParticle {
     fan: [i32; 3],
@@ -388,6 +398,11 @@ impl CustomParticle for AirFlowParticle {
                 let mut extra = Vec::new();
                 let speed = |m: f64| motion.map(|v| v * m);
                 match kind {
+                    Kind::Custom(id) => {
+                        if let Some(handler) = crate::api::fan::lookup(id) {
+                            rgba = sanitize_rgba(handler.morph_air_flow(t));
+                        }
+                    }
                     Kind::Blasting => {
                         mix(&mut rgba, 0xFF4400, 0xFF8855, t);
                         rgba[3] = 0.5;
@@ -444,5 +459,22 @@ impl CustomParticle for AirFlowParticle {
         particle.set_previous_position(position);
         particle.set_velocity(motion);
         particle.move_by(motion);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_rgba;
+
+    #[test]
+    fn morph_air_flow_sanitizes_non_finite_and_out_of_range_channels() {
+        assert_eq!(
+            sanitize_rgba([f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.5]),
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            sanitize_rgba([-0.25, 0.25, 0.5, 1.0]),
+            [0.0, 0.25, 0.5, 1.0]
+        );
     }
 }

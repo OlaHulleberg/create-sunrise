@@ -13,6 +13,43 @@ pub enum Kind {
     Haunting,
     Smoking,
     Blasting,
+    Custom(&'static str),
+}
+
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Splashing => "create:splashing",
+            Self::Haunting => "create:haunting",
+            Self::Smoking => "create:smoking",
+            Self::Blasting => "create:blasting",
+            Self::Custom(id) => id,
+        }
+    }
+}
+
+pub fn threshold(builtin: Option<Kind>) -> i64 {
+    match builtin {
+        Some(Kind::Splashing) => 400,
+        Some(Kind::Haunting) => 300,
+        Some(Kind::Smoking) => 200,
+        Some(Kind::Blasting) => 100,
+        _ => i64::MIN,
+    }
+}
+
+pub fn select<T>(
+    builtin: Option<Kind>,
+    candidates: impl IntoIterator<Item = (&'static str, i32, T)>,
+    valid: impl Fn(&T) -> bool,
+) -> Option<Kind> {
+    let threshold = threshold(builtin);
+    candidates
+        .into_iter()
+        .take_while(|(_, priority, _)| i64::from(*priority) > threshold)
+        .find(|(_, _, candidate)| valid(candidate))
+        .map(|(id, _, _)| Kind::Custom(id))
+        .or(builtin)
 }
 
 /// Blaze burner heat (`BlazeBurnerBlock.HeatLevel`), in order.
@@ -357,6 +394,7 @@ fn automated<'a>(book: &'a Book, item: &str) -> Option<&'a Recipe> {
 /// burns up.
 pub fn can_process(kind: Kind, item: &str, fire_resistant: bool, b: Books) -> bool {
     match kind {
+        Kind::Custom(_) => false,
         Kind::Splashing => b.splashing.find_single(item).is_some(),
         Kind::Haunting => b.haunting.find_single(item).is_some(),
         Kind::Smoking => automated(b.smoking, item).is_some(),
@@ -379,6 +417,7 @@ pub fn process(
     rng: &mut Rng,
 ) -> Option<Vec<(String, u8)>> {
     match kind {
+        Kind::Custom(_) => None,
         Kind::Splashing | Kind::Haunting => {
             let book = if kind == Kind::Splashing {
                 b.splashing
@@ -542,24 +581,32 @@ pub fn encode_seen(fans: &[Seen]) -> Vec<u8> {
         for &(start, end, kind) in &f.current.segments {
             out.extend_from_slice(&start.to_le_bytes());
             out.extend_from_slice(&end.to_le_bytes());
-            out.push(match kind {
+            let code = match kind {
                 None => 0,
                 Some(Kind::Splashing) => 1,
                 Some(Kind::Haunting) => 2,
                 Some(Kind::Smoking) => 3,
                 Some(Kind::Blasting) => 4,
-            });
+                Some(Kind::Custom(id)) => {
+                    out.push(5);
+                    out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+                    out.extend_from_slice(id.as_bytes());
+                    continue;
+                }
+            };
+            out.push(code);
         }
     }
     out
 }
 
 /// What `encode_seen` wrote; None for a message that is not one.
-pub fn decode_seen(data: &[u8]) -> Option<Vec<Seen>> {
+pub fn decode_seen(data: &[u8], resolve: impl Fn(&str) -> Option<Kind>) -> Option<Vec<Seen>> {
     let mut at = 0usize;
     let mut take = |n: usize| -> Option<&[u8]> {
-        let s = data.get(at..at + n)?;
-        at += n;
+        let end = at.checked_add(n)?;
+        let s = data.get(at..end)?;
+        at = end;
         Some(s)
     };
     let int = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap_or_default());
@@ -582,6 +629,11 @@ pub fn decode_seen(data: &[u8]) -> Option<Vec<Seen>> {
                 2 => Some(Kind::Haunting),
                 3 => Some(Kind::Smoking),
                 4 => Some(Kind::Blasting),
+                5 => {
+                    let len =
+                        usize::try_from(u32::from_le_bytes(take(4)?.try_into().ok()?)).ok()?;
+                    resolve(std::str::from_utf8(take(len)?).ok()?)
+                }
                 _ => return None,
             };
             segments.push((start, end, kind));
@@ -605,6 +657,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fan_priority_includes_builtins_and_preserves_ties() {
+        let types = [
+            ("test:absent", 500, false),
+            ("test:freeze", 300, true),
+            ("test:second", 300, true),
+        ];
+        assert_eq!(
+            select(Some(Kind::Haunting), types, |matched| *matched),
+            Some(Kind::Haunting)
+        );
+        assert_eq!(
+            select(Some(Kind::Smoking), types, |matched| *matched),
+            Some(Kind::Custom("test:freeze"))
+        );
+        assert_eq!(
+            select(None, [("test:last", i32::MIN, true)], |matched| *matched),
+            Some(Kind::Custom("test:last"))
+        );
+    }
+
+    #[test]
     fn a_creative_tank_stands_over_a_burner_as_a_plain_one_does() {
         use crate::Block;
         for b in [Block::Basin, Block::FluidTank, Block::CreativeFluidTank] {
@@ -626,11 +699,34 @@ mod tests {
                 pos: [0, 100, 0],
                 facing: Dir::Up,
                 speed: 16.0,
-                current: Current::build(4.0, true, |_| None),
+                current: Current::build(4.0, true, |_| Some(Kind::Custom("test:freeze"))),
             },
         ];
-        assert_eq!(decode_seen(&encode_seen(&fans)), Some(fans));
-        assert_eq!(decode_seen(&[1, 0, 0, 0]), None);
+        let bytes = encode_seen(&fans);
+        let resolve = |id: &str| (id == "test:freeze").then_some(Kind::Custom("test:freeze"));
+        assert_eq!(decode_seen(&bytes, resolve), Some(fans));
+        assert_eq!(
+            decode_seen(&bytes, |_| None).unwrap()[1]
+                .current
+                .type_at(1.0),
+            None
+        );
+        assert_eq!(decode_seen(&bytes[..bytes.len() - 1], resolve), None);
+        assert_eq!(decode_seen(&[1, 0, 0, 0], resolve), None);
+
+        // Overflowing custom type length at a nonzero offset returns None cleanly.
+        let mut overflow = Vec::new();
+        overflow.extend_from_slice(&1u32.to_le_bytes());
+        overflow.extend_from_slice(&[0u8; 12]);
+        overflow.push(0);
+        overflow.extend_from_slice(&16.0f32.to_le_bytes());
+        overflow.extend_from_slice(&4.0f32.to_le_bytes());
+        overflow.push(1);
+        overflow.extend_from_slice(&1u16.to_le_bytes());
+        overflow.extend_from_slice(&[0u8; 8]);
+        overflow.push(5);
+        overflow.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(decode_seen(&overflow, resolve), None);
     }
 
     #[test]

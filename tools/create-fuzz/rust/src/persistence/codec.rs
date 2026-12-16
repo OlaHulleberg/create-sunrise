@@ -65,6 +65,7 @@ fn motion_to_nbt(h: create_engine::depot::Held) -> Compound {
             Kind::Haunting => "create:haunting",
             Kind::Smoking => "create:smoking",
             Kind::Blasting => "create:blasting",
+            Kind::Custom(id) => id,
         };
         held.insert("FanProcessingType".into(), Tag::String(id.into()));
         held.insert("FanProcessingTime".into(), Tag::Int(h.fan.time));
@@ -118,21 +119,25 @@ fn motion_from_nbt(h: &Compound) -> create_engine::depot::Held {
             .ok()
             .and_then(create_engine::depot::Side::from_index),
         locked: matches!(h.get("Locked"), Some(Tag::Byte(v)) if *v != 0),
-        fan: create_engine::fan::Progress {
-            by: match h.get("FanProcessingType") {
-                Some(Tag::String(id)) => {
-                    use create_engine::fan::Kind;
-                    match id.as_str() {
-                        "create:splashing" => Some(Kind::Splashing),
-                        "create:haunting" => Some(Kind::Haunting),
-                        "create:smoking" => Some(Kind::Smoking),
-                        "create:blasting" => Some(Kind::Blasting),
-                        _ => None,
-                    }
+        fan: match h.get("FanProcessingType") {
+            Some(Tag::String(id)) => {
+                use create_engine::fan::Kind;
+                let by = match id.as_str() {
+                    "create:splashing" => Some(Kind::Splashing),
+                    "create:haunting" => Some(Kind::Haunting),
+                    "create:smoking" => Some(Kind::Smoking),
+                    "create:blasting" => Some(Kind::Blasting),
+                    _ => None,
+                };
+                match by {
+                    Some(by) => create_engine::fan::Progress {
+                        by: Some(by),
+                        time: int("FanProcessingTime"),
+                    },
+                    None => create_engine::fan::Progress::default(),
                 }
-                _ => None,
-            },
-            time: int("FanProcessingTime"),
+            }
+            _ => create_engine::fan::Progress::default(),
         },
     }
 }
