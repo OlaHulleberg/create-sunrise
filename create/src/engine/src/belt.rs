@@ -1353,8 +1353,8 @@ impl Inventory {
     }
 
     /// Equality of the fields persisted by the belt inventory codec. Queued insertions and
-    /// removals participate as in Java's `BeltInventory.write`; client and fan tick caches do
-    /// not.
+    /// removals participate as in Java's `BeltInventory.write`, and so does an item's fan
+    /// processing (`FanProcessingType` / `FanProcessingTime`); client caches do not.
     pub fn saved_eq(&self, other: &Self) -> bool {
         let pending = |i: &Self| !i.to_insert.is_empty() || i.items.iter().any(|s| s.removing);
         if pending(self) || pending(other) {
@@ -1373,6 +1373,7 @@ impl Inventory {
                     && a.inserted_at == b.inserted_at
                     && a.inserted_from == b.inserted_from
                     && a.progress == b.progress
+                    && a.fan == b.fan
             })
     }
 

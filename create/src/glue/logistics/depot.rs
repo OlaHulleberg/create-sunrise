@@ -483,13 +483,7 @@ fn motion_to_nbt(h: depot::Held) -> crate::platform::Compound {
         ("Locked".into(), Tag::Byte(i8::from(h.locked))),
     ]);
     if let Some(by) = h.fan.by {
-        use create_engine::fan::Kind;
-        let id = match by {
-            Kind::Splashing => "create:splashing",
-            Kind::Haunting => "create:haunting",
-            Kind::Smoking => "create:smoking",
-            Kind::Blasting => "create:blasting",
-        };
+        let id = by.id();
         held.insert("FanProcessingType".into(), Tag::String(id.into()));
         held.insert("FanProcessingTime".into(), Tag::Int(h.fan.time));
     }
@@ -544,21 +538,15 @@ fn motion_from_nbt(h: &crate::platform::Compound) -> depot::Held {
             .ok()
             .and_then(depot::Side::from_index),
         locked: matches!(h.get(&"Locked".into()), Some(Tag::Byte(v)) if *v != 0),
-        fan: create_engine::fan::Progress {
-            by: match h.get(&"FanProcessingType".into()) {
-                Some(Tag::String(id)) => {
-                    use create_engine::fan::Kind;
-                    match id.to_string_lossy().as_str() {
-                        "create:splashing" => Some(Kind::Splashing),
-                        "create:haunting" => Some(Kind::Haunting),
-                        "create:smoking" => Some(Kind::Smoking),
-                        "create:blasting" => Some(Kind::Blasting),
-                        _ => None,
-                    }
-                }
-                _ => None,
+        fan: match h.get(&"FanProcessingType".into()) {
+            Some(Tag::String(id)) => match crate::api::fan::resolve(&id.to_string_lossy()) {
+                Some(by) => create_engine::fan::Progress {
+                    by: Some(by),
+                    time: int("FanProcessingTime"),
+                },
+                None => create_engine::fan::Progress::default(),
             },
-            time: int("FanProcessingTime"),
+            _ => create_engine::fan::Progress::default(),
         },
     }
 }
@@ -652,5 +640,23 @@ mod persistence_tests {
             };
             assert_eq!(saved_from_nbt(&saved_to_nbt(saved.clone())), saved);
         }
+    }
+
+    #[test]
+    fn unknown_custom_fan_type_on_depot_load_clears_progress() {
+        let mut held = depot::Held::new(0, false);
+        held.fan = create_engine::fan::Progress {
+            by: Some(create_engine::fan::Kind::Custom("missing:type")),
+            time: 37,
+        };
+        let saved = depot::SavedDepot {
+            held: Some(held),
+            incoming: Vec::new(),
+        };
+        let restored = saved_from_nbt(&saved_to_nbt(saved));
+        assert_eq!(
+            restored.held.unwrap().fan,
+            create_engine::fan::Progress::default()
+        );
     }
 }

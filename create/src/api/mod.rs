@@ -9,6 +9,7 @@ pub mod arms;
 pub mod blocks;
 pub mod boiler;
 pub mod contraptions;
+pub mod fan;
 pub mod kinetics;
 pub mod processing;
 pub mod trains;
