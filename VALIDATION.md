@@ -150,7 +150,7 @@ who stood a block lower in that line (79 to 137 put-backs a ride, none on main),
 |---|---|---|
 | B on the floor 2, 3.5 and 5 blocks ahead of A, who is a block higher, 2 rides each | B never put back | B never put back |
 | B walks across A's line, and past A, 2 rides each | B off the train in 1 of the 2 across | B never put back, all stay on |
-| The same with A's client frozen twice for 1.5 s, B 5 blocks ahead, 2 rides | A lost 2 / 2 | A back 2 / 2, B never put back |
+| The same with A's client frozen twice for 1.5 s, B 5 blocks ahead | A lost 2 / 2 | A back 5 / 5, up to 1.2 off; B never put back |
 | B crosses ahead of a sideways piston's platform at 64 and 16 rpm, 2 each | Walks across 4 / 4 | Walks across 4 / 4 |
 | Clients frozen 1.0 and 2.2 s | Not run | 0 / 6 and 0 / 6 |
 | Stalls of 1 s on level track: alone; beside a boat | Not run | 0 / 8; 0 / 8 |
@@ -160,6 +160,9 @@ who stood a block lower in that line (79 to 137 put-backs a ride, none on main),
 | Hilly line, stalls of 1.2 to 4 s, kicked, 30 and 10 fps | Not run | 0 / 20 and 0 / 20; all lost, as before (#1052) |
 | Elevator at 32 and 256 rpm, piston up and down, bearing, once each | Not run | All stay |
 | Piston sideways at 64 rpm, the player | 3 / 3 stay, up to 0.26 off | 4 / 4 stay, up to 0.5 off |
+
+Where A ended up 1.2 off, the game's own pushing between players did it as A came past B: 0.00 off in 5 / 5 rides with a team's
+`collisionRule` at `never`, and in 4 / 4 without B.
 
 Off the train by flying, into water and onto a ladder: once each, the footing is gone within a tick or two.
 
