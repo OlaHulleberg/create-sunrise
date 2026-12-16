@@ -385,6 +385,11 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The writes whose neighbours are asked for their shape (`BlockPart::update_shape`) once the
+    /// held notices are out: the game asks then of the mod's own writes, not inside them.
+    held_shapes: Vec<([i32; 3], BlockState)>,
+    /// How many blocks the game's question gave another shape.
+    pub(in crate::glue) reshaped: usize,
     /// The players a test placed, by UUID, and where they stand: living entities with hands.
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
     /// Placed players the level's entity searches find too, with a player's box.
@@ -503,6 +508,8 @@ impl TestServer {
             containers: HashSet::new(),
             whole_transactions: false,
             held_notices: None,
+            held_shapes: Vec::new(),
+            reshaped: 0,
             standing: Vec::new(),
             in_reach: Vec::new(),
             left: Vec::new(),
@@ -1003,6 +1010,50 @@ impl TestServer {
             .collect()
     }
 
+    /// The chain drives beside `pos`, where `state` was written, are asked for their shape
+    /// (`BlockPart::update_shape`).
+    fn reshape_chains(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<(), LevelWriteError> {
+        for d in create_engine::chain::UPDATE_SHAPE_ORDER {
+            let o = d.offset();
+            let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            let next = self.blocks.get(&at).and_then(|&now| {
+                crate::glue::chain_drives::updated(&self.level_view(), at, now, d.opposite(), state)
+            });
+            if let Some(next) = next {
+                self.reshaped += 1;
+                self.level_set_block(level, at, next, crate::glue::server::update_all())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::reshape_chains`], now or once the held notices are out.
+    fn ask_neighbours(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<(), LevelWriteError> {
+        if self.held_notices.is_some() {
+            self.held_shapes.push((pos, state));
+            return Ok(());
+        }
+        self.reshape_chains(level, pos, state)
+    }
+
+    /// A player's write: the game tells the mod and asks the neighbours within it.
+    pub(in crate::glue) fn player_sets(&mut self, pos: [i32; 3], state: BlockState) {
+        assert!(self.held_notices.is_none());
+        let level = self.fake.level.level();
+        let written = self.level_set_block(level, pos, state, crate::glue::server::update_all());
+        assert!(matches!(written, Ok(true)));
+    }
+
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
@@ -1018,11 +1069,17 @@ impl TestServer {
         }
     }
 
-    /// The held `block_changed` notices go out, in the order of their writes.
+    /// The held `block_changed` notices go out, in the order of their writes, and the neighbours
+    /// are asked for their shape after them.
     pub(in crate::glue) fn release_notices(&mut self) {
         let held = self.held_notices.take().unwrap_or_default();
         for (pos, old, new, flags) in held.into_iter().filter(|n| n.1 != n.2) {
             crate::glue::block_changed(self.dim, pos, old, new, flags);
+        }
+        let level = self.fake.level.level();
+        for (pos, written) in std::mem::take(&mut self.held_shapes) {
+            let state = self.blocks.get(&pos).copied().unwrap_or(written);
+            let _ = self.reshape_chains(level, pos, state);
         }
     }
 
@@ -1837,6 +1894,10 @@ impl LevelHost for LevelView<'_> {
         BlockStatesHost::block_state_string(self.0, state)
     }
 
+    fn state_with_property(&self, state: BlockState, key: &str, value: &str) -> Option<BlockState> {
+        state.with(&self.block_states(), key, value).ok()
+    }
+
     fn block_states(&self) -> crate::platform::BlockStates<'_> {
         crate::platform::HostBlockStates::block_states(self.0)
     }
@@ -2270,6 +2331,7 @@ impl LevelBlocksBackendMut for TestServer {
             states::id_or_none(air),
             crate::glue::server::update_all(),
         );
+        let _ = self.ask_neighbours(level, pos, air);
         Ok(Some(Vec::new()))
     }
 
@@ -2356,6 +2418,9 @@ impl LevelBlocksBackendMut for TestServer {
                 states::id_or_none(state),
                 flags,
             );
+            if !flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
+                self.ask_neighbours(level, pos, state)?;
+            }
         }
         Ok(true)
     }

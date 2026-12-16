@@ -303,6 +303,8 @@ pub struct Run {
     /// The side the current item handler access asks from.
     capability_side: Option<create_engine::kinetics::Dir>,
     vanilla: vanilla::Vanilla,
+    /// Chain drives are taking the shapes of a change (`Self::apply_chain_shapes`).
+    shaping: bool,
     /// Each breaker's cracks (`set_break_progress`): where, and the stage.
     cracks: HashMap<Pos, (Pos, i32)>,
     rules: breaking::Rules,
@@ -387,6 +389,7 @@ impl Run {
             deployer_overflow: HashMap::new(),
             capability_side: None,
             vanilla: Default::default(),
+            shaping: false,
             cracks: HashMap::new(),
             rules: Default::default(),
         };
@@ -634,6 +637,9 @@ impl Run {
                 self.pop_resource(p, &item, count);
             }
         }
+        if !skip_shape_updates && !self.shaping {
+            self.w.chain_shapes_due(0, p, old, new);
+        }
         self.w
             .apply_block_change(0, p, old, new, skip_shape_updates);
         if old_block == Some(create_engine::Block::Deployer) && old_block != new_block {
@@ -660,6 +666,7 @@ impl Run {
         if notify {
             self.neighbours_changed(p, new);
         }
+        self.apply_chain_shapes();
     }
 
     /// The end of a committed change: each neighbour's `updateShape` (the vanilla blocks), then

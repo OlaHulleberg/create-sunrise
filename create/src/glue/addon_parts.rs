@@ -200,6 +200,43 @@ fn warn_ignored_links(block: &str, part: &KineticPart) -> usize {
     count
 }
 
+/// The part of `state` at `pos`, if its block is registered, on either side.
+pub(crate) fn level_part(
+    level: &dyn LevelHost,
+    pos: [i32; 3],
+    state: BlockState,
+) -> Option<create_engine::kinetics::Part> {
+    if !ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    let f = level.state_block(state).and_then(part_fn)?;
+    let text = level.state_string(state)?;
+    let data = level
+        .block_entity(pos)
+        .and_then(|e| level.block_entity_data(e))
+        .unwrap_or_default();
+    ask(f, state, &text, &data).map(engine_part)
+}
+
+/// [`level_part`] in a server level of the glue's own.
+pub(super) fn server_part(
+    lv: &super::server::ServerLevel<'_>,
+    pos: [i32; 3],
+    state: BlockState,
+) -> Option<create_engine::kinetics::Part> {
+    if !ANY.load(Ordering::Relaxed) {
+        return None;
+    }
+    let text = lv.host.block_state_string(state)?;
+    let f = part_fn(super::states::split(&text).0)?;
+    let data = lv
+        .host
+        .block_entity(lv.level, pos)
+        .and_then(|e| e.data(&*lv.host))
+        .unwrap_or_default();
+    ask(f, state, &text, &data).map(engine_part)
+}
+
 /// Before Create's own subsystems hear a block change at `pos`: the part of a registered block
 /// that went, so the block replacing it starts clean. A change between two states of one
 /// block is [`placed`]'s.

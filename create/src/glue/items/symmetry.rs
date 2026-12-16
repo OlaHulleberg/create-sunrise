@@ -424,7 +424,7 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
     let dimension = player.dimension(&*host)?.to_string();
     let creative = creative(&*host, player);
     let tool = held(&*host, player, Hand::Main);
-    let lv = ServerLevel::new(host, &dimension)?;
+    let mut lv = ServerLevel::new(host, &dimension)?;
     let og = event.state.block();
     let at = event.pos.map(|v| f64::from(v) + 0.5);
     for w in wands {
@@ -437,17 +437,7 @@ pub(super) fn broken(host: &mut dyn ServerHost, event: &BreakBlockEvent<'_>) -> 
                 continue;
             }
             let drops = lv
-                .level
-                .destroy_block(
-                    &mut *lv.host,
-                    p,
-                    !creative,
-                    tool.as_ref(),
-                    Some(player.entity()),
-                    true,
-                )
-                .ok()
-                .flatten()
+                .destroy_block_by(p, !creative, tool.as_ref(), Some(player.entity()), true)
                 .unwrap_or_default();
             for d in drops {
                 let _ = lv.level.spawn_item_with_motion(

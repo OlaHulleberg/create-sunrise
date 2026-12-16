@@ -276,6 +276,13 @@ impl BlockPart for Placement {
             });
             return Some(Some(set(state, "powered", flag(powered))));
         }
+        if matches!(
+            block,
+            Block::EncasedChainDrive | Block::AdjustableChainGearshift
+        ) && let Some(Some(state)) = placement
+        {
+            return Some(Some(crate::glue::chain_drives::placed(level, pos, state)));
+        }
         // `ShaftBlock.pickCorrectShaftType`; another mod's shaft acting as Create's is placed
         // as itself.
         if let (Block::Shaft, Some(Some(shaft))) = (block, placement)

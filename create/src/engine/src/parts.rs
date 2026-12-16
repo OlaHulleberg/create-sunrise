@@ -245,12 +245,8 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
         // ChainDriveBlock: shafts at both ends of its axis, and its chain to the drives beside it
         // (`areBlocksConnected`), turning it at the adjustable gearshift's modifier for its
         // signal (`ChainGearshiftBlockEntity.getModifier`).
-        Block::EncasedChainDrive | Block::AdjustableChainGearshift => s.axis.and_then(|a| {
-            let d = crate::chain::Drive {
-                axis: a,
-                part: s.chain.unwrap_or_default(),
-                along_first: s.along_first,
-            };
+        Block::EncasedChainDrive | Block::AdjustableChainGearshift => {
+            let d = crate::chain::Drive::of(block, s)?;
             let (positive, negative) = d.goes_on();
             let modifier = if block == Block::AdjustableChainGearshift {
                 crate::chain::modifier_for_signal(i32::from(settings.signal))
@@ -264,9 +260,9 @@ pub fn parts(block: Block, s: &StateInfo, settings: &Settings) -> Option<Part> {
                     negative,
                     modifier,
                 }),
-                ..Part::shaft(a)
+                ..Part::shaft(d.axis)
             })
-        }),
+        }
         // SpeedControllerBlock (HorizontalAxisKineticBlock): shafts at both ends of its axis; the
         // large cog above it turns at its target.
         Block::RotationSpeedController => s.axis.and_then(|a| {

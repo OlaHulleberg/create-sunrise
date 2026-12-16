@@ -4,6 +4,7 @@
 pub mod addon_parts;
 pub(crate) mod advancements;
 pub mod blocks;
+pub(crate) mod chain_drives;
 pub(crate) mod clients;
 pub(crate) mod closing;
 pub mod contraptions;
