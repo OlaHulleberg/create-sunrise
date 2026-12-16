@@ -774,23 +774,27 @@ own. See `docs/addon-arms.md`. Checked against Create's source at the pin, `b62e
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `0cc66d6f` (961 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `4dbea640` (963 glue tests) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1685 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
 In game, on the combined staging stack that carries this change with the rest of the queue (Dev
-`814d486`, single player; the arms transfer code is the same there and on this branch — the glue file
-differs only in main's #1045 carry-out lifecycle and its test, which the rig does not exercise): the
-probe rig builds an arm between a depot holding three iron ingots and the probe's pot, cog-driven
-(the arm's block data reads −16.0 from its cog source, queried, not a visual review). The arm does not
-take from the depot in this run: its points are player-selection state, which an arm placed by command
-does not get — the rig's saved preset carries the block entity state but not the selection — so no
-insert is logged and the depot keeps its ingots. Transfer behaviour (simulate and commit, capacity,
-reload, carrying on a structure) is covered by unit tests.
+`814d486`, single player; the arms transfer code is the same there and on this branch apart from main's
+#1045 carry-out lifecycle and its test, which the rig does not exercise): my probe rig's arm turns
+cog-driven (block data reads −16.0 from its cog source, queried, not a visual review) between a depot
+holding three iron ingots and the probe's pot, but takes nothing there, because a command-placed arm
+does not get player-selected points from the rig's saved preset alone. In the review it was played with
+a probe addon in single player and on a dedicated server with a client joined, points chosen by
+clicking: depot to addon block and back, named and enchanted items, full outputs that free up, blocks
+broken or replaced mid-move, a restart mid-move, and two arms landing turned on a bearing — nothing lost
+or doubled. An arm placed by `/setblock` also works when its `ArmState` data holds the points.
 
-Not tried in game here: a completed depot-to-pot transfer, and the same on a dedicated server.
-`./run.sh fuzz check` wasn't run.
+Two changes to Create's own arms are kept on purpose: a pickup that comes back empty searches again
+(Java's arm gets stuck), and choosing a block that was replaced starts over, as in Java.
+
+Not tried in game on this head: the claw's centre aim and the simulated-insert acceptance (unit tests
+cover both). `./run.sh fuzz check` wasn't run.
 
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 

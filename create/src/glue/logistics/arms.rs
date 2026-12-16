@@ -381,6 +381,7 @@ fn addon_kind((block, point): (&'static str, addon::InteractionPoint)) -> Kind {
     Kind::Addon {
         block,
         deposit_only: point.input.is_none(),
+        top_face: point.top_face,
     }
 }
 
@@ -795,8 +796,9 @@ impl arm::World for ArmWorld<'_, '_> {
                 let n = rest_count.min(u32::from(count)) as u8;
                 return Some((rest_key, n));
             }
+            // `getDistributableAmount`: another item handed back means the whole stack went in.
             if simulate {
-                return Some((item.to_owned(), count));
+                return None;
             }
             let limit = u32::from(items::stack_limit(&*lv.host, &rest_key));
             return Some((rest_key, rest_count.min(limit) as u8));
@@ -2770,10 +2772,9 @@ mod hardening_tests {
                     },
                 );
                 server.whole_transactions = true;
-                let output = addon::InteractionPoint {
-                    can_create: |_, _| true,
-                    input: None,
-                    insert: |access, point, stack| {
+                let output = addon::InteractionPoint::new(
+                    |_, _| true,
+                    |access, point, stack| {
                         let entity = access.host().block_entity(point.level, point.pos).unwrap();
                         if entity.item_slot(access.host(), 0).unwrap().is_some() {
                             return Some(stack);
@@ -2787,7 +2788,7 @@ mod hardening_tests {
                         }
                         stack.shrink(count)
                     },
-                };
+                );
                 for block in ["no_namespace", "Bad:id", "minecraft:pot", "create:basin"] {
                     assert!(addon::register_point(block, output).is_err());
                 }
@@ -2795,31 +2796,26 @@ mod hardening_tests {
                 addon::register_point("kitchen:pot", output).unwrap();
                 addon::register_point(
                     "kitchen:pot",
-                    addon::InteractionPoint {
-                        can_create: |_, properties| properties.contains(&("ready", "true")),
-                        input: Some(addon::Input {
-                            slots: |_, _| 2,
-                            extract: |access, point, slot, amount| {
-                                let entity = access.host().block_entity(point.level, point.pos)?;
-                                let stack = entity.item_slot(access.host(), slot.into()).ok()??;
-                                let count = stack.count().min(amount.into());
-                                let extracted = items::with_count(&stack, count)?;
-                                if let addon::Transfer::Commit(host) = access {
-                                    host.transaction(|host, tx| {
-                                        entity.set_item_slot(
-                                            host,
-                                            tx,
-                                            slot.into(),
-                                            stack.shrink(count),
-                                        )
-                                    })
-                                    .ok()?;
-                                }
-                                Some(extracted)
-                            },
-                        }),
-                        ..output
-                    },
+                    addon::InteractionPoint::new(
+                        |_, properties| properties.contains(&("ready", "true")),
+                        output.insert,
+                    )
+                    .with_input(addon::Input::new(
+                        |_, _| 2,
+                        |access, point, slot, amount| {
+                            let entity = access.host().block_entity(point.level, point.pos)?;
+                            let stack = entity.item_slot(access.host(), slot.into()).ok()??;
+                            let count = stack.count().min(amount.into());
+                            let extracted = items::with_count(&stack, count)?;
+                            if let addon::Transfer::Commit(host) = access {
+                                host.transaction(|host, tx| {
+                                    entity.set_item_slot(host, tx, slot.into(), stack.shrink(count))
+                                })
+                                .ok()?;
+                            }
+                            Some(extracted)
+                        },
+                    )),
                 )
                 .unwrap();
                 crate::glue::world::with_test_world(world, || {
@@ -2912,66 +2908,60 @@ mod hardening_tests {
                 assert!(addon::registered("kitchen:pot").is_none());
                 addon::register_point(
                     "test:zero_accept",
-                    addon::InteractionPoint {
-                        can_create: |_, _| true,
-                        input: None,
-                        insert: |_, _, mut stack| {
+                    addon::InteractionPoint::new(
+                        |_, _| true,
+                        |_, _, mut stack| {
                             if stack.set_count(0).is_ok() {
                                 Some(stack)
                             } else {
                                 None
                             }
                         },
-                    },
+                    ),
                 )
                 .unwrap();
                 addon::register_point(
                     "test:oversized_same",
-                    addon::InteractionPoint {
-                        can_create: |_, _| true,
-                        input: None,
-                        insert: |access, _, stack| {
+                    addon::InteractionPoint::new(
+                        |_, _| true,
+                        |access, _, stack| {
                             if let addon::Transfer::Commit(_) = access {
                                 items::with_count(&stack, stack.count() + 3)
                             } else {
                                 None
                             }
                         },
-                    },
+                    ),
                 )
                 .unwrap();
                 addon::register_point(
                     "test:oversized_extract",
-                    addon::InteractionPoint {
-                        can_create: |_, _| true,
-                        input: Some(addon::Input {
-                            slots: |_, _| 1,
-                            extract: |access, _, _, amount| {
+                    addon::InteractionPoint::new(|_, _| true, |_, _, _| None).with_input(
+                        addon::Input::new(
+                            |_, _| 1,
+                            |access, _, _, amount| {
                                 let n = match access {
                                     addon::Transfer::Simulate(_) => u32::from(amount),
                                     addon::Transfer::Commit(_) => u32::from(amount) + 5,
                                 };
                                 items::stack_of(access.host(), "minecraft:carrot", n)
                             },
-                        }),
-                        insert: |_, _, _| None,
-                    },
+                        ),
+                    ),
                 )
                 .unwrap();
                 addon::register_point(
                     "test:container_replace",
-                    addon::InteractionPoint {
-                        can_create: |_, _| true,
-                        input: None,
-                        insert: |access, _, stack| match access {
-                            addon::Transfer::Simulate(_) => Some(stack),
-                            addon::Transfer::Commit(host) => {
-                                let limit = u32::from(items::stack_limit(host, "minecraft:bucket"));
-                                items::stack_of(host, "minecraft:bucket", limit + 5)
-                                    .or_else(|| items::stack_of(host, "minecraft:bucket", limit))
-                            }
+                    addon::InteractionPoint::new(
+                        |_, _| true,
+                        // A replacement item either way: simulated, the whole stack went in.
+                        |access, _, _| {
+                            let host = access.host();
+                            let limit = u32::from(items::stack_limit(host, "minecraft:bucket"));
+                            items::stack_of(host, "minecraft:bucket", limit + 5)
+                                .or_else(|| items::stack_of(host, "minecraft:bucket", limit))
                         },
-                    },
+                    ),
                 )
                 .unwrap();
 
@@ -3002,14 +2992,35 @@ mod hardening_tests {
                         aw.extract(&ext_pt, 0, 2, false),
                         Some(("minecraft:carrot".into(), 2))
                     );
-                    assert_eq!(
-                        aw.insert(&box_pt, "minecraft:carrot", 1, true),
-                        Some(("minecraft:carrot".into(), 1))
-                    );
+                    // `getDistributableAmount`: another item handed back on simulate takes it all.
+                    assert_eq!(aw.insert(&box_pt, "minecraft:carrot", 1, true), None);
                     let replaced = aw.insert(&box_pt, "minecraft:carrot", 1, false);
                     assert!(
                         matches!(replaced, Some((ref k, n)) if k == "minecraft:bucket" && n <= bucket_limit && n >= 1),
                         "{replaced:?}"
+                    );
+                    // So `searchForDestination` picks it, and the delivery swaps the held stack.
+                    let arm_pos = [4, 64, 2];
+                    let mut machine = arm::Arm::new(false);
+                    machine.set_points(arm_pos, Vec::new(), vec![box_pt]);
+                    machine.held = Some(("minecraft:carrot".into(), 1));
+                    machine.phase = arm::Phase::SearchOutputs;
+                    machine.progress = 1.0;
+                    for _ in 0..12 {
+                        machine.tick(arm_pos, 256.0, &mut aw);
+                        if machine.phase == arm::Phase::MoveToOutput {
+                            break;
+                        }
+                    }
+                    assert_eq!(machine.phase, arm::Phase::MoveToOutput);
+                    assert_eq!(machine.target(), Some(&box_pt));
+                    for _ in 0..8 {
+                        machine.tick(arm_pos, 256.0, &mut aw);
+                    }
+                    assert!(
+                        matches!(machine.held, Some((ref k, _)) if k == "minecraft:bucket"),
+                        "{:?}",
+                        machine.held
                     );
                 });
             },
@@ -3029,21 +3040,12 @@ mod hardening_tests {
                     registrar.block_key("test:pot");
                     registrar.block_key("test:slicer");
                 });
-                let point = addon::InteractionPoint {
-                    can_create: |_, _| true,
-                    input: Some(addon::Input {
-                        slots: |_, _| 1,
-                        extract: |_, _, _, _| None,
-                    }),
-                    insert: |_, _, _| None,
-                };
+                let point = addon::InteractionPoint::new(|_, _| true, |_, _, _| None)
+                    .with_input(addon::Input::new(|_, _| 1, |_, _, _, _| None));
                 addon::register_point("test:pot", point).unwrap();
                 addon::register_point(
                     "test:slicer",
-                    addon::InteractionPoint {
-                        input: None,
-                        ..point
-                    },
+                    addon::InteractionPoint::new(point.can_create, point.insert),
                 )
                 .unwrap();
 

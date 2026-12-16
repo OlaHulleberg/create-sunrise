@@ -62,9 +62,12 @@ pub enum Kind {
     Composter,
     Jukebox,
     RespawnAnchor,
+    /// Another mod's point (`create::api::arms`). `top_face`: the claw approaches the block's top
+    /// face (`TopFaceArmInteractionPoint`) rather than its centre (`ArmInteractionPoint`).
     Addon {
         block: &'static str,
         deposit_only: bool,
+        top_face: bool,
     },
 }
 
@@ -162,7 +165,7 @@ impl Point {
             | Kind::CrushingWheels
             | Kind::Jukebox
             | Kind::RespawnAnchor
-            | Kind::Addon { .. } => (p + Vec3::new(0.5, 1.0, 0.5), Dir::Down),
+            | Kind::Addon { top_face: true, .. } => (p + Vec3::new(0.5, 1.0, 0.5), Dir::Down),
             // ComposterPoint.
             Kind::Composter => (p + Vec3::new(0.5, 13.0 / 16.0, 0.5), Dir::Down),
             // DepotPoint (depots, ejectors, saws) and BeltPoint.
@@ -184,9 +187,15 @@ impl Point {
                 Some(f) => (centre - normal(f) * 0.15, f.opposite()),
                 None => (centre, Dir::Up),
             },
-            Kind::Basin | Kind::BlazeBurner | Kind::Millstone | Kind::Packager | Kind::Campfire => {
-                (centre, Dir::Down)
-            }
+            // ArmInteractionPoint's own: the block's centre, pointing down.
+            Kind::Basin
+            | Kind::BlazeBurner
+            | Kind::Millstone
+            | Kind::Packager
+            | Kind::Campfire
+            | Kind::Addon {
+                top_face: false, ..
+            } => (centre, Dir::Down),
         }
     }
 }
@@ -1440,6 +1449,7 @@ mod tests {
         point.kind = Kind::Addon {
             block: "test:pot",
             deposit_only: false,
+            top_face: false,
         };
         assert!(point.select(&mut selected));
         assert!(!point.select(&mut selected));
@@ -1447,6 +1457,7 @@ mod tests {
         point.kind = Kind::Addon {
             block: "test:slicer",
             deposit_only: true,
+            top_face: true,
         };
         assert!(!point.select(&mut selected));
         assert!(!point.select(&mut selected));
@@ -1458,7 +1469,13 @@ mod tests {
             machine.polls(),
             "a full addon output may free up before pickup"
         );
-        assert_eq!(point.interaction().1, Dir::Down);
+        assert_eq!(point.interaction(), (Vec3::new(2.5, 1.0, 0.5), Dir::Down));
+        point.kind = Kind::Addon {
+            block: "test:pot",
+            deposit_only: false,
+            top_face: false,
+        };
+        assert_eq!(point.interaction(), (Vec3::new(2.5, 0.5, 0.5), Dir::Down));
         for (index, kind) in Kind::ALL.into_iter().enumerate() {
             assert_eq!(kind.index() as usize, index);
             assert_eq!(Kind::from_index(kind.index()), Some(kind));

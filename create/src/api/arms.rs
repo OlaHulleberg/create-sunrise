@@ -26,25 +26,82 @@ pub struct Point {
     pub pos: [i32; 3],
 }
 
-/// `getSlotCount` and `extract`: expose only the slots the arm may take from.
+/// `getSlotCount` and `extract`: expose only the slots the arm may take from. Built with
+/// [`Input::new`] and given to [`InteractionPoint::with_input`].
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct Input {
     pub slots: fn(&dyn ServerHost, Point) -> u16,
     /// Return at most `amount` items from the zero-based slot, or `None` for no transfer.
     pub extract: fn(Transfer<'_>, Point, u16, u8) -> Option<ItemStack>,
 }
 
-/// `ArmInteractionPointType` for one block. Callbacks run without a registry lock.
+impl Input {
+    /// An input of `slots` logical slots that `extract` takes from.
+    pub const fn new(
+        slots: fn(&dyn ServerHost, Point) -> u16,
+        extract: fn(Transfer<'_>, Point, u16, u8) -> Option<ItemStack>,
+    ) -> Self {
+        Self { slots, extract }
+    }
+}
+
+/// `ArmInteractionPointType` for one block. Callbacks run without a registry lock. Built with
+/// [`InteractionPoint::new`] and the `with_` methods.
+///
+/// ```
+/// use create::api::arms::{Input, InteractionPoint};
+/// // An output-only point the claw approaches from the top face.
+/// let point = InteractionPoint::new(|_, _| true, |_, _, stack| Some(stack)).with_top_face();
+/// assert!(point.input.is_none() && point.top_face);
+/// ```
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct InteractionPoint {
     /// `canCreatePoint`, called on both sides. Use only the state and its properties.
     pub can_create: fn(BlockState, &[(&str, &str)]) -> bool,
     /// `None` for a `DepositOnlyArmInteractionPoint`.
     pub input: Option<Input>,
-    /// `insert`: return the remainder, unchanged on refusal, `None` if all fit. Simulation
-    /// reports only the unaccepted portion. A commit may instead return a replacement stack
-    /// (for example a container item), which replaces what the arm holds.
+    /// `insert`: return the remainder, unchanged on refusal, `None` if all fit. On simulate,
+    /// a remainder of the same item reports the unaccepted portion, and a different item
+    /// counts as the whole stack accepted (`getDistributableAmount`). A commit may return a
+    /// replacement stack (for example a container item), which replaces what the arm holds.
     pub insert: fn(Transfer<'_>, Point, ItemStack) -> Option<ItemStack>,
+    /// Whether the claw approaches the block's top face (`TopFaceArmInteractionPoint`) rather
+    /// than its centre (`ArmInteractionPoint.getInteractionPositionVector`). Off by default.
+    pub top_face: bool,
+}
+
+impl InteractionPoint {
+    /// An output-only point (`DepositOnlyArmInteractionPoint`) for the states `can_create`
+    /// accepts, delivering through `insert`, with the claw aimed at the block's centre.
+    pub const fn new(
+        can_create: fn(BlockState, &[(&str, &str)]) -> bool,
+        insert: fn(Transfer<'_>, Point, ItemStack) -> Option<ItemStack>,
+    ) -> Self {
+        Self {
+            can_create,
+            input: None,
+            insert,
+            top_face: false,
+        }
+    }
+
+    /// Also an input, taking from `input`.
+    pub const fn with_input(self, input: Input) -> Self {
+        Self {
+            input: Some(input),
+            ..self
+        }
+    }
+
+    /// With the claw aimed at the centre of the block's top face (`TopFaceArmInteractionPoint`).
+    pub const fn with_top_face(self) -> Self {
+        Self {
+            top_face: true,
+            ..self
+        }
+    }
 }
 
 static POINTS: RwLock<Vec<(&'static str, InteractionPoint)>> = RwLock::new(Vec::new());
