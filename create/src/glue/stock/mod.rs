@@ -1044,7 +1044,7 @@ impl Subsystem for Stock {
         &SAVED_KEYS
     }
 
-    fn copied(&self, block: create_engine::Block) -> bool {
+    fn copied(&self, block: create_engine::Block, _was: &Compound, _now: &Compound) -> bool {
         ours(block)
     }
 

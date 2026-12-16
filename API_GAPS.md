@@ -293,8 +293,8 @@ API, and remove it once the API has it and the port uses it.
   mod's `block_entity_save_additional` adds (Dev `814d486`, seen on a dedicated server: a factory gauge placed by hand,
   whose `/data` shows its panels, was cloned without them). Every block entity field the port saves goes through that
   hook, so a copy of a block placed by hand can start empty, and one of a block placed with data or loaded from disk can
-  carry what it held then. Stock links, tickers, requesters and gauges keep the game's data up to date themselves
-  (`Subsystem::copied`), at the price of sending their clients each change. sunrise-org/sunrise#8339.
+  carry what it held then. Stock links, tickers, requesters, gauges and mechanical arms keep the game's data up to date
+  themselves (`Subsystem::copied`). sunrise-org/sunrise#8339.
 - **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
   the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
   depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision

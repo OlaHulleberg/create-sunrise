@@ -111,14 +111,7 @@ impl Subsystem for Arms {
             // Its points turned with it about where it was (`ArmBlockEntity.transform`).
             // A point whose offset leaves the world's coordinates is dropped.
             if let Some((was, mut a)) = arm_from_tag(c) {
-                let rebase = |points: &[Point]| -> Vec<Point> {
-                    points
-                        .iter()
-                        .filter_map(|pt| rebase_point(pt, was, pos, turn))
-                        .collect()
-                };
-                a.inputs = rebase(&a.inputs);
-                a.outputs = rebase(&a.outputs);
+                rebase(&mut a, was, pos, turn);
                 let dim = lv.dim;
                 with_world(|w| w.dims[dim].arms.read(pos, a));
             }
@@ -182,7 +175,16 @@ impl Subsystem for Arms {
         match block {
             Block::MechanicalArm => {
                 let saved = match tag.get(&ARM_STATE.into()) {
-                    Some(Tag::Compound(c)) => arm_from_tag(c).map(|(_, a)| a),
+                    Some(Tag::Compound(c)) => arm_from_tag(c).map(|(was, mut a)| {
+                        // `/clone` and structures keep the position it was saved at.
+                        rebase(
+                            &mut a,
+                            was,
+                            pos,
+                            create_engine::contraption::Transform::NONE,
+                        );
+                        a
+                    }),
                     _ => None,
                 };
                 let a = saved.unwrap_or_else(|| arm::Arm::new(false));
@@ -205,6 +207,23 @@ impl Subsystem for Arms {
             Block::WeightedEjector => &[EJECTOR_STATE],
             _ => &[],
         }
+    }
+
+    /// Not for its progress alone, which changes every tick it moves: a copy starts that move again.
+    fn copied(&self, block: create_engine::Block, was: &Compound, now: &Compound) -> bool {
+        let state = |fields: &Compound| {
+            let Some(Tag::Compound(c)) = fields.get(&ARM_STATE.into()) else {
+                return None;
+            };
+            let mut c = c.clone();
+            if let Some(Tag::IntArray(v)) = c.get_mut(&"v".into())
+                && let Some(progress) = v.get_mut(5)
+            {
+                *progress = 0;
+            }
+            Some(c)
+        };
+        block == Block::MechanicalArm && state(was) != state(now)
     }
 
     fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
@@ -616,6 +635,23 @@ impl arm::World for ArmWorld<'_, '_> {
     /// `checkForMusic`: a jukebox point with a record in it.
     fn playing(&mut self, p: &Point) -> bool {
         p.kind == Kind::Jukebox && property(self.lv, p.pos, "has_record").as_deref() == Some("true")
+    }
+
+    /// A stack on the segment the belt is carrying, not one held or queued there.
+    fn passing(&mut self, p: &Point) -> bool {
+        if p.kind != Kind::Belt {
+            return false;
+        }
+        let dim = self.lv.dim;
+        belt_segment(self.lv, p.pos).is_some_and(|(c, index, _)| {
+            with_world(|w| {
+                let b = w.dims[dim].belts.get(&c)?;
+                let s = b.items.stack_at(index)?;
+                Some(!s.stalled && !s.locked && !s.at_funnel && w.speed(dim, c)? != 0.0)
+            })
+            .flatten()
+                == Some(true)
+        })
     }
 
     fn slots(&mut self, p: &Point) -> usize {
@@ -1902,6 +1938,21 @@ fn sync_arms(host: &mut dyn ServerHost, player: PlayerRef) {
     let ejectors: Vec<[i32; 3]> =
         with_world(|w| w.dims[dim].ejectors.keys().copied().collect()).unwrap_or_default();
     send_ejectors(&mut lv, &[player], &ejectors);
+}
+
+/// The points of the arm `a` saved at `was` as they are for it at `pos`.
+fn rebase(
+    a: &mut arm::Arm,
+    was: [i32; 3],
+    pos: [i32; 3],
+    turn: create_engine::contraption::Transform,
+) {
+    for points in [&mut a.inputs, &mut a.outputs] {
+        *points = points
+            .iter()
+            .filter_map(|pt| rebase_point(pt, was, pos, turn))
+            .collect();
+    }
 }
 
 /// A carried arm's point `pt` rebased from the arm's old place `was` to its new one `pos`, its
@@ -3448,6 +3499,85 @@ mod hardening_tests {
         assert!(rebase_point(&point([2, 0, 0]), [0; 3], [i32::MAX, 0, 0], none).is_none());
         assert!(rebase_point(&point([-2, 0, 0]), [0; 3], [i32::MIN, 0, 0], none).is_none());
         assert!(rebase_point(&point([1, 0, 0]), [0; 3], [i32::MAX - 1, 0, 0], none).is_some());
+    }
+
+    #[test]
+    fn an_arm_loaded_from_another_ones_data_works_on_the_points_beside_it() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::an_arm_loaded_from_another_ones_data_works_on_the_points_beside_it",
+            || {
+                let (mut server, world) = TestServer::with_extra_states(&[], &[], |_| ());
+                crate::glue::world::with_test_world(world, || {
+                    let pot = addon::InteractionPoint::new(|_, _| true, |_, _, _| None);
+                    addon::register_point("test:pot", pot).unwrap();
+                    let pot = |pos| Point {
+                        kind: addon_kind(("test:pot", pot)),
+                        ..point(pos)
+                    };
+                    let (was, copy) = ([0, 64, 0], [20, 70, -5]);
+                    let mut saved = arm::Arm::new(false);
+                    saved.inputs.push(point([2, 64, 0]));
+                    saved.outputs.push(pot([-2, 64, 1]));
+                    let tag = arm_to_tag(was, &saved);
+                    let data = Compound::from([(ARM_STATE.into(), Tag::Compound(tag))]);
+                    for (pos, input, output) in [
+                        (was, [2, 64, 0], [-2, 64, 1]),
+                        (copy, [22, 70, -5], [18, 70, -4]),
+                    ] {
+                        with_world(|w| w.dims[0].arms.placed(pos, false));
+                        Arms.load_entity(&mut server.level(), pos, Block::MechanicalArm, &data);
+                        let a = with_world(|w| w.dims[0].arms.arms[&pos].clone()).unwrap();
+                        assert_eq!(
+                            (a.inputs, a.outputs),
+                            (vec![point(input)], vec![pot(output)])
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_game_s_own_data_of_a_placed_arm_follows_its_points_and_stack() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::the_game_s_own_data_of_a_placed_arm_follows_its_points_and_stack",
+            || {
+                let name = "create:mechanical_arm[ceiling=false]";
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [4, 64, 4];
+                    server.place(pos, name);
+                    server.set_entity_kind(pos, kind().unwrap());
+                    server.entity_data.insert(pos, Compound::new());
+                    with_world(|w| w.dims[0].arms.placed(pos, false));
+                    for held in [None, Some(("minecraft:iron_ingot".to_owned(), 3))] {
+                        with_world(|w| {
+                            let a = w.dims[0].arms.arms.get_mut(&pos).unwrap();
+                            a.inputs = vec![point([6, 64, 4])];
+                            a.held = held.clone();
+                        });
+                        crate::glue::entity_data::save(&mut server.level(), [0, 0]);
+                        let Some(Tag::Compound(saved)) =
+                            server.entity_data[&pos].get(&ARM_STATE.into())
+                        else {
+                            panic!("no arm state");
+                        };
+                        let (_, a) = arm_from_tag(saved).unwrap();
+                        assert_eq!((a.inputs, a.held), (vec![point([6, 64, 4])], held));
+                    }
+                    let kept = server.entity_data[&pos].clone();
+                    with_world(|w| w.dims[0].arms.arms.get_mut(&pos).unwrap().progress = 0.5);
+                    crate::glue::entity_data::save(&mut server.level(), [0, 0]);
+                    assert_eq!(kept, server.entity_data[&pos], "its progress alone");
+                });
+            },
+        );
     }
 
     #[test]

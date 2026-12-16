@@ -1768,6 +1768,7 @@ impl CreateWorld {
             // Placed, loaded or changed (powered): it may take from the inventory above it, and
             // a stack it holds (a powered smart chute's, kept in the middle) moves on.
             d.chute_pulls.wake(pos);
+            d.arms.touched(pos);
             // `read`: a loading chute's stack goes on from its saved `ItemPosition`.
             let saved = d.chute_saved.remove(&pos);
             d.chutes.entry(pos).or_insert(saved.unwrap_or(0.5));
@@ -17404,6 +17405,40 @@ mod tests {
         w.block_changed(0, pending_ejector, 0, CARRIED_EJECTOR);
         assert_eq!(w.dims[0].arms.arms[&pending_arm].held, arm.held);
         assert_eq!(w.dims[0].ejectors[&pending_ejector].max_stack, 3);
+    }
+
+    /// An arm whose point loads after it, its chunk later than the arm's, looks at it then.
+    #[test]
+    fn a_depot_ejector_or_chute_placed_later_wakes_its_arm() {
+        let names: [(&str, &[(&str, &str)]); 4] = [
+            ("create:mechanical_arm", &[]),
+            ("create:weighted_ejector", &[("facing", "north")]),
+            ("create:depot", &[]),
+            ("create:chute", &[("facing", "down"), ("shape", "normal")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (pos, target) = ([1, 8, 1], [17, 8, 1]);
+        let mut arm = crate::arm::Arm::new(false);
+        arm.inputs.push(crate::arm::Point {
+            pos: target,
+            kind: crate::arm::Kind::Depot,
+            facing: None,
+        });
+        w.block_changed(0, pos, 0, 10);
+        w.dims[0].arms.read(pos, arm);
+        for state in [11, 12, 13] {
+            w.dims[0].arms.running.clear();
+            w.dims[0].arms.arms.get_mut(&pos).unwrap().idle = true;
+            w.block_changed(0, target, 0, state);
+            for p in w.take_depot_changes(0) {
+                w.dims[0].arms.touched(p);
+            }
+            assert_eq!(w.dims[0].arms.running, [pos], "{state}");
+            w.block_changed(0, target, state, 0);
+        }
     }
 
     #[test]

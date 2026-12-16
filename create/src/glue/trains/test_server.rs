@@ -2104,6 +2104,15 @@ impl BlockEntitiesBackendMut for TestServer {
         Ok(true)
     }
 
+    /// No client follows the fake level, so it is the merge alone.
+    fn block_entity_merge_data_quiet(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.block_entity_merge_data(entity, data)
+    }
+
     /// No block entity of the fake level waits for a loot table.
     fn block_entity_unpack_loot_table(
         &mut self,

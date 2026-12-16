@@ -1066,6 +1066,11 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             if ticked.changed {
                 w.dims[dim].belt_changes.push(c);
+            } else {
+                for &i in &ticked.passed {
+                    let at = belt::position_for_offset(c, &seg, length, i);
+                    w.dims[dim].arms.touched(at);
+                }
             }
             broken
         }) == Some(true);

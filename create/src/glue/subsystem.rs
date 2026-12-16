@@ -235,9 +235,10 @@ pub trait Subsystem: Sync {
         &[]
     }
 
-    /// Whether what `block` saves is also kept in the game's own data of its block entity, which is
-    /// all `/clone` copies (it asks no `saveAdditional`). Each change is sent to its clients.
-    fn copied(&self, _block: create_engine::Block) -> bool {
+    /// Whether what `block` saves, `now` and no longer `was`, is also kept in the game's own data of
+    /// its block entity, which is all `/clone` copies (it asks no `saveAdditional`). Clients aren't
+    /// sent it: what they show goes through [`synced_keys`](Self::synced_keys).
+    fn copied(&self, _block: create_engine::Block, _was: &Compound, _now: &Compound) -> bool {
         false
     }
 
