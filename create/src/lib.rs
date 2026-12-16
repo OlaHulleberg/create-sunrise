@@ -672,6 +672,17 @@ impl Hooks for Create {
         Flow::Continue
     }
 
+    fn teleport_command(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::TeleportCommandEvent<'_>,
+    ) -> Flow {
+        if !event.cancelled {
+            glue::contraptions::contacts::teleporting(host, event.entity);
+        }
+        Flow::Continue
+    }
+
     fn living_fall(
         &self,
         context: &dyn crate::platform::LoopContext,

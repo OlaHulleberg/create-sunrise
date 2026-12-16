@@ -38,7 +38,10 @@ API, and remove it once the API has it and the port uses it.
   `player_toggle_flight` only a client's own flight, and `PlayerRef::may_fly` is the ability, not the server's setting.
   A player on a moving structure floats to the server as well. They are not kicked, because a dedicated server puts a
   small collider in the structure under their feet (`contraptions/footing.rs`), also where their client sees the
-  structure up to half a second late; Create zeroes `aboveGroundTickCount`
+  structure up to half a second late and, once they ride it, for 2 seconds in which it hears nothing of them, or 10 if
+  they hang in the air where it left them. The server counts on from the last move it took, so a footing that wasn't in
+  reach of that one is no help: a connection that is dead for over 4 seconds from just after a slope still gets its
+  player kicked. Nor does it reach far ahead where another player stands lower in that line, as it would stop them. Create zeroes `aboveGroundTickCount`
   ([`ContraptionCollider.java:117`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/ContraptionCollider.java#L117)).
   Someone riding a horse that stands on a moving structure is kicked after 4 seconds ("kicked for floating a vehicle
   too long"), as a collider under the vehicle doesn't stop that count, and someone in a boat on a train. A boat on a
@@ -46,6 +49,16 @@ API, and remove it once the API has it and the port uses it.
   `aboveGroundVehicleTickCount` with the player's motion packet
   ([`ClientMotionPacket.java:36`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/sync/ClientMotionPacket.java#L36)).
   sunrise-org/sunrise#5073.
+- **Taking a player's moves on a structure for what they are** (`ServerGamePacketListenerImpl`'s "moved too quickly"
+  check): after a connection stalls for over half a second, a train's passenger on foot has gone further than a server
+  takes in one tick. It refuses the moves and puts the player back where it last had them, off the train. Nothing tells
+  of the refusal and nothing allows more. So the client notes the places it told the server of, knows by one of them
+  that it was put back, and goes to the train again in hops of under 5 blocks a tick (`contact::Trail`). If it isn't there
+  after 40 ticks it stays where the server has it, off the train. The server only adds a line to its log. Nor can the
+  client tell a put-back from a teleport to one of those places: the server tells it of a `/tp` beforehand
+  (`teleport_command`), but another mod's `teleport_to` onto the rider's own way of the last 5 seconds is taken for a
+  put-back. The server carrying its copy of the player along, or an event before the check with the allowance to set,
+  would close this. sunrise-org/sunrise#5073.
 - **Moving a vehicle on the server without its velocity going back to the player who steers it**: the server takes the
   velocity of a ridden boat or mount from its client's moves, measured from where a structure has carried it to by then,
   and sends it to that client, which takes it up. On a moving structure that is the fall the client had just stopped, and
@@ -115,8 +128,9 @@ API, and remove it once the API has it and the port uses it.
   `minecraft:boat` and a vanilla chest boat or the chest raft by type name, and counts one seat for those and two for
   the rest. Carts it knows through `ServerHost::minecart`, but `MinecartRef::kind` names only vanilla's seven, so it
   boards only a vanilla `Minecart`. At Dev `814d486` no `EntityRef` read says whether an entity is an `AbstractBoat`
-  or an `AbstractChestBoat`, what its `getMaxPassengers` is, whether a cart `isRideable`, or what its `isPushable`
-  answers. So a modded boat or other pushable entity is skipped safely: the package neither pushes it nor boards it,
+  or an `AbstractChestBoat` (`#minecraft:boat` lacks the chest boats; a moving structure tells its boats in the same
+  way), what its `getMaxPassengers` is, whether a cart `isRideable`, or what its `isPushable` answers. So a modded
+  boat or other pushable entity is skipped safely: the package neither pushes it nor boards it,
   and a modded cart is pushed but never takes it in. `declare_general_entity` takes pickable, fire immunity and piston
   reaction but no pushable flag. Create uses: vanilla
   `LivingEntity.pushEntities`

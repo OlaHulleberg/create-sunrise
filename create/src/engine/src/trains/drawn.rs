@@ -67,12 +67,65 @@ const APPROACH_TICKS: f64 = 3.0;
 /// `CarriageSyncData.getDistanceTo`: one further off than this is put where the message has it.
 const FARTHEST: f64 = 32.0;
 
-/// The ticks since message `tick` for a client that was `elapsed` ticks past message `last`: its
-/// own clock runs on, within a tick of the server's, so that a message that comes early or late
-/// moves nothing.
-pub fn elapsed_since(tick: u32, last: u32, elapsed: f64) -> f64 {
-    let between = tick.wrapping_sub(last).cast_signed();
-    (elapsed - f64::from(between)).clamp(-1.0, 1.0)
+/// The ticks a client has a train run on past its last message.
+///
+/// Its own clock keeps the time: a message that a slow connection or a busy server holds up moves
+/// nothing, however late it comes, and those behind it find the train where they have it. Only a
+/// message from ahead of the clock sets it on, and one that stays behind slows it down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clock {
+    /// The server's tick of the last message.
+    tick: u32,
+    elapsed: f64,
+    /// How late the last message of this tick came, and those of the last two ticks with any.
+    heard: Option<f64>,
+    late: [f64; 2],
+}
+
+/// How far from the clock a message may come and leave it alone.
+const NEAR: f64 = 1.0;
+
+/// How late a message may come, past which the train is where the message has it.
+const LATEST: f64 = 40.0;
+
+impl Clock {
+    pub fn new(tick: u32) -> Clock {
+        Clock {
+            tick,
+            elapsed: 0.0,
+            heard: None,
+            late: [0.0; 2],
+        }
+    }
+
+    pub fn elapsed(&self) -> f64 {
+        self.elapsed
+    }
+
+    /// A message of the server's tick `tick` came. A train that stood until then (not `moving`) has
+    /// no time to keep: the server may have lost ticks since.
+    pub fn hear(&mut self, tick: u32, moving: bool) {
+        let between = tick.wrapping_sub(self.tick).cast_signed();
+        let late = self.elapsed - f64::from(between);
+        self.elapsed = if moving && late <= LATEST {
+            late.max(-NEAR)
+        } else {
+            late.clamp(-NEAR, NEAR)
+        };
+        self.tick = tick;
+        self.heard = Some(self.elapsed);
+    }
+
+    /// A client tick. One whose messages come late runs slower, never backwards, until they don't.
+    pub fn tick(&mut self) {
+        if let Some(late) = self.heard.take() {
+            self.late = [self.late[1], late];
+        }
+        let [a, b] = self.late;
+        let slower = ((a.min(b) - NEAR) / 16.0).clamp(0.0, 0.5);
+        self.elapsed += 1.0 - slower;
+        self.late = [a - slower, b - slower];
+    }
 }
 
 /// A carriage or a bogey, at the client's last tick and the one before.
@@ -180,7 +233,7 @@ mod tests {
         assert!(r.navigate(i, &[to]));
         let pose = |m: &Motion| m.cars[0].unwrap().pose;
         let first = r.trains[i].motion(&r.net, 0, false, 0);
-        let (mut drawn, mut told, mut elapsed) = (Drawn::new(pose(&first), 0.0), 0, 0.0);
+        let (mut drawn, mut clock) = (Drawn::new(pose(&first), 0.0), Clock::new(0));
         let (mut events, mut out) = (Vec::new(), Vec::new());
         for tick in 1.. {
             events.clear();
@@ -191,17 +244,16 @@ mod tests {
             if events.iter().any(|e| t.due(&r.net, tick, e)) {
                 let m = t.motion(&r.net, tick, false, 0);
                 t.sent(tick, &m);
-                elapsed = elapsed_since(m.tick, told, elapsed);
-                told = m.tick;
-                drawn.correct(pose(&m), elapsed);
+                clock.hear(m.tick, drawn.per_tick() != [0.0; 3]);
+                drawn.correct(pose(&m), clock.elapsed());
             }
             let server = Stance {
                 at: pivot,
                 yaw,
                 pitch,
             };
-            elapsed += 1.0;
-            drawn.tick(elapsed);
+            clock.tick();
+            drawn.tick(clock.elapsed());
             out.push((server, drawn.at(1.0)));
             if t.train.at_station.is_some() && tick > 100 {
                 break;
@@ -263,23 +315,69 @@ mod tests {
         }
     }
 
+    /// The steps a client draws of a train that runs east by a block a tick, told of it every
+    /// [`MOTION_UPDATE_TICKS`], in client ticks `0..ticks`. `heard` is the client tick a message of a server tick comes.
+    fn drawn_steps(ticks: u32, heard: impl Fn(u32) -> u32) -> Vec<f64> {
+        let (mut d, mut clock) = (Drawn::new(east(0.0), 0.0), Clock::new(0));
+        (0..ticks)
+            .map(|client| {
+                let every = MOTION_UPDATE_TICKS as u32;
+                let sent = (every..=ticks).step_by(every as usize);
+                for sent in sent.filter(|s| heard(*s) == client) {
+                    clock.hear(sent, true);
+                    d.correct(east(f64::from(sent)), clock.elapsed());
+                }
+                let before = d.at(1.0).at[0];
+                clock.tick();
+                d.tick(clock.elapsed());
+                assert_eq!(d.at(0.0).at[0], before);
+                d.at(1.0).at[0] - before
+            })
+            .collect()
+    }
+
+    fn steady(steps: &[f64]) -> bool {
+        steps.iter().all(|s| (s - 1.0).abs() < 1.0e-9)
+    }
+
     #[test]
-    fn a_message_that_comes_a_tick_late_moves_nothing() {
-        let (mut d, mut elapsed, mut tick) = (Drawn::new(east(0.0), 0.0), 0.0, 0);
-        for client in 1..20_u32 {
-            let late = client % 5 == 0;
-            if !late {
-                elapsed = elapsed_since(client, tick, elapsed);
-                tick = client;
-                d.correct(east(f64::from(client)), elapsed);
-            }
-            let before = d.at(1.0).at[0];
-            elapsed += 1.0;
-            d.tick(elapsed);
-            assert!((d.at(1.0).at[0] - before - 1.0).abs() < 1.0e-9, "{client}");
-            assert_eq!(d.at(0.0).at[0], before);
+    fn messages_held_up_and_then_come_at_once_move_nothing() {
+        assert!(steady(&drawn_steps(60, |sent| sent + sent / 3 % 2)));
+        for held in 2..30 {
+            let steps = drawn_steps(120, |sent| {
+                if (40..40 + held).contains(&sent) {
+                    40 + held
+                } else {
+                    sent
+                }
+            });
+            assert!(steady(&steps), "{held}: {steps:?}");
         }
-        assert_eq!(elapsed_since(100, 2, 5.0), -1.0);
+    }
+
+    #[test]
+    fn a_train_whose_messages_stay_late_falls_back_to_them_and_never_runs_backwards() {
+        let steps = drawn_steps(400, |sent| if sent < 40 { sent } else { sent + 20 });
+        assert!(steps.iter().all(|s| (0.49..1.01).contains(s)), "{steps:?}");
+        let behind: f64 = steps.iter().map(|s| 1.0 - s).sum();
+        assert!((behind - 19.0).abs() < 0.2, "{behind}");
+    }
+
+    #[test]
+    fn a_clock_is_set_on_by_a_message_from_ahead_and_back_only_when_it_is_no_use() {
+        let mut c = Clock::new(2);
+        c.hear(100, true);
+        assert_eq!(c.elapsed(), -1.0);
+        let mut c = Clock::new(0);
+        (0..30).for_each(|_| c.tick());
+        let (mut stood, mut lost) = (c, c);
+        c.hear(2, true);
+        assert_eq!(c.elapsed(), 28.0);
+        stood.hear(2, false);
+        assert_eq!(stood.elapsed(), 1.0);
+        (0..30).for_each(|_| lost.tick());
+        lost.hear(2, true);
+        assert_eq!(lost.elapsed(), 1.0);
     }
 
     #[test]

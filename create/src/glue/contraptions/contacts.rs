@@ -88,11 +88,17 @@ type Keys = Option<(
     AttachmentKey<Option<Arc<Shape>>>,
     AttachmentKey<Option<[f32; 4]>>,
     AttachmentKey<Carriers>,
+    AttachmentKey<Boats>,
 )>;
 
 /// A level's carriers, by entity id, with what clients draw their structures by.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carriers(Vec<(u32, Source)>);
+
+/// The boats on a carrier's structure nobody steers, by entity id, with where they lie on it. A
+/// client has a boat only where its server last told, which on a train is blocks behind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Boats(Vec<(u32, [f64; 3])>);
 
 static KEYS: RwLock<Keys> = RwLock::new(None);
 
@@ -106,6 +112,34 @@ const TURN_SYNC: AttachmentSyncCodec<Option<[f32; 4]>> =
     AttachmentSyncCodec::new(encode_turn, decode_turn);
 const CARRIERS_SYNC: AttachmentSyncCodec<Carriers> =
     AttachmentSyncCodec::new(encode_carriers, decode_carriers);
+
+const BOATS_SYNC: AttachmentSyncCodec<Boats> = AttachmentSyncCodec::new(encode_boats, decode_boats);
+
+fn encode_boats(
+    boats: &Boats,
+    _: &CodecContext,
+    _: bool,
+) -> Result<Option<Compound>, AttachmentError> {
+    let ids = boats.0.iter().map(|(id, _)| id.cast_signed()).collect();
+    let places = doubles(boats.0.iter().flat_map(|(_, place)| *place));
+    Ok(Some(Compound::from([
+        ("Ids".into(), Tag::IntArray(ids)),
+        ("Places".into(), places),
+    ])))
+}
+
+fn decode_boats(c: &Compound, _: &CodecContext) -> Result<Boats, AttachmentError> {
+    let places = read_doubles(c, "Places")?;
+    match c.get(&"Ids".into()) {
+        Some(Tag::IntArray(ids)) if places.len() == 3 * ids.len() => Ok(Boats(
+            ids.iter()
+                .map(|id| id.cast_unsigned())
+                .zip(places.as_chunks::<3>().0.iter().copied())
+                .collect(),
+        )),
+        _ => Err(AttachmentError::Decode),
+    }
+}
 
 fn encode_carriers(
     ids: &Carriers,
@@ -305,13 +339,16 @@ pub(super) fn register(r: &mut dyn Registrar) {
         AttachmentDescriptor::new("create:contraption_carriers", Carriers::default)
             .sync(CARRIERS_SYNC),
     );
-    match (shape, turn, carriers) {
-        (Ok(shape), Ok(turn), Ok(carriers)) => {
+    let boats = r.register_attachment_type(
+        AttachmentDescriptor::new("create:contraption_boats", Boats::default).sync(BOATS_SYNC),
+    );
+    match (shape, turn, carriers, boats) {
+        (Ok(shape), Ok(turn), Ok(carriers), Ok(boats)) => {
             if let Ok(mut slot) = KEYS.write() {
-                *slot = Some((shape, turn, carriers));
+                *slot = Some((shape, turn, carriers, boats));
             }
         }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
             crate::create_log!("[create] declaring the contraption contact attachments: {e:?}")
         }
     }
@@ -358,7 +395,7 @@ pub fn looks(
 
 /// The carrier's structure changed its blocks or its boxes moved in its frame.
 pub fn set_shape(host: &mut dyn ServerHost, carrier: EntityRef, shape: Arc<Shape>) {
-    if let Some((key, _, _)) = keys() {
+    if let Some((key, ..)) = keys() {
         let holder = Holder::Entity(carrier.id());
         let _ = key.set(&mut *host, holder, Some(shape));
         let _ = key.sync_data(host, holder);
@@ -367,7 +404,7 @@ pub fn set_shape(host: &mut dyn ServerHost, carrier: EntityRef, shape: Arc<Shape
 
 /// The carrier's boxes turned to `rotation`.
 pub fn set_turn(host: &mut dyn ServerHost, carrier: EntityRef, rotation: [f32; 4]) {
-    if let Some((_, key, _)) = keys() {
+    if let Some((_, key, ..)) = keys() {
         let holder = Holder::Entity(carrier.id());
         let _ = key.set(&mut *host, holder, Some(rotation));
         let _ = key.sync_data(host, holder);
@@ -376,12 +413,52 @@ pub fn set_turn(host: &mut dyn ServerHost, carrier: EntityRef, rotation: [f32; 4
 
 /// A carrier that is not a stand-in stopped carrying a structure.
 pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
-    if let Some((shape, turn, _)) = keys() {
+    if let Some((shape, turn, _, boats)) = keys() {
         let holder = Holder::Entity(carrier.id());
         let _ = shape.remove(&mut *host, holder);
         let _ = turn.remove(&mut *host, holder);
         let _ = shape.sync_data(host, holder);
         let _ = turn.sync_data(host, holder);
+        let _ = boats.remove(&mut *host, holder);
+    }
+}
+
+/// Tells clients where the boats of `on` lie on the structure `s` of `carrier`.
+fn set_boats(
+    host: &mut dyn ServerHost,
+    carrier: EntityRef,
+    s: &Structure<'_>,
+    on: &Touching,
+    kinds: &Kinds,
+) {
+    let Some((.., key)) = keys() else {
+        return;
+    };
+    let holder = Holder::Entity(carrier.id());
+    let last = key
+        .get_existing(&mut *host, holder, |v| v.cloned())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut boats = Boats(
+        on.keys()
+            .filter_map(|id| {
+                let e = host.entity(*id)?;
+                let boat = e.kind(&*host).is_some_and(|k| kinds.boats.contains(&k));
+                let rider = e.controlling_passenger(&*host);
+                let steered = rider.is_some_and(|l| l.entity().kind(&*host) == kinds.player);
+                if !boat || steered {
+                    return None;
+                }
+                let before = last.0.iter().find(|(b, _)| b == id).map(|(_, at)| *at);
+                let now = s.place_of(e.position(&*host)?);
+                Some((*id, contact::lies_at(before, now)))
+            })
+            .collect(),
+    );
+    boats.0.sort_unstable_by_key(|(id, _)| *id);
+    if boats != last {
+        let _ = key.set(&mut *host, holder, boats);
     }
 }
 
@@ -393,7 +470,7 @@ pub fn publish_carriers(lv: &mut ServerLevel<'_>, mut ids: Vec<(u32, Source)>) {
     if PUBLISHED.with_borrow(|p| p.get(&dim) == Some(&ids)) {
         return;
     }
-    if let Some((_, _, key)) = keys() {
+    if let Some((_, _, key, _)) = keys() {
         let _ = key.set(&mut *lv.host, Holder::Level, Carriers(ids.clone()));
         let _ = key.sync_data(&mut *lv.host, Holder::Level);
     }
@@ -423,6 +500,13 @@ thread_local! {
     /// The client's: its player's vehicle near a structure, and the velocity it had after the last
     /// tick.
     static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
+    /// The client's: its player's way on the structures that carried them.
+    static TRAIL: RefCell<contact::Trail> = RefCell::default();
+    /// The client's: the boats on structures nobody steers, and where the last tick put them.
+    static BOATS: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The client's: where its player is and their velocity, while they take a tick on the way there.
+    /// What they run into on the way is not theirs to feel.
+    static ONWARD: Cell<Option<([f64; 3], [f64; 3])>> = const { Cell::new(None) };
     /// The server's: the bodies touching each level's structures, or about to land on them,
     /// whose next fall is not counted (Create zeroes `fallDistance` on each tick of contact).
     static SAFE: RefCell<HashMap<usize, HashSet<u32>>> = RefCell::new(HashMap::new());
@@ -464,6 +548,9 @@ fn section(at: [f64; 3]) -> [f64; 3] {
     at.map(|v| (v / 16.0).floor())
 }
 
+/// The server to a client: a command teleports its player.
+pub const TELEPORT: &str = "create:contraption_teleport";
+
 /// How many ticks a body still counts as on a structure it left.
 const COLLIDING: u8 = 3;
 
@@ -492,6 +579,7 @@ struct Kinds {
     item: Option<EntityTypeKey>,
     seat: Option<EntityTypeKey>,
     minecarts: HashSet<EntityTypeKey>,
+    boats: HashSet<EntityTypeKey>,
     /// `#minecraft:impact_projectiles` and `PROJECTILES`: the projectiles a client can't narrow.
     projectiles: HashSet<EntityTypeKey>,
 }
@@ -522,6 +610,9 @@ fn kinds(host: &dyn Host) -> Rc<Kinds> {
         }
         if name.ends_with("minecart") {
             k.minecarts.insert(key);
+        }
+        if crate::glue::packages::entity::boat_type(host, &name).is_some() {
+            k.boats.insert(key);
         }
         if PROJECTILES.contains(&name.as_str())
             || host.entity_type_in_tag(&name, "minecraft:impact_projectiles")
@@ -843,16 +934,16 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
             }
             // Its client moves a player. The server keeps a velocity of its own for them, which
             // gravity goes on adding to and which it sends them when they are hurt, as by the
-            // fall that brought them here (`ClientMotionPacket` sets it).
+            // fall that brought them here (`ClientMotionPacket` sets it). What the host tells of is
+            // the move their client last reported.
             if kind.is_some() && kind == kinds.player {
                 let bounds = e.bounding_box(&*lv.host);
                 if bounds.is_some_and(|[a, b]| s.carries([a[0], a[1], a[2], b[0], b[1], b[2]])) {
                     on.insert(e.id(), 0);
-                    let rise = p.at[1] - p.before.0[1];
-                    if let Some([x, y, z]) = e.delta_movement(&*lv.host)
-                        && y < rise
+                    if let Some(at) = e.position(&*lv.host)
+                        && let Some(went) = e.delta_movement(&*lv.host)
                     {
-                        let _ = e.set_delta_movement(&mut *lv.host, [x, rise, z]);
+                        let _ = e.set_delta_movement(&mut *lv.host, s.rider_velocity(at, went[1]));
                     }
                 }
                 continue;
@@ -905,6 +996,9 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
                 );
             }
         }
+        if p.held.is_none() {
+            set_boats(&mut *lv.host, p.carrier, &s, &on, &kinds);
+        }
         riding.insert(p.carrier.id(), on);
     }
     astray.retain(|id, a| {
@@ -925,9 +1019,24 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     forget_moves(false);
 }
 
-/// Before a client's tick: near a structure the vehicle its player steers goes on as the last tick
+/// Before a client's tick: the boats on structures stay where the last tick put them, and near a
+/// structure the vehicle its player steers goes on as the last tick
 /// left it, whatever velocity the server told of since.
 pub fn client_tick_begins(host: &mut dyn ClientHost) {
+    for (id, at) in BOATS.take() {
+        if let Some(e) = host.entity(id) {
+            let _ = e.interpolate_to(&mut *host, at, None);
+        }
+    }
+    if let Some(me) = host.local_player().map(|p| p.entity())
+        && let Some(at) = me.position(&*host)
+        && let Some([hop, left]) = TRAIL.with_borrow_mut(|t| t.resumes(at))
+    {
+        let _ = me.set_pos(&mut *host, hop);
+        if hop != left {
+            ONWARD.set(Some((left, me.delta_movement(&*host).unwrap_or_default())));
+        }
+    }
     let Some((id, left)) = LEFT.get() else {
         return;
     };
@@ -961,11 +1070,19 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     };
     let me = player.entity();
     let spectating = player.is_spectator(&*host) == Some(true);
-    let (Some(level), Some(feet)) = (player.level(&*host), me.position(&*host)) else {
+    let (Some(level), Some(told)) = (player.level(&*host), me.position(&*host)) else {
         forget_moves(true);
         return;
     };
-    let Some((shape_key, turn_key, carriers_key)) = keys() else {
+    let onward = ONWARD.take();
+    let feet = onward.map_or(told, |(at, _)| at);
+    if let Some((at, velocity)) = onward {
+        let _ = me.set_pos(&mut *host, at);
+        // Their fall is: it presses them to the floor.
+        let falls = me.delta_movement(&*host).map_or(velocity[1], |v| v[1]);
+        let _ = me.set_delta_movement(&mut *host, [velocity[0], falls, velocity[2]]);
+    }
+    let Some((shape_key, turn_key, carriers_key, boats_key)) = keys() else {
         return;
     };
     let ids = carriers_key
@@ -996,6 +1113,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
     let mut stood = STOOD.take();
     let mut seen = HashMap::new();
+    let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
     for (carrier, source) in near {
         let holder = Holder::Entity(carrier.id());
         let Ok(Some(shape)) = shape_key.get_existing(&mut *host, holder, |v| v.cloned().flatten())
@@ -1046,6 +1164,18 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let translating = matches!(source, Source::Anchor(..))
             && rotation == level_turn
             && before.1 == level_turn;
+        let boats = boats_key
+            .get_existing(&mut *host, holder, |v| v.cloned())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        for (id, place) in &boats.0 {
+            if let Some(e) = host.entity(*id).filter(|e| *e != own) {
+                let at = s.point_at(*place);
+                let _ = e.set_pos(&mut *host, at);
+                BOATS.with_borrow_mut(|b| b.push((*id, at)));
+            }
+        }
         let mut skip_me = false;
         for e in around(&*host, level, &p, &kinds, &projectile) {
             kick_up(host, level, &shape, &s, e);
@@ -1054,6 +1184,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             if (kind.is_some() && kind == kinds.player && !mine)
                 || (mine && (skip_me || spectating))
                 || e.is_alive(&*host) != Some(true)
+                || (e != own && boats.0.iter().any(|(id, _)| *id == e.id()))
             {
                 continue;
             }
@@ -1081,6 +1212,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                         left: (at, turn.map(f64::from)),
                         touching: touching.get(&e.id()) == Some(&1),
                         height: height.filter(|_| mine),
+                        taken: taken.get(&e.id()).copied().unwrap_or_default(),
                     }
                 });
                 let carried = contact::carry(&s, &mut b, &mut on, &mut |bounds, delta| {
@@ -1096,6 +1228,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                     continue;
                 };
                 write(&mut *host, e, from, &b, &r);
+                let taken = taken.entry(e.id()).or_default();
+                (0..3).for_each(|i| taken[i] += r.position[i] - from[i]);
                 if r.surface {
                     touching.insert(e.id(), 0);
                 }
@@ -1122,6 +1256,11 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             },
         );
     }
+    let carried = vehicle.is_none()
+        && !spectating
+        && seen.values().any(|s| s.touching.get(&me.id()) == Some(&0));
+    let left = me.position(&*host).unwrap_or(feet);
+    TRAIL.with_borrow_mut(|t| t.went(told, left, carried));
     STOOD.set(seen);
     forget_moves(true);
 }
@@ -1182,12 +1321,29 @@ fn next_float() -> f32 {
 /// How far from the client's player carriers are looked for, in blocks.
 const SEARCH: f64 = 96.0;
 
+/// Tells a player's client of a command's teleport, ahead of it: to the client it looks like being
+/// put back.
+pub fn teleporting(host: &mut dyn ServerHost, entity: u32) {
+    let players = host.players().server_players();
+    if let Some(player) = players.into_iter().find(|p| p.entity().id() == entity) {
+        crate::glue::net::send_to_player(host, player, TELEPORT, &[]);
+    }
+}
+
+/// The client's player is about to be teleported.
+pub fn teleported() {
+    TRAIL.take();
+}
+
 pub fn client_reset() {
     ACTIVE.set(false);
     KINDS.with_borrow_mut(|k| *k = None);
     STOOD.with_borrow_mut(HashMap::clear);
     GROUND.set(None);
     LEFT.set(None);
+    TRAIL.take();
+    BOATS.take();
+    ONWARD.take();
     forget_moves(true);
 }
 
@@ -1236,6 +1392,12 @@ mod tests {
         let turn = Some([0.0, 0.38268343, 0.0, 0.9238795]);
         let sent = encode_turn(&turn, &ctx, false).unwrap().unwrap();
         assert_eq!(decode_turn(&sent, &ctx).unwrap(), turn);
+        let boats = Boats(vec![
+            (5, [1.5, 0.5, -2.25]),
+            (4_000_000_000, [0.0, 1.0, 3.0]),
+        ]);
+        let sent = encode_boats(&boats, &ctx, true).unwrap().unwrap();
+        assert_eq!(decode_boats(&sent, &ctx).unwrap(), boats);
         let carriers = Carriers(vec![
             (3, Source::Carrier),
             (4_000_000_000, Source::Anchor([-5, 64, 7], 1)),
@@ -1455,6 +1617,26 @@ mod tests {
                     r.go(0, 50.0, 0.25);
                     assert_eq!(r.server.teleports.len(), 3);
                 }
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_on_a_moving_train_is_held_with_no_motion_along_it() {
+        crate::glue::trains::test_server::isolated_assembly(
+            "glue::contraptions::contacts::tests::a_player_on_a_moving_train_is_held_with_no_motion_along_it",
+            || {
+                let mut r = Resting::on(65.0, usize::MAX);
+                KINDS.set(Some(Rc::new(Kinds {
+                    player: r.body().kind(&r.server),
+                    ..Default::default()
+                })));
+                (r.ticks, r.server.grounded) = (1, true);
+                // Their client went along by more; the fall is what the server adds itself.
+                r.server.standing[0].1 = [1.4, 65.0, 0.5];
+                r.server.velocity = [0.9, -1.4, 0.0];
+                r.tick([0.8, 0.0, 0.0]);
+                assert_eq!(r.server.velocity, [0.0; 3]);
             },
         );
     }
