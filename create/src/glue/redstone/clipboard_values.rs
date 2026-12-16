@@ -463,7 +463,7 @@ fn read_frequencies(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) -> 
         w.link_frequency(dim, pos, true, &first);
         w.link_frequency(dim, pos, false, &last);
     });
-    super::addon_links::mark_dirty_at(lv, pos);
+    super::addon_links::sync_entity_at(lv, pos);
     true
 }
 

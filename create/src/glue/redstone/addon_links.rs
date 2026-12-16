@@ -623,10 +623,34 @@ fn mark_entity_changed(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]
     }
 }
 
-/// Marks `pos` dirty (`set_changed`) if it is an addon link block.
-pub(super) fn mark_dirty_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+/// Writes the link's current fields into the block entity's resident data without a client
+/// sync, so `/clone` and structures copy a tuning made since the last save. Direct data
+/// merges do not notify `block_entity_load_additional`, so this queues no link reload.
+fn sync_entity_nbt(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    let Some(state) = level.block_state(host, pos) else {
+        return;
+    };
+    let Some(entity) = host.block_entity(level, pos) else {
+        return;
+    };
+    let Some(mut data) = entity.data(&*host) else {
+        let _ = entity.set_changed(host);
+        return;
+    };
+    let mut fields = Compound::new();
+    write_link_nbt(level, pos, state.block(), &mut fields);
+    for key in LINK_FIELDS {
+        data.remove(&key.into());
+    }
+    data.extend(fields);
+    let _ = entity.replace_data_quiet(host, data);
+    let _ = entity.set_changed(host);
+}
+
+/// Syncs an addon link's current tuning into its block entity if one is there.
+pub(super) fn sync_entity_at(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if is_link_at(lv.dim, pos) {
-        mark_entity_changed(&mut *lv.host, lv.level, pos);
+        sync_entity_nbt(&mut *lv.host, lv.level, pos);
     }
 }
 
@@ -800,7 +824,7 @@ fn handle_right_click(
         try_with_world_mut(|w| w.link_frequency(dim, pos, first, &key))?;
         lv.play_block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
     }
-    mark_entity_changed(&mut *lv.host, lv.level, pos);
+    sync_entity_nbt(&mut *lv.host, lv.level, pos);
     Some(InteractionResult::Success)
 }
 
@@ -1234,7 +1258,7 @@ pub fn set_frequency(
     });
     if updated == Some(true) {
         if is_link_at(dim, pos) {
-            mark_entity_changed(host, level, pos);
+            sync_entity_nbt(host, level, pos);
         }
         true
     } else {
@@ -2203,6 +2227,216 @@ mod tests {
                         frequencies(&server, level, pos),
                         Some(Frequencies::new(Some(replacement), None))
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn tuning_syncs_entity_data_for_clone_without_loading_it() {
+        isolated_assembly(
+            "glue::redstone::addon_links::tests::tuning_syncs_entity_data_for_clone_without_loading_it",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &extra_states(),
+                    &["minecraft:redstone", "minecraft:leather_boots"],
+                    setup_links,
+                );
+                with_test_world(world, || {
+                    let level = s.fake.level.level();
+                    let tx_pos = [0, 64, 0];
+                    let rx_pos = [10, 64, 0];
+                    let rx2_pos = [12, 64, 0];
+                    let tx_kind = *TX_KIND.get().unwrap();
+                    let rx_kind = *RX_KIND.get().unwrap();
+                    place_addon(&mut s, tx_pos, TX_OFF, tx_kind, Compound::new());
+                    place_addon(&mut s, rx_pos, RX_OFF, rx_kind, Compound::new());
+                    place_addon(&mut s, rx2_pos, RX_OFF, rx_kind, Compound::new());
+                    s.join(0xA11CE);
+                    let coal = s.stack(COAL, 1);
+                    let redstone = s.stack("minecraft:redstone", 1);
+                    let coal_key = frequency_key(&s, Some(&coal));
+                    let redstone_key = frequency_key(&s, Some(&redstone));
+
+                    // set_frequency writes the resident data immediately, with no queued reload.
+                    assert!(set_frequency(&mut s, level, rx_pos, true, Some(&coal)));
+                    assert!(set_frequency(&mut s, level, rx_pos, false, Some(&redstone)));
+                    let data = s.entity_data.get(&rx_pos).cloned().unwrap_or_default();
+                    assert_eq!(
+                        nbt_key(Some(&s), &data),
+                        (coal_key.clone(), redstone_key.clone())
+                    );
+                    assert_eq!(
+                        data.get(&LAST_KNOWN_POSITION.into()),
+                        Some(&Tag::Long(pos_as_long(rx_pos)))
+                    );
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
+
+                    // click tuning does the same.
+                    let first_slot = slot_offset(Dir::North, true);
+                    let on_hit = crate::platform::__private::parts_installation::block_click(
+                        crate::platform::LogicalSide::Server,
+                        crate::platform::LevelDimension::Overworld,
+                        tx_pos,
+                        crate::platform::BlockHit::new(
+                            [
+                                f64::from(tx_pos[0]) + first_slot[0],
+                                f64::from(tx_pos[1]) + first_slot[1],
+                                f64::from(tx_pos[2]) + first_slot[2],
+                            ],
+                            Dir::North.offset(),
+                            false,
+                        ),
+                        crate::platform::Hand::Main,
+                        Some(&coal),
+                        (0xA11CE, 0),
+                    );
+                    assert_eq!(
+                        handle_right_click(&mut s, &on_hit),
+                        Some(InteractionResult::Success)
+                    );
+                    let data = s.entity_data.get(&tx_pos).cloned().unwrap_or_default();
+                    assert_eq!(nbt_key(Some(&s), &data), (coal_key.clone(), String::new()));
+                    assert_eq!(
+                        data.get(&LAST_KNOWN_POSITION.into()),
+                        Some(&Tag::Long(pos_as_long(tx_pos)))
+                    );
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
+
+                    // clipboard paste writes the destination's resident data too.
+                    {
+                        let mut lv = s.level();
+                        let player = lv.host.fake_player(lv.level, 43, "Tester").unwrap();
+                        let copied = crate::glue::redstone::clipboard_values::write(
+                            &mut lv,
+                            player,
+                            rx_pos,
+                            Dir::North,
+                        )
+                        .expect("addon link writes Frequencies to clipboard");
+                        assert!(crate::glue::redstone::clipboard_values::read(
+                            &mut lv,
+                            player,
+                            rx2_pos,
+                            Dir::North,
+                            &copied,
+                        ));
+                    }
+                    let data = s.entity_data.get(&rx2_pos).cloned().unwrap_or_default();
+                    assert_eq!(
+                        nbt_key(Some(&s), &data),
+                        (coal_key.clone(), redstone_key.clone())
+                    );
+                    assert_eq!(
+                        data.get(&LAST_KNOWN_POSITION.into()),
+                        Some(&Tag::Long(pos_as_long(rx2_pos)))
+                    );
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
+
+                    // An empty-hand click clears the slot in the resident data too.
+                    let clear_hit = crate::platform::__private::parts_installation::block_click(
+                        crate::platform::LogicalSide::Server,
+                        crate::platform::LevelDimension::Overworld,
+                        tx_pos,
+                        crate::platform::BlockHit::new(
+                            [
+                                f64::from(tx_pos[0]) + first_slot[0],
+                                f64::from(tx_pos[1]) + first_slot[1],
+                                f64::from(tx_pos[2]) + first_slot[2],
+                            ],
+                            Dir::North.offset(),
+                            false,
+                        ),
+                        crate::platform::Hand::Main,
+                        None,
+                        (0xA11CE, 0),
+                    );
+                    assert_eq!(
+                        handle_right_click(&mut s, &clear_hit),
+                        Some(InteractionResult::Success)
+                    );
+                    let data = s.entity_data.get(&tx_pos).cloned().unwrap_or_default();
+                    assert_eq!(nbt_key(Some(&s), &data), (String::new(), String::new()));
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
+
+                    // A clone copies the resident data without save_additional; the late load
+                    // applies its tuning on the next tick.
+                    let snapshot = s.entity_data.get(&rx_pos).cloned().unwrap();
+                    let clone_pos = [20, 64, 0];
+                    place_addon(&mut s, clone_pos, RX_OFF, rx_kind, Compound::new());
+                    queue_link_load(level, clone_pos, s.state(RX_OFF).block(), &snapshot);
+                    assert!(PENDING.with_borrow(|p| p.contains_key(&(level, clone_pos))));
+                    tick_redstone(&mut s);
+                    assert_eq!(
+                        frequencies(&s, level, clone_pos),
+                        Some(Frequencies::new(Some(coal.clone()), Some(redstone.clone())))
+                    );
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
+
+                    // Clearing one slot replaces the old item rather than merging over it.
+                    assert!(set_frequency(&mut s, level, rx_pos, true, None));
+                    let data = s.entity_data.get(&rx_pos).cloned().unwrap_or_default();
+                    assert_eq!(
+                        nbt_key(Some(&s), &data),
+                        (String::new(), redstone_key.clone())
+                    );
+                    let snapshot = s.entity_data.get(&rx_pos).cloned().unwrap();
+                    let clone_cleared = [22, 64, 0];
+                    place_addon(&mut s, clone_cleared, RX_OFF, rx_kind, Compound::new());
+                    queue_link_load(level, clone_cleared, s.state(RX_OFF).block(), &snapshot);
+                    tick_redstone(&mut s);
+                    assert_eq!(
+                        frequencies(&s, level, clone_cleared),
+                        Some(Frequencies::new(None, Some(redstone.clone())))
+                    );
+
+                    // Clearing both slots leaves both empty.
+                    assert!(set_frequency(&mut s, level, rx_pos, false, None));
+                    let data = s.entity_data.get(&rx_pos).cloned().unwrap_or_default();
+                    assert_eq!(nbt_key(Some(&s), &data), (String::new(), String::new()));
+                    let snapshot = s.entity_data.get(&rx_pos).cloned().unwrap();
+                    let clone_empty = [24, 64, 0];
+                    place_addon(&mut s, clone_empty, RX_OFF, rx_kind, Compound::new());
+                    queue_link_load(level, clone_empty, s.state(RX_OFF).block(), &snapshot);
+                    tick_redstone(&mut s);
+                    assert_eq!(
+                        frequencies(&s, level, clone_empty),
+                        Some(Frequencies::new(None, None))
+                    );
+
+                    // Replacing dyed boots with plain ones drops the old components.
+                    let plain = s.stack("minecraft:leather_boots", 1);
+                    let mut dyed = plain.clone();
+                    dyed.set_components(Compound::from([(
+                        "minecraft:dyed_color".into(),
+                        Tag::Compound(Compound::from([("rgb".into(), Tag::Int(0x00FF00))])),
+                    )]))
+                    .unwrap();
+                    let dyed_key = frequency_key(&s, Some(&dyed));
+                    let plain_key = frequency_key(&s, Some(&plain));
+                    assert_ne!(dyed_key, plain_key);
+                    assert!(set_frequency(&mut s, level, rx_pos, true, Some(&dyed)));
+                    let data = s.entity_data.get(&rx_pos).cloned().unwrap_or_default();
+                    assert_eq!(
+                        key_from_nbt(Some(&s), data.get(&FREQUENCY_FIRST.into())),
+                        dyed_key
+                    );
+                    assert!(set_frequency(&mut s, level, rx_pos, true, Some(&plain)));
+                    let data = s.entity_data.get(&rx_pos).cloned().unwrap_or_default();
+                    assert_eq!(
+                        key_from_nbt(Some(&s), data.get(&FREQUENCY_FIRST.into())),
+                        plain_key
+                    );
+                    let snapshot = s.entity_data.get(&rx_pos).cloned().unwrap();
+                    let clone_plain = [26, 64, 0];
+                    place_addon(&mut s, clone_plain, RX_OFF, rx_kind, Compound::new());
+                    queue_link_load(level, clone_plain, s.state(RX_OFF).block(), &snapshot);
+                    tick_redstone(&mut s);
+                    assert_eq!(
+                        frequencies(&s, level, clone_plain),
+                        Some(Frequencies::new(Some(plain), None))
+                    );
+                    assert!(PENDING.with_borrow(HashMap::is_empty));
                 });
             },
         );

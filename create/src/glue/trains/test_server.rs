@@ -2102,7 +2102,8 @@ impl BlockEntitiesBackendMut for TestServer {
     }
 
     /// Merges `data` into the Create block entity's and loads it as the game does
-    /// (`loadWithComponents`, the mod's `block_entity_on_load`).
+    /// (`loadWithComponents`, the mod's `block_entity_on_load`), recursing into compounds as
+    /// `/data merge block` does.
     fn block_entity_merge_data(
         &mut self,
         entity: BlockEntityRef,
@@ -2112,7 +2113,7 @@ impl BlockEntitiesBackendMut for TestServer {
         let Some(saved) = self.entity_data.get_mut(&pos) else {
             return Err(crate::platform::BlockEntityError::Stale);
         };
-        saved.extend(data);
+        merge_compound(saved, data);
         let saved = saved.clone();
         self.load_entity(pos, &saved);
         Ok(true)
@@ -2154,6 +2155,28 @@ impl BlockEntitiesBackendMut for TestServer {
         *saved = data.clone();
         self.load_entity(pos, &data);
         Ok(true)
+    }
+
+    fn block_entity_replace_data_quiet(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.block_entity_replace_data(entity, data)
+    }
+}
+
+/// `/data merge block`'s nested-compound merge: compounds merge key by key, other values replace.
+fn merge_compound(into: &mut Compound, from: Compound) {
+    for (key, value) in from {
+        match (into.get_mut(&key), value) {
+            (Some(crate::platform::Tag::Compound(old)), crate::platform::Tag::Compound(new)) => {
+                merge_compound(old, new)
+            }
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
     }
 }
 

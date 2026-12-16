@@ -364,8 +364,8 @@ Checked against Create's source at the pin, `b62e837`:
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5f52a073` (1027 tests; 3 doc tests passed, 1 ignored) |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1716 + 1) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `bfb7a105` (1041 tests; 3 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1729 + 1) |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
 | `create/` | `cargo sunrise-mod check` | Pass |
 
@@ -376,7 +376,10 @@ redstone torch through `set_frequency`, the receiver callback saw 15 from a tran
 `has_loaded_power` agreed. A virtual transmitter at strength 7, then moved and lowered to 3, gave the callback
 7 and 3; removing it gave 0 and `has_loaded_power` false. Switching the relay to receiver left the frequencies
 in place and `is_listened` true. `/data merge block` adding both frequency tags to an existing relay took
-effect on the next tick and `frequencies` read them back. Not tried in game: interoperation with Create's own `create:redstone_link`
+effect on the next tick and `frequencies` read them back. `/clone` of a relay tuned since its last save
+kept both frequencies on the copy, retuning the source to coal and cloning again replaced the copy's
+first slot, clearing the source's first slot cloned an empty first slot, and clearing both cloned an empty
+link; the test server now merges nested compounds as `/data merge block` does. Not tried in game: interoperation with Create's own `create:redstone_link`
 (covered by a `TestServer` test), client-side slot drawing and clicks, Linked Controller binding, save/reload
 persistence, and a dedicated server. `./run.sh fuzz check` wasn't run.
 
