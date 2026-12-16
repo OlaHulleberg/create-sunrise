@@ -498,6 +498,9 @@ const THICKNESS: f64 = 0.1;
 /// there.
 const FARTHEST_AHEAD: f64 = 4.0;
 
+/// How far from other players a footing ahead keeps sideways.
+const BESIDE: f64 = 1.0;
+
 /// A structure that rises or sinks by less in a tick goes along the level.
 const LEVEL: f64 = 1.0 / 64.0;
 
@@ -514,6 +517,11 @@ pub struct Afloat {
     /// The ticks a structure bore them, and those since it last held them up.
     borne: u32,
     off: u32,
+    /// The ticks a structure has gone on without a move of theirs, the most of late, and how long
+    /// ago that was.
+    silent: u32,
+    longest: u32,
+    ago: u32,
 }
 
 /// How long the moves of a player on a structure may be held up on their way to the server.
@@ -537,6 +545,9 @@ impl Afloat {
             lift: 0.0,
             borne: 0,
             off: 0,
+            silent: 0,
+            longest: 0,
+            ago: 0,
         }
     }
 
@@ -564,18 +575,18 @@ impl Afloat {
     }
 
     /// The footing under their feet, as far down as still counts. It is also in reach where they are
-    /// next: as far sideways as they went in the last ticks together, as a few of their moves may come in
-    /// one tick, and as far up as the structure takes them in three. Any higher it could
-    /// reach their feet, and the game takes along who stands on it as it is put elsewhere.
+    /// next: as far sideways as they went in any of the last ticks, and as far up as the structure
+    /// takes them in three. Any higher it could reach their feet, and the game takes along who
+    /// stands on it as it is put elsewhere.
     ///
-    /// After their moves were held up, the first go as far along the structure's way as the server
-    /// allows, and it may hear nothing more for seconds then: it counts on from the last it heard. So
-    /// on a level way the footing lies there as well.
-    pub fn footing(&self) -> Vec<Aabb> {
-        let all = |i: usize, way: f64| {
+    /// Moves that were held up come at once, after ticks without any, and bring them as far along as
+    /// the structure went meanwhile, or as the server allows. It may hear nothing more for seconds
+    /// then, and counts on from the last it heard. So the footing lies there as well, except in the
+    /// way of the bodies of `others`, whose clients know nothing of it.
+    pub fn footing(&self, others: &[Aabb]) -> Vec<Aabb> {
+        let most = |i: usize, way: f64| {
             let moves = self.moves.iter().map(|m| m[i] * way);
-            let ahead = moves.filter(|m| (0.0..=FARTHEST_AHEAD).contains(m));
-            way * ahead.sum::<f64>().min(FARTHEST_AHEAD)
+            way * moves.filter(|m| *m <= FARTHEST_AHEAD).fold(0.0, f64::max)
         };
         let top = self.at[1] + (3.0 * self.lift).clamp(0.0, 0.4) - AROUND;
         let at = |from: [f64; 2], to: [f64; 2]| {
@@ -583,15 +594,38 @@ impl Afloat {
             let [to_x, to_z] = [0, 1].map(|i| self.at[2 * i] + from[i].max(to[i]) + 0.3);
             [x, top - THICKNESS, z, to_x, top, to_z]
         };
-        let mut footing = vec![at([all(0, -1.0), all(2, -1.0)], [all(0, 1.0), all(2, 1.0)])];
+        let mut footing = vec![at(
+            [most(0, -1.0), most(2, -1.0)],
+            [most(0, 1.0), most(2, 1.0)],
+        )];
         let [x, y, z] = self.takes;
         let speed = x.hypot(z);
-        if y.abs() < LEVEL && speed > LEVEL {
-            let far = (speed * f64::from(HELD_UP)).min(ALLOWED);
+        if self.longest > 0 && speed > LEVEL {
+            let farthest = if y.abs() < LEVEL {
+                ALLOWED
+            } else {
+                FARTHEST_AHEAD
+            };
+            let far = (speed * f64::from(self.longest + 1)).min(farthest);
+            let along = |far: f64| [x, z].map(|v| v / speed * far);
             let pieces = far.ceil();
-            let place = |i: f64| [x, z].map(|v| v / speed * far * i / pieces);
-            footing
-                .extend((0..pieces as u32).map(|i| at(place(i.into()), place(f64::from(i) + 1.0))));
+            let piece = |i: u32| {
+                let [from, to] = [i, i + 1].map(|i| along(far * f64::from(i) / pieces));
+                at(from, to)
+            };
+            // Their own moves may be held up as well.
+            let [on_x, on_z] = along(far);
+            let free = |f: &Aabb| {
+                !others.iter().any(|o| {
+                    o[0] + on_x.min(0.0) - BESIDE < f[3]
+                        && o[3] + on_x.max(0.0) + BESIDE > f[0]
+                        && o[2] + on_z.min(0.0) - BESIDE < f[5]
+                        && o[5] + on_z.max(0.0) + BESIDE > f[2]
+                        && o[1] < f[4]
+                        && o[4] + 0.5 > f[1]
+                })
+            };
+            footing.extend((0..pieces as u32).map(piece).filter(free));
         }
         footing
     }
@@ -617,6 +651,16 @@ impl Afloat {
         self.at = at;
         self.takes = takes.unwrap_or(self.takes);
         self.lift = lift;
+        let waits = [self.moves[0], self.takes].map(|m| m[0].hypot(m[2]) > LEVEL);
+        self.silent = if waits == [false, true] {
+            self.silent.saturating_add(1)
+        } else {
+            0
+        };
+        self.ago += 1;
+        if self.silent >= self.longest || self.ago > HELD_UP {
+            (self.longest, self.ago) = (self.silent, 0);
+        }
         self.ticks >= if lift < -LEVEL { 20 } else { 5 }
     }
 }
@@ -1878,10 +1922,10 @@ mod tests {
                 if !on.needs_footing(at, Some([0.0, (moves[0][1] + moves[1][1]) / 2.0, 0.0])) {
                     continue;
                 }
-                assert!(on.footing()[0][4] < at[1], "under their feet");
+                assert!(on.footing(&[])[0][4] < at[1], "under their feet");
                 // `noBlocksAround` looks so far round the player.
                 let next = add(at, moves[(t + 1) % 2]);
-                let (f, r) = (on.footing()[0], 0.3 + 0.0625);
+                let (f, r) = (on.footing(&[])[0], 0.3 + 0.0625);
                 assert!(f[0] < next[0] + r && f[3] > next[0] - r, "{f:?} {next:?}");
                 assert!(f[2] < next[2] + r && f[5] > next[2] - r, "{f:?} {next:?}");
                 // Two moves up at once outrun it; the server counts ticks in a row only.
@@ -1893,39 +1937,105 @@ mod tests {
         let mut on = Afloat::at([0.5, 64.0, 0.5]);
         on.needs_footing([500.0, 64.0, 0.5], None);
         assert_eq!(
-            on.footing()[0][0],
+            on.footing(&[])[0][0],
             499.7,
             "not back to where they were put from"
         );
         let mut on = Afloat::at([0.5, 64.0, 0.5]);
         on.needs_footing([0.5, 65.0, 0.5], Some([0.0, 0.1, 0.0]));
-        let top = on.footing()[0][4];
+        let top = on.footing(&[])[0][4];
         assert!((top - (65.3 - AROUND)).abs() < 1e-9, "as far as in three");
         on.needs_footing([0.5, 66.0, 0.5], Some([0.0, 0.9, 0.0]));
-        assert!(on.footing()[0][4] < 66.0 - 0.1, "off their feet");
+        assert!(on.footing(&[])[0][4] < 66.0 - 0.1, "off their feet");
+    }
+
+    /// Whether the footing, with the bodies of `others` about, is under a player at `at`.
+    fn lies_under(on: &Afloat, others: &[Aabb], at: V) -> bool {
+        on.footing(others).iter().any(|f| {
+            let r = 0.3 + 0.0625;
+            f[0] < at[0] + r && f[3] > at[0] - r && f[2] < at[2] + r && f[5] > at[2] - r
+        })
+    }
+
+    /// A rider whose moves, so many of a tick's in each tick, reach the server.
+    fn hears(on: &mut Afloat, way: V, moves: impl IntoIterator<Item = u32>) {
+        for n in moves {
+            on.needs_footing(add(on.at, way.map(|v| v * f64::from(n))), Some(way));
+        }
     }
 
     #[test]
     fn a_footing_reaches_as_far_along_the_way_as_the_server_lets_a_player_go() {
-        let under = |on: &Afloat, at: V| {
-            on.footing().iter().any(|f| {
-                let r = 0.3 + 0.0625;
-                f[0] < at[0] + r && f[3] > at[0] - r && f[2] < at[2] + r && f[5] > at[2] - r
-            })
-        };
         for way in [[0.9, 0.0, 0.0], [-0.6, 0.0, 0.7]] {
+            let along = |on: &Afloat, far: f64| add(on.at, way.map(|v| v * far / length(way)));
             let mut on = Afloat::at([0.5, 64.0, 0.5]);
-            (0..20).for_each(|_| _ = on.needs_footing([0.5, 64.0, 0.5], Some(way)));
+            hears(&mut on, way, [0; 20]);
             assert!(on.needs_footing([0.5, 64.0, 0.5], None), "it went on");
             for far in [0.9, HOP, 2.0 * HOP] {
-                let to = add(on.at, way.map(|v| v * far / length(way)));
-                assert!(under(&on, to), "{far} along {way:?}");
-                let back = add(on.at, way.map(|v| v * -far / length(way)));
-                assert!(!under(&on, back), "{far} back");
+                assert!(lies_under(&on, &[], along(&on, far)), "{far} along {way:?}");
+                assert!(!lies_under(&on, &[], along(&on, -far)), "{far} back");
             }
+            // They come on, are put back a little and go on from there once more.
+            hears(&mut on, way, [4, 3, 0, 0, 0]);
+            assert!(lies_under(&on, &[], along(&on, HOP)), "on the way back");
             on.needs_footing(on.at, Some([way[0], 0.4, way[2]]));
-            assert_eq!(on.footing().len(), 1, "not on a slope");
+            assert!(!lies_under(&on, &[], along(&on, HOP)), "not on a slope");
+            hears(&mut on, way, [1; 100]);
+            assert!(!lies_under(&on, &[], along(&on, 2.5)), "back for a while");
         }
+    }
+
+    #[test]
+    fn a_rider_whose_moves_come_in_has_a_short_footing() {
+        let way = [0.9, 0.0, 0.0];
+        for (moves, reach) in [
+            ([1, 1, 1, 1, 1, 1], 1.0),
+            ([0, 2, 0, 2, 0, 2], 2.0),
+            ([0, 0, 3, 0, 1, 2], 3.0),
+        ] {
+            let mut on = Afloat::at([0.5, 64.0, 0.5]);
+            for n in moves.repeat(20) {
+                hears(&mut on, way, [n]);
+                let at = |ticks: f64| [on.at[0] + ticks * way[0], 64.0, 0.5];
+                assert!(!lies_under(&on, &[], at(reach + 1.0)), "{moves:?}");
+            }
+            assert!(lies_under(&on, &[], add(on.at, way.map(|v| v * reach))));
+        }
+        let mut still = Afloat::at([0.5, 64.0, 0.5]);
+        hears(&mut still, [0.0; 3], [0; 100]);
+        hears(&mut still, way, [1]);
+        assert_eq!(still.footing(&[]).len(), 1, "it stood still with them");
+    }
+
+    #[test]
+    fn a_long_footing_keeps_out_of_the_way_of_others() {
+        let way = [0.9, 0.0, 0.0];
+        let mut on = Afloat::at([0.5, 64.0, 0.5]);
+        hears(&mut on, way, [0; 20]);
+        let body = |x: f64, y: f64, z: f64| [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+        let ahead = [1.0, 2.0, 5.0, 9.0].map(|far| add(on.at, [far, 0.0, 0.0]));
+        for (x, y) in [(5.5, 63.0), (2.5, 63.0), (5.5, 61.7), (-3.5, 63.0)] {
+            // Their next moves bring them up to ten blocks on.
+            for far in [0.0, 0.9, 5.0, 10.0] {
+                let met = body(x + far, y, 0.5);
+                let hit = |f: &Aabb| (0..3).all(|i| f[i] < met[i + 3] && f[i + 3] > met[i]);
+                assert!(!on.footing(&[body(x, y, 0.5)])[1..].iter().any(hit));
+            }
+        }
+        let before = on.footing(&[body(8.5, 63.0, 0.5)]);
+        assert!(before.len() > 4, "up to them");
+        // On the same floor, on one above and one far below, and beside the way.
+        let apart = [
+            body(5.5, 64.0, 0.5),
+            body(5.5, 66.0, 0.5),
+            body(5.5, 60.5, 0.5),
+            body(5.5, 63.0, 3.5),
+        ];
+        assert!(ahead.iter().all(|at| lies_under(&on, &apart, *at)));
+        assert!(
+            lies_under(&on, &[body(1.5, 63.0, 0.5)], on.at),
+            "always their own"
+        );
     }
 
     #[test]

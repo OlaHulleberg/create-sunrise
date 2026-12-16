@@ -8,7 +8,7 @@ use super::super::server::ServerLevel;
 use super::contacts::Placing;
 use crate::platform::{
     Collider, ColliderBox, Dist, EntityRef, EntitySpawn, GeneralEntityCategory, GeneralSavePolicy,
-    Registrar, RemovalReason, SpawnBody,
+    PlayerRef, Registrar, RemovalReason, SpawnBody,
 };
 use create_engine::collider::Aabb;
 use create_engine::contact::{Afloat, LATE};
@@ -75,6 +75,11 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
     let mut last: HashMap<(usize, u32), Standing> =
         STANDING.with_borrow_mut(|m| m.extract_if(|k, _| k.0 == lv.dim).collect());
     if structures.iter().any(|p| p.held.is_none()) {
+        let bodies: Vec<_> = lv
+            .players()
+            .into_iter()
+            .filter_map(|p| Some((p.entity().id(), bounds(lv, p.entity())?)))
+            .collect();
         for player in lv.players() {
             let key = (lv.dim, player.entity().id());
             let Some(Stands {
@@ -96,15 +101,18 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
             };
             let under = Afloat::under(bounds);
             let ground = !held
-                && super::super::collision_boxes(lv.level, &*lv.host, under)
-                    .is_some_and(|b| !b.is_empty());
+                && (super::super::collision_boxes(lv.level, &*lv.host, under)
+                    .is_some_and(|b| !b.is_empty())
+                    || keeps_up(lv, player, at));
             if !on.afloat.stays(held, bore, ground) {
                 last.insert(key, on);
                 continue;
             }
             let placed = on.footing.take();
             if on.afloat.needs_footing(at, takes) {
-                on.footing = put(lv, placed, at, &on.afloat.footing());
+                let others = bodies.iter().filter(|b| b.0 != key.1);
+                let others: Vec<_> = others.map(|b| b.1).collect();
+                on.footing = put(lv, placed, at, &on.afloat.footing(&others));
             } else if let Some(e) = placed {
                 e.remove(&mut *lv.host, RemovalReason::Discarded);
             }
@@ -126,13 +134,28 @@ struct Stands {
     takes: Option<[f64; 3]>,
 }
 
+/// Whether a player `at` needs no ground: they fly, swim or climb.
+fn keeps_up(lv: &ServerLevel<'_>, player: PlayerRef, at: [f64; 3]) -> bool {
+    let feet = at.map(|v| v.floor() as i32);
+    player.abilities(&*lv.host).is_some_and(|a| a.flying)
+        || player.entity().is_in_water(&*lv.host) == Some(true)
+        || lv
+            .level
+            .block_state(&*lv.host, feet)
+            .is_some_and(|st| super::in_tag(&*lv.host, st, "minecraft:climbable"))
+}
+
+fn bounds(lv: &ServerLevel<'_>, player: EntityRef) -> Option<Aabb> {
+    let [min, max] = player.bounding_box(&*lv.host)?;
+    Some([min[0], min[1], min[2], max[0], max[1], max[2]])
+}
+
 fn stands(lv: &ServerLevel<'_>, player: EntityRef, structures: &[Placing]) -> Option<Stands> {
     if player.is_passenger(&*lv.host) == Some(true) {
         return None;
     }
     let at = player.position(&*lv.host)?;
-    let [min, max] = player.bounding_box(&*lv.host)?;
-    let bounds = [min[0], min[1], min[2], max[0], max[1], max[2]];
+    let bounds = bounds(lv, player)?;
     let near: Vec<_> = structures
         .iter()
         .filter(|p| p.held.is_none())
