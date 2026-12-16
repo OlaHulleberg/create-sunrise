@@ -69,7 +69,7 @@ thread_local! {
     static ENDED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
 }
 
-/// The block at `pos` came or went with a moving structure: its clients are told afresh.
+/// The block at `pos` came or went: its clients are told afresh.
 pub(super) fn forget(dim: usize, pos: [i32; 3]) {
     TRAYS.with_borrow_mut(|t| t.remove(&(dim, pos)));
     FLAGS.with_borrow_mut(|f| f.remove(&(dim, pos)));
@@ -83,6 +83,11 @@ pub(super) fn reset() {
 
 pub(super) fn client_reset() {
     ENDED.with_borrow_mut(HashMap::clear);
+}
+
+/// The boxes drawn at `positions` (a structure's carried blocks) are no longer drawn.
+pub(super) fn forget_drawn(positions: &[[i32; 3]]) {
+    ENDED.with_borrow_mut(|e| e.retain(|k, _| !positions.contains(k)));
 }
 
 /// The packager at `pos` unpacked `id` (`previouslyUnwrapped = box`).
@@ -320,7 +325,16 @@ impl BlockEntityPart for BoxDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl BoxDraw {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = super::super::client_state(host, event.state) else {
             return;
         };

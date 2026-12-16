@@ -1153,7 +1153,10 @@ pub(super) fn draw_carried(
     block: Block,
     event: &mut crate::glue::Submit<'_>,
 ) {
-    if matches!(block, Block::Basin | Block::MechanicalCrafter) {
+    if matches!(
+        block,
+        Block::Basin | Block::MechanicalCrafter | Block::MechanicalPress | Block::MechanicalMixer
+    ) {
         MachineDraw.submit(host, event);
     }
 }

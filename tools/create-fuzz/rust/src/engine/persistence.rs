@@ -158,7 +158,7 @@ impl Run {
     pub(super) fn publish_interaction(&mut self) {
         self.publish_after_effects(Vec::new());
     }
-    /// Complete world callbacks and chain shapes before writing any saved record.
+    /// Complete world callbacks before writing any saved record.
     pub(super) fn publish_after_effects(&mut self, events: Vec<create_engine::kinetics::Event>) {
         self.apply_breaks(events);
         self.show_sequencer_writes();
@@ -166,14 +166,13 @@ impl Run {
         self.publish_entities();
         self.flush_persistence();
     }
-    /// The glue's `apply_events`: each break, then its chain shapes, until world callbacks
+    /// The glue's `apply_events`: each break, until world callbacks
     /// enqueue no more.
     pub(super) fn apply_breaks(&mut self, mut events: Vec<create_engine::kinetics::Event>) {
         loop {
             for event in events {
                 if let create_engine::kinetics::Event::Break { pos } = event {
                     self.break_block(pos, false);
-                    self.apply_chain_shapes();
                 }
             }
             events = self.w.dims[0].kinetics.take_pending_events();

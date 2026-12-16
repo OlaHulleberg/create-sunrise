@@ -9,7 +9,7 @@ use crate::platform::{
     BlockEntityDrawContext, ClientHost, ModelRef, TerrainModelOptions, TerrainUvShift,
 };
 use create_engine::Block;
-use create_engine::burner::Burner;
+use create_engine::burner::{Burner, player_angle, shortest_angle};
 use create_engine::fan::Heat;
 use create_engine::kinetics::Dir;
 use std::cell::{Cell, RefCell};
@@ -60,7 +60,7 @@ pub fn reset() {
 }
 
 /// `AngleHelper.horizontalAngle(facing) + 180`: the angle the head faces its front at.
-fn front_angle(facing: Dir) -> f32 {
+pub fn front_angle(facing: Dir) -> f32 {
     let horizontal = match facing {
         Dir::West => -90.0,
         Dir::North => 180.0,
@@ -70,10 +70,13 @@ fn front_angle(facing: Dir) -> f32 {
     (horizontal + 180.0f32).rem_euclid(360.0)
 }
 
-/// `AngleHelper.getShortestAngleDiff`.
-fn shortest(from: f32, to: f32) -> f32 {
-    let d = (to - from).rem_euclid(360.0);
-    if d > 180.0 { d - 360.0 } else { d }
+/// The player a blaze looks at: this client's, unless they are invisible.
+pub fn watched(host: &dyn ClientHost) -> Option<[f64; 3]> {
+    let player = host.local_player()?;
+    let e = player.entity();
+    (e.is_invisible(host) != Some(true))
+        .then(|| e.position(host))
+        .flatten()
 }
 
 /// Whether a basin or a fluid tank is over `pos` (`isValidBlockAbove`).
@@ -110,12 +113,7 @@ pub fn tick(host: &dyn ClientHost) {
         return;
     }
     let level = host.level(host.dimension());
-    let player = host.local_player().and_then(|p| {
-        let e = p.entity();
-        (e.is_invisible(host) != Some(true))
-            .then(|| e.position(host))
-            .flatten()
-    });
+    let player = watched(host);
     for pos in positions {
         let info = level
             .and_then(|l| l.block_state(host, pos))
@@ -136,15 +134,13 @@ pub fn tick(host: &dyn ClientHost) {
             if active {
                 // `chase(.., .125f, Chaser.EXP)`.
                 let target = front_angle(info.facing.unwrap_or(Dir::South));
-                head.angle += shortest(head.angle, target) * 0.125;
+                head.angle += shortest_angle(head.angle, target) * 0.125;
             } else {
                 // `chase(target, .25f, Chaser.exp(5))`.
                 let target = player.map_or(0.0, |p| {
-                    let dx = p[0] - (f64::from(pos[0]) + 0.5);
-                    let dz = p[2] - (f64::from(pos[2]) + 0.5);
-                    (-dz.atan2(dx)).to_degrees() as f32 - 90.0
+                    player_angle(std::array::from_fn(|i| p[i] - f64::from(pos[i]) - 0.5))
                 });
-                head.angle += (shortest(head.angle, target) * 0.25).clamp(-5.0, 5.0);
+                head.angle += (shortest_angle(head.angle, target) * 0.25).clamp(-5.0, 5.0);
             }
             // `headAnimation.chase(active ? 1 : 0, .25f, Chaser.exp(.25f))`.
             let to = if active { 1.0 } else { 0.0 };
@@ -191,31 +187,35 @@ pub fn draw(
     let heat = burner.render_heat(heat);
     let wear = Wear {
         goggles,
-        hat: burner.stock_keeper,
+        hat: burner.stock_keeper.then_some("part_logistics_hat"),
     };
     shared(draw, heat, angle, animation, true, wear, hash);
 }
 
 /// `renderInContraption`: a burner carried by a moving structure, its blaze at least fading,
-/// facing its front (`headAngle`), with no flame and no goggles (its block entity's data stays
-/// behind). `hash` sets its bobbing apart.
-pub fn draw_moving(draw: &mut dyn BlockEntityDrawContext, heat: Heat, facing: Dir, hash: i32) {
-    if heat == Heat::None {
-        return;
-    }
+/// its head at `angle`, with no flame, the goggles it wore and a conductor's train hat. `hash`
+/// sets its bobbing apart.
+pub fn draw_moving(
+    draw: &mut dyn BlockEntityDrawContext,
+    heat: Heat,
+    angle: f32,
+    goggles: bool,
+    conductor: bool,
+    hash: i32,
+) {
     let heat = heat.max(Heat::Fading);
     let wear = Wear {
-        goggles: false,
-        hat: false,
+        goggles,
+        hat: conductor.then_some("part_train_hat"),
     };
-    shared(draw, heat, front_angle(facing), 0.0, false, wear, hash);
+    shared(draw, heat, angle, 0.0, false, wear, hash);
 }
 
-/// What the blaze wears: goggles (`drawGoggles`) and the logistics hat (`drawHat`).
+/// What the blaze wears: goggles (`drawGoggles`) and a hat's partial (`drawHat`).
 #[derive(Clone, Copy)]
 struct Wear {
     goggles: bool,
-    hat: bool,
+    hat: Option<&'static str>,
 }
 
 /// `renderShared`: the head at `angle`, sunk by `animation`, its rods, and (when it may and
@@ -272,8 +272,8 @@ fn shared(
         crate::glue::states::draw_block(&mut *draw, part, &[("facing", "up")]);
         draw.pop();
     }
-    // `drawHat`: the logistics hat on the head, smaller on the inert one.
-    if hat && let Some(part) = states::partial("part_logistics_hat") {
+    // `drawHat`: on the head, smaller on the inert one.
+    if let Some(part) = hat.and_then(states::partial) {
         draw.push();
         if model == "part_blaze_inert" {
             draw.translate([0.0, head_y + 0.5, 0.0]);

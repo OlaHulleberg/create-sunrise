@@ -215,7 +215,7 @@ fn large_facing(axis: Axis) -> Dir {
 }
 
 /// `WaterWheelRenderer`: the wheel in its material, turning on its axis.
-struct Drawn;
+pub(super) struct Drawn;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for Drawn {}
@@ -227,7 +227,16 @@ impl BlockEntityPart for Drawn {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl Drawn {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = super::super::client_state(host, event.state) else {
             return;
         };
@@ -241,7 +250,7 @@ impl BlockEntityPart for Drawn {
         let extension = own.contains(&("extension", "true"));
         // `WaterWheelVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
-        for d in create_engine::client::draws(block, &info, event.pos, speeds) {
+        for d in create_engine::client::draws(block, &info, event.at(), speeds) {
             let facing = match d.model {
                 Model::WaterWheel(f) => f,
                 Model::Own => large_facing(d.axis),

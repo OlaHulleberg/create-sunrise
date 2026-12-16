@@ -302,12 +302,13 @@ pub(super) fn tick_depot(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// (`create::api::processing`), run now.
 fn process_held(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let above = [pos[0], pos[1] + 2, pos[2]];
-    let Some(block) = super::info_at(lv, above)
+    let Some(block) = create_engine::belt::ProcessorSide::Above
+        .position(pos)
+        .and_then(|above| super::info_at(lv, above))
         .map(|(b, _)| b)
         .filter(|&b| create_engine::belt::processes_below(b))
     else {
-        crate::glue::processing::addon::depot_process(lv, pos, above);
+        crate::glue::processing::addon::depot_process(lv, pos);
         return;
     };
     let locked = with_world(|w| matches!(w.dims[dim].depots.get(&pos), Some(Some(h)) if h.locked));

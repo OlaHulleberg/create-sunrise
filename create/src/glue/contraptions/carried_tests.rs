@@ -158,6 +158,25 @@ const CASES: &[Case] = &[
         },
         drops: &[],
     },
+    // `MechanicalMixerBlockEntity.write`'s `Running` and `Ticks`.
+    Case {
+        name: "create:mechanical_mixer",
+        fill: |_, pos| {
+            with_world(|w| {
+                let m = w.dims[0].mixers.get_mut(&pos).unwrap();
+                m.start(0);
+                m.running_ticks = 15;
+            });
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                let m = w.dims[0].mixers.get(&pos).filter(|m| m.running)?;
+                Some(m.running_ticks.to_string())
+            })
+            .flatten()
+        },
+        drops: &[],
+    },
     // `SawBlockEntity.write`'s `Inventory`.
     Case {
         name: "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",

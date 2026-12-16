@@ -173,9 +173,10 @@ API, and remove it once the API has it and the port uses it.
 - **A neighbour shape update for a cell already written** (`markAndNotifyBlock`'s `updateNeighbourShapes`, which asks each
   neighbour's `updateShape` from the one side that changed and then `updateOrDestroy`s it, and
   `BlockState.updateIndirectNeighbourShapes`): after a structure's blocks leave the world their neighbours only hear of
-  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. A boiler is the one
-  neighbour told by hand: for each cell taken from under a Create tank, the glue calls the engine's `tank_shape_updated`
-  from below (`FluidTankBlock.updateShape`), so the boiler reads its heat again as in Create. The block-update area has
+  it (`update_neighbors`), so a fence, wall or pane beside a block that left keeps its arm. Two neighbours are told by
+  hand: Create's chain drives take their new place in their chain (`chain_drives::cells_taken`), and for each cell taken
+  from under a Create tank, the glue calls the engine's `tank_shape_updated` from below (`FluidTankBlock.updateShape`),
+  so the boiler reads its heat again as in Create. The block-update area has
   `send_block_updated`, `block_event`, `update_neighbors` and `neighbor_changed`; a write without `KNOWN_SHAPE` updates
   the shapes, but the cell is already air and an unchanged write is refused. The only other fit,
   `update_from_neighbour_shapes`, asks all six sides and queues the ticks they ask for: tried, an observer beside a
@@ -257,6 +258,13 @@ API, and remove it once the API has it and the port uses it.
 
 ## Blocks and world
 
+- **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
+  or the game writes inside that `setBlock`, but those of a block the mod writes only after the mod's pass, with the
+  `block_changed` notices; what the mod does next in that pass, and the block entities' walk, see the neighbours' old
+  shape. A chain drive set down beside a running chain looked for its source in between and stood still, so the glue
+  shapes Create's chain drives itself after each write of its own (`chain_drives::write`). Other blocks' shapes come late
+  but right. Create uses: vanilla `Level.setBlock`, which runs `updateNeighbourShapes` before it returns, into
+  `ChainDriveBlock.updateShape` ([`ChainDriveBlock.java:84`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainDrive/ChainDriveBlock.java#L84)). sunrise#8350.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
   `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading
@@ -299,8 +307,8 @@ API, and remove it once the API has it and the port uses it.
   mod's `block_entity_save_additional` adds (Dev `814d486`, seen on a dedicated server: a factory gauge placed by hand,
   whose `/data` shows its panels, was cloned without them). Every block entity field the port saves goes through that
   hook, so a copy of a block placed by hand can start empty, and one of a block placed with data or loaded from disk can
-  carry what it held then. Stock links, tickers, requesters and gauges keep the game's data up to date themselves
-  (`Subsystem::copied`), at the price of sending their clients each change. sunrise-org/sunrise#8339.
+  carry what it held then. Stock links, tickers, requesters, gauges and mechanical arms keep the game's data up to date
+  themselves (`Subsystem::copied`). sunrise-org/sunrise#8339.
 - **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
   the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
   depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision

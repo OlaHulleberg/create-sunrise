@@ -1199,18 +1199,24 @@ pub(super) fn placed(
     crate::glue::advancements::award(lv.host, player, "table_cloth_shop");
 }
 
-/// `TableClothBlock.getDrops`: the cloth `dropped` by the shop at `pos` programmed again
-/// (`AutoRequestData.writeToItem`), glinting. None for a cloth that is no shop.
+/// `TableClothBlock.getDrops`: the first table cloth among the `drops` of the shop at `pos`,
+/// programmed again (`AutoRequestData.writeToItem`) and glinting, and its place among them. None
+/// for a cloth that is no shop.
 pub(super) fn programmed(
+    tags: &dyn crate::platform::Tags,
     dim: usize,
     pos: [i32; 3],
-    dropped: impl FnOnce() -> Option<ItemStack>,
-) -> Option<ItemStack> {
+    drops: impl Iterator<Item = Option<ItemStack>>,
+) -> Option<(usize, ItemStack)> {
     let shop = cloths(dim, |m| m.get(&pos).and_then(|c| c.shop.clone()))?;
-    let mut stack = dropped()?;
+    let tag = tags.key(&crate::platform::Identifier::parse("create:table_cloths").ok()?)?;
+    let cloth = |s: &ItemStack| tags.is_in_tag(s.item(), tag.typed()) == Some(true);
+    let (i, mut stack) = drops
+        .enumerate()
+        .find_map(|(i, s)| s.filter(cloth).map(|s| (i, s)))?;
     items::set_custom(&mut stack, &[(super::AUTO_REQUEST, Some(shop.item_data))]);
     let _ = stack.set(&super::Glint, true);
-    Some(stack)
+    Some((i, stack))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1386,16 +1392,25 @@ impl BlockEntityPart for ClothEntity {
         (!shown.is_empty()).then_some(shown)
     }
 
-    /// `TableClothRenderer`: a shop's price tag (on top or down its side), and its items (the
-    /// shop's first four of its order, else those set down): one in the middle, more round it,
-    /// 5 px out; flat items standing up to face the camera. The tag's payment item and
-    /// amount sit on its value box (`FilteringRenderer`).
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl ClothEntity {
+    /// `TableClothRenderer`: a shop's price tag (on top or down its side), and its items (the
+    /// shop's first four of its order, else those set down): one in the middle, more round it,
+    /// 5 px out; flat items standing up to face the camera. The tag's payment item and
+    /// amount sit on its value box (`FilteringRenderer`).
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(Tag::Compound(c)) = event.entity.nbt().get(&DATA.into()) else {
             return;
         };
@@ -1429,8 +1444,10 @@ impl BlockEntityPart for ClothEntity {
         draw.push();
         draw.rotate_about([0.0, 1.0, 0.0], rot, centre);
         let n = shown.stands.len();
+        // `DepotRenderer.renderItem` takes a riding one's place in its structure for the world's.
         let eye = host
             .camera()
+            .filter(|_| event.riding.is_none())
             .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(event.pos[k])) as f32));
         let yaw = crate::glue::logistics::client::facing_camera(centre, eye);
         let mut turns = false;
@@ -2025,6 +2042,57 @@ mod deployer_tests {
                     assert!(may_paste(0, [0, 64, 0], OWNER));
                     assert!(!may_paste(0, [0, 64, 0], 0xB0B));
                     assert!(as_deployer(Some(OWNER), || may_paste(0, [0, 64, 0], FAKE)));
+                });
+            },
+        );
+    }
+
+    /// `TableClothBlock.getDrops` looks for the cloth among the drops by its tag.
+    #[test]
+    fn the_cloth_is_programmed_wherever_it_lies_among_the_drops() {
+        const AT: [i32; 3] = [0, 64, 0];
+        const CLOTH: &str = "create:red_table_cloth";
+        isolated_assembly(
+            "glue::stock::shop::deployer_tests::the_cloth_is_programmed_wherever_it_lies_among_the_drops",
+            || {
+                let items = ["minecraft:paper", CLOTH];
+                let (mut s, world) = TestServer::with_extra_states_and_items(&[], &items, |_| {});
+                s.tag_item("create:table_cloths", CLOTH);
+                crate::glue::world::with_test_world(world, || {
+                    let [paper, cloth] = items.map(|id| s.stack(id, 1));
+                    let found = |s: &mut TestServer, drops: &[&ItemStack]| {
+                        let drops = drops.iter().map(|d| Some((*d).clone()));
+                        programmed(s.level().host.tags(), 0, AT, drops)
+                    };
+                    assert_eq!(found(&mut s, &[&cloth]).map(|f| f.0), None, "no shop");
+                    let mut request = cloth.clone();
+                    let order =
+                        Compound::from([(TARGET_POS.into(), Tag::IntArray(vec![0, 64, 1]))]);
+                    items::set_custom(
+                        &mut request,
+                        &[(super::super::AUTO_REQUEST, Some(Tag::Compound(order)))],
+                    );
+                    let lv = s.level();
+                    let player = lv
+                        .host
+                        .fake_player(lv.level, 0xA11CE, "Shopkeeper")
+                        .unwrap();
+                    placed(&mut s.level(), player, AT, &request);
+                    for (drops, at) in [
+                        (vec![&cloth], Some(0)),
+                        (vec![&paper, &cloth], Some(1)),
+                        (vec![&paper, &cloth, &cloth], Some(1)),
+                        (vec![&paper], None),
+                        (vec![], None),
+                    ] {
+                        let made = found(&mut s, &drops);
+                        assert_eq!(made.as_ref().map(|m| m.0), at);
+                        if let Some((_, made)) = made {
+                            assert_eq!(made.item(), cloth.item());
+                            let custom = items::custom(&made);
+                            assert!(custom.contains_key(&super::super::AUTO_REQUEST.into()));
+                        }
+                    }
                 });
             },
         );

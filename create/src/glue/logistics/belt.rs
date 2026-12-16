@@ -395,6 +395,15 @@ pub fn belt_stack(lv: &ServerLevel<'_>, item: &belt::Item) -> Option<ItemStack> 
     Some(stack)
 }
 
+/// As much of `item` as one of the game's slots holds, for a depot, chute or brass tunnel to
+/// take: Create's own hold a stack of any size.
+pub fn slot_part(host: &dyn crate::platform::Host, item: &belt::Item) -> belt::Item {
+    belt::Item {
+        count: item.count.min(items::stack_limit(host, &item.item)),
+        ..item.clone()
+    }
+}
+
 /// Puts `count` of item `id` (an angle drawn for it, a sequenced assembly's `progress` with it)
 /// onto belt segment `pos` from above (`ItemHandlerBeltSegment.insertItem`:
 /// `canInsertAt(segment)`). The count left; None when no belt that carries items is there.
@@ -566,16 +575,17 @@ pub fn handle_insertion(
         if !empty || !ejector_accepts(dim, next) {
             return Some(item.count);
         }
-        let limit = items::stack_limit(&*lv.host, &item.item);
+        // `DepotBehaviour.insert` (`stackTooLarge`): one full stack, the rest given back.
+        let put = slot_part(&*lv.host, item);
         if simulate {
-            return Some(item.count.saturating_sub(limit));
+            return Some(item.count - put.count);
         }
-        let put = belt_stack(lv, item)?;
-        if !items::set_slot(lv, next, 0, Some(put)) {
+        let stack = belt_stack(lv, &put)?;
+        if !items::set_slot(lv, next, 0, Some(stack)) {
             return None;
         }
         with_world(|w| w.depot_put(dim, next, Some(held)));
-        return Some(rest);
+        return Some(rest + item.count - put.count);
     }
     // BeltBlockEntity.tryInsertingFromSide on the next belt.
     let Some((c2, index, seg2)) = belt_segment(lv, next) else {
@@ -599,11 +609,11 @@ pub fn handle_insertion(
         {
             return Some(item.count);
         }
-        if !simulate {
-            super::flaps::tunnel(lv, next, from, true);
-            super::tunnel::set_stack(lv, above, item, Some(from));
+        if simulate {
+            return Some(item.count - slot_part(&*lv.host, item).count);
         }
-        return Some(0);
+        super::flaps::tunnel(lv, next, from, true);
+        return Some(super::tunnel::take_stack(lv, above, item, from));
     }
     let rpm2 = with_world(|w| w.speed(dim, c2)).flatten().unwrap_or(0.0);
     let speed2 = belt::direction_aware_speed(rpm2, seg2.facing);
@@ -736,8 +746,8 @@ fn funnel_direct_input(
 }
 
 /// `ChuteBlockEntity`'s `DirectBeltInputBehaviour`: while it may take items
-/// (`canDirectlyInsert`) its handler takes the whole stack when empty (`ChuteItemHandler.insertItem`).
-/// The count left.
+/// (`canDirectlyInsert`) its handler takes the whole stack when empty (`ChuteItemHandler.insertItem`),
+/// of a larger one as much as its slot holds. The count left.
 fn chute_direct_input(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -749,7 +759,8 @@ fn chute_direct_input(
     if !super::chute::can_directly_insert(lv, pos) {
         return item.count;
     }
-    let Some(stack) = belt_stack(lv, item) else {
+    let part = slot_part(&*lv.host, item);
+    let Some(stack) = belt_stack(lv, &part) else {
         return item.count;
     };
     if !super::chute::chute_accepts(lv, pos, block, powered, &stack) {
@@ -757,13 +768,13 @@ fn chute_direct_input(
     }
     if simulate {
         return if super::chute::chute_stack(lv, pos).is_none() {
-            0
+            item.count - part.count
         } else {
             item.count
         };
     }
     if super::chute::chute_take(lv, pos, &stack) {
-        0
+        item.count - part.count
     } else {
         item.count
     }
@@ -1055,6 +1066,11 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
             }
             if ticked.changed {
                 w.dims[dim].belt_changes.push(c);
+            } else {
+                for &i in &ticked.passed {
+                    let at = belt::position_for_offset(c, &seg, length, i);
+                    w.dims[dim].arms.touched(at);
+                }
             }
             broken
         }) == Some(true);
@@ -1361,21 +1377,20 @@ impl belt::Surroundings for BeltSide<'_, '_> {
     ) -> Option<belt::Process> {
         let at = self.at(segment);
         // `getBeltProcessingAtSegment`: none, and nothing acts.
-        let above_pos = [at[0], at[1] + 2, at[2]];
-        let above = self.lv.info(above_pos).map(|(b, _)| b);
-        if !above.is_some_and(belt::processes_below)
-            && !crate::glue::processing::addon::is_processing(self.lv, above_pos)
-        {
-            return None;
+        let above = belt::ProcessorSide::Above
+            .position(at)
+            .and_then(|pos| self.lv.info(pos));
+        if above.is_some_and(|(block, _)| belt::processes_below(block)) {
+            if !locked && self.lv.processing_blocked(at) {
+                return None;
+            }
+            return super::super::SUBSYSTEMS
+                .iter()
+                .find_map(|subsystem| subsystem.belt_process(self.lv, at, item, locked));
         }
+        let machine = crate::glue::processing::addon::processor(self.lv, at)?;
         if !locked && self.lv.processing_blocked(at) {
             return None;
-        }
-        let found = super::super::SUBSYSTEMS
-            .iter()
-            .find_map(|s| s.belt_process(self.lv, at, item, locked));
-        if found.is_some() {
-            return found;
         }
         // Another mod's machine may put a stack on this belt as it answers, through `ITEMS`: it
         // checks against the belt as it stands, its items being out of the world for the turn.
@@ -1383,7 +1398,7 @@ impl belt::Surroundings for BeltSide<'_, '_> {
         let turn = (self.controller, live.inventory(item));
         with_world(|w| w.set_belt_turn(dim, Some(turn)));
         let answer =
-            crate::glue::processing::addon::belt_process(self.lv, at, above_pos, item, locked);
+            crate::glue::processing::addon::belt_process(self.lv, at, machine, item, locked);
         with_world(|w| w.set_belt_turn(dim, None));
         answer
     }
@@ -1418,8 +1433,7 @@ impl BeltSide<'_, '_> {
             if !super::tunnel::can_take(self.lv, t) {
                 return belt::TunnelStep::Hold;
             }
-            super::tunnel::set_stack(self.lv, t, item, Some(from));
-            item.count = 0;
+            item.count = super::tunnel::take_stack(self.lv, t, item, from);
             return belt::TunnelStep::Hold;
         }
         if !create_engine::tunnel::splits(axis, shape, movement, item.count) {
@@ -1991,6 +2005,77 @@ pub fn carry_local_player(host: &mut dyn crate::platform::ClientHost, player: Pl
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    const DIAMOND: &str = "minecraft:diamond";
+
+    /// Create's Java has the whole stack in one item entity; the game takes none over 64.
+    #[test]
+    fn more_than_a_stack_leaves_a_belt_as_full_stacks() {
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            let seg = belt::Segment {
+                facing: Dir::South,
+                slope: belt::Slope::Horizontal,
+                part: belt::Part::Start,
+            };
+            let item = belt::Item::new(DIAMOND, 200, 0, false);
+            eject_item(&mut s.level(), [0, 64, 0], &seg, 3, 64.0, &item);
+            let counts: Vec<u32> = s.dropped.iter().map(|(_, n)| *n).collect();
+            assert_eq!(counts, [64, 64, 64, 8]);
+            assert!(s.dropped_items.iter().all(|(_, id)| id == DIAMOND));
+
+            s.dropped.clear();
+            let stack = belt_stack(&s.level(), &item).unwrap();
+            s.level().spawn_stack([0.0; 3], stack, [0.0; 3]);
+            let counts: Vec<u32> = s.dropped.iter().map(|(_, n)| *n).collect();
+            assert_eq!(counts, [64, 64, 64, 8]);
+
+            s.join(1);
+            let stack = belt_stack(&s.level(), &item).unwrap();
+            items::give(&mut s, 1, stack);
+            let given: u32 = s.carried(1).iter().map(|(_, n)| n).sum();
+            assert_eq!(given, 200);
+        });
+    }
+
+    /// `DepotBehaviour.insert` (`stackTooLarge`): one full stack goes in, the rest stays on the
+    /// belt. A chute's and a brass tunnel's slot hold no more either.
+    #[test]
+    fn a_slot_past_a_belt_takes_one_stack_of_a_larger_one() {
+        isolated_assembly(
+            "glue::logistics::belt::tests::a_slot_past_a_belt_takes_one_stack_of_a_larger_one",
+            || {
+                const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
+                const TUNNEL: &str = "create:brass_tunnel[axis=x,shape=straight]";
+                let extra = [("create:depot", 0), (CHUTE, 0), (TUNNEL, 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    let [depot, chute, tunnel] = [[0, 64, 0], [4, 64, 0], [8, 64, 0]];
+                    s.container(depot, "create:depot", create_engine::depot::SLOTS);
+                    s.container(chute, CHUTE, 1);
+                    s.container(tunnel, TUNNEL, 1);
+                    with_world(|w| w.dims[0].depots.insert(depot, None));
+                    let item = belt::Item::new(DIAMOND, 200, 0, false);
+                    let lv = &mut s.level();
+                    for at in [depot, chute] {
+                        for simulate in [true, false] {
+                            let left = handle_insertion(lv, at, Dir::East, &item, true, simulate);
+                            assert_eq!(left, Some(136), "{at:?}, simulate {simulate}");
+                        }
+                    }
+                    let left = super::super::tunnel::take_stack(lv, tunnel, &item, Dir::West);
+                    assert_eq!(left, 136);
+                    for at in [depot, chute, tunnel] {
+                        let held = items::slot(lv, at, 0).map(|s| s.count());
+                        assert_eq!(held, Some(64), "{at:?}");
+                    }
+                });
+            },
+        );
+    }
 
     #[test]
     fn adjacent_flat_and_sloped_belts_cannot_both_carry_a_player() {

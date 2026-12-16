@@ -546,6 +546,7 @@ pub(crate) fn settings_at(
             let n = board::ARM_MODES.len() as i32;
             if let Some(v) = pick.and_then(|s| board::option_value(s, now, n)) {
                 arm.selection = create_engine::arm::Selection::from_index(v);
+                w.dims[dim].arms.wake(pos);
                 w.mark_unsaved(dim, pos);
             }
             w.dims[dim].arms.arms.get(&pos).map(|a| a.selection.index())
@@ -727,6 +728,42 @@ pub(crate) fn direction(d: Dir) -> Direction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ArmBlockEntity.searchForItem` goes by the mode each tick.
+    #[test]
+    fn an_arm_given_another_selection_mode_looks_again() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::interaction::values::tests::an_arm_given_another_selection_mode_looks_again",
+            || {
+                let name = "create:mechanical_arm[ceiling=false]";
+                let (mut server, world) = TestServer::with_extra_states(&[], &[(name, 0)], |_| ());
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [4, 64, 4];
+                    server.place(pos, name);
+                    server.join(1);
+                    with_world(|w| {
+                        let arms = &mut w.dims[0].arms;
+                        arms.placed(pos, false);
+                        arms.running.clear();
+                        arms.arms.get_mut(&pos).unwrap().idle = true;
+                    });
+                    let mut lv = server.level();
+                    let player = lv.host.player(1).unwrap();
+                    let pick = Some(board::Settings { row: 0, value: 2 });
+                    assert_eq!(
+                        settings_at(&mut lv, player, pos, pick, None, false),
+                        Some(2)
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0].arms.running.clone()),
+                        Some(vec![pos])
+                    );
+                });
+            },
+        );
+    }
 
     #[test]
     fn inactive_value_boxes_pass_centred_clicks() {

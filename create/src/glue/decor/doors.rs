@@ -3,11 +3,12 @@
 //! blockstate has no hidden cases) and the lower half's block entity draws both halves slid
 //! aside, or a folding door's two leaves folded, as far as its panel has got. The panel's
 //! animation is each client's own (`LerpedFloat.linear`, 0.15 a tick); the server's (`blocks`)
-//! only decides when the door shows its block again.
+//! only decides when the door shows its block again. A door riding a moving structure is drawn
+//! this way always, closed too (`Contraption.capture` hides its block for the whole ride).
 
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockKey,
-    BlockPart, ClientHost, HostBlockStates, Registrar,
+    BlockPart, BlockState, ClientHost, HostBlockStates, Registrar,
 };
 use create_engine::door::{FoldStep, fold_pose, slide_offset};
 use create_engine::kinetics::Dir;
@@ -108,94 +109,111 @@ impl BlockEntityPart for DoorEntity {
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
         let event = &mut crate::glue::Submit::of(event);
-        let facts = host.block_states();
-        let prop = |k: &str| {
-            event
-                .state
-                .property(&facts, k)
-                .ok()
-                .flatten()
-                .map(str::to_owned)
-        };
-        let draw = &mut *event.draw;
-        if prop("half").as_deref() != Some("lower") {
-            draw.keep();
-            return;
-        }
-        let open = prop("open").as_deref() == Some("true");
-        let visible = prop("visible").as_deref() != Some("false");
-        let now = draw.game_time() as f64 + f64::from(draw.partial());
-        let target = if open { 1.0 } else { 0.0 };
-        let value = PANELS.with_borrow_mut(|panels| {
-            let panel = panels.entry(event.pos).or_insert(Panel {
-                from: target,
-                since: now,
-                target,
-            });
-            if panel.target != target {
-                *panel = Panel {
-                    from: panel.value(now),
-                    since: now,
-                    target,
-                };
-            }
-            panel.value(now)
-        });
-        let settled = value == target;
-        if visible {
-            // `shouldRenderSpecial`: the block draws itself.
-            if settled {
-                draw.keep();
-            }
-            return;
-        }
-        let Some((key, leaves)) = KEYS.get().and_then(|k| {
-            DOORS
-                .iter()
-                .position(|(d, _)| *d == event.block)
-                .map(|i| k[i])
-        }) else {
-            return;
-        };
-        let facing = prop("facing")
-            .as_deref()
-            .and_then(super::dir_named)
-            .unwrap_or(Dir::North);
-        let hinge = prop("hinge").unwrap_or_else(|| "left".into());
-        let hinge_right = hinge == "right";
-        match leaves {
-            Some(leaves) => {
-                for left in [true, false] {
-                    let (model_left, steps) = fold_pose(facing, hinge_right, left, value);
-                    draw.push();
-                    for step in steps {
-                        match step {
-                            FoldStep::Translate(by) => draw.translate(by),
-                            FoldStep::TurnY { degrees, pivot } => {
-                                draw.rotate_about([0.0, 1.0, 0.0], degrees, pivot)
-                            }
-                        }
-                    }
-                    let leaf = if model_left { leaves[0] } else { leaves[1] };
-                    crate::glue::states::draw_block(&mut *draw, leaf, &[("facing", "north")]);
-                    draw.pop();
-                }
-            }
-            None => {
-                let offset = slide_offset(facing, hinge_right, value);
-                let facing = super::super::kinetics::dir_name(facing);
-                for (half, y) in [("lower", 0.0), ("upper", 1.0 - 1.0 / 512.0)] {
-                    draw.push();
-                    draw.translate([offset[0], offset[1] + y, offset[2]]);
-                    draw_closed(draw, key, facing, half, &hinge);
-                    draw.pop();
-                }
-            }
-        }
-        if settled {
-            draw.keep();
+        if draw_panel(host, event, false) {
+            event.draw.keep();
         }
     }
+}
+
+/// Whether `state` is one of the doors whose panel is drawn here.
+pub(crate) fn is_drawn(state: BlockState) -> bool {
+    parts_of(state).is_some()
+}
+
+fn parts_of(state: BlockState) -> Option<(BlockKey, Option<[BlockKey; 2]>)> {
+    let keys = KEYS.get()?;
+    keys.iter().find(|(k, _)| *k == state.block()).copied()
+}
+
+/// A door riding a moving structure: its panel as far as it has slid, also once closed. Whether
+/// it is still on its way.
+pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) -> bool {
+    !draw_panel(host, event, true)
+}
+
+/// `SlidingDoorRenderer.renderSafe` for a door's lower half, unless its block draws itself
+/// (`shouldRenderSpecial`; never when `carried`). Whether its panel has come to rest.
+fn draw_panel(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>, carried: bool) -> bool {
+    let facts = host.block_states();
+    let prop = |k: &str| {
+        event
+            .state
+            .property(&facts, k)
+            .ok()
+            .flatten()
+            .map(str::to_owned)
+    };
+    let draw = &mut *event.draw;
+    if prop("half").as_deref() != Some("lower") {
+        return true;
+    }
+    let open = prop("open").as_deref() == Some("true");
+    let visible = !carried && prop("visible").as_deref() != Some("false");
+    let now = draw.game_time() as f64 + f64::from(draw.partial());
+    let target = if open { 1.0 } else { 0.0 };
+    let value = PANELS.with_borrow_mut(|panels| {
+        let panel = panels.entry(event.pos).or_insert(Panel {
+            from: target,
+            since: now,
+            target,
+        });
+        if panel.target != target {
+            *panel = Panel {
+                from: panel.value(now),
+                since: now,
+                target,
+            };
+        }
+        panel.value(now)
+    });
+    let settled = value == target;
+    if visible {
+        return settled;
+    }
+    let Some((key, leaves)) = parts_of(event.state) else {
+        return settled;
+    };
+    let facing = prop("facing")
+        .as_deref()
+        .and_then(super::dir_named)
+        .unwrap_or(Dir::North);
+    let hinge = prop("hinge").unwrap_or_else(|| "left".into());
+    let hinge_right = hinge == "right";
+    match leaves {
+        Some(leaves) => {
+            for left in [true, false] {
+                let (model_left, steps) = fold_pose(facing, hinge_right, left, value);
+                draw.push();
+                for step in steps {
+                    match step {
+                        FoldStep::Translate(by) => draw.translate(by),
+                        FoldStep::TurnY { degrees, pivot } => {
+                            draw.rotate_about([0.0, 1.0, 0.0], degrees, pivot)
+                        }
+                    }
+                }
+                let leaf = if model_left { leaves[0] } else { leaves[1] };
+                crate::glue::states::draw_block(&mut *draw, leaf, &[("facing", "north")]);
+                draw.pop();
+            }
+        }
+        None => {
+            let offset = slide_offset(facing, hinge_right, value);
+            let facing = super::super::kinetics::dir_name(facing);
+            for (half, y) in [("lower", 0.0), ("upper", 1.0 - 1.0 / 512.0)] {
+                draw.push();
+                draw.translate([offset[0], offset[1] + y, offset[2]]);
+                draw_closed(draw, key, facing, half, &hinge);
+                draw.pop();
+            }
+        }
+    }
+    settled
+}
+
+/// The doors drawn at `positions` (a structure's carried blocks) are no longer drawn.
+pub(super) fn forget_drawn(positions: &[[i32; 3]]) {
+    PANELS.with_borrow_mut(|p| p.retain(|k, _| !positions.contains(k)));
 }
 
 /// The door's block, closed and shown (`setValue(OPEN, false)`), as one half.

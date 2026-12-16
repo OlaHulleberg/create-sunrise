@@ -132,6 +132,150 @@ Left: the last row. The server counts from the last move it took, and nobody has
 
 Not run: a real network, trains with more than four carriages, loops and upright curves, a Create game to compare with.
 
+## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
+
+2026-12-16, in single player and on a dedicated server with a joined client, the same script on main and here. In single
+player also on a main whose arms never sleep, which is what Create's do (`ArmBlockEntity.tick`): "awake" below.
+
+| Case | Main | Here |
+|---|---|---|
+| A lone iron rides past an arm, belt at 8 to 256 rpm, arm at 16, 64 and 256, 8 times each | 0 of 144 taken | 144 of 144, as awake |
+| It starts on a stopped belt, which then turns, either way | 0 of 48 | 48 of 48, as awake |
+| A press lets it go before the arm | 0 of 18 | 18 of 18, as awake |
+| An arm at 256 rpm putting iron on a belt at 8, 16, 32 and 64 rpm, in 800 ticks | 8, 12, 18, 28 | 18, 28, 41, 53 (awake 18, 28, 40, 51) |
+| Iron rests in reach, the only output a funnel into a full chest, which is then emptied | Never taken | Taken, as awake |
+| Iron on a depot, the only output a powered smart chute, and the power goes (single player) | Never taken | Taken, as awake |
+| An arm waits for a segment under a tunnel, which is then taken away | Waits on | Goes on, as awake |
+| `/clone` of an arm placed by hand | The copy has no points | It works on the blocks beside it |
+| `/clone` of an arm placed with data | Works on the original's blocks | Works on those beside it |
+| `/clone` while it holds 16 iron | The copy holds nothing | Both hold and deliver 16, as a copied chest keeps its items |
+| `/clone … move` while it holds 16 iron | The iron is gone | 16 delivered |
+| Another mod's block as a point (`create::api::arms`): a copy | No points | Its own block, never the original's |
+
+Right on both: depots and chutes that empty, two inputs in each selection mode, three arms at one ejector and a smart chute
+given another filter (both single player), restarts with an arm on its way or holding. Two arms holding items landed from a bearing a quarter turned and delivered (single player).
+A world saved by main opens here with its arms as they were. A copy main had saved keeps the original's blocks: its
+save already has them as its own points.
+
+Cost for 200 arms at 25 running belts, arms and their points only, per tick:
+
+| | Main | Here |
+|---|---|---|
+| Empty belts, or items at rest in reach with full depots | 1 µs | 1 µs |
+| Items riding past, outputs full depots | 0.09 ms | 0.13 ms |
+| Items riding past, outputs full millstones, which don't tell when they have room | 0.05 ms | 0.36 ms |
+| Items at rest in reach, outputs full millstones | 1 µs | 0.04 ms (0.8 at most) |
+| Every second output emptied each second | 4 µs, the arms miss most items | 0.14 ms |
+
+Keeping the game's own copy of an arm's data for `/clone` costs working arms more to save: 200 arms passing stacks between
+depots take 0.4 ms a tick on main and 0.7 here at 64 rpm, 0.7 and 1.5 at 256. An arm's progress alone is not copied, so a
+copied arm starts the move it is in again. Clients aren't sent the copy (`merge_data_quiet`): each of two clients beside
+those arms gets 508 and 686 kB a second on main, the same here, and 623 and 1112 with `merge_data`.
+
+On a dedicated server with two clients, main (`5d442b27`) merged in:
+
+| Case | Result |
+|---|---|
+| A client that joins late, time frozen | Sees the arms as the other does (3 pixels differ) |
+| Stock link, ticker, requester and gauge placed by hand, `/clone`d, then retuned and given another item, amount and address | Copies keep their settings; both clients and a late one hold the same data, as with `merge_data` |
+| Two arms holding 16 on a train, through a restart on the way and a curve, taken apart a quarter turned | Each delivers its 16 to its own turned depot |
+| A belt shortened and lengthened with wrench and connector, and split, beside a waiting arm | The next lone iron is taken each time |
+| A world saved by 0.2.2 | Arms as they were; arms beside belts take the lone iron 0.2.2 let pass |
+| Arms whose input, a depot or a chute, stands in the next chunk, filled just before the server stops, 10 arms | Each goes on after the restart |
+
+Not from this branch: an arm can't put a schedule into a station or take one out; Create's station is a depot for
+schedules. An arm printed by a schematicannon has no points either, on main and here (single player, four rotations and
+mirrors). Not played: vertical belts, the arm's mode changed by hand (a test covers it).
+`./run.sh fuzz check` wasn't run.
+
+## Blocks on moving structures keep their parts (branch `fix/moving-parts`, #921), in game on Dev `814d486`
+
+2026-12-15, each block beside the same one at rest. SP is single player; server is a dedicated server with one joined client.
+
+| Case | Before | Now | Played |
+| --- | --- | --- | --- |
+| Open sliding doors on a train and an elevator | Holes, on both | Slid or folded aside, sliding both ways; the same doors stand open after the train is taken apart | SP, server |
+| A sliding door clicked on a turning bearing | Swings open on a hinge | Slides open and turns with it | SP, server |
+| Pipes, pumps, valves, smart and glass pipes | Bare block | Arms, rims, casings, pointers, the fluid in glass; a cut pipe ends in a rim | SP: bearing, elevator, cart, train on a curve |
+| Toolbox, bells, clock, sticker, lever, diodes, links, handles, crank, backtank, funnels, tunnels, ejector, press, mixer, packager, postbox, frogport, gauges, cloths, hatch, placard, whistle, water wheels | Parts missing | As at rest | SP: bearing, elevator, cart, train on a curve; server: bearing |
+| Cogs and shafts | Teeth overlap (from the code and a test, not clear in the shots) | Mesh | SP, server |
+| Blaze burner | Faces its front, no hat | Looks at the player, or ahead with a train hat when it runs a moving train; keeps its goggles | SP, server |
+| Elevator floor panel | Needle at two of eight places (from the code, not clear in the shots) | Turns as it rides, rests on arrival | SP |
+
+A steam engine shows no piston while it rides, as in Create, which takes its powered shaft as a plain one.
+
+Cost, CPU of the game's main client thread per frame on a busy shared machine, so rough. The whole test world (two 845 block
+bearings, small boards, trains): 4.9 to 6.9 ms before, 6.6 to 7.7 ms now looking away from the boards. One such bearing with 338
+blocks with parts, added to a world without it and looking away: turning steadily +1.0 ms before, +2.1 ms now; with a harvester
+on it, +0.7 before, +2.5 now. Logging showed the steady one drawn once and kept, so its extra cost is the larger kept picture.
+One carrying something that moves (an actor, a lit blaze, a door on its way, an invalid signal's blinking light) is redrawn
+each frame.
+
+Connected textures still show plain borders on a moving structure (seen: a carriage's railway casings).
+
+Reviewed and played again by another agent: a gantry carrying cogs (main draws none, #865), addon blocks that act as Create's, and on
+a server with two clients a train, an elevator, a cart, a curved track and the floor panel, also when joining late and coming back.
+Blocks at rest look as on main. It measured the steady bearing at 2.5 ms a frame against 1.8 on main, 2.8 against 1.7 with a harvester,
+and no difference for one of plain blocks. A riding signal or lit burner then changed the light of the blocks drawn after it; fixed
+since, each block takes its own light again: trains at night and bearings in a dark hall with a signal or a burner are lit as the
+plain ones beside them (single player).
+
+Not played: an ejector's landing, a factory gauge riding at night, a lever, toolbox, burner or fluid that changes in the middle of a ride.
+
+## More than a full stack on a belt (branch `fix/belt-losses`, #1051), in game on Dev `814d486`
+
+2026-12-15, in single player and on a dedicated server with a joined client, the same script before and after, with a
+small test addon whose belt machine turns one item into 200 gold nuggets. The game refuses an item entity, a player's
+slot or a block's slot over a full stack, and the port ignored that. Create's own recipes put several results on a belt,
+each a full stack at most, so only an addon or a data pack's outsized result gets there.
+
+| The 200 on the belt | Before | Now |
+|---|---|---|
+| Thrown off the end, or off it past an item drain or a straight brass tunnel | All 200 lost | 64, 64, 64 and 8 on the ground |
+| The belt broken | All 200 lost | The same four stacks |
+| Taken by hand | All 200 lost | All in the inventory; what doesn't fit drops |
+| A chute pulling up from the belt | All 200 lost | 64 in the chute, the other 136 ride on and off the end (Create's lifts all 200) |
+| A brass tunnel sharing out, also broken half way | All 200 lost | All 200 come out |
+| A depot or chute at the end | Never goes in, the belt stands still | A full stack at a time |
+
+A funnel into a chest took all 200 before and after, and a basin its 64 before, both in single player only. Saved on a
+standing belt, the 200 were there after a restart and came off as four stacks (single player and server, after the fix
+only). On the server a full inventory, a tunnel broken half way and a chute at the end were played after the fix only. In
+one of three server runs the pulling chute took nothing and all 200 went off the end as four stacks.
+
+**Reversing a belt under a machine loses nothing**, and nothing was changed for it. With the test addon's machine, a press,
+a deployer and no machine, the item runs back to the start; a funnel that fed the belt there now faces against it and
+puts the item in the chest behind, as Create's does. Without the funnel it drops off the start. The press, the deployer and
+the belt with no machine were tried in single player only.
+
+What presses, fans, saws, deployers and crushing wheels throw on the ground is split by the same helper. A unit test
+covers it for all but the wheels; none of it was played with an outsized stack.
+
+Not tried: an addon's item with a full stack other than 64, two players, belts on moving structures.
+
+## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
+
+2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a
+dedicated server with a joined client. Now: on both, but the signal and the two worlds saved before (a drain's ghost, a
+mixer's head) in single player only.
+
+| Block | Before | Now |
+|---|---|---|
+| A drain whose stack leaves as it lands, client near by or coming back later | The stack stays drawn on it, also after a restart | Nothing is drawn; the stack lies on the ground, once |
+| The same drain in a world saved before | | Clears as the world loads |
+| Mixer in its cycle that lands without its drive | Its head stays down in the basin | Its cycle ends and the head comes up, as in Create; one saved with its head down comes up as the world loads |
+| Tank that lands without its boiler's whistle | Still shown as a boiler in 10 of 30 landings | In none of 17 |
+| Station, signal and observer broken and put back on the same place | No mark on the track | The mark |
+| Frogport put back | No goggles, turned the wrong way | As placed first |
+| Postbox and packager put back | No flag or tray position sent | Sent |
+
+Gauges, portable interfaces, depots, spouts, presses, crafters and basins that landed showed what a newly placed block
+with the same contents shows. A gauge that lands without a drive keeps its dial until it is driven, as in Create. A shop's
+table cloth mined, blown up and broken by `/setblock .. destroy` was placed again and still sold (server).
+
+Not tried: a datapack that puts another drop before the cloth's (a unit test covers it), two players, trains and minecart
+contraptions, the tank saved as a boiler by an older build (it shows as one until its boiler changes).
+
 ## What mined toolboxes, backtanks and other blocks keep (branch `fix/drain-and-pick`, #1042), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a joined client, the same scripts before and after, and once
@@ -202,6 +346,60 @@ Broken with items on the way, by mining, `/setblock .. destroy` and `/fill .. de
 and after: a belt's start, middle and end, the belt under and the brass tunnel holding a stack it was sharing out, a chute
 and a smart chute (the chute also with a stack falling), a weighted ejector with a stack in flight, a spout filling
 bottles and the depot or belt under it. Not tried: gantries, pulleys.
+
+## Chain drives placed beside a turning one (branch `fix/chain-drive-join`, #1046), in game on Dev `814d486`
+
+A chain drive or chain gearshift now takes its shape as it is placed (`getStateForPlacement`), and its neighbours take theirs
+inside that `setBlock` (`updateShape`): asked by the game for a player's or a command's write, and by the mod itself for each write
+of its own, whose neighbours the game asks only after the mod's pass. Before, both were shaped a tick later, after the new drive had looked for its neighbours
+and found no chain; the later change of shape is no reason to look again, in Create either.
+
+2026-12-15, pairs placed by a player's right clicks 0.5, 1, 2 and 3 s apart, upwards, downwards and to both sides. A pair has
+joined when both drives turn.
+
+| Case | Before | Now |
+|---|---|---|
+| Beside a turning shaft, single player | 0 of 32 (0.2.2 as released too) | 32 of 32 |
+| Beside a turning shaft, dedicated server with a client | 0 of 16 | 16 of 16 |
+| The shaft powered after both were placed, single player; server | 32 of 32 (0.2.2 too); 16 of 16 | 32 of 32; 16 of 16 |
+| Chains of 2, 3, 4, 5, 7 and 10 from a turning shaft | Only the first turned | All turn |
+| A middle drive broken, then put back | Not comparable | The far half stops, then turns again |
+| Drive, chain gearshift, drive; signal 15 and off | The last two stood still until the signal changed | 32, 32, 32; 32, 16, 32; 32, 32, 32 |
+| `/setblock`, `/fill`, a deployer (0.7 and 2 s apart), a piston landing a drive (16 and 64 RPM) | Only the first turned | All turn |
+| The end drive of three wrenched twice, then the middle one | Still after the end one's, all turn after the middle one's | All turn throughout |
+
+The "now" rows from the chains down were seen in single player and on the server, the "before" ones in single player. With the
+fix also: chains of 2 to 10 turn after a restart (both), a schematicannon prints a chain of four that turns, and a chain drive of
+another mod joins Create's in either order and leaves it again (single player).
+
+Set down by a structure, or taken by one, in single player and on the server with a client:
+
+| A carried drive | Before (single player) | Now (both) |
+|---|---|---|
+| Lands beside a running chain: gantry at its shaft's end; bearing broken by command or by hand, or without power; piston at its end or broken as it arrives; pulley at its end or broken; minecart at its assembler; train taken apart | Stands still | Turns |
+| Lands in the gap of a running chain: piston out, back and broken; elevator clicked or broken; a train's pair of drives | It and all after it stand still | All turn |
+| Is put back in the cell it came from: windmill clicked or broken; bearing without power or broken | All turn | All turn |
+| Is taken out of a running chain by a piston, windmill, bearing or elevator | The part after it stops, but the drives beside the hole keep their shape (`middle`) | The part after it stops, and they become `end` and `start` |
+
+A trace (removed) showed the game's later question changing nothing after the mod's own writes.
+
+The same fault was looked for elsewhere, placed by hand 0.15, 0.5, 1.5 and 3 s apart in single player on both builds: gantry
+shafts, cogwheels encased and opened with a wrench, belts and a shaft on their far pulley, fluid tanks and item vaults came out
+right every time, and pipes at 0.15, 0.5 and 1.5 s (at 3 s spilt water pushed the player out of reach).
+
+Landed beside their like by a broken bearing in single player, gantry shafts, girders, pipes, chutes, vaults, encased cogwheels, shafts,
+fences, copycat panels, encased girders and scaffolding have the state and speed that commands give them there; a shaft landing at
+a steam engine lands powered and a sliding door lands whole. A fluid tank landing under another
+does not join it; it doesn't on main either, and this is not the same fault (Create's tank sees that it moved and looks again).
+
+Checks: the SDK check, format, clippy and tests of the mod and the engine, `tools/create-data`'s tests, and
+`tools/create-fuzz`'s Rust format, clippy and tests. Six new tests place, land, break and take drives; the test server now asks the
+neighbours of the mod's own writes as late as the game does, and the landing ones fail without the fix.
+
+After the rebase on `1ccd0e43`: all checks again, and the gantry, bearing, piston, pulley, windmill, elevator and hand-placed cases in
+both, the train on the server.
+
+Not run: `./run.sh fuzz check` against a running server, and belts landing beside a chain.
 
 ## Trains near a client that draws few frames (branch `fix/train-packets`, #1007), in game on Dev `814d486`
 
@@ -776,6 +974,134 @@ or overspeed links (unit tests cover those cases, including a gearbox behind a f
 chunk loads late and with the forwarder gone, and a gearbox driven through a link reversing its outputs
 per face). `./run.sh fuzz check` wasn't run.
 
+## Addon API: belt and depot processing from below (branch `addon-api-below-belt`)
+
+`create::api::processing` gains `register_belt_processing_below`, for a machine directly below a belt
+segment or depot — the side stock Create never checks. `block_pos` is then the registered block one below
+the item (two above for `register_belt_processing`, unchanged); only one machine gets the stack per call
+and an upper machine takes priority even when it passes. Both positions respect a blocked space above the
+item on arrival, not while held. Re-registering a block replaces its callback and offset; a block that
+`acts_as` a Create block is refused, and a registered block cannot `acts_as`, as before. See
+`docs/addon-api.md`, §6. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltProcessingBehaviour` "only supports placement location 2 spaces above the belt block" | `register_belt_processing_below` is an extension for the block one below; stock Create has no below check |
+| `ProcessingResult` PASS, HOLD, REMOVE, asked separately on arrival (`handleReceivedItem`) and while held (`handleHeldItem`) | The same outcomes (plus Convert) through one callback for both offsets; `locked` is held, not arriving |
+| `BeltProcessingBehaviour.isBlocked` (a funnel above the space is not blocked), applied by `DepotBehaviour` and the belt inventory only when the item is not locked | The same check at both offsets: a blocked space above the item stops it on arrival, not while held |
+| No machine below competes for the stack | Only one machine gets the stack per call, and an upper machine takes priority even when it passes |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `395eff75` (952 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1683 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`; the code files this change touches are identical there and on this branch, except
+`glue/logistics/depot.rs`, which also carries the queued fan change in its fan save/load hunks — the
+below-belt code in it is the same): the probe's cutter directly below a depot, placed by command and
+summoning two iron ingots onto the depot. The cutter is asked on arrival with `block_pos` at the cutter
+below the depot and holds the ingots; once held it converts both, exactly once, in single player and on
+a dedicated server (console only), the count unchanged from tick 60 to 320; the rigs were rerun after
+the review fix below with the same readings.
+
+In the review it was played with a probe addon, in single player and on a server: a machine below a belt
+and below a depot holds, converts, removes and passes as documented; with a machine above as well the
+lower one was never asked, also when the upper one passed, for Create's press and deployer too. Breaking
+the machine or the belt while an item is held, stopping and resuming the belt, reopening the world and
+unloading the chunk lost and doubled nothing. Two item losses found then — a belt reversed while a
+machine holds an item, and one conversion returning 200 items on a belt — also happen with a machine
+above and in how a belt throws items off its end, and are not from this change.
+
+Not tried in game here: a blocked space above the item (a unit test covers it).
+`./run.sh fuzz check` wasn't run.
+
+## Addon API: mechanical arm interaction points for addon blocks (branch `addon-api-arms`)
+
+`create::api::arms::register_point` gives an addon block one arm interaction type, named by its full
+block id, with the same block-state predicate used for client prediction and server discovery. The addon
+owns its inventory and rules: search and capacity checks get a read-only host, only pickup and delivery a
+mutable one, SDK stacks (components included) either way, and a commit must report the actual transfer.
+The saved block id is rechecked before transfer, so a replacement block never inherits the point, and
+unknown registrations are skipped on load. Create's built-in points keep precedence; `acts_as` aliases
+for the belt, depot, deployer, saw and blaze burner do not inherit built-in points and may register their
+own. See `docs/addon-arms.md`. Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `ArmInteractionPointType.getPrimaryType` sorts types by priority and takes the first whose `canCreatePoint(level, pos, state)` matches | Stock point kinds keep precedence over `register_point`; an addon point's `can_create` is the same block-state predicate for client prediction and server discovery |
+| `ArmInteractionPoint.deserialize` returns null for an unknown type id and rechecks `canCreatePoint` at the saved position | Unknown registrations are skipped on load, and the saved block id is rechecked again before transfer, so a replacement block never inherits the point |
+| `isValid` rechecks `canCreatePoint` against refreshed state | The same recheck before pickup and delivery |
+| Insert and extract go through the block's item handler with a simulate flag; slot counts come from the handler | Addon points: search and capacity checks get a read-only host, only pickup and delivery a mutable one, SDK stacks (components included) either way, and a commit reports the actual transfer |
+| Stock types are registered for Create's own blocks (basin, belt, blaze burner, chute, crafter, crushing wheels, deployer, depot, funnel, millstone, packager, saw, and others) | Unchanged for Create's blocks; `acts_as` aliases for the belt, depot, deployer, saw and blaze burner do not inherit those built-in points and may register their own |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `4dbea640` (963 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1685 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`, single player; the arms transfer code is the same there and on this branch apart from main's
+#1045 carry-out lifecycle and its test, which the rig does not exercise): my probe rig's arm turns
+cog-driven (block data reads −16.0 from its cog source, queried, not a visual review) between a depot
+holding three iron ingots and the probe's pot, but takes nothing there, because a command-placed arm
+does not get player-selected points from the rig's saved preset alone. In the review it was played with
+a probe addon in single player and on a dedicated server with a client joined, points chosen by
+clicking: depot to addon block and back, named and enchanted items, full outputs that free up, blocks
+broken or replaced mid-move, a restart mid-move, and two arms landing turned on a bearing — nothing lost
+or doubled. An arm placed by `/setblock` also works when its `ArmState` data holds the points.
+
+Two changes to Create's own arms are kept on purpose: a pickup that comes back empty searches again
+(Java's arm gets stuck), and choosing a block that was replaced starts over, as in Java.
+
+Not tried in game on this head: the claw's centre aim and the simulated-insert acceptance (unit tests
+cover both). `./run.sh fuzz check` wasn't run.
+
+## Addon API: addon blocks on moving contraptions (branch `addon-api-contraptions`)
+
+An addon block need not `acts_as` a Create block to travel on a moving structure.
+`create::api::contraptions` registers each behaviour separately in `Hooks::register` on both sides by
+full block id, a second registration replacing only that callback: movement behaviour (`MovementEvent`
+visits and ticks, with the actor's centre position and motion), `controlled`, a moving interaction for
+use while riding, attachment faces toward the support, seats, and simple mounted storage over an unsided
+`ITEMS` handler. Bearings, linear structures, minecart contraptions and carriages share the actor path;
+Create ticks actors on clockwork bearings too, this port not yet (#1062). See `docs/addon-contraptions.md`.
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MovementBehaviour` lifecycle: `startMoving`, `tick`, `visitNewPosition`, `stopMoving`, with `canBeDisabledVia` naming the item that disables it | `MovementEvent` StartMoving/Tick/VisitNewPosition/StopMoving on the same actor path (bearings, linear structures, minecart contraptions and carriages; not clockwork bearings in this port yet, #1062, though Create ticks them there); `controlled(item)` takes that disabling item id as its filter |
+| `MovingInteractionBehaviour.handlePlayerInteraction` returns whether the use was handled | `use_panel` receives level, player, hand, local offset and state after reach and spectator checks; true consumes the click and swings the hand, false allows normal handling |
+| `SimpleMountedStorageType` mounts a block's unsided item-handler capability (modifiable) | `register_simple_storage` uses the existing simple mounted storage path over an unsided `ITEMS` handler allowing exact extraction and reinsertion; stacks join the structure's shared inventory, and refused stacks drop on landing rather than disappearing |
+| Seat actors seat passengers on moving structures (`SeatMovementBehaviour`) | Seats use the same moving passenger and landing rules; no stationary click handler or dyeing is installed |
+| (Java behaviours are classes registered per block in `MovementBehaviour.REGISTRY`) | Extension: behaviours register separately by full block id in `Hooks::register` on both sides, without the block acting as a Create block; a second registration replaces only that callback, actors are rebuilt from the structure's blocks rather than saved callback numbers, and ids must be outside `minecraft:` and `create:` |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `044df649` (987 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1687 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game, on the combined staging stack that carries this change with the rest of the queue (Dev
+`814d486`; the contraptions files this change touches are the same there and on this branch apart from
+main's later landing fixes in two glue files, which this rig does not exercise — it never lands): the
+probe's bearing rig — a mechanical bearing with planks, the probe's actor block and its seat glued on
+top, placed by command. The actor logs StartMoving when the bearing starts, VisitNewPosition as it
+turns (visit count 5, 11, 22, 27 at ticks 60–320), and StopMoving when the motor is taken away, in
+single player and on a dedicated server (console only), the same readings in both.
+
+Not tried in game here: a passenger seated on the probe seat, use of the moving panel, a controlled
+actor stopped or reversed by its item, clockwork bearings, and linear, minecart and carriage structures
+(unit tests cover the actor paths). `./run.sh fuzz check` wasn't run.
+
 ## Addon API: steam engines, whistles and blaze burners for `acts_as` (branch `addon-api-steam`), in game on Dev `814d486`
 
 `create::api::blocks::acts_as` takes `create:steam_engine`, `create:steam_whistle` and `create:blaze_burner`.
@@ -1075,7 +1401,6 @@ Not tried in game before review: the gantry, rope pulley and elevator sounds and
 whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
 logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
 after the run.
-
 
 | `create/` | `cargo +1.99.1 test --locked` | Pass, on main `6fbc0fe0` (840 glue tests; new: only Create's own pulley has the special rim on its pipe side, over all six faces of both; the fluid-alias mapping test now covers the pulley too) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
@@ -4144,7 +4469,6 @@ on the old code (a part changed before its own first tick after a load, or a spe
 theirs): the old code's totals didn't grow there. The fix is shown by the engine and API tests above, and the game
 shows the fixed branch right in every case. No panic or error in any of the four logs.
 
-
 ### Round 2: the review of #816
 
 The changes:
@@ -5765,7 +6089,6 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
-
 ## Contact effects of collider boxes (Part of #294, branch `t3/collider-box-contact-effects`)
 
 `ContraptionCollider.collideEntities`' own tick code at b62e837 (`:202-273`, `bounceEntity` `:486-501`), ported to
@@ -5858,7 +6181,6 @@ Stacked on `cs-integrator-client-quill-glue`. The debug command's and the table'
 | A convert packet with no quill held, in game | Not run: the client only sends it after its own quill save. |
 | Stale glue after putting the quill away or changing level, in game | Not run. |
 
-
 ## A client's quill save crops the glue it sees to the area (#772, branch `cs-integrator-client-quill-glue`)
 
 In game on Dev `814d486`: the host world opened to LAN, a second client as a creative non-host guest. A row of planks (x 128 to 135, y 157, z 72 to 74) with three glue boxes made by `create_debug glue`: A (128..129, z 72), B (130..132, z 74) and C (134..135, z 72). The guest held the quill, selected (128,157,72) to (131,158,74) and saved locally as `cg8.nbt`; the file was read back.
@@ -5871,7 +6193,6 @@ In game on Dev `814d486`: the host world opened to LAN, a second client as a cre
 | Saves with no glue at all | Not a fault: those saves (`t1`, `t2`, `t9`, `t10`) held 0 blocks too. The corners were clicked on the top face of the planks, which selected the air above them. Saves with the corners clicked on the planks' sides (`cg8`, `t3`, `t5` to `t8`, `u1` to `u3`) held 12 blocks and the glue, wherever the guest stood when saving. |
 | Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
 | Loading the file at the table or printing it | Not run; the file's entities were read back instead. |
-
 
 ## A printed glue box is cropped to the print (#771 follow-up, branch `cs-integrator-print-glue`)
 
@@ -6056,7 +6377,6 @@ Not run: a second client and real network latency (the prediction was checked in
 attribute filter's held item (the same `FilterScreen` path as the filter); the schedule's ghost slots while
 editing an item instruction; the package filter (no menu); the blueprint, requester and factory-panel menus
 (not ported).
-
 
 ## Netherite diving boots in lava (#737, branch `t3/netherite-diving-boots-lava`)
 

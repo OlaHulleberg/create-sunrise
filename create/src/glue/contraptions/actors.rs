@@ -252,7 +252,11 @@ pub(crate) fn vanilla_storage(
     state: crate::platform::BlockState,
 ) -> Option<create_engine::mounted_menu::Storage> {
     let text = host.block_state_string(state)?;
-    create_engine::mounted_menu::storage(states::split(&text).0, |tag| {
+    let name = states::split(&text).0;
+    if super::addon::entry(name).storage {
+        return Some(create_engine::mounted_menu::Storage::Simple);
+    }
+    create_engine::mounted_menu::storage(name, |tag| {
         crate::glue::block_in_tag(host.tags(), state.block(), tag) == Some(true)
     })
 }
@@ -342,7 +346,7 @@ pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted,
 /// toolbox, with its entity and slot count) or a vanilla container at pos, with its type.
 enum StorageTarget {
     Slots(crate::platform::BlockEntityRef, usize),
-    Container([i32; 3], create_engine::mounted_menu::Storage),
+    Container([i32; 3], create_engine::mounted_menu::Storage, bool),
 }
 
 /// The storage block at `pos`, resolved once: one block name lookup, and one block entity lookup
@@ -360,8 +364,9 @@ fn storage_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<StorageTarget> {
         return Some(StorageTarget::Slots(entity, size));
     }
     let kind = vanilla_storage(&*lv.host, state)?;
+    let addon = super::addon::of(&*lv.host, state).storage;
     if lv.host.block_entity(lv.level, pos).is_some() {
-        return Some(StorageTarget::Container(pos, kind));
+        return Some(StorageTarget::Container(pos, kind, addon));
     }
     None
 }
@@ -466,19 +471,20 @@ fn extract_exactly<R>(
 /// then untouched and must not be handled as any other block. (A vanilla container's slots are
 /// not a mod block entity's own item slots.)
 fn take_storage(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<Result<Stored, ()>> {
-    let (pos, kind) = match storage_at(lv, pos)? {
+    let (pos, kind, addon) = match storage_at(lv, pos)? {
         StorageTarget::Slots(e, size) => return Some(take_slots(lv, e, size).map(Stored::from)),
-        StorageTarget::Container(pos, kind) => (pos, kind),
+        StorageTarget::Container(pos, kind, addon) => (pos, kind, addon),
     };
-    Some(take_container(lv, pos, kind))
+    Some(take_container(lv, pos, kind, addon))
 }
 
 /// [`take_storage`] of the container at `pos`, of type `kind`: its slots as its handler has them
-/// (`copyToItemStackHandler`), a chest's or barrel's at least [`STORAGE_SLOTS`].
+/// (`copyToItemStackHandler`), a vanilla chest's or barrel's at least [`STORAGE_SLOTS`].
 fn take_container(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     kind: create_engine::mounted_menu::Storage,
+    addon: bool,
 ) -> Result<Stored, ()> {
     let items = items_at(lv, pos).ok_or(())?;
     let host = &mut *lv.host;
@@ -503,7 +509,7 @@ fn take_container(
         )
     });
     let mut slots = taken.map_err(|_| ())?;
-    if !kind.internal() {
+    if !kind.internal() && !addon {
         slots.resize(slots.len().max(STORAGE_SLOTS as usize), None);
     }
     Ok(Stored {
@@ -530,6 +536,19 @@ fn own_slots(
     own.into_iter().map(|(_, i)| i).collect()
 }
 
+/// Whether the `own` slots of `items` are the container of the block at `pos` itself, each
+/// naming its slot there (`ResourceHandler::backing`), so its saved `Items` are what it holds. A
+/// handler that names no backing (a mod's own list behind `ITEMS`) is not.
+fn own_container(
+    host: &mut dyn ServerHost,
+    items: &dyn crate::platform::ResourceHandler<crate::platform::ItemResource>,
+    own: &[usize],
+    pos: [i32; 3],
+) -> bool {
+    own.iter()
+        .all(|&i| items.backing(host, i).is_some_and(|b| b.pos == pos))
+}
+
 /// Restore storage only after its block has been placed. Return unaccepted stacks to the caller.
 pub(crate) fn restore_storage(
     lv: &mut ServerLevel<'_>,
@@ -543,6 +562,12 @@ pub(crate) fn restore_storage(
 }
 
 /// The carried `stored` items written into the resolved storage `target`; the stacks it refused.
+///
+/// The saved `Items` are written whole only where every slot is the block's own container slot
+/// (`ResourceHandler::backing` at `pos`); a handler over a list of its own takes them through
+/// insertion. A stack goes to its own slot first, then to any of the block's own slots (one
+/// saved past the block's slots too, as a tagged container padded to 27), never to the other
+/// half of a double chest; only what fits none of them is handed back.
 fn restore_storage_to(
     lv: &mut ServerLevel<'_>,
     target: StorageTarget,
@@ -550,13 +575,16 @@ fn restore_storage_to(
 ) -> Vec<ItemStack> {
     let pos = match target {
         StorageTarget::Slots(e, size) => return put_slots(lv, e, size, stored),
-        StorageTarget::Container(pos, _) => pos,
+        StorageTarget::Container(pos, _, _) => pos,
     };
     let Some(items) = items_at(lv, pos) else {
         return stored.into_iter().flatten().collect();
     };
     let own = own_slots(&mut *lv.host, &*items, pos);
-    if own.len() == stored.len() && set_items(lv, pos, &stored) {
+    if own.len() == stored.len()
+        && own_container(&mut *lv.host, &*items, &own, pos)
+        && set_items(lv, pos, &stored)
+    {
         return Vec::new();
     }
     lv.host
@@ -566,14 +594,20 @@ fn restore_storage_to(
                 let Some(stack) = s else {
                     continue;
                 };
-                let i = own.get(j).copied().unwrap_or(j);
                 let resource = crate::platform::ItemResource::of(stack);
-                let refused = insert_all(stack.count(), i, |at, n| {
-                    match at {
-                        Some(i) => items.insert_at(host, tx, i, &resource, n),
-                        None => items.insert(host, tx, &resource, n),
-                    }
-                    .map_err(|_| ())
+                let refused = insert_all(stack.count(), own.get(j).copied(), |at, n| {
+                    let Some(i) = at else {
+                        let mut went = 0u32;
+                        for &i in &own {
+                            if went >= n {
+                                break;
+                            }
+                            let more = items.insert_at(host, tx, i, &resource, n - went);
+                            went = went.saturating_add(more.map_err(|_| ())?);
+                        }
+                        return Ok(went);
+                    };
+                    items.insert_at(host, tx, i, &resource, n).map_err(|_| ())
                 })?;
                 if let Some(rest) = resource.to_stack(refused) {
                     left.push(rest);
@@ -650,18 +684,22 @@ fn items_of(host: &dyn ServerHost, data: &Compound, size: usize) -> Slots {
     slots
 }
 
-/// How many of `n` items neither `insert` into slot `Some(slot)` nor then into any slot (`None`,
-/// for what the first left) took; `insert` is given where and how many, and returns what went
-/// in. Never underflows, whatever a handler says went in, and an empty stack asks for nothing.
+/// How many of `n` items neither `insert` into slot `Some(slot)`, if given, nor then into any
+/// slot (`None`, for what the first left) took; `insert` is given where and how many, and
+/// returns what went in. Never underflows, whatever a handler says went in, and an empty stack
+/// asks for nothing.
 fn insert_all(
     n: u32,
-    slot: usize,
+    slot: Option<usize>,
     mut insert: impl FnMut(Option<usize>, u32) -> Result<u32, ()>,
 ) -> Result<u32, ()> {
     if n == 0 {
         return Ok(0);
     }
-    let mut went = insert(Some(slot), n)?;
+    let mut went = match slot {
+        Some(slot) => insert(Some(slot), n)?,
+        None => 0,
+    };
     if went < n {
         went = went.saturating_add(insert(None, n - went)?);
     }
@@ -2063,6 +2101,7 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             .filter(|(k, _)| !derived_key(Some(block), &k.to_string_lossy(), items_as_slots))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        crate::glue::fluids::landed(lv.dim, p, &own);
         let _ = entity.merge_data(&mut *lv.host, own);
         // What a block entity reads from its own data as it loads (`read`).
         if block == Block::SequencedGearshift {
@@ -3092,6 +3131,7 @@ fn stop_actors(
     stop: impl Fn(&mut Actor, &mut Vec<Effect>),
 ) {
     for a in list.iter_mut() {
+        super::addon::stop(lv, a);
         let mut effects = Vec::new();
         stop(a, &mut effects);
         for e in effects {
@@ -3241,22 +3281,31 @@ pub(crate) fn structure_actors(
 /// one of Create's is turned off on contraption controls by its own item (`canBeDisabledVia`);
 /// one with no item has the empty stack, so only controls without a filter turn it off.
 fn actor_of(host: &dyn Host, o: [i32; 3], state: crate::platform::BlockState) -> Option<Actor> {
-    if let Some((block, info)) = states::id(state).and_then(create_info) {
-        let (kind, facing) = (Kind::of(block)?, info.facing?);
-        let mut actor = Actor::new(o, kind, facing, next_breaker());
-        if states::aliased(state).is_some() {
-            actor.item = Some(
-                super::own_item(host, state)
-                    .map(|i| i.name(host).to_string())
-                    .unwrap_or_default(),
-            );
-        }
-        return Some(actor);
+    let (kind, facing) = if let Some((block, info)) = states::id(state).and_then(create_info)
+        && let Some(kind) = Kind::of(block)
+    {
+        (kind, info.facing?)
+    } else if super::addon::of(host, state).movement.is_some() {
+        (
+            Kind::Addon {
+                state: super::num(state),
+            },
+            Dir::Up,
+        )
+    } else {
+        let text = host.block_state_string(state)?;
+        let (name, props) = states::split(&text);
+        (Kind::of_vanilla(name, &props)?, Dir::Up)
+    };
+    let mut actor = Actor::new(o, kind, facing, next_breaker());
+    if matches!(kind, Kind::Addon { .. }) || states::aliased(state).is_some() {
+        actor.item = Some(
+            super::own_item(host, state)
+                .map(|item| item.name(host))
+                .unwrap_or_default(),
+        );
     }
-    let text = host.block_state_string(state)?;
-    let (name, props) = states::split(&text);
-    let kind = Kind::of_vanilla(name, &props)?;
-    Some(Actor::new(o, kind, Dir::Up, next_breaker()))
+    Some(actor)
 }
 
 /// A turning contraption's actors stop (`stopMoving`): what they were breaking is left as it
@@ -3425,6 +3474,10 @@ fn tick_each(
         let mut effects = Vec::new();
         let a = &mut carried.actors[i];
         let (position, facing) = pose(a);
+        if matches!(a.kind, Kind::Addon { .. }) {
+            super::addon::tick(lv, a, position);
+            continue;
+        }
         if let Kind::Interface { fluid } = a.kind {
             stalled |= tick_interface(lv, key, a, position, fluid);
             continue;
@@ -4333,6 +4386,7 @@ pub(crate) fn add_controlled(item: &str) {
 
 /// A game's registration begins: no other mod's item is taken yet ([`CONTROLLED`]).
 pub(crate) fn reset_controlled() {
+    super::addon::reset();
     CONTROLLED
         .write()
         .unwrap_or_else(|e| e.into_inner())
@@ -4872,6 +4926,9 @@ fn click_moving(
         }
         return;
     }
+    if super::addon::interact(lv, player, hand, state, local) {
+        return;
+    }
     let tags = lv.host.tags();
     let kind = mu::interactor(name, block, |tag| {
         crate::glue::block_in_tag(tags, state.block(), tag) == Some(true)
@@ -5365,8 +5422,12 @@ fn toggle_controls(
     let kinds: Vec<&str> = carried.actors.iter().map(Actor::disabled_via).collect();
     let disable = actors::toggle(&mut carried.disabled, &filter, &kinds);
     for a in &mut carried.actors {
+        let was_active = !a.disabled;
         let mut own = Vec::new();
         actors::set_active(std::slice::from_mut(a), &filter, !disable, &mut own);
+        if was_active && a.disabled {
+            super::addon::stop(lv, a);
+        }
         effects.extend(own.into_iter().map(|e| (a.breaker_id, e)));
     }
     put_carried(lv, key, holder, carried);
@@ -7009,18 +7070,29 @@ mod tests {
                 None => rest.map(|r| r.min(n)),
             }
         };
-        assert_eq!(insert_all(0, 4, put(Err(()), Err(()))), Ok(0));
-        assert_eq!(insert_all(5, 4, put(Ok(5), Err(()))), Ok(0));
+        assert_eq!(insert_all(0, Some(4), put(Err(()), Err(()))), Ok(0));
+        assert_eq!(insert_all(5, Some(4), put(Ok(5), Err(()))), Ok(0));
         assert_eq!(
-            insert_all(5, 4, put(Ok(9), Err(()))),
+            insert_all(5, Some(4), put(Ok(9), Err(()))),
             Ok(0),
             "more than asked"
         );
-        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(2))), Ok(1));
-        assert_eq!(insert_all(5, 4, put(Ok(2), Ok(u32::MAX))), Ok(0));
-        assert_eq!(insert_all(5, 4, put(Ok(0), Ok(0))), Ok(5));
-        assert_eq!(insert_all(5, 4, put(Err(()), Ok(5))), Err(()));
-        assert_eq!(insert_all(5, 4, put(Ok(1), Err(()))), Err(()));
+        assert_eq!(insert_all(5, Some(4), put(Ok(2), Ok(2))), Ok(1));
+        assert_eq!(insert_all(5, Some(4), put(Ok(2), Ok(u32::MAX))), Ok(0));
+        assert_eq!(insert_all(5, Some(4), put(Ok(0), Ok(0))), Ok(5));
+        assert_eq!(insert_all(5, Some(4), put(Err(()), Ok(5))), Err(()));
+        assert_eq!(insert_all(5, Some(4), put(Ok(1), Err(()))), Err(()));
+        // A stack saved past the block's slots goes straight to any slot.
+        let anywhere = |rest: Result<u32, ()>| {
+            move |at: Option<usize>, n: u32| match at {
+                Some(_) => panic!("no slot of its own"),
+                None => rest.map(|r| r.min(n)),
+            }
+        };
+        assert_eq!(insert_all(5, None, anywhere(Ok(5))), Ok(0));
+        assert_eq!(insert_all(5, None, anywhere(Ok(3))), Ok(2));
+        assert_eq!(insert_all(0, None, anywhere(Err(()))), Ok(0));
+        assert_eq!(insert_all(5, None, anywhere(Err(()))), Err(()));
     }
 
     #[test]
@@ -7851,6 +7923,42 @@ mod tests {
         );
     }
 
+    /// A tank whose whistle stayed behind is no boiler before its clients were shown one.
+    #[test]
+    fn what_lands_no_boiler_or_spout_at_work_shows_none() {
+        use crate::glue::fluids::{BOILER, SPOUT_START, Tanks};
+        use crate::glue::subsystem::Subsystem as _;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::what_lands_no_boiler_or_spout_at_work_shows_none",
+            || {
+                const TANK: &str = "create:fluid_tank[bottom=true,shape=plain,top=true]";
+                let (mut s, world) =
+                    TestServer::with_create(&[(TANK, 0), ("create:spout", 0)], &[]);
+                let cases = [
+                    (TANK, Block::FluidTank, BOILER, vec![0, 1, 0, 0, 1, 10]),
+                    ("create:spout", Block::Spout, SPOUT_START, vec![5]),
+                ];
+                with_test_world(world, || {
+                    for (i, (name, block, key, was)) in cases.into_iter().enumerate() {
+                        let pos = [i as i32, 64, 0];
+                        let kind = crate::glue::kinetics::kind().unwrap();
+                        s.with_entity(pos, name, kind, Compound::new());
+                        let own = Compound::from([(key.into(), Tag::IntArray(was))]);
+                        let mut lv = s.level();
+                        let entity = lv.host.block_entity(lv.level, pos).unwrap();
+                        ServerHeld(&mut lv).merge_own(pos, entity, block, &own);
+                        Tanks.level_tick(&mut s.level());
+                        let now = s.entity_data[&pos].get(&key.into());
+                        assert_eq!(now, Some(&Tag::IntArray(Vec::new())), "{name}");
+                    }
+                });
+            },
+        );
+    }
+
     /// A structure an older version saved still holds another mod's part's kinetic state.
     #[test]
     fn another_mods_part_lands_with_its_own_data_and_no_kinetic_state() {
@@ -7937,6 +8045,488 @@ mod tests {
                     assert_eq!(slime(&s), 2, "it pulls back");
                     let (_, p) = s.level().name_props(at).unwrap();
                     assert_eq!(prop(&p, "extended"), Some("false"));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_simple_storage_keeps_nine_slots_and_drops_overflow_without_rollback() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::mounted_menu::{Menu, Storage};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::addon_simple_storage_keeps_nine_slots_and_drops_overflow_without_rollback",
+            || {
+                const CRATE: &str = "example:crate9";
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(CRATE, 0)], |r| {
+                    r.block_key(CRATE);
+                    api::register_simple_storage(r, CRATE).unwrap();
+                });
+                let state = s.state(CRATE);
+                let (key, origin, dest) = ([5, 64, 5], [5, 64, 5], [7, 64, 5]);
+                let diamond = s.stack("minecraft:diamond", 3);
+                let coal = s.stack("minecraft:coal", 2);
+                s.container(origin, CRATE, 9);
+                s.put_slot(origin, 0, Some(diamond.clone()));
+                s.put_slot(origin, 8, Some(coal.clone()));
+                s.container(dest, CRATE, 9);
+
+                with_test_world(world, || {
+                    let blocks = [([0, 0, 0], super::super::num(state))];
+                    let (_, failed) = carry_storage(&mut s.level(), key, origin, &blocks);
+                    assert!(failed.is_empty());
+                    let carried = lent_back(0, key);
+                    assert_eq!(carried.len(), 1);
+                    let stored = carried.into_iter().next().unwrap().1;
+                    assert_eq!(stored.len(), 9, "addon simple storage must not pad to 27");
+                    assert!(stored.exposed());
+                    assert_eq!(stored[0], Some(diamond.clone()));
+                    assert_eq!(stored[8], Some(coal.clone()));
+                    assert!(
+                        s.fake
+                            .level
+                            .block_entity_at(origin)
+                            .unwrap()
+                            .items
+                            .as_ref()
+                            .unwrap()
+                            .slots
+                            .iter()
+                            .all(Option::is_none)
+                    );
+
+                    assert_eq!(vanilla_storage(&s, state), Some(Storage::Simple));
+                    assert_eq!(Storage::Simple.menu(stored.len()), Some(Menu::Rows(1)));
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.to_vec(),
+                        offset: 0.0,
+                        range: 2,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+                    set_carried_storage(0, key, vec![([0, 0, 0], stored.clone())]);
+                    let (read_blocks, read_storage) = super::super::mounted_menu::read(
+                        &mut s,
+                        super::super::carried::Source::Anchored { dim: 0, key },
+                    )
+                    .unwrap();
+                    assert_eq!(read_blocks, vec![([0, 0, 0], Some(state))]);
+                    assert_eq!(read_storage[0].1.len(), 9);
+
+                    let refused = restore_storage(&mut s.level(), origin, stored.slots);
+                    assert!(refused.is_empty());
+                    let restored = &s
+                        .fake
+                        .level
+                        .block_entity_at(origin)
+                        .unwrap()
+                        .items
+                        .as_ref()
+                        .unwrap()
+                        .slots;
+                    assert_eq!(restored[0], Some(diamond.clone()));
+                    assert_eq!(restored[8], Some(coal.clone()));
+
+                    // Saved past its nine slots (a tagged container is padded to 27): goes
+                    // into a free slot of its own rather than dropping.
+                    let mut wide = vec![None; 11];
+                    wide[0] = Some(diamond.clone());
+                    wide[10] = Some(coal.clone());
+                    let dropped = restore_storage(&mut s.level(), dest, wide.clone());
+                    assert!(dropped.is_empty(), "{dropped:?}");
+                    let slots = |s: &TestServer, at| {
+                        s.fake
+                            .level
+                            .block_entity_at(at)
+                            .unwrap()
+                            .items
+                            .as_ref()
+                            .unwrap()
+                            .slots
+                            .clone()
+                    };
+                    let landed = slots(&s, dest);
+                    assert_eq!(landed[0], Some(diamond.clone()));
+                    assert_eq!(landed[1], Some(coal.clone()));
+
+                    // Only what fits none of its slots is handed back.
+                    let full = [9, 64, 5];
+                    s.container(full, CRATE, 9);
+                    let gems = s.stack("minecraft:diamond", 64);
+                    for i in 0..9 {
+                        s.put_slot(full, i, Some(gems.clone()));
+                    }
+                    let dropped = restore_storage(&mut s.level(), full, wide);
+                    assert_eq!(dropped, vec![diamond, coal]);
+                    assert_eq!(slots(&s, full), vec![Some(gems); 9]);
+                });
+            },
+        );
+    }
+
+    /// A mod's storage whose block entity declares no slots and answers `ITEMS` over a list of its
+    /// own takes what lands through its handler: its unused `Items` are not written. A handler
+    /// that is half of a double chest (`backing` names another block for its other slots) gets
+    /// nothing in that half; what its own half can't take is handed back.
+    #[test]
+    fn addon_storage_with_its_own_handler_takes_what_lands_in_its_own_slots() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::{
+            BlockEntityTypeKey, BlockSide, ITEMS, ItemResource, Overanswered, ResourceHandler,
+            StorageSlot, TransactionContext, TransactionError,
+        };
+        use std::cell::{Cell, RefCell};
+
+        const SHELF: &str = "example:shelf";
+        const HALF: &str = "example:half_chest";
+
+        thread_local! {
+            static LISTS: RefCell<HashMap<[i32; 3], Vec<Option<ItemStack>>>> =
+                RefCell::default();
+            static KIND: Cell<Option<BlockEntityTypeKey>> = const { Cell::new(None) };
+        }
+
+        /// The list kept for the block at `at`; with `other`, its slots from 9 on are that
+        /// block's, as a double chest's handler shows its other half.
+        struct List {
+            at: BlockSide,
+            other: Option<[i32; 3]>,
+        }
+
+        impl ResourceHandler<ItemResource> for List {
+            fn size(&self, _: &mut dyn ServerHost) -> usize {
+                LISTS.with_borrow(|l| l[&self.at.pos].len())
+            }
+            fn resource(&self, _: &mut dyn ServerHost, i: usize) -> Option<ItemResource> {
+                LISTS.with_borrow(|l| l[&self.at.pos][i].as_ref().map(ItemResource::of))
+            }
+            fn amount(&self, _: &mut dyn ServerHost, i: usize) -> u32 {
+                LISTS.with_borrow(|l| l[&self.at.pos][i].as_ref().map_or(0, ItemStack::count))
+            }
+            fn capacity(&self, _: &mut dyn ServerHost, _: usize, _: Option<&ItemResource>) -> u32 {
+                64
+            }
+            fn backing(&self, _: &mut dyn ServerHost, i: usize) -> Option<StorageSlot> {
+                let other = self.other?;
+                let (pos, slot) = if i < 9 {
+                    (self.at.pos, i)
+                } else {
+                    (other, i - 9)
+                };
+                Some(StorageSlot {
+                    level: self.at.level,
+                    pos,
+                    slot,
+                })
+            }
+            fn insert_at(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                i: usize,
+                resource: &ItemResource,
+                n: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                LISTS.with_borrow_mut(|l| {
+                    let slot = &mut l.get_mut(&self.at.pos).unwrap()[i];
+                    let had = match slot {
+                        None => 0,
+                        Some(s) if resource.matches(s) => s.count(),
+                        Some(_) => return Ok(0),
+                    };
+                    let went = n.min(64 - had);
+                    if went > 0 {
+                        *slot = resource.to_stack(had + went);
+                    }
+                    Ok(went)
+                })
+            }
+            fn extract_at(
+                &self,
+                _: &mut dyn ServerHost,
+                _: &TransactionContext,
+                _: usize,
+                _: &ItemResource,
+                _: u32,
+            ) -> Result<u32, TransactionError<Overanswered>> {
+                Ok(0)
+            }
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::addon_storage_with_its_own_handler_takes_what_lands_in_its_own_slots",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(SHELF, 0), (HALF, 0)], |r| {
+                        let (shelf, half) = (r.block_key(SHELF), r.block_key(HALF));
+                        let kind = r.block_entity_type(SHELF).blocks(&[SHELF, HALF]).build();
+                        KIND.set(Some(kind));
+                        r.block_capability(&ITEMS, &shelf, |_, at, _, _, offer| {
+                            offer.offer(|| {
+                                Box::new(List { at, other: None })
+                                    as Box<dyn ResourceHandler<ItemResource>>
+                            });
+                        });
+                        r.block_capability(&ITEMS, &half, |_, at, _, _, offer| {
+                            let other = Some([at.pos[0] + 1, at.pos[1], at.pos[2]]);
+                            offer.offer(|| {
+                                Box::new(List { at, other })
+                                    as Box<dyn ResourceHandler<ItemResource>>
+                            });
+                        });
+                        api::register_simple_storage(r, SHELF).unwrap();
+                        api::register_simple_storage(r, HALF).unwrap();
+                    });
+                let kind = KIND.get().unwrap();
+                let (shelf, half) = ([5, 64, 5], [9, 64, 5]);
+                let diamond = s.stack("minecraft:diamond", 3);
+                let coal = s.stack("minecraft:coal", 2);
+                let gems = s.stack("minecraft:diamond", 64);
+                s.with_entity(shelf, SHELF, kind, Compound::new());
+                s.with_entity(half, HALF, kind, Compound::new());
+                // The test server's own transactions, so a saved `Items` write could stand.
+                s.whole_transactions = true;
+                LISTS.with_borrow_mut(|l| {
+                    l.insert(shelf, vec![None; 9]);
+                    let mut both = vec![Some(gems.clone()); 9];
+                    both.extend(vec![None; 9]);
+                    l.insert(half, both);
+                });
+
+                with_test_world(world, || {
+                    let mut stored = vec![None; 9];
+                    stored[0] = Some(diamond.clone());
+                    stored[8] = Some(coal.clone());
+                    let refused = restore_storage(&mut s.level(), shelf, stored);
+                    assert!(refused.is_empty(), "{refused:?}");
+                    let list = LISTS.with_borrow(|l| l[&shelf].clone());
+                    assert_eq!(list[0], Some(diamond.clone()));
+                    assert_eq!(list[8], Some(coal.clone()));
+                    assert!(
+                        s.entity_data[&shelf].get(&"Items".into()).is_none(),
+                        "the unused Items are not written"
+                    );
+
+                    let mut stored = vec![None; 27];
+                    stored[0] = Some(coal.clone());
+                    stored[10] = Some(diamond.clone());
+                    let refused = restore_storage(&mut s.level(), half, stored);
+                    assert_eq!(refused, vec![coal, diamond]);
+                    let list = LISTS.with_borrow(|l| l[&half].clone());
+                    assert_eq!(list[..9], vec![Some(gems); 9]);
+                    assert!(
+                        list[9..].iter().all(Option::is_none),
+                        "other half: {list:?}"
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn toggle_controls_does_not_double_stop_already_disabled_addon_actor() {
+        use crate::api::contraptions::{self as api, MovementEvent};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::cell::RefCell;
+
+        thread_local! {
+            static STOPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::toggle_controls_does_not_double_stop_already_disabled_addon_actor",
+            || {
+                const A: &str = "example:actor_a";
+                const B: &str = "example:actor_b";
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&[(A, 0), (B, 0)], &[A, B], |r| {
+                        r.block_key(A);
+                        r.block_key(B);
+                        api::register_movement_behaviour(r, A, |_, _, event| {
+                            if event == MovementEvent::StopMoving {
+                                STOPS.with_borrow_mut(|v| v.push(A.to_owned()));
+                            }
+                        })
+                        .unwrap();
+                        api::register_movement_behaviour(r, B, |_, _, event| {
+                            if event == MovementEvent::StopMoving {
+                                STOPS.with_borrow_mut(|v| v.push(B.to_owned()));
+                            }
+                        })
+                        .unwrap();
+                        api::controlled(r, A).unwrap();
+                        api::controlled(r, B).unwrap();
+                    });
+                let (state_a, state_b) = (s.state(A), s.state(B));
+                let item_a = s.stack(A, 1).item();
+                let item_b = s.stack(B, 1).item();
+                s.block_items.push((state_a.block(), item_a));
+                s.block_items.push((state_b.block(), item_b));
+                let key = [5, 64, 5];
+                let blocks = [
+                    ([0, 0, 0], super::super::num(state_a)),
+                    ([1, 0, 0], super::super::num(state_b)),
+                ];
+
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let mut carried = structure_actors(&*lv.host, &blocks, super::super::unnum);
+                    tick_actors(&mut lv, key, &mut carried, key.map(f64::from));
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.to_vec(),
+                        offset: 0.0,
+                        range: 2,
+                        carried,
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+
+                    toggle_controls(&mut lv, None, key, Some(Some(A.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A]));
+
+                    with_world(|w| {
+                        let a = &mut w.dims[0].pistons.get_mut(&key).unwrap().carried.actors[0];
+                        assert!(a.disabled);
+                        a.position = Some(key.map(f64::from));
+                    });
+                    toggle_controls(&mut lv, None, key, Some(Some(B.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A, B]));
+
+                    toggle_controls(&mut lv, None, key, Some(Some(A.into())), None);
+                    STOPS.with_borrow(|stops| assert_eq!(*stops, [A, B]));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn click_moving_dispatches_addon_interaction_and_falls_through_on_false() {
+        use crate::api::contraptions as api;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use create_engine::collider::Pose;
+        use std::cell::{Cell, RefCell};
+
+        thread_local! {
+            static CONSUME: Cell<bool> = const { Cell::new(true) };
+            static CALLS: RefCell<Vec<(Hand, [i32; 3], bool)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::click_moving_dispatches_addon_interaction_and_falls_through_on_false",
+            || {
+                const CABINET: &str = "example:cabinet";
+                const GATE: &str = "example:gate";
+                const GATE_CLOSED: &str = "example:gate[open=false]";
+                const GATE_OPEN: &str = "example:gate[open=true]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[[5.0, 63.0, 5.0]],
+                    &[(CABINET, 0), (GATE_CLOSED, 0), (GATE_OPEN, 1)],
+                    |r| {
+                        r.block_key(CABINET);
+                        r.block_key(GATE);
+                        let interact = |_: &mut dyn ServerHost, q: &api::MovingInteraction| {
+                            let consume = CONSUME.get();
+                            CALLS.with_borrow_mut(|c| c.push((q.hand, q.local, consume)));
+                            consume
+                        };
+                        api::register_simple_storage(r, CABINET).unwrap();
+                        api::register_moving_interaction(r, CABINET, interact).unwrap();
+                        api::register_moving_interaction(r, GATE, interact).unwrap();
+                    },
+                );
+                s.tag_block("minecraft:fence_gates", GATE_CLOSED);
+                let cabinet = s.state(CABINET);
+                let gate_closed = s.state(GATE_CLOSED);
+                let gate_open = s.state(GATE_OPEN);
+                let key = [5, 63, 5];
+                let cab_local = [0, 1, 0];
+                let gate_local = [1, 1, 0];
+                let blocks = vec![
+                    (cab_local, super::super::num(cabinet)),
+                    (gate_local, super::super::num(gate_closed)),
+                ];
+                let cart_entity = (&s as &dyn crate::platform::ServerHost).entity(1).unwrap();
+                let diamond = s.stack("minecraft:diamond", 1);
+                s.join(42);
+                s.standing = vec![(42, [5.0, 64.0, 7.0])];
+                let player = (&s as &dyn crate::platform::ServerHost)
+                    .players()
+                    .server_players()[0];
+
+                with_test_world(world, || {
+                    let moving = create_engine::world::Moving {
+                        anchor: key,
+                        blocks: blocks.clone(),
+                        offset: 0.0,
+                        range: 2,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(key, moving));
+                    set_carried_storage(0, key, vec![(cab_local, vec![Some(diamond); 27].into())]);
+
+                    let mut lv = s.level();
+                    super::super::colliders::place(
+                        &mut lv,
+                        super::super::colliders::Owner::Anchor(key, 0),
+                        super::super::colliders::Carrier::Entity(cart_entity),
+                        Pose::translated([5.0, 63.0, 5.0]),
+                        1,
+                        || blocks.clone(),
+                        super::super::unnum,
+                    );
+
+                    CONSUME.set(true);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, cab_local, None);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, gate_local, None);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons[&key].blocks[1].1),
+                        Some(super::super::num(gate_closed))
+                    );
+
+                    CONSUME.set(false);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, cab_local, None);
+                    click_moving_controls(&mut lv, player, Hand::Main, key, gate_local, None);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].pistons[&key].blocks[1].1),
+                        Some(super::super::num(gate_open))
+                    );
+                    CALLS.with_borrow(|calls| {
+                        assert_eq!(
+                            *calls,
+                            [
+                                (Hand::Main, cab_local, true),
+                                (Hand::Main, gate_local, true),
+                                (Hand::Main, cab_local, false),
+                                (Hand::Main, gate_local, false),
+                            ]
+                        );
+                    });
+                    let (_, storage) = super::super::mounted_menu::read(
+                        &mut s,
+                        super::super::carried::Source::Anchored { dim: 0, key },
+                    )
+                    .unwrap();
+                    assert_eq!(storage[0].1.len(), 27);
                 });
             },
         );

@@ -13,6 +13,7 @@ use create_engine::fluids::{self, Piped, Rim, RimPiece};
 use create_engine::kinetics::Dir;
 use create_engine::steam::Face;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 /// The key of a pipe's pieces in its block entity data: an attachment (`Rim` ordinal) for each
 /// side in `Dir::ALL` order, then 1 when its junction casing is drawn.
@@ -115,6 +116,50 @@ fn only_creates_hose_pulley_has_the_special_rim_on_its_pipe_side() {
     );
 }
 
+#[test]
+fn a_pipe_cut_off_by_a_moving_structure_ends_in_a_rim() {
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    isolated_assembly(
+        "glue::fluids::rims::a_pipe_cut_off_by_a_moving_structure_ends_in_a_rim",
+        || {
+            const BOOLS: &[&str] = &["false", "true"];
+            const SIDES: states::tests::Props = &[
+                ("down", BOOLS),
+                ("east", BOOLS),
+                ("north", BOOLS),
+                ("south", BOOLS),
+                ("up", BOOLS),
+                ("west", BOOLS),
+            ];
+            let states = states::tests::every_state("create:fluid_pipe", SIDES, &[]);
+            let (mut server, world) = TestServer::with_create(&states, &[]);
+            let kind = crate::glue::kinetics::kind().unwrap();
+            with_test_world(world, || {
+                let name = "create:fluid_pipe[down=false,east=true,north=false,south=false,up=false,west=true]";
+                let pipes = [0, 1, 2].map(|x| [x, 64, 0]);
+                for pos in pipes {
+                    server.with_entity(pos, name, kind, Compound::new());
+                }
+                let shown = |s: &TestServer| match s.entity_data[&pipes[1]].get(&RIMS.into()) {
+                    Some(Tag::IntArray(v)) => (
+                        Rim::ALL[v[Dir::West.index() as usize] as usize],
+                        Rim::ALL[v[Dir::East.index() as usize] as usize],
+                    ),
+                    _ => panic!("no pieces"),
+                };
+                changed(0, pipes[1]);
+                tick(&mut server.level());
+                assert_eq!(shown(&server), (Rim::Connection, Rim::Connection));
+                carry_begin(&mut server.level(), &[pipes[0], pipes[1]].into());
+                assert_eq!(shown(&server), (Rim::Connection, Rim::Rim));
+                tick(&mut server.level());
+                assert_eq!(shown(&server), (Rim::Connection, Rim::Connection));
+            });
+        },
+    );
+}
+
 /// The blocks that changed near pipes this tick show their pieces again.
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -136,23 +181,51 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
         if !own.draws_rims() {
             continue;
         }
-        let mut v: Vec<i32> = Dir::ALL
-            .into_iter()
-            .map(|d| {
-                let neighbour = piped(lv, super::offset(pos, d), Some(d.opposite()));
-                let r = fluids::rim(own, d, neighbour);
-                Rim::ALL.iter().position(|x| *x == r).unwrap_or(0) as i32
-            })
-            .collect();
-        v.push(i32::from(
-            matches!(own, Piped::Pipe(s) if fluids::draws_casing(s)),
-        ));
-        let Some(entity) = super::shown_entity(lv, pos) else {
-            continue;
-        };
-        let data = Compound::from([(RIMS.into(), Tag::IntArray(v))]);
-        let _ = entity.merge_data(&mut *lv.host, data);
+        show(lv, pos, own, |_| true);
     }
+}
+
+/// A moving structure is about to take the pipes at `positions`: their pieces are those of its own
+/// world, where a pipe cut off from a block left behind ends in a rim (`PipeAttachmentModel` given
+/// `ClientContraption`'s level).
+pub(super) fn carry_begin(lv: &mut ServerLevel<'_>, positions: &HashSet<[i32; 3]>) {
+    for &pos in positions {
+        let own = piped(lv, pos, None);
+        if own.draws_rims() {
+            show(lv, pos, own, |p| positions.contains(&p));
+            // One that stays after all looks at its blocks again.
+            CHECKS.with_borrow_mut(|c| c.push((lv.dim, pos)));
+        }
+    }
+}
+
+/// Puts the pieces of the pipe `own` at `pos` in its block entity data, beside the blocks `beside`
+/// answers for.
+fn show(lv: &mut ServerLevel<'_>, pos: [i32; 3], own: Piped, beside: impl Fn([i32; 3]) -> bool) {
+    let mut v: Vec<i32> = Dir::ALL
+        .into_iter()
+        .map(|d| {
+            let p = super::offset(pos, d);
+            let neighbour = if beside(p) {
+                piped(lv, p, Some(d.opposite()))
+            } else {
+                Piped::Other {
+                    fluid: false,
+                    hose: false,
+                }
+            };
+            let r = fluids::rim(own, d, neighbour);
+            Rim::ALL.iter().position(|x| *x == r).unwrap_or(0) as i32
+        })
+        .collect();
+    v.push(i32::from(
+        matches!(own, Piped::Pipe(s) if fluids::draws_casing(s)),
+    ));
+    let Some(entity) = super::shown_entity(lv, pos) else {
+        return;
+    };
+    let data = Compound::from([(RIMS.into(), Tag::IntArray(v))]);
+    let _ = entity.merge_data(&mut *lv.host, data);
 }
 
 /// Draws the pieces a pipe's block entity data shows (`PipeAttachmentModel.addQuads`), kept

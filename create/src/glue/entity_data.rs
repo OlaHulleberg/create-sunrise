@@ -353,7 +353,7 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
             Some((pos, Record { block, fields }))
         })
         .collect();
-    for pos in changed(lv.level, chunk, fresh) {
+    for (pos, was) in changed(lv.level, chunk, fresh) {
         let marked = lv
             .host
             .block_entity(lv.level, pos)
@@ -371,22 +371,29 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         }
         let copied = RECORDS.with_borrow(|r| {
             let record = r.get(&(lv.level, pos))?;
-            let copied = SUBSYSTEMS.iter().any(|s| s.copied(record.block));
+            let copied = SUBSYSTEMS
+                .iter()
+                .any(|s| s.copied(record.block, &was, &record.fields));
             copied.then(|| record.fields.clone())
         });
         if let Some(fields) = copied
             && let Some(entity) = lv.host.block_entity(lv.level, pos)
         {
-            let _ = entity.merge_data(&mut *lv.host, fields);
+            let _ = entity.merge_data_quiet(&mut *lv.host, fields);
         }
     }
 }
 
-fn changed(level: LevelRef, chunk: [i32; 2], fresh: Vec<([i32; 3], Record)>) -> Vec<[i32; 3]> {
+/// The block entities of column `chunk` whose fields `fresh` changes, and what they were.
+fn changed(
+    level: LevelRef,
+    chunk: [i32; 2],
+    fresh: Vec<([i32; 3], Record)>,
+) -> Vec<([i32; 3], Compound)> {
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let mut fresh: HashMap<[i32; 3], Record> = fresh.into_iter().collect();
     RECORDS.with_borrow_mut(|r| {
-        let mut changed: Vec<[i32; 3]> = r
+        let mut changed: Vec<([i32; 3], Compound)> = r
             .iter_mut()
             .filter(|((l, p), _)| *l == level && inside(p))
             .filter_map(|((_, p), old)| {
@@ -394,19 +401,16 @@ fn changed(level: LevelRef, chunk: [i32; 2], fresh: Vec<([i32; 3], Record)>) -> 
                     block: old.block,
                     fields: Compound::new(),
                 });
-                (*old != new).then(|| {
-                    *old = new;
-                    *p
-                })
+                (*old != new).then(|| (*p, std::mem::replace(old, new).fields))
             })
             .collect();
         for (p, new) in fresh {
             if !new.fields.is_empty() {
                 r.insert((level, p), new);
-                changed.push(p);
+                changed.push((p, Compound::new()));
             }
         }
-        changed.sort_unstable();
+        changed.sort_unstable_by_key(|(p, _)| *p);
         changed
     })
 }

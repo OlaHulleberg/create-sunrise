@@ -95,9 +95,13 @@ pub const GOGGLES_KEY: &str = "Goggles";
 /// A running mixer's running ticks as its clients were last told, and the game time then.
 type Told = (i32, i64);
 
+/// A mixer by dimension and position.
+type Placed = (usize, [i32; 3]);
+
 thread_local! {
-    /// What each running mixer's clients were last told, by dimension and mixer.
-    static MIXER_SHOWN: RefCell<HashMap<(usize, [i32; 3]), Told>> = RefCell::new(HashMap::new());
+    /// What each mixer's clients were last told, by dimension and mixer: none at rest.
+    static MIXER_SHOWN: RefCell<HashMap<Placed, Option<Told>>> =
+        RefCell::new(HashMap::new());
     /// Each loaded basin's `recipeBackupCheck`, by dimension and basin.
     static BACKUP: RefCell<HashMap<(usize, [i32; 3]), basin::BackupCheck>> =
         RefCell::new(HashMap::new());
@@ -211,6 +215,11 @@ pub fn basin_changed(dim: usize, pos: [i32; 3]) {
     with_world(|w| w.dims[dim].basin_changes.push(pos));
 }
 
+/// The mixer at `pos` went, and what its clients were told with it.
+pub(super) fn mixer_gone(dim: usize, pos: [i32; 3]) {
+    MIXER_SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+}
+
 /// Tells a mixer's clients its cycle (`MIXER_KEY`) when they would work out another one than
 /// the server's (`basin::shown_ticks`): when it starts, leaves the bottom, stays down for the
 /// next recipe or stops.
@@ -219,17 +228,20 @@ fn show_mixer(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &basin::Mixer) {
     let now = lv.game_time();
     let told = MIXER_SHOWN.with_borrow(|s| s.get(&(dim, pos)).copied());
     let value = if !m.running {
-        if told.is_none() {
+        // One seen for the first time may still show a cycle it ended before.
+        if told == Some(None) {
             return;
         }
-        MIXER_SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
-        // At rest: none.
+        MIXER_SHOWN.with_borrow_mut(|s| s.insert((dim, pos), None));
         None
     } else {
-        if told.is_some_and(|(t, at)| basin::shown_ticks(t, now - at) == m.running_ticks) {
+        if told
+            .flatten()
+            .is_some_and(|(t, at)| basin::shown_ticks(t, now - at) == m.running_ticks)
+        {
             return;
         }
-        MIXER_SHOWN.with_borrow_mut(|s| s.insert((dim, pos), (m.running_ticks, now)));
+        MIXER_SHOWN.with_borrow_mut(|s| s.insert((dim, pos), Some((m.running_ticks, now))));
         Some(Tag::Compound(Compound::from([
             ("T".into(), Tag::Int(m.running_ticks)),
             ("S".into(), Tag::Long(now)),
@@ -1213,6 +1225,47 @@ mod tests {
                         server.entity_data[&pos].get(&GOGGLES_KEY.into()),
                         Some(&Tag::Byte(1))
                     );
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    /// A head saved or landed still down at the end of its cycle comes up; one at rest is looked
+    /// at once, until it is put back.
+    #[test]
+    fn a_resting_mixer_shows_no_cycle_it_ended() {
+        isolated_assembly(
+            "glue::processing::basin::shown_tests::a_resting_mixer_shows_no_cycle_it_ended",
+            || {
+                const POS: [i32; 3] = [4, 64, 4];
+                const MIXER: &str = "create:mechanical_mixer";
+                let (mut s, world) = TestServer::with_create(&[(MIXER, 0)], &[]);
+                let down = || {
+                    let told = Compound::from([("T".into(), Tag::Int(1))]);
+                    Compound::from([(MIXER_KEY.into(), Tag::Compound(told))])
+                };
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(POS, MIXER, kind, down());
+                    let resting = basin::Mixer::default();
+                    let shown =
+                        |s: &TestServer| s.entity_data[&POS].contains_key(&MIXER_KEY.into());
+                    show_mixer(&mut s.level(), POS, &resting);
+                    assert!(!shown(&s));
+                    s.entity_data.insert(POS, down());
+                    show_mixer(&mut s.level(), POS, &resting);
+                    assert!(shown(&s), "not looked at again");
+                    crate::glue::processing::Processing.entity_gone(0, POS);
+                    show_mixer(&mut s.level(), POS, &resting);
+                    assert!(!shown(&s));
                 });
             },
         );

@@ -2598,7 +2598,7 @@ pub fn blaze_burner_states() -> Value {
 /// Nobody can hold or place them (no item, invisible).
 /// The third value is the face the model points to as written (`shaft_half` points south, the
 /// crank handle north).
-pub const PARTIALS: [(&str, &str, &str); 207] = [
+pub const PARTIALS: [(&str, &str, &str); 214] = [
     // BlazeBurnerRenderer: the blaze's head by heat, its rods (`AllPartialModels.BLAZE_*`,
     // `BLAZE_BURNER_*RODS*`), unturned; the glue turns and lifts them.
     (
@@ -2659,6 +2659,8 @@ pub const PARTIALS: [(&str, &str, &str); 207] = [
     // AllPartialModels.LOGISTICS_HAT: a stock keeper's hat, on a blaze burner beside a stock
     // ticker (`BlazeBurnerRenderer.renderShared`'s `drawHat`).
     ("part_logistics_hat", "create:entity/logistics_hat", "up"),
+    // AllPartialModels.TRAIN_HAT: a conductor's, on a blaze burner that runs a moving train.
+    ("part_train_hat", "create:entity/train_hat", "up"),
     ("part_shaft_half", "create:block/shaft_half", "south"),
     // AllPartialModels.FOLDING_DOORS: the folding doors' two leaves, drawn unturned (`north`)
     // and posed by the glue as SlidingDoorRenderer poses them.
@@ -3436,8 +3438,8 @@ pub const PARTIALS: [(&str, &str, &str); 207] = [
         "up",
     ),
     ("part_toolbox_drawer", "create:block/toolbox/drawer", "up"),
-    // ContraptionControlsRenderer's button and indicator (`CONTRAPTION_CONTROLS_BUTTON`,
-    // `CONTRAPTION_CONTROLS_INDICATOR`: on, and its half turn while off), `partialFacing`.
+    // ContraptionControlsRenderer's button and its indicator at each eighth of a turn
+    // (`CONTRAPTION_CONTROLS_BUTTON`, `CONTRAPTION_CONTROLS_INDICATOR`), `partialFacing`.
     (
         "part_contraption_controls_button",
         "create:block/contraption_controls/button",
@@ -3449,8 +3451,38 @@ pub const PARTIALS: [(&str, &str, &str); 207] = [
         "south",
     ),
     (
+        "part_contraption_controls_indicator_1",
+        "create:block/contraption_controls/indicator_1",
+        "south",
+    ),
+    (
+        "part_contraption_controls_indicator_2",
+        "create:block/contraption_controls/indicator_2",
+        "south",
+    ),
+    (
+        "part_contraption_controls_indicator_3",
+        "create:block/contraption_controls/indicator_3",
+        "south",
+    ),
+    (
         "part_contraption_controls_indicator_4",
         "create:block/contraption_controls/indicator_4",
+        "south",
+    ),
+    (
+        "part_contraption_controls_indicator_5",
+        "create:block/contraption_controls/indicator_5",
+        "south",
+    ),
+    (
+        "part_contraption_controls_indicator_6",
+        "create:block/contraption_controls/indicator_6",
+        "south",
+    ),
+    (
+        "part_contraption_controls_indicator_7",
+        "create:block/contraption_controls/indicator_7",
         "south",
     ),
     // DeskBellRenderer's plunger and bell (`DESK_BELL_PLUNGER`, `DESK_BELL_BELL`), as written

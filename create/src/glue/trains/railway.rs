@@ -103,10 +103,15 @@ impl Subsystem for Trains {
         host: &dyn ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if super::bogey::is_bogey(block) {
             super::bogey::draw(host, event);
+        } else if block == Block::TrackSignal {
+            tracks::draw_light(host, event);
+            let light = event.entity.nbt().get(&tracks::LIGHT.into());
+            return light == Some(&Tag::Byte(create_engine::trains::LIGHT_BLINK as i8));
         }
+        false
     }
 
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {
@@ -131,6 +136,10 @@ impl Subsystem for Trains {
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
         CHANGES.take();
+    }
+
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        super::station_draw::forget_at(dim, pos);
     }
 
     fn wrench_used(

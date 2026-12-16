@@ -270,6 +270,32 @@ static DUST_PARTICLE: std::sync::OnceLock<crate::platform::ParticleKey> =
 pub struct Packages;
 
 impl Subsystem for Packages {
+    fn draw_carried(
+        &self,
+        host: &dyn ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        match block {
+            Block::PackageFrogport => frog_draw::FrogDraw.submit(host, event),
+            Block::ChainConveyor => draw_conveyor(&mut *event.draw, host, None, event.entity.nbt()),
+            _ => {
+                box_draw::BoxDraw.submit(host, event);
+                // A packager's tray goes on to the end of its cycle.
+                return box_draw::animated(block, event.pos, event.entity);
+            }
+        }
+        false
+    }
+
+    fn forget_carried(&self, positions: &[[i32; 3]]) {
+        box_draw::forget_drawn(positions);
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[box_draw::FLAG]
+    }
+
     /// A chain conveyor carrying packages is drawn every frame, as they move along it (its
     /// drawing is otherwise kept, and drawn anew only when its data changes).
     fn animated(
@@ -470,6 +496,12 @@ impl Subsystem for Packages {
             };
         CHAINS_KEPT.with_borrow_mut(|k| k.retain(|x| *x != (dim, pos)));
         CHANGES.with_borrow_mut(|c| c.push((dim, pos, o, n, spill)));
+    }
+
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        frog_draw::forget(dim, pos);
+        box_draw::forget(dim, pos);
+        CHAINS_SENT.with_borrow_mut(|s| s.remove(&(dim, pos)));
     }
 
     /// `ChainConveyorBlock.playerWillDestroy`: a creative player breaking a conveyor keeps its
@@ -2832,7 +2864,7 @@ fn sync_chains(lv: &mut ServerLevel<'_>, conveyors: &[[i32; 3]]) {
 fn draw_conveyor(
     draw: &mut dyn crate::platform::BlockEntityDrawContext,
     host: &dyn ClientHost,
-    pos: [i32; 3],
+    standing: Option<[i32; 3]>,
     nbt: &Compound,
 ) {
     let speed = super::kinetics::speeds_of(nbt)[0];
@@ -2856,16 +2888,18 @@ fn draw_conveyor(
     // each update of the block entity's data (`read`), so a stopped conveyor's chains are
     // forward ones whichever way it last ran.
     let reversed = speed < 0.0;
-    frog_target::seen(
-        pos,
-        reversed,
-        chains
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|k| [k[0], k[1], k[2]])
-            .collect(),
-    );
+    if let Some(pos) = standing {
+        frog_target::seen(
+            pos,
+            reversed,
+            chains
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|k| [k[0], k[1], k[2]])
+                .collect(),
+        );
+    }
     for k in chains.as_chunks::<3>().0 {
         let stats = chain::connection_stats([0, 0, 0], *k, reversed);
         let d = [0, 1, 2].map(|i| stats.end[i] - stats.start[i]);
@@ -2987,7 +3021,7 @@ impl BlockEntityPart for ConveyorDraw {
         let draw = &mut *event.draw;
         let now = draw.animation_time();
         FRAME.set(now);
-        draw_conveyor(draw, host, pos, event.entity.nbt());
+        draw_conveyor(draw, host, Some(pos), event.entity.nbt());
         SHOWN.with_borrow_mut(|shown| {
             let Some(s) = shown.get_mut(&pos) else {
                 return;

@@ -4,13 +4,15 @@
 //! adjustable gearshift gives its chain for the redstone signal it gets.
 //!
 //! Create runs `updateShape` inside the block change that causes it: the level tells the drives
-//! beside a changed block at once, and a drive that changes tells its own neighbours in turn.
-//! [`Shapes`] carries those notifications from the block change to the host that writes the
-//! states, and runs them in the level's order.
+//! beside a changed block at once, and a drive that changes tells its own neighbours in turn. The
+//! game's level does the same, asking [`Drive::update_shape`]. [`Shapes`] is for what no block
+//! change tells: another mod's chain changing with its block's state as it was.
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::Block;
 use crate::kinetics::{Axis, Dir};
+use crate::parts::StateInfo;
 
 /// `ChainDriveBlock.Part`: where a drive sits in its chain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +73,20 @@ impl Drive {
             part: Part::None,
             along_first: true,
         }
+    }
+
+    /// The encased chain drive or adjustable chain gearshift in the state `info`; None for any
+    /// other block.
+    pub fn of(block: Block, info: &StateInfo) -> Option<Drive> {
+        matches!(
+            block,
+            Block::EncasedChainDrive | Block::AdjustableChainGearshift
+        )
+        .then_some(Drive {
+            axis: info.axis?,
+            part: info.chain.unwrap_or_default(),
+            along_first: info.along_first,
+        })
     }
 
     pub fn connection_axis(self) -> Axis {

@@ -317,6 +317,18 @@ fn age_hitters() {
 }
 
 impl Subsystem for Equipment {
+    fn draw_carried(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        if matches!(block, Block::CopperBacktank | Block::NetheriteBacktank) {
+            BacktankCogs.submit(host, event);
+        }
+        false
+    }
+
     /// `BacktankBlock.useItemOn`: a player not sneaking, with no block in the main hand and
     /// nothing worn on the chest, puts a placed backtank on (`getCloneItemStack`), with
     /// an item pickup sound; the block goes without drops.
@@ -1390,7 +1402,16 @@ impl crate::platform::BlockEntityPart for BacktankCogs {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl BacktankCogs {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = super::client_state(host, event.state) else {
             return;
         };

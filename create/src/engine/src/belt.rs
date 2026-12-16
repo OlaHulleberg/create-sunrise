@@ -1138,6 +1138,22 @@ pub fn processes_below(block: crate::Block) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProcessorSide {
+    Above,
+    Below,
+}
+
+impl ProcessorSide {
+    pub fn position(self, [east, height, south]: [i32; 3]) -> Option<[i32; 3]> {
+        let offset = match self {
+            Self::Above => 2,
+            Self::Below => -1,
+        };
+        Some([east, height.checked_add(offset)?, south])
+    }
+}
+
 /// `BeltProcessingBehaviour.isBlocked`: whether the block `above` a processing space (a belt
 /// segment or a depot), which `collides` says has a collision shape, keeps the machine two above
 /// the space from a stack arriving there. A funnel never does (`AbstractFunnelBlock.isFunnel`).
@@ -1238,6 +1254,47 @@ pub struct Ticked {
     pub saved_changed: bool,
     /// Items thrown off the end (`eject`).
     pub ejected: Vec<Item>,
+    /// Segments that give another stack (`stack_at`) or take one from above again since items
+    /// moved; those `changed` by anything else are not told here.
+    pub passed: Vec<i32>,
+}
+
+impl Ticked {
+    /// `item` moved here from `from`, the belt moving its items to the end (`positive`) or the
+    /// start, `behind` the one after it.
+    fn moved(&mut self, item: &Item, from: f32, positive: bool, behind: Option<&Item>) {
+        if item.position == from {
+            return;
+        }
+        let (left, entered) = (segment_at(from), segment_at(item.position));
+        if left != entered {
+            self.passed.push(entered);
+            // The stack behind is now the first in the segment left.
+            if behind.is_some_and(|b| segment_at(b.position) == left) {
+                self.passed.push(left);
+            }
+        }
+        if item.inserted_from == Some(Dir::Up) {
+            let middle = item.inserted_at as f32 + 0.5;
+            if blocks(from, middle, positive) && !blocks(item.position, middle, positive) {
+                self.passed.push(item.inserted_at);
+            }
+        }
+    }
+}
+
+/// The segment whose `getStackAtOffset` finds an item at `position`.
+fn segment_at(position: f32) -> i32 {
+    position.ceil() as i32 - 1
+}
+
+/// `isBlocking`: an item put on at `at` is still within a block of there at `position`.
+fn blocks(position: f32, at: f32, positive: bool) -> bool {
+    if positive {
+        position <= at + 1.0
+    } else {
+        position >= at - 1.0
+    }
 }
 
 /// `BeltInventory`: the items, furthest along first in the way the belt moves.
@@ -1366,11 +1423,7 @@ impl Inventory {
         let blocking = |s: &Item| {
             s.inserted_at == segment
                 && s.inserted_from == Some(side)
-                && if self.positive {
-                    s.position <= at + 1.0
-                } else {
-                    s.position >= at - 1.0
-                }
+                && blocks(s.position, at, self.positive)
         };
         !self
             .items
@@ -1544,8 +1597,11 @@ impl Inventory {
         while let Some(mut item) = rest.next() {
             if item.count == 0 {
                 front = None;
+                out.passed
+                    .extend([segment_at(item.position), item.inserted_at]);
                 continue;
             }
+            let from = item.position;
             let keep = (|| {
                 // Held still for a tick by a mechanical arm reaching for it (`lockedExternally`).
                 if item.held_externally {
@@ -1680,6 +1736,7 @@ impl Inventory {
                 true
             })();
             front = Some(item.position);
+            out.moved(&item, from, positive, rest.as_slice().first());
             if keep {
                 self.items.push(item);
             }
@@ -3491,6 +3548,50 @@ mod tests {
     }
 
     #[test]
+    fn each_segment_with_another_stack_or_room_again_is_told() {
+        let what = |inv: &Inventory, i: i32| {
+            let stack = inv.stack_at(i).map(|s| (s.angle, s.count));
+            (stack, inv.can_insert_at_from_side(i, Dir::Up, Dir::East))
+        };
+        let mut told = 0;
+        for case in 0..400 {
+            let mut rng = crate::processing::Rng::new(case * 0x9E37_79B9);
+            let mut next = |n: u32| (rng.next_float() * n as f32) as u32;
+            let positive = next(2) == 0;
+            let mut items: Vec<Item> = (0..next(5) as i32)
+                .map(|i| {
+                    let mut item = Item::new("iron", next(4) as u8, i, false);
+                    item.position = next(25) as f32 / 4.0;
+                    item.inserted_at = next(6) as i32;
+                    item.inserted_from = [None, Some(Dir::Up), Some(Dir::East)][next(3) as usize];
+                    item
+                })
+                .collect();
+            items.sort_by(|a, b| b.position.total_cmp(&a.position));
+            if !positive {
+                items.reverse();
+            }
+            let mut inv = Inventory::from_saved(items, positive);
+            let rpm = [8.0, 30.0, 120.0, 256.0][next(4) as usize];
+            let speed = movement_speed(if positive { rpm } else { -rpm });
+            let ending = [Ending::Eject, Ending::Blocked][next(2) as usize];
+            for _ in 0..200 {
+                let before: Vec<_> = (0..6).map(|i| what(&inv, i)).collect();
+                let out = inv.tick(6, speed, true, &mut Open(ending));
+                for (i, before) in (0..6).zip(before) {
+                    let after = what(&inv, i);
+                    let stack = after.0.is_some() && after.0 != before.0;
+                    if (stack || (after.1 && !before.1)) && !out.changed {
+                        told += 1;
+                        assert!(out.passed.contains(&i), "{case}: {i} {before:?} {after:?}");
+                    }
+                }
+            }
+        }
+        assert!(told > 1000, "{told}");
+    }
+
+    #[test]
     fn item_stuck_at_tunnel_stops_at_99_or_01_and_clears_stalled_that_tick() {
         // Observed in t4-brass-stuck-position: a 4-item iron ingot stack at 1.9708341 moving
         // positively at 32 rpm is stuck at a brass tunnel over segment 2; Java clamps it to 1.99
@@ -3733,5 +3834,20 @@ mod passenger_tests {
         assert!(decode_passengers(&bytes[..11]).is_none());
         let (_, none) = decode_passengers(&bytes[..12]).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn processor_side_position_checks_height_overflow() {
+        assert_eq!(ProcessorSide::Above.position([1, i32::MAX, 2]), None);
+        assert_eq!(ProcessorSide::Above.position([1, i32::MAX - 1, 2]), None);
+        assert_eq!(
+            ProcessorSide::Above.position([1, i32::MAX - 2, 2]),
+            Some([1, i32::MAX, 2])
+        );
+        assert_eq!(ProcessorSide::Below.position([1, i32::MIN, 2]), None);
+        assert_eq!(
+            ProcessorSide::Below.position([1, i32::MIN + 1, 2]),
+            Some([1, i32::MIN, 2])
+        );
     }
 }

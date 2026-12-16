@@ -560,6 +560,22 @@ fn link_power(lv: &ServerLevel<'_>, pos: [i32; 3]) -> i32 {
 pub struct Stock;
 
 impl Subsystem for Stock {
+    /// A table cloth's corners, tag and goods (`TableClothRenderer`) and a factory gauge's panels.
+    fn draw_carried(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        if shop::is_cloth(block) {
+            crate::glue::decor::cloth::ClothDraw.submit(host, event);
+            shop::ClothEntity.submit(host, event);
+        } else if block == Block::FactoryGauge {
+            gauge_client::GaugeDraw.submit(host, event);
+        }
+        false
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         for b in [
             Block::StockLink,
@@ -883,15 +899,14 @@ impl Subsystem for Stock {
     /// `TableClothBlock.getDrops`: a shop's cloth drops programmed.
     fn block_drops(
         &self,
-        _level: &dyn crate::platform::LevelHost,
+        level: &dyn crate::platform::LevelHost,
         event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
         if let Some(dim) = level_index(event.dimension.key().id()) {
             let pos = [event.pos.x, event.pos.y, event.pos.z];
-            // A cloth drops itself alone (what lay on it drops when it goes).
-            let dropped = || event.drops.get(0)?.stack()?.project();
-            if let Some(stack) = shop::programmed(dim, pos, dropped)
-                && let Some(mut d) = event.drops.get_mut(0)
+            let drops = event.drops.iter().map(|d| d.stack()?.project());
+            if let Some((i, stack)) = shop::programmed(level.tags(), dim, pos, drops)
+                && let Some(mut d) = event.drops.get_mut(i)
             {
                 let _ = d.set_stack(stack);
             }
@@ -900,12 +915,17 @@ impl Subsystem for Stock {
     }
 
     /// The same for a cloth an explosion breaks.
-    fn loot_drops(&self, event: &mut crate::platform::LootDropsEvent<'_, '_>) {
+    fn loot_drops(
+        &self,
+        host: &dyn crate::platform::Host,
+        event: &mut crate::platform::LootDropsEvent<'_, '_>,
+    ) {
         if let Some((pos, _)) = event.context.block
             && let Some(dim) = level_index(event.context.dimension)
-            && let Some(stack) = shop::programmed(dim, pos, || event.drops.get(0))
+            && let drops = (0..event.drops.len()).map(|i| event.drops.get(i))
+            && let Some((i, stack)) = shop::programmed(host.tags(), dim, pos, drops)
         {
-            let _ = event.drops.set(0, stack);
+            let _ = event.drops.set(i, stack);
         }
     }
 
@@ -1024,7 +1044,7 @@ impl Subsystem for Stock {
         &SAVED_KEYS
     }
 
-    fn copied(&self, block: create_engine::Block) -> bool {
+    fn copied(&self, block: create_engine::Block, _was: &Compound, _now: &Compound) -> bool {
         ours(block)
     }
 

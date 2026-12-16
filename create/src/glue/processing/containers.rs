@@ -49,7 +49,7 @@ pub fn register(r: &mut dyn Registrar) {
 
 /// `ToolboxRenderer`: a toolbox's lid in its colour and its two drawers, turned to its back, open
 /// while a player looks in (`toolbox_lid`).
-struct ToolboxDraw;
+pub(super) struct ToolboxDraw;
 
 #[crate::platform::sunrise_part]
 impl crate::platform::BlockPart for ToolboxDraw {}
@@ -99,7 +99,16 @@ impl crate::platform::BlockEntityPart for ToolboxDraw {
         host: &dyn crate::platform::ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl ToolboxDraw {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(text) = host.block_state_string(event.state) else {
             return;
         };

@@ -37,7 +37,7 @@ pub(crate) use clicks::picked_clipboard;
 pub(crate) mod cloth;
 mod copper;
 mod crates;
-mod doors;
+pub(crate) mod doors;
 mod girders;
 mod hatch;
 mod items;
@@ -351,17 +351,34 @@ impl Subsystem for Decor {
         carried::carry_out(lv, pos, b, out);
     }
 
+    fn forget_carried(&self, positions: &[[i32; 3]]) {
+        doors::forget_drawn(positions);
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if block == Block::Placard {
             placard::draw_carried(host, event);
         } else if bracketed(block) {
             brackets::draw_carried(host, event);
+        } else if create_engine::dye::is_sliding_door(block) {
+            return doors::draw_carried(host, event);
+        } else if block == Block::DeskBell {
+            bell::BellDraw.submit(host, event);
+        } else if matches!(block, Block::PeculiarBell | Block::HauntedBell) {
+            bells::BellDraw.submit(host, event);
+        } else if block == Block::ItemHatch {
+            hatch::HatchEntity.submit(host, event);
         }
+        false
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[bell::DING, bells::RINGING]
     }
 
     fn carry_in(

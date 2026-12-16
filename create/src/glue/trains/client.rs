@@ -31,6 +31,8 @@ struct ClientTrain {
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
     clock: Clock,
+    /// `hasSchedule`.
+    scheduled: bool,
 }
 
 /// The trains are read by the carriage renderer, whose `submit` the game may call
@@ -110,6 +112,7 @@ impl ClientTrain {
         }
         self.wheels.resize(self.bogeys.len(), [0.0; 2]);
         self.shapes = m.shapes;
+        self.scheduled = m.scheduled;
     }
 
     /// `CarriageBogey.updateAngles`, a tick: the wheels turn backward by the distance the bogey
@@ -175,6 +178,7 @@ pub fn trains_from_server(d: &[u8]) {
             spacing: Vec::new(),
             wheels: Vec::new(),
             clock: Clock::new(m.tick),
+            scheduled: m.scheduled,
         });
         t.cars = cars;
         t.heading = m.heading;
@@ -220,6 +224,8 @@ pub struct Standing {
     pub per_tick: [f64; 3],
     /// `CarriageContraptionEntity.movingBackwards`: it moves against the way it faces.
     pub backwards: bool,
+    /// `CarriageContraptionEntity.hasSchedule`.
+    pub scheduled: bool,
     /// Its bogeys, the leading one first; none where its cutoff hides one.
     pub bogeys: [Option<Bogey>; 2],
 }
@@ -251,6 +257,7 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         range: *range,
         per_tick,
         backwards,
+        scheduled: t.scheduled,
         bogeys: [bogey(first), if two { bogey(first + 1) } else { None }],
     })
 }
@@ -402,6 +409,7 @@ mod tests {
 
     fn train(tick: u32) -> ClientTrain {
         ClientTrain {
+            scheduled: false,
             cars: Vec::new(),
             heading: [1, 0],
             cars_at: Vec::new(),
@@ -487,6 +495,7 @@ mod tests {
             shapes: vec![(0, true)],
             blocks: None,
             spacing: Vec::new(),
+            scheduled: false,
         });
         t.wheels[1] = [-10.0, -30.0];
         // Ten ticks on, at a block a tick, and halfway to the last.
@@ -592,6 +601,7 @@ mod tests {
             shapes: vec![(0, true), (2, false)],
             blocks: None,
             spacing: Vec::new(),
+            scheduled: false,
         };
         let mut t = ClientTrain {
             spacing: vec![4],

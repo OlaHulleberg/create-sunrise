@@ -4,6 +4,7 @@
 pub mod addon_parts;
 pub(crate) mod advancements;
 pub mod blocks;
+pub(crate) mod chain_drives;
 pub(crate) mod clients;
 pub(crate) mod closing;
 pub mod contraptions;
@@ -51,6 +52,8 @@ pub mod trains;
 pub mod transmission;
 pub mod world;
 
+#[cfg(test)]
+mod shown_tests;
 #[cfg(test)]
 #[path = "../test_support/temp_dir.rs"]
 mod temp_dir;
@@ -261,6 +264,9 @@ pub(crate) fn broken_for_landing(lv: &mut server::ServerLevel<'_>, pos: [i32; 3]
         .filter(|&i| SUBSYSTEMS[i].broken_for_landing(lv, pos, old))
         .collect();
     BROKEN.with_borrow_mut(|b| b.insert((lv.dim, pos), took));
+    for s in SUBSYSTEMS {
+        s.entity_gone(lv.dim, pos);
+    }
 }
 
 /// A level's pass begins: forgets the writes and landings before it whose notice never came. The
@@ -312,9 +318,15 @@ fn tell_change(
     flags: crate::platform::BlockUpdateFlags,
     took: Option<Vec<usize>>,
 ) {
+    // One broken for a landing was told of as it broke; what landed may have been shown since.
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    let entity_gone = took.is_none() && old != 0 && block(old) != block(new);
     for (i, s) in SUBSYSTEMS.iter().enumerate() {
         let gone = took.as_ref().is_some_and(|t| t.contains(&i));
         let old = if gone { 0 } else { old };
+        if entity_gone {
+            s.entity_gone(dim, pos);
+        }
         if (old, new) != (0, 0) {
             s.block_changed(dim, pos, old, new, flags);
         }
@@ -356,9 +368,48 @@ pub struct Submit<'a> {
     pub state: crate::platform::BlockState,
     pub entity: crate::platform::BlockEntityDataView<'a>,
     pub draw: &'a mut dyn crate::platform::BlockEntityDrawContext,
+    /// The structure it rides; none for a standing one.
+    pub riding: Option<Riding<'a>>,
+}
+
+/// Where a riding block entity is in its structure (`ClientContraption`'s level).
+#[derive(Clone, Copy)]
+pub struct Riding<'a> {
+    /// Its own place (its `getBlockPos`).
+    pub at: [i32; 3],
+    /// The block at a place.
+    pub block: &'a dyn Fn([i32; 3]) -> Option<crate::platform::BlockState>,
 }
 
 impl<'a> Submit<'a> {
+    /// Its position in its own level: the world, or the structure it rides.
+    pub fn at(&self) -> [i32; 3] {
+        self.riding.map_or(self.pos, |r| r.at)
+    }
+
+    /// The block `by` from it in its own level.
+    pub fn beside(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        by: [i32; 3],
+    ) -> Option<crate::platform::BlockState> {
+        let at = self.at();
+        let p = [0, 1, 2].map(|i| at[i] + by[i]);
+        match self.riding {
+            Some(r) => (r.block)(p),
+            None => host.level(host.dimension())?.block_state(host, p),
+        }
+    }
+
+    /// What the block entity's subsystems kept for it as it was taken (`Subsystem::carry_out`).
+    pub fn carried(&self) -> Option<&crate::platform::Compound> {
+        let key = contraptions::actors::SHOWN_CARRIED;
+        match self.entity.nbt().get(&key.into()) {
+            Some(crate::platform::Tag::Compound(c)) => Some(c),
+            _ => None,
+        }
+    }
+
     pub fn of(event: &'a mut crate::platform::BlockEntitySubmitEvent<'_>) -> Submit<'a> {
         Submit {
             pos: event.pos,
@@ -366,6 +417,7 @@ impl<'a> Submit<'a> {
             state: event.state,
             entity: event.entity,
             draw: &mut *event.draw,
+            riding: None,
         }
     }
 }

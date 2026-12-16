@@ -77,7 +77,7 @@ thread_local! {
     static MODEL_REFS: RefCell<HashMap<&'static str, crate::platform::ModelRef>> = RefCell::new(HashMap::new());
 }
 
-/// The port at `pos` came or went with a moving structure: its clients are told afresh.
+/// The port at `pos` came or went: its clients are told afresh.
 pub(super) fn forget(dim: usize, pos: [i32; 3]) {
     SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
 }
@@ -413,7 +413,16 @@ impl BlockEntityPart for FrogDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl FrogDraw {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         if event.block != "create:package_frogport" {
             return;
         }
@@ -422,6 +431,13 @@ impl BlockEntityPart for FrogDraw {
             Some(Tag::Compound(c)) => c.clone(),
             _ => Compound::new(),
         };
+        // Its target is told in the world it was taken from.
+        let center = event
+            .carried()
+            .and_then(super::carried::taken_from)
+            .unwrap_or(pos)
+            .map(|v| f64::from(v) + 0.5);
+        let riding = event.riding.is_some();
         let draw = &mut *event.draw;
         let target = match frog.get(&"Target".into()) {
             Some(Tag::List(l)) if l.len() == 3 => {
@@ -436,9 +452,9 @@ impl BlockEntityPart for FrogDraw {
             }
             _ => None,
         };
-        let animating = flag(&frog, "Animating");
+        // A riding one's animation doesn't go on.
+        let animating = !riding && flag(&frog, "Animating");
         let deposit = flag(&frog, "Deposit");
-        let center = pos.map(|v| f64::from(v) + 0.5);
         // `getYaw`.
         let yaw = match target {
             Some(t) => ((t[0] - center[0]).atan2(t[2] - center[2]).to_degrees() + 180.0) as f32,
@@ -490,7 +506,7 @@ impl BlockEntityPart for FrogDraw {
             // `anticipationProgress`: 0 to 1 in ten ticks from when it was told, then 0 again.
             let now = (draw.game_time() as f32) + draw.partial();
             let a = match frog.get(&"Anticipated".into()) {
-                Some(Tag::Long(t)) => {
+                Some(Tag::Long(t)) if !riding => {
                     let a = (now - *t as f32) / 10.0;
                     if (0.0..1.0).contains(&a) {
                         moving = true;
@@ -513,7 +529,11 @@ impl BlockEntityPart for FrogDraw {
             _ => None,
         };
         let now = (draw.game_time() as f32) + draw.partial();
-        let manual = manual_open(long("Opened"), long("Closed"), now);
+        let manual = if riding {
+            0.0
+        } else {
+            manual_open(long("Opened"), long("Closed"), now)
+        };
         if manual > 0.0 && manual < 1.0 {
             moving = true;
         }

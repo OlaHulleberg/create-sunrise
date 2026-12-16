@@ -184,10 +184,11 @@ impl Subsystem for Copycats {
         host: &dyn crate::platform::ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
             parts::draw_carried(host, event);
         }
+        false
     }
 
     /// The bars panels about to ride: the sides each hides toward one that rides with it

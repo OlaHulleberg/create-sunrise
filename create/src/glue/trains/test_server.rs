@@ -245,6 +245,7 @@ impl Hooks for CartRegistration {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         states::register(r);
         crate::glue::contraptions::actors::reset_controlled();
+        crate::api::arms::reset();
         (self.attachments)(r);
         plain_blocks(r);
         let kind = r
@@ -358,7 +359,7 @@ pub(in crate::glue) struct TestServer {
     pub(super) unreadable: bool,
     /// The level's game time.
     pub(in crate::glue) game_time: i64,
-    pub(super) spawned: Vec<String>,
+    pub(in crate::glue) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
     pub(super) removed: Vec<(EntityRef, RemovalReason)>,
@@ -385,6 +386,11 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The writes whose neighbours are asked for their shape (`BlockPart::update_shape`) once the
+    /// held notices are out: the game asks then of the mod's own writes, not inside them.
+    held_shapes: Vec<([i32; 3], BlockState)>,
+    /// How many blocks the game's question gave another shape.
+    pub(in crate::glue) reshaped: usize,
     /// The players a test placed, by UUID, and where they stand: living entities with hands.
     pub(in crate::glue) standing: Vec<(u128, [f64; 3])>,
     /// Placed players the level's entity searches find too, with a player's box.
@@ -503,6 +509,8 @@ impl TestServer {
             containers: HashSet::new(),
             whole_transactions: false,
             held_notices: None,
+            held_shapes: Vec::new(),
+            reshaped: 0,
             standing: Vec::new(),
             in_reach: Vec::new(),
             left: Vec::new(),
@@ -683,6 +691,10 @@ impl TestServer {
         // The kinds seat tests put in the level, declared before the table is frozen.
         server.fake.level.entity(SEAT_KINDS_FROM, VILLAGER);
         server.fake.level.entity(SEAT_KINDS_FROM + 1, ITEM_DISPLAY);
+        server.fake.level.entity(
+            SEAT_KINDS_FROM + 2,
+            crate::glue::contraptions::seats::ENTITY_TYPE,
+        );
         server.fake.resolve_entity_types().unwrap();
         let world = CreateWorld::new(states::open(&server).unwrap());
         (server, world)
@@ -690,7 +702,7 @@ impl TestServer {
 
     /// A mob of kind `kind` with UUID `uuid` and data `nbt` in the level, riding nothing.
     pub(super) fn mob(&mut self, kind: &str, uuid: u128, nbt: Compound) -> EntityRef {
-        let id = SEAT_KINDS_FROM + 2 + self.mobs.len() as u32;
+        let id = SEAT_KINDS_FROM + 3 + self.mobs.len() as u32;
         self.fake.level.entity(id, kind).uuid = uuid;
         let entity = self.fake.entity(id).unwrap();
         self.mobs.push(FakeMob {
@@ -891,6 +903,15 @@ impl TestServer {
             .slots[slot] = stack;
     }
 
+    /// Refuses a stack over its item's stack size, as the game does.
+    fn in_stack_size(&self, stack: &ItemStack) -> Result<(), StackWriteError> {
+        let maximum = self.fake.max_stack_size(stack.item()).unwrap_or(64);
+        if stack.count() > maximum {
+            return Err(StackWriteError::CountExceeded { maximum });
+        }
+        Ok(())
+    }
+
     /// `count` of the item `id`, one of the items the fake game knows.
     pub(in crate::glue) fn stack(&self, id: &str, count: u32) -> ItemStack {
         let item = self.item_key(&Identifier::parse(id).unwrap()).unwrap();
@@ -994,6 +1015,50 @@ impl TestServer {
             .collect()
     }
 
+    /// The chain drives beside `pos`, where `state` was written, are asked for their shape
+    /// (`BlockPart::update_shape`).
+    fn reshape_chains(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<(), LevelWriteError> {
+        for d in create_engine::chain::UPDATE_SHAPE_ORDER {
+            let o = d.offset();
+            let at = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            let next = self.blocks.get(&at).and_then(|&now| {
+                crate::glue::chain_drives::updated(&self.level_view(), at, now, d.opposite(), state)
+            });
+            if let Some(next) = next {
+                self.reshaped += 1;
+                self.level_set_block(level, at, next, crate::glue::server::update_all())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::reshape_chains`], now or once the held notices are out.
+    fn ask_neighbours(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        state: BlockState,
+    ) -> Result<(), LevelWriteError> {
+        if self.held_notices.is_some() {
+            self.held_shapes.push((pos, state));
+            return Ok(());
+        }
+        self.reshape_chains(level, pos, state)
+    }
+
+    /// A player's write: the game tells the mod and asks the neighbours within it.
+    pub(in crate::glue) fn player_sets(&mut self, pos: [i32; 3], state: BlockState) {
+        assert!(self.held_notices.is_none());
+        let level = self.fake.level.level();
+        let written = self.level_set_block(level, pos, state, crate::glue::server::update_all());
+        assert!(matches!(written, Ok(true)));
+    }
+
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
     fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
         match &mut self.held_notices {
@@ -1009,11 +1074,17 @@ impl TestServer {
         }
     }
 
-    /// The held `block_changed` notices go out, in the order of their writes.
+    /// The held `block_changed` notices go out, in the order of their writes, and the neighbours
+    /// are asked for their shape after them.
     pub(in crate::glue) fn release_notices(&mut self) {
         let held = self.held_notices.take().unwrap_or_default();
         for (pos, old, new, flags) in held.into_iter().filter(|n| n.1 != n.2) {
             crate::glue::block_changed(self.dim, pos, old, new, flags);
+        }
+        let level = self.fake.level.level();
+        for (pos, written) in std::mem::take(&mut self.held_shapes) {
+            let state = self.blocks.get(&pos).copied().unwrap_or(written);
+            let _ = self.reshape_chains(level, pos, state);
         }
     }
 
@@ -1656,6 +1727,10 @@ impl BlockStatesBackend for TestServer {
         None
     }
 
+    fn block_state_friction(&self, _: BlockState) -> Option<f32> {
+        Some(0.6)
+    }
+
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)
@@ -1828,6 +1903,10 @@ impl LevelHost for LevelView<'_> {
         BlockStatesHost::block_state_string(self.0, state)
     }
 
+    fn state_with_property(&self, state: BlockState, key: &str, value: &str) -> Option<BlockState> {
+        state.with(&self.block_states(), key, value).ok()
+    }
+
     fn block_states(&self) -> crate::platform::BlockStates<'_> {
         crate::platform::HostBlockStates::block_states(self.0)
     }
@@ -1878,6 +1957,10 @@ impl ItemsHost for TestServer {
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
     fn entity_type_keys(&self) -> Vec<EntityTypeKey> {
+        Vec::new()
+    }
+
+    fn menu_keys(&self) -> Vec<crate::platform::MenuKey> {
         Vec::new()
     }
 
@@ -1995,6 +2078,10 @@ impl BlockEntitiesBackendMut for TestServer {
         slot: u32,
         stack: Option<ItemStack>,
     ) -> Result<bool, crate::platform::BlockEntityItemError> {
+        if let Some(stack) = &stack {
+            self.in_stack_size(stack)
+                .map_err(crate::platform::BlockEntityItemError::StackRejected)?;
+        }
         let changed = self.block_entity_item_slot(entity, slot)? != stack;
         self.put_slot(entity.fields().position, slot as usize, stack);
         Ok(changed)
@@ -2015,6 +2102,15 @@ impl BlockEntitiesBackendMut for TestServer {
         let saved = saved.clone();
         self.load_entity(pos, &saved);
         Ok(true)
+    }
+
+    /// No client follows the fake level, so it is the merge alone.
+    fn block_entity_merge_data_quiet(
+        &mut self,
+        entity: BlockEntityRef,
+        data: Compound,
+    ) -> Result<bool, crate::platform::BlockEntityError> {
+        self.block_entity_merge_data(entity, data)
     }
 
     /// No block entity of the fake level waits for a loot table.
@@ -2257,6 +2353,7 @@ impl LevelBlocksBackendMut for TestServer {
             states::id_or_none(air),
             crate::glue::server::update_all(),
         );
+        let _ = self.ask_neighbours(level, pos, air);
         Ok(Some(Vec::new()))
     }
 
@@ -2343,6 +2440,9 @@ impl LevelBlocksBackendMut for TestServer {
                 states::id_or_none(state),
                 flags,
             );
+            if !flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
+                self.ask_neighbours(level, pos, state)?;
+            }
         }
         Ok(true)
     }
@@ -2497,6 +2597,7 @@ impl LevelEntitiesBackendMut for TestServer {
         _: [f64; 3],
         _: i32,
     ) -> Result<Option<EntityRef>, StackWriteError> {
+        self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
         let id = self
             .fake
@@ -2850,6 +2951,7 @@ impl PlayerInventoryBackendMut for TestServer {
         player: PlayerRef,
         stack: ItemStack,
     ) -> Result<Option<ItemStack>, crate::platform::PlayerDataRefusal> {
+        self.in_stack_size(&stack)?;
         let player = self.fake.players.get_mut(player.uuid()).unwrap();
         let selected = player.selected_slot as i32;
         let slots = &mut player.slots;
@@ -2930,6 +3032,22 @@ impl EntityPositionBackendMut for TestServer {
 }
 
 impl EntityPhysicsBackendMut for TestServer {
+    fn entity_set_collider(
+        &mut self,
+        _: EntityRef,
+        _: Option<crate::platform::Collider>,
+    ) -> Result<(), crate::platform::ColliderError> {
+        Ok(())
+    }
+
+    fn entity_set_collider_pose(
+        &mut self,
+        _: EntityRef,
+        _: crate::platform::ColliderPose,
+    ) -> Result<(), crate::platform::ColliderError> {
+        Ok(())
+    }
+
     fn entity_set_delta_movement(
         &mut self,
         entity: EntityRef,

@@ -910,13 +910,15 @@ fn lift_from_below(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, powere
             .flatten()
             .unwrap_or_default();
             for (n, it) in found {
-                let Some(stack) = super::belt::belt_stack(lv, &it) else {
+                let part = super::belt::slot_part(&*lv.host, &it);
+                let Some(stack) = super::belt::belt_stack(lv, &part) else {
                     continue;
                 };
                 if !chute_accepts(lv, pos, block, powered, &stack) {
                     continue;
                 }
-                let removed = with_world(|w| w.take_belt_item_at(dim, c, n, &it)).unwrap_or(false);
+                let removed = with_world(|w| w.take_belt_item_at(dim, c, n, &it, part.count))
+                    .unwrap_or(false);
                 if !removed {
                     continue;
                 }

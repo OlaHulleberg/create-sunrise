@@ -103,7 +103,10 @@ pub(crate) fn write_now(
         let new = lv.block_state(pos).map_or(0, states::id_or_none);
         let first = earlier.map_or(old, |(first, _)| first);
         WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, Some(new))));
-        with_world(|w| apply_change(w, dim, pos, old, new, false));
+        // A write past this one (a drill's, a fake player's) may have come in between, its notice
+        // still held.
+        let has = earlier.and_then(|(_, has)| has).unwrap_or(old);
+        with_world(|w| apply_change(w, dim, pos, has, new, false));
     }
     written
 }
@@ -1159,8 +1162,6 @@ fn tick_inputs(lv: &mut ServerLevel<'_>) {
     for (pos, axis, large) in with_world(|w| w.take_wheel_checks(dim)).unwrap_or_default() {
         super::sources::waterwheels::determine_flow(lv, pos, axis, large);
     }
-    // Encased chain drives placed or beside a change take their place in their chain
-    // (`ChainDriveBlock.updateShape`).
     apply_chain_shapes(lv);
     tick_sequencers(lv);
     tick_brackets(lv);
@@ -1196,15 +1197,18 @@ fn power_gantry_line(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-/// ChainDriveBlock.updateShape runs as part of the block change, including kinetic breaks.
+/// The chain drives beside another mod's part that changed take their place in its chain. A
+/// block change shapes them itself ([`super::chain_drives`]).
 fn apply_chain_shapes(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     for (pos, drive) in with_world(|w| w.take_chain_shapes(dim)).unwrap_or_default() {
-        let along = if drive.along_first { "true" } else { "false" };
-        // Each write stands alone and a drive already in its shape writes nothing, so a false
-        // result is no failure that a later step depends on.
-        lv.set_property(pos, "axis_along_first", along, super::server::update_all());
-        lv.set_property(pos, "part", drive.part.name(), super::server::update_all());
+        let facts = lv.host.block_states();
+        let next = lv.block_state(pos).and_then(|state| {
+            super::chain_drives::with_shape(|s, k, v| s.with(&facts, k, v).ok(), state, drive)
+        });
+        if let Some(next) = next {
+            lv.set_state(pos, next, super::server::update_all());
+        }
     }
 }
 
@@ -1294,18 +1298,14 @@ pub(crate) fn apply_breaks(lv: &mut ServerLevel<'_>, events: Vec<Event>) {
     apply_events(lv, events);
 }
 
-/// World callbacks can enqueue more breaks; finish their chain shapes before returning.
+/// World callbacks can enqueue more breaks.
 fn apply_events(lv: &mut ServerLevel<'_>, mut events: Vec<Event>) {
     loop {
         for e in events {
             match e {
                 // Create's `world.destroyBlock(pos, true)`: the block breaks with its drops.
                 Event::Break { pos } => {
-                    // A block that was not broken changed no neighbouring drive's shape; any
-                    // shape the engine queued is applied by the next `tick_inputs`.
-                    if lv.destroy_block(pos, true) {
-                        apply_chain_shapes(lv);
-                    }
+                    lv.destroy_block(pos, true);
                 }
                 Event::Speed {
                     pos,
@@ -1953,7 +1953,7 @@ pub fn part_model(
 /// Adjusts a `client::draws_from_source` entry for a block acting as `create:large_cogwheel`:
 /// draws the block's own model at the large cogwheel's meshing phase rather than Create's split
 /// spruce partial and shaft.
-fn alias_draw(aliased_large_cog: bool, mut d: Draw) -> Option<Draw> {
+pub(super) fn alias_draw(aliased_large_cog: bool, mut d: Draw) -> Option<Draw> {
     if !aliased_large_cog {
         return Some(d);
     }

@@ -669,27 +669,39 @@ fn carried_hose(nbt: &crate::platform::Compound) -> f32 {
     }
 }
 
-/// What a fluid tank, spout, item drain, smart pipe or hose pulley shows while it rides a moving structure
-/// (`FluidTankRenderer`, `SpoutRenderer`, `ItemDrainRenderer`, the pipe's filter,
-/// `HosePulleyRenderer`, in `renderBlockEntities`), from the data it had when the structure took it.
+/// What a fluid block shows while it rides a moving structure (its renderer in
+/// `renderBlockEntities`, a pipe's `PipeAttachmentModel` in the structure's model), from the data it
+/// had when the structure took it. Whether it still moves.
 pub(crate) fn draw_carried(
     host: &dyn ClientHost,
     block: Block,
     event: &mut crate::glue::Submit<'_>,
-) {
-    if matches!(
-        block,
+) -> bool {
+    match block {
+        Block::HosePulley => {
+            let offset = carried_hose(event.entity.nbt());
+            draw_hose_at(&mut *event.draw, offset, 0.0, 0);
+            false
+        }
+        // A riding steam engine has no piston: `Contraption.capture` takes a powered shaft as a
+        // plain one.
         Block::FluidTank
-            | Block::CreativeFluidTank
-            | Block::Spout
-            | Block::ItemDrain
-            | Block::SmartFluidPipe
-    ) {
-        FluidEntity.submit(host, event);
-    }
-    if block == Block::HosePulley {
-        let offset = carried_hose(event.entity.nbt());
-        draw_hose_at(&mut *event.draw, offset, 0.0, 0);
+        | Block::CreativeFluidTank
+        | Block::Spout
+        | Block::ItemDrain
+        | Block::SmartFluidPipe
+        | Block::FluidPipe
+        | Block::EncasedFluidPipe
+        | Block::GlassFluidPipe
+        | Block::MechanicalPump
+        | Block::FluidValve
+        | Block::SteamWhistle => {
+            FluidEntity.submit(host, event);
+            // What came into a glass pipe as it was taken runs to its end.
+            easing(event.pos)
+                || (block == Block::GlassFluidPipe && super::flows::animated(event.entity))
+        }
+        _ => false,
     }
 }
 

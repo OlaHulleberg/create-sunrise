@@ -22,7 +22,7 @@
 //! slots are `filtering`'s.
 //!
 //! A blaze burner carried by a moving structure is drawn by the structure's anchor
-//! (`burner_draw::draw_moving`): its blaze faces its front rather than the nearest player.
+//! (`burner_draw::draw_moving`): its blaze looks along a train's way or at the player.
 
 pub(crate) mod addon;
 mod air;
@@ -270,8 +270,16 @@ impl Subsystem for Processing {
         host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         client::draw_carried(host, block, event);
+        if create_engine::dye::is_toolbox(block) {
+            containers::ToolboxDraw.submit(host, event);
+        }
+        false
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[basin::MIXER_KEY, toolbox_lid::OPEN]
     }
 
     fn carry_out(
@@ -492,6 +500,10 @@ impl Subsystem for Processing {
         _: crate::platform::BlockUpdateFlags,
     ) {
         deployer::placed(dim, pos);
+    }
+
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        basin::mixer_gone(dim, pos);
     }
 
     fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext) {
