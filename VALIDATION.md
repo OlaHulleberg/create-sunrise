@@ -25,7 +25,8 @@ player also on a main whose arms never sleep, which is what Create's do (`ArmBlo
 | An arm waits for a segment under a tunnel, which is then taken away | Waits on | Goes on, as awake |
 | `/clone` of an arm placed by hand | The copy has no points | It works on the blocks beside it |
 | `/clone` of an arm placed with data | Works on the original's blocks | Works on those beside it |
-| `/clone` while it holds 16 iron; with `move` | The copy holds nothing; the iron is gone | It holds and delivers 16; nothing lost |
+| `/clone` while it holds 16 iron | The copy holds nothing | Both hold and deliver 16, as a copied chest keeps its items |
+| `/clone … move` while it holds 16 iron | The iron is gone | 16 delivered |
 | Another mod's block as a point (`create::api::arms`): a copy | No points | Its own block, never the original's |
 
 Right on both: depots and chutes that empty, two inputs in each selection mode, three arms at one ejector and a smart chute
@@ -43,9 +44,25 @@ Cost for 200 arms at 25 running belts, arms and their points only, per tick:
 | Items at rest in reach, outputs full millstones | 1 µs | 0.04 ms (0.8 at most) |
 | Every second output emptied each second | 4 µs, the arms miss most items | 0.14 ms |
 
-An arm printed by a schematicannon has no points, on main and here (single player, four rotations and mirrors): a print
-doesn't read them yet. Not played: trains, two clients, vertical or sloped belts, the arm's mode
-changed by hand (a test covers it).
+Keeping the game's own copy of an arm's data for `/clone` costs working arms more to save: 200 arms passing stacks between
+depots take 0.4 ms a tick on main and 0.7 here at 64 rpm, 0.7 and 1.5 at 256. An arm's progress alone is not copied, so a
+copied arm starts the move it is in again. Clients aren't sent the copy (`merge_data_quiet`): each of two clients beside
+those arms gets 508 and 686 kB a second on main, the same here, and 623 and 1112 with `merge_data`.
+
+On a dedicated server with two clients, main (`5d442b27`) merged in:
+
+| Case | Result |
+|---|---|
+| A client that joins late, time frozen | Sees the arms as the other does (3 pixels differ) |
+| Stock link, ticker, requester and gauge placed by hand, `/clone`d, then retuned and given another item, amount and address | Copies keep their settings; both clients and a late one hold the same data, as with `merge_data` |
+| Two arms holding 16 on a train, through a restart on the way and a curve, taken apart a quarter turned | Each delivers its 16 to its own turned depot |
+| A belt shortened and lengthened with wrench and connector, and split, beside a waiting arm | The next lone iron is taken each time |
+| A world saved by 0.2.2 | Arms as they were; arms beside belts take the lone iron 0.2.2 let pass |
+| Arms whose input, a depot or a chute, stands in the next chunk, filled just before the server stops, 10 arms | Each goes on after the restart |
+
+Not from this branch: an arm can't put a schedule into a station or take one out; Create's station is a depot for
+schedules. An arm printed by a schematicannon has no points either, on main and here (single player, four rotations and
+mirrors). Not played: vertical belts, the arm's mode changed by hand (a test covers it).
 `./run.sh fuzz check` wasn't run.
 
 ## Blocks on moving structures keep their parts (branch `fix/moving-parts`, #921), in game on Dev `814d486`

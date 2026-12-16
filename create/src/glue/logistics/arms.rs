@@ -209,8 +209,21 @@ impl Subsystem for Arms {
         }
     }
 
-    fn copied(&self, block: create_engine::Block) -> bool {
-        block == Block::MechanicalArm
+    /// Not for its progress alone, which changes every tick it moves: a copy starts that move again.
+    fn copied(&self, block: create_engine::Block, was: &Compound, now: &Compound) -> bool {
+        let state = |fields: &Compound| {
+            let Some(Tag::Compound(c)) = fields.get(&ARM_STATE.into()) else {
+                return None;
+            };
+            let mut c = c.clone();
+            if let Some(Tag::IntArray(v)) = c.get_mut(&"v".into())
+                && let Some(progress) = v.get_mut(5)
+            {
+                *progress = 0;
+            }
+            Some(c)
+        };
+        block == Block::MechanicalArm && state(was) != state(now)
     }
 
     fn speed_changed(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _speed: f32) {
@@ -3558,6 +3571,10 @@ mod hardening_tests {
                         let (_, a) = arm_from_tag(saved).unwrap();
                         assert_eq!((a.inputs, a.held), (vec![point([6, 64, 4])], held));
                     }
+                    let kept = server.entity_data[&pos].clone();
+                    with_world(|w| w.dims[0].arms.arms.get_mut(&pos).unwrap().progress = 0.5);
+                    crate::glue::entity_data::save(&mut server.level(), [0, 0]);
+                    assert_eq!(kept, server.entity_data[&pos], "its progress alone");
                 });
             },
         );
