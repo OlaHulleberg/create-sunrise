@@ -334,7 +334,7 @@ mod tests {
     use super::*;
     use crate::glue::contraptions::num;
     use crate::glue::world::with_test_world;
-    use crate::platform::prelude::PlayersHost as _;
+    use crate::platform::prelude::{PlayersHost as _, PlayersServerHost as _};
     use create_engine::actors::{Controls, Kind};
 
     #[test]
@@ -458,6 +458,64 @@ mod tests {
                     hurt_by_the_next_carriage(20, true, true),
                     "off on the track"
                 );
+            },
+        );
+    }
+
+    /// A player or a mob gets off a seat of a carriage at 0.7 blocks a tick: how often they were
+    /// hurt in the next tick, in the one after it, on the ground as their client or the game has
+    /// it, and in the one after they stood on the level's ground.
+    fn hurt_off_a_seat(player: bool) -> [usize; 3] {
+        use create_engine::train_controls::Target;
+        let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+        let id = super::super::riding::tests::one_car_train(&mut world);
+        let stone = num(s.state(STONE));
+        world.railway.trains[0].cars = vec![(-4..=0).map(|x| ([x, 0, 0], stone)).collect()];
+        let level = s.level().level;
+        let rider = if player {
+            s.fake.join(1, 101);
+            s.player(1).unwrap().entity()
+        } else {
+            s.fake_player(level, 1, "mob").unwrap().entity()
+        };
+        let at = |tick: u32| {
+            let x = 20.0 + f64::from(tick) * 0.7;
+            Frame::new([x, 65.0, 0.5], [1.0, 0.0, 0.0], [1, 0])
+        };
+        s.standing = vec![(1, at(0).dismount([0; 3]))];
+        s.in_reach = vec![rider];
+        let stand = s.mob(ITEM_DISPLAY, 3, Default::default());
+        s.mounted = Some((rider, stand));
+        let seat = Target {
+            train: id,
+            car: 0,
+            local: [0; 3],
+        };
+        super::super::riding::tests::seated(1, seat, stand);
+        with_test_world(world, || {
+            run_over(&mut s.level(), id, 0, &at(0));
+            super::super::riding::dismounted(&mut s, stand.id(), rider.id());
+            s.mounted = None;
+            [1, 2, 3].map(|tick| {
+                if tick == 2 {
+                    s.airborne.clear();
+                }
+                if tick == 3 {
+                    footing::landed(0, rider.id());
+                }
+                run_over(&mut s.level(), id, 0, &at(tick));
+                s.hurts.len()
+            })
+        })
+    }
+
+    #[test]
+    fn who_gets_off_a_seat_is_hurt_only_once_on_the_ground() {
+        isolated_assembly(
+            "glue::trains::actors::tests::who_gets_off_a_seat_is_hurt_only_once_on_the_ground",
+            || {
+                assert_eq!(hurt_off_a_seat(true), [0, 0, 1], "a player");
+                assert_eq!(hurt_off_a_seat(false), [0, 1, 1], "a mob");
             },
         );
     }
