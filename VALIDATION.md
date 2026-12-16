@@ -213,7 +213,8 @@ and the pig at the rear fell between the carriages onto the track and was run ov
 One husk hit the player between two rides.
 
 Not played: flying, swimming or climbing off the train with this rule (a test covers standing on the ground), somebody in a seat (passengers are skipped; by reading), stalls on slopes and with LAN, a guest on another machine, a real network,
-and in this round 10 fps, 100 ms, elevators, pistons and bearings.
+and in this round 10 fps, 100 ms, elevators, pistons and bearings. All rides were before main's `0077c12a` was merged in,
+which touches how trains are drawn and not who is hurt; only the checks were run with it.
 
 ## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
 
