@@ -13,11 +13,10 @@ pub mod waterwheels;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::Placed;
 use crate::platform::{
-    ClientHost, Compound, EquipmentSlot, Flow, FluidPassageEvent, LevelHost, ParticleProviders,
-    Registrar, RegistrationContext, ServerHost, Tag,
+    ClientHost, Compound, Flow, FluidPassageEvent, LevelHost, ParticleProviders, Registrar,
+    RegistrationContext, ServerHost, Tag,
 };
 use create_engine::Block;
 use create_engine::client::Draw;
@@ -182,12 +181,9 @@ impl Subsystem for Sources {
         handles::client_tick(&*host);
         stress::client_tick(host);
         ambience::client_tick(host);
-        let goggles = host.local_player().is_some_and(|p| {
-            let head = host
-                .living(p.entity())
-                .and_then(|l| l.equipment(&*host, EquipmentSlot::Head));
-            super::items::is(head.as_ref(), super::items::Item::Goggles)
-        });
+        let goggles = host
+            .local_player()
+            .is_some_and(|p| super::goggles::is_wearing_goggles(&*host, p));
         indicators::client_tick(goggles);
     }
 

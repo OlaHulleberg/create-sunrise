@@ -4,12 +4,11 @@
 //! otherwise) after its name, and a kinetic block's stress impact or capacity
 //! (`KineticStats`) at the end, numbers with goggles on.
 
-use super::{Item, is};
+use super::super::goggles;
 use crate::glue::names::Named as _;
-use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::packages::body;
 use crate::platform::text::{TextContent, TextStyle};
-use crate::platform::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
+use crate::platform::{ClientHost, ItemTooltipEvent, Text};
 
 /// `FontHelper.Palette.STANDARD_CREATE`: the primary and highlight colours.
 const PRIMARY: &str = "#C9974C";
@@ -215,12 +214,9 @@ fn kinetic_stats(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Vec<(
     if block.name().ends_with("valve_handle") {
         block = create_engine::Block::CopperValveHandle;
     }
-    let goggles = host.local_player().is_some_and(|p| {
-        let head = host
-            .living(p.entity())
-            .and_then(|l| l.equipment(host, EquipmentSlot::Head));
-        is(head.as_ref(), Item::Goggles)
-    });
+    let goggles = host
+        .local_player()
+        .is_some_and(|p| goggles::is_wearing_goggles(host, p));
     let tr = |k: &str| host.translate(&format!("create.{k}")).unwrap_or_default();
     let rpm = tr("generic.unit.rpm");
     let mut out = Vec::new();

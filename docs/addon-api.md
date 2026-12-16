@@ -178,6 +178,8 @@ ck::register_part(r, "mymod:motor", &kind, motor_part)?;
 
 ## 3. Client rendering, goggles, and effects (`create::api::kinetics`)
 
+See [addon goggles](addon-goggles.md) for additional ways to wear goggles and show tooltip lines.
+
 Available since #817.
 
 ### What works automatically
