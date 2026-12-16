@@ -105,7 +105,7 @@ impl std::fmt::Display for ActsAsError {
             }
             Self::AlreadyRegistered { block } => write!(
                 f,
-                "`{block}` already acts as one of Create's blocks, is a kinetic part or a belt processing machine, or has a kinetic part's block entity type"
+                "`{block}` already acts as one of Create's blocks, is a kinetic part, a belt processing machine or a Redstone Link participant, or has one of their block entity types"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
             Self::UnsupportedReplacement { create_block } => {
@@ -248,6 +248,8 @@ pub fn acts_as_with(
     if crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
+        || crate::glue::redstone::addon_links::is_registered_id(block)
+        || crate::glue::redstone::addon_links::has_type(kind)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),

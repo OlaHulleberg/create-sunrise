@@ -12,6 +12,7 @@ pub mod contraptions;
 pub mod fan;
 pub mod goggles;
 pub mod kinetics;
+pub mod links;
 pub mod processing;
 pub mod trains;
 

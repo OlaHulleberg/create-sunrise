@@ -431,15 +431,58 @@ fn filter_settings(
     .flatten()
 }
 
+fn write_frequencies(lv: &ServerLevel<'_>, pos: [i32; 3], tag: &mut Compound) {
+    let dim = lv.dim;
+    let key = with_world(|w| w.dims[dim].links.links.get(&pos).map(|l| l.key.clone()))
+        .flatten()
+        .unwrap_or_default();
+    let host: &dyn crate::platform::Host = &*lv.host;
+    let first = super::frequency_stack(host, &key.0);
+    let last = super::frequency_stack(host, &key.1);
+    tag.insert(
+        "Frequencies".into(),
+        Tag::Compound(Compound::from([
+            ("First".into(), save(host, first.as_ref())),
+            ("Last".into(), save(host, last.as_ref())),
+        ])),
+    );
+}
+
+fn read_frequencies(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) -> bool {
+    let Some(f) = sub(tag, "Frequencies") else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (sub(f, "First"), sub(f, "Last")) else {
+        return false;
+    };
+    let dim = lv.dim;
+    let host: &dyn crate::platform::Host = &*lv.host;
+    let id = |c: &Compound| super::frequency_key(host, parse(host, c).as_ref());
+    let (first, last) = (id(first), id(last));
+    with_world(|w| {
+        w.link_frequency(dim, pos, true, &first);
+        w.link_frequency(dim, pos, false, &last);
+    });
+    super::addon_links::mark_dirty_at(lv, pos);
+    true
+}
+
 /// `writeToClipboard` of each of the block's cloneable behaviours, under its key; None when
 /// none wrote.
-fn write(
+pub(super) fn write(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
     side: Dir,
 ) -> Option<Compound> {
-    let (block, info) = block_at(lv, pos)?;
+    let Some((block, info)) = block_at(lv, pos) else {
+        if super::addon_links::has_slots_at(lv.dim, pos) {
+            let mut tag = Compound::new();
+            write_frequencies(lv, pos, &mut tag);
+            return (!tag.is_empty()).then_some(tag);
+        }
+        return None;
+    };
     let dim = lv.dim;
     let mut tag = Compound::new();
     for b in behaviours(block) {
@@ -475,21 +518,7 @@ fn write(
                     );
                 }
             }
-            Behaviour::Frequencies => {
-                let key = with_world(|w| w.dims[dim].links.links.get(&pos).map(|l| l.key.clone()))
-                    .flatten()
-                    .unwrap_or_default();
-                let host: &dyn crate::platform::Host = &*lv.host;
-                let first = super::frequency_stack(host, &key.0);
-                let last = super::frequency_stack(host, &key.1);
-                tag.insert(
-                    "Frequencies".into(),
-                    Tag::Compound(Compound::from([
-                        ("First".into(), save(host, first.as_ref())),
-                        ("Last".into(), save(host, last.as_ref())),
-                    ])),
-                );
-            }
+            Behaviour::Frequencies => write_frequencies(lv, pos, &mut tag),
             // FilteringBehaviour: its value settings while they show, and its filter.
             Behaviour::Filtering(slot) => {
                 let mut c = Compound::new();
@@ -509,7 +538,7 @@ fn write(
 
 /// `readFromClipboard` of each of the block's cloneable behaviours: true when any took its
 /// settings.
-fn read(
+pub(super) fn read(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
     pos: [i32; 3],
@@ -517,7 +546,7 @@ fn read(
     tag: &Compound,
 ) -> bool {
     let Some((block, info)) = block_at(lv, pos) else {
-        return false;
+        return super::addon_links::has_slots_at(lv.dim, pos) && read_frequencies(lv, pos, tag);
     };
     let dim = lv.dim;
     let mut any = false;
@@ -552,22 +581,7 @@ fn read(
                     super::ticks::show_diode(lv, pos);
                 }
             }
-            Behaviour::Frequencies => {
-                let Some(f) = sub(tag, "Frequencies") else {
-                    continue;
-                };
-                let (Some(first), Some(last)) = (sub(f, "First"), sub(f, "Last")) else {
-                    continue;
-                };
-                let host: &dyn crate::platform::Host = &*lv.host;
-                let id = |c: &Compound| super::frequency_key(host, parse(host, c).as_ref());
-                let (first, last) = (id(first), id(last));
-                with_world(|w| {
-                    w.link_frequency(dim, pos, true, &first);
-                    w.link_frequency(dim, pos, false, &last);
-                });
-                any = true;
-            }
+            Behaviour::Frequencies => any |= read_frequencies(lv, pos, tag),
             Behaviour::Filtering(slot) => {
                 let Some(t) = sub(tag, "Filtering") else {
                     continue;
@@ -697,7 +711,8 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
             return Flow::Continue;
         };
         let ours = super::client_block_of(&*h, click.pos)
-            .is_some_and(|b| cloneable(b) || b == Block::Clipboard);
+            .is_some_and(|b| cloneable(b) || b == Block::Clipboard)
+            || super::addon_links::is_client_frequency_block(&*h, click.pos);
         if ours {
             *event.cancellation_result = InteractionResult::Success;
             return Flow::Cancel;
@@ -715,6 +730,17 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         return Flow::Continue;
     };
     let Some((block, _)) = block_at(&lv, click.pos) else {
+        if super::addon_links::has_slots_at(lv.dim, click.pos) {
+            let side = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+            if let Some(tag) = write(&mut lv, player, click.pos, side) {
+                let stack = clipboard::with_copied_values(&*lv.host, stack, tag);
+                if items::set_held(&mut *lv.host, player, click.hand, Some(stack)) {
+                    tell(&mut lv, player, click.pos, false);
+                }
+            }
+            *event.cancellation_result = InteractionResult::Success;
+            return Flow::Cancel;
+        }
         return Flow::Continue;
     };
     if block == Block::Clipboard {
@@ -763,11 +789,11 @@ pub(super) fn interaction_key(
         return Flow::Continue;
     };
     let pos = [pos.x, pos.y, pos.z];
-    let Some(block) = super::client_block_of(&*host, pos) else {
-        return Flow::Continue;
-    };
-    let placed = block == Block::Clipboard;
-    if !placed && !(cloneable(block) && clipboard::copied_values(&stack).is_some()) {
+    let block = super::client_block_of(&*host, pos);
+    let is_addon = block.is_none() && super::addon_links::is_client_frequency_block(&*host, pos);
+    let placed = block == Some(Block::Clipboard);
+    let can_paste = block.is_some_and(cloneable) || is_addon;
+    if !placed && !(can_paste && clipboard::copied_values(&stack).is_some()) {
         return Flow::Continue;
     }
     if event.attempt != InteractionAttempt::Press {
@@ -826,6 +852,12 @@ pub(super) fn client_message(
         return true;
     };
     let Some((block, _)) = block_at(&lv, pos) else {
+        if super::addon_links::has_slots_at(lv.dim, pos)
+            && let Some(tag) = clipboard::copied_values(&stack)
+            && read(&mut lv, player, pos, side, &tag)
+        {
+            tell(&mut lv, player, pos, true);
+        }
         return true;
     };
     if block == Block::Clipboard {
@@ -875,7 +907,11 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
     };
     let pos = [pos.x, pos.y, pos.z];
     let block =
-        super::client_block_of(host, pos).filter(|b| cloneable(*b) || *b == Block::Clipboard)?;
+        super::client_block_of(host, pos).filter(|b| cloneable(*b) || *b == Block::Clipboard);
+    let is_addon = block.is_none() && super::addon_links::is_client_frequency_block(host, pos);
+    if block.is_none() && !is_addon {
+        return None;
+    }
     let line = |key: &str, mapping: Option<&str>| {
         let args = mapping
             .map(|m| {
@@ -886,7 +922,7 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
             .unwrap_or_default();
         host.text_string(&Text::translate(key, args))
     };
-    if block == Block::Clipboard {
+    if block == Some(Block::Clipboard) {
         return Some((
             pos,
             vec![
@@ -899,10 +935,20 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         line("create.clipboard.actions", None),
         line("create.clipboard.to_copy", Some("key.use")),
     ];
-    if clipboard::copied_values(&stack).is_some_and(|t| pastes(block, &t)) {
+    let can_paste = clipboard::copied_values(&stack).is_some_and(|t| {
+        block
+            .map(|b| pastes(b, &t))
+            .unwrap_or_else(|| has_frequencies(&t))
+    });
+    if can_paste {
         tip.push(line("create.clipboard.to_paste", Some("key.attack")));
     }
     Some((pos, tip))
+}
+
+fn has_frequencies(tag: &Compound) -> bool {
+    sub(tag, "Frequencies")
+        .is_some_and(|c| c.contains_key(&"First".into()) && c.contains_key(&"Last".into()))
 }
 
 #[cfg(test)]

@@ -142,6 +142,9 @@ pub enum RegisterProcessingError {
     /// The block acts as one of Create's ([`acts_as`](super::blocks::acts_as)), whose own
     /// processing (a press's) is the one it has.
     ActsAsCreate { block: String },
+    /// The block is already registered for another addon role (as a Redstone Link participant,
+    /// for instance).
+    ConflictingRole { block: String },
 }
 
 impl std::fmt::Display for RegisterProcessingError {
@@ -156,6 +159,9 @@ impl std::fmt::Display for RegisterProcessingError {
             }
             Self::ActsAsCreate { block } => {
                 write!(f, "`{block}` acts as one of Create's blocks")
+            }
+            Self::ConflictingRole { block } => {
+                write!(f, "`{block}` already has another addon role")
             }
         }
     }
@@ -205,6 +211,11 @@ fn register(
     })?;
     if crate::glue::states::is_alias_name(block) {
         return Err(RegisterProcessingError::ActsAsCreate {
+            block: block.to_owned(),
+        });
+    }
+    if crate::glue::redstone::addon_links::is_registered_id(block) {
+        return Err(RegisterProcessingError::ConflictingRole {
             block: block.to_owned(),
         });
     }

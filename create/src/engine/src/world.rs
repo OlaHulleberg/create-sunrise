@@ -3035,6 +3035,35 @@ impl CreateWorld {
             d.analog_levels
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         }
+        // `LinkBehaviour.unload`: links (including addon participants absent from `d.columns`)
+        // leave their networks on chunk unload and notify surviving receivers in other chunks.
+        if !d.link_saved.is_empty() {
+            d.link_saved
+                .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+        }
+        if !d.links.links.is_empty() {
+            let gone: Vec<[i32; 3]> = d
+                .links
+                .links
+                .keys()
+                .filter(|p| (p[0] >> 4, p[2] >> 4) == (cx, cz))
+                .copied()
+                .collect();
+            for p in gone {
+                let changed = d.links.remove(p);
+                d.link_changes.extend(changed);
+            }
+        }
+        if !d.link_checks.is_empty() {
+            d.link_checks.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+        }
+        if !d.link_changes.is_empty() {
+            d.link_changes
+                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+        }
+        if !d.link_shown.is_empty() {
+            d.link_shown.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+        }
         if let Some(list) = d.columns.remove(&(cx, cz)) {
             for pos in list {
                 d.kinetics.unload(pos);
@@ -3118,21 +3147,6 @@ impl CreateWorld {
             d.burning.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.burner_saved
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.link_saved
-                .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            // `LinkBehaviour.unload`: its links leave their networks.
-            let gone: Vec<[i32; 3]> = d
-                .links
-                .links
-                .keys()
-                .filter(|p| (p[0] >> 4, p[2] >> 4) == (cx, cz))
-                .copied()
-                .collect();
-            for p in gone {
-                let changed = d.links.remove(p);
-                d.link_changes.extend(changed);
-            }
-            d.link_checks.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.diodes.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.diode_running
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -3145,9 +3159,6 @@ impl CreateWorld {
             d.lamp_checks.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.lamp_ticks
                 .retain(|p| (p.0[0] >> 4, p.0[2] >> 4) != (cx, cz));
-            d.link_changes
-                .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.link_shown.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.deployers
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.crafters.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -5796,6 +5807,59 @@ impl CreateWorld {
         d.link_changes.extend(changed);
         d.link_shown.push(pos);
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+    }
+
+    /// Registers an addon virtual transmitter in `dim` and queues affected receivers.
+    pub fn add_virtual_link(
+        &mut self,
+        dim: usize,
+        id: u64,
+        pos: [i32; 3],
+        key: crate::link::Key,
+        strength: i32,
+    ) -> bool {
+        let Some(d) = self.dims.get_mut(dim) else {
+            return false;
+        };
+        let changed = d.links.add_virtual_with_strength(id, pos, key, strength);
+        d.link_changes.extend(changed);
+        true
+    }
+
+    /// Moves/updates an addon virtual transmitter in `dim` and queues affected receivers.
+    pub fn update_virtual_link(
+        &mut self,
+        dim: usize,
+        id: u64,
+        pos: [i32; 3],
+        strength: i32,
+    ) -> bool {
+        let Some(d) = self.dims.get_mut(dim) else {
+            return false;
+        };
+        let Some(changed) = d.links.update_virtual(id, pos, strength) else {
+            return false;
+        };
+        d.link_changes.extend(changed);
+        true
+    }
+
+    /// Removes an addon virtual transmitter in `dim` and queues affected receivers.
+    pub fn remove_virtual_link(&mut self, dim: usize, id: u64) -> bool {
+        let Some(d) = self.dims.get_mut(dim) else {
+            return false;
+        };
+        if !d.links.has_virtual(id) {
+            return false;
+        }
+        let changed = d.links.remove_virtual(id);
+        d.link_changes.extend(changed);
+        true
+    }
+
+    /// Whether any loaded dimension has a transmitter on `key` (`hasAnyLoadedPower`).
+    pub fn any_link_power(&self, key: &crate::link::Key) -> bool {
+        self.dims.iter().any(|d| d.links.any_power(key))
     }
 
     /// A deployer's held stack or stroke changed: clients see it, its column is saved.

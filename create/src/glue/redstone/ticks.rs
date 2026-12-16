@@ -518,6 +518,9 @@ pub(super) fn tick_links(lv: &mut ServerLevel<'_>) {
         if !done.insert(pos) {
             continue;
         }
+        if super::addon_links::tick_transmitter(lv, pos) {
+            continue;
+        }
         let Some((facing, receiver, powered)) = block_at(lv, pos).and_then(|(b, i)| link_of(b, &i))
         else {
             continue;
@@ -561,10 +564,13 @@ pub(super) fn tick_links(lv: &mut ServerLevel<'_>) {
     changes.sort_unstable();
     changes.dedup();
     for pos in changes {
+        let received = with_world(|w| w.dims[dim].links.received(pos)).unwrap_or(0);
+        if super::addon_links::notify_receiver(lv, pos, received) {
+            continue;
+        }
         let Some((_, true, powered)) = block_at(lv, pos).and_then(|(b, i)| link_of(b, &i)) else {
             continue;
         };
-        let received = with_world(|w| w.dims[dim].links.received(pos)).unwrap_or(0);
         if powered != (received > 0) {
             // `setBlockAndUpdate`.
             lv.set_property(

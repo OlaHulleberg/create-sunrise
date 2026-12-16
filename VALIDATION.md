@@ -335,6 +335,48 @@ One husk hit the player between two rides.
 Not played: flying, swimming or climbing off the train with this rule (a test covers standing on the ground), somebody in a seat (passengers are skipped; by reading), stalls on slopes and with LAN, a guest on another machine, a real network,
 and in this round 10 fps, 100 ms, elevators, pistons and bearings. All rides were before main's `0077c12a` was merged in,
 which touches how trains are drawn and not who is hurt; only the checks were run with it.
+## Addon API: Redstone Link participants (branch `addon-api-links`)
+
+`create::api::links` lets another mod's block or controller participate in Create's Redstone Link networks:
+register a block and its block entity type with `register_link`, return a `LinkParticipant::transmitter`
+with a signal supplier or `LinkParticipant::receiver` with a callback for each state (or `None` to opt out),
+and give it Create's two frequency slots or custom `[0.0, 1.0]` slots. Registered blocks join the same
+per-level networks as `create:redstone_link` within 256 blocks, tune by right-click, draw their slot items,
+clone through Create's clipboard, bind to a Linked Controller, leave networks on chunk unload and persist
+`FrequencyFirst`, `FrequencyLast`, `Transmit`, `Receive` and `LastKnownPosition` in block entity data.
+`refresh`, `notify_signal_change`, frequency reads and setters, `has_loaded_power`, `is_listened` and virtual
+transmitters cover controllers. Refused: malformed and `create:`/`minecraft:` ids, blocks acting as Create's,
+Create's own `create:kinetic` type, and blocks or types registered for another addon role (kinetic parts and
+belt processing refuse a link block in turn). See `docs/addon-links.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `LinkBehaviour.transmitter`/`receiver` (`Supplier<Integer>`/`IntConsumer`) as `SmartBlockEntity` behaviours | `LinkParticipant::transmitter(slots, SignalFn)` or `::receiver(slots, SignalCallback)` chosen per state by the registered `LinkFn` from block state and block entity NBT; `SignalQuery` / `SignalChange` carry the host, level, position and data. `refresh` re-asks `LinkFn` after NBT changes without a block-state change; `notify_signal_change` updates a transmitter after its own change |
+| `RedstoneLinkNetworkHandler`: `RANGE` 256, strongest in-range transmitter on a frequency network, dimension isolation, `hasAnyLoadedPower`, `isListened` | Same engine `link::Links` networks shared with Create's `create:redstone_link` and Linked Controller; extension adds `set_receiver`, virtual transmitters, loaded-dimension `any_link_power` and per-level `listened`. Unloading a chunk removes its links from networks and updates receivers in neighbouring chunks |
+| `RedstoneLinkBlockEntity` / `LinkBehaviour.write`/`read`: `FrequencyFirst`, `FrequencyLast`, `Transmit`, `Receive`, `LastKnownPosition`; new position resets signals | Same tags. Loading at a different `LastKnownPosition` keeps saved frequencies, clears stale `Transmit`/`Receive` and re-evaluates the transmitter at the new position |
+| `RedstoneLinkFrequencySlot` / `ValueBoxTransform.Dual`: hit test, click tuning, slot item drawing, clipboard values | `LinkSlots::redstone_link(facing)` (Create's slot positions) or custom `FrequencySlot` offset/scale/rotation. Placement and state changes, clicks (with client prediction), drawing, clipboard copy/paste and Linked Controller binding are wired. Not an arbitrary `ValueBoxTransform` subclass, and no moving-contraption slot actors |
+| `LinkHandler` / `LinkedControllerServerHandler` transient transmitters | `add_virtual_transmitter`, `update_virtual_transmitter` and `remove_virtual_transmitter` with a `VirtualLinkId`; entries live in memory for the open world until removed, without a block or chunk |
+| Frequency matching in `Frequency.equals`: item and `minecraft:dyed_color` | `frequency_key` keys a stack by item id plus dyed colour (the engine's existing scope; other custom components are not part of the network key). Saved frequency stacks decode without the item registry |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `5f52a073` (1025 tests; 3 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1716 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with a link probe mod: a registered relay block
+(`linkprobe:relay`) switched between transmitter and receiver from its block state. With both slots set to a
+redstone torch through `set_frequency`, the receiver callback saw 15 from a transmitter reading `power=high`,
+5 from `power=low` and 0 when off; `transmitted_signal`, `received_signal`, `frequencies` and
+`has_loaded_power` agreed. A virtual transmitter at strength 7, then moved and lowered to 3, gave the callback
+7 and 3; removing it gave 0 and `has_loaded_power` false. Switching the relay to receiver left the frequencies
+in place and `is_listened` true. Not tried in game: interoperation with Create's own `create:redstone_link`
+(covered by a `TestServer` test), client-side slot drawing and clicks, Linked Controller binding, save/reload
+persistence, and a dedicated server. `./run.sh fuzz check` wasn't run.
 
 ## Addon API: exact spin phase and per-alias renderer and replacement options (branch `addon-api-alias-options`)
 
