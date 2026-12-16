@@ -4,12 +4,17 @@
 
 use super::super::items::{self, Item};
 use super::board::{self, block_at};
-use crate::glue::owned::OwnedEquipment as _;
-use crate::platform::{ClientHost, CrosshairTarget, DrawContext, EquipmentSlot};
+use crate::platform::{ClientHost, CrosshairTarget, DrawContext};
 use create_engine::kinetics::Dir;
 
-/// The block under the crosshair, when it is Create's or another mod's registered part.
-fn aimed(host: &dyn ClientHost) -> Option<[i32; 3]> {
+enum OverlayLine {
+    Runs(Vec<(String, u32)>),
+    Text(Box<crate::platform::Text>),
+}
+
+/// The block under the crosshair, when it is Create's, another mod's registered part, or has an
+/// addon goggle tooltip.
+fn aimed(host: &dyn ClientHost) -> Option<([i32; 3], crate::platform::BlockState)> {
     let Some(CrosshairTarget::Block { pos, state, .. }) = host.crosshair_target() else {
         return None;
     };
@@ -18,10 +23,11 @@ fn aimed(host: &dyn ClientHost) -> Option<[i32; 3]> {
     // registered a part.
     if super::super::states::id(state).is_none()
         && !super::super::addon_parts::is_part(host, pos, state)
+        && !super::super::goggles::has_tooltip(host, state)
     {
         return None;
     }
-    Some(pos)
+    Some((pos, state))
 }
 
 /// `ValueSettingsClient.render` for the value box under the crosshair (`ScrollValueRenderer`
@@ -107,179 +113,17 @@ fn number(v: f32) -> String {
     }
 }
 
-/// `GoggleOverlayRenderer` for kinetic blocks: with goggles on the head, the block under the
-/// crosshair tells its stress (`KineticBlockEntity.addToGoggleTooltip`: impact × speed;
-/// `GeneratingKineticBlockEntity`: capacity × speed), then what each subsystem adds
-/// (`Subsystem::goggle_tooltip`), in a tooltip right of the crosshair; an overstressed network's
-/// warning shows with or without them.
+/// `GoggleOverlayRenderer` for kinetic and addon blocks: with goggles worn
+/// (`GogglesItem.isWearingGoggles`), the block under the crosshair tells its stress
+/// (`KineticBlockEntity.addToGoggleTooltip`: impact × speed; `GeneratingKineticBlockEntity`:
+/// capacity × speed), what each subsystem adds (`Subsystem::goggle_tooltip`), and any addon
+/// goggle tooltip (`IHaveGoggleInformation.addToGoggleTooltip`), in a tooltip right of the
+/// crosshair; an overstressed network's warning shows with or without them.
 pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-    let Some(player) = host.local_player() else {
-        return;
-    };
-    let Some(pos) = aimed(host) else {
+    let Some((pos, lines)) = collect_overlay(host, &|s| draw.text_width(s)) else {
         HOVER.set(None);
         return;
     };
-    // A value box looked at (its outline highlighted, not passive) hides the overlay.
-    if board::hovered_box(host).is_some() {
-        HOVER.set(None);
-        return;
-    }
-    let head = host
-        .living(player.entity())
-        .and_then(|l| l.equipment(host, EquipmentSlot::Head));
-    let goggles = items::is(head.as_ref(), Item::Goggles);
-    let Some((block, impact, capacity)) = super::super::client_table(host, |t| {
-        let (block, info) = t.get(block_at(host, pos))?;
-        // A powered shaft's capacity is its engine's share (`calculateAddedStressCapacity`).
-        let mut settings = create_engine::parts::Settings::default();
-        if block == create_engine::Block::PoweredShaft
-            && let Some(d) = host
-                .level(host.dimension())
-                .and_then(|l| host.block_entity(l, pos))
-                .and_then(|e| e.data(host))
-        {
-            settings.steam = super::super::fluids::engine::shown_steam(&d);
-        }
-        let part = create_engine::parts::parts(block, info, &settings);
-        Some(part.map_or((Some(block), 0.0, 0.0), |p| {
-            (Some(block), p.impact, p.capacity)
-        }))
-    })
-    .flatten()
-    .or_else(|| {
-        // Another mod's registered part: what it says it is.
-        let level = host.level(host.dimension())?;
-        let p = super::super::addon_parts::client_part(host, level, pos)?;
-        Some((None, p.impact, p.capacity))
-    }) else {
-        return;
-    };
-    // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
-    let (speed, overstressed) = host.level(host.dimension()).map_or((0.0, false), |l| {
-        super::super::kinetics::shown_theory(host, l, pos)
-    });
-    // Create's tooltip: a header, then each stat indented by four spaces and its value by one
-    // more; a line may change colour along the way.
-    let mut lines: Vec<Vec<(String, u32)>> = Vec::new();
-    let at_speed = |su: f32| {
-        vec![
-            (format!("     {}su", number(su)), 0x55FFFF),
-            (" at current speed".to_owned(), 0x555555),
-        ]
-    };
-    if goggles {
-        if impact != 0.0 {
-            lines.push(vec![("    Kinetic Stats:".into(), 0xFFFFFF)]);
-            lines.push(vec![("    Kinetic Stress Impact:".into(), 0xAAAAAA)]);
-            lines.push(at_speed(impact * speed.abs()));
-        }
-        if capacity != 0.0 {
-            // `GeneratingKineticBlockEntity.addToGoggleTooltip`: the capacity at the speed it
-            // generates (`stressBase *= generated / speed`), none while its network is still.
-            let generated = host
-                .level(host.dimension())
-                .and_then(|l| host.block_entity(l, pos))
-                .and_then(|e| e.data(host))
-                .and_then(|d| super::super::sources::generated_of(&d))
-                .unwrap_or(speed);
-            let total = if speed == 0.0 {
-                0.0
-            } else {
-                capacity * generated.abs()
-            };
-            lines.push(vec![("    Generator Stats:".into(), 0xFFFFFF)]);
-            lines.push(vec![("    Kinetic Stress Capacity:".into(), 0xAAAAAA)]);
-            lines.push(at_speed(total));
-        }
-        if let Some(block) = block {
-            for s in super::super::SUBSYSTEMS {
-                s.goggle_tooltip(host, pos, block, &mut lines);
-            }
-        }
-    }
-    // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
-    // network's warning, after a blank line.
-    if overstressed {
-        if !lines.is_empty() {
-            lines.push(Vec::new());
-        }
-        lines.push(vec![("    Overstressed".into(), 0xFFAA00)]);
-        lines.extend(cut_hint(
-            draw,
-            "It appears that this contraption is _overstressed_. Add more sources or _slow_ \
-             _down_ the components with a high _stress_ _impact_.",
-        ));
-    } else if let Some(block) = block
-        && let Some(required) = create_engine::gauge::minimum_speed(block)
-    {
-        // `notFastEnough`: turning (`getSpeed`), but slower than its speed level asks.
-        let turning = host.level(host.dimension()).map_or(0.0, |l| {
-            super::super::kinetics::shown_speeds(host, l, pos)[0]
-        });
-        if turning != 0.0 && turning.abs() < required {
-            if !lines.is_empty() {
-                lines.push(Vec::new());
-            }
-            lines.push(vec![("    Speed Requirement:".into(), 0xFFAA00)]);
-            let name = host
-                .translate(&format!("block.create.{}", block.name()))
-                .unwrap_or_else(|| block.name().to_owned());
-            lines.extend(cut_hint(
-                draw,
-                &format!("It appears that this _{name}_ is _not_ rotating with _enough_ _speed_."),
-            ));
-        }
-    }
-    // `MechanicalBearingBlockEntity.addToTooltip`: a bearing that hasn't taken the structure in
-    // front of it says how to (after the overstressed warning, which comes instead).
-    if !overstressed && block.is_some_and(|b| bearing_hint(host, pos, b)) {
-        if !lines.is_empty() {
-            lines.push(Vec::new());
-        }
-        let title = translated(host, "create.hint.empty_bearing.title", "Update Bearing");
-        lines.push(vec![(format!("    {title}"), 0xFFAA00)]);
-        lines.extend(cut_hint(
-            draw,
-            &translated(
-                host,
-                "create.hint.empty_bearing",
-                "_Right-click_ the bearing with an _empty_ _hand_ to _attach_ the structure you \
-                 just built in front of it.",
-            ),
-        ));
-    }
-    // `IDisplayAssemblyExceptions.addExceptionToTooltip`: why its last assembly failed.
-    if let Some(text) = assembly_exception(host, pos) {
-        if !lines.is_empty() {
-            lines.push(Vec::new());
-        }
-        let title = translated(
-            host,
-            "create.gui.assembly.exception",
-            "This Contraption was unable to assemble:",
-        );
-        lines.push(vec![(format!("    {title}"), 0xFFAA00)]);
-        for l in text.split('\n') {
-            lines.extend(cut_hint(draw, l));
-        }
-    }
-    // With goggles, a piston's pole tells the length of the poles it is in.
-    if goggles && block == Some(create_engine::Block::PistonExtensionPole) {
-        let Some(poles) = pole_length(host, pos) else {
-            HOVER.set(None);
-            return;
-        };
-        if !lines.is_empty() {
-            lines.push(Vec::new());
-        }
-        let label = translated(host, "create.gui.goggles.pole_length", "Pole Length:");
-        lines.push(vec![(format!("    {label} {poles}"), 0xFFFFFF)]);
-    }
-    if lines.is_empty() {
-        HOVER.set(None);
-        return;
-    }
     // `hoverTicks`: how long this block has been looked at, for the fade in.
     let now = host
         .level(host.dimension())
@@ -293,8 +137,11 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
         }
     };
     let fade = ((now - since) as f32 / 24.0).clamp(0.0, 1.0);
-    let line_width = |draw: &dyn DrawContext, l: &[(String, u32)]| -> f32 {
-        l.iter().map(|(t, _)| draw.text_width(t)).sum()
+    let line_width = |draw: &dyn DrawContext, l: &OverlayLine| -> f32 {
+        match l {
+            OverlayLine::Runs(runs) => runs.iter().map(|(t, _)| draw.text_width(t)).sum(),
+            OverlayLine::Text(text) => draw.text_width_styled(text),
+        }
     };
     let [width, height] = draw.size();
     let w = lines
@@ -339,13 +186,241 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
     }
     let text_alpha = ((255.0 * fade) as u32).max(5) << 24;
     for (i, line) in lines.iter().enumerate() {
-        let mut dx = 0.0;
         let ty = y + i as f32 * 10.0 + if i > 0 { 2.0 } else { 0.0 };
-        for (text, rgb) in line {
-            draw.text(text, [x + dx, ty], text_alpha | rgb, true);
-            dx += draw.text_width(text);
+        match line {
+            OverlayLine::Runs(runs) => {
+                let mut dx = 0.0;
+                for (text, rgb) in runs {
+                    draw.text(text, [x + dx, ty], text_alpha | rgb, true);
+                    dx += draw.text_width(text);
+                }
+            }
+            OverlayLine::Text(text) => {
+                let _ = draw.draw_gui(&mut |canvas| {
+                    canvas.text(text, [x, ty], text_alpha | 0xFF_FFFF, true)?;
+                    Ok(())
+                });
+            }
         }
     }
+}
+
+fn collect_overlay(
+    host: &dyn ClientHost,
+    text_width: &dyn Fn(&str) -> f32,
+) -> Option<([i32; 3], Vec<OverlayLine>)> {
+    let player = host.local_player()?;
+    let (pos, state) = aimed(host)?;
+    // A value box looked at (its outline highlighted, not passive) hides the overlay.
+    if board::hovered_box(host).is_some() {
+        return None;
+    }
+    let goggles = super::super::goggles::is_wearing_goggles(host, player);
+    let kinetic = super::super::client_table(host, |t| {
+        let (block, info) = t.get(block_at(host, pos))?;
+        // A powered shaft's capacity is its engine's share (`calculateAddedStressCapacity`).
+        let mut settings = create_engine::parts::Settings::default();
+        if block == create_engine::Block::PoweredShaft
+            && let Some(d) = host
+                .level(host.dimension())
+                .and_then(|l| host.block_entity(l, pos))
+                .and_then(|e| e.data(host))
+        {
+            settings.steam = super::super::fluids::engine::shown_steam(&d);
+        }
+        let part = create_engine::parts::parts(block, info, &settings);
+        Some(part.map_or((Some(block), 0.0, 0.0), |p| {
+            (Some(block), p.impact, p.capacity)
+        }))
+    })
+    .flatten()
+    .or_else(|| {
+        // Another mod's registered part: what it says it is.
+        let level = host.level(host.dimension())?;
+        let p = super::super::addon_parts::client_part(host, level, pos)?;
+        Some((None, p.impact, p.capacity))
+    });
+    let addon_tooltip = if goggles {
+        super::super::goggles::tooltip_of(host, state)
+    } else {
+        None
+    };
+    if kinetic.is_none() && addon_tooltip.is_none() {
+        return None;
+    }
+    // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
+    let (speed, overstressed) = if kinetic.is_some() {
+        host.level(host.dimension()).map_or((0.0, false), |l| {
+            super::super::kinetics::shown_theory(host, l, pos)
+        })
+    } else {
+        (0.0, false)
+    };
+    // Create's tooltip: a header, then each stat indented by four spaces and its value by one
+    // more; a line may change colour along the way.
+    let mut lines: Vec<OverlayLine> = Vec::new();
+    let at_speed = |su: f32| {
+        vec![
+            (format!("     {}su", number(su)), 0x55FFFF),
+            (" at current speed".to_owned(), 0x555555),
+        ]
+    };
+    if let Some((block, impact, capacity)) = kinetic
+        && goggles
+    {
+        if impact != 0.0 {
+            lines.push(OverlayLine::Runs(vec![(
+                "    Kinetic Stats:".into(),
+                0xFFFFFF,
+            )]));
+            lines.push(OverlayLine::Runs(vec![(
+                "    Kinetic Stress Impact:".into(),
+                0xAAAAAA,
+            )]));
+            lines.push(OverlayLine::Runs(at_speed(impact * speed.abs())));
+        }
+        if capacity != 0.0 {
+            // `GeneratingKineticBlockEntity.addToGoggleTooltip`: the capacity at the speed it
+            // generates (`stressBase *= generated / speed`), none while its network is still.
+            let generated = host
+                .level(host.dimension())
+                .and_then(|l| host.block_entity(l, pos))
+                .and_then(|e| e.data(host))
+                .and_then(|d| super::super::sources::generated_of(&d))
+                .unwrap_or(speed);
+            let total = if speed == 0.0 {
+                0.0
+            } else {
+                capacity * generated.abs()
+            };
+            lines.push(OverlayLine::Runs(vec![(
+                "    Generator Stats:".into(),
+                0xFFFFFF,
+            )]));
+            lines.push(OverlayLine::Runs(vec![(
+                "    Kinetic Stress Capacity:".into(),
+                0xAAAAAA,
+            )]));
+            lines.push(OverlayLine::Runs(at_speed(total)));
+        }
+        if let Some(block) = block {
+            let mut sub_lines = Vec::new();
+            for s in super::super::SUBSYSTEMS {
+                s.goggle_tooltip(host, pos, block, &mut sub_lines);
+            }
+            lines.extend(sub_lines.into_iter().map(OverlayLine::Runs));
+        }
+    }
+    if let Some(callback) = addon_tooltip
+        && let Some(level) = host.level(host.dimension())
+    {
+        let added = super::super::goggles::addon_lines(host, player, level, pos, state, callback);
+        lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
+    }
+    if let Some((block, _, _)) = kinetic {
+        // `KineticBlockEntity.addToTooltip` (shown with or without goggles): an overstressed
+        // network's warning, after a blank line.
+        if overstressed {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            lines.push(OverlayLine::Runs(vec![(
+                "    Overstressed".into(),
+                0xFFAA00,
+            )]));
+            lines.extend(
+                cut_hint(
+                    text_width,
+                    "It appears that this contraption is _overstressed_. Add more sources or \
+                     _slow_ _down_ the components with a high _stress_ _impact_.",
+                )
+                .into_iter()
+                .map(OverlayLine::Runs),
+            );
+        } else if let Some(block) = block
+            && let Some(required) = create_engine::gauge::minimum_speed(block)
+        {
+            // `notFastEnough`: turning (`getSpeed`), but slower than its speed level asks.
+            let turning = host.level(host.dimension()).map_or(0.0, |l| {
+                super::super::kinetics::shown_speeds(host, l, pos)[0]
+            });
+            if turning != 0.0 && turning.abs() < required {
+                if !lines.is_empty() {
+                    lines.push(OverlayLine::Runs(Vec::new()));
+                }
+                lines.push(OverlayLine::Runs(vec![(
+                    "    Speed Requirement:".into(),
+                    0xFFAA00,
+                )]));
+                let name = host
+                    .translate(&format!("block.create.{}", block.name()))
+                    .unwrap_or_else(|| block.name().to_owned());
+                lines.extend(
+                    cut_hint(
+                        text_width,
+                        &format!(
+                            "It appears that this _{name}_ is _not_ rotating with _enough_ _speed_."
+                        ),
+                    )
+                    .into_iter()
+                    .map(OverlayLine::Runs),
+                );
+            }
+        }
+        // `MechanicalBearingBlockEntity.addToTooltip`: a bearing that hasn't taken the structure
+        // in front of it says how to (after the overstressed warning, which comes instead).
+        if !overstressed && block.is_some_and(|b| bearing_hint(host, pos, b)) {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            let title = translated(host, "create.hint.empty_bearing.title", "Update Bearing");
+            lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
+            lines.extend(
+                cut_hint(
+                    text_width,
+                    &translated(
+                        host,
+                        "create.hint.empty_bearing",
+                        "_Right-click_ the bearing with an _empty_ _hand_ to _attach_ the \
+                         structure you just built in front of it.",
+                    ),
+                )
+                .into_iter()
+                .map(OverlayLine::Runs),
+            );
+        }
+        // `IDisplayAssemblyExceptions.addExceptionToTooltip`: why its last assembly failed.
+        if let Some(text) = assembly_exception(host, pos) {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            let title = translated(
+                host,
+                "create.gui.assembly.exception",
+                "This Contraption was unable to assemble:",
+            );
+            lines.push(OverlayLine::Runs(vec![(format!("    {title}"), 0xFFAA00)]));
+            for l in text.split('\n') {
+                lines.extend(cut_hint(text_width, l).into_iter().map(OverlayLine::Runs));
+            }
+        }
+        // With goggles, a piston's pole tells the length of the poles it is in.
+        if goggles && block == Some(create_engine::Block::PistonExtensionPole) {
+            let poles = pole_length(host, pos)?;
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            let label = translated(host, "create.gui.goggles.pole_length", "Pole Length:");
+            lines.push(OverlayLine::Runs(vec![(
+                format!("    {label} {poles}"),
+                0xFFFFFF,
+            )]));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some((pos, lines))
 }
 
 /// `key`'s text in the client's language, or `english`.
@@ -495,12 +570,12 @@ std::thread_local! {
 
 /// `TooltipHelper.cutTextComponent` with `GRAY_AND_WHITE`, as goggle lines: words wrapped at
 /// 200 pixels, the parts between underscores white, the rest grey.
-fn cut_hint(draw: &dyn DrawContext, text: &str) -> Vec<Vec<(String, u32)>> {
+fn cut_hint(text_width: &dyn Fn(&str) -> f32, text: &str) -> Vec<Vec<(String, u32)>> {
     const MAX_WIDTH_PER_LINE: f32 = 200.0;
     let mut lines: Vec<String> = Vec::new();
     let (mut line, mut width) = (String::new(), 0.0);
     for word in text.split_inclusive(' ') {
-        let w = draw.text_width(&word.replace('_', ""));
+        let w = text_width(&word.replace('_', ""));
         if width + w > MAX_WIDTH_PER_LINE {
             if width > 0.0 {
                 lines.push(std::mem::take(&mut line));
@@ -741,7 +816,297 @@ impl BoxFrame {
 
 #[cfg(test)]
 mod tests {
-    use super::number;
+    use super::*;
+    use crate::api::goggles::{
+        TooltipQuery, add_is_wearing_predicate, add_wearing_item, for_goggles,
+        register_goggle_tooltip,
+    };
+    use crate::api::kinetics::{KineticPart, register_part};
+    use crate::glue::trains::test_server::{TestServer, game_kinds, isolated_assembly};
+    use crate::platform::__private::game::BackendRefOf;
+    use crate::platform::prelude::*;
+    use crate::platform::{
+        BackendRef, BlockEntityRef, BlockEntityTypeKey, BlockHit, BlockKey, BlockPos, BlockState,
+        BlockStateError, BlockStateRange, Compound, EntityRef, EquipmentSlot, FluidKey, Hand,
+        Identifier, ItemKey, ItemStack, ItemStackView, LevelRef, LivingRef, PlayerRef, Tag, Text,
+    };
+
+    struct TestClient {
+        server: TestServer,
+        player: PlayerRef,
+        head: Option<ItemStack>,
+        main_hand: Option<ItemStack>,
+        target: Option<CrosshairTarget>,
+    }
+
+    crate::platform::__mod_api_impl_host_areas!(
+        TestClient,
+        except(block_entities, block_states, config, entities, living)
+    );
+    crate::platform::__mod_api_impl_client_host_areas!(TestClient, except(client_view, menus));
+    crate::platform::__mod_api_impl_backend_areas!(
+        TestClient,
+        except(
+            block_entities,
+            block_states,
+            entity_stance,
+            keys,
+            level_blocks,
+            living,
+            player_modes
+        )
+    );
+
+    impl crate::platform::Host for TestClient {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(BackendRef::of(self))
+        }
+    }
+    impl crate::platform::Backend for TestClient {}
+    impl ClientHost for TestClient {}
+    impl ConfigHost for TestClient {
+        fn dimension(&self) -> &'static str {
+            "minecraft:overworld"
+        }
+    }
+    impl EntitiesHost for TestClient {
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            self.server.level(dimension)
+        }
+    }
+    impl BlockStatesHost for TestClient {
+        fn fluid_key(&self, id: &str) -> Option<FluidKey> {
+            BlockStatesHost::fluid_key(&self.server, id)
+        }
+        fn item_crafting_remainder(&self, stack: &ItemStack) -> Option<ItemStack> {
+            BlockStatesHost::item_crafting_remainder(&self.server, stack)
+        }
+        fn block_state_id(&self, name: &str) -> Option<BlockState> {
+            BlockStatesHost::block_state_id(&self.server, name)
+        }
+        fn block_state_string(&self, state: BlockState) -> Option<String> {
+            BlockStatesHost::block_state_string(&self.server, state)
+        }
+        fn block_state_default(&self, block: BlockKey) -> Option<BlockState> {
+            BlockStatesHost::block_state_default(&self.server, block)
+        }
+        fn block_item(&self, block: BlockKey) -> Option<ItemKey> {
+            BlockStatesHost::block_item(&self.server, block)
+        }
+        fn item_block(&self, item: ItemKey) -> Option<BlockKey> {
+            BlockStatesHost::item_block(&self.server, item)
+        }
+    }
+    impl BlockEntitiesHost for TestClient {
+        fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            BlockEntitiesHost::block_entity(&self.server, level, pos)
+        }
+    }
+    impl LivingHost for TestClient {
+        fn living(&self, entity: crate::platform::EntityRef) -> Option<LivingRef> {
+            (entity == self.player.entity()).then(|| LivingRef::new(entity))
+        }
+    }
+    impl KeysBackend for TestClient {
+        fn block_key_id(&self, block: BlockKey) -> Option<&str> {
+            KeysBackend::block_key_id(&self.server, block)
+        }
+        fn item_key_id(&self, key: ItemKey) -> Option<&str> {
+            KeysBackend::item_key_id(&self.server, key)
+        }
+        fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> Option<&str> {
+            KeysBackend::block_entity_type_key_id(&self.server, key)
+        }
+    }
+    impl BlockStatesBackend for TestClient {
+        fn block_metadata_property(
+            &self,
+            state: BlockState,
+            name: &str,
+        ) -> Result<Option<&str>, BlockStateError> {
+            BlockStatesBackend::block_metadata_property(&self.server, state, name)
+        }
+        fn block_metadata_name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
+            BlockStatesBackend::block_metadata_name(&self.server, block)
+        }
+        fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
+            BlockStatesBackend::block_states_of(&self.server, block)
+        }
+    }
+    impl BlockEntitiesBackend for TestClient {
+        fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
+            BlockEntitiesBackend::block_entity_kind(&self.server, entity)
+        }
+        fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
+            BlockEntitiesBackend::block_entity_position(&self.server, entity)
+        }
+        fn block_entity_viewers(&self, entity: BlockEntityRef) -> Option<Vec<PlayerRef>> {
+            BlockEntitiesBackend::block_entity_viewers(&self.server, entity)
+        }
+        fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+            BlockEntitiesBackend::block_entity_data(&self.server, entity)
+        }
+    }
+    impl LevelBlocksBackend for TestClient {
+        fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+            LevelBlocksBackend::level_block(&self.server, level, pos)
+        }
+        fn level_block_state(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockState> {
+            LevelBlocksBackend::level_block_state(&self.server, level, pos)
+        }
+        fn level_block_property(&self, level: LevelRef, pos: [i32; 3], key: &str) -> Option<&str> {
+            LevelBlocksBackend::level_block_property(&self.server, level, pos, key)
+        }
+    }
+    impl LivingBackend for TestClient {
+        fn living_equipment(
+            &self,
+            living: LivingRef,
+            slot: EquipmentSlot,
+            read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+        ) -> Option<()> {
+            if living.entity() != self.player.entity() {
+                return None;
+            }
+            if slot == EquipmentSlot::Head
+                && let Some(stack) = &self.head
+            {
+                read(ItemStackView::from_stack(stack));
+            }
+            Some(())
+        }
+        fn living_hand_item(
+            &self,
+            living: LivingRef,
+            hand: Hand,
+            read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+        ) -> Option<()> {
+            if living.entity() != self.player.entity() {
+                return None;
+            }
+            if hand == Hand::Main
+                && let Some(stack) = &self.main_hand
+            {
+                read(ItemStackView::from_stack(stack));
+            }
+            Some(())
+        }
+    }
+    impl EntityStanceBackend for TestClient {
+        fn entity_spectator(&self, entity: EntityRef) -> Option<bool> {
+            self.server.entity_spectator(entity)
+        }
+
+        fn entity_is_shift_key_down(&self, entity: EntityRef) -> Option<bool> {
+            self.server.entity_is_shift_key_down(entity)
+        }
+    }
+    impl LivingClientBackend for TestClient {}
+    impl PlayerModesBackend for TestClient {
+        fn player_is_spectator(&self, player: PlayerRef) -> Option<bool> {
+            self.server.player_is_spectator(player)
+        }
+
+        fn player_is_creative(&self, player: PlayerRef) -> Option<bool> {
+            self.server.player_is_creative(player)
+        }
+
+        fn player_may_build(&self, player: PlayerRef) -> Option<bool> {
+            self.server.player_may_build(player)
+        }
+
+        fn player_is_secondary_use_active(&self, player: PlayerRef) -> Option<bool> {
+            self.server.player_is_secondary_use_active(player)
+        }
+    }
+    impl MenusClientHost for TestClient {
+        fn local_player(&self) -> Option<PlayerRef> {
+            Some(self.player)
+        }
+    }
+    impl ClientViewClientHost for TestClient {
+        fn crosshair_target(&self) -> Option<CrosshairTarget> {
+            self.target
+        }
+    }
+
+    fn text_strings(lines: &[OverlayLine]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                OverlayLine::Runs(runs) => runs.iter().map(|(s, _)| s.as_str()).collect(),
+                OverlayLine::Text(t) => flatten_text(t),
+            })
+            .collect()
+    }
+
+    fn flatten_text(t: &Text) -> String {
+        let mut out = match &t.content {
+            crate::platform::text::TextContent::Literal(s) => s.clone(),
+            crate::platform::text::TextContent::Translatable { key, fallback, .. } => {
+                fallback.clone().unwrap_or_else(|| key.clone())
+            }
+            _ => String::new(),
+        };
+        for child in &t.children {
+            out.push_str(&flatten_text(child));
+        }
+        out
+    }
+
+    fn capacitor_tip(q: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+        if q.property("enabled") == Some("false") {
+            return false;
+        }
+        let charge = match q.data.get(&"Charge".into()) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        lines.push(for_goggles(Text::literal("Capacitor Info:"), 0));
+        lines.push(for_goggles(
+            Text::literal(format!("Stored: {charge} FE")),
+            1,
+        ));
+        if q.sneaking {
+            lines.push(for_goggles(Text::literal("Sneaking detail"), 1));
+        }
+        true
+    }
+
+    fn motor_extra_tip(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+        lines.push(for_goggles(Text::literal("Extra Motor Line"), 0));
+        true
+    }
+
+    fn holding_compass_wearing(q: &crate::api::goggles::WearingQuery<'_>) -> bool {
+        q.host()
+            .living(q.player().entity())
+            .and_then(|l| {
+                l.with_hand_item(q.host(), Hand::Main, |s| s.project())
+                    .flatten()
+            })
+            .is_some_and(|s| s.item().id(q.host()) == Some("minecraft:compass"))
+    }
+
+    fn block_target(pos: [i32; 3], state: crate::platform::BlockState) -> CrosshairTarget {
+        CrosshairTarget::Block {
+            pos: BlockPos {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+            },
+            state,
+            hit: BlockHit::new(
+                [
+                    f64::from(pos[0]) + 0.5,
+                    f64::from(pos[1]) + 1.0,
+                    f64::from(pos[2]) + 0.5,
+                ],
+                [0, 1, 0],
+                false,
+            ),
+        }
+    }
 
     #[test]
     fn numbers_group_thousands_and_keep_two_decimals() {
@@ -749,5 +1114,153 @@ mod tests {
         assert_eq!(number(12.5), "12.5");
         assert_eq!(number(0.126), "0.13");
         assert_eq!(number(1234567.0), "1,234,567");
+    }
+
+    #[test]
+    fn addon_goggle_tooltip_renders_on_plain_addon_block_and_respects_predicates() {
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_goggle_tooltip_renders_on_plain_addon_block_and_respects_predicates",
+            || {
+                const ON: &str = "mymod:capacitor[enabled=true]";
+                const OFF: &str = "mymod:capacitor[enabled=false]";
+                let (mut server, _) = TestServer::with_extra_states_and_items(
+                    &[(ON, 0), (OFF, 1)],
+                    &["mymod:brass_goggles", "minecraft:compass"],
+                    |r| {
+                        r.block_key("mymod:capacitor");
+                        game_kinds(r, &["mymod:capacitor"]);
+                        add_wearing_item("mymod:brass_goggles").unwrap();
+                        add_is_wearing_predicate(holding_compass_wearing);
+                        register_goggle_tooltip("mymod:capacitor", capacitor_tip).unwrap();
+                    },
+                );
+                let pos = [1, 64, 1];
+                server.game_entity(
+                    pos,
+                    ON,
+                    "mymod:capacitor",
+                    Compound::from([("Charge".into(), Tag::Int(420))]),
+                );
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let on_state = server.state(ON);
+                let off_state = server.state(OFF);
+                let brass_goggles = ItemStack::of(
+                    server
+                        .item_key(&Identifier::parse("mymod:brass_goggles").unwrap())
+                        .unwrap(),
+                );
+                let compass = ItemStack::of(
+                    server
+                        .item_key(&Identifier::parse("minecraft:compass").unwrap())
+                        .unwrap(),
+                );
+
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: Some(block_target(pos, on_state)),
+                };
+
+                // Without goggles: no lines.
+                assert!(collect_overlay(&client, &|s| s.len() as f32).is_none());
+
+                // Wearing custom registered item: shows addon lines with data and properties.
+                client.head = Some(brass_goggles);
+                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(
+                    text_strings(&lines),
+                    vec!["    Capacitor Info:", "     Stored: 420 FE"]
+                );
+
+                // Callback returning false suppresses the overlay.
+                client.server.place(pos, OFF);
+                client.target = Some(block_target(pos, off_state));
+                assert!(collect_overlay(&client, &|s| s.len() as f32).is_none());
+
+                // Clear head slot, satisfy custom predicate with held compass, restore ON state.
+                client.server.place(pos, ON);
+                client.target = Some(block_target(pos, on_state));
+                client.head = None;
+                client.main_hand = Some(compass);
+                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(
+                    text_strings(&lines),
+                    vec!["    Capacitor Info:", "     Stored: 420 FE"]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn addon_goggle_tooltip_appends_after_kinetic_part_stats() {
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_goggle_tooltip_appends_after_kinetic_part_stats",
+            || {
+                const MOTOR: &str = "mymod:custom_motor[facing=east]";
+                static KIND: std::sync::OnceLock<BlockEntityTypeKey> = std::sync::OnceLock::new();
+                let (mut server, _) =
+                    TestServer::with_extra_states_and_items(&[(MOTOR, 0)], &[], |r| {
+                        r.block_key("mymod:custom_motor");
+                        let kind = r
+                            .block_entity_type("mymod:custom_motor")
+                            .blocks(&["mymod:custom_motor"])
+                            .build();
+                        let _ = KIND.set(kind);
+                        register_part(r, "mymod:custom_motor", &kind, |_| {
+                            Some(
+                                KineticPart::half(crate::platform::Direction::East)
+                                    .generating(32.0, 8.0),
+                            )
+                        })
+                        .unwrap();
+                        register_goggle_tooltip("mymod:custom_motor", motor_extra_tip).unwrap();
+                        add_wearing_item("create:goggles").unwrap();
+                    });
+                let pos = [2, 64, 2];
+                server.with_entity(
+                    pos,
+                    MOTOR,
+                    *KIND.get().unwrap(),
+                    Compound::from([
+                        (
+                            crate::glue::kinetics::THEORY.into(),
+                            Tag::Float(32.0f32.to_bits()),
+                        ),
+                        (
+                            crate::glue::sources::GENERATED.into(),
+                            Tag::Float(32.0f32.to_bits()),
+                        ),
+                        (crate::glue::kinetics::OVER.into(), Tag::Byte(1)),
+                    ]),
+                );
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let goggles = ItemStack::of(
+                    server
+                        .item_key(&Identifier::parse("create:goggles").unwrap())
+                        .unwrap(),
+                );
+
+                let state = server.state(MOTOR);
+                let client = TestClient {
+                    server,
+                    player,
+                    head: Some(goggles),
+                    main_hand: None,
+                    target: Some(block_target(pos, state)),
+                };
+                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                let rendered = text_strings(&lines);
+                assert_eq!(rendered[0], "    Generator Stats:");
+                assert_eq!(rendered[1], "    Kinetic Stress Capacity:");
+                assert_eq!(rendered[2], "     256su at current speed");
+                assert_eq!(rendered[3], "    Extra Motor Line");
+                assert_eq!(rendered[4], "");
+                assert_eq!(rendered[5], "    Overstressed");
+            },
+        );
     }
 }
