@@ -21,6 +21,7 @@ pub mod entity_data;
 pub mod equipment;
 pub mod fluids;
 pub mod gauges;
+pub mod goggles;
 pub mod interaction;
 pub mod items;
 pub(crate) mod journal;

@@ -433,6 +433,89 @@ covers it for all but the wheels; none of it was played with an outsized stack.
 
 Not tried: an addon's item with a full stack other than 64, two players, belts on moving structures.
 
+## Addon API: reading a block's boiler heat without a boiler (branch `addon-api-heat-query`)
+
+`create::api::boiler::find_heat(host, level, pos)` reads one loaded block's boiler heat on the server,
+including a heater another mod registered, without registering it or placing a boiler. It asks the
+heater now, rather than reading a boiler's cached total, and returns the heater's own value before
+aggregation: fractional and negative callback values are returned unchanged. A block registration is
+asked before Create's blaze burner rule, which is asked before the `create:passive_boiler_heaters`
+tag. Unloaded positions and blocks without a heater return `NO_HEAT`, without loading chunks. A
+registered heater that asks for a position already being read, or a chain of more than 32 nested
+registered heaters, returns `NO_HEAT`. `boiler_heater` in the boiler evaluation now uses the same
+lookup. See the heat section of `docs/addon-api.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BoilerHeater.findHeat(Level, BlockPos, BlockState)`: registry lookup by block state; if a heater is registered, returns its `getHeat`, else `NO_HEAT` (`-1`). The value is the heater's own, before `BoilerData` aggregates it | `find_heat(host, level, pos)` reads the block state from the level at `pos` and calls a registered heater with `HeaterQuery` (`host`, `level`, `pos`, `state`, `properties`), or returns `NO_HEAT` for an unloaded block, a missing block or a block with no heater. Values are returned as supplied, not rounded or clamped |
+| `BoilerHeaters.registerDefaults`: registers `create:blaze_burner` to `BLAZE_BURNER`, then a `SimpleRegistry` provider for block tag `create:passive_boiler_heaters` to `PASSIVE`; a block registration wins over the tag | Registration first, then the blaze burner rule (including aliases acting as one), then the passive tag. A blaze burner maps `blaze`: `none` → `NO_HEAT`, `seething` → `2`, `fading`/`kindled` → `1`, `smouldering` → `PASSIVE_HEAT` (`0`). A passive-tag block gives `PASSIVE_HEAT`, or `NO_HEAT` when `BlockHelper.isNotUnheated` says it is out (an unlit campfire, or `blaze` of `none`) |
+| `BoilerHeaters.passive` / `BlockHelper.isNotUnheated`: passive heat unless an unlit campfire or a `blaze` property of `none` | The same unheated check in the engine's `not_unheated` / `passive_heat`; both the public read and a boiler's own evaluation use it |
+| Java has no re-entrancy guard around `findHeat` (it is normally called from boiler evaluation) | This port records active `(level, pos)` registered-heater calls: a recursive query of the same position, or nesting past 32 registered heaters, returns `NO_HEAT` so a callback that reads its neighbours unwinds safely |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `0077c12a` (1009 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In game on Dev `814d486`, in single player with the heat probe mod and no boiler placed: at tick 130
+the probe logged `[2.0, 0.0, -1.0, 1.5, 2.0, -1.0]` for a seething burner with special fuel, magma,
+stone, a registered fractional heater, a registered heater that read that burner, and a heater asking
+about itself; at tick 180, after the burner was replaced with a smouldering one, it logged
+`[0.0, 0.0, -1.0, 1.5, 0.0, -1.0]`. In an earlier run a burner placed seething without fuel was
+already smouldering by the first read.
+
+Not run in game: a dedicated server, or with the consumer addons (Central Kitchen, Ratatouille).
+`./run.sh fuzz check` wasn't run.
+
+## Addon API: goggles wearing predicates, items and addon goggle tooltips (branch `addon-api-goggles`)
+
+`create::api::goggles` adds what Create opens to addons for engineers' goggles:
+`add_is_wearing_predicate` and `add_wearing_item` count a player or a head-slot item as wearing
+goggles, `is_wearing_goggles(host, player)` answers it for addons (Create's overlay, kinetic-stats
+item tooltips and rotation indicator sparks use it), and `register_goggle_tooltip(block, callback)`
+adds lines to the goggle overlay for an addon block, with `for_goggles(text, indent)` indenting them
+past the overlay's goggles icon. The callback receives the block state and properties, the block
+entity's synced client data (empty without one) and whether the local player is sneaking; returning
+`false` discards its lines (a difference from Java's combined goggle/hovering early-return rule; see
+below) and a second registration for the same block replaces the first. Malformed ids are refused,
+as are `create:` and `minecraft:` blocks for tooltips. See `docs/addon-goggles.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `GogglesItem.addIsWearingPredicate` adds to a static list (whose first entry checks `AllItems.GOGGLES` in the head slot); `GogglesItem.isWearingGoggles(player)` is true when any predicate matches. `GoggleOverlayRenderer`, `KineticStats` and `RotationIndicatorParticle` call it | `add_is_wearing_predicate` and `add_wearing_item` register custom predicates and head-slot item ids; `is_wearing_goggles(host, player)` checks Create's `create:goggles` head slot, then registered items, then predicates, and the overlay, kinetic-stats tooltip and indicator sparks all call it. Duplicate function pointers/ids are ignored, re-entrant calls from a predicate return `false`, and no registry lock is held while a predicate runs |
+| `IHaveGoggleInformation.addToGoggleTooltip(tooltip, isPlayerSneaking)` runs when goggles are worn. `GoggleOverlayRenderer` adds a separate `goggleAddedInformation` flag and only returns early when both goggle information and hovering information are present and both said no, so a goggle-only block that adds lines and returns `false` still shows them, while a kinetic block returning `false` with hovering information hides the whole overlay. `LangBuilder.forGoggles(tooltip, indent)` indents lines | `register_goggle_tooltip(block, callback)` runs per block id for plain addon blocks (with or without a block entity), kinetic parts and `acts_as` blocks; Create's own lines run first for kinetic parts and aliases, the callback appends `Text`, and `false` discards only the callback's lines while Create's own lines and the overlay stay. `for_goggles(text, indent)` prefixes four spaces plus `indent` |
+| `IHaveGoggleInformation` also defaults `containedFluidTooltip`; `IHaveHoveringInformation`, `IHaveCustomOverlayIcon` and `IProxyHoveringInformation` are separate interfaces, and `AllItems.GOGGLES.isIn(stack)` checks stay Create's | Only goggle-gated `addToGoggleTooltip` lines, `for_goggles` and the wearing check/items are exposed. Custom wearing items/predicates do not change blocks' own `create:goggles` item checks, matching Java. Plain function-pointer callbacks; hovering lines, custom overlay icons, proxy blocks and fluid-container helpers are not included |
+
+**Difference from Java:** `false` from a tooltip callback discards only that callback's lines;
+Create's own lines for kinetic parts and aliases remain and the overlay is still drawn. Java's
+`GoggleOverlayRenderer` only returns early when goggle information and hovering information are both
+present and both returned false, so a port of a Java block that adds lines and returns `false` must
+return `true` here to keep its lines (and a kinetic block in Java returning `false` with no warning
+hides its own lines and overlay, where here Create's lines stay).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `02027af2` (1015 glue tests) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1695 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+In single player on this branch, aiming at an addon plate from 2.73 blocks away (block centre)
+showed “Heat exchanger” and “42 degrees” with an iron helmet registered by item id, a golden helmet
+recognized by a predicate, or Create's goggles. Neither line appeared with a diamond helmet or an
+empty head slot. Checked screenshots of all five cases.
+
+Not run in game: a dedicated server, kinetic-stats item tooltips with a custom wearing predicate, or
+the rotation indicator sparks. `./run.sh fuzz check` wasn't run.
+
 ## What clients are shown of a block that lands or is put back (branch `fix/landed-ghosts`), in game on Dev `814d486`
 
 2026-12-15, the same scripts before and after. Before: in single player, and the drain and the track blocks also on a

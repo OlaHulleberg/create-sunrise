@@ -178,6 +178,8 @@ ck::register_part(r, "mymod:motor", &kind, motor_part)?;
 
 ## 3. Client rendering, goggles, and effects (`create::api::kinetics`)
 
+See [addon goggles](addon-goggles.md) for additional ways to wear goggles and show tooltip lines.
+
 Available since #817.
 
 ### What works automatically
@@ -565,6 +567,7 @@ Crafts & Additions' liquid blaze burner does. A block that only needs passive he
 | Item | Create anchor |
 |---|---|
 | `register_heater(block, fn(&HeaterQuery) -> f32)` | `BoilerHeater.REGISTRY.register` |
+| `find_heat(host, level, pos) -> f32` | `BoilerHeater.findHeat` |
 | `HeaterQuery`: `state`, `properties`, `property(name)`, `host()`, `level()`, `pos()` | `BoilerHeater.getHeat(Level, BlockPos, BlockState)` |
 | `NO_HEAT` (`-1.0`), `PASSIVE_HEAT` (`0.0`) | `BoilerHeater.NO_HEAT`, `PASSIVE_HEAT` |
 | `blaze_burner` | `BoilerHeater.BLAZE_BURNER` |
@@ -588,6 +591,10 @@ boiler::register_heater("mymod:heating_coil", coil_heat)?;
 boiler::register_heater("mymod:liquid_burner", boiler::blaze_burner)?;
 ```
 
+- **Reading heat:** `boiler::find_heat(host, level, pos)` reads one loaded block on the server,
+  including another mod's heater. It calls the heater now, not a boiler's cached total. Unloaded
+  positions, missing heaters, cycles and calls beyond 32 nested registered heaters give `NO_HEAT`.
+  Compare against zero, not just `NO_HEAT`: a registered heater may return any negative value.
 - **What counts:** for each block under a boiler, a negative heat is none and `0.0` is passive. A positive heat adds to
   the boiler's level the way Create adds it (`activeHeat += heat`, onto a whole number), so `1.5` counts as `1`, and
   anything below `1.0` adds nothing and doesn't count as passive either. Passive heat counts only while no block under
