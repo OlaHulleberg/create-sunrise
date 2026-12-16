@@ -207,9 +207,14 @@ fn overflow_tag(list: &[(String, u8)]) -> Tag {
     )
 }
 
+/// `canContinueProcessing`: nothing waits to go out of the spout in `data`.
+pub fn can_continue_data(data: &Compound) -> bool {
+    overflow(data).is_empty() && fluid_overflow(data).is_empty()
+}
+
 /// `canContinueProcessing`: nothing waits to go out of the spout.
 pub fn can_continue(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
-    data(lv, pos).is_none_or(|d| overflow(&d).is_empty() && fluid_overflow(&d).is_empty())
+    data(lv, pos).is_none_or(|d| can_continue_data(&d))
 }
 
 /// What holds fluids below the side `d` (`FluidHandler.BLOCK` there): an item drain or a basin.
@@ -336,9 +341,12 @@ pub fn route_fluids(
     BUSY.with_borrow_mut(|b| b.insert((lv.dim, pos), ()));
 }
 
-/// `acceptOutputs(.., simulate)` for a recipe with item results: facing a side, something
-/// there must take items.
-pub fn accepts(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+/// `acceptOutputs(.., simulate)` for a recipe's item results: a sideways spout only needs an
+/// item target, not space in it. The stacks wait in the buffer until the target takes them.
+pub fn accepts(lv: &mut ServerLevel<'_>, pos: [i32; 3], items: &[(String, u8)]) -> bool {
+    if items.is_empty() {
+        return true;
+    }
     let d = facing(lv, pos);
     d == Dir::Down || has_target(lv, pos, d)
 }

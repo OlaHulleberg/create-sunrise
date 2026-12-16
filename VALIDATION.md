@@ -9,6 +9,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: addon basin recipe types and basin processing (branch `addon-api-basin`)
+
+`create::api::basin` lets another mod register its own `BasinRecipe` type from `Hooks::register` on
+both sides with `register_recipe_type` (loaded for its own machines) or `register_press_recipe_type`
+(also accepted by Create's mechanical press over a basin alongside `create:compacting` and square
+crafting), and read its loaded recipes with `recipes(recipe_type)`. A machine working on a
+`create:basin` can check `is_basin`, `can_continue` and `heat_level`, find recipes with
+`matching_recipes` (per recipe filter, heat, ingredients and output routing, sorted by item-ingredient
+count), re-check one with `recipe_matches` and run it with `apply_recipe`, which consumes
+ingredients, routes item/fluid outputs or sideways spout buffers, syncs clients and notifies
+operators. Recipe JSON uses Create's standard `BasinRecipe` fields. `HeatLevel`/`HeatCondition`
+mirror `testBlazeBurner`. Ids must be valid `namespace:path` outside `create:` and `minecraft:`;
+the press accepts a type if any registration asks it to, and each registrar is given a type once. See
+`docs/addon-basin.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BasinRecipe` and `BasinOperatingBlockEntity.getMatchingRecipes`/`match`: recipe filter, heat, item and fluid ingredients, output capacity, most item ingredients first | Both API queries use those checks. `matching_recipes` skips empty basins, reuses the query trie until reload, and lists a recipe only once across overlapping books. Square crafting still does not reliably win over a processing recipe with fewer ingredients (#1090, also on main) |
+| `MechanicalPressBlockEntity` over a basin runs only `create:compacting` and square crafting (`canCompress`); other types need a subclass or mixin | `register_press_recipe_type` goes beyond Java by adding the type to the effective `create:compacting` book; `register_recipe_type` alone leaves it out of both press and mixer |
+| `BasinBlockEntity.isEmpty`, `canContinueProcessing`, `acceptOutputs(.., simulate)` and `notifyChangeOfContents` | A sideways spout needs a target for item results but can buffer them until there is room. Fluid-only outputs do not need an item target. Emptying the buffer wakes the operator |
+| `BlazeBurnerBlock.HeatLevel` and `HeatCondition.testBlazeBurner` (`getHeatLevelOf`) | `HeatLevel` and `HeatCondition::met_by` match none/heated (not none or smouldering)/superheated (seething); `heat_level` reads the block under the basin |
+| `BasinRecipe.apply` and `getRemainingItems`; `MechanicalPressBlockEntity` restarts on cycle completion | `apply_recipe` consumes ingredients and produces results and remainders. A refused slot write leaves the basin unchanged. Unlike Java, simulation reserves fluid per tank, so an insufficient second draw from the same tank cannot cost items. Reload resets indexed basin cycles and syncs the press head; belt/world press cycles continue |
+| `StandardProcessingRecipe`/`ProcessingRecipe` JSON parsing | `read_basin`/`parse_basin_recipe` parse `ingredients`, `results`, `processing_time` and `heat_requirement`; custom Java subclasses, component-matching ingredients and custom `getRemainingItems` overrides are not included |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, on main `27293b0e` (1054 tests; 3 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1730 + 1) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+Regression coverage: addon press registration reaches the published press book and selection;
+requesting the effective book and addon type together yields one match, and a reload replaces
+the cached index. A full sideways target buffers output, then wakes the press once it has room;
+item output is refused without a target, but fluid-only output still works. Reload retracts the
+basin press on clients, and an in-flight belt press still turns its ingot into a sheet.
+
+In game on Dev `814d486`, in single player with the `basin-api` probe and world datapack
+`apiprobe_basin`: `register_press_recipe_type("basinprobe:compression_molding")` and
+`register_recipe_type("basinprobe:fermenting")` succeeded while reserved and malformed ids were
+refused in `Hooks::register`. After `/reload`, `recipes` returned one recipe for each addon type,
+`recipes("create:compacting")` included the press recipe, `recipes("create:mixing")` did not, and an
+unknown type returned `None`. A mechanical press at 64 rpm over a basin with an iron ingot ran
+`basinprobe:compression_molding/press_mold` and left a diamond in output slot 9. On a second basin,
+`is_basin` true, `can_continue` `Some(true)`, `heat_level` `Some(None)`, `matching_recipes` listed
+`basinprobe:fermenting/ferment_sugar` with sugar, `recipe_matches` was `Some(true)`, and
+`apply_recipe` returned `Some(true)` and left an emerald in output slot 9. Not tried in game: heated
+or superheated recipes, a data reload with an indexed press/mixer cycle in progress, a refused
+slot write, or a dedicated server. `./run.sh fuzz check` wasn't run.
+
 ## Linked Controller: binding a button, and its other clicks (branch `fix/controller-bind`, #1082), in game on Dev `814d486`
 
 A trace of one click on a link showed the cause, the same in single player and on a server: the client's

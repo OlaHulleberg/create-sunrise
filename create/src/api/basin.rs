@@ -1,0 +1,316 @@
+//! Addon basin recipe types and basin processing (`BasinRecipe`, `BasinBlockEntity`,
+//! `BasinOperatingBlockEntity`, `MechanicalPressBlockEntity`).
+//!
+//! Register an addon's basin recipe type from `Hooks::register` on both sides with
+//! [`register_recipe_type`] or [`register_press_recipe_type`]. Recipes use Create's `BasinRecipe`
+//! JSON format (`ingredients`, `results`, optional `processing_time`, optional
+//! `heat_requirement`).
+//!
+//! Addon machines operating on a Create basin can check [`is_basin`], [`can_continue`], and
+//! [`heat_level`], find matching recipes with [`matching_recipes`], re-check a chosen recipe with
+//! [`recipe_matches`], and run it with [`apply_recipe`].
+
+use crate::platform::{LevelRef, Registrar, ServerHost};
+use create_engine::basin::HeatReq;
+use create_engine::fan::Heat;
+
+/// Why [`register_recipe_type`] or [`register_press_recipe_type`] refused a recipe type id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegisterRecipeTypeError {
+    /// The recipe type id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/`
+    /// in its path), as `mymod:compression_molding`.
+    InvalidId { recipe_type: String },
+    /// The recipe type id is in a namespace whose recipe types Create or the game already decide
+    /// (`create:`, `minecraft:`).
+    ReservedNamespace { recipe_type: String },
+}
+
+impl std::fmt::Display for RegisterRecipeTypeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { recipe_type } => {
+                write!(f, "`{recipe_type}` is not a namespaced recipe type id")
+            }
+            Self::ReservedNamespace { recipe_type } => {
+                write!(
+                    f,
+                    "`{recipe_type}` is in a namespace another mod can't register basin recipe types in"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for RegisterRecipeTypeError {}
+
+fn validate_recipe_type(recipe_type: &str) -> Result<(), RegisterRecipeTypeError> {
+    if !super::is_id(recipe_type) {
+        return Err(RegisterRecipeTypeError::InvalidId {
+            recipe_type: recipe_type.to_owned(),
+        });
+    }
+    if matches!(
+        recipe_type.split_once(':'),
+        Some(("create" | "minecraft", _))
+    ) {
+        return Err(RegisterRecipeTypeError::ReservedNamespace {
+            recipe_type: recipe_type.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Registers an addon basin recipe type (`BasinRecipe`) with the game and Create, without adding
+/// it to Create's own mechanical press or mixer.
+///
+/// Call from `Hooks::register` on both sides. Create registers the recipe type and a raw JSON
+/// serializer under `recipe_type` (do not register a second recipe type or serializer for the same
+/// id), and reads its recipes on each data reload (`tags_updated`). This call does not turn off
+/// press acceptance if another registration of the same id enabled it.
+pub fn register_recipe_type(
+    r: &mut dyn Registrar,
+    recipe_type: &str,
+) -> Result<(), RegisterRecipeTypeError> {
+    validate_recipe_type(recipe_type)?;
+    crate::glue::processing::recipes::register_addon_basin_type(r, recipe_type, false);
+    Ok(())
+}
+
+/// Registers an addon basin recipe type (`BasinRecipe`) and lets Create's mechanical press
+/// (`MechanicalPressBlockEntity`) accept it over a basin alongside `create:compacting` and square
+/// crafting recipes (`canCompress`).
+///
+/// Call from `Hooks::register` on both sides. Create registers the recipe type and a raw JSON
+/// serializer under `recipe_type` (do not register a second recipe type or serializer for the same
+/// id). The press uses Create's `RecipeTrie` and basin filters. Any registration asking for the
+/// press enables it for that type. Java Create only accepts `create:compacting` and square
+/// crafting recipes in its built-in press.
+pub fn register_press_recipe_type(
+    r: &mut dyn Registrar,
+    recipe_type: &str,
+) -> Result<(), RegisterRecipeTypeError> {
+    validate_recipe_type(recipe_type)?;
+    crate::glue::processing::recipes::register_addon_basin_type(r, recipe_type, true);
+    Ok(())
+}
+
+/// The heat level under a basin (`BlazeBurnerBlock.HeatLevel`, `BasinBlockEntity.getHeatLevelOf`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeatLevel {
+    None,
+    Smouldering,
+    Fading,
+    Kindled,
+    Seething,
+}
+
+fn heat_level_of(heat: Heat) -> HeatLevel {
+    match heat {
+        Heat::None => HeatLevel::None,
+        Heat::Smouldering => HeatLevel::Smouldering,
+        Heat::Fading => HeatLevel::Fading,
+        Heat::Kindled => HeatLevel::Kindled,
+        Heat::Seething => HeatLevel::Seething,
+    }
+}
+
+/// A basin recipe's heat requirement (`HeatCondition`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeatCondition {
+    #[default]
+    None,
+    Heated,
+    Superheated,
+}
+
+impl HeatCondition {
+    /// Whether `heat` satisfies this requirement (`HeatCondition.testBlazeBurner`).
+    pub fn met_by(self, heat: HeatLevel) -> bool {
+        match self {
+            Self::None => true,
+            Self::Heated => !matches!(heat, HeatLevel::None | HeatLevel::Smouldering),
+            Self::Superheated => heat == HeatLevel::Seething,
+        }
+    }
+}
+
+fn heat_condition_of(req: HeatReq) -> HeatCondition {
+    match req {
+        HeatReq::None => HeatCondition::None,
+        HeatReq::Heated => HeatCondition::Heated,
+        HeatReq::Superheated => HeatCondition::Superheated,
+    }
+}
+
+/// Summary of a loaded basin recipe (`BasinRecipe`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BasinRecipe {
+    /// The recipe's resource id (`mymod:compression_molding/plate`).
+    pub id: String,
+    /// The recipe type id (`mymod:compression_molding`, `create:compacting`, ...).
+    pub recipe_type: String,
+    /// Processing duration in ticks (`processing_time`, `0` when omitted).
+    pub processing_time: i32,
+    /// Required heat below the basin (`heat_requirement`).
+    pub heat: HeatCondition,
+    /// Number of item ingredients (`Recipe.getIngredients().size()`).
+    pub item_ingredients: usize,
+    /// Number of fluid ingredients (`BasinRecipe.getFluidIngredients().size()`).
+    pub fluid_ingredients: usize,
+    /// Number of item outputs (`BasinRecipe.getRollableResults().size()`).
+    pub item_results: usize,
+    /// Number of fluid outputs (`BasinRecipe.getFluidResults().size()`).
+    pub fluid_results: usize,
+}
+
+pub(crate) fn summary(recipe_type: &str, r: &create_engine::basin::Recipe) -> BasinRecipe {
+    BasinRecipe {
+        id: r.id.clone(),
+        recipe_type: recipe_type.to_owned(),
+        processing_time: r.time,
+        heat: heat_condition_of(r.heat),
+        item_ingredients: r.ingredients.len(),
+        fluid_ingredients: r.fluids.len(),
+        item_results: r.results.len(),
+        fluid_results: r.fluid_results.len(),
+    }
+}
+
+/// All loaded recipes of `recipe_type` (`create:basin`, `create:compacting`, `create:mixing`, or
+/// a registered addon basin recipe type). Returns `None` before recipes load or for an unknown
+/// recipe type.
+pub fn recipes(recipe_type: &str) -> Option<Vec<BasinRecipe>> {
+    crate::glue::processing::recipes::with_basin_book(recipe_type, |book| {
+        book.iter().map(|r| summary(recipe_type, r)).collect()
+    })
+}
+
+/// Whether `pos` holds a loaded Create basin (`BasinBlock.isBasin`).
+///
+/// Server thread only; returns `false` when unloaded, no world is open, or called re-entrantly
+/// from inside one of Create's callbacks.
+pub fn is_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    crate::glue::processing::basin::api_is_basin(host, level, pos)
+}
+
+/// Whether the basin at `pos` has nothing waiting in its spout buffers
+/// (`BasinBlockEntity.canContinueProcessing`).
+///
+/// Server thread only; returns `None` when `pos` is not a loaded basin, no world is open, or
+/// called re-entrantly from inside one of Create's callbacks.
+pub fn can_continue(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+    crate::glue::processing::basin::api_can_continue(host, level, pos)
+}
+
+/// The heat level supplied by the block under the basin at `pos`
+/// (`BasinBlockEntity.getHeatLevelOf`).
+///
+/// Server thread only; returns `None` when `pos` is not a loaded basin, no world is open, or
+/// called re-entrantly from inside one of Create's callbacks.
+pub fn heat_level(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<HeatLevel> {
+    crate::glue::processing::basin::api_heat_level(host, level, pos).map(heat_level_of)
+}
+
+/// Recipes from `recipe_types` that currently match the basin at `pos`
+/// (`BasinOperatingBlockEntity.getMatchingRecipes` + `BasinRecipe.match`), sorted stably by
+/// descending item-ingredient count.
+///
+/// Checks the basin's recipe filter, heat, ingredients, and whether outputs can be routed.
+/// A recipe in more than one requested book appears once, under the first type that lists it.
+/// Returns `Some(vec![])` when the basin is empty or no recipe matches; returns `None` when a
+/// type is unknown, recipes aren't loaded, `pos` isn't a loaded basin, or called re-entrantly.
+pub fn matching_recipes(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_types: &[&str],
+) -> Option<Vec<BasinRecipe>> {
+    crate::glue::processing::basin::api_matching_recipes(host, level, pos, recipe_types)
+}
+
+/// Whether `recipe_id` of `recipe_type` matches the basin at `pos` (`BasinRecipe.match`).
+///
+/// Server thread only; returns `None` when recipes aren't loaded, the recipe type/id is unknown,
+/// `pos` isn't a loaded basin, or called re-entrantly.
+pub fn recipe_matches(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_type: &str,
+    recipe_id: &str,
+) -> Option<bool> {
+    crate::glue::processing::basin::api_recipe_matches(host, level, pos, recipe_type, recipe_id)
+}
+
+/// Applies `recipe_id` of `recipe_type` to the basin at `pos` (`BasinRecipe.apply` and
+/// `BasinBlockEntity.notifyChangeOfContents`).
+///
+/// Consumes ingredients, produces and routes item/fluid outputs (into output slots/tanks or the
+/// spout buffers when facing sideways), syncs basin updates to clients, and notifies operators on
+/// success. Check [`recipe_matches`] first when honoring the basin's recipe filter.
+///
+/// Server thread only; returns `Some(true)` on success, `Some(false)` if the recipe failed to
+/// apply, or `None` when recipes aren't loaded, the recipe type/id is unknown, `pos` isn't a
+/// loaded basin, or called re-entrantly.
+pub fn apply_recipe(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_type: &str,
+    recipe_id: &str,
+) -> Option<bool> {
+    crate::glue::processing::basin::api_apply_recipe(host, level, pos, recipe_type, recipe_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipe_type_validation_rejects_bad_and_reserved_ids() {
+        for bad in ["molding", ":molding", "mymod:", "MyMod:molding", "a b:c"] {
+            assert_eq!(
+                validate_recipe_type(bad),
+                Err(RegisterRecipeTypeError::InvalidId {
+                    recipe_type: bad.into(),
+                }),
+                "{bad}"
+            );
+        }
+        for reserved in ["create:compacting", "minecraft:crafting"] {
+            assert_eq!(
+                validate_recipe_type(reserved),
+                Err(RegisterRecipeTypeError::ReservedNamespace {
+                    recipe_type: reserved.into(),
+                }),
+                "{reserved}"
+            );
+        }
+        assert_eq!(validate_recipe_type("apitest:fermenting"), Ok(()));
+    }
+
+    #[test]
+    fn heat_condition_matches_expected_heat_levels() {
+        for heat in [
+            HeatLevel::None,
+            HeatLevel::Smouldering,
+            HeatLevel::Fading,
+            HeatLevel::Kindled,
+            HeatLevel::Seething,
+        ] {
+            assert!(HeatCondition::None.met_by(heat));
+        }
+        assert!(!HeatCondition::Heated.met_by(HeatLevel::None));
+        assert!(!HeatCondition::Heated.met_by(HeatLevel::Smouldering));
+        assert!(HeatCondition::Heated.met_by(HeatLevel::Fading));
+        assert!(HeatCondition::Heated.met_by(HeatLevel::Kindled));
+        assert!(HeatCondition::Heated.met_by(HeatLevel::Seething));
+
+        assert!(!HeatCondition::Superheated.met_by(HeatLevel::Kindled));
+        assert!(HeatCondition::Superheated.met_by(HeatLevel::Seething));
+    }
+}
