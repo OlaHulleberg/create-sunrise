@@ -53,7 +53,7 @@ impl Subsystem for DebugInfo {
         }
         if let Some(server) = decode(data) {
             match di::client_and_server(&report(&*host), &server) {
-                Some(text) => show(host, text),
+                Some(text) => show(host, &server, text),
                 None => crate::create_log!("[create] a debug report over the limit was left out"),
             }
         }
@@ -64,12 +64,12 @@ impl Subsystem for DebugInfo {
 /// The chat's line for the latest report.
 const LINE: &str = "debuginfo";
 
-/// The report in the chat: its first lines while the mouse is on it, all of it to the clipboard on
-/// a click.
-fn show(host: &mut dyn ClientHost, text: String) {
+/// The report in the chat: while the mouse is on it the first lines of the server's, which the player
+/// doesn't know yet, and all of both to the clipboard on a click.
+fn show(host: &mut dyn ClientHost, server: &str, text: String) {
     let mut style = TextStyle::default();
     style.color = Some("#A3DF55".to_owned());
-    let preview = Text::literal(di::preview(&text));
+    let preview = Text::literal(di::preview(server));
     style.hover = Some(TextHover::Text(Box::new(preview)));
     style.click = Some(TextClick::CopyToClipboard(text));
     let copy = Text::translate("chat.copy.click", Vec::new());
@@ -213,7 +213,7 @@ mod tests {
         let Some(TextHover::Text(shown)) = &copy.hover else {
             panic!("{copy:?}");
         };
-        assert_eq!(shown.content, TextContent::Literal(di::preview(text)));
+        assert_eq!(shown.content, TextContent::Literal("report 999".to_owned()));
     }
 
     #[test]
