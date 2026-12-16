@@ -14,7 +14,7 @@ pub(super) const MAX_PLACES: usize = 1 << 16;
 
 /// The most bytes of one kind beside the places themselves: 20,000 belts with 16 plain items each
 /// are 24 MB.
-const MAX_BYTES: usize = 32 << 20;
+pub(super) const MAX_BYTES: usize = 32 << 20;
 
 /// Things by place, each with what it weighs.
 pub(super) struct Kept<V> {

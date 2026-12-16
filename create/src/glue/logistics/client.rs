@@ -930,8 +930,8 @@ fn depots_from_server(data: &[u8]) {
     for c in depot::decode(data) {
         let pos = c.pos;
         CLIENT.with_borrow_mut(|cl| {
-            cl.sliding.retain(|p| *p != pos);
             if c.stacks.is_empty() {
+                cl.sliding.retain(|p| *p != pos);
                 cl.depots.remove(&pos);
                 return;
             }
@@ -941,7 +941,11 @@ fn depots_from_server(data: &[u8]) {
                 prev: c.held,
                 contents: c,
             };
-            if cl.depots.insert(pos, depot, bytes) && slides {
+            if !cl.depots.insert(pos, depot, bytes) {
+                return;
+            }
+            cl.sliding.retain(|p| *p != pos);
+            if slides {
                 cl.sliding.push(pos);
             }
         });
@@ -962,24 +966,26 @@ fn belts_from_server(data: &[u8]) {
     for contents in belt::decode(data) {
         let c = contents.controller;
         CLIENT.with_borrow_mut(|cl| {
-            if let Some(old) = cl.belts.get(&c) {
-                for p in old.contents.chain() {
-                    if cl.segments.get(&p) == Some(&c) {
-                        cl.segments.remove(&p);
-                    }
-                }
-            }
+            let old: Vec<[i32; 3]> = (cl.belts.get(&c).into_iter())
+                .flat_map(|b| b.contents.chain())
+                .collect();
+            let segments: Vec<[i32; 3]> = contents.chain().collect();
             if contents.length == 0 {
                 cl.belts.remove(&c);
                 cl.riders.remove(&c);
-                return;
+            } else {
+                let prev = contents.items.items.iter().map(|i| i.position).collect();
+                let bytes = belt_bytes(&contents);
+                if !cl.belts.insert(c, ClientBelt { contents, prev }, bytes) {
+                    return;
+                }
             }
-            let segments: Vec<[i32; 3]> = contents.chain().collect();
-            let prev = contents.items.items.iter().map(|i| i.position).collect();
-            let bytes = belt_bytes(&contents);
-            if cl.belts.insert(c, ClientBelt { contents, prev }, bytes) {
-                cl.segments.extend(segments.into_iter().map(|p| (p, c)));
+            for p in old {
+                if cl.segments.get(&p) == Some(&c) {
+                    cl.segments.remove(&p);
+                }
             }
+            cl.segments.extend(segments.into_iter().map(|p| (p, c)));
         });
     }
 }
@@ -2361,6 +2367,85 @@ fn depot_items(
 #[cfg(test)]
 mod tests {
     use super::decompose;
+
+    /// A belt and a depot there is no more room for stay as they are known.
+    #[test]
+    fn what_is_refused_for_room_keeps_what_it_had() {
+        use super::{CLIENT, ClientBelt, ClientDepot, belt, belts_from_server, depots_from_server};
+        use crate::glue::kept::MAX_BYTES;
+        use create_engine::kinetics::Dir;
+        use create_engine::{belt::Segment, depot};
+
+        let belt = |length: u16, items: usize| belt::Contents {
+            controller: [1, 64, 1],
+            segment: Segment {
+                facing: Dir::East,
+                slope: belt::Slope::Horizontal,
+                part: belt::Part::Start,
+            },
+            length,
+            ending: belt::Ending::Eject,
+            items: belt::Inventory::fresh(vec![item(); items]),
+        };
+        fn item() -> belt::Item {
+            belt::Item::new("minecraft:stone", 1, 0, false)
+        }
+        let depot = |position: f32, item: &str| depot::Contents {
+            pos: [9, 64, 9],
+            held: depot::Held {
+                position,
+                ..depot::Held::new(0, false)
+            },
+            stacks: vec![(0, item.to_owned(), 1)],
+        };
+        let send = |b: &belt::Contents, d: &depot::Contents| {
+            for m in belt::encode(std::slice::from_ref(b)) {
+                belts_from_server(&m);
+            }
+            for m in depot::encode(std::slice::from_ref(d)) {
+                depots_from_server(&m);
+            }
+        };
+        let known = || {
+            CLIENT.with_borrow(|c| {
+                let mut places: Vec<_> = c.segments.keys().copied().collect();
+                places.sort_unstable();
+                (
+                    places,
+                    c.belts[&[1, 64, 1]].contents.length,
+                    c.sliding.clone(),
+                )
+            })
+        };
+        super::reset_logistics();
+        send(&belt(3, 0), &depot(0.1, "a"));
+        let first = known();
+        assert_eq!((first.0.len(), first.1, first.2.len()), (3, 3, 1));
+        CLIENT.with_borrow_mut(|c| {
+            let full = ClientBelt {
+                contents: belt(1, 0),
+                prev: Vec::new(),
+            };
+            assert!(c.belts.insert([0; 3], full, MAX_BYTES - 72));
+            let full = ClientDepot {
+                prev: depot::Held::new(0, false),
+                contents: depot(0.5, "a"),
+            };
+            assert!(c.depots.insert([0; 3], full, MAX_BYTES - 33));
+        });
+        send(&belt(5, 4), &depot(0.5, "a longer name"));
+        assert_eq!(known(), first);
+        CLIENT.with_borrow_mut(|c| {
+            c.belts.remove(&[0; 3]);
+            c.depots.remove(&[0; 3]);
+        });
+        send(&belt(5, 4), &depot(0.5, "a longer name"));
+        let last = known();
+        assert_eq!((last.0.len(), last.1, last.2.len()), (5, 5, 0));
+        send(&belt(0, 0), &depot(0.5, "a"));
+        assert!(CLIENT.with_borrow(|c| c.segments.is_empty()));
+        super::reset_logistics();
+    }
 
     /// `DepotRenderer.renderItem` for an upright item: turned about the vertical to face the
     /// camera (`atan2(diff.x, diff.z) + PI`), not turned without one.
