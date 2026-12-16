@@ -103,7 +103,10 @@ pub(crate) fn write_now(
         let new = lv.block_state(pos).map_or(0, states::id_or_none);
         let first = earlier.map_or(old, |(first, _)| first);
         WRITTEN_NOW.with_borrow_mut(|m| m.insert((dim, pos), (first, Some(new))));
-        with_world(|w| apply_change(w, dim, pos, old, new, false));
+        // A write past this one (a drill's, a fake player's) may have come in between, its notice
+        // still held.
+        let has = earlier.and_then(|(_, has)| has).unwrap_or(old);
+        with_world(|w| apply_change(w, dim, pos, has, new, false));
     }
     written
 }

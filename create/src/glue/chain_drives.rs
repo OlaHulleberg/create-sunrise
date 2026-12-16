@@ -250,6 +250,7 @@ mod tests {
     /// A level tick: the inputs, the block-entity walk and the solve, the notices of the mod's own
     /// writes after them.
     fn tick(s: &mut TestServer) {
+        crate::glue::settle_unheard(&mut s.level());
         s.held_notices = Some(Vec::new());
         Kinetics.level_tick(&mut s.level());
         Logistics.level_tick(&mut s.level());
@@ -366,6 +367,32 @@ mod tests {
             land(s, &[FAR], &[FAR]);
             assert_eq!(parts(s, &[NEAR, FAR]), ["none", "gone"]);
             assert_eq!((speed(NEAR), speed(FAR)), (Some(16.0), None));
+        });
+    }
+
+    /// A drill breaks what just landed, past the mod's own writes, and stone lands there after it.
+    #[test]
+    fn a_drive_broken_and_replaced_in_a_tick_is_gone() {
+        let test = "a_drive_broken_and_replaced_in_a_tick_is_gone";
+        beside_a_turning_drive(test, |s| {
+            s.held_notices = Some(Vec::new());
+            let state = placed(&s.level_view(), FAR, s.state(LONE));
+            let stone = s.state("minecraft:stone");
+            assert!(s.level().set_state(FAR, state, update_all()));
+            let air = s.state("minecraft:air");
+            let lv = s.level();
+            let broken = lv.level.set_block(&mut *lv.host, FAR, air, update_all());
+            assert!(matches!(broken, Ok(true)));
+            let set = |lv: &mut ServerLevel<'_>| lv.set_state(FAR, stone, update_all());
+            assert!(write_now(&mut s.level(), FAR, set));
+            s.release_notices();
+            tick(s);
+            let has = with_world(|w| w.block_at(0, FAR)).flatten();
+            assert_eq!((has, speed(FAR)), (None, None));
+            assert_eq!(
+                (parts(s, &[NEAR]), speed(NEAR)),
+                (vec!["none".to_owned()], Some(16.0))
+            );
         });
     }
 

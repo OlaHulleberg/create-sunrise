@@ -1077,7 +1077,8 @@ impl TestServer {
             crate::glue::block_changed(self.dim, pos, old, new, flags);
         }
         let level = self.fake.level.level();
-        for (pos, state) in std::mem::take(&mut self.held_shapes) {
+        for (pos, written) in std::mem::take(&mut self.held_shapes) {
+            let state = self.blocks.get(&pos).copied().unwrap_or(written);
             let _ = self.reshape_chains(level, pos, state);
         }
     }
