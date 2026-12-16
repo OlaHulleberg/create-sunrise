@@ -25,7 +25,9 @@ for the client of main (`87b8f20f`) and the client here.
 | A train of 1,938 blocks: clicks on 24 barrels | 17 open: blocks after the 1,800th were not sent | 24 open, single player and server |
 | A train assembled, its chest opened, ridden 90 blocks, left and joined again, ridden back, taken apart | Works (server) | Works (single player and server) |
 
-5,000 trains sent in one tick instead disconnected the client here once, and once not: Sunrise refused a message ("payload create:net refused: Backpressure").
+A client disconnects when more arrives at once than Sunrise holds for it ("payload create:net refused: Backpressure"). In
+the review a level with about 16 MB of trains (a million blocks) could not be joined; #1074 is to spread them over ticks.
+5,000 trains of one block in one tick, 0.7 MB, disconnected the client once and once not; why so few bytes did isn't known.
 
 Differs from Create: its client puts the report on the clipboard itself (`ServerDebugInfoPacket`). Here the report waits
 in the chat for a click, as any server can send one.
@@ -39,8 +41,18 @@ in the chat for a click, as any server can send one.
 | One message | 1 MiB, and the server doesn't send a larger one |
 
 19 parts of the fix were taken out one at a time, among them every limit in the table, and a test failed each time. No test
-covers the stacks an open stock keeper lists (65,536 at most) or a schematic file over 512 MiB. `cargo sunrise-mod check`, fmt, clippy, the mod's (1009), the
-engine's (1706) and `tools/create-data`'s tests pass.
+covers the stacks an open stock keeper lists (65,536 at most) or a schematic file over 512 MiB.
+
+After the review, with #1050 merged in:
+
+- A belt or depot that is known and refused for room keeps its segments and goes on sliding (test only).
+- The hover over the report shows the server's first 20 lines; a click still copies both reports. Seen in single player and on the server.
+- A train went whole to the first player after a server start twice, and twice to the level it was assembled in. Now once (tests
+  count the messages; both fail without the change).
+- Played in single player and on a server with a joined client: a train assembled, its chest opened, ridden 90 blocks, left and
+  joined again, ridden back, taken apart; on the server also the first join after it was started again, and a ride.
+
+`cargo sunrise-mod check`, fmt, clippy, the mod's (1014), the engine's (1726) and `tools/create-data`'s (74) tests pass on the merge.
 Not played: the caps on places and on state numbers (tests only), and two players on one train.
 `./run.sh fuzz check` wasn't run.
 
