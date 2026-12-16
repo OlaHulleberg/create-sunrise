@@ -816,7 +816,8 @@ impl ItemPart for ControllerItem {
     }
 
     /// The client answers as the server will: an answer of none has it use the item as well, and
-    /// the server then switches off the mode the click started.
+    /// the server then switches off the mode the click started. Addon Redstone Link blocks with
+    /// slots can be bound too, a port extension.
     fn on_item_use_first(
         &self,
         host: HostSide<'_>,
@@ -851,7 +852,6 @@ impl ItemPart for ControllerItem {
                 ct::Use::PutOn => put_on(lv, player, pos, stack, hand),
                 ct::Use::Swap => swap(lv, player, pos, stack, hand),
                 does => return Some(own_use(lv.host, player, stack, does)),
-            }
             }
             Some(answer(does))
         })?

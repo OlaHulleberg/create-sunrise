@@ -1,8 +1,13 @@
 # Addon Redstone Links (`create::api::links`)
 
-`create::api::links` lets another mod's block or controller participate in Create's Redstone Link networks (`LinkBehaviour`, `IRedstoneLinkable`, `RedstoneLinkNetworkHandler`, `RedstoneLinkFrequencySlot`, `LinkHandler`, `LinkRenderer`).
+`create::api::links` lets another mod's block or controller participate in Create's Redstone Link networks
+(`LinkBehaviour`, `IRedstoneLinkable`, `RedstoneLinkNetworkHandler`).
 
-Participants join the same per-level networks as Create's own `create:redstone_link` blocks and Linked Controllers: transmitters and receivers interoperate across mods within 256 blocks (`RANGE`), tune their frequency slots by right-clicking, render frequency items, copy/paste via Create's clipboard, bind to Linked Controllers, drop from networks on chunk unload, and persist across saves.
+Participants join the same per-level networks as Create's `create:redstone_link` blocks and Linked Controllers.
+Transmitters and receivers interoperate across mods within 256 blocks (`RANGE`). Their frequency slots can be
+tuned by right-clicking, rendered on the block and copied via Create's clipboard. Links leave the network when
+their chunk unloads and keep their settings across saves. Linked Controllers can bind to addon links here;
+Java's `LinkedControllerItem` binds only to Create's own Redstone Link.
 
 ## Registering a block
 
@@ -10,30 +15,21 @@ Call `register_link` from `Hooks::register` **on both sides**, after declaring t
 
 ```rust
 use create::api::links::{
-    LinkParticipant, LinkQuery, LinkSlots, SignalChange, SignalQuery, register_link,
+    FrequencySlot, LinkParticipant, LinkSlots, SignalChange, SignalQuery, register_link,
 };
-use mod_api::{Direction, Registrar};
+use mod_api::Direction;
 
-fn facing_of(q: &LinkQuery<'_>) -> Direction {
-    match q.property("facing") {
-        Some("south") => Direction::South,
-        Some("east") => Direction::East,
-        Some("west") => Direction::West,
-        Some("up") => Direction::Up,
-        Some("down") => Direction::Down,
-        _ => Direction::North,
-    }
+fn slots() -> LinkSlots {
+    LinkSlots::new(
+        FrequencySlot::new([0.25, 0.75, 1.0], Direction::South),
+        FrequencySlot::new([0.75, 0.25, 1.0], Direction::South),
+    )
 }
 
 fn read_signal(q: &SignalQuery<'_>) -> i32 {
     q.property("power")
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(0)
-}
-
-fn linked_transmitter(q: &LinkQuery<'_>) -> Option<LinkParticipant> {
-    let slots = LinkSlots::redstone_link(facing_of(q));
-    Some(LinkParticipant::transmitter(slots, read_signal))
 }
 
 fn on_signal(ctx: &mut SignalChange<'_>) {
@@ -43,32 +39,50 @@ fn on_signal(ctx: &mut SignalChange<'_>) {
 
 // Inside Hooks::register:
 let tx_kind = r.block_entity_type("example:linked_tx").blocks(&["example:linked_tx"]).build();
-register_link(r, "example:linked_tx", &tx_kind, linked_transmitter)?;
+register_link(r, "example:linked_tx", &tx_kind, |_| {
+    Some(LinkParticipant::transmitter(slots(), read_signal))
+})?;
 
 let rx_kind = r.block_entity_type("example:linked_rx").blocks(&["example:linked_rx"]).build();
 register_link(r, "example:linked_rx", &rx_kind, |_| {
-    Some(LinkParticipant::receiver(LinkSlots::redstone_link(Direction::Up), on_signal))
+    Some(LinkParticipant::receiver(slots(), on_signal))
 })?;
 ```
 
 - **State changes** are picked up automatically when the block is placed, changes state, or is removed.
-- **Mode switching (`tx/rx`):** returning `LinkParticipant::transmitter` or `LinkParticipant::receiver` from `LinkFn` based on block state or block entity data switches the block's role in the network. Returning `None` removes the block from its network.
+- **Mode switching:** `LinkFn` chooses transmitter or receiver from block state and block entity data.
+  Returning `None` takes the block off the network but keeps its current frequencies for when it rejoins.
 - **Frequency slots:**
-  - `LinkSlots::redstone_link(facing)` uses Create's standard `RedstoneLinkFrequencySlot` positions on `facing`.
-  - `LinkSlots::new(first, last)` with `FrequencySlot::new(offset, facing)` places custom slots in block-local `[0.0, 1.0]` coordinates (with optional `.with_scale(scale)` and `.with_rotation(y_deg, x_deg)`).
+  - `LinkSlots::redstone_link(facing)` uses Create's `RedstoneLinkFrequencySlot` positions for a thin plate.
+    On a full cube the slots sit inside the block and cannot be clicked; use `LinkSlots::new` instead.
+  - `LinkSlots::new(first, last)` with `FrequencySlot::new(offset, facing)` puts custom slots in block-local
+    `[0.0, 1.0]` coordinates (with optional `.with_scale(scale)` and `.with_rotation(y_deg, x_deg)`).
   - `LinkSlots::none()` omits on-block interactive/rendered slots (use `set_frequency` or saved data instead).
 - **Signal suppliers and updates:**
-  - `SignalQuery` provides `host()`, `level()`, `pos()`, `state`, `properties`, `property(name)`, and `data`. Returned values are clamped to `0..=15`.
-  - Neighbour updates automatically schedule a re-evaluation of the transmitter's signal supplier on the next level tick.
-  - When a transmitter's signal changes from its own interaction or block entity tick (without a block-state or neighbour-block change), call `notify_signal_change(host, level, pos)`.
-  - When block entity data changes the block's mode or slot positions without a block-state change, call `refresh(host, level, pos)`.
-- **Persistence:** Create saves `FrequencyFirst`, `FrequencyLast`, `Transmit`, `Receive`, and `LastKnownPosition` in the block entity's saved NBT and restores them on chunk load. When `LastKnownPosition` differs from the loaded position (for example after `/clone`), frequencies stay and `Transmit`/`Receive` reset so the signal supplier re-evaluates at the new position. A saved frequency stack is decoded without the item registry: its item id and its components' network bytes are kept (a stack whose only component is its potion contents is named by its potion).
-- **Refresh:** `refresh(host, level, pos)` asks the registered `LinkFn` again after block entity data changed. If it returns `None` the link leaves its network and is removed; a block that is not registered as a link (Create's own, say) is never removed by it.
-- **Signals:** a transmitter's supplier is clamped to `0..=15`; a receiver's callback runs when its network's strongest in-range signal changes, with that strength. `has_loaded_power` looks at every open dimension, as Create's handler does; `is_listened` only at the given level.
-- **Re-entrancy:** every query that needs the world answers `false`/`None` (never panics) when called from inside one of Create's own world writes.
-- **Slot fields:** `FrequencySlot`'s fields are public; a non-finite offset or angle, or a zero/negative scale, is ignored when the slot is hit-tested or drawn (the block's centre and Create's `0.4975` scale).
-- **Virtual transmitters:** `add_virtual_transmitter` returns an id the caller owns. It has no block or chunk, survives chunk unloads, and stays until `remove_virtual_transmitter` or the world closes; remove it when its controller is gone.
-- **Conflicts:** `create:` and `minecraft:` ids, malformed ids, blocks registered with `create::api::blocks::acts_as`, Create's own `create:kinetic` block entity type, and blocks or types registered for another addon role are refused. `acts_as`, `register_part` and belt processing refuse a block registered here in turn.
+  - `SignalQuery` provides `host()`, `level()`, `pos()`, `state`, `properties`, `property(name)`, and `data`.
+    Returned values are clamped to `0..=15`.
+  - Neighbour updates automatically schedule a re-evaluation of the transmitter's signal supplier on the next
+    level tick.
+  - When a transmitter's signal changes from its own interaction or block entity tick (without a block-state or
+    neighbour-block change), call `notify_signal_change(host, level, pos)`.
+  - When block entity data changes the block's mode or slot positions without a block-state change, call
+    `refresh(host, level, pos)`.
+  - Java's network handler calls a receiver on joining and on each applicable network update. Here the callback
+    runs on the level tick and only when the received strength changes. A callback that keeps retuning its own
+    link and changing that strength will be called again every tick.
+- **Persistence:** The block entity saves `FrequencyFirst`, `FrequencyLast` and `LastKnownPosition` (from Java's
+  `LinkBehaviour`), and `Transmit` and `Receive` (from `RedstoneLinkBlockEntity`). Data that arrives after the
+  block entity is applied on the level tick. At a different position (for example after `/clone`), the frequencies
+  stay but the transmit and receive strengths are recomputed.
+- **Re-entrancy:** every query that needs the world answers `false`/`None` (never panics) when called from inside
+  one of Create's own world writes.
+- **Virtual transmitters:** `add_virtual_transmitter` returns an id the caller owns. It has no block or chunk,
+  survives chunk unloads, and stays until `remove_virtual_transmitter` or the world closes; remove it when its
+  controller is gone.
+- **Conflicts:** `create:` and `minecraft:` ids, malformed ids, blocks registered with
+  `create::api::blocks::acts_as`, Create's own `create:kinetic` block entity type, and blocks or types registered
+  for another addon role are refused. `acts_as`, `register_part` and belt processing refuse a block registered
+  here in turn.
 
 ## Controllers, reads, and virtual transmitters
 

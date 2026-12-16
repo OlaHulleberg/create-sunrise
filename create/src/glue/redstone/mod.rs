@@ -320,6 +320,7 @@ impl Subsystem for Redstone {
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
+        addon_links::load_pending(lv);
         parts::place_detectors(lv);
         ticks::tick_latches(lv);
         ticks::tick_controller_rails(lv);

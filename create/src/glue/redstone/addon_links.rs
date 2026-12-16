@@ -6,7 +6,6 @@
 use super::client::link_key;
 use super::saved::{key_from_nbt, key_to_nbt, pos_as_long};
 use super::{frequency_key, frequency_stack};
-use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{
     known_level_index, level_index, level_index_for_key, level_of, try_with_world,
@@ -16,8 +15,8 @@ use crate::platform::{
     BlockClick, BlockEntityLoadAdditionalEvent, BlockEntityOnLoadEvent, BlockEntityPart,
     BlockEntityPartError, BlockEntitySaveAdditionalEvent, BlockEntitySubmitEvent,
     BlockEntityTypeKey, BlockEntityUpdateTagEvent, BlockKey, BlockPart, BlockState,
-    BlockUpdateFlags, ClientHost, Compound, Direction, Flow, Host, InteractionResult,
-    ItemDisplayContext, ItemStack, LevelHost, LevelRef, NeighborChangedEvent, Registrar,
+    BlockUpdateFlags, ClientHost, Compound, Direction, Flow, Hand, Host, InteractionResult,
+    ItemDisplayContext, ItemStack, LevelHost, LevelRef, NeighborChangedEvent, PlayerRef, Registrar,
     RightClickBlockEvent, ServerHost, Tag,
 };
 use create_engine::kinetics::Dir;
@@ -143,7 +142,8 @@ impl LinkSlots {
         Self { first, last }
     }
 
-    /// Create's own `RedstoneLinkFrequencySlot` layout for `facing`.
+    /// Create's `RedstoneLinkFrequencySlot` layout for a thin plate facing `facing`. On a full
+    /// cube the slots sit inside the block; use [`Self::new`] to put them on an exposed face.
     pub fn redstone_link(facing: Direction) -> Self {
         let dir = Dir::ALL[facing as usize];
         Self {
@@ -272,7 +272,10 @@ impl<'a> SignalChange<'a> {
 /// Supplies a transmitter's signal strength (`0..=15`, clamped; `LinkBehaviour.transmitter`).
 pub type SignalFn = fn(&SignalQuery<'_>) -> i32;
 
-/// Receives a receiver's updated signal strength (`0..=15`; `LinkBehaviour.receiver`).
+/// Receives a changed signal strength (`0..=15`) on the level tick. Unlike Java's
+/// `LinkBehaviour.receiver`, this doesn't run synchronously on joining or on unchanged updates.
+/// A callback that retunes its own link and changes the received strength queues another call
+/// for the next tick.
 pub type SignalCallback = fn(&mut SignalChange<'_>);
 
 /// Whether an addon link participant transmits into or listens on its frequency network.
@@ -318,7 +321,7 @@ impl LinkParticipant {
 }
 
 /// Maps a block state and its block entity data to its link participant behaviour (`None` if this
-/// state does not participate in Redstone Link networks).
+/// state leaves its Redstone Link network but keeps both frequencies).
 pub type LinkFn = fn(&LinkQuery<'_>) -> Option<LinkParticipant>;
 
 /// Two frequency items (`Couple<Frequency>`), `None` for an empty slot.
@@ -407,6 +410,13 @@ const FREQUENCY_LAST: &str = "FrequencyLast";
 const TRANSMIT: &str = "Transmit";
 const RECEIVE: &str = "Receive";
 const LAST_KNOWN_POSITION: &str = "LastKnownPosition";
+const LINK_FIELDS: [&str; 5] = [
+    FREQUENCY_FIRST,
+    FREQUENCY_LAST,
+    TRANSMIT,
+    RECEIVE,
+    LAST_KNOWN_POSITION,
+];
 
 static SPECS: RwLock<Vec<(String, LinkFn)>> = RwLock::new(Vec::new());
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -423,8 +433,15 @@ struct ActiveEntry {
     mode: LinkMode,
 }
 
+struct PendingLoad {
+    block: BlockKey,
+    fields: Compound,
+}
+
 thread_local! {
     static ACTIVE: RefCell<HashMap<(usize, [i32; 3]), ActiveEntry>> = RefCell::new(HashMap::new());
+    static DORMANT: RefCell<HashMap<(usize, [i32; 3]), Key>> = RefCell::new(HashMap::new());
+    static PENDING: RefCell<HashMap<(LevelRef, [i32; 3]), PendingLoad>> = RefCell::new(HashMap::new());
     static DIRTY: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -658,19 +675,32 @@ pub(crate) fn is_client_frequency_block(host: &dyn ClientHost, pos: [i32; 3]) ->
     spec_on_client(host, state, &data).is_some_and(|s| s.slots.any())
 }
 
+fn skips_slot_click(host: &dyn Host, click: &BlockClick<'_>, player: Option<PlayerRef>) -> bool {
+    let skips = |stack: &ItemStack| {
+        matches!(
+            stack.item().id(host),
+            Some("create:wrench" | "create:linked_controller")
+        )
+    };
+    click.stack.is_some_and(skips)
+        || (click.hand == Hand::Off
+            && player
+                .and_then(|player| crate::glue::items::held(host, player, Hand::Main))
+                .as_ref()
+                .is_some_and(skips))
+}
+
 pub(crate) fn client_hit_slot(host: &dyn ClientHost, event: &RightClickBlockEvent<'_>) -> bool {
     if !ANY.load(Ordering::Acquire) {
         return false;
     }
     let click = event.click;
-    let held_id = click.stack.and_then(|s| s.item().id(host));
-    if matches!(held_id, Some("create:wrench" | "create:linked_controller")) {
-        return false;
-    }
     let player = host.local_player();
-    if player.is_some_and(|p| {
-        p.entity().is_shift_key_down(host) == Some(true) || p.is_spectator(host) == Some(true)
-    }) {
+    if skips_slot_click(host, click, player)
+        || player.is_some_and(|p| {
+            p.entity().is_shift_key_down(host) == Some(true) || p.is_spectator(host) == Some(true)
+        })
+    {
         return false;
     }
     let Some(level) = host.level(host.dimension()) else {
@@ -717,15 +747,9 @@ fn handle_right_click(
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
-    let held_id = click.stack.map(|s| s.item().name(&*host));
-    if matches!(
-        held_id.as_deref(),
-        Some("create:wrench" | "create:linked_controller")
-    ) {
-        return None;
-    }
     let player = crate::glue::clicker(&*host, click)?;
-    if player.is_spectator(&*host) == Some(true)
+    if skips_slot_click(&*host, click, Some(player))
+        || player.is_spectator(&*host) == Some(true)
         || player.entity().is_shift_key_down(&*host) == Some(true)
     {
         return None;
@@ -771,7 +795,7 @@ fn handle_right_click(
     if hit_slots.is_empty() {
         return None;
     }
-    let key = frequency_key(&*lv.host, click.stack.filter(|_| held_id.is_some()));
+    let key = frequency_key(&*lv.host, click.stack);
     for first in hit_slots {
         try_with_world_mut(|w| w.link_frequency(dim, pos, first, &key))?;
         lv.play_block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
@@ -781,25 +805,35 @@ fn handle_right_click(
 }
 
 /// Removes the link at `pos` from the level's networks, queueing the receivers it powered, the
-/// renderer and a save, and forgetting checks and changes queued for it. True when a link was
-/// there.
-fn drop_link(dim: usize, pos: [i32; 3]) -> bool {
+/// renderer and a save, and forgetting checks and changes queued for it. Returns its frequency.
+fn drop_link(dim: usize, pos: [i32; 3]) -> Option<Key> {
     try_with_world_mut(|w| {
-        let Some(d) = w.dims.get_mut(dim) else {
-            return false;
-        };
+        let d = w.dims.get_mut(dim)?;
         d.link_checks.retain(|p| *p != pos);
         d.link_changes.retain(|p| *p != pos);
-        if !d.links.links.contains_key(&pos) {
-            return false;
-        }
+        let key = d.links.links.get(&pos)?.key.clone();
         let changed = d.links.remove(pos);
         d.link_changes.extend(changed);
         d.link_shown.push(pos);
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        true
+        Some(key)
     })
-    .unwrap_or(false)
+    .flatten()
+}
+
+fn suspend_link(dim: usize, pos: [i32; 3], loaded_key: Option<Key>) -> bool {
+    let was_active = remove_entry(dim, pos).is_some();
+    let key = drop_link(dim, pos);
+    let had_link = key.is_some();
+    if let Some(key) = loaded_key.or(key) {
+        DORMANT.with_borrow_mut(|entries| entries.insert((dim, pos), key));
+        mark_dirty(dim, pos);
+    }
+    was_active || had_link
+}
+
+fn take_dormant_key(dim: usize, pos: [i32; 3]) -> Option<Key> {
+    DORMANT.with_borrow_mut(|entries| entries.remove(&(dim, pos)))
 }
 
 /// Before Create's subsystems hear a block change at `pos`: removes a gone addon link block.
@@ -821,6 +855,12 @@ pub(crate) fn removed(
         return;
     }
     remove_entry(dim, pos);
+    take_dormant_key(dim, pos);
+    PENDING.with_borrow_mut(|pending| {
+        pending.retain(|(level, at), load| {
+            *at != pos || load.block != old.block() || level_dim_only(*level) != Some(dim)
+        });
+    });
     DIRTY.with_borrow_mut(|d| d.retain(|x| *x != (dim, pos)));
     drop_link(dim, pos);
 }
@@ -851,9 +891,7 @@ pub(crate) fn placed(
         .and_then(|e| level.block_entity_data(e))
         .unwrap_or_default();
     let Some(spec) = ask_spec(f, new, &text, &data) else {
-        remove_entry(dim, pos);
-        DIRTY.with_borrow_mut(|d| d.retain(|x| *x != (dim, pos)));
-        drop_link(dim, pos);
+        suspend_link(dim, pos, None);
         return;
     };
     let prev_slots = entry_at(dim, pos).map(|e| e.slots);
@@ -875,11 +913,12 @@ pub(crate) fn placed(
                 d.link_shown.push(pos);
             }
         } else {
-            let key = nbt_key(None, &data);
-            let same_pos = matches!(
-                data.get(&LAST_KNOWN_POSITION.into()),
-                Some(Tag::Long(v)) if *v == pos_as_long(pos)
-            );
+            let dormant = take_dormant_key(dim, pos);
+            let same_pos = dormant.is_none()
+                && matches!(
+                    data.get(&LAST_KNOWN_POSITION.into()),
+                    Some(Tag::Long(v)) if *v == pos_as_long(pos)
+                );
             let transmit = if !receiver && same_pos {
                 nbt_int(&data, TRANSMIT).clamp(0, 15)
             } else {
@@ -891,7 +930,7 @@ pub(crate) fn placed(
                 0
             };
             let link = Link {
-                key: key.clone(),
+                key: dormant.unwrap_or_else(|| nbt_key(None, &data)),
                 receiver,
                 transmit,
                 received,
@@ -924,11 +963,9 @@ fn nbt_key(host: Option<&dyn Host>, data: &Compound) -> Key {
 }
 
 fn has_link_nbt(data: &Compound) -> bool {
-    data.contains_key(&FREQUENCY_FIRST.into())
-        || data.contains_key(&FREQUENCY_LAST.into())
-        || data.contains_key(&TRANSMIT.into())
-        || data.contains_key(&RECEIVE.into())
-        || data.contains_key(&LAST_KNOWN_POSITION.into())
+    LINK_FIELDS
+        .iter()
+        .any(|key| data.contains_key(&(*key).into()))
 }
 
 fn query_transmitter(
@@ -1021,12 +1058,19 @@ pub(crate) fn mark_dirty_entities(lv: &mut ServerLevel<'_>) {
 }
 
 pub(crate) fn chunk_unload(dim: usize, chunk: [i32; 2]) {
-    ACTIVE.with_borrow_mut(|a| a.retain(|(d, p), _| *d != dim || [p[0] >> 4, p[2] >> 4] != chunk));
-    DIRTY.with_borrow_mut(|d| d.retain(|(x, p)| *x != dim || [p[0] >> 4, p[2] >> 4] != chunk));
+    let outside = |pos: &[i32; 3]| [pos[0] >> 4, pos[2] >> 4] != chunk;
+    ACTIVE.with_borrow_mut(|a| a.retain(|(level, pos), _| *level != dim || outside(pos)));
+    DORMANT.with_borrow_mut(|a| a.retain(|(level, pos), _| *level != dim || outside(pos)));
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(level, pos), _| outside(pos) || level_dim_only(*level) != Some(dim))
+    });
+    DIRTY.with_borrow_mut(|d| d.retain(|(level, pos)| *level != dim || outside(pos)));
 }
 
 pub(crate) fn world_closed() {
     ACTIVE.with_borrow_mut(HashMap::clear);
+    DORMANT.with_borrow_mut(HashMap::clear);
+    PENDING.with_borrow_mut(HashMap::clear);
     DIRTY.with_borrow_mut(Vec::clear);
 }
 
@@ -1086,8 +1130,7 @@ pub fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> boo
         if !ours {
             return false;
         }
-        let had_link = drop_link(dim, pos);
-        return remove_entry(dim, pos).is_some() || had_link;
+        return suspend_link(dim, pos, None);
     };
     let prev_slots = entry_at(dim, pos).map(|e| e.slots);
     let receiver = spec.is_receiver();
@@ -1123,7 +1166,7 @@ pub fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> boo
             }
         } else {
             let link = Link {
-                key: nbt_key(Some(host), &data),
+                key: take_dormant_key(dim, pos).unwrap_or_else(|| nbt_key(Some(host), &data)),
                 receiver,
                 transmit: power.unwrap_or(0),
                 received: 0,
@@ -1294,14 +1337,47 @@ pub fn remove_virtual_transmitter(level: LevelRef, id: VirtualLinkId) -> bool {
     try_with_world_mut(|w| w.remove_virtual_link(dim, id.0)) == Some(true)
 }
 
-fn write_link_nbt(dim: usize, pos: [i32; 3], tag: &mut Compound) {
-    let link = try_with_world(|w| w.dims.get(dim)?.links.links.get(&pos).cloned()).flatten();
+fn copy_link_nbt(from: &Compound, to: &mut Compound) {
+    for key in LINK_FIELDS {
+        if let Some(value) = from.get(&key.into()) {
+            to.insert(key.into(), value.clone());
+        } else {
+            to.remove(&key.into());
+        }
+    }
+}
+
+fn write_link_nbt(level: LevelRef, pos: [i32; 3], block: BlockKey, tag: &mut Compound) {
+    let pending = PENDING.with_borrow(|pending| {
+        let Some(load) = pending
+            .get(&(level, pos))
+            .filter(|load| load.block == block)
+        else {
+            return false;
+        };
+        copy_link_nbt(&load.fields, tag);
+        true
+    });
+    if pending {
+        return;
+    }
+    let Some(dim) = level_dim_only(level) else {
+        return;
+    };
+    let link = try_with_world(|w| w.dims.get(dim)?.links.links.get(&pos).cloned())
+        .flatten()
+        .or_else(|| {
+            DORMANT.with_borrow(|entries| {
+                entries.get(&(dim, pos)).cloned().map(|key| Link {
+                    key,
+                    ..Link::default()
+                })
+            })
+        });
     let Some(link) = link else {
-        tag.remove(&FREQUENCY_FIRST.into());
-        tag.remove(&FREQUENCY_LAST.into());
-        tag.remove(&TRANSMIT.into());
-        tag.remove(&RECEIVE.into());
-        tag.remove(&LAST_KNOWN_POSITION.into());
+        for key in LINK_FIELDS {
+            tag.remove(&key.into());
+        }
         return;
     };
     tag.insert(FREQUENCY_FIRST.into(), key_to_nbt(&link.key.0));
@@ -1342,6 +1418,38 @@ struct AddonLink;
 #[crate::platform::sunrise_part]
 impl BlockPart for AddonLink {}
 
+fn queue_link_load(level: LevelRef, pos: [i32; 3], block: BlockKey, tag: &Compound) {
+    if !has_link_nbt(tag) {
+        return;
+    }
+    let mut fields = Compound::new();
+    copy_link_nbt(tag, &mut fields);
+    PENDING.with_borrow_mut(|pending| pending.insert((level, pos), PendingLoad { block, fields }));
+}
+
+pub(super) fn load_pending(lv: &mut ServerLevel<'_>) {
+    if PENDING.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let level = lv.level;
+    let loads: Vec<_> =
+        PENDING.with_borrow_mut(|pending| pending.extract_if(|(at, _), _| *at == level).collect());
+    for ((_, pos), load) in loads {
+        if lv
+            .block_state(pos)
+            .is_none_or(|state| state.block() != load.block)
+        {
+            continue;
+        }
+        let Some(entity) = lv.host.block_entity(level, pos) else {
+            continue;
+        };
+        let mut data = entity.data(&*lv.host).unwrap_or_default();
+        copy_link_nbt(&load.fields, &mut data);
+        load_entity_data(lv.host, level, pos, &data);
+    }
+}
+
 fn load_entity_data(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], data: &Compound) {
     let Some(dimension) = level.dimension().id(&*host).map(str::to_owned) else {
         return;
@@ -1359,13 +1467,13 @@ fn load_entity_data(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], d
         return;
     };
     crate::glue::ensure_column(host, &dimension, [pos[0] >> 4, pos[2] >> 4]);
+    let has_nbt = has_link_nbt(data);
     let Some(spec) = ask_spec(f, state, &text, data) else {
+        suspend_link(dim, pos, has_nbt.then(|| nbt_key(Some(&*host), data)));
         return;
     };
     set_entry(dim, pos, spec);
     let receiver = spec.is_receiver();
-    let has_nbt = has_link_nbt(data);
-    let key = nbt_key(Some(&*host), data);
     let same_pos = matches!(
         data.get(&LAST_KNOWN_POSITION.into()),
         Some(Tag::Long(v)) if *v == pos_as_long(pos)
@@ -1389,17 +1497,23 @@ fn load_entity_data(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], d
             d.link_changes.extend(changed);
             return Some(());
         }
-        if d.links.links.contains_key(&pos) {
+        let had_link = d.links.links.contains_key(&pos);
+        if had_link {
             let changed = d.links.remove(pos);
             d.link_changes.extend(changed);
         }
+        let dormant = take_dormant_key(dim, pos);
         let link = Link {
-            key: key.clone(),
+            key: if has_nbt {
+                nbt_key(Some(&*host), data)
+            } else {
+                dormant.unwrap_or_default()
+            },
             receiver,
             transmit,
             received,
         };
-        if link.key != Key::default() {
+        if had_link || link.key != Key::default() {
             d.link_shown.push(pos);
         }
         let changed = d.links.add(pos, link);
@@ -1409,6 +1523,7 @@ fn load_entity_data(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], d
         }
         Some(())
     });
+    mark_dirty(dim, pos);
 }
 
 #[crate::platform::sunrise_part]
@@ -1420,11 +1535,29 @@ impl BlockEntityPart for AddonLink {
         let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
             return;
         };
+        if PENDING.with_borrow(|pending| pending.contains_key(&(level, pos))) {
+            return;
+        }
         let data = entity.data(&*host).unwrap_or_default();
         load_entity_data(host, level, pos, &data);
     }
 
-    fn block_entity_load_additional(&self, _event: &mut BlockEntityLoadAdditionalEvent<'_>) {}
+    fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
+        let Some((level, pos, state)) = event
+            .subject
+            .with_view(|view| (view.level(), view.position(), view.state()))
+        else {
+            return;
+        };
+        if event
+            .subject
+            .host()
+            .state_block(state)
+            .is_some_and(is_registered_id)
+        {
+            queue_link_load(level, pos, state.block(), event.tag);
+        }
+    }
 
     fn block_entity_update_tag(
         &self,
@@ -1443,13 +1576,10 @@ impl BlockEntityPart for AddonLink {
         level: &dyn LevelHost,
         event: &mut BlockEntitySaveAdditionalEvent<'_>,
     ) {
-        if let Some(dim) = level_dim_only(event.level)
-            && level
-                .block_state(event.pos)
-                .and_then(|s| level.state_block(s))
-                .is_some_and(is_registered_id)
+        if let Some(state) = level.block_state(event.pos)
+            && level.state_block(state).is_some_and(is_registered_id)
         {
-            write_link_nbt(dim, event.pos, event.tag);
+            write_link_nbt(event.level, event.pos, state.block(), event.tag);
         }
     }
 
@@ -1694,13 +1824,10 @@ mod tests {
     fn save_addon_nbt(s: &TestServer, pos: [i32; 3]) -> Compound {
         let mut tag = s.entity_data.get(&pos).cloned().unwrap_or_default();
         let lv = s.level_view();
-        if let Some(dim) = level_dim_only(s.fake.level.level())
-            && lv
-                .block_state(pos)
-                .and_then(|st| lv.state_block(st))
-                .is_some_and(is_registered_id)
+        if let Some(state) = lv.block_state(pos)
+            && lv.state_block(state).is_some_and(is_registered_id)
         {
-            write_link_nbt(dim, pos, &mut tag);
+            write_link_nbt(s.fake.level.level(), pos, state.block(), &mut tag);
         }
         tag
     }
@@ -1975,10 +2102,164 @@ mod tests {
                     assert!(set_frequency(&mut s2, level, rx_pos, true, Some(&coal)));
                     assert!(set_frequency(&mut s2, level, rx_pos, false, Some(&dyed)));
 
-                    load_addon_nbt(&mut s2, moved_tx, TX_OFF, *TX_KIND.get().unwrap(), saved_tx);
+                    // `/clone` and structure placement deliver the block entity first and its
+                    // saved NBT to `load_additional` afterwards.
+                    place_addon(
+                        &mut s2,
+                        moved_tx,
+                        TX_OFF,
+                        *TX_KIND.get().unwrap(),
+                        Compound::new(),
+                    );
+                    load_entity_data(&mut s2, level, moved_tx, &Compound::new());
+                    assert_eq!(
+                        frequencies(&s2, level, moved_tx),
+                        Some(Frequencies::default())
+                    );
+                    s2.entity_data.insert(moved_tx, saved_tx.clone());
+                    queue_link_load(level, moved_tx, s2.state(TX_OFF).block(), &saved_tx);
+                    assert_eq!(save_addon_nbt(&s2, moved_tx), saved_tx);
+                    assert_eq!(
+                        frequencies(&s2, level, moved_tx),
+                        Some(Frequencies::default())
+                    );
                     tick_redstone(&mut s2);
+                    assert_eq!(
+                        frequencies(&s2, level, moved_tx),
+                        Some(Frequencies::new(Some(coal), Some(dyed)))
+                    );
                     assert_eq!(transmitted_signal(level, moved_tx), Some(0));
                     assert_eq!(received_signal(level, rx_pos), Some(0));
+                    assert_eq!(
+                        save_addon_nbt(&s2, moved_tx).get(&LAST_KNOWN_POSITION.into()),
+                        Some(&Tag::Long(pos_as_long(moved_tx)))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn offhand_slot_click_does_not_override_main_hand_tools() {
+        isolated_assembly(
+            "glue::redstone::addon_links::tests::offhand_slot_click_does_not_override_main_hand_tools",
+            || {
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &extra_states(),
+                    &[
+                        "minecraft:redstone",
+                        "create:linked_controller",
+                        "create:wrench",
+                    ],
+                    setup_links,
+                );
+                with_test_world(world, || {
+                    let player = 0xA11CE;
+                    server.join(player);
+                    let level = server.fake.level.level();
+                    let pos = [0, 64, 0];
+                    place_addon(
+                        &mut server,
+                        pos,
+                        RX_OFF,
+                        *RX_KIND.get().unwrap(),
+                        Compound::new(),
+                    );
+                    let coal = server.stack(COAL, 1);
+                    let replacement = server.stack("minecraft:redstone", 1);
+                    assert!(set_frequency(&mut server, level, pos, true, Some(&coal)));
+                    let click = |stack| {
+                        crate::platform::__private::parts_installation::block_click(
+                            crate::platform::LogicalSide::Server,
+                            crate::platform::LevelDimension::Overworld,
+                            pos,
+                            crate::platform::BlockHit::new(
+                                [0.25, 64.75, 0.05],
+                                Dir::North.offset(),
+                                false,
+                            ),
+                            Hand::Off,
+                            stack,
+                            (player, 0),
+                        )
+                    };
+                    for tool in ["create:linked_controller", "create:wrench"] {
+                        let tool = server.stack(tool, 1);
+                        server.act(player, Some(&tool));
+                        for held in [None, Some(&replacement)] {
+                            assert_eq!(handle_right_click(&mut server, &click(held)), None);
+                            assert_eq!(
+                                frequencies(&server, level, pos),
+                                Some(Frequencies::new(Some(coal.clone()), None))
+                            );
+                        }
+                    }
+                    server.act(player, None);
+                    assert_eq!(
+                        handle_right_click(&mut server, &click(Some(&replacement))),
+                        Some(InteractionResult::Success)
+                    );
+                    assert_eq!(
+                        frequencies(&server, level, pos),
+                        Some(Frequencies::new(Some(replacement), None))
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn inactive_links_keep_current_frequencies_across_state_changes_and_saves() {
+        isolated_assembly(
+            "glue::redstone::addon_links::tests::inactive_links_keep_current_frequencies_across_state_changes_and_saves",
+            || {
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &extra_states(),
+                    &["minecraft:redstone"],
+                    setup_links,
+                );
+                with_test_world(world, || {
+                    let level = server.fake.level.level();
+                    let pos = [0, 64, 0];
+                    let kind = *HYBRID_KIND.get().unwrap();
+                    let original = Compound::from([(FREQUENCY_FIRST.into(), key_to_nbt(COAL))]);
+                    let redstone = server.stack("minecraft:redstone", 1);
+                    place_addon(&mut server, pos, HYBRID_TX, kind, original.clone());
+                    assert!(set_frequency(&mut server, level, pos, true, None));
+                    assert!(set_frequency(
+                        &mut server,
+                        level,
+                        pos,
+                        false,
+                        Some(&redstone)
+                    ));
+                    let tuned = Some(Frequencies::new(None, Some(redstone)));
+
+                    place_addon(&mut server, pos, HYBRID_NONE, kind, original.clone());
+                    assert_eq!(frequencies(&server, level, pos), None);
+                    let saved = save_addon_nbt(&server, pos);
+                    assert_eq!(
+                        nbt_key(Some(&server), &saved),
+                        (String::new(), "minecraft:redstone".into())
+                    );
+                    place_addon(&mut server, pos, HYBRID_RX, kind, original.clone());
+                    assert_eq!(frequencies(&server, level, pos), tuned);
+
+                    let data = server.entity_data.get_mut(&pos).unwrap();
+                    data.insert("DataMode".into(), Tag::String("off".into()));
+                    assert!(refresh(&mut server, level, pos));
+                    assert_eq!(frequencies(&server, level, pos), None);
+                    let data = server.entity_data.get_mut(&pos).unwrap();
+                    data.insert("DataMode".into(), Tag::String("rx".into()));
+                    assert!(refresh(&mut server, level, pos));
+                    assert_eq!(frequencies(&server, level, pos), tuned);
+
+                    place_addon(&mut server, pos, HYBRID_NONE, kind, original);
+                    chunk_unload(0, [0, 0]);
+                    load_addon_nbt(&mut server, pos, HYBRID_NONE, kind, saved);
+                    assert_eq!(frequencies(&server, level, pos), None);
+                    place_addon(&mut server, pos, HYBRID_RX, kind, Compound::new());
+                    assert_eq!(frequencies(&server, level, pos), tuned);
                 });
             },
         );

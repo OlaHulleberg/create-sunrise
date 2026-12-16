@@ -6,8 +6,10 @@
 //! its block entity type. Each block state returns [`LinkParticipant::transmitter`] or
 //! [`LinkParticipant::receiver`] (or `None` to opt out). Create handles frequency slot tuning,
 //! rendering the two frequency items on the block, clipboard cloning, linked-controller binding,
-//! network propagation within [`RANGE`] blocks (256), chunk unload cleanup, and NBT persistence
-//! (`FrequencyFirst`, `FrequencyLast`, `Transmit`, `Receive`, `LastKnownPosition`).
+//! network propagation within [`RANGE`] blocks (256), chunk unload cleanup, and NBT persistence.
+//! Addon controller binding extends Java's `LinkedControllerItem`, which binds only to Create's
+//! own link. `FrequencyFirst`, `FrequencyLast` and `LastKnownPosition` come from Java's
+//! `LinkBehaviour`; `Transmit` and `Receive` come from `RedstoneLinkBlockEntity`.
 //!
 //! Call [`notify_signal_change`] when a transmitter's signal changes without a block-state or
 //! neighbour-block change (for example, from block entity logic or clicks), or [`refresh`] when
