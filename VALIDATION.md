@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Arms beside belts, and copied arms (branch `fix/arm-belts`, #1060), in game on Dev `814d486`
+
+2026-12-16, in single player and on a dedicated server with a joined client, the same script on main and here. In single
+player also on a main whose arms never sleep, which is what Create's do (`ArmBlockEntity.tick`): "awake" below.
+
+| Case | Main | Here |
+|---|---|---|
+| A lone iron rides past an arm, belt at 8 to 256 rpm, arm at 16, 64 and 256, 8 times each | 0 of 144 taken | 144 of 144, as awake |
+| It starts on a stopped belt, which then turns, either way | 0 of 48 | 48 of 48, as awake |
+| A press lets it go before the arm | 0 of 18 | 18 of 18, as awake |
+| An arm at 256 rpm putting iron on a belt at 8, 16, 32 and 64 rpm, in 800 ticks | 8, 12, 18, 28 | 18, 28, 41, 53 (awake 18, 28, 40, 51) |
+| Iron rests in reach, the only output a funnel into a full chest, which is then emptied | Never taken | Taken, as awake |
+| Iron on a depot, the only output a powered smart chute, and the power goes (single player) | Never taken | Taken, as awake |
+| An arm waits for a segment under a tunnel, which is then taken away | Waits on | Goes on, as awake |
+| `/clone` of an arm placed by hand | The copy has no points | It works on the blocks beside it |
+| `/clone` of an arm placed with data | Works on the original's blocks | Works on those beside it |
+| `/clone` while it holds 16 iron; with `move` | The copy holds nothing; the iron is gone | It holds and delivers 16; nothing lost |
+| Another mod's block as a point (`create::api::arms`): a copy | No points | Its own block, never the original's |
+
+Right on both: depots and chutes that empty, two inputs in each selection mode, three arms at one ejector and a smart chute
+given another filter (both single player), restarts with an arm on its way or holding. Two arms holding items landed from a bearing a quarter turned and delivered (single player).
+A world saved by main opens here with its arms as they were. A copy main had saved keeps the original's blocks: its
+save already has them as its own points.
+
+Cost for 200 arms at 25 running belts, arms and their points only, per tick:
+
+| | Main | Here |
+|---|---|---|
+| Empty belts, or items at rest in reach with full depots | 1 µs | 1 µs |
+| Items riding past, outputs full depots | 0.09 ms | 0.13 ms |
+| Items riding past, outputs full millstones, which don't tell when they have room | 0.05 ms | 0.36 ms |
+| Items at rest in reach, outputs full millstones | 1 µs | 0.04 ms (0.8 at most) |
+| Every second output emptied each second | 4 µs, the arms miss most items | 0.14 ms |
+
+An arm printed by a schematicannon has no points, on main and here (single player, four rotations and mirrors): a print
+doesn't read them yet. Not played: trains, two clients, vertical or sloped belts, the arm's mode
+changed by hand (a test covers it).
+`./run.sh fuzz check` wasn't run.
+
 ## Blocks on moving structures keep their parts (branch `fix/moving-parts`, #921), in game on Dev `814d486`
 
 2026-12-15, each block beside the same one at rest. SP is single player; server is a dedicated server with one joined client.

@@ -1768,6 +1768,7 @@ impl CreateWorld {
             // Placed, loaded or changed (powered): it may take from the inventory above it, and
             // a stack it holds (a powered smart chute's, kept in the middle) moves on.
             d.chute_pulls.wake(pos);
+            d.arms.touched(pos);
             // `read`: a loading chute's stack goes on from its saved `ItemPosition`.
             let saved = d.chute_saved.remove(&pos);
             d.chutes.entry(pos).or_insert(saved.unwrap_or(0.5));

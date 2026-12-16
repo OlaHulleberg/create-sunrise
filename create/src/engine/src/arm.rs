@@ -400,6 +400,11 @@ pub trait World {
         let _ = p;
         false
     }
+    /// Whether what the point gives is riding past on a moving belt.
+    fn passing(&mut self, p: &Point) -> bool {
+        let _ = p;
+        false
+    }
 }
 
 /// A mechanical arm's block entity.
@@ -426,6 +431,8 @@ pub struct Arm {
     pub from_base: f32,
     /// The last search found nothing to do: it sleeps until woken.
     pub idle: bool,
+    /// The last search found items that no output took.
+    pub refused: bool,
     /// `goggles`: put on with goggles (`ArmBlock.useItemOn`).
     pub goggles: bool,
 }
@@ -570,12 +577,14 @@ impl Arm {
                 break;
             }
         }
+        self.refused |= left == count;
         count - left
     }
 
     /// `searchForItem`.
     fn search_for_item(&mut self, pos: [i32; 3], world: &mut impl World) -> bool {
         self.idle = true;
+        self.refused = false;
         if self.powered {
             return false;
         }
@@ -591,6 +600,7 @@ impl Arm {
             len
         }
         .min(len);
+        let last = self.last_input;
         let mut found = false;
         'points: for i in start.max(0)..scan {
             let p = self.inputs[i as usize];
@@ -612,6 +622,8 @@ impl Arm {
         if self.last_input == len - 1 {
             self.last_input = -1;
         }
+        // The next search starts elsewhere.
+        self.idle &= self.last_input == last;
         found
     }
 
@@ -633,6 +645,7 @@ impl Arm {
             len
         }
         .min(len);
+        let last = self.last_output;
         let mut found = false;
         for i in start.max(0)..scan {
             let p = self.outputs[i as usize];
@@ -655,6 +668,7 @@ impl Arm {
         if self.last_output == len - 1 {
             self.last_output = -1;
         }
+        self.idle &= self.last_output == last;
         found
     }
 
@@ -771,6 +785,11 @@ impl Arm {
             || self
                 .points()
                 .any(|point| matches!(point.kind, Kind::Jukebox | Kind::Addon { .. }))
+    }
+
+    /// Whether items it could take wait for an output that does not report when it has room.
+    pub fn blocked(&self) -> bool {
+        self.refused && self.held.is_none() && self.outputs.iter().any(|p| !p.kind.reported())
     }
 }
 
@@ -979,9 +998,13 @@ impl Arms {
                 self.changes.push(pos);
             }
             let busy = arm.busy(speed);
-            let polls = !busy && arm.idle && arm.polls();
+            let waits = !busy && arm.idle;
+            let blocked = waits && arm.blocked();
+            let polls = blocked || (waits && arm.polls());
+            // Gone by the next poll.
+            let passing = blocked && arm.inputs.iter().any(|p| world.passing(p));
             self.arms.insert(pos, arm);
-            if busy {
+            if busy || passing {
                 if !self.running.contains(&pos) {
                     self.running.push(pos);
                 }
@@ -1814,6 +1837,264 @@ mod tests {
         // Removed: what it held drops, nothing watches its points any more.
         assert_eq!(arms.removed(pos), Some(("minecraft:dirt".into(), 2)));
         assert!(arms.watch.is_empty());
+    }
+
+    /// A belt of seven going east, the arm's input or output its fourth segment, and a depot.
+    struct Line {
+        belt: crate::belt::Inventory,
+        rpm: f32,
+        depot: Depots,
+        /// A depot takes one stack at a time; false also refuses it.
+        room: bool,
+    }
+
+    const SEGMENT: [i32; 3] = [3, 0, 0];
+
+    impl Line {
+        fn new(rpm: f32) -> Line {
+            Line {
+                belt: crate::belt::Inventory::from_saved(Vec::new(), true),
+                rpm,
+                depot: Depots::default(),
+                room: true,
+            }
+        }
+
+        fn put(&mut self, at: f32, item: &str) {
+            let mut i = crate::belt::Item::new(item, 1, 0, false);
+            i.position = at;
+            self.belt.add(i);
+        }
+
+        /// The belt's tick and what the glue tells the arms of it.
+        fn tick(&mut self, arms: &mut Arms) {
+            struct Open;
+            impl crate::belt::Surroundings for Open {
+                fn ending(&mut self) -> crate::belt::Ending {
+                    crate::belt::Ending::Eject
+                }
+                fn insert(&mut self, _: &crate::belt::Item) -> Option<u8> {
+                    None
+                }
+                fn process(
+                    &mut self,
+                    _: i32,
+                    _: &mut crate::belt::Item,
+                    _: bool,
+                    _: &crate::belt::Live<'_>,
+                ) -> Option<crate::belt::Process> {
+                    None
+                }
+            }
+            let speed = crate::belt::movement_speed(self.rpm);
+            let out = self.belt.tick(7, speed, true, &mut Open);
+            if out.changed {
+                arms.touched(SEGMENT);
+            }
+            for i in out.passed {
+                arms.touched([i, 0, 0]);
+            }
+        }
+    }
+
+    impl World for Line {
+        fn valid(&mut self, _: &Point) -> bool {
+            true
+        }
+        fn slots(&mut self, _: &Point) -> usize {
+            1
+        }
+        fn extract(&mut self, p: &Point, slot: usize, n: u8, simulate: bool) -> Option<Stack> {
+            if p.kind == Kind::Belt {
+                self.belt.extract_at(p.pos[0], n, simulate)
+            } else {
+                self.depot.extract(p, slot, n, simulate)
+            }
+        }
+        fn insert(&mut self, p: &Point, item: &str, count: u8, simulate: bool) -> Option<Stack> {
+            if p.kind != Kind::Belt {
+                if self.room && item == "iron" {
+                    return self.depot.insert(p, item, count, simulate);
+                }
+                return Some((item.to_owned(), count));
+            }
+            let at = p.pos[0];
+            if !self.belt.can_insert_at_from_side(at, Dir::Up, Dir::East) {
+                return Some((item.to_owned(), count));
+            }
+            if !simulate {
+                let mut i = crate::belt::Item::new(item, count, 0, false);
+                i.position = at as f32 + 0.5 - 1.0 / 16.0;
+                i.inserted_at = at;
+                i.inserted_from = Some(Dir::Up);
+                self.belt.add(i);
+            }
+            None
+        }
+        fn keep_alive(&mut self, p: &Point) {
+            let middle = p.pos[0] as f32 + 0.5;
+            let near = |s: &&mut crate::belt::Item| (s.position - middle).abs() < 0.51;
+            if p.kind == Kind::Belt
+                && let Some(s) = self.belt.items.iter_mut().find(near)
+            {
+                s.held_externally = true;
+            }
+        }
+        fn passing(&mut self, p: &Point) -> bool {
+            p.kind == Kind::Belt && self.belt.stack_at(p.pos[0]).is_some_and(|s| !s.stalled)
+        }
+    }
+
+    /// Ticks an arm between `input` and `output`, `each` changing the line first; as Java's when
+    /// `awake`, searching every tick. When it held something, by tick, and the ticks it ran.
+    fn run_line(
+        mut line: Line,
+        rpm: f32,
+        (input, output): (Point, Point),
+        awake: bool,
+        mut each: impl FnMut(u32, &mut Line, &mut Arms),
+    ) -> (Vec<u32>, usize) {
+        let pos = [3, 0, 2];
+        let mut arms = Arms::default();
+        arms.placed(pos, false);
+        arms.set_points(pos, vec![input], vec![output]);
+        arms.arms.get_mut(&pos).unwrap().progress = 1.0;
+        let (mut taken, mut ran) = (Vec::new(), 0);
+        for t in 0..1200 {
+            each(t, &mut line, &mut arms);
+            line.tick(&mut arms);
+            arms.poll(u64::from(t));
+            if awake {
+                arms.wake(pos);
+            }
+            ran += arms.running.len();
+            let held = arms.arms[&pos].held.is_some();
+            arms.tick(|_| rpm, &mut line);
+            if !held && arms.arms[&pos].held.is_some() {
+                taken.push(t);
+            }
+        }
+        (taken, ran)
+    }
+
+    fn segment() -> Point {
+        Point {
+            pos: SEGMENT,
+            kind: Kind::Belt,
+            facing: None,
+        }
+    }
+
+    #[test]
+    fn a_sleeping_arm_takes_the_passing_items_one_that_looks_every_tick_takes() {
+        for belt in [8.0, 16.0, 64.0, 128.0, 256.0] {
+            for rpm in [16.0, 64.0, 256.0] {
+                let run = |awake| {
+                    let points = (segment(), depot([3, 0, 4]));
+                    run_line(Line::new(belt), rpm, points, awake, |t, line, arms| {
+                        if t % 600 == 5 {
+                            line.put(0.5, "iron");
+                        }
+                        if t % 600 == 590 {
+                            line.depot.stacks.clear();
+                            arms.touched([3, 0, 4]);
+                        }
+                    })
+                };
+                let (java, (taken, ran)) = (run(true), run(false));
+                assert_eq!(java.0, taken, "belt {belt}, arm {rpm}");
+                assert!(belt > 200.0 || taken.len() == 2, "{belt} {rpm} {taken:?}");
+                assert!(ran < 700, "asleep while nothing passes: {ran}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sleeping_arm_puts_the_next_stack_on_a_belt_once_there_is_room() {
+        for belt in [8.0, 16.0, 64.0, 256.0] {
+            let run = |awake| {
+                let points = (depot([3, 0, 4]), segment());
+                let fill = |_, line: &mut Line, arms: &mut Arms| {
+                    line.depot.stacks.entry([3, 0, 4]).or_insert_with(|| {
+                        arms.touched([3, 0, 4]);
+                        ("iron".into(), 1)
+                    });
+                };
+                run_line(Line::new(belt), 256.0, points, awake, fill)
+                    .0
+                    .len()
+            };
+            let (java, now) = (run(true), run(false));
+            // Asleep its lazy tick stands still, which shifts when it looks for an output.
+            assert!(java.abs_diff(now) <= 3, "belt {belt}: {java} {now}");
+        }
+    }
+
+    #[test]
+    fn an_arm_takes_an_item_in_reach_when_an_output_that_tells_nothing_frees_up() {
+        let addon = Kind::Addon {
+            block: "test:pot",
+            deposit_only: true,
+            top_face: false,
+        };
+        for kind in [Kind::Depot, Kind::Saw, addon] {
+            for free in 200..240 {
+                let run = |awake| {
+                    let output = Point {
+                        kind,
+                        ..depot([3, 0, 4])
+                    };
+                    let points = (segment(), output);
+                    run_line(Line::new(32.0), 64.0, points, awake, |t, line, arms| {
+                        if t == 150 {
+                            line.room = false;
+                            line.put(0.5, "iron");
+                        }
+                        if t == free {
+                            line.room = true;
+                            if kind.reported() {
+                                arms.touched([3, 0, 4]);
+                            }
+                        }
+                    })
+                };
+                let (java, (taken, ran)) = (run(true), run(false));
+                assert_eq!(java.0, taken, "{kind:?}, free at {free}");
+                assert!(ran < 250, "asleep while nothing passes: {ran}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_arm_sees_the_stack_behind_one_its_output_refuses() {
+        let run = |awake| {
+            let points = (segment(), depot([3, 0, 4]));
+            run_line(Line::new(8.0), 64.0, points, awake, |t, line, _| {
+                if t == 5 {
+                    line.put(2.0, "gold");
+                    line.put(1.25, "iron");
+                }
+            })
+        };
+        assert_eq!(run(true).0, run(false).0);
+        assert_eq!(run(false).0.len(), 1);
+    }
+
+    #[test]
+    fn an_arm_past_its_last_point_looks_at_the_first_again() {
+        // Its first input still holds items when the rest of the round has none.
+        let pos = [0, 0, 0];
+        let mut arms = Arms::default();
+        arms.placed(pos, false);
+        let (a, b) = (depot([2, 0, 0]), depot([2, 0, 2]));
+        arms.set_points(pos, vec![a, b], vec![depot([-2, 0, 0])]);
+        arms.arms.get_mut(&pos).unwrap().last_input = 0;
+        let mut d = Depots::default();
+        d.stacks.insert(a.pos, ("iron".into(), 2));
+        for _ in 0..60 {
+            arms.tick(|_| 64.0, &mut d);
+        }
+        assert!(!d.stacks.contains_key(&a.pos));
     }
 
     #[test]

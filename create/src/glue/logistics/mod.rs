@@ -1081,7 +1081,11 @@ impl BlockPart for LogisticsBlock {
         let dim = super::world::level_index(event.dimension.key().id())?;
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         match block {
-            Some(Block::Belt) => belt::cover_check(dim, pos),
+            Some(Block::Belt) => {
+                belt::cover_check(dim, pos);
+                // A tunnel over it keeps arms off.
+                mark_touched(dim, pos);
+            }
             Some(Block::Chute) => {
                 with_world(|w| w.dims[dim].chute_shapes.push(pos));
             }
