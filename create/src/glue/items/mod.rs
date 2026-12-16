@@ -100,6 +100,8 @@ pub(crate) fn refresh_item_groups(host: &mut dyn ServerHost) {
     filters::refresh_item_groups(host);
 }
 
+pub(crate) use tooltip::cut_colored;
+
 /// Create's tooltips on its items (`ClientEvents.addToItemTooltip`).
 pub(crate) fn item_tooltip(
     host: &dyn ClientHost,

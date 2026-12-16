@@ -19,18 +19,22 @@ use super::super::subsystem::Subsystem;
 use super::super::world::{level_index, with_world};
 use super::{center, create_info, in_click_level, name_props, prop};
 use crate::glue::items;
+use crate::glue::keys;
 use crate::glue::names::Named as _;
+use crate::glue::outline::Lines;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
-    BlockPart, ClientHost, Command, CommandArgumentValue, CommandSource, Compound, Flow, Hand,
-    Host, HostSide, InteractionResult, ItemPart, ItemStack, LivingRef, MovementInput,
-    OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, Registrar, RegistrationContext,
-    ServerHost, SoundPlay, SoundSource, Tag, Text, UseItemEvent, UseItemOnEvent,
+    BlockPart, BlockShapeKind, BlockState, ClientHost, Command, CommandArgumentValue,
+    CommandSource, Compound, Flow, Hand, Host, HostSide, HudMode, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, InteractionResult, ItemPart, ItemStack, LivingRef,
+    MovementInput, OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, PrepareRenderBuffersEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource, Tag,
+    Text, UseItemEvent, UseItemOnEvent,
 };
 use create_engine::Block;
-use create_engine::block_use;
 use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
+use create_engine::outline::{Corners, Outliner};
 use std::cell::{Cell, RefCell};
 
 pub const ITEM: &str = "create:linked_controller";
@@ -192,6 +196,8 @@ thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
     /// The buttons' presses (`LinkedControllerItemRenderer.buttons`): a tick ago and now.
     static BUTTONS: RefCell<[(f32, f32); 6]> = const { RefCell::new([(0.0, 0.0); 6]) };
+    /// The outline of the link a button is bound to (`Outliner`'s "controller").
+    static OUTLINE: RefCell<Outliner<(), Corners>> = RefCell::new(Outliner::default());
     /// The lecterns' partial models, resolved.
     static MODELS: RefCell<std::collections::HashMap<&'static str, crate::platform::ModelRef>> =
         RefCell::new(std::collections::HashMap::new());
@@ -259,6 +265,7 @@ impl Subsystem for Controller {
     fn client_reset(&self) {
         CLIENT.with_borrow_mut(|c| *c = Client::default());
         BUTTONS.with_borrow_mut(|b| *b = [(0.0, 0.0); 6]);
+        OUTLINE.with_borrow_mut(Outliner::clear);
         ACTIVE.set(false);
     }
 
@@ -411,7 +418,7 @@ impl Subsystem for Controller {
         let Some(m) = ToClient::decode(data) else {
             return true;
         };
-        let packets = CLIENT.with_borrow_mut(|c| match m {
+        apply(host, |c| match m {
             ToClient::Toggle => c.toggle(),
             ToClient::BindMode(at) => c.toggle_bind(at),
             ToClient::LecternOn(at) => {
@@ -420,16 +427,50 @@ impl Subsystem for Controller {
             }
             ToClient::LecternOff(_) => c.deactivate_in_lectern(),
         });
-        send_server(host, packets);
-        let active = CLIENT.with_borrow(Client::active);
-        if ACTIVE.replace(active) != active {
-            sync_movement_capture(host);
-        }
         true
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
         client_tick(host);
+        OUTLINE.with_borrow_mut(Outliner::tick);
+    }
+
+    /// `InputEvents.onClickInput`: any use click leaves the lectern.
+    fn interaction_key(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        if event.key == InteractionKey::Use && ACTIVE.get() {
+            apply(host, Client::deactivate_in_lectern);
+        }
+        Flow::Continue
+    }
+
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        if ACTIVE.get() {
+            prompt(host, event);
+        }
+    }
+
+    fn prepare_render_buffers(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut PrepareRenderBuffersEvent<'_>,
+    ) {
+        let mut lines = Lines::default();
+        OUTLINE.with_borrow(|o| {
+            for (bb, alpha) in o.drawn(event.view.partial_tick) {
+                lines.boxed(
+                    *bb,
+                    event.view.camera.position,
+                    1.0 / 16.0,
+                    0xB7_3C2D,
+                    alpha,
+                );
+            }
+        });
+        lines.prepare(event);
     }
 
     /// While the controller or a train's controls are held, the movement keys don't move the
@@ -557,7 +598,7 @@ pub(crate) fn movement_buttons(host: &dyn ClientHost) -> u8 {
     MAPPINGS
         .iter()
         .enumerate()
-        .filter(|(_, mapping)| crate::glue::keys::physical_down(host, mapping))
+        .filter(|(_, mapping)| keys::physical_down(host, mapping))
         .fold(0, |buttons, (i, _)| buttons | 1 << i)
 }
 
@@ -568,15 +609,99 @@ fn movement_captured() -> bool {
 /// Clear logical movement during capture (`ControlsHandler.tick`: the presses themselves reach the
 /// game, which would otherwise not know the keys are held); on reset, hand the still-held keys back to the game.
 pub(crate) fn sync_movement_capture(host: &mut dyn ClientHost) {
-    let captured = movement_captured();
+    set_movement(host, !movement_captured());
+}
+
+/// The movement mappings as their keys are held, or all up.
+fn set_movement(host: &mut dyn ClientHost, as_held: bool) {
     for mapping in MAPPINGS {
-        let down = !captured && crate::glue::keys::physical_down(&*host, mapping);
-        if let Err(error) = crate::glue::keys::set_down(host, mapping, down)
+        let down = as_held && keys::physical_down(&*host, mapping);
+        if let Err(error) = keys::set_down(host, mapping, down)
             && error != crate::platform::MappingError::Unavailable
         {
             crate::create_log!("[create] could not set movement mapping {mapping}: {error:?}");
         }
     }
+}
+
+/// Changes the client's controller outside its tick, sends what comes of it, and takes the
+/// movement keys from the game or hands them back.
+fn apply(host: &mut dyn ClientHost, change: impl FnOnce(&mut Client) -> Vec<ToServer>) {
+    let packets = CLIENT.with_borrow_mut(change);
+    send_server(host, packets);
+    let active = CLIENT.with_borrow(Client::active);
+    if ACTIVE.replace(active) != active {
+        if !active {
+            reset_buttons();
+        }
+        sync_movement_capture(host);
+    }
+}
+
+/// `LinkedControllerItemRenderer.resetButtons`.
+fn reset_buttons() {
+    BUTTONS.with_borrow_mut(|b| *b = [(0.0, 0.0); 6]);
+}
+
+/// Whether a button can be bound to the block at `pos`.
+fn is_link(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
+    state_at(host, pos)
+        .and_then(|state| crate::glue::client_state(host, state))
+        .is_some_and(|(block, _)| block == Block::RedstoneLink)
+}
+
+fn state_at(host: &dyn ClientHost, pos: [i32; 3]) -> Option<BlockState> {
+    host.level(host.dimension())?.block_state(host, pos)
+}
+
+/// The outline of the link at `pos`: its shape's bounds, while it has one.
+fn outline_link(host: &dyn ClientHost, pos: [i32; 3]) {
+    let boxes = host.level(host.dimension()).and_then(|level| {
+        let state = level.block_state(host, pos)?;
+        crate::glue::block_shape(level, host, state, pos, BlockShapeKind::Outline)
+    });
+    let Some(bounds) = boxes.and_then(|b| ct::bounds(&b, pos)) else {
+        return;
+    };
+    OUTLINE.with_borrow_mut(|o| o.show((), bounds, 1));
+}
+
+/// `LinkedControllerClientHandler.renderOverlay`: while a link waits for a button, a tooltip
+/// over the hotbar's left names the keys.
+fn prompt(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+    if !CLIENT.with_borrow(|c| matches!(c.mode, ct::Mode::Bind(_)))
+        || host.hud_mode() != HudMode::AllVisible
+    {
+        return;
+    }
+    let mut title = crate::platform::text::TextStyle::default();
+    title.color = Some("gold".to_owned());
+    let mut lines =
+        vec![Text::translate("create.linked_controller.bind_mode", Vec::new()).with_style(title)];
+    let labels = (0..MAPPINGS.len()).map(|b| key_label(host, b)).collect();
+    let keys = Text::translate("create.linked_controller.press_keybind", labels);
+    // `Palette.ALL_GRAY`.
+    let cut = items::cut_colored(host, &host.text_string(&keys), 0, ["gray", "gray"]);
+    lines.extend(cut.into_iter().map(|(line, _)| line));
+    let draw = &mut *event.draw;
+    let width = lines
+        .iter()
+        .map(|l| draw.text_width_styled(l).ceil())
+        .fold(0.0f32, f32::max);
+    let [x, y, height] = ct::prompt(draw.size(), width, lines.len());
+    crate::glue::interaction::tooltip_box(draw, [x, y, width, height], 0xF010_0010, 1.0);
+    let _ = draw.draw_gui(&mut |canvas| {
+        for (i, line) in lines.iter().enumerate() {
+            let gap = if i > 0 { 2.0 } else { 0.0 };
+            canvas.text(line, [x, y + i as f32 * 10.0 + gap], 0xFFFF_FFFF, true)?;
+        }
+        Ok(())
+    });
+}
+
+/// The key button `b` is bound to in the player's options.
+fn key_label(host: &dyn ClientHost, b: usize) -> Text {
+    keys::label(host, MAPPINGS[b]).unwrap_or_else(|| Text::translate(ct::KEYS[b], Vec::new()))
 }
 
 /// `LinkedControllerClientHandler.tick`: idle again when a screen opens, escape is down, the
@@ -599,19 +724,54 @@ fn client_tick(host: &mut dyn ClientHost) {
         || host.is_key_down("key.keyboard.escape")
         || !lectern && !holding;
     let held = if stop { 0 } else { movement_buttons(host) };
-    let (packets, click) =
-        CLIENT.with_borrow_mut(|c| if stop { (c.stop(), None) } else { c.tick(held) });
+    let binding = CLIENT.with_borrow(|c| match c.mode {
+        ct::Mode::Bind(link) if !stop => Some(link),
+        _ => None,
+    });
+    let (mut packets, clicks) = CLIENT.with_borrow_mut(|c| {
+        if stop {
+            (c.stop(), Vec::new())
+        } else {
+            c.tick(held)
+        }
+    });
+    if let Some(link) = binding {
+        outline_link(host, link);
+        if !is_link(host, link) {
+            packets.retain(|p| !matches!(p, ToServer::Bind { .. }));
+        }
+    }
+    for p in &packets {
+        if let ToServer::Bind { button, .. } = p {
+            let label = key_label(host, usize::from(*button));
+            let line = Text::translate("create.linked_controller.key_bound", vec![label]);
+            let _ = host.set_overlay_message(line, false);
+        }
+    }
     send_server(host, packets);
-    // `AllSoundEvents.CONTROLLER_CLICK` (the item frame's, at .35), for the player.
-    if let Some(pitch) = click {
-        let mut sound = SoundPlay::ui("minecraft:entity.item_frame.add_item");
+    // `AllSoundEvents.CONTROLLER_CLICK` (the item frame's, at .35), at the player's block.
+    for pitch in clicks {
+        let at = player.entity().position(&*host).unwrap_or_default();
+        let mut sound = SoundPlay::at(
+            "minecraft:entity.item_frame.add_item",
+            SoundSource::Blocks,
+            at.map(|v| v.floor() + 0.5),
+        );
         sound.volume = 0.35;
         sound.pitch = pitch;
         let _ = host.play_local_sound(&sound, 0);
     }
     let active = CLIENT.with_borrow(Client::active);
     ACTIVE.set(active);
-    sync_movement_capture(host);
+    if stop {
+        reset_buttons();
+    }
+    if binding.is_some() && !active && !crate::glue::trains::controls::is_driving() {
+        // The key that was bound does not move the player as well.
+        set_movement(host, false);
+    } else {
+        sync_movement_capture(host);
+    }
     // `LinkedControllerItemRenderer.tick`: each button chases its key, while active.
     let pressed = CLIENT.with_borrow(|c| c.pressed);
     BUTTONS.with_borrow_mut(|v| {
@@ -640,92 +800,180 @@ fn sneaking(host: &dyn Host, player: Option<PlayerRef>) -> bool {
 
 #[crate::platform::sunrise_part]
 impl ItemPart for ControllerItem {
-    /// `LinkedControllerItem.use`: not sneaking, the controller toggles on its holder's client.
     fn use_item(&self, host: HostSide, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
-        let HostSide::Server(host) = host else {
-            return None;
-        };
-        let player = host.player(event.player)?;
-        if sneaking(&*host, Some(player)) {
-            // Sneaking with it in the main hand opens its frequency screen
-            // (`LinkedControllerMenu`), for a player who may build.
-            if event.hand != Hand::Main {
-                return None;
+        match host {
+            HostSide::Client(host) => {
+                let user = user(&*host, host.player(event.player)?, event.hand);
+                Some(answer(ct::use_item(user)))
             }
-            if player.may_build(&*host).unwrap_or(false) {
-                let items = controller_items(event.stack);
-                crate::glue::items::controller_screen::open(host, player, &items);
+            HostSide::Server(host) => {
+                let player = host.player(event.player)?;
+                let does = ct::use_item(user(&*host, player, event.hand));
+                Some(own_use(host, player, event.stack, does))
             }
-            return Some(InteractionResult::Success);
         }
-        send_client(host, player, ToClient::Toggle);
-        // `getCooldowns().addCooldown(this, 2)`.
-        player.set_item_cooldown(host, ITEM, 2);
-        None
     }
 
-    /// `LinkedControllerItem.onItemUseFirst`: on a redstone link the client binds a button to
-    /// it; on a lectern without a book the controller goes on it (a lectern controller).
-    /// Elsewhere the item's own use follows (`use_item`).
+    /// The client answers as the server will: an answer of none has it use the item as well, and
+    /// the server then switches off the mode the click started.
     fn on_item_use_first(
         &self,
-        host: crate::platform::HostSide<'_>,
+        host: HostSide<'_>,
         event: &mut OnItemUseFirstEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
         let click = event.click;
+        let (pos, hand) = (click.pos, click.hand);
+        let host = match host {
+            HostSide::Client(host) => {
+                let user = user(&*host, host.player(click.player)?, hand);
+                let state = state_at(&*host, pos)?;
+                let block = crate::glue::client_state(&*host, state).map(|(b, _)| b);
+                let target = target(&*host, is_link(&*host, pos), block, state);
+                return Some(answer(ct::use_first(target, user)));
+            }
+            HostSide::Server(host) => host,
+        };
         let player = host.player(click.player)?;
-        if !player.may_build(&*host).unwrap_or(false) || sneaking(&*host, Some(player)) {
-            return None;
-        }
-        let pos = click.pos;
-        let stack = event.stack.clone();
-        let hand = click.hand;
+        let user = user(&*host, player, hand);
+        let stack = event.stack;
         in_click_level(host, click, |lv| {
-            if lv.create_block(pos) == Some(Block::RedstoneLink) {
-                send_client(lv.host, player, ToClient::BindMode(pos));
-                return Some(InteractionResult::Success);
+            let state = lv.block_state(pos)?;
+            let block = lv.create_block(pos);
+            let link = block == Some(Block::RedstoneLink);
+            let does = ct::use_first(target(&*lv.host, link, block, state), user);
+            match does {
+                ct::Use::Bind => {
+                    send_client(lv.host, player, ToClient::BindMode(pos));
+                    player.set_item_cooldown(lv.host, ITEM, COOLDOWN);
+                }
+                ct::Use::PutOn => put_on(lv, player, pos, stack, hand),
+                ct::Use::Swap => swap(lv, player, pos, stack, hand),
+                does => return Some(own_use(lv.host, player, stack, does)),
             }
-            let (name, props) = lv.name_props(pos)?;
-            if name != "minecraft:lectern" || prop(&props, "has_book") != Some("false") {
-                return None;
-            }
-            let facing = prop(&props, "facing").unwrap_or("north").to_owned();
-            let powered = prop(&props, "powered").unwrap_or("false").to_owned();
-            let new = super::state_with(
-                &*lv.host,
-                "create:lectern_controller",
-                &[
-                    ("facing", facing.as_str()),
-                    ("powered", powered.as_str()),
-                    ("has_book", "true"),
-                ],
-            )?;
-            // `stack.split(1)` (a creative player keeps theirs), then `replaceLectern` and
-            // `setController`.
-            if !items::use_one(&mut *lv.host, player, hand) {
-                return None;
-            }
-            let items = controller_items(&stack);
-            let dim = lv.dim;
-            with_world(|w| {
-                w.dims[dim].lecterns.insert(
-                    pos,
-                    Lectern {
-                        items,
-                        ..Lectern::default()
-                    },
-                )
-            });
-            lv.set_num(pos, new, update_all());
-            mark_pos_unsaved(dim, pos);
-            // `AllSoundEvents.CONTROLLER_PUT`: the book's.
-            book_sound(lv, pos, "minecraft:item.book.put");
-            Some(InteractionResult::Success)
+            Some(answer(does))
         })?
     }
+}
+
+/// `getCooldowns().addCooldown(this, 2)`: the item is not used again by the same click.
+const COOLDOWN: i32 = 2;
+
+fn user(host: &dyn Host, player: PlayerRef, hand: Hand) -> ct::User {
+    ct::User {
+        sneaking: sneaking(host, Some(player)),
+        may_build: player.may_build(host).unwrap_or(false),
+        main_hand: hand == Hand::Main,
+    }
+}
+
+fn answer(does: ct::Use) -> InteractionResult {
+    if does.success() {
+        InteractionResult::Success
+    } else {
+        InteractionResult::Pass
+    }
+}
+
+/// What a click on `state` is on: `link` whether it can be bound, `block` Create's block there.
+fn target(host: &dyn Host, link: bool, block: Option<Block>, state: BlockState) -> ct::Target {
+    if link {
+        return ct::Target::Link;
+    }
+    if block == Some(Block::LecternController) {
+        return ct::Target::LecternController;
+    }
+    let empty = super::state_name_props(host, state).is_some_and(|(name, props)| {
+        name == "minecraft:lectern" && prop(&props, "has_book") == Some("false")
+    });
+    if empty {
+        ct::Target::Lectern
+    } else {
+        ct::Target::Other
+    }
+}
+
+/// `LinkedControllerItem.use` on the server: the frequency screen (`LinkedControllerMenu`), or
+/// the controller toggles on its holder's client.
+fn own_use(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    stack: &ItemStack,
+    does: ct::Use,
+) -> InteractionResult {
+    match does {
+        ct::Use::Menu if player.may_build(&*host).unwrap_or(false) => {
+            items::controller_screen::open(host, player, &controller_items(stack));
+        }
+        ct::Use::Toggle => {
+            send_client(host, player, ToClient::Toggle);
+            player.set_item_cooldown(host, ITEM, COOLDOWN);
+        }
+        _ => {}
+    }
+    answer(does)
+}
+
+/// `LecternControllerBlock.replaceLectern`: the lectern at `pos` takes the controller in `hand`
+/// (`stack.split(1)`; a creative player keeps theirs).
+fn put_on(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    stack: &ItemStack,
+    hand: Hand,
+) {
+    let Some((_, props)) = lv.name_props(pos) else {
+        return;
+    };
+    let facing = prop(&props, "facing").unwrap_or("north").to_owned();
+    let powered = prop(&props, "powered").unwrap_or("false").to_owned();
+    let Some(new) = super::state_with(
+        &*lv.host,
+        "create:lectern_controller",
+        &[
+            ("facing", facing.as_str()),
+            ("powered", powered.as_str()),
+            ("has_book", "true"),
+        ],
+    ) else {
+        return;
+    };
+    let items = controller_items(stack);
+    if !items::use_one(&mut *lv.host, player, hand) {
+        return;
+    }
+    let dim = lv.dim;
+    with_world(|w| {
+        w.dims[dim].lecterns.insert(
+            pos,
+            Lectern {
+                items,
+                ..Lectern::default()
+            },
+        )
+    });
+    lv.set_num(pos, new, update_all());
+    mark_pos_unsaved(dim, pos);
+    // `AllSoundEvents.CONTROLLER_PUT`: the book's.
+    book_sound(lv, pos, "minecraft:item.book.put");
+}
+
+/// `LecternControllerBlockEntity.swapControllers`: the hand takes the lectern's, the lectern the
+/// hand's.
+fn swap(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3], stack: &ItemStack, hand: Hand) {
+    let dim = lv.dim;
+    let old = with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items.clone())
+        .unwrap_or_default();
+    let Some(taken) = controller_stack(&*lv.host, &old) else {
+        return;
+    };
+    let new = controller_items(stack);
+    if !items::set_held(lv.host, player, hand, Some(taken)) {
+        return;
+    }
+    with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items = new);
+    mark_pos_unsaved(dim, pos);
+    book_sound(lv, pos, "minecraft:item.book.put");
 }
 
 fn book_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str) {
@@ -931,12 +1179,7 @@ fn player_tick(host: &mut dyn ServerHost, me: PlayerRef) {
                 let mut items = controller_items(&stack);
                 ct::bind(&mut items, button, &key);
                 set_controller_items(&mut stack, &items);
-                if !items::set_held(host, me, hand, Some(stack)) {
-                    continue;
-                }
-                let label = Text::literal(ct::KEYS[usize::from(button)]);
-                let line = Text::translate("create.linked_controller.key_bound", vec![label]);
-                let _ = me.action_bar(host, line);
+                let _ = items::set_held(host, me, hand, Some(stack));
             }
             ToServer::StopLectern(_) => {}
         }
@@ -958,69 +1201,36 @@ struct LecternPart;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for LecternPart {
-    /// A click on a lectern controller (`LecternControllerBlock.useItemOn`): sneaking with a
-    /// controller swaps it for the lectern's; sneaking otherwise takes the lectern's off
-    /// (`replaceWithLectern`); else a player in range uses it.
+    /// `LecternControllerBlock.useItemOn`: sneaking takes the controller off
+    /// (`replaceWithLectern`), else a player in range uses it. Out of range the lectern with a
+    /// book answers (`LecternBlock.useWithoutItem`), which opens nothing here: the click is
+    /// taken every time.
     fn use_item_on(
         &self,
-        host: crate::platform::HostSide<'_>,
+        host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let host = match host {
-            crate::platform::HostSide::Server(host) => host,
-            crate::platform::HostSide::Client(host) => {
-                let me = host.player(event.click.player)?;
-                // Whether a user already holds the lectern is not known here (`None`); the
-                // server's busy check stops a second start.
-                return block_use::lectern(
-                    sneaking(&*host, Some(me)),
-                    in_lectern_reach(&*host, me, event.click.pos)?,
-                )
-                .map(crate::glue::click_result);
-            }
-        };
-        let me = host.player(event.click.player)?;
-        let back = sneaking(&*host, Some(me));
-        let held = event.click.stack.cloned();
-        let hand = event.click.hand;
-        let pos = event.click.pos;
-        in_click_level(host, event.click, |lv| {
-            use_lectern(lv, me, pos, back, held, hand)
-        })?
+        if let HostSide::Server(host) = host {
+            let me = host.player(event.click.player)?;
+            let back = sneaking(&*host, Some(me));
+            let pos = event.click.pos;
+            in_click_level(host, event.click, |lv| {
+                if back {
+                    replace_with_lectern(lv, pos);
+                } else {
+                    start_using(lv, me, pos);
+                }
+            })?;
+        }
+        Some(InteractionResult::Success)
     }
 }
 
-fn use_lectern(
-    lv: &mut ServerLevel<'_>,
-    me: PlayerRef,
-    pos: [i32; 3],
-    back: bool,
-    held: Option<ItemStack>,
-    hand: Hand,
-) -> Option<InteractionResult> {
+/// `LecternControllerBlockEntity.tryStartUsing`.
+fn start_using(lv: &mut ServerLevel<'_>, me: PlayerRef, pos: [i32; 3]) {
     let dim = lv.dim;
     let now = lv.game_time();
-    let holding = is_controller(&*lv.host, held.as_ref());
-    if back && holding && me.may_build(&*lv.host).unwrap_or(false) {
-        // `swapControllers`: the hand takes the lectern's, the lectern the hand's.
-        let new = held.as_ref().map(controller_items).unwrap_or_default();
-        let old = with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items.clone())
-            .unwrap_or_default();
-        if let Some(stack) = controller_stack(&*lv.host, &old)
-            && !items::set_held(lv.host, me, hand, Some(stack))
-        {
-            return None;
-        }
-        with_world(|w| w.dims[dim].lecterns.entry(pos).or_default().items = new);
-        mark_pos_unsaved(dim, pos);
-        book_sound(lv, pos, "minecraft:item.book.put");
-        return Some(InteractionResult::Success);
-    }
-    if back {
-        replace_with_lectern(lv, pos);
-        return Some(InteractionResult::Success);
-    }
-    block_use::lectern(back, in_lectern_reach(&*lv.host, me, pos)?)?;
+    let near = in_lectern_reach(&*lv.host, me, pos);
     let uuid = me.uuid();
     let started = with_world(|w| {
         let busy = w.dims.iter().any(|d| {
@@ -1029,21 +1239,20 @@ fn use_lectern(
                 .any(|(p, l)| *p != pos && l.user == Some(uuid))
         });
         let l = w.dims[dim].lecterns.entry(pos).or_default();
-        l.try_start(uuid, busy, true, now)
+        l.try_start(uuid, busy, near, now)
     })
     .unwrap_or(false);
     if started {
         BUSY.set(true);
         send_client(lv.host, me, ToClient::LecternOn(pos));
     }
-    Some(InteractionResult::Success)
 }
 
 /// `LecternControllerBlockEntity.playerInRange` for `me` and the lectern at `pos`.
-fn in_lectern_reach(host: &dyn Host, me: PlayerRef, pos: [i32; 3]) -> Option<bool> {
-    let feet = me.entity().position(host)?;
-    let eyes = [feet[0], feet[1] + 1.62, feet[2]];
-    Some(ct::in_lectern_range(eyes, pos, interaction_range(host, me)))
+fn in_lectern_reach(host: &dyn Host, me: PlayerRef, pos: [i32; 3]) -> bool {
+    me.entity()
+        .eye_position(host)
+        .is_some_and(|eyes| ct::in_lectern_range(eyes, pos, interaction_range(host, me)))
 }
 
 /// `Attributes.BLOCK_INTERACTION_RANGE` of `player` (4.5, 5 in creative).
@@ -1163,12 +1372,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         let here = lv.players();
         for (pos, user) in users {
             let player = here.iter().copied().find(|p| p.uuid() == user);
-            let stays = player.is_some_and(|p| {
-                p.entity().position(&*lv.host).is_some_and(|f| {
-                    let range = interaction_range(&*lv.host, p);
-                    ct::in_lectern_range([f[0], f[1] + 1.62, f[2]], pos, range)
-                })
-            });
+            let stays = player.is_some_and(|p| in_lectern_reach(&*lv.host, p, pos));
             if !stays {
                 with_world(|w| w.dims[dim].lecterns.get_mut(&pos).map(|l| l.stop(now)));
                 if let Some(p) = lv.host.player(user) {
@@ -1269,5 +1473,77 @@ fn chunk_load(dim: usize, data: &Compound) {
                 },
             )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::interaction::TestClient;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::prelude::*;
+
+    const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+    const LECTERN: &str = "minecraft:lectern[facing=south,has_book=false,powered=false]";
+    const BOOKED: &str = "minecraft:lectern[facing=south,has_book=true,powered=false]";
+    const HELD: &str = "create:lectern_controller[facing=south,has_book=true,powered=false]";
+    const STONE: &str = "minecraft:stone";
+
+    /// The client's answer to a click on each block, standing and sneaking, with a hand.
+    #[test]
+    fn the_client_answers_a_click_as_the_server_will() {
+        isolated_assembly(
+            "glue::contraptions::controller::tests::the_client_answers_a_click_as_the_server_will",
+            || {
+                let (mut server, _) = TestServer::with_create(
+                    &[(LINK, 0), (LECTERN, 0), (BOOKED, 1), (HELD, 0)],
+                    &[ITEM],
+                );
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let stack = server.stack_of(ITEM, 1);
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: Some(stack.clone()),
+                    target: None,
+                };
+                let pos = [1, 64, 1];
+                let (taken, passed) = (InteractionResult::Success, InteractionResult::Pass);
+                for (block, sneaking, hand, want) in [
+                    (LINK, false, Hand::Main, taken),
+                    (LINK, false, Hand::Off, taken),
+                    (LECTERN, false, Hand::Main, taken),
+                    (BOOKED, false, Hand::Main, passed),
+                    (HELD, false, Hand::Main, passed),
+                    (HELD, true, Hand::Main, taken),
+                    (HELD, true, Hand::Off, taken),
+                    (STONE, false, Hand::Main, passed),
+                    (STONE, true, Hand::Main, taken),
+                    (LINK, true, Hand::Off, passed),
+                ] {
+                    client.server.place(pos, block);
+                    client.server.sneaking = sneaking;
+                    let click = crate::platform::__private::parts_installation::block_click(
+                        crate::platform::LogicalSide::Client,
+                        crate::platform::LevelDimension::Overworld,
+                        pos,
+                        crate::platform::BlockHit::new([1.5, 64.2, 1.5], [0, 1, 0], false),
+                        hand,
+                        Some(&stack),
+                        (1, 0),
+                    );
+                    let mut answer = None;
+                    crate::platform::dispatch_on_item_use_first(
+                        HostSide::Client(&mut client),
+                        &stack,
+                        &click,
+                        &mut answer,
+                    );
+                    assert_eq!(answer, Some(want), "{block} sneaking {sneaking} {hand:?}");
+                }
+            },
+        );
     }
 }

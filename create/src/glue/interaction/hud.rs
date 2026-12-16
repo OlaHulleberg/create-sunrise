@@ -113,6 +113,32 @@ fn number(v: f32) -> String {
     }
 }
 
+/// The box behind a tooltip's text at `[x, y, w, h]` (`TooltipRenderUtil`), in `background` and
+/// vanilla's border colours, all at `fade` of their alpha.
+pub(crate) fn tooltip_box(
+    draw: &mut dyn DrawContext,
+    [x, y, w, h]: [f32; 4],
+    background: u32,
+    fade: f32,
+) {
+    let alpha = |argb: u32| {
+        let a = ((argb >> 24) as f32 * fade).round() as u32;
+        (a << 24) | (argb & 0xFF_FFFF)
+    };
+    let background = alpha(background);
+    let (top, bottom) = (alpha(0x5050_00FF), alpha(0x5028_007F));
+    draw.fill([x - 3.0, y - 4.0, w + 6.0, 1.0], background);
+    draw.fill([x - 3.0, y + h + 3.0, w + 6.0, 1.0], background);
+    draw.fill([x - 3.0, y - 3.0, w + 6.0, h + 6.0], background);
+    draw.fill([x - 4.0, y - 3.0, 1.0, h + 6.0], background);
+    draw.fill([x + w + 3.0, y - 3.0, 1.0, h + 6.0], background);
+    // The sides' borders fade from the top colour to the bottom one.
+    draw.fill_gradient([x - 3.0, y - 2.0, 1.0, h + 4.0], top, bottom);
+    draw.fill_gradient([x + w + 2.0, y - 2.0, 1.0, h + 4.0], top, bottom);
+    draw.fill([x - 3.0, y - 3.0, w + 6.0, 1.0], top);
+    draw.fill([x - 3.0, y + h + 2.0, w + 6.0, 1.0], bottom);
+}
+
 /// `GoggleOverlayRenderer` for kinetic and addon blocks: with goggles worn
 /// (`GogglesItem.isWearingGoggles`), the block under the crosshair tells its stress
 /// (`KineticBlockEntity.addToGoggleTooltip`: impact × speed; `GeneratingKineticBlockEntity`:
@@ -164,22 +190,7 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
     // RemovedGuiUtils.drawHoveringText at the point given: the box 12 right and 12 up of it, in
     // vanilla's tooltip colours (the background at three quarters of its alpha).
     let (x, y) = (pos_x + 12.0, pos_y - 12.0);
-    let alpha = |argb: u32| {
-        let a = ((argb >> 24) as f32 * fade).round() as u32;
-        (a << 24) | (argb & 0xFF_FFFF)
-    };
-    let background = alpha(0xB410_0010);
-    let (top, bottom) = (alpha(0x5050_00FF), alpha(0x5028_007F));
-    draw.fill([x - 3.0, y - 4.0, w + 6.0, 1.0], background);
-    draw.fill([x - 3.0, y + h + 3.0, w + 6.0, 1.0], background);
-    draw.fill([x - 3.0, y - 3.0, w + 6.0, h + 6.0], background);
-    draw.fill([x - 4.0, y - 3.0, 1.0, h + 6.0], background);
-    draw.fill([x + w + 3.0, y - 3.0, 1.0, h + 6.0], background);
-    // The sides' borders fade from the top colour to the bottom one.
-    draw.fill_gradient([x - 3.0, y - 2.0, 1.0, h + 4.0], top, bottom);
-    draw.fill_gradient([x + w + 2.0, y - 2.0, 1.0, h + 4.0], top, bottom);
-    draw.fill([x - 3.0, y - 3.0, w + 6.0, 1.0], top);
-    draw.fill([x - 3.0, y + h + 2.0, w + 6.0, 1.0], bottom);
+    tooltip_box(draw, [x, y, w, h], 0xB410_0010, fade);
     // The goggles over the box's corner (z 450 over the tooltip's 400).
     if let Some(goggles) = items::key(Item::Goggles) {
         draw.item(goggles, [pos_x + 10.0, pos_y - 16.0], 16.0);
@@ -815,7 +826,7 @@ impl BoxFrame {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::api::goggles::{
         TooltipQuery, add_is_wearing_predicate, add_wearing_item, for_goggles,
@@ -831,17 +842,24 @@ mod tests {
         Identifier, ItemKey, ItemStack, ItemStackView, LevelRef, LivingRef, PlayerRef, Tag, Text,
     };
 
-    struct TestClient {
-        server: TestServer,
-        player: PlayerRef,
-        head: Option<ItemStack>,
-        main_hand: Option<ItemStack>,
-        target: Option<CrosshairTarget>,
+    pub(in crate::glue) struct TestClient {
+        pub(in crate::glue) server: TestServer,
+        pub(in crate::glue) player: PlayerRef,
+        pub(in crate::glue) head: Option<ItemStack>,
+        pub(in crate::glue) main_hand: Option<ItemStack>,
+        pub(in crate::glue) target: Option<CrosshairTarget>,
     }
 
     crate::platform::__mod_api_impl_host_areas!(
         TestClient,
-        except(block_entities, block_states, config, entities, living)
+        except(
+            block_entities,
+            block_states,
+            config,
+            entities,
+            living,
+            players
+        )
     );
     crate::platform::__mod_api_impl_client_host_areas!(TestClient, except(client_view, menus));
     crate::platform::__mod_api_impl_backend_areas!(
@@ -864,6 +882,11 @@ mod tests {
     }
     impl crate::platform::Backend for TestClient {}
     impl ClientHost for TestClient {}
+    impl PlayersHost for TestClient {
+        fn player(&self, uuid: u128) -> Option<PlayerRef> {
+            PlayersHost::player(&self.server, uuid)
+        }
+    }
     impl ConfigHost for TestClient {
         fn dimension(&self) -> &'static str {
             "minecraft:overworld"

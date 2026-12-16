@@ -122,6 +122,14 @@
     },
     {
       "type": "minecraft:single",
+      "resource": "create:item/linked_controller"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "create:item/linked_controller_powered"
+    },
+    {
+      "type": "minecraft:single",
       "resource": "create:block/andesite_casing_connected"
     },
     {

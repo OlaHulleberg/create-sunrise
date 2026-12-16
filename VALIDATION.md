@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Linked Controller: binding a button, and its other clicks (branch `fix/controller-bind`, #1082), in game on Dev `814d486`
+
+A trace of one click on a link showed the cause, the same in single player and on a server: the client's
+`on_item_use_first` answered nothing, so the client used the item as well, and the server's `use_item` sent `Toggle` right
+after `BindMode`. It has been so since the controller came to the mod API (`b95eb5ff`). Both sides now ask one
+rule (`create_engine::controller::use_first`). The prompt and the link's outline had never been drawn.
+
+Played by a survival player with real clicks and keys, in single player and on a dedicated server with one joined client;
+33 checks pass in both. The same script on main before the fix failed ten of its then 32.
+
+| Case | Before | After |
+|---|---|---|
+| Click a link, press `W`, `S`, `A`, `D`, Space, Shift in turn; each then drives a lamp through a receiver | Nothing bound, no prompt | All six bound and driving; prompt, red outline and "Frequency bound to W" |
+| The player while the bound key is held | Walks | Stays, and walks at the next press |
+| Controller in the off hand, or in the main hand with dirt in the other | Not bound; the dirt tuned the link | Bound, the link keeps its frequency |
+| Adventure player on a link's slot | Turned on, the slot cleared | Turned on, the slot kept |
+| Escape, or a second click, in bind mode | Nothing to leave | Leaves it |
+| Click on a lever | The lever flips | It flips and the controller turns on |
+| Lectern in use: another click | Nothing | Leaves it |
+| Lectern controller clicked from too far with a controller in hand | The one in hand turned on | Nothing |
+| Sneaking with a controller on a lectern controller | Opened the frequency screen | They change places |
+| A lectern controller in use | Drawn with the missing texture | Drawn as the powered controller |
+| Frequency screen when sneaking (air, link), none from the off hand; on and off by a click on stone; putting on and taking off a powered lectern; creative keeps the controller; escape leaves the lectern | Worked | The same |
+
+An empty main hand clicking a link's slot still clears it with the controller in the off hand, as `LinkHandler` does.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1029 + 3 glue tests). New: the client's answer to a click on each block, standing and sneaking; with the old answer of none it fails |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1728 + 1) |
+| `tools/create-data/` | fmt, clippy, `test --locked`, `registry --check` | Pass (74 tests) |
+
+Still differs: the held controller is drawn the same switched on as off (`LinkedControllerItemRenderer`'s powered model,
+raised hand, sinking buttons and bind mode's pulse).
+Not tried: several clients at one lectern, rebound movement keys, a link on a moving structure, and hearing the sounds.
+
 ## What a server can do to a client (branch `fix/client-limits`, #1071), in game on Dev `814d486`
 
 2026-12-16. "Hostile server" is a dedicated server built for this run only, which sends the messages named; the same one

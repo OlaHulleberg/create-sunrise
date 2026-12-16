@@ -26,6 +26,9 @@ pub(crate) mod value_text;
 pub(crate) mod values;
 
 pub(crate) use board::is_open as board_open;
+#[cfg(test)]
+pub(in crate::glue) use hud::tests::TestClient;
+pub(crate) use hud::tooltip_box;
 
 use super::subsystem::Subsystem;
 use crate::glue::subsystem::CommandCall;

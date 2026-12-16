@@ -74,6 +74,16 @@ fn description_key(host: &dyn ClientHost, item: crate::platform::ItemKey) -> Opt
 /// underscore takes no width), each starting with `indent` spaces; every underscore toggles
 /// between the primary and the highlight colour, across lines too.
 fn cut(host: &dyn ClientHost, s: &str, indent: usize) -> Vec<(Text, u32)> {
+    cut_colored(host, s, indent, [PRIMARY, HIGHLIGHT])
+}
+
+/// [`cut`] in a palette's primary and highlight colours.
+pub(crate) fn cut_colored(
+    host: &dyn ClientHost,
+    s: &str,
+    indent: usize,
+    [primary, highlight]: [&str; 2],
+) -> Vec<(Text, u32)> {
     let width = |w: &str| host.text_width(&Text::literal(w.replace('_', "")));
     // `BreakIterator.getLineInstance`: a break after each run of spaces and after a hyphen.
     let mut words: Vec<String> = Vec::new();
@@ -113,9 +123,9 @@ fn cut(host: &dyn ClientHost, s: &str, indent: usize) -> Vec<(Text, u32)> {
     lines
         .into_iter()
         .map(|l| {
-            let mut parts = vec![styled(" ".repeat(indent), PRIMARY)];
+            let mut parts = vec![styled(" ".repeat(indent), primary)];
             for part in l.split('_') {
-                parts.push(styled(part, if highlighted { HIGHLIGHT } else { PRIMARY }));
+                parts.push(styled(part, if highlighted { highlight } else { primary }));
                 highlighted = !highlighted;
             }
             highlighted = !highlighted;
