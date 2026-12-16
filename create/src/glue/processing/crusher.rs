@@ -3,7 +3,7 @@
 
 use super::{recipes, stacks};
 use crate::glue::kinetics::dir_name;
-use crate::glue::logistics::{insert_into_from, random_angle, upright};
+use crate::glue::logistics::{insert_into_from, items, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::owned::{LevelLists as _, OwnedStack as _};
 use crate::glue::server::{ServerLevel, update_all};
@@ -331,16 +331,18 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                         let Some(stack) = stacks::stack(&*lv.host, &item, u32::from(count)) else {
                             continue;
                         };
-                        if let Ok(Some(entity)) = lv.level.spawn_item_with_motion(
-                            &mut *lv.host,
-                            at[0],
-                            at[1],
-                            at[2],
-                            stack,
-                            v,
-                            0,
-                        ) {
-                            bypass(&mut *lv.host, entity.id(), pos);
+                        for stack in items::full_stacks(&*lv.host, &stack) {
+                            if let Ok(Some(entity)) = lv.level.spawn_item_with_motion(
+                                &mut *lv.host,
+                                at[0],
+                                at[1],
+                                at[2],
+                                stack,
+                                v,
+                                0,
+                            ) {
+                                bypass(&mut *lv.host, entity.id(), pos);
+                            }
                         }
                     }
                 }

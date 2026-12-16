@@ -2197,6 +2197,7 @@ impl CreateWorld {
 
     #[cfg(test)]
     pub(crate) fn block_changed(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
+        self.chain_shapes_due(dim, pos, old, new);
         self.apply_block_change(dim, pos, old, new, false);
     }
 
@@ -2248,9 +2249,6 @@ impl CreateWorld {
             .and_then(|_| self.speed(dim, pos))
             .unwrap_or(0.0);
         self.register_block_entity(dim, pos, old, new);
-        if !skip_shape_updates {
-            self.chain_shapes_due(dim, pos, old, new);
-        }
         let affects_fluid = [old, new].into_iter().any(|state| {
             self.table
                 .get(state)
@@ -4124,11 +4122,11 @@ impl CreateWorld {
         );
     }
 
-    /// The chain-drive shape updates a block change is due: a drive placed takes its placement
-    /// shape (`ChainDriveBlock.getStateForPlacement`), then the drives beside the change are
-    /// told (`Level.setBlock` → `updateNeighbourShapes` → `updateShape`).
-    #[inline]
-    fn chain_shapes_due(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
+    /// The chain-drive shape updates of a block change about to be applied: a drive placed takes
+    /// its placement shape (`ChainDriveBlock.getStateForPlacement`), then the drives beside the
+    /// change are told (`Level.setBlock` → `updateNeighbourShapes` → `updateShape`). For a host
+    /// without the game's level, which asks the drives itself as it makes the change.
+    pub fn chain_shapes_due(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
         if old == new || self.dims[dim].states.get(&pos) == Some(&new) {
             return;
         }
@@ -4155,14 +4153,7 @@ impl CreateWorld {
         if let Some(&state) = self.dims[dim].states.get(&pos)
             && let Some((block, info)) = self.table.get(state)
         {
-            if !is_chain_drive(block) {
-                return None;
-            }
-            return Some(crate::chain::Drive {
-                axis: info.axis?,
-                part: info.chain.unwrap_or_default(),
-                along_first: info.along_first,
-            });
+            return crate::chain::Drive::of(block, info);
         }
         let part = self.dims[dim].kinetics.part(pos)?;
         let chain = part.chain?;
@@ -4183,11 +4174,9 @@ impl CreateWorld {
             .is_some_and(|(b, _)| is_chain_drive(b))
     }
 
-    /// The chain drives whose shape updates are due (placed, or beside a change) changed by
-    /// them as Create changes them inside the block change (`ChainDriveBlock.updateShape`, each
-    /// change telling its neighbours in turn): those whose `part` or `axis_along_first` must
-    /// change, with what they become. Hosts drain this in a tick's inputs and immediately after
-    /// a kinetic break, before publishing the completed tick.
+    /// The chain drives whose shape updates are due changed by them as Create changes them inside
+    /// the block change (`ChainDriveBlock.updateShape`, each change telling its neighbours in
+    /// turn): those whose `part` or `axis_along_first` must change, with what they become.
     pub fn take_chain_shapes(&mut self, dim: usize) -> Vec<([i32; 3], crate::chain::Drive)> {
         if self.dims[dim].chain_shapes.is_empty() {
             return Vec::new();
@@ -5403,21 +5392,26 @@ impl CreateWorld {
         Some(out)
     }
 
-    /// Remove and publish a live belt item only if it still matches the caller's snapshot.
+    /// Take `count` of a live belt item and publish it, only if it still matches the caller's
+    /// snapshot.
     pub fn take_belt_item_at(
         &mut self,
         dim: usize,
         controller: [i32; 3],
         index: usize,
         expected: &crate::belt::Item,
+        count: u8,
     ) -> bool {
         let Some(b) = self.dims[dim].belts.get_mut(&controller) else {
             return false;
         };
-        if b.items.items.get(index) != Some(expected) {
+        let Some(item) = b.items.items.get_mut(index).filter(|i| *i == expected) else {
             return false;
+        };
+        item.count = item.count.saturating_sub(count);
+        if item.count == 0 {
+            b.items.items.remove(index);
         }
-        b.items.items.remove(index);
         self.belt_mutated(dim, controller);
         true
     }
@@ -9512,11 +9506,20 @@ mod tests {
             count: 2,
             ..item.clone()
         };
-        assert!(!w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &wrong));
+        assert!(!w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &wrong, 2));
         assert!(w.dims[0].belt_changes.is_empty());
         assert!(w.take_belt_saved_changes(0).is_empty());
 
-        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item));
+        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item, 1));
+        let item = crate::belt::Item { count: 2, ..item };
+        assert_eq!(
+            w.dims[0].belts[&SPLIT_CONTROLLER].items.items,
+            std::slice::from_ref(&item)
+        );
+        assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
+        w.dims[0].belt_changes.clear();
+
+        assert!(w.take_belt_item_at(0, SPLIT_CONTROLLER, 0, &item, 2));
         assert_eq!(w.dims[0].belt_changes, [SPLIT_CONTROLLER]);
         assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
         let saved = w.column_belts(0, 0, 0);

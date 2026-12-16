@@ -881,17 +881,19 @@ impl ServerLevel<'_> {
     }
 
     /// An item entity at `at` with `motion` (`new ItemEntity(..)`, `setDeltaMovement`), picked
-    /// up after `delay` ticks.
+    /// up after `delay` ticks; more than a full stack as several.
     pub fn drop_stack(&mut self, at: [f64; 3], motion: [f64; 3], stack: ItemStack, delay: u32) {
-        let _ = self.level.spawn_item_with_motion(
-            &mut *self.host,
-            at[0],
-            at[1],
-            at[2],
-            stack,
-            motion,
-            delay as i32,
-        );
+        for stack in crate::glue::logistics::items::full_stacks(&*self.host, &stack) {
+            let _ = self.level.spawn_item_with_motion(
+                &mut *self.host,
+                at[0],
+                at[1],
+                at[2],
+                stack,
+                motion,
+                delay as i32,
+            );
+        }
     }
 
     /// `world.random.nextFloat()`.
@@ -1374,13 +1376,13 @@ fn remove_cells(
                 lv.update_signal_neighbors(p);
             }
         }
-        crate::glue::fluids::pipes::cells_taken_under_tanks(
-            lv,
-            cells
-                .iter()
-                .map(|&(p, _)| p)
-                .filter(|p| !refused.contains(p)),
-        );
+        let taken: Vec<[i32; 3]> = cells
+            .iter()
+            .map(|&(p, _)| p)
+            .filter(|p| !refused.contains(p))
+            .collect();
+        crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
+        crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
     }
     refused
 }

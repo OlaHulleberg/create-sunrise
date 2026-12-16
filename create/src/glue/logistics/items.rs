@@ -286,6 +286,38 @@ pub fn with_count(stack: &ItemStack, count: u32) -> Option<ItemStack> {
     Some(s)
 }
 
+/// `stack` in pieces of at most `most` (the whole stack when it fits).
+pub fn pieces(stack: &ItemStack, most: u32) -> Vec<ItemStack> {
+    let mut out = Vec::new();
+    let mut left = stack.count();
+    while left > 0 {
+        let n = left.min(most.max(1));
+        match with_count(stack, n) {
+            Some(piece) => out.push(piece),
+            None => break,
+        }
+        left -= n;
+    }
+    out
+}
+
+/// `stack` as the game takes it: in pieces of at most its stack size (its own
+/// `max_stack_size`, else its item's). Java's belts and item entities hold any count; the game
+/// refuses a larger stack (`StackWriteError::CountExceeded`).
+pub fn full_stacks(host: &dyn Host, stack: &ItemStack) -> Vec<ItemStack> {
+    let own = match stack
+        .components()
+        .and_then(|c| c.as_nbt().get(&"minecraft:max_stack_size".into()))
+    {
+        Some(crate::platform::Tag::Int(n)) => u32::try_from(*n).ok(),
+        _ => None,
+    };
+    let most = own
+        .or_else(|| host.max_stack_size(stack.item()))
+        .unwrap_or(64);
+    pieces(stack, most)
+}
+
 /// The `ITEMS` handler of the block at `pos` reached through `side`.
 pub fn items_at(lv: &mut ServerLevel<'_>, pos: [i32; 3], side: Option<Direction>) -> Option<Items> {
     lv.level.capability(&mut *lv.host, &ITEMS, pos, side)
@@ -460,15 +492,7 @@ pub fn drop_stack(
     stack: ItemStack,
     pickup_delay: u32,
 ) {
-    let _ = lv.level.spawn_item_with_motion(
-        &mut *lv.host,
-        at[0],
-        at[1],
-        at[2],
-        stack,
-        motion,
-        pickup_delay as i32,
-    );
+    lv.drop_stack(at, motion, stack, pickup_delay);
 }
 
 /// The same for `count` of item `id`.
@@ -501,6 +525,6 @@ pub fn items_in(lv: &ServerLevel<'_>, min: [f64; 3], max: [f64; 3]) -> Vec<Entit
 /// drops at them).
 pub fn give(host: &mut dyn ServerHost, player: u128, stack: ItemStack) {
     if let Some(p) = crate::glue::player_of(host, player) {
-        let _ = p.give_stack(host, stack);
+        crate::glue::items::give_back(host, p, stack);
     }
 }

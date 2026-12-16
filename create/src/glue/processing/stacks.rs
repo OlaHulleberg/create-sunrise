@@ -261,15 +261,7 @@ impl ServerLevel<'_> {
 
     /// An item entity of `stack` at `at` moving at `motion` (`summon minecraft:item`).
     pub fn spawn_stack(&mut self, at: [f64; 3], stack: ItemStack, motion: [f64; 3]) {
-        let _ = self.level.spawn_item_with_motion(
-            &mut *self.host,
-            at[0],
-            at[1],
-            at[2],
-            stack,
-            motion,
-            0,
-        );
+        self.drop_stack(at, motion, stack, 0);
     }
 
     /// An item entity of `count` of `item` at `at`, still.

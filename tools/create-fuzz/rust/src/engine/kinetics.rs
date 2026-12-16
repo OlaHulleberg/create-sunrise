@@ -67,7 +67,6 @@ impl Run {
         for h in self.handles.values_mut() {
             h.remaining = h.remaining.saturating_sub(1);
         }
-        self.apply_chain_shapes();
         for (p, running) in self.w.take_sequencer_checks(0) {
             let powered = self.signal(p) > 0;
             self.w.sequencer_redstone(0, p, powered, running);
@@ -106,18 +105,23 @@ impl Run {
         self.publish_after_effects(events);
     }
 
-    /// Glue applies neighbour shapes in Inputs and immediately after each kinetic break.
+    /// The shapes chain drives take inside a block change (`ChainDriveBlock.updateShape`), which
+    /// the game asks of the glue's `chain_drives`.
     pub(super) fn apply_chain_shapes(&mut self) {
+        if self.shaping {
+            return;
+        }
+        self.shaping = true;
         for (p, drive) in self.w.take_chain_shapes(0) {
             let next = with_prop(
                 &self.name(self.at(p)),
                 "axis_along_first",
                 if drive.along_first { "true" } else { "false" },
             );
-            self.set(p, self.id(&next));
-            let next = with_prop(&self.name(self.at(p)), "part", drive.part.name());
+            let next = with_prop(&next, "part", drive.part.name());
             self.set(p, self.id(&next));
         }
+        self.shaping = false;
     }
 
     /// The glue's `refresh_sequencer_signals`: each gearshift's `hasNeighborSignal`.
