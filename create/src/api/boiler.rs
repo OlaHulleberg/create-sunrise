@@ -15,6 +15,13 @@ pub const NO_HEAT: f32 = steam::NO_HEAT as f32;
 /// counted only while no block under the boiler gives a positive heat.
 pub const PASSIVE_HEAT: f32 = steam::PASSIVE_HEAT as f32;
 
+/// `BoilerHeater.findHeat`: the current heat of one block, without needing a boiler.
+/// Returns the heater's own value before aggregation, or [`NO_HEAT`] for an unavailable
+/// block, a block without a heater, or a recursive query for the same position.
+pub fn find_heat(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> f32 {
+    crate::glue::fluids::heaters::find_heat(host, level, pos)
+}
+
 /// What a boiler heater is asked from: the block under the boiler, its position and its state
 /// (`BoilerHeater.getHeat(Level, BlockPos, BlockState)`).
 #[non_exhaustive]
