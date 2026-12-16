@@ -168,6 +168,16 @@ impl Subsystem for Detectors {
 }
 
 impl Subsystem for Redstone {
+    fn draw_carried(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        _block: create_engine::Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        client::RedstoneEntity.submit(host, event);
+        false
+    }
+
     /// A brass diode's count, for its indicator (`ticks::DIODE_SHOWN`).
     fn synced_keys(&self) -> &'static [&'static str] {
         &[ticks::DIODE_SHOWN]

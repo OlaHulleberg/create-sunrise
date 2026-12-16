@@ -125,8 +125,9 @@ impl Subsystem for Display {
         host: &dyn ClientHost,
         block: Block,
         event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
         client::draw_carried(host, block, event);
+        false
     }
 
     fn carry_in(

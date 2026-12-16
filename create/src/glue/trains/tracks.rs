@@ -2353,32 +2353,10 @@ impl BlockEntityPart for TrackEntity {
         if block == states::key(Block::TrackSignal) {
             super::station_draw::draw_mark(host, event.draw, nbt);
         }
-        if let Some(Tag::Byte(light)) = nbt.get(&LIGHT.into()) {
-            // `SignalRenderer`: Create's `indicator_on` partial, full bright, while red (and an
-            // invalid signal's blink, the first 3 ticks of every 40); `indicator_off` else.
-            let light = *light as u8;
-            let blink = light == create_engine::trains::LIGHT_BLINK;
-            let on = light == create_engine::trains::LIGHT_RED
-                || (blink && event.draw.animation_time().rem_euclid(40.0) < 3.0);
-            let name = if on {
-                "part_signal_indicator_on"
-            } else {
-                "part_signal_indicator_off"
-            };
-            if let Some(b) = partial_state(host, name, "up") {
-                let lit = event.draw.light();
-                if on {
-                    event.draw.set_light(0x00F0_00F0);
-                }
-                event.draw.block(b);
-                event.draw.set_light(lit);
-            }
-            if !blink {
-                event.draw.keep();
-            }
+        if draw_light(host, event) {
             return;
         }
-        let curves = saved::curves_of(nbt.get(&CURVES.into()));
+        let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));
         if curves.is_empty() {
             return;
         }
@@ -2427,6 +2405,36 @@ impl BlockEntityPart for TrackEntity {
         }
         event.draw.keep();
     }
+}
+
+/// `SignalRenderer`'s light, as the signal last showed it. Whether it has one.
+pub(super) fn draw_light(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) -> bool {
+    if let Some(Tag::Byte(light)) = event.entity.nbt().get(&LIGHT.into()) {
+        // `SignalRenderer`: Create's `indicator_on` partial, full bright, while red (and an
+        // invalid signal's blink, the first 3 ticks of every 40); `indicator_off` else.
+        let light = *light as u8;
+        let blink = light == create_engine::trains::LIGHT_BLINK;
+        let on = light == create_engine::trains::LIGHT_RED
+            || (blink && event.draw.animation_time().rem_euclid(40.0) < 3.0);
+        let name = if on {
+            "part_signal_indicator_on"
+        } else {
+            "part_signal_indicator_off"
+        };
+        if let Some(b) = partial_state(host, name, "up") {
+            let lit = event.draw.light();
+            if on {
+                event.draw.set_light(0x00F0_00F0);
+            }
+            event.draw.block(b);
+            event.draw.set_light(lit);
+        }
+        if !blink {
+            event.draw.keep();
+        }
+        return true;
+    }
+    false
 }
 
 /// The state of partial model `name` facing `facing`.

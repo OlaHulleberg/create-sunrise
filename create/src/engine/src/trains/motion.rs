@@ -112,6 +112,8 @@ pub struct Motion {
     pub blocks: Option<Vec<CarBlocks>>,
     /// Empty without `blocks`.
     pub spacing: Vec<i32>,
+    /// `CarriageContraptionEntity.hasSchedule`.
+    pub scheduled: bool,
 }
 
 const HEADINGS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
@@ -173,7 +175,8 @@ impl Motion {
         self
     }
 
-    /// The message: id, tick, heading, carriage and bogey counts, whether blocks follow; each
+    /// The message: id, tick, heading, carriage and bogey counts, whether blocks follow (and 2
+    /// more when it has a schedule); each
     /// carriage's presence byte, then (when present) its pose and the range that shows; each
     /// bogey's byte (0 not here, 1 small, 2 large, 2 more when hidden), then (when here) its pose;
     /// then each carriage's first bogey and whether it has a second; then each carriage's block
@@ -193,7 +196,7 @@ impl Motion {
         );
         out.push(self.cars.len().min(255) as u8);
         out.push(self.bogeys.len().min(255) as u8);
-        out.push(u8::from(self.blocks.is_some()));
+        out.push(u8::from(self.blocks.is_some()) + 2 * u8::from(self.scheduled));
         for c in self.cars.iter().take(255) {
             out.push(u8::from(c.is_some()));
             if let Some(c) = c {
@@ -249,7 +252,9 @@ impl Motion {
         }
         let tick = word(4).map_or(0, u32::from_le_bytes);
         let heading = HEADINGS[usize::from(d[8]).min(3)];
-        let (n_cars, n_bogeys, with_blocks) = (usize::from(d[9]), usize::from(d[10]), d[11] != 0);
+        let (n_cars, n_bogeys, with_blocks) =
+            (usize::from(d[9]), usize::from(d[10]), d[11] & 1 != 0);
+        let scheduled = d[11] & 2 != 0;
         let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
@@ -331,6 +336,7 @@ impl Motion {
             shapes,
             blocks,
             spacing,
+            scheduled,
         })
     }
 }
@@ -430,6 +436,7 @@ impl TrainOnTrack {
             } else {
                 Vec::new()
             },
+            scheduled: self.schedule.is_some(),
         }
     }
 
@@ -516,11 +523,13 @@ mod tests {
             shapes: vec![(0, true), (2, false), (2, true)],
             blocks: None,
             spacing: Vec::new(),
+            scheduled: true,
         };
         assert_eq!(Motion::decode(&motion.encode()), Ok(motion.clone()));
         let whole = Motion {
             blocks: Some(vec![vec![([0, 1, 2], 7)], vec![], vec![([0; 3], 9)]]),
             spacing: vec![3, 5],
+            scheduled: false,
             ..motion.clone()
         };
         assert_eq!(Motion::decode(&whole.encode()), Ok(whole.clone()));

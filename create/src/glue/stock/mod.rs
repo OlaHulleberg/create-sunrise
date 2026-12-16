@@ -560,6 +560,22 @@ fn link_power(lv: &ServerLevel<'_>, pos: [i32; 3]) -> i32 {
 pub struct Stock;
 
 impl Subsystem for Stock {
+    /// A table cloth's corners, tag and goods (`TableClothRenderer`) and a factory gauge's panels.
+    fn draw_carried(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        if shop::is_cloth(block) {
+            crate::glue::decor::cloth::ClothDraw.submit(host, event);
+            shop::ClothEntity.submit(host, event);
+        } else if block == Block::FactoryGauge {
+            gauge_client::GaugeDraw.submit(host, event);
+        }
+        false
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         for b in [
             Block::StockLink,

@@ -198,7 +198,10 @@ pub(super) fn panel(host: &dyn ClientHost, pp: PanelPos) -> Option<Shown> {
 
 /// The face and facing of the gauge at `pos` on this client.
 pub(super) fn orientation(host: &dyn ClientHost, pos: [i32; 3]) -> Option<(Face, Dir)> {
-    let state = host.level(host.dimension())?.block_state(host, pos)?;
+    oriented(host, host.level(host.dimension())?.block_state(host, pos)?)
+}
+
+fn oriented(host: &dyn ClientHost, state: crate::platform::BlockState) -> Option<(Face, Dir)> {
     let (block, info) = super::super::client_state(host, state)?;
     (block == Block::FactoryGauge).then_some(())?;
     Some((info.face?, info.facing?))
@@ -902,14 +905,24 @@ impl BlockEntityPart for GaugeDraw {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl GaugeDraw {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         if event.block != "create:factory_gauge" {
             return;
         }
         let pos = event.pos;
-        let Some((face, facing)) = orientation(host, pos) else {
+        let Some((face, facing)) = oriented(host, event.state) else {
             return;
         };
+        let riding = event.riding.is_some();
         let shown = shown_of(host, event.entity.nbt());
         let draw = &mut *event.draw;
         let t = draw.partial();
@@ -929,7 +942,10 @@ impl BlockEntityPart for GaugeDraw {
             draw.translate([sx as f32 * 0.5, 0.0, sy as f32 * 0.5]);
             draw_model(draw, host, file);
             draw.pop();
-            let g = glow(pp, p, t);
+            let g = match (riding, p.powered || p.satisfied) {
+                (false, _) => glow(pp, p, t),
+                (true, lit) => f32::from(lit),
+            };
             // `renderBulb`.
             if p.count > 0 {
                 let red = p.powered || p.status().missing_address;
@@ -941,17 +957,18 @@ impl BlockEntityPart for GaugeDraw {
                 draw.set_light(light);
                 draw.pop();
             }
-            for input in &p.inputs {
+            // Where its paths led is the world's, not its structure's.
+            for input in p.inputs.iter().filter(|_| !riding) {
                 draw_path(draw, host, face, facing, pp, p, input, g);
             }
-            for link in &p.links {
+            for link in p.links.iter().filter(|_| !riding) {
                 draw_link_path(draw, host, face, facing, pp, p, link);
             }
             if let Some(f) = &p.filter {
                 draw_item(draw, host, face, facing, p.slot, f);
             }
         }
-        if !animated(pos, event.entity.nbt(), host) {
+        if riding || !animated(pos, event.entity.nbt(), host) {
             draw.keep();
         }
     }

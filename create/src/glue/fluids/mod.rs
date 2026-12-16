@@ -60,7 +60,7 @@ pub(crate) mod pipes;
 mod place;
 pub(crate) mod plumbing;
 mod reach;
-mod rims;
+pub(crate) mod rims;
 mod saved;
 mod spouted;
 
@@ -208,13 +208,29 @@ impl Subsystem for Fluids {
         engine::render_jets(event);
     }
 
+    fn forget_carried(&self, positions: &[[i32; 3]]) {
+        client::forget_drawn(positions);
+    }
+
     fn draw_carried(
         &self,
         host: &dyn crate::platform::ClientHost,
         block: create_engine::Block,
         event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        client::draw_carried(host, block, event)
+    }
+
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[plumbing::WHISTLE]
+    }
+
+    fn carry_begin(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        positions: &std::collections::HashSet<[i32; 3]>,
     ) {
-        client::draw_carried(host, block, event);
+        rims::carry_begin(lv, positions);
     }
 
     fn models_baked(&self, host: &mut dyn crate::platform::ClientHost) {

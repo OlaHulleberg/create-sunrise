@@ -115,6 +115,20 @@ pub fn generated_of(data: &Compound) -> Option<f32> {
 pub struct Sources;
 
 impl Subsystem for Sources {
+    fn draw_carried(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        block: Block,
+        event: &mut crate::glue::Submit<'_>,
+    ) -> bool {
+        if block == Block::HandCrank || create_engine::dye::is_valve_handle(block) {
+            handles::Handles.submit(host, event);
+        } else if matches!(block, Block::WaterWheel | Block::LargeWaterWheel) {
+            waterwheels::Drawn.submit(host, event);
+        }
+        false
+    }
+
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         waterwheels::register(r);
         handles::register(r);

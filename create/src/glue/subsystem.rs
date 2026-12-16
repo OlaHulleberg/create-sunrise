@@ -269,14 +269,25 @@ pub trait Subsystem: Sync {
     /// tags): `event.entity.nbt` is the block entity's data as the structure took it (its synced
     /// keys, its stacks under `Items`, and what [`carry_out`](Self::carry_out) wrote under
     /// `Carried`); `event.pos` keys nothing in the world (it stands for the block in the
-    /// subsystem's own client tables), and `keep` is the structure's to call.
+    /// subsystem's own client tables), and `keep` is the structure's to call. Whether what it
+    /// drew is still moving, and so is drawn again.
     fn draw_carried(
         &self,
         _host: &dyn ClientHost,
         _block: create_engine::Block,
         _event: &mut crate::glue::Submit<'_>,
-    ) {
+    ) -> bool {
+        false
     }
+
+    /// The synced keys that tell of a movement under way (a bell ringing, a flap swinging): a
+    /// riding block entity doesn't tick, so it is drawn without them.
+    fn passing_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The blocks [`draw_carried`](Self::draw_carried) drew at `positions` are no longer drawn.
+    fn forget_carried(&self, _positions: &[[i32; 3]]) {}
 
     /// The block [`carry_out`](Self::carry_out) took goes back at `pos`, turned by `turn`
     /// (`addBlocksToWorld` loads the NBT into the block entity placed there, and

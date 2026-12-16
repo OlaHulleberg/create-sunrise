@@ -5,9 +5,8 @@
 //! station's block entity data (`DoorControl`, Create's key), set from its screen. Doors are
 //! looked at every 4 ticks, not every tick as Create's movement behaviour does.
 //!
-//! A carriage's blocks are drawn as the blocks they are (`structure_renderer`), so an open door is
-//! shown as Create's door once its panels are hidden (`open`, not `visible`), not sliding aside on
-//! the way; a door that changed has its carriage's blocks sent again.
+//! A door that changed has its carriage's blocks sent again, and its panel slides on the clients
+//! (`decor::doors`).
 
 use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;

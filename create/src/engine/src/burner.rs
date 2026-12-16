@@ -169,9 +169,81 @@ pub fn head(h: Heat) -> &'static str {
     }
 }
 
+/// `AngleHelper.getShortestAngleDiff`.
+pub fn shortest_angle(from: f32, to: f32) -> f32 {
+    let d = (to - from).rem_euclid(360.0);
+    if d > 180.0 { d - 360.0 } else { d }
+}
+
+/// `BlazeBurnerMovementBehaviour`'s `headAngle`: the head of a burner riding a structure, in the
+/// structure's own frame (degrees), this tick's and the last's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RidingHead {
+    pub angle: f32,
+    pub last: f32,
+}
+
+impl RidingHead {
+    /// `startWithValue`.
+    pub fn new(angle: f32) -> RidingHead {
+        RidingHead { angle, last: angle }
+    }
+
+    /// `tick`: half the way to `target`, at most 5 degrees unless it is `quick` (a conductor on
+    /// the move).
+    pub fn tick(&mut self, target: f32, quick: bool) {
+        self.last = self.angle;
+        let step = shortest_angle(self.angle, target) * 0.5;
+        self.angle += if quick { step } else { step.clamp(-5.0, 5.0) };
+    }
+}
+
+/// `getTargetAngle` of a conductor on the move: along `motion` (`relativeMotion`), in a carriage
+/// assembled toward `heading`. None while it stands.
+pub fn conductor_angle(motion: [f64; 3], heading: [i32; 2]) -> Option<f32> {
+    if motion.iter().all(|v| v.abs() < 1.0e-5) {
+        return None;
+    }
+    let angle = (-motion[0].atan2(motion[2])).to_degrees() as f32;
+    // `getInitialOrientation` is across the way the carriage was assembled.
+    Some(if heading[1] != 0 {
+        angle + 180.0
+    } else {
+        angle
+    })
+}
+
+/// `getTargetAngle` toward a player at `to` from the burner, both in the structure's own frame.
+pub fn player_angle(to: [f64; 3]) -> f32 {
+    (-to[2].atan2(to[0])).to_degrees() as f32 - 90.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `BlazeBurnerMovementBehaviour`: a head at 0 looks north, and a conductor looks ahead.
+    #[test]
+    fn a_riding_head_looks_ahead_or_at_the_player() {
+        let same = |a: f32, b: f32| shortest_angle(a, b).abs() < 1.0e-3;
+        for (way, angle) in [
+            ([0, -1], 0.0),
+            ([0, 1], 180.0),
+            ([1, 0], -90.0),
+            ([-1, 0], 90.0),
+        ] {
+            let to = [f64::from(way[0]), 0.0, f64::from(way[1])];
+            assert!(same(player_angle(to), angle), "{way:?}");
+            let ahead = conductor_angle(to.map(|v| v * 0.3), way).unwrap();
+            assert!(same(ahead, angle), "{way:?} {ahead}");
+        }
+        assert_eq!(conductor_angle([0.0; 3], [1, 0]), None);
+        let mut head = RidingHead::new(170.0);
+        head.tick(-170.0, false);
+        assert_eq!((head.last, head.angle), (170.0, 175.0));
+        head.tick(95.0, true);
+        assert_eq!((head.last, head.angle), (175.0, 135.0));
+    }
 
     #[test]
     fn coal_burns_down_through_the_heat_levels() {

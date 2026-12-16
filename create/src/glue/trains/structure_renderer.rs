@@ -497,8 +497,8 @@ struct Parsed {
     animated: bool,
     /// Whether a display board shows among them, whose text `submit_carried_boards` draws.
     boards: bool,
-    /// Whether a tank or boiler in them was still easing to its level when they were recorded,
-    /// so that the next tick records them again.
+    /// Whether something was still moving when they were recorded (a tank easing to its level, a
+    /// door sliding), so that the next tick records them again.
     easing: bool,
     /// The cutoff the blocks were taken for; none until recorded.
     range: Option<LocalRange>,
@@ -599,6 +599,7 @@ pub fn client_tick(host: &dyn ClientHost) {
                         per_tick: now.per_tick,
                         backwards: now.backwards,
                         drive: super::controls::driving(train, car),
+                        scheduled: now.scheduled,
                     };
                     (now.range, now.frame.heading, now.frame.pivot, motion)
                 }
@@ -950,6 +951,7 @@ mod tests {
 
     fn standing(frame: Frame) -> Standing {
         Standing {
+            scheduled: false,
             frame,
             range: LocalRange::WHOLE,
             per_tick: [0.0; 3],

@@ -45,6 +45,15 @@ pub struct Arms;
 
 /// What a moving structure carries for an ejector (`Subsystem::carry_out`).
 const CARRIED_EJECTOR: &str = "EjectorLauncher";
+const CARRIED_LID: &str = "EjectorLid";
+
+/// How far open the plate of an ejector riding a structure is.
+pub(super) fn carried_lid(data: &Compound) -> Option<f32> {
+    match data.get(&CARRIED_LID.into()) {
+        Some(Tag::Float(v)) => Some(crate::glue::finite_f32(f32::from_bits(*v)).clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
 /// What a moving structure carries for a mechanical arm (`Subsystem::carry_out`).
 pub(super) const CARRIED_ARM: &str = "Arm";
 
@@ -83,6 +92,7 @@ impl Subsystem for Arms {
                 CARRIED_EJECTOR.into(),
                 Tag::IntArray(vec![e.launcher.h, e.launcher.v, i32::from(e.max_stack)]),
             );
+            out.insert(CARRIED_LID.into(), Tag::Float(e.lid.value.to_bits()));
         }
     }
 

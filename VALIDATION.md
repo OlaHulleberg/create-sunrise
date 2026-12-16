@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Blocks on moving structures keep their parts (branch `fix/moving-parts`, #921), in game on Dev `814d486`
+
+2026-12-15, each block beside the same one at rest. SP is single player; server is a dedicated server with one joined client.
+
+| Case | Before | Now | Played |
+| --- | --- | --- | --- |
+| Open sliding doors on a train and an elevator | Holes, on both | Slid or folded aside, sliding both ways; the same doors stand open after the train is taken apart | SP, server |
+| A sliding door clicked on a turning bearing | Swings open on a hinge | Slides open and turns with it | SP, server |
+| Pipes, pumps, valves, smart and glass pipes | Bare block | Arms, rims, casings, pointers, the fluid in glass; a cut pipe ends in a rim | SP: bearing, elevator, cart, train on a curve |
+| Toolbox, bells, clock, sticker, lever, diodes, links, handles, crank, backtank, funnels, tunnels, ejector, press, mixer, packager, postbox, frogport, gauges, cloths, hatch, placard, whistle, water wheels | Parts missing | As at rest | SP: bearing, elevator, cart, train on a curve; server: bearing |
+| Cogs and shafts | Teeth overlap (from the code and a test, not clear in the shots) | Mesh | SP, server |
+| Blaze burner | Faces its front, no hat | Looks at the player, or ahead with a train hat when it runs a moving train; keeps its goggles | SP, server |
+| Elevator floor panel | Needle at two of eight places (from the code, not clear in the shots) | Turns as it rides, rests on arrival | SP |
+
+A steam engine shows no piston while it rides, as in Create, which takes its powered shaft as a plain one.
+
+Cost, CPU of the game's main client thread per frame on a busy shared machine, so rough. The whole test world (two 845 block
+bearings, small boards, trains): 4.9 to 6.9 ms before, 6.6 to 7.7 ms now looking away from the boards. One such bearing with 338
+blocks with parts, added to a world without it and looking away: turning steadily +1.0 ms before, +2.1 ms now; with a harvester
+on it, +0.7 before, +2.5 now. Logging showed the steady one drawn once and kept, so its extra cost is the larger kept picture.
+One carrying something that moves (an actor, a lit blaze, a door on its way, an invalid signal's blinking light) is redrawn
+each frame.
+
+Connected textures still show plain borders on a moving structure (seen: a carriage's railway casings).
+
+Reviewed and played again by another agent: a gantry carrying cogs (main draws none, #865), addon blocks that act as Create's, and on
+a server with two clients a train, an elevator, a cart, a curved track and the floor panel, also when joining late and coming back.
+Blocks at rest look as on main. It measured the steady bearing at 2.5 ms a frame against 1.8 on main, 2.8 against 1.7 with a harvester,
+and no difference for one of plain blocks. A riding signal or lit burner then changed the light of the blocks drawn after it; fixed
+since, each block takes its own light again: trains at night and bearings in a dark hall with a signal or a burner are lit as the
+plain ones beside them (single player).
+
+Not played: an ejector's landing, a factory gauge riding at night, a lever, toolbox, burner or fluid that changes in the middle of a ride.
+
 ## More than a full stack on a belt (branch `fix/belt-losses`, #1051), in game on Dev `814d486`
 
 2026-12-15, in single player and on a dedicated server with a joined client, the same script before and after, with a
@@ -1105,7 +1139,6 @@ Not tried in game before review: the gantry, rope pulley and elevator sounds and
 whether a second client hears them (unit tests only); the clockwork bearing start (Create has no sound for it). The sound
 logs prove the server call, not that a client's speaker played it. The engine target and the staged build were removed
 after the run.
-
 
 | `create/` | `cargo +1.99.1 test --locked` | Pass, on main `6fbc0fe0` (840 glue tests; new: only Create's own pulley has the special rim on its pipe side, over all six faces of both; the fluid-alias mapping test now covers the pulley too) |
 | `create/` | `cargo +1.99.1 test --locked -p create-engine`, and its fmt and clippy | Pass (1637 + 1) |
@@ -4174,7 +4207,6 @@ on the old code (a part changed before its own first tick after a load, or a spe
 theirs): the old code's totals didn't grow there. The fix is shown by the engine and API tests above, and the game
 shows the fixed branch right in every case. No panic or error in any of the four logs.
 
-
 ### Round 2: the review of #816
 
 The changes:
@@ -5795,7 +5827,6 @@ In a fresh clone run `cargo sunrise-mod check` first: it fetches the SDK into `c
 | `tools/create-fuzz/rust/` | `cargo +1.99.1 test --release` with `CREATE_HORIZON_DIR` set to the checkout | Pass (173 tests) |
 | `tools/create-fuzz/` | `./run.sh fuzz check cases/*.json` against a running server | Not run on `814d486` |
 
-
 ## Contact effects of collider boxes (Part of #294, branch `t3/collider-box-contact-effects`)
 
 `ContraptionCollider.collideEntities`' own tick code at b62e837 (`:202-273`, `bounceEntity` `:486-501`), ported to
@@ -5888,7 +5919,6 @@ Stacked on `cs-integrator-client-quill-glue`. The debug command's and the table'
 | A convert packet with no quill held, in game | Not run: the client only sends it after its own quill save. |
 | Stale glue after putting the quill away or changing level, in game | Not run. |
 
-
 ## A client's quill save crops the glue it sees to the area (#772, branch `cs-integrator-client-quill-glue`)
 
 In game on Dev `814d486`: the host world opened to LAN, a second client as a creative non-host guest. A row of planks (x 128 to 135, y 157, z 72 to 74) with three glue boxes made by `create_debug glue`: A (128..129, z 72), B (130..132, z 74) and C (134..135, z 72). The guest held the quill, selected (128,157,72) to (131,158,74) and saved locally as `cg8.nbt`; the file was read back.
@@ -5901,7 +5931,6 @@ In game on Dev `814d486`: the host world opened to LAN, a second client as a cre
 | Saves with no glue at all | Not a fault: those saves (`t1`, `t2`, `t9`, `t10`) held 0 blocks too. The corners were clicked on the top face of the planks, which selected the air above them. Saves with the corners clicked on the planks' sides (`cg8`, `t3`, `t5` to `t8`, `u1` to `u3`) held 12 blocks and the glue, wherever the guest stood when saving. |
 | Glue outlines with super glue in hand (32 and 16 blocks) | Not run: a screenshot of the second client does not update. |
 | Loading the file at the table or printing it | Not run; the file's entities were read back instead. |
-
 
 ## A printed glue box is cropped to the print (#771 follow-up, branch `cs-integrator-print-glue`)
 
@@ -6086,7 +6115,6 @@ Not run: a second client and real network latency (the prediction was checked in
 attribute filter's held item (the same `FilterScreen` path as the filter); the schedule's ghost slots while
 editing an item instruction; the package filter (no menu); the blueprint, requester and factory-panel menus
 (not ported).
-
 
 ## Netherite diving boots in lava (#737, branch `t3/netherite-diving-boots-lava`)
 

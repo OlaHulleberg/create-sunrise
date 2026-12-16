@@ -281,7 +281,7 @@ fn tick_clock(host: &mut dyn ClientHost, pos: [i32; 3], turning: bool) {
 }
 
 /// The redstone blocks' renderers, on the kinetic block entity type.
-struct RedstoneEntity;
+pub(super) struct RedstoneEntity;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for RedstoneEntity {}
@@ -322,17 +322,56 @@ impl BlockEntityPart for RedstoneEntity {
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl RedstoneEntity {
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some((block, info)) = client_state(host, event.state) else {
             return;
         };
         let facing = info.facing;
         let pos = event.pos;
         match block {
-            Block::RedstoneLink => draw_link(host, event.draw, pos),
-            Block::AnalogLever => draw_lever(host, event.draw, pos),
+            Block::RedstoneLink => {
+                let shown = if event.riding.is_some() {
+                    event
+                        .carried()
+                        .and_then(super::carried::link_key)
+                        .zip(facing)
+                } else {
+                    CLIENT
+                        .with_borrow(|c| c.links.get(&pos).cloned())
+                        .map(|(f, k)| (k, f))
+                };
+                if let Some((key, facing)) = shown {
+                    draw_link(host, event.draw, facing, &key);
+                }
+            }
+            Block::AnalogLever => {
+                // A riding one's `clientState` stays where it starts.
+                let shown = if event.riding.is_some() {
+                    info.face.zip(facing).map(|(face, f)| (0.0, face, f))
+                } else {
+                    shown_lever(pos, event.draw.partial())
+                };
+                if let Some((state, face, facing)) = shown {
+                    draw_lever(host, event.draw, state, face, facing);
+                }
+            }
             Block::PulseRepeater | Block::PulseExtender | Block::PulseTimer => {
-                draw_diode_indicator(host, event.draw, block, event.entity.nbt());
+                let progress = if event.riding.is_some() {
+                    event.carried().map_or(0.0, super::carried::diode_progress)
+                } else {
+                    let now = event.draw.game_time();
+                    shown_diode(block, event.entity.nbt(), now)
+                };
+                draw_diode_indicator(host, event.draw, progress);
             }
             Block::CuckooClock | Block::MysteriousCuckooClock => {
                 let Some(facing) = facing else {
@@ -372,10 +411,12 @@ fn draw_part(draw: &mut dyn BlockEntityDrawContext, name: &str) {
 }
 
 /// `LinkRenderer`: each slot's item drawn in it.
-fn draw_link(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3]) {
-    let Some((facing, key)) = CLIENT.with_borrow(|c| c.links.get(&pos).cloned()) else {
-        return;
-    };
+fn draw_link(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    facing: Dir,
+    key: &create_engine::link::Key,
+) {
     for (i, (first, item)) in [(true, &key.0), (false, &key.1)].into_iter().enumerate() {
         if item.is_empty() {
             continue;
@@ -400,41 +441,39 @@ fn draw_link(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, pos: 
 fn draw_diode_indicator(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    block: Block,
-    nbt: &Compound,
+    progress: f32,
 ) {
+    if let Some(m) = models::get(host, models::DIODE_INDICATOR) {
+        let color = create_engine::diode::indicator_color(progress);
+        models::cubes(draw, &m, color);
+    }
+}
+
+/// How far a standing diode's count is (`getProgress`) at game time `now`.
+fn shown_diode(block: Block, nbt: &Compound, now: i64) -> f32 {
     use create_engine::diode::{self, Kind};
     let kind = match block {
         Block::PulseExtender => Kind::Extender,
         Block::PulseTimer => Kind::Timer,
         _ => Kind::Repeater,
     };
-    let progress = match nbt.get(&super::ticks::DIODE_SHOWN.into()) {
-        Some(Tag::LongArray(v)) if v.len() == 4 => diode::progress_after(
-            kind,
-            v[0] as i32,
-            v[1] as i32,
-            v[2] != 0,
-            draw.game_time() - v[3],
-        ),
+    match nbt.get(&super::ticks::DIODE_SHOWN.into()) {
+        Some(Tag::LongArray(v)) if v.len() == 4 => {
+            diode::progress_after(kind, v[0] as i32, v[1] as i32, v[2] != 0, now - v[3])
+        }
         _ => 0.0,
-    };
-    if let Some(m) = models::get(host, models::DIODE_INDICATOR) {
-        models::cubes(draw, &m, diode::indicator_color(progress));
     }
 }
 
 /// `AnalogLeverRenderer`: the handle turned by the lever's (chased) state, and the indicator
 /// (`AllPartialModels.ANALOG_LEVER_INDICATOR`) from dark to bright red with it.
-fn draw_lever(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, pos: [i32; 3]) {
-    let partial = draw.partial();
-    let Some((state, face, facing)) = CLIENT.with_borrow(|c| {
-        let (_, face, facing) = c.levers.get(&pos).copied()?;
-        let (last, now) = c.lever_shown.get(&pos).copied().unwrap_or_default();
-        Some((last + (now - last) * partial, face, facing))
-    }) else {
-        return;
-    };
+fn draw_lever(
+    host: &dyn ClientHost,
+    draw: &mut dyn BlockEntityDrawContext,
+    state: f32,
+    face: Face,
+    facing: Dir,
+) {
     draw.push();
     pose::apply(
         draw,
@@ -454,6 +493,15 @@ fn draw_lever(host: &dyn ClientHost, draw: &mut dyn BlockEntityDrawContext, pos:
         create_engine::diode::indicator_color(state / 15.0),
     );
     draw.pop();
+}
+
+/// The lever at `pos`: its eased state, its face and its facing.
+fn shown_lever(pos: [i32; 3], partial: f32) -> Option<(f32, Face, Dir)> {
+    CLIENT.with_borrow(|c| {
+        let (_, face, facing) = c.levers.get(&pos).copied()?;
+        let (last, now) = c.lever_shown.get(&pos).copied().unwrap_or_default();
+        Some((last + (now - last) * partial, face, facing))
+    })
 }
 
 /// The unit vector of `axis`.

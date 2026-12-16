@@ -26,7 +26,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
     }
 }
 
-struct HatchEntity;
+pub(super) struct HatchEntity;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for HatchEntity {}
@@ -41,16 +41,25 @@ impl BlockEntityPart for HatchEntity {
         Some(Compound::from([(FILTER.into(), item)]))
     }
 
-    /// `FilteringRenderer.renderOnBlockEntity` with `HatchFilterSlot`: at `voxelSpace(8, 5.15,
-    /// 9.5)` turned by the hatch's `horizontalAngle` about y, turned the same way and 45° back,
-    /// at 0.965 of the value box's scale (`ValueBoxRenderer.renderItemIntoValueBox`: a flat item
-    /// at half that, pushed back .15).
     fn block_entity_submit(
         &self,
         host: &dyn ClientHost,
         event: &mut crate::platform::BlockEntitySubmitEvent<'_>,
     ) {
-        let event = &mut crate::glue::Submit::of(event);
+        self.submit(host, &mut crate::glue::Submit::of(event));
+    }
+}
+
+impl HatchEntity {
+    /// `FilteringRenderer.renderOnBlockEntity` with `HatchFilterSlot`: at `voxelSpace(8, 5.15,
+    /// 9.5)` turned by the hatch's `horizontalAngle` about y, turned the same way and 45° back,
+    /// at 0.965 of the value box's scale (`ValueBoxRenderer.renderItemIntoValueBox`: a flat item
+    /// at half that, pushed back .15).
+    pub(crate) fn submit(
+        &self,
+        host: &dyn crate::platform::ClientHost,
+        event: &mut crate::glue::Submit<'_>,
+    ) {
         let Some(Tag::Compound(item)) = event.entity.nbt().get(&FILTER.into()) else {
             return;
         };
