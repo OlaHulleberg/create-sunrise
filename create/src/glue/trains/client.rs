@@ -322,12 +322,13 @@ pub fn standing(train: u32, car: usize, partial: f32) -> Option<create_engine::c
 
 /// `ContraptionHandlerClient.rightClickingOnContraptionsGetsHandledLocally`'s search: the
 /// carriage block of the trains this client knows that the segment from `origin` to `target`
-/// hits first (`rayTraceContraption`, each carriage where it is drawn at the tick's end, each block by
-/// its outline), with how far along.
+/// hits first (`rayTraceContraption`, each carriage where it is drawn at `partial` into the frames
+/// after the client's last tick, each block by its outline), with how far along.
 pub fn carriage_hit(
     host: &dyn ClientHost,
     origin: [f64; 3],
     target: [f64; 3],
+    partial: f32,
 ) -> Option<(Target, f64)> {
     if !knows_trains() {
         return None;
@@ -344,7 +345,7 @@ pub fn carriage_hit(
             let Some((drawn, range)) = car else {
                 continue;
             };
-            let f = frame(&drawn.at(1.0), t.heading);
+            let f = frame(&drawn.at(f64::from(partial)), t.heading);
             // `ContraptionHandlerClient`: a block hidden by the portal is not hit.
             let shown: Vec<([i32; 3], u32)>;
             let blocks = if *range == LocalRange::WHOLE {

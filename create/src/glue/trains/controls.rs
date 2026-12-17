@@ -169,7 +169,9 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     let Some((player, eye, target)) = crate::glue::contraptions::draw::ray_inputs(&*host) else {
         return Flow::Continue;
     };
-    let Some((at, _)) = client::carriage_hit(&*host, eye, target) else {
+    // The eye is the last frame's, as what the player aimed at.
+    let partial = host.camera().map_or(1.0, |c| c.partial_tick);
+    let Some((at, _)) = client::carriage_hit(&*host, eye, target, partial) else {
         return Flow::Continue;
     };
     let wrench = player

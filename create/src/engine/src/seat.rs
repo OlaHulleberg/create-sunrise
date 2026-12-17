@@ -3,6 +3,8 @@
 //! seat goes, letting its rider off, once it has none or its block is gone (`SeatEntity.tick`).
 //! The seat's passenger point is above its anchor; the dyes are `dye::SEATS`.
 
+use crate::contact::{Seat, Spot};
+
 /// `SeatEntity.build`: `sized(0.25f, 0.35f)`; riders sit on its top (`getPassengerRidingPosition`:
 /// its height above its position).
 pub const HEIGHT: f32 = 0.35;
@@ -103,16 +105,34 @@ pub struct Body {
 }
 
 /// `getPassengerPosition`: a point `y_size - attach + 1/8 - custom` over the seat block's
-/// bottom centre, turned with the structure standing at `pose`, then the body's height under
+/// bottom centre, turned with the structure, then the body's height under
 /// it, straight down in the world, and half a block up.
-pub fn moving_passenger(pose: &crate::collider::Pose, seat: [i32; 3], body: Body) -> [f64; 3] {
+pub fn passenger_spot(seat: [i32; 3], body: Body) -> Spot {
     let up = body.y_size - body.attach + 0.125 - body.custom;
-    let p = pose.to_world([
-        f64::from(seat[0]) + 0.5,
-        f64::from(seat[1]) + up,
-        f64::from(seat[2]) + 0.5,
-    ]);
-    [p[0], p[1] + 0.5 - body.y_size, p[2]]
+    Spot {
+        at: [
+            f64::from(seat[0]) + 0.5,
+            f64::from(seat[1]) + up,
+            f64::from(seat[2]) + 0.5,
+        ],
+        up: 0.5 - body.y_size,
+    }
+}
+
+/// The seat at `seat` of a structure, ridden by `body` on `stand`: the game puts the rider's feet
+/// their vehicle attachment under it.
+pub fn moving_seat(stand: u32, seat: [i32; 3], body: Body) -> Seat {
+    let off = passenger_spot(seat, body);
+    let up = off.up + body.custom - 0.125 + body.attach;
+    let sits = Spot { up, ..off };
+    Seat { stand, sits, off }
+}
+
+/// [`passenger_spot`] of the structure standing at `pose`.
+pub fn moving_passenger(pose: &crate::collider::Pose, seat: [i32; 3], body: Body) -> [f64; 3] {
+    let spot = passenger_spot(seat, body);
+    let [x, y, z] = pose.to_world(spot.at);
+    [x, y + spot.up, z]
 }
 
 /// `positionRider`: the rider's feet, `custom` over the passenger position less an eighth.
@@ -135,6 +155,28 @@ mod tests {
         attach: 0.6,
         custom: 0.0,
     };
+
+    #[test]
+    fn a_moving_seats_stand_in_and_the_place_to_get_off_are_where_its_rider_goes() {
+        use crate::contact::Structure;
+        let pose = crate::collider::Pose::turned([4, 64, -2], crate::kinetics::Axis::Z, 40.0);
+        let seat = moving_seat(7, [1, 2, -3], PLAYER);
+        let at = [3.0, 60.0, 1.0];
+        let s = Structure {
+            boxes: &[],
+            at,
+            rotation: pose.rotation(),
+            before: (at, pose.rotation()),
+            shift: pose.shift_from(at),
+            surface: &|_| None,
+        };
+        let [x, y, z] = moving_feet(&pose, [1, 2, -3], PLAYER);
+        assert!(near(s.spot_at(seat.sits), [x, y + PLAYER.attach, z]));
+        assert!(near(
+            s.spot_at(seat.off),
+            moving_dismount(&pose, [1, 2, -3], PLAYER)
+        ));
+    }
 
     fn near(a: [f64; 3], b: [f64; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9)

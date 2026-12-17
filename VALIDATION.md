@@ -9,6 +9,61 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders on a moving train: standing up, sitting, going down a slope (branch `fix/riders-seats`, #1086, #956, #1081), in game on Dev `814d486`
+
+Causes, from logs in single player and on a server:
+
+- **Standing up**: the server puts the rider at the seat of its own train. By then the client draws the train about 3 ticks
+  on, 2.8 blocks at full speed, so they came down behind it. The client now puts them where it draws the place to get off.
+- **Sitting**: the seat's stand-in glided after the place the server told, 2 to 3 ticks behind the drawn train. Clicks also traced
+  the train at the end of the tick, not as drawn in the frame. Each client now puts the stand-in at the seat it draws.
+- **Down a slope**: where the track bends, the next carriage's end touches the rider too. What that one took them along was left out
+  wrongly when their own carriage carried them: it no longer took them down, and could throw them up.
+- A player let off onto the ground beside a structure counted as its rider as long as it was in reach. Now only if it is under their feet.
+
+Survival, 20 health, no effects, natural regeneration off; four carriages at up to 1.07 blocks a tick. "Server" is a dedicated one with
+a joined client, "100 ms" the same with that delay there and back. Strikes are read from a log line where the train does its damage.
+
+| Case (single player / server / server at 100 ms) | Before | Now |
+|---|---|---|
+| Stand up at 0.7 to 1.07 a tick, ride on: off the train | 5 / 6 / 6 of 12 | 0 / 0 / 0 of 12 |
+| The same: hurt by the fall | 2 / 2 / 2 | 0 / 0 / 0 |
+| The same on the plain commit, no logging | - | off 0 / 0 / 0 of 6, unhurt |
+| Seated rider off the seat as drawn, at 1.0 a tick | 1.9 to 2.7 blocks | 0.00 on the level; up to 0.3 on a slope, where the seat tilts and the rider doesn't |
+| Seated rider off the seat as drawn, on a cart | about 0.4 | 0.00 |
+| Click the seat beside, moving train: hits | 13 / 16 / 18 of 30 | 29 / 30 / 29 of 30 |
+| Click a trapdoor beside, moving cart: hits | 10 / 8 / 3 of 10 | 10 / 10 / 10 of 10 |
+| Get off a piston (sideways, up), bearing, gantry | on it, up to 0.7 from the seat | on it, at the seat |
+| On the track, or teleported onto it after standing up | struck | struck |
+
+Standing riders, struck in no ride:
+
+| Slid over 1 block along the carriage, all three modes together | Before | Now |
+|---|---|---|
+| Up the slopes | 0 of 21 | 0 of 45 |
+| Down, near the end of carriage 2 | 6 of 6 | 9 of 18 |
+| Down, near the end of carriage 3 | 4 of 6 | 0 of 18 |
+| Down, near the end of carriage 4 | 2 of 3 | 3 of 3 |
+| Down, at the very end of carriages 2 and 3 | 6 of 6 | 5 of 6 |
+| Hurt on the way down | 2 of 24, by 1 | 0 of 45 |
+
+#1081 is better but not gone. The next carriage's end still pushes riders aside and up at a bend, as `ContraptionCollider` does by
+its code (Create itself was not run), and they come down up to 7 blocks along their carriage, unhurt.
+
+A build that also changed the speed a rider gets there did no better and was dropped. In its 48 rides at 100 ms the server
+put a rider back twice, after their client had stopped for 0.1 s and made up three ticks at once. One didn't get back to the train and fell, losing 6
+health (`contact::Trail`). Their way until then was the same as on main, so it may happen there too; it wasn't seen in the other builds' rides.
+The cart rows were played on that build; nothing in it concerns carts.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1043 + 3 tests) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1732 + 1) |
+| `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (74 tests) |
+
+Who gets off a moving cart ends up to 1.2 blocks behind the seat (before: 0.8 ahead), as the game carries them only once they have landed.
+Not tried: several players, a portal, a real network, landing on the ground right beside a train (a test covers it).
+
 ## Linked Controller: binding a button, and its other clicks (branch `fix/controller-bind`, #1082), in game on Dev `814d486`
 
 A trace of one click on a link showed the cause, the same in single player and on a server: the client's

@@ -118,7 +118,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
                 continue;
             };
             let under = Afloat::under(bounds);
-            let ground = !held
+            let ground = !bore
                 && (super::super::collision_boxes(lv.level, &*lv.host, under)
                     .is_some_and(|b| !b.is_empty())
                     || keeps_up(lv, player, at));
@@ -227,4 +227,53 @@ fn put(
         crate::create_log!("[create] a footing's collider was refused: {e:?}");
     }
     Some(footing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::contacts::Shape;
+    use super::*;
+    use crate::glue::trains::test_server::{STONE, TestServer, isolated_assembly};
+    use crate::platform::prelude::PlayersHost as _;
+
+    /// Whether a player let off a platform rides it, the next tick, on a block `beside` its middle.
+    fn still_rides(beside: f64) -> bool {
+        let (mut s, _) = TestServer::with_carts(&[], |_| {});
+        s.fake.join(1, 101);
+        let rider = s.player(1).unwrap().entity();
+        let at = [0.5, 65.0, 0.5 + beside];
+        s.standing.push((1, at));
+        s.online = vec![1];
+        let [x, y, z] = at.map(|v| v.floor() as i32);
+        let ground = s.state(STONE);
+        s.blocks.insert([x, y - 1, z], ground);
+        let platform = vec![[-4.0, -0.5, -1.5, 4.0, 0.5, 1.5]];
+        let shape = Shape::new(platform, [0.0; 3], HashMap::new(), HashMap::new());
+        let turn = [0.0, 0.0, 0.0, 1.0];
+        let placing = [Placing {
+            carrier: rider,
+            shape: shape.into(),
+            at: [0.5, 64.5, 0.5],
+            rotation: turn,
+            before: ([0.1, 64.5, 0.5], turn),
+            mounted: false,
+            held: None,
+        }];
+        let_off(0, rider.id(), at);
+        tick(&mut s.level(), &placing);
+        let rides = rides(0, rider.id());
+        world_closed();
+        rides
+    }
+
+    #[test]
+    fn who_is_let_off_rides_on_but_not_from_the_ground_beside_the_structure() {
+        isolated_assembly(
+            "glue::contraptions::footing::tests::who_is_let_off_rides_on_but_not_from_the_ground_beside_the_structure",
+            || {
+                assert!(still_rides(0.0), "on it");
+                assert!(!still_rides(1.83), "beside it, within its reach");
+            },
+        );
+    }
 }

@@ -2,7 +2,8 @@
 //! a seat block of a carriage seats the player there, and the seat carries them with the
 //! train. Create seats them on the carriage entity itself; here, as the world's seats do
 //! (`contraptions::seats`), on an empty item display (no model, no hitbox, no gravity) tagged
-//! `create.carriage_seat` that the server moves to the seat every tick, gliding between. Getting
+//! `create.carriage_seat` that the server moves to the seat every tick, and each client to where it
+//! draws the seat (`contraptions::contacts`). Getting
 //! off puts the rider where Create does (`ContraptionDismountLocation`); a stand-in with no
 //! rider, or whose train went, goes. Stand-ins are never saved with their chunk, nor their riders
 //! with them (`EntityRef::set_persistent(false)`), as Create's carriage entity is not
@@ -542,10 +543,9 @@ fn frame(dim: usize, at: Target) -> Option<Frame> {
     .flatten()
 }
 
-/// The stand-in's compound: tagged as ours, gliding between moves as a carriage's displays do.
+/// The stand-in's compound: tagged as ours.
 fn stand_nbt() -> Compound {
     let mut nbt = Compound::new();
-    nbt.insert("teleport_duration".into(), Tag::Int(2));
     nbt.insert("Tags".into(), Tag::List(vec![Tag::String(TAG.into())]));
     nbt
 }
@@ -624,6 +624,21 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
 /// The carriage seat entity `rider` sits on, if it rides one of ours.
 pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
     seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
+}
+
+/// The seats of carriage `car` in use in level `dim`.
+pub fn seats_of(dim: usize, train: u32, car: usize) -> Vec<create_engine::contact::Seat> {
+    SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.dim == dim && s.at.train == train && usize::from(s.at.car) == car)
+            .filter_map(|s| match s.state {
+                State::Seated { stand } => {
+                    Some(create_engine::train_controls::seat_on(stand, s.at.local))
+                }
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// The seat whose stand-in is `stand`.

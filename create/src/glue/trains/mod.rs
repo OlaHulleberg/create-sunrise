@@ -111,6 +111,7 @@ pub(crate) use client::standing as carriage_standing;
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;
 pub use railway::Trains;
+pub use riding::seats_of;
 pub(crate) use structure::turned_state;
 pub(crate) use tracks::{player_logged_out, signal_state_of};
 

@@ -8,6 +8,7 @@
 //! drives the train by them (`CarriageContraptionEntity.control`, in `trains::Railway::control`).
 
 use crate::bezier::Vec3;
+use crate::contact::{Seat, Spot};
 use crate::controller::{KEYS, buttons};
 
 /// The mod message channel, both ways.
@@ -44,6 +45,27 @@ pub struct Frame {
     pub yaw: f64,
     pub pitch: f64,
     pub heading: [i32; 2],
+}
+
+fn seat_place(o: [i32; 3]) -> Vec3 {
+    let [x, y, z] = o.map(f64::from);
+    [x + 0.5, y - 0.1 + PLAYER_ATTACHMENT, z + 0.5]
+}
+
+fn dismount_place(o: [i32; 3]) -> Vec3 {
+    let [x, y, z] = o.map(f64::from);
+    [x + 0.5, y - 0.1 + 0.125, z + 0.5]
+}
+
+/// The seat at block `o` of a carriage, its rider on `stand` ([`Frame::seat`],
+/// [`Frame::dismount`]).
+pub fn seat_on(stand: u32, o: [i32; 3]) -> Seat {
+    let spot = |at| Spot { at, up: 0.0 };
+    Seat {
+        stand,
+        sits: spot(seat_place(o)),
+        off: spot(dismount_place(o)),
+    }
 }
 
 impl Frame {
@@ -125,22 +147,14 @@ impl Frame {
     /// the seat's bottom centre (their attachment off, Create's eighth and the centre's half
     /// on, the eighth taken off again), their attachment that far over them.
     pub fn seat(&self, o: [i32; 3]) -> Vec3 {
-        self.to_world([
-            f64::from(o[0]) + 0.5,
-            f64::from(o[1]) - 0.1 + PLAYER_ATTACHMENT,
-            f64::from(o[2]) + 0.5,
-        ])
+        self.to_world(seat_place(o))
     }
 
     /// Where a player getting off the seat at block `o` is put (`removePassenger`'s
     /// `ContraptionDismountLocation`, `getPassengerPosition`): an eighth over their riding
     /// place.
     pub fn dismount(&self, o: [i32; 3]) -> Vec3 {
-        self.to_world([
-            f64::from(o[0]) + 0.5,
-            f64::from(o[1]) - 0.1 + 0.125,
-            f64::from(o[2]) + 0.5,
-        ])
+        self.to_world(dismount_place(o))
     }
 
     /// `canInteractWithBlock(player, localPos, distance)` (`Player.canInteractWithBlock`): the

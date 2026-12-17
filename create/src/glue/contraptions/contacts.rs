@@ -24,7 +24,9 @@ use crate::platform::{
     ServerHost, SoundPlay, SoundSource, Tag,
 };
 use create_engine::collider::Aabb;
-use create_engine::contact::{self, Body, Candidate, Contact, Ridden, Structure, Surface};
+use create_engine::contact::{
+    self, Body, Candidate, Contact, Ridden, Seat, Spot, Structure, Surface,
+};
 use create_engine::package_entity;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -89,6 +91,7 @@ type Keys = Option<(
     AttachmentKey<Option<[f32; 4]>>,
     AttachmentKey<Carriers>,
     AttachmentKey<Boats>,
+    AttachmentKey<Seats>,
 )>;
 
 /// A level's carriers, by entity id, with what clients draw their structures by.
@@ -99,6 +102,11 @@ pub struct Carriers(Vec<(u32, Source)>);
 /// client has a boat only where its server last told, which on a train is blocks behind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Boats(Vec<(u32, [f64; 3])>);
+
+/// The seats of a carrier's structure in use. A client puts their stand-ins where it draws the
+/// structure: where its server last told is blocks behind, as a boat is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seats(Vec<Seat>);
 
 static KEYS: RwLock<Keys> = RwLock::new(None);
 
@@ -114,6 +122,40 @@ const CARRIERS_SYNC: AttachmentSyncCodec<Carriers> =
     AttachmentSyncCodec::new(encode_carriers, decode_carriers);
 
 const BOATS_SYNC: AttachmentSyncCodec<Boats> = AttachmentSyncCodec::new(encode_boats, decode_boats);
+
+const SEATS_SYNC: AttachmentSyncCodec<Seats> = AttachmentSyncCodec::new(encode_seats, decode_seats);
+
+fn encode_seats(
+    seats: &Seats,
+    _: &CodecContext,
+    _: bool,
+) -> Result<Option<Compound>, AttachmentError> {
+    let ids = seats.0.iter().map(|s| s.stand.cast_signed()).collect();
+    let spots = seats.0.iter().flat_map(|s| [s.sits, s.off]);
+    let spots = doubles(spots.flat_map(|Spot { at: [x, y, z], up }| [x, y, z, up]));
+    Ok(Some(Compound::from([
+        ("Ids".into(), Tag::IntArray(ids)),
+        ("Spots".into(), spots),
+    ])))
+}
+
+fn decode_seats(c: &Compound, _: &CodecContext) -> Result<Seats, AttachmentError> {
+    let spots = read_doubles(c, "Spots")?;
+    let spot = |x, y, z, up| Spot { at: [x, y, z], up };
+    match c.get(&"Ids".into()) {
+        Some(Tag::IntArray(ids)) if spots.len() == 8 * ids.len() => Ok(Seats(
+            ids.iter()
+                .zip(spots.as_chunks::<8>().0)
+                .map(|(id, &[a, b, c, up, x, y, z, off])| Seat {
+                    stand: id.cast_unsigned(),
+                    sits: spot(a, b, c, up),
+                    off: spot(x, y, z, off),
+                })
+                .collect(),
+        )),
+        _ => Err(AttachmentError::Decode),
+    }
+}
 
 fn encode_boats(
     boats: &Boats,
@@ -342,13 +384,17 @@ pub(super) fn register(r: &mut dyn Registrar) {
     let boats = r.register_attachment_type(
         AttachmentDescriptor::new("create:contraption_boats", Boats::default).sync(BOATS_SYNC),
     );
-    match (shape, turn, carriers, boats) {
-        (Ok(shape), Ok(turn), Ok(carriers), Ok(boats)) => {
+    let seats = r.register_attachment_type(
+        AttachmentDescriptor::new("create:contraption_seats", Seats::default).sync(SEATS_SYNC),
+    );
+    let keys = || Ok::<_, String>((shape?, turn?, carriers?, boats?, seats?));
+    match keys() {
+        Ok(keys) => {
             if let Ok(mut slot) = KEYS.write() {
-                *slot = Some((shape, turn, carriers, boats));
+                *slot = Some(keys);
             }
         }
-        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+        Err(e) => {
             crate::create_log!("[create] declaring the contraption contact attachments: {e:?}")
         }
     }
@@ -413,13 +459,28 @@ pub fn set_turn(host: &mut dyn ServerHost, carrier: EntityRef, rotation: [f32; 4
 
 /// A carrier that is not a stand-in stopped carrying a structure.
 pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
-    if let Some((shape, turn, _, boats)) = keys() {
+    if let Some((shape, turn, _, boats, seats)) = keys() {
         let holder = Holder::Entity(carrier.id());
         let _ = shape.remove(&mut *host, holder);
         let _ = turn.remove(&mut *host, holder);
         let _ = shape.sync_data(host, holder);
         let _ = turn.sync_data(host, holder);
         let _ = boats.remove(&mut *host, holder);
+        let _ = seats.remove(&mut *host, holder);
+    }
+}
+
+/// Tells clients which `seats` of `carrier`'s structure are in use.
+pub fn set_seats(host: &mut dyn ServerHost, carrier: EntityRef, seats: Vec<Seat>) {
+    let Some((.., key)) = keys() else {
+        return;
+    };
+    let holder = Holder::Entity(carrier.id());
+    let same = key.get_existing(&mut *host, holder, |v| {
+        v.map_or(seats.is_empty(), |v| v.0 == seats)
+    });
+    if same != Ok(true) {
+        let _ = key.set(&mut *host, holder, Seats(seats));
     }
 }
 
@@ -431,7 +492,7 @@ fn set_boats(
     on: &Touching,
     kinds: &Kinds,
 ) {
-    let Some((.., key)) = keys() else {
+    let Some((.., key, _)) = keys() else {
         return;
     };
     let holder = Holder::Entity(carrier.id());
@@ -470,7 +531,7 @@ pub fn publish_carriers(lv: &mut ServerLevel<'_>, mut ids: Vec<(u32, Source)>) {
     if PUBLISHED.with_borrow(|p| p.get(&dim) == Some(&ids)) {
         return;
     }
-    if let Some((_, _, key, _)) = keys() {
+    if let Some((_, _, key, ..)) = keys() {
         let _ = key.set(&mut *lv.host, Holder::Level, Carriers(ids.clone()));
         let _ = key.sync_data(&mut *lv.host, Holder::Level);
     }
@@ -502,8 +563,11 @@ thread_local! {
     static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
     /// The client's: its player's way on the structures that carried them.
     static TRAIL: RefCell<contact::Trail> = RefCell::default();
-    /// The client's: the boats on structures nobody steers, and where the last tick put them.
-    static BOATS: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The client's: the boats on structures nobody steers and the stand-ins of their seats, and
+    /// where the last tick put them.
+    static PUT: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The client's: its player on a structure's seat, the carrier and where they get off.
+    static SEAT: Cell<Option<(u32, u32, Spot)>> = const { Cell::new(None) };
     /// The client's: where its player is and their velocity, while they take a tick on the way there.
     /// What they run into on the way is not theirs to feel.
     static ONWARD: Cell<Option<([f64; 3], [f64; 3])>> = const { Cell::new(None) };
@@ -1019,15 +1083,50 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     forget_moves(false);
 }
 
-/// Before a client's tick: the boats on structures stay where the last tick put them, and near a
-/// structure the vehicle its player steers goes on as the last tick
-/// left it, whatever velocity the server told of since.
+/// A client's player got off a structure's seat: they are on the structure as it is drawn, from
+/// where it takes them along in the next tick.
+fn let_off(host: &mut dyn ClientHost) {
+    let Some(me) = host.local_player().map(|p| p.entity()) else {
+        return;
+    };
+    let Some((_, carrier, off)) = SEAT.get().filter(|(id, ..)| *id == me.id()) else {
+        return;
+    };
+    if me.vehicle(&*host).is_some() {
+        return;
+    }
+    SEAT.set(None);
+    let (Some(told), Some(_)) = (me.position(&*host), host.entity(carrier)) else {
+        return;
+    };
+    let at = STOOD.with_borrow_mut(|stood| {
+        let s = stood.get_mut(&carrier)?;
+        let here = (s.at, s.rotation);
+        let surface = |_| None;
+        let at = contact::off_seat(
+            &s.shape.structure(s.at, s.rotation, here, &surface),
+            off,
+            told,
+        );
+        s.touching.extend(at.map(|_| (me.id(), 0)));
+        at
+    });
+    if let Some(at) = at {
+        TRAIL.take();
+        let _ = me.set_pos(&mut *host, at);
+    }
+}
+
+/// Before a client's tick: the boats and the seats on structures stay where the last tick put them,
+/// and near a structure the vehicle its player steers goes on as the last tick left it, whatever
+/// velocity the server told of since.
 pub fn client_tick_begins(host: &mut dyn ClientHost) {
-    for (id, at) in BOATS.take() {
+    for (id, at) in PUT.take() {
         if let Some(e) = host.entity(id) {
             let _ = e.interpolate_to(&mut *host, at, None);
         }
     }
+    let_off(host);
     if let Some(me) = host.local_player().map(|p| p.entity())
         && let Some(at) = me.position(&*host)
         && let Some([hop, left]) = TRAIL.with_borrow_mut(|t| t.resumes(at))
@@ -1082,7 +1181,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let falls = me.delta_movement(&*host).map_or(velocity[1], |v| v[1]);
         let _ = me.set_delta_movement(&mut *host, [velocity[0], falls, velocity[2]]);
     }
-    let Some((shape_key, turn_key, carriers_key, boats_key)) = keys() else {
+    let Some((shape_key, turn_key, carriers_key, boats_key, seats_key)) = keys() else {
         return;
     };
     let ids = carriers_key
@@ -1173,7 +1272,18 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             if let Some(e) = host.entity(*id).filter(|e| *e != own) {
                 let at = s.point_at(*place);
                 let _ = e.set_pos(&mut *host, at);
-                BOATS.with_borrow_mut(|b| b.push((*id, at)));
+                PUT.with_borrow_mut(|p| p.push((*id, at)));
+            }
+        }
+        let seats = seats_key
+            .get_existing(&mut *host, holder, |v| v.cloned())
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        for seat in &seats.0 {
+            let riders = sit(host, seat.stand, s.spot_at(seat.sits));
+            if riders.contains(&me) {
+                SEAT.set(Some((me.id(), carrier.id(), seat.off)));
             }
         }
         let mut skip_me = false;
@@ -1265,6 +1375,26 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     forget_moves(true);
 }
 
+/// The stand-in `stand` of a seat goes `to` where the seat is drawn, with its riders, who are told.
+fn sit(host: &mut dyn ClientHost, stand: u32, to: [f64; 3]) -> Vec<EntityRef> {
+    let Some((stand, from)) = host
+        .entity(stand)
+        .and_then(|e| Some((e, e.position(&*host)?)))
+    else {
+        return Vec::new();
+    };
+    let _ = stand.interpolate_to(&mut *host, to, None);
+    PUT.with_borrow_mut(|p| p.push((stand.id(), to)));
+    let riders = crate::glue::passengers(stand, &*host).unwrap_or_default();
+    for rider in &riders {
+        if let Some(at) = rider.position(&*host) {
+            let at = [0, 1, 2].map(|i| at[i] + to[i] - from[i]);
+            let _ = rider.set_pos(&mut *host, at);
+        }
+    }
+    riders
+}
+
 /// `create$onSpawnSprintParticle`: a body running on the structure `s` kicks up particles of
 /// its block under its feet, after vanilla's of the level's block there.
 fn kick_up(
@@ -1333,6 +1463,7 @@ pub fn teleporting(host: &mut dyn ServerHost, entity: u32) {
 /// The client's player is about to be teleported.
 pub fn teleported() {
     TRAIL.take();
+    SEAT.set(None);
 }
 
 pub fn client_reset() {
@@ -1342,7 +1473,8 @@ pub fn client_reset() {
     GROUND.set(None);
     LEFT.set(None);
     TRAIL.take();
-    BOATS.take();
+    SEAT.set(None);
+    PUT.take();
     ONWARD.take();
     forget_moves(true);
 }
@@ -1384,6 +1516,25 @@ mod tests {
         assert_eq!(decode_shape(&sent, &ctx).unwrap(), shape);
         let none = encode_shape(&None, &ctx, false).unwrap().unwrap();
         assert_eq!(decode_shape(&none, &ctx).unwrap(), None);
+    }
+
+    #[test]
+    fn the_seats_in_use_reach_the_client_as_they_were() {
+        use create_engine::seat::{Body, moving_seat};
+        let body = Body {
+            y_size: 1.8,
+            attach: 0.6,
+            custom: 0.0,
+        };
+        let seats = Seats(vec![
+            moving_seat(7, [1, 2, -3], body),
+            create_engine::train_controls::seat_on(u32::MAX, [0, 1, 4]),
+        ]);
+        let ctx = CodecContext::empty();
+        for seats in [seats, Seats::default()] {
+            let sent = encode_seats(&seats, &ctx, true).unwrap().unwrap();
+            assert_eq!(decode_seats(&sent, &ctx).unwrap(), seats);
+        }
     }
 
     #[test]
