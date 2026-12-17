@@ -12,6 +12,8 @@ pub const FILLING_TIME: i32 = 20;
 pub struct Spout {
     pub fluid: Option<(Fluid, u32)>,
     pub processing: i32,
+    /// The addon behaviour a block-spouting cycle was started for, if any.
+    pub custom_process: Option<u64>,
 }
 
 impl Default for Spout {
@@ -19,6 +21,7 @@ impl Default for Spout {
         Spout {
             fluid: None,
             processing: -1,
+            custom_process: None,
         }
     }
 }
@@ -70,6 +73,53 @@ pub fn filling(item: &str, fluid: Fluid, recipes: &[Filling]) -> Option<(u32, St
 pub fn tick(s: &mut Spout) {
     if s.processing >= 0 {
         s.processing -= 1;
+    }
+    if s.processing < 5 {
+        s.custom_process = None;
+    }
+}
+
+impl Spout {
+    /// Whether this spout is ready to ask an addon block-spouting behaviour: `None` process when
+    /// idle (`processing == -1`, simulate) or `Some(id)` at the commit tick (`processing == 5`,
+    /// execute).
+    pub fn block_request(&self) -> Option<(Fluid, u32, Option<u64>)> {
+        let (fluid, available) = self.fluid?;
+        let process = match self.processing {
+            -1 => None,
+            5 => Some(self.custom_process?),
+            _ => return None,
+        };
+        (available > 0).then_some((fluid, available, process))
+    }
+
+    /// Starts or commits an addon block-spouting cycle with the `amount` the behaviour answered.
+    /// When idle (`processing == -1`), any `amount > 0` starts the cycle for `process`
+    /// and returns `None`. At the commit tick (`processing == 5`) for the matching `process`,
+    /// clears `custom_process`, drains `amount` capped to what is in the tank, and returns the
+    /// drained amount (or `None` when nothing drained).
+    pub fn offer_block(&mut self, process: u64, amount: u32) -> Option<u32> {
+        let (fluid, available, pending) = self.block_request()?;
+        match pending {
+            None => {
+                if amount == 0 {
+                    return None;
+                }
+                self.custom_process = Some(process);
+                self.processing = FILLING_TIME;
+                None
+            }
+            Some(id) if id == process => {
+                self.custom_process = None;
+                let drained = amount.min(available);
+                if drained == 0 {
+                    return None;
+                }
+                self.fluid = (available > drained).then_some((fluid, available - drained));
+                Some(drained)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -161,7 +211,14 @@ pub fn record(pos: [i32; 3], s: &Spout, codes: &mut Codes) -> [i32; RECORD] {
 pub fn read(r: &[i32], keys: &[String]) -> ([i32; 3], Spout) {
     let fluid = Codes::fluid(keys, r[3]).map(|f| (f, r[4].max(0) as u32));
     let processing = r.get(5).copied().unwrap_or(-1);
-    ([r[0], r[1], r[2]], Spout { fluid, processing })
+    (
+        [r[0], r[1], r[2]],
+        Spout {
+            fluid,
+            processing,
+            custom_process: None,
+        },
+    )
 }
 
 /// How far from the middle the stream of a spout or an item drain reaches, in blocks, with
@@ -175,6 +232,48 @@ pub fn stream_radius(left: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_fill_uses_one_cycle_caps_to_tank_and_never_resumes_from_disk() {
+        let mut spout = Spout::default();
+        fill(&mut spout, Fluid::Water, 360);
+        // Zero starts nothing.
+        assert_eq!(spout.offer_block(7, 0), None);
+        assert_eq!(spout.processing, -1);
+        // Any positive answer starts the cycle, even if it exceeds what is in the tank.
+        assert_eq!(spout.offer_block(7, 600), None);
+        assert_eq!(spout.processing, FILLING_TIME);
+        // While the cycle runs, on_belt holds a locked item just as Java does.
+        assert_eq!(
+            on_belt(&mut spout, "minecraft:bucket", &[], true),
+            OnBelt::Hold
+        );
+        // Commit is 15 ticks after the start (processing == 5).
+        for _ in 0..14 {
+            tick(&mut spout);
+            assert_eq!(spout.block_request(), None);
+        }
+        tick(&mut spout);
+        assert_eq!(spout.processing, 5);
+        assert_eq!(spout.block_request(), Some((Fluid::Water, 360, Some(7))));
+        // Saving and reloading keeps ProcessingTicks but never resumes the callback.
+        let mut codes = Codes::default();
+        let saved = record([0; 3], &spout, &mut codes);
+        let (_, reloaded) = read(&saved, &codes.keys);
+        assert_eq!(reloaded.processing, 5);
+        assert_eq!(reloaded.block_request(), None);
+        // Wrong process id cannot commit.
+        assert_eq!(spout.offer_block(8, 100), None);
+        // Answering more than the tank holds drains only what is in the tank (360, not 600).
+        assert_eq!(spout.offer_block(7, 600), Some(360));
+        assert_eq!(spout.fluid, None);
+        assert_eq!(spout.custom_process, None);
+        // Cannot commit a second time in the same cycle.
+        assert_eq!(spout.offer_block(7, 100), None);
+        tick(&mut spout);
+        assert_eq!(spout.processing, 4);
+        assert_eq!(spout.custom_process, None);
+    }
 
     #[test]
     fn the_stream_swells_and_thins_in_the_middle_of_the_cycle() {
@@ -366,6 +465,7 @@ mod tests {
         let saved = Spout {
             fluid: Some((Fluid::Honey, 878)),
             processing: 1,
+            custom_process: None,
         };
         let mut codes = Codes::default();
         let r = record([4, 6, 0], &saved, &mut codes);
