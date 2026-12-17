@@ -18,6 +18,27 @@ pub fn crushed(damage_type: &str) -> bool {
     damage_type == DAMAGE_TYPE
 }
 
+/// `CrushingWheelBlockEntity.handleCrushedMobDrops`: where a crushed mob's drop appears, and its
+/// motion. In Create's game a mob drops from its feet, which the controller has moved clear of
+/// itself; this game drops from half a block higher, back where the controller takes items in.
+pub fn crushed_drop(feet: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    (feet, [0.0; 3])
+}
+
+/// Whether the controller moves a living entity out before it hurts it, so that what it drops
+/// appears there: `getHealth() - crusherDamage <= 0 && hurtTime <= 0`. `hurtTime` runs the ten
+/// ticks after a hit in which `cooldown` (20 at the hit) is still above 10.
+pub fn moves_out(health: f32, damage: f32, cooldown: i32) -> bool {
+    health - damage <= 0.0 && cooldown <= 10
+}
+
+/// Where a crushed entity is moved: half a block past [`output`].
+pub fn entity_output(controller: [i32; 3], facing: Dir) -> [f64; 3] {
+    let (out, _) = output(controller, facing);
+    let o = facing.offset();
+    [0, 1, 2].map(|i| out[i] + 0.5 * f64::from(o[i]))
+}
+
 /// The looting level a crushed mob's `enchanted_count_increase` uses.
 pub fn crushed_looting(level: u32) -> u32 {
     level.saturating_add(LOOTING_BONUS)
@@ -278,6 +299,30 @@ mod tests {
         assert_eq!(crushed_looting(0), 2);
         assert_eq!(crushed_looting(3), 5);
         assert_eq!(crushed_looting(u32::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn a_crushed_mob_drops_clear_of_the_controller() {
+        let pos = [0, 64, 0];
+        let item =
+            |[x, y, z]: [f64; 3]| [[x - 0.125, y, z - 0.125], [x + 0.125, y + 0.25, z + 0.125]];
+        for facing in [Dir::Down, Dir::North, Dir::South, Dir::West, Dir::East] {
+            let feet = entity_output(pos, facing);
+            let (at, motion) = crushed_drop(feet);
+            assert_eq!(motion, [0.0; 3]);
+            assert!(!overlaps(pos, 0.0, item(at)), "{facing:?}");
+        }
+        let [x, y, z] = entity_output(pos, Dir::Down);
+        assert!(overlaps(pos, 0.0, item([x, y + 0.5, z])));
+    }
+
+    #[test]
+    fn a_dying_mob_is_moved_out_only_once_its_hurt_time_is_over() {
+        assert!(!moves_out(6.0, 4.0, 0));
+        assert!(!moves_out(2.0, 4.0, 19));
+        assert!(!moves_out(2.0, 4.0, 11));
+        assert!(moves_out(2.0, 4.0, 10));
+        assert!(moves_out(4.0, 4.0, 0));
     }
 
     #[test]
