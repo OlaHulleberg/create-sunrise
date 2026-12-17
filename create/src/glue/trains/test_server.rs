@@ -2126,6 +2126,10 @@ impl BlockEntitiesBackend for TestServer {
             .or_else(|| self.fake.block_entity_kind(entity))
     }
 
+    fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
+        Some(entity.fields().level)
+    }
+
     fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
         Some(entity.fields().position)
     }

@@ -159,6 +159,36 @@ Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons
 Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1105 + 4), the engine (1774 + 1), `tools/create-data`
 (76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
+## A block put over its like by `/clone` shows its own contents (branch `fix/clone-shown`, #1125), in game on Dev `814d486`
+
+`/clone` over the same block state replaces the block entity, and the game sends clients nothing. `told::loaded` sends it, but only
+kinetic blocks, addon parts and addon links called it. It is now in one part that `entity_data::attach` gives every block
+entity type of Create's. It also sends one that comes where clients were sent one with nothing to tell: a used crate, placard,
+hatch, cloth or shop cloned over an idle one showed as empty.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, `clippy --all-targets --locked -- -D warnings`, `cargo +1.99.1 test --locked` | Pass, 1100 + 4 tests (1 new, over eight block entity types; it fails without the part) |
+| `create/src/engine` | fmt, clippy, tests | Pass, 1770 + 1 tests |
+| `tools/create-data/`, `tools/create-fuzz/rust/` | tests; fmt, clippy and tests | Pass, 76; 173 + 1 tests |
+
+Played on main 39d42b70 and on the branch, in single player and on a dedicated server with a joined client, with log lines added in
+a build of its own: client and server data compared, and each block looked at in pictures. The outcome is the same in both modes:
+
+| Creative crate, placard, hatch, table cloth, shop, toolbox with its lid open | Main | Branch |
+|---|---|---|
+| Idle ones over used ones by `/clone`, and by `/clone … replace move` | all 6 show the old contents | all 6 show none, lid shut |
+| The same by a structure (`/place template`) | right | right |
+| Used ones over idle ones by `/clone` | 5 show nothing | all show theirs (a lid is shut, as nobody looks in) |
+| 17 kinds of block, each used, then `/clone` of each idle kind over it in one tick | 6 of 289 differ | 0 differ |
+
+An addon's part and link (single player only): 0 differ. Joining beside 10,240 of the five kinds, half of them used, and twice
+leaving and coming back, two rounds each: 2.81 MB of chunks on join and 2.89 MB on each return in both builds, no block entity
+update, and nothing sent anew.
+
+Not measured: placing by hand where clients were sent another block entity before, which now always sends it once more.
+Copycats and the schematicannon were only compared as data.
+
 ## Deployers with Create's items, doors and punches (branch `fix/deployer-uses`, #1084, #904), in game on Dev `814d486`
 
 Cause: the items and blocks looked the user up with `ServerHost::player`, which knows real players only; a deployer acts
@@ -348,9 +378,7 @@ it holds. `create::api::kinetics::synced_keys` for addons is as it was.
 
 `/clone` over a block of the same kind replaces the block entity without a block change or an update tag, so clients kept
 showing the one that was there (lava in an empty basin); this was so on main too. A kinetic block, an addon's part or an
-addon's link that loads where clients were told something is now told anew. Creative crates, placards, hatches, table cloths and
-shops, and toolbox lids are not yet: after `/clone` of an idle one over a used one of the same kind, clients go on showing the
-used one's item, filter, goods or open lid, as on main.
+addon's link that loads where clients were told something is now told anew. The other block entities are since #1125 (above).
 
 Joined client against main f4dee8bd, both at the same time on a busy machine, game folders swapped every round, 15 s windows.
 The ratio is the mean of the pairs, with their range:

@@ -2756,13 +2756,11 @@ impl BlockPart for StructurePart {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for StructurePart {
-    /// Its clients may have been told of another (`told`). An anchor came back with a structure in
-    /// its data: the level tick looks whether it runs.
+    /// An anchor came back with a structure in its data: the level tick looks whether it runs.
     fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
             return;
         };
-        crate::glue::told::loaded(&*host, entity);
         let Some(data) = entity.data(&*host) else {
             return;
         };

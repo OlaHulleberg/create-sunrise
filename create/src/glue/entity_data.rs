@@ -69,6 +69,7 @@ pub fn attach(r: &mut dyn Registrar, kind: &BlockEntityTypeKey) {
     if let Err(e) = r.block_entity_part(kind, SavedFields) {
         crate::create_log!("[create] the saved-fields part was refused: {e:?}");
     }
+    super::told::attach(r, kind);
 }
 
 fn keys<'a>(
