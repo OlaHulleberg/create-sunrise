@@ -68,7 +68,7 @@ Main is `4916f87d`.
 | All of a west belt by `/fill` | 1 drops | 1 drops: its far end goes first |
 | Whole belt, or a part with its controller first, `/clone … move` | 1 drops, copy empty | In the copy, nothing dropped |
 | One segment cloned over one of another loaded belt | The other belt stays | It breaks; its item drops, unless its controller was replaced |
-| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own; the old one's gone / drops |
+| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own, the old one's are gone |
 | Curve of 18 tracks: either end by `/setblock`, `/fill`, or moved alone | 18 drop | 18 drop |
 | Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
 | Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
@@ -81,7 +81,7 @@ Main is `4916f87d`.
 | Copycat's block, hatch's filter, clipboard: by `/setblock` or `/fill` | Drops | Gone, as in Create: the first two have a `clearContent`, a clipboard drops only when broken |
 | Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
 | Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
-| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it; the old copy's belts drop 10, 9 of which land on the new belts |
+| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it, nothing dropped |
 | World set on 0.2.3, opened here, changed on 0.2.3, opened here again | - | What was changed on 0.2.3 wins for controls, roller, track observer and cart assembler. A filter only taken out there comes back, as 0.2.3 saves that like one never set. On 0.2.3 itself the controls, roller and track observer are empty until then |
 | Schematic with roller and track observer, saved and printed by hand | - | Both print their settings |
 
@@ -125,6 +125,7 @@ the server from the Nether only.
 |---|---|---|
 | First end moved / cloned to the same place in the other level (cloned: one more track) | 38 / 39 | 20 / 21 |
 | First end moved, then the other, in one tick / 1 s apart | not run / 38 | 20 / 20 |
+| First end cloned twice, the second onto the first copy, in one tick / apart | not run | 21 / 21 |
 | Both moved, then only the first back, in one tick / apart | 38 / 38 | 20 / 20 |
 | Other end moved; both moved; both cloned; both there and back | 20 / 20 / 40 / 20 | The same |
 | Within the Nether, both moved up and only the first back, in one tick / apart | 38 / 20 | 20 / 20 |
@@ -134,6 +135,18 @@ the server from the Nether only.
 | 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
 
 A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+
+### A running factory over another one
+
+The same factory moved (6 times) and cloned (6 times) onto a running one that held emeralds in place of gold, half in
+single player and half on a server. Before, each run left 10 emeralds, 9 of them on the new belts: where a copy of a
+belt's far end came first, the old belt broke and dropped its items, though its controller was copied over next. Those go
+with the controller now, whichever end comes first. An item is still dropped where the controller stays, or where another
+command had taken the end.
+
+| Case | Before (server, 4 runs) | Now (12 runs) |
+|---|---|---|
+| Moved onto it / cloned onto it | 262 gold and 10 emeralds in the copy | 262 gold, 9 filters, no emerald, nothing lying |
 
 A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
 A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so

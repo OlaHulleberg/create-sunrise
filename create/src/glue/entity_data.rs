@@ -1125,8 +1125,8 @@ mod tests {
         assert_eq!(source(&Compound::new()), None);
     }
 
-    /// `/clone` of one segment over one of another belt: that belt breaks and its item drops, as
-    /// `/clone` of the whole puts a whole one there.
+    /// `/clone` of one segment over one of another belt: that belt breaks and its item drops. With
+    /// the controller copied over too the item is gone, whichever comes first.
     #[test]
     fn a_segment_copied_over_a_belt_breaks_it() {
         use crate::glue::kinetics::{kind, register_kinetics};
@@ -1139,12 +1139,15 @@ mod tests {
                 let names = [BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST];
                 let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
                 crate::glue::world::with_test_world(world, || {
-                    for (taken, dropped, broken) in [
-                        (vec![1], 1, vec![2, 0]),
-                        (vec![2], 1, vec![1]),
-                        (vec![0], 0, vec![1]),
-                        (vec![0, 1, 2], 0, vec![]),
-                        (vec![2, 1, 0], 1, vec![]),
+                    for (out, taken, dropped, broken) in [
+                        (None, vec![1], 1, vec![2, 0]),
+                        (None, vec![2], 1, vec![1]),
+                        (None, vec![0], 0, vec![1]),
+                        (None, vec![0, 1, 2], 0, vec![]),
+                        (None, vec![2, 1, 0], 0, vec![]),
+                        (None, vec![1, 0], 0, vec![2]),
+                        // Its end went by another command, which dropped the item.
+                        (Some(2), vec![1, 0], 1, vec![]),
                     ] {
                         let at = |x: i32| [x, 64, 0];
                         let states: Vec<u32> = (0..)
@@ -1166,6 +1169,10 @@ mod tests {
                             let belt = w.dims[0].belts.get_mut(&at(0)).unwrap();
                             belt.items.items.push(item);
                         });
+                        if let Some(x) = out {
+                            let old = states[x as usize];
+                            with_world(|w| w.apply_block_change(0, at(x), old, 0, false));
+                        }
                         for &x in &taken {
                             crate::glue::entity_replaced(0, at(x), states[x as usize]);
                         }

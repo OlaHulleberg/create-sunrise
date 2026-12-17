@@ -264,7 +264,9 @@ pub struct Dimension {
     pub belt_breaks: Vec<[i32; 3]>,
     /// Segments a copy put in place of another's since the last breaks (`/clone`): the belts those
     /// were in don't break them.
-    pub belt_copied: HashSet<[i32; 3]>,
+    belt_copied: HashSet<[i32; 3]>,
+    /// Controllers of the belts those segments broke, whose items are to drop.
+    belt_copied_over: HashSet<[i32; 3]>,
     /// Positions a write that suppresses drops cleared since the last tick, as `/clone move` does
     /// its source, and whether a belt's items were still kept there.
     moved_away: HashMap<[i32; 3], bool>,
@@ -2699,6 +2701,26 @@ impl CreateWorld {
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         let station = crate::network::Place { dim, pos };
         self.railway.auto_schedules.remove(&station);
+    }
+
+    /// A copy takes the place of the belt segment at `pos`, if one is there. What a belt held goes
+    /// with its controller, also where the copy of another segment broke it first.
+    pub fn belt_copied_over(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        d.belt_breaks.retain(|p| *p != pos);
+        d.belt_copied.insert(pos);
+        if d.belt_copied_over.remove(&pos) {
+            d.belt_drops.retain(|(controller, ..)| *controller != pos);
+        } else if let Some(&controller) = d.belt_of.get(&pos) {
+            d.belt_copied_over.insert(controller);
+        }
+    }
+
+    /// The belts copied over since the last call have broken.
+    pub fn settle_belt_copies(&mut self, dim: usize) {
+        let d = &mut self.dims[dim];
+        d.belt_copied.clear();
+        d.belt_copied_over.clear();
     }
 
     /// A write that suppresses drops clears the block entity at `pos`: `/clone move` does, and then

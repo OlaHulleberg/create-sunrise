@@ -902,7 +902,7 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
     belt::break_cascade(&mut BeltBreakWorld(lv));
     let dim = lv.dim;
     with_world(|w| {
-        w.dims[dim].belt_copied.clear();
+        w.settle_belt_copies(dim);
         w.settle_moves();
     });
     flush_belt_drops(lv);

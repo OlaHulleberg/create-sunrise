@@ -338,11 +338,7 @@ pub(crate) fn empties(
 pub fn entity_replaced(dim: usize, pos: [i32; 3], state: u32) {
     let cleared = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
         | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
-    world::with_world(|w| {
-        let d = &mut w.dims[dim];
-        d.belt_breaks.retain(|p| *p != pos);
-        d.belt_copied.insert(pos);
-    });
+    world::with_world(|w| w.belt_copied_over(dim, pos));
     tell_change(dim, pos, state, 0, cleared, None);
     tell_change(dim, pos, 0, state, server::update_all(), None);
 }
