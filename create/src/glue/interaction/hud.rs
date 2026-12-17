@@ -861,7 +861,10 @@ pub(super) mod tests {
             players
         )
     );
-    crate::platform::__mod_api_impl_client_host_areas!(TestClient, except(client_view, menus));
+    crate::platform::__mod_api_impl_client_host_areas!(
+        TestClient,
+        except(client_input, client_view, menus)
+    );
     crate::platform::__mod_api_impl_backend_areas!(
         TestClient,
         except(
@@ -882,6 +885,14 @@ pub(super) mod tests {
     }
     impl crate::platform::Backend for TestClient {}
     impl ClientHost for TestClient {}
+    impl ClientInputClientHost for TestClient {
+        fn vanilla_key_mapping(
+            &self,
+            _: &str,
+        ) -> Result<crate::platform::VanillaKeyMappingRef, crate::platform::MappingError> {
+            Err(crate::platform::MappingError::Unavailable)
+        }
+    }
     impl PlayersHost for TestClient {
         fn player(&self, uuid: u128) -> Option<PlayerRef> {
             PlayersHost::player(&self.server, uuid)

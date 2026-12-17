@@ -3,7 +3,8 @@
 //! `addSittingPassenger`), and a seat's rider rides along as the structure moves and turns
 //! (`positionRider`, `getPassengerPosition`). Create seats them on the contraption entity; here,
 //! as a carriage's seats do (`trains::riding`), on an empty item display tagged
-//! `create.contraption_seat` that the server puts at the seat each tick. Getting off puts the
+//! `create.contraption_seat` that the server puts at the seat each tick, and each client where it
+//! draws the seat (`contacts`). Getting off puts the
 //! rider where Create does (`ContraptionDismountLocation`). As a structure assembles, whoever sits
 //! on one of its seats rides along on it (`Contraption.moveSeat`); as it is put back, its riders sit
 //! on the seats placed (`addPassengersToWorld`), the others getting off.
@@ -16,6 +17,7 @@ use super::super::server::ServerLevel;
 use super::colliders::{self, Owner};
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, EntityRef, PlayerRef, ServerHost, Tag};
+use create_engine::contact::Seat;
 use create_engine::moving_use::{self as mu, SeatClick};
 use create_engine::seat::{self, Body};
 use std::cell::RefCell;
@@ -123,10 +125,9 @@ pub(crate) fn let_off_strays(
     }
 }
 
-/// The stand-in's compound: tagged as ours, gliding between moves.
+/// The stand-in's compound: tagged as ours.
 fn stand_nbt() -> Compound {
     let mut nbt = Compound::new();
-    nbt.insert("teleport_duration".into(), Tag::Int(2));
     nbt.insert("Tags".into(), Tag::List(vec![Tag::String(TAG.into())]));
     nbt
 }
@@ -281,6 +282,9 @@ pub(crate) fn dismounted(host: &mut dyn crate::platform::ServerHost, vehicle: u3
     }
     sitting_pose(host, s.rider, false);
     if let Some(uuid) = s.player {
+        if let Some(player) = host.player(uuid) {
+            super::contacts::seat_left(host, player, at);
+        }
         crate::glue::advancements::let_off(host, uuid, at);
     }
 }
@@ -365,6 +369,16 @@ pub(crate) fn landed(lv: &mut ServerLevel<'_>, owner: Owner, place: impl Fn([i32
             super::seats::sit_down(lv, at, rider);
         }
     }
+}
+
+/// The seats of structure `owner` in use.
+pub(super) fn seats_of(dim: usize, owner: Owner) -> Vec<Seat> {
+    SEATED.with_borrow(|s| {
+        s.iter()
+            .filter(|s| s.dim == dim && s.owner == owner)
+            .map(|s| seat::moving_seat(s.stand, s.local, s.body))
+            .collect()
+    })
 }
 
 /// The level's tick, after its structures stood (`colliders`): those an assembly took a seat of

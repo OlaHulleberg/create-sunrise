@@ -476,6 +476,10 @@ impl Subsystem for Contraptions {
             contacts::teleported();
             return true;
         }
+        if channel == contacts::SEAT_LEFT {
+            contacts::leaves_seat(data);
+            return true;
+        }
         if channel != superglue::CHANNEL {
             return false;
         }

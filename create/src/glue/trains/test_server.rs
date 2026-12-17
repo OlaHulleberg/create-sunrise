@@ -2662,13 +2662,25 @@ impl LevelCollisionBackend for TestServer {
         Some(Some(state) != self.block_state_id(AIR) && !self.hollow.contains(&state))
     }
 
-    /// Bodies move through open air.
+    /// The blocks placed are full cubes, but for air and the hollow ones.
     fn level_visit_block_collisions(
         &self,
         _: LevelRef,
-        _: [f64; 6],
-        _: &mut dyn FnMut(&crate::platform::VoxelShape) -> ControlFlow<()>,
+        within: [f64; 6],
+        visit: &mut dyn FnMut(&crate::platform::VoxelShape) -> ControlFlow<()>,
     ) -> Option<ControlFlow<()>> {
+        let air = self.block_state_id(AIR);
+        for (pos, state) in &self.blocks {
+            let [x, y, z] = pos.map(f64::from);
+            let cube = [x, y, z, x + 1.0, y + 1.0, z + 1.0];
+            if Some(*state) != air
+                && !self.hollow.contains(state)
+                && (0..3).all(|i| cube[i] < within[i + 3] && cube[i + 3] > within[i])
+                && visit(&crate::platform::VoxelShape::try_from_boxes(&[cube]).ok()?).is_break()
+            {
+                return Some(ControlFlow::Break(()));
+            }
+        }
         Some(ControlFlow::Continue(()))
     }
 
