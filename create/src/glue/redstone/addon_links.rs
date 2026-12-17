@@ -1587,12 +1587,11 @@ impl BlockEntityPart for AddonLink {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let shown = event
-            .entity
-            .nbt()
-            .get(&crate::glue::drawn::SHOWN.into())
-            .cloned()?;
-        Some(Compound::from([(crate::glue::drawn::SHOWN.into(), shown)]))
+        crate::glue::told::update_tag(
+            event.pos,
+            event.entity.nbt(),
+            [crate::glue::drawn::SHOWN].into_iter(),
+        )
     }
 
     fn block_entity_save_additional(

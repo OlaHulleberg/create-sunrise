@@ -203,6 +203,7 @@ impl Hooks for Create {
             glue::entity_data::column_unloaded(level, event.chunk);
         }
         glue::forget_column(dim, event.chunk);
+        glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
         }

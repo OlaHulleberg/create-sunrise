@@ -37,8 +37,7 @@ impl BlockEntityPart for HatchEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let item = event.entity.nbt().get(&FILTER.into())?.clone();
-        Some(Compound::from([(FILTER.into(), item)]))
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), [FILTER].into_iter())
     }
 
     fn block_entity_submit(

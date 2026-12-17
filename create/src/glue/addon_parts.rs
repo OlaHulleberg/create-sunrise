@@ -489,7 +489,11 @@ impl BlockEntityPart for AddonKinetics {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        Some(super::kinetics::synced_speeds(event.entity.nbt()))
+        super::told::update_tag(
+            event.pos,
+            event.entity.nbt(),
+            super::kinetics::SPEED_KEYS.into_iter(),
+        )
     }
 
     /// `KineticBlockEntity.write`: Create's keys as they are now, whatever the block entity's

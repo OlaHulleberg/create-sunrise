@@ -50,6 +50,7 @@ pub mod sources;
 pub mod states;
 pub mod stock;
 pub mod subsystem;
+pub(crate) mod told;
 pub mod trains;
 pub mod transmission;
 pub mod world;
@@ -535,9 +536,16 @@ pub fn forget_column(dim: usize, chunk: [i32; 2]) {
     COLUMNS.with_borrow_mut(|c| c.remove(&(dim, chunk)));
 }
 
+/// Whether a level has column `chunk` loaded.
+fn column_loaded(chunk: [i32; 2]) -> bool {
+    let levels = world::with_world(|w| w.dims.len()).unwrap_or(0);
+    COLUMNS.with_borrow(|c| (0..levels).any(|dim| c.contains(&(dim, chunk))))
+}
+
 /// Forgets every column, and the writes and landings whose notice never came (the world closed).
 pub fn forget_columns() {
     COLUMNS.with_borrow_mut(HashSet::clear);
+    told::forget();
     BROKEN.with_borrow_mut(HashMap::clear);
     kinetics::forget_all_written();
 }

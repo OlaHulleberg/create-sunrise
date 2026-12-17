@@ -38,8 +38,7 @@ impl BlockEntityPart for PlacardEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let item = event.entity.nbt().get(&ITEM.into())?.clone();
-        Some(Compound::from([(ITEM.into(), item)]))
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), [ITEM].into_iter())
     }
 
     /// `PlacardRenderer`: the item turned to the placard's face and facing, 4.5 px out, a block
