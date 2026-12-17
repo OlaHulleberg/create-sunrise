@@ -282,6 +282,9 @@ pub(crate) fn dismounted(host: &mut dyn crate::platform::ServerHost, vehicle: u3
     }
     sitting_pose(host, s.rider, false);
     if let Some(uuid) = s.player {
+        if let Some(player) = host.player(uuid) {
+            super::contacts::seat_left(host, player, at);
+        }
         crate::glue::advancements::let_off(host, uuid, at);
     }
 }

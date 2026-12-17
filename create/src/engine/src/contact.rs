@@ -528,11 +528,13 @@ pub struct Seat {
 }
 
 /// Where a client's player who got off a seat stands on the structure `s`, as this client has it.
-/// Their server put them down at `told`, where the structure was some ticks ago. None if that is
-/// farther than it lets them move from there at once, or not near the structure at all.
-pub fn off_seat(s: &Structure<'_>, off: Spot, told: V) -> Option<V> {
+/// Their server let them off at `let_off`, where the structure was some ticks ago, and they are
+/// `told`. None unless that is there: whatever else took them off the seat put them elsewhere. Nor
+/// if the structure is farther on than the server lets them move at once.
+pub fn off_seat(s: &Structure<'_>, off: Spot, let_off: V, told: V) -> Option<V> {
     let at = s.spot_at(off);
-    (length(sub(at, told)) < ALLOWED).then_some(at)
+    let there = length(sub(told, let_off)) < 1.0e-3;
+    (there && length(sub(at, told)) < ALLOWED).then_some(at)
 }
 
 /// A player on a structure as a dedicated server sees them, from tick to tick.
@@ -2404,9 +2406,9 @@ mod tests {
         let place = s(0).place_of(s(0).spot_at(off));
         // Their server had the structure three ticks ago.
         let told = s(0).spot_at(off);
-        let at = off_seat(&s(3), off, told).unwrap();
+        let at = off_seat(&s(3), off, told, told).unwrap();
         assert!(length(sub(at, add(told, [3.0 * v, 0.0, 0.0]))) < 1.0e-9);
-        assert_eq!(off_seat(&s(3), off, add(told, [500.0, 0.0, 0.0])), None);
+        assert_eq!(off_seat(&s(500), off, told, told), None);
         let mut body = Body {
             position: at,
             bounds: [
@@ -2434,6 +2436,27 @@ mod tests {
         let now = r.map_or(body.position, |r| r.position);
         let moved = sub(s(4).place_of(now), place);
         assert!(moved[0].abs() < 0.05 && moved[2].abs() < 0.05, "{moved:?}");
+    }
+
+    #[test]
+    fn who_is_teleported_out_of_a_seat_stays_where_that_took_them() {
+        let off = Spot {
+            at: [0.5, 1.025, 0.5],
+            up: 0.0,
+        };
+        for v in [0.0, 0.96] {
+            let s = |tick: i32| Structure {
+                at: [v * f64::from(tick), 0.0, 0.0],
+                ..still(&plain)
+            };
+            let let_off = s(0).spot_at(off);
+            let drawn = s(3).spot_at(off);
+            let to = |by: V| off_seat(&s(3), off, let_off, add(let_off, by));
+            assert_eq!(to([0.0; 3]), Some(drawn));
+            assert_eq!(to([0.0, 0.0, 5.0]), None);
+            assert_eq!(to([0.0, 0.0, -5.0]), None);
+            assert_eq!(to([0.96, 0.0, 0.0]), None, "where the seat was since");
+        }
     }
 
     #[test]

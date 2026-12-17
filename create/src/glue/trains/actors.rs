@@ -495,6 +495,8 @@ mod tests {
         with_test_world(world, || {
             run_over(&mut s.level(), id, 0, &at(0));
             super::super::riding::dismounted(&mut s, stand.id(), rider.id());
+            let told = s.sent.iter().filter(|(_, c, _)| c == contacts::SEAT_LEFT);
+            assert_eq!(told.count(), usize::from(player), "told a player's client");
             s.mounted = None;
             [1, 2, 3].map(|tick| {
                 if tick == 2 {

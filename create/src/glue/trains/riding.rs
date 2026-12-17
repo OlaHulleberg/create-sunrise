@@ -37,8 +37,8 @@
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
-use crate::glue::contraptions::footing;
 use crate::glue::contraptions::moving_seats::{Joined, sitting_pose};
+use crate::glue::contraptions::{contacts, footing};
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
@@ -664,8 +664,9 @@ pub fn dismounted(host: &mut dyn ServerHost, vehicle: u32, rider: u32) {
     if let (Some(f), Some(stand)) = (frame(s.dim, s.at), host.entity(vehicle)) {
         let at = f.dismount(s.at.local);
         stand.teleport_to(host, at, None);
-        if host.player(s.rider).is_some() {
+        if let Some(player) = host.player(s.rider) {
             footing::let_off(s.dim, rider, at);
+            contacts::seat_left(host, player, at);
         }
         crate::glue::advancements::let_off(host, s.rider, at);
     }

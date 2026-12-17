@@ -20,8 +20,8 @@ use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentDescriptor, AttachmentError, AttachmentKey, AttachmentSyncCodec, BlockState,
     ClientHost, CodecContext, Compound, EntityMoveEvent, EntityRef, EntityTypeKey, Holder, Host,
-    HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, PushReaction, Registrar,
-    ServerHost, SoundPlay, SoundSource, Tag,
+    HostBlockStates as _, HostSideMut, LevelRef, LoopSide, MoveCause, PlayerRef, PushReaction,
+    Registrar, ServerHost, SoundPlay, SoundSource, Tag,
 };
 use create_engine::collider::Aabb;
 use create_engine::contact::{
@@ -566,8 +566,11 @@ thread_local! {
     /// The client's: the boats on structures nobody steers and the stand-ins of their seats, and
     /// where the last tick put them.
     static PUT: RefCell<Vec<(u32, [f64; 3])>> = const { RefCell::new(Vec::new()) };
-    /// The client's: its player on a structure's seat, the carrier and where they get off.
-    static SEAT: Cell<Option<(u32, u32, Spot)>> = const { Cell::new(None) };
+    /// The client's: the seat its player was on in the last tick, its structure's carrier and where
+    /// they get off.
+    static SEAT: Cell<Option<(u32, Spot)>> = const { Cell::new(None) };
+    /// The client's: its player was let off a seat.
+    static OFF: Cell<Option<Off>> = const { Cell::new(None) };
     /// The client's: where its player is and their velocity, while they take a tick on the way there.
     /// What they run into on the way is not theirs to feel.
     static ONWARD: Cell<Option<([f64; 3], [f64; 3])>> = const { Cell::new(None) };
@@ -611,6 +614,22 @@ struct Astray {
 fn section(at: [f64; 3]) -> [f64; 3] {
     at.map(|v| (v / 16.0).floor())
 }
+
+/// A client's player whom the server lets off a seat of `carrier`'s structure `at`. They get there
+/// within `ticks`, if nothing takes them elsewhere.
+#[derive(Clone, Copy)]
+struct Off {
+    carrier: u32,
+    spot: Spot,
+    at: [f64; 3],
+    ticks: u8,
+}
+
+/// How many ticks the place a player is let off at may come after the word of it.
+const LET_OFF: u8 = 20;
+
+/// The server to a client: it lets its player off a structure's seat, and where.
+pub const SEAT_LEFT: &str = "create:contraption_seat_left";
 
 /// The server to a client: a command teleports its player.
 pub const TELEPORT: &str = "create:contraption_teleport";
@@ -1083,35 +1102,55 @@ pub fn server_pass(lv: &mut ServerLevel<'_>, placed: &[Placing]) {
     forget_moves(false);
 }
 
+/// The server lets `player` off a structure's seat `at`: their client hears of it ahead of that
+/// place, and of any other they are taken to from there.
+pub fn seat_left(host: &mut dyn ServerHost, player: PlayerRef, at: [f64; 3]) {
+    let bytes = at.map(f64::to_le_bytes).concat();
+    crate::glue::net::send_to_player(host, player, SEAT_LEFT, &bytes);
+}
+
+/// The client's player is about to be let off the seat they are on.
+pub fn leaves_seat(data: &[u8]) {
+    let (&[x, y, z], []) = data.as_chunks::<8>() else {
+        return;
+    };
+    let at = [x, y, z].map(f64::from_le_bytes);
+    OFF.set(SEAT.take().map(|(carrier, spot)| Off {
+        carrier,
+        spot,
+        at,
+        ticks: LET_OFF,
+    }));
+}
+
 /// A client's player got off a structure's seat: they are on the structure as it is drawn, from
-/// where it takes them along in the next tick.
+/// where it takes them along in the next tick. Only the server knows whether it let them off there
+/// or they were taken elsewhere: a chorus fruit takes them off the seat first as well.
 fn let_off(host: &mut dyn ClientHost) {
+    let Some(off) = OFF.take() else {
+        return;
+    };
+    OFF.set(off.ticks.checked_sub(1).map(|ticks| Off { ticks, ..off }));
     let Some(me) = host.local_player().map(|p| p.entity()) else {
         return;
     };
-    let Some((_, carrier, off)) = SEAT.get().filter(|(id, ..)| *id == me.id()) else {
-        return;
-    };
-    if me.vehicle(&*host).is_some() {
+    if me.vehicle(&*host).is_some() || host.entity(off.carrier).is_none() {
         return;
     }
-    SEAT.set(None);
-    let (Some(told), Some(_)) = (me.position(&*host), host.entity(carrier)) else {
+    let Some(told) = me.position(&*host) else {
         return;
     };
     let at = STOOD.with_borrow_mut(|stood| {
-        let s = stood.get_mut(&carrier)?;
+        let s = stood.get_mut(&off.carrier)?;
         let here = (s.at, s.rotation);
         let surface = |_| None;
-        let at = contact::off_seat(
-            &s.shape.structure(s.at, s.rotation, here, &surface),
-            off,
-            told,
-        );
+        let s_now = s.shape.structure(s.at, s.rotation, here, &surface);
+        let at = contact::off_seat(&s_now, off.spot, off.at, told);
         s.touching.extend(at.map(|_| (me.id(), 0)));
         at
     });
     if let Some(at) = at {
+        OFF.set(None);
         TRAIL.take();
         let _ = me.set_pos(&mut *host, at);
     }
@@ -1163,6 +1202,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     if host.is_paused() {
         return;
     }
+    SEAT.set(None);
     let Some(player) = host.local_player() else {
         forget_moves(true);
         return;
@@ -1283,7 +1323,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         for seat in &seats.0 {
             let riders = sit(host, seat.stand, s.spot_at(seat.sits));
             if riders.contains(&me) {
-                SEAT.set(Some((me.id(), carrier.id(), seat.off)));
+                SEAT.set(Some((carrier.id(), seat.off)));
             }
         }
         let mut skip_me = false;
@@ -1463,7 +1503,6 @@ pub fn teleporting(host: &mut dyn ServerHost, entity: u32) {
 /// The client's player is about to be teleported.
 pub fn teleported() {
     TRAIL.take();
-    SEAT.set(None);
 }
 
 pub fn client_reset() {
@@ -1474,6 +1513,7 @@ pub fn client_reset() {
     LEFT.set(None);
     TRAIL.take();
     SEAT.set(None);
+    OFF.set(None);
     PUT.take();
     ONWARD.take();
     forget_moves(true);
@@ -1516,6 +1556,33 @@ mod tests {
         assert_eq!(decode_shape(&sent, &ctx).unwrap(), shape);
         let none = encode_shape(&None, &ctx, false).unwrap().unwrap();
         assert_eq!(decode_shape(&none, &ctx).unwrap(), None);
+    }
+
+    #[test]
+    fn a_client_hears_where_its_player_is_let_off_the_seat_it_has_them_on() {
+        use crate::glue::trains::test_server::TestServer;
+        use crate::platform::prelude::PlayersHost as _;
+
+        let (mut s, _) = TestServer::with_carts(&[], |_| {});
+        s.fake.join(1, 101);
+        let player = s.player(1).unwrap();
+        let at = [0.1, -64.7, 1.0e7 / 3.0];
+        seat_left(&mut s, player, at);
+        let (to, channel, data) = s.sent.pop().unwrap();
+        assert_eq!((to, channel.as_str()), (1, SEAT_LEFT));
+        leaves_seat(&data);
+        assert!(OFF.get().is_none(), "on no seat");
+        let spot = Spot {
+            at: [1.0, 2.0, 3.0],
+            up: 0.5,
+        };
+        SEAT.set(Some((7, spot)));
+        leaves_seat(&data[1..]);
+        assert!(OFF.get().is_none(), "malformed");
+        leaves_seat(&data);
+        let off = OFF.take().unwrap();
+        assert_eq!((off.carrier, off.spot, off.at), (7, spot, at));
+        assert_eq!(SEAT.take(), None);
     }
 
     #[test]

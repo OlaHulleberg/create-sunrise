@@ -15,6 +15,8 @@ Causes, from logs in single player and on a server:
 
 - **Standing up**: the server puts the rider at the seat of its own train. By then the client draws the train about 3 ticks
   on, 2.8 blocks at full speed, so they came down behind it. The client now puts them where it draws the place to get off.
+  The server tells it the place it lets them off at, and it does so only for a player who is there: a chorus fruit, a
+  pearl, a bed or `/spreadplayers` lets them off the seat first as well, and then takes them elsewhere.
 - **Sitting**: the seat's stand-in glided after the place the server told, 2 to 3 ticks behind the drawn train. Clicks also traced
   the train at the end of the tick, not as drawn in the frame. Each client now puts the stand-in at the seat it draws.
 - **Down a slope**: where the track bends, the next carriage's end touches the rider too. What that one took them along was left out
@@ -35,6 +37,7 @@ a joined client, "100 ms" the same with that delay there and back. Strikes are r
 | Click a trapdoor beside, moving cart: hits | 10 / 8 / 3 of 10 | 10 / 10 / 10 of 10 |
 | Get off a piston (sideways, up), bearing, gantry | on it, up to 0.7 from the seat | on it, at the seat |
 | On the track, or teleported onto it after standing up | struck | struck |
+| Teleported out of the seat onto the track, 12 blocks ahead at full speed | 0 / 0 / 0 of 2 struck | 2 / 2 / 2 of 2 struck |
 
 Standing riders, struck in no ride:
 
@@ -55,14 +58,38 @@ put a rider back twice, after their client had stopped for 0.1 s and made up thr
 health (`contact::Trail`). Their way until then was the same as on main, so it may happen there too; it wasn't seen in the other builds' rides.
 The cart rows were played on that build; nothing in it concerns carts.
 
+The rows above are from before the server told where it lets a rider off, but for the one onto the track. Played since, on
+that code merged with main `c3aa58b3`, at 100 ms *each way*; "before" is that main:
+
+| Out of a seat, parked and moving train (single player / server / server at 100 ms) | Before | Now |
+|---|---|---|
+| Chorus fruit, pearl under 10 blocks, `/spreadplayers`, `/tp`, death and respawn beside it: 5 each, parked and moving | 50 / 50 / 50 of 50 taken there, none back on the seat | 50 / 50 / 50 of 50 |
+| Pearl over 10 blocks, parked; moving | 10 / 10 / 10 of 10; 9 / 8 / 5 that landed in time | 10 / 10 / 10 of 10; 9 / 9 / 5 |
+| A bed beside the parked train | 5 / 5 / 5 of 5 | 5 / 5 / 5 of 5 |
+| Chorus fruit 0.3 s after standing up, parked and moving | 10 / 10 / 10 of 10 | 10 / 10 / 10 of 10 |
+| Chorus fruit, standing on the moving train | 5 / 5 / 5 of 5 | 5 / 5 / 5 of 5 |
+| Stand up at speed, level, slope and curve: off the train | 8 / 8 / 8 of 24 | 0 / 0 / 0 of 24 |
+| The same: hurt; put back by the server | 2 / 2 / 3; 0 / 1 / 1 | 0 / 0 / 0; 0 / 0 / 0 |
+| The same with four freezes of 0.15 s: off, hurt or put back | - | 0 / 0 / 0 of 10 |
+| Get off a cart, narrow, seat in the middle; at its rear end: off | 0 / 0 / 0; 7 / 8 / 0 of 8 | 0 / 0 / 0; 0 / 0 / 0 of 8 |
+| Get off a piston (sideways, up), a bearing, a gantry, once each | on it | on it, at the seat |
+| Click the seat beside, moving train: hits | 9 / 12 / 13 of 30 | 30 / 30 / 30 of 30 |
+| Stand up just before, in or after a portal, 9 rides each (single player, server) | in the other level, on the train or beside the portal | the same |
+| The plain commit, no logging: 6 teleports parked, 6 stand-ups at speed | - | all stay; 0 off, unhurt |
+
+A teleport that ends on the rails under or ahead of the player's own train is no longer spared, as nobody on the ground is: a
+chorus fruit did that in 5 rides now, 4 of them struck and three of those killed; in 4 rides before, none struck. Of the 6
+struck after `/tp` onto the track at full speed, 5 were killed; the sixth had 3 health left when the recording stopped.
+
 | Package | Command | Result |
 |---|---|---|
-| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1043 + 3 tests) |
-| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1732 + 1) |
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1068 + 4 tests, 1 ignored) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1735 + 1) |
 | `tools/create-data/` | `cargo +1.99.1 test --locked` | Pass (74 tests) |
 
 Who gets off a moving cart ends up to 1.2 blocks behind the seat (before: 0.8 ahead), as the game carries them only once they have landed.
-Not tried: several players, a portal, a real network, landing on the ground right beside a train (a test covers it).
+Not tried: a real network, a teleport to another dimension while seated other than by portal, landing on the ground right beside a
+train (a test covers it).
 
 ## Basin recipes: the most ingredients, one roll, and a shared index (branch `fix/basin-recipes`, #1090 and #1093), in game on Dev `814d486`
 
