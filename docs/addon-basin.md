@@ -47,9 +47,9 @@ When a turning mechanical press sits two blocks above a `create:basin`, it index
 together with every registered press addon recipe type in Create's `RecipeTrie`
 (`BasinOperatingBlockEntity.getMatchingRecipes`), filters by `BasinRecipe.match` (the basin's
 recipe filter, heat under the basin, item and fluid ingredients, and whether outputs can be
-routed). Among matching processing recipes, the one with the most item ingredients comes first,
-with deterministic trie order for ties. Square crafting is also supported, but does not yet
-reliably take precedence over a processing recipe with fewer ingredients ([#1090][issue-1090]).
+routed). Among all matching recipes — processing ones and 2×2 / 3×3 square crafting — the one
+with the most item ingredients comes first. A tie keeps the processing recipe, as Java's stable
+sort leaves ties to the recipe trie's walk.
 
 At the bottom of the 240-tick cycle (`Mode::Basin`), the press applies the recipe (`BasinRecipe.apply`),
 routes outputs to the basin's output slots/tanks or sideways spout buffer, awards Create's
@@ -92,7 +92,8 @@ world writes return `false` or `None` instead of panicking.
 
 - `is_basin` answers for a loaded block state; `can_continue` needs the basin's block entity (none: `None`).
 - `matching_recipes` returns `None` when one of the requested types is unknown. A recipe in more
-  than one requested book appears once, under the first type that lists it.
+  than one requested book appears once, under the first type asked for. The same set of types
+  in another order, or with one repeated, reuses the same index.
 - `recipes("create:mixing")` and `recipes("create:compacting")` read the books Create's machines
   run: shapeless and potion mixing, and addon press types, besides the raw JSON type.
 - `apply_recipe` returns `Some(true)` only when the recipe applied **and** its slots were written.
@@ -120,5 +121,3 @@ world writes return `false` or `None` instead of panicking.
   `BasinOperatingBlockEntity` wake-up targets on `notifyChangeOfContents`, and `create:basin` is
   not an `acts_as` target. In your own block entity tick, check `can_continue` first and only
   look for matches after a relevant change or every few ticks rather than every tick.
-
-[issue-1090]: https://github.com/OlaHulleberg/create-sunrise/issues/1090
