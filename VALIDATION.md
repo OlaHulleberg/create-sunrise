@@ -9,6 +9,133 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Mechanical crafters keep each stack whole (branch `fix-crafter-stacks`, #1075)
+
+Mechanical crafters kept their grid as item ids and refused any slot with components or damage
+(`crafter_handler_insert` and `CrafterItems::insert_at`). They now keep each cell's whole stack
+from a slot through a craft, an ejection or a container, as Create's `MechanicalCrafterBlockEntity`
+does. Engine (`create/src/engine/src/crafter.rs`): `crafter::Stack { id, count, data }` is a cell,
+`data` being the stack's item NBT less its count, serialized by the glue and only kept, moved and
+compared by the engine (`plain`, `same_kind`). `Crafter.grid`, `crafter_drops` and
+`layout`/`input` use it; `crafted(result, containers)` is `RecipeGridHandler`'s grid after a craft
+(the result at `(0, 0)`, each remainder merged to its right); `Shaped::parse` cuts a pattern to its
+symbols (`ShapedRecipePattern.shrink`), so blank rows or columns round it match as Create's do.
+
+Glue (`create/src/glue/processing/grid_stacks.rs`, new) is the only place `ItemStack`/NBT meets the
+engine cell: `cell_of`, `stack_of`, and the saved form `{x, y, id, item}` (`id` kept so an older
+version still reads a plain item); an old `{x, y, id}` entry reads as one plain item. Admission takes
+any stack the grid can keep whole, refusing only one whose item NBT can't be written or whose count
+doesn't fit a cell. Hand retrieval takes the slot's item back only when `same_item &&
+same_components` (`isSameItemSameComponents`), as Create does; an empty hand takes it back whole.
+`crafter_check` converts every slot of the chain before any slot is emptied; a chain holding a
+stack the grid can't keep doesn't start. Assembly passes real stacks to ordinary crafting
+(`RecipeInput::Crafting`, `recipes::craft_stacks`) and keeps the returned stack whole; a mechanical
+recipe's result is the file's full `ItemStack` (`recipes::MechanicalRecipe`), components and all;
+remainders are `item_crafting_remainder` of each real stack. 3 × 3 crafting is tried first; a cell
+or result the game can't make/keep ejects the grid as it was. Output is `tryInsert` per cell: each
+cell whole into the container it points at (as a hopper puts it in) or on to a belt or depot; what
+a cell can't put out stays with its exact data, less what went. A belt names a stack by
+`items::key_of`; a stack whose key doesn't give the same stack back stays rather than go on as
+another. Ejection and breaking drop each cell as its stack (`spawn_stack`), the slot cover too.
+Saving writes `MechanicalCrafterBlockEntity.write`'s `GroupedItems` (its `Grid` of cells), `Phase`
+(by name) and `CountDown` while a crafter works or holds a grid (before, a world restart mid-craft
+or with a blocked result lost the grid); every change of grid or phase marks the column unsaved.
+A loaded idle crafter still holding a grid (a phase name it doesn't know) drops it where it stands.
+Carried crafters (`CrafterGrid`) keep stacks whole the same way; old carried grids read as plain
+items. `TestServer` records `dropped_stacks` whole.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MechanicalCrafterBlockEntity` holds `ItemStack`s in a one-item `Inventory` and in `GroupedItems.grid`; `write`/`read` save `GroupedItems`, `Phase`, `CountDown`, `GroupedItems.write` with `stack.saveOptional`; its `Inventory` takes any item | Same: the grid keeps each stack's id, count and item NBT bytes; old id-only saves load as plain items; the three keys are saved/read and mid-craft or blocked grids survive reload |
+| `MechanicalCrafterBlock.useItemOn`: a non-empty hand that isn't the wrench goes to the inventory; retrieval with a held item needs `ItemStack.isSameItemSameComponents` | Same: component stacks go into the slot, an empty hand retrieves whole, a held item retrieves only the same item with the same components |
+| `RecipeGridHandler.tryToApplyRecipe`: `CRAFTING` first (`MechanicalCraftingInput` of the real stacks), then `MECHANICAL_CRAFTING`, each `assemble`d; `tick` uses `getCraftingRemainingItem`, merged left | Same: ordinary crafting gets the real stacks and keeps the result stack; mechanical recipe result is the file's stack; remainders keep their components and merge to the right of the result |
+| `tryInsert` inserts each cell whole and keeps its remainder count; `eject` drops each cell's stack | Same: per-cell container/belt/depot output with exact leftovers; ejection and breaking spawn each exact stack |
+
+Parity limits:
+
+- A blocked output is retried every tick as before (Create retries on `lazyTick` unless it targets a
+  belt); each retry rebuilds a component cell's stack from its saved NBT. Idle crafters do no NBT work.
+- Clients still draw each cell's item id only (`Crafter.G`/`B`/`I`), not enchantment glint or a name.
+  Client click prediction compares the slot by id, so a wrench with other components is predicted to
+  take a slot's wrench that the server keeps.
+- A cell whose item the game no longer has (its mod removed) can't be made into a stack: it waits in
+  the grid, or is logged when ejected, rather than drop.
+- Unit tests do not cover belt or depot output of a component stack, export between two crafters, a
+  redstone-powered start through `crafter_check`, or crafting remainders (the fake game has none);
+  the first two belt/depot output paths and the chain export were exercised in game, see below.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1099 tests; 4 doc tests passed, 2 ignored) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 test --locked` | Pass (1770 + 1; 2 new crafter tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked` | Pass (76) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+New tests:
+- Engine `crafter::tests`: `a_pattern_is_cut_to_its_symbols` (blank rows/columns trimmed, shorter
+  rows padded, empty/unknown symbol errors) and `a_crafted_grid_is_the_result_then_its_remainders_to_its_right`
+  (result then remainders, stack identity ignores count but not data).
+- `grid_stacks::tests` (3): plain stack round trip; named/damaged stack with custom data comes back
+  whole and saves/reads via `{x, y, id, item}`; old id-only cell reads as one plain item.
+- `carried::tests::a_carried_grid_keeps_each_stack_and_an_old_one_reads_as_plain_items`: carried grid
+  keeps data, old id-only grid reads plain.
+- `persist::tests::a_crafters_work_reads_back_and_an_old_save_has_none`: `GroupedItems`/`Phase`/
+  `CountDown` round trip, idle/empty writes nothing, old save has none, unknown phase reads idle.
+- Glue/TestServer `crafter::tests` (6): `a_stack_with_components_goes_in_whole_by_hand_and_handler`
+  (simulate leaves slot empty, commit puts exact named/damaged/custom-data stack, second returns
+  whole); `a_hand_takes_the_slots_stack_back_only_with_the_same_components` (empty hand retrieves
+  whole, named wrench vs plain wrench); `a_mechanical_result_from_the_file_keeps_its_components`
+  (file result's rarity/custom data kept); `a_blocked_result_waits_whole_through_a_save` (barrel
+  full → `Inserting` with exact cell saved/loaded → inserted whole once room); `a_broken_crafters_cells_drop_whole`;
+  `a_grid_no_recipe_takes_throws_out_its_stacks_as_they_were` (both original stacks drop exact).
+
+In game on Dev `814d486` with the `belt-casing` probe rebuilt against this branch (the build was
+made before the final rebases onto #1123, #1118 and #1094, which changed block sounds/data,
+synced-key notifications and machine sound playback only; the #1075 grid logic is unchanged and
+all checks above were rerun after the rebase; probe-only mechanical recipe `casingprobe:mechanical_crafting/component_crafter`: pattern `S`/`S` on
+`minecraft:stone` → `minecraft:stick` with custom name `Made` and custom data `{marker: 42}`; the
+probe also registers casings):
+
+Single player, two vertical mechanical crafters facing south pointing up, driven by a cogwheel,
+shaft and creative motor:
+
+- Hand-inserted `minecraft:oak_planks[minecraft:custom_name="Plank A"/"Plank B"]` (component stacks
+  the old code refused) crafted the vanilla stick recipe into 4 `minecraft:stick`; both
+  component planks left the hands and no duplicate remained.
+- Hand-inserted named/custom-data stone (`StoneA`/`StoneB` with `{frag:1}`/`{frag:2}`) into the two
+  crafters with a stone barrel above: the component recipe produced a `minecraft:stick` with
+  `custom_name: "Made"`, `custom_data: {marker: 42}` in the barrel; crafters ended empty.
+- Same component recipe output went to a `create:depot` above the top crafter: `data get block`
+  showed `stick` with `custom_name: "Made"`, `custom_data: {marker: 42}`.
+- Same output went on to a running 3-segment belt above the top crafter; breaking the belt dropped
+  one `minecraft:stick` with `"Made"`/`{marker:42}` (no component loss).
+- Two hoppers feeding named/custom-data stones into the two crafters (automation) produced the exact
+  component stick in the barrel above; hoppers and crafters ended empty.
+- Failed match: a damaged (7) named enchanted (`sharpness 3`) diamond sword and a dyed (3949738)
+  named leather chestplate inserted by hand were ejected as exactly those two component stacks, with
+  crafters empty and no duplicates.
+- Broken mid-craft: two named/custom-data stones inserted, then both crafters destroyed while in
+  `EXPORTING`; the two item entities were exactly `StoneA {frag:1}` and `StoneB {frag:2}`.
+- Blocked output across restart: a barrel full of 27 × 64 dirt stacks held the component result in
+  the top crafter (`Phase: "INSERTING"`, `GroupedItems.Grid` cell item with `"Made"`/`{marker:42}`);
+  after save/quit/reopen the same `Phase`, `CountDown` and `GroupedItems` were read back; after
+  emptying the barrel the exact component stick went into it and the crafter returned idle.
+- Dedicated server built for `814d486` with the same probe, a joined client (`CrafterDS`), same
+  two-crafter rig: the client inserted two stones by hand; the server's barrel then held
+  `minecraft:stick` with `custom_name: "Made"` and `custom_data: {marker: 42}` in slot 0, crafters
+  idle/empty and the client's screenshot showed the working crafter rig.
+
+Not tried in game: an old world with a crafter saved mid-craft by main (main saved no mid-craft grid;
+unit tests cover old id-only grids and old crafter saves with no work), crafting remainders with
+components (the recipe used has none; unit tests with the fake host have none either), a
+redstone-powered start, or `./run.sh fuzz check` against the server. Client drawing of component
+stacks (glint/name) is not in this fix (limits above).
+
 ## A block put over its like by `/clone` shows its own contents (branch `fix/clone-shown`, #1125), in game on Dev `814d486`
 
 `/clone` over the same block state replaces the block entity, and the game sends clients nothing. `told::loaded` sends it, but only
@@ -212,7 +339,6 @@ test data, not a fault: a creative motor's sign follows its facing.
 1762 + 1, `tools/create-data` 74, `tools/create-fuzz/rust` 173 + 1. The engine tests for the blocked crusher, the tunnel and the
 vertical funnel, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up, and the glue test for a
 vertical funnel's data, were each run against the old rule too, and fail there.
-
 
 ## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
 

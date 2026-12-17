@@ -398,7 +398,7 @@ pub struct Dimension {
     pub crafters: HashMap<[i32; 3], crate::crafter::Crafter>,
     pub crafting: Vec<[i32; 3]>,
     pub crafter_checks: Vec<[i32; 3]>,
-    pub crafter_drops: Vec<([i32; 3], String)>,
+    pub crafter_drops: Vec<([i32; 3], crate::crafter::Stack)>,
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
@@ -2783,8 +2783,10 @@ impl CreateWorld {
         // `onRemove`: its slot cover drops.
         d.crafter_unpowered.remove(&pos);
         if d.crafter_covers.remove(&pos) {
-            d.crafter_drops
-                .push((pos, "create:crafter_slot_cover".to_owned()));
+            d.crafter_drops.push((
+                pos,
+                crate::crafter::Stack::plain("create:crafter_slot_cover", 1),
+            ));
             d.unsaved.push(column);
         }
         if let Some(c) = d.crafters.remove(&pos) {
@@ -2792,7 +2794,7 @@ impl CreateWorld {
             // `ejectWholeGrid` when it breaks: what it held drops (its slot drops with its
             // block entity).
             d.crafter_drops
-                .extend(c.grid.into_iter().map(|(_, item)| (pos, item)));
+                .extend(c.grid.into_iter().map(|(_, stack)| (pos, stack)));
         }
         if let Some(dp) = d.deployers.remove(&pos) {
             d.deployer_changes.push(pos);

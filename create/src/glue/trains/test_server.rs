@@ -350,6 +350,8 @@ pub(in crate::glue) struct TestServer {
     /// Each item spawned in the level, and the loot of each block broken with its drops: where,
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
+    /// Each stack spawned as an item entity, whole (components and all).
+    pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
@@ -509,6 +511,7 @@ impl TestServer {
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
+            dropped_stacks: Vec::new(),
             item_entities: None,
             carts: Vec::new(),
             mobs: Vec::new(),
@@ -2826,6 +2829,7 @@ impl LevelEntitiesBackendMut for TestServer {
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
+        self.dropped_stacks.push(stack.clone());
         let id = self
             .fake
             .item_key_id(stack.item())
