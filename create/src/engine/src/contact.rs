@@ -391,6 +391,12 @@ impl Structure<'_> {
         add(self.at, Matrix::of(self.rotation).transform(place))
     }
 
+    /// Where `spot` is in the world.
+    pub fn spot_at(&self, spot: Spot) -> V {
+        let [x, y, z] = self.point_at([0, 1, 2].map(|i| spot.at[i] - 0.5 + self.shift[i]));
+        [x, y + spot.up, z]
+    }
+
     /// Whether its boxes keep a player with the box `bounds` from floating, as blocks at their
     /// place would (`ServerGamePacketListenerImpl.noBlocksAround`).
     pub fn holds_up(&self, bounds: Aabb) -> bool {
@@ -504,6 +510,33 @@ const BESIDE: f64 = 1.0;
 /// A structure that rises or sinks by less in a tick goes along the level.
 const LEVEL: f64 = 1.0 / 64.0;
 
+/// A place on a structure: a point of it, in its blocks' space, and how far over that in the world,
+/// however the structure is turned.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spot {
+    pub at: V,
+    pub up: f64,
+}
+
+/// A seat of a structure in use: the entity standing in for it, where that is, and where its rider
+/// gets off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seat {
+    pub stand: u32,
+    pub sits: Spot,
+    pub off: Spot,
+}
+
+/// Where a client's player who got off a seat stands on the structure `s`, as this client has it.
+/// Their server let them off at `let_off`, where the structure was some ticks ago, and they are
+/// `told`. None unless that is there: whatever else took them off the seat put them elsewhere. Nor
+/// if the structure is farther on than the server lets them move at once.
+pub fn off_seat(s: &Structure<'_>, off: Spot, let_off: V, told: V) -> Option<V> {
+    let at = s.spot_at(off);
+    let there = length(sub(told, let_off)) < 1.0e-3;
+    (there && length(sub(at, told)) < ALLOWED).then_some(at)
+}
+
 /// A player on a structure as a dedicated server sees them, from tick to tick.
 #[derive(Clone, Copy, Debug)]
 pub struct Afloat {
@@ -562,7 +595,7 @@ impl Afloat {
     /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
     /// the `ground` or not, which ends their ride: whether they may still need a footing.
     pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
-        self.borne = if ground && !held {
+        self.borne = if ground && !bore {
             0
         } else {
             self.borne.saturating_add(u32::from(bore))
@@ -1252,7 +1285,7 @@ pub fn carry(
     let taken = if along { stood.taken } else { [0.0; 3] };
     let ahead = |(at, turn): (V, [f64; 4])| (add(at, taken), turn);
     let (before, left) = (ahead(s.before), ahead(stood.left));
-    let [x, _, z] = sub(s.at, before.0);
+    let [x, _, z] = step;
     let was = Structure {
         at: left.0,
         rotation: left.1,
@@ -2331,7 +2364,10 @@ mod tests {
             landed.stays(true, true, true) && landed.rides(),
             "beside it"
         );
-        assert!(!landed.stays(false, false, true) && !landed.rides());
+        assert!(
+            landed.stays(true, false, true) && !landed.rides(),
+            "on a platform within its reach"
+        );
         assert!(
             landed.stays(true, true, false) && !landed.rides(),
             "met again"
@@ -2340,7 +2376,10 @@ mod tests {
         assert!(!rider.stays(false, false, false), "in the air for 10");
         let mut off = Afloat::let_off([0.0; 3]);
         assert!(off.rides() && off.stays(false, false, false) && off.rides());
-        assert!(!off.stays(false, false, true) && !off.rides(), "let off");
+        assert!(
+            off.stays(true, false, true) && !off.rides(),
+            "let off beside it"
+        );
         let mut hit = Afloat::at([0.0; 3]);
         assert!((0..3).all(|_| hit.stays(true, true, false) && !hit.rides()));
         assert!(!hit.stays(false, false, false));
@@ -2350,6 +2389,98 @@ mod tests {
         let at = |y: f64| [0.2, y, 0.2, 0.8, y + 1.8, 0.8];
         assert!(s.held_up(at(1.0)) && s.bears(at(1.0)));
         assert!(s.held_up(at(-1.85)) && !s.bears(at(-1.85)), "under it");
+    }
+
+    #[test]
+    fn who_gets_off_a_seat_at_speed_stands_where_its_structure_is_drawn_and_goes_on_with_it() {
+        let v = 0.96;
+        let s = |tick: i32| Structure {
+            at: [v * f64::from(tick), 0.0, 0.0],
+            before: ([v * f64::from(tick - 1), 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            ..still(&plain)
+        };
+        let off = Spot {
+            at: [0.5, 1.025, 0.5],
+            up: 0.0,
+        };
+        let place = s(0).place_of(s(0).spot_at(off));
+        // Their server had the structure three ticks ago.
+        let told = s(0).spot_at(off);
+        let at = off_seat(&s(3), off, told, told).unwrap();
+        assert!(length(sub(at, add(told, [3.0 * v, 0.0, 0.0]))) < 1.0e-9);
+        assert_eq!(off_seat(&s(500), off, told, told), None);
+        let mut body = Body {
+            position: at,
+            bounds: [
+                at[0] - 0.3,
+                at[1],
+                at[2] - 0.3,
+                at[0] + 0.3,
+                at[1] + 1.8,
+                at[2] + 0.3,
+            ],
+            velocity: [0.0, -0.0784, 0.0],
+            moved: [0.0, -0.0784, 0.0],
+            client_player: true,
+            max_step: 0.6,
+            suppress_bounce: false,
+            item: false,
+        };
+        let mut on = Stood {
+            left: (s(3).at, s(3).rotation),
+            touching: true,
+            height: None,
+            taken: [0.0; 3],
+        };
+        let r = carry(&s(4), &mut body, &mut on, &mut |_, d| d);
+        let now = r.map_or(body.position, |r| r.position);
+        let moved = sub(s(4).place_of(now), place);
+        assert!(moved[0].abs() < 0.05 && moved[2].abs() < 0.05, "{moved:?}");
+    }
+
+    #[test]
+    fn who_is_teleported_out_of_a_seat_stays_where_that_took_them() {
+        let off = Spot {
+            at: [0.5, 1.025, 0.5],
+            up: 0.0,
+        };
+        for v in [0.0, 0.96] {
+            let s = |tick: i32| Structure {
+                at: [v * f64::from(tick), 0.0, 0.0],
+                ..still(&plain)
+            };
+            let let_off = s(0).spot_at(off);
+            let drawn = s(3).spot_at(off);
+            let to = |by: V| off_seat(&s(3), off, let_off, add(let_off, by));
+            assert_eq!(to([0.0; 3]), Some(drawn));
+            assert_eq!(to([0.0, 0.0, 5.0]), None);
+            assert_eq!(to([0.0, 0.0, -5.0]), None);
+            assert_eq!(to([0.96, 0.0, 0.0]), None, "where the seat was since");
+        }
+    }
+
+    #[test]
+    fn who_the_next_carriage_takes_sideways_still_goes_down_with_their_own() {
+        let step = [0.55, -0.36, 0.0];
+        let s = Structure {
+            at: add([0.5; 3], step),
+            ..still(&plain)
+        };
+        let taken = [0.726, 0.0, 0.0];
+        let mut body = standing([0.0, -0.0155, 0.0]);
+        let place = still(&plain).place_of(body.position);
+        body.shift(taken);
+        let mut on = Stood {
+            left: ([0.5; 3], [0.0, 0.0, 0.0, 1.0]),
+            touching: true,
+            height: None,
+            taken,
+        };
+        let now = carry(&s, &mut body, &mut on, &mut |_, d| d)
+            .unwrap()
+            .position;
+        let off = sub(s.place_of(now), place);
+        assert!(length(off) < 0.05, "{off:?}");
     }
 
     #[test]
