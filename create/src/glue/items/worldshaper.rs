@@ -38,7 +38,7 @@ impl ItemPart for Shaper {
                 Some(InteractionResult::Success)
             }
             HostSide::Server(host) if server_sneaking(&*host, event.player) => {
-                if let Some(p) = host.player(event.player) {
+                if let Some(p) = crate::glue::player_of(&*host, event.player) {
                     p.set_item_cooldown(host, SHAPER, 10);
                 }
                 Some(InteractionResult::Success)
@@ -72,7 +72,7 @@ fn client_sneaking(host: &dyn ClientHost) -> bool {
 }
 
 fn server_sneaking(host: &dyn ServerHost, uuid: u128) -> bool {
-    host.player(uuid).is_some_and(|p| sneaking(host, p))
+    crate::glue::player_of(host, uuid).is_some_and(|p| sneaking(host, p))
 }
 
 fn text(t: Option<&Tag>) -> Option<String> {
@@ -207,19 +207,16 @@ fn is_air(host: &dyn Host, state: BlockState) -> bool {
 /// unless it can't be picked (no item, a block entity: Create takes those of `create:safe_nbt`
 /// with their data, which the port doesn't copy) or it already uses that state; the click
 /// then breaks nothing. Whether it picked.
-pub(super) fn left_click(host: &mut dyn ServerHost) -> bool {
-    select(host).is_some()
+pub(super) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef) -> bool {
+    select(lv, player).is_some()
 }
 
-fn select(host: &mut dyn ServerHost) -> Option<()> {
-    let player = host.players().acting_player()?;
-    let mut stack = held(&*host, player, Hand::Main)?;
-    if !is(Some(&stack), Item::Worldshaper) || sneaking(&*host, player) {
+fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
+    let mut stack = held(&*lv.host, player, Hand::Main)?;
+    if !is(Some(&stack), Item::Worldshaper) || sneaking(&*lv.host, player) {
         return None;
     }
-    let dimension = player.dimension(&*host)?.to_string();
-    let lv = ServerLevel::new(host, &dimension)?;
-    let (hit, _) = aimed(&lv, player)?;
+    let (hit, _) = aimed(lv, player)?;
     let state = lv.block_state(hit)?;
     let facts = lv.host.block_states();
     if lv.host.block_item(state.block()).is_none() || facts.has_block_entity(state) == Some(true) {
@@ -251,7 +248,7 @@ fn select(host: &mut dyn ServerHost) -> Option<()> {
 /// `ZapperItem.use` (not sneaking) for the worldshaper: the block it looks at within 128
 /// blocks is shaped by its brush and tool (`WorldshaperItem.activate`).
 fn use_shaper(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     if sneaking(&*host, player) {
         // The screen opens on the client, with a 10-tick cooldown.
         player.set_item_cooldown(host, SHAPER, 10);

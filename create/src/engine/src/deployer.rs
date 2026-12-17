@@ -100,6 +100,9 @@ pub struct Deployer {
     /// `owner`: the player who placed it (`DeployerBlock.setPlacedBy`). Its fake player acts as
     /// [`FAKE_UUID`] all the same (`API_GAPS.md`).
     pub owner: Option<u128>,
+    /// The fake player's yaw, set before each use as Create's `setYRot` (not saved): [`yaw`], or
+    /// [`riding_yaw`] on a contraption.
+    pub yaw: f32,
 }
 
 /// `DeployerFakePlayer`'s fallback profile, `9e2faded-cafe-4ec2-c314-dad129ae971d`.
@@ -676,6 +679,25 @@ pub fn ray(pos: [i32; 3], facing: Dir) -> ([f64; 3], [f64; 3]) {
         std::array::from_fn(|i| f64::from(pos[i]) + 0.5 + f64::from(o[i]) * scale)
     };
     (at(3.0 / 2.0 + 1.0 / 64.0), at(5.0 / 2.0 - 1.0 / 64.0))
+}
+
+/// The yaw of a standing deployer's fake player (`Direction.toYRot`): up and down have east's.
+pub fn yaw(facing: Dir) -> f32 {
+    match facing {
+        Dir::South => 0.0,
+        Dir::West => 90.0,
+        Dir::North => 180.0,
+        Dir::East | Dir::Up | Dir::Down => 270.0,
+    }
+}
+
+/// The yaw of a riding deployer's fake player (`DeployerMovementBehaviour.activate`): up and down
+/// have that of (0, 0, 1), as on a contraption that hasn't turned.
+pub fn riding_yaw(facing: Dir) -> f32 {
+    match facing {
+        Dir::Up | Dir::Down => 0.0,
+        _ => yaw(facing),
+    }
 }
 
 /// The face the fake player clicks: the ray starts and ends inside the block it reaches, so
@@ -1352,6 +1374,45 @@ mod tests {
             Some("minecraft:glass_bottle")
         );
         assert_eq!(d.held, Some(("minecraft:honey_bottle".into(), 2)));
+    }
+
+    /// A track a standing vertical deployer puts down runs east and west (`TrackBlock.
+    /// getStateForPlacement` looks along the yaw), so a run is laid along x and refused along z.
+    #[test]
+    fn a_vertical_deployer_lays_track_along_x() {
+        use crate::track::{End, Failure, Request, TrackShape, try_connect};
+        let yaw = yaw(Dir::Down);
+        assert_eq!((yaw, super::yaw(Dir::Up)), (270.0, 270.0));
+        let look = crate::place::look_angle(yaw, 90.0);
+        let flat = crate::place::look_angle(yaw, 0.0);
+        let shape = TrackShape::for_placement(flat, |_| false);
+        assert_eq!(shape, TrackShape::Xo);
+        let lay = |from: TrackShape, step: [i32; 3]| {
+            let request = Request {
+                original_present: true,
+                second_tilted: false,
+                max_length: 32,
+                maximise_turn: false,
+                preview: false,
+            };
+            let from = End::select([0, 64, 0], from, look);
+            let to = [6 * step[0], 64, 6 * step[2]];
+            let placed = try_connect(from, End::select(to, shape, look), request);
+            (placed.valid, placed.message)
+        };
+        for k in [1, -1] {
+            assert_eq!(lay(TrackShape::Xo, [k, 0, 0]), (true, None));
+            let refused = (false, Some(Failure::TooSharp));
+            assert_eq!(lay(TrackShape::Zo, [0, 0, k]), refused);
+        }
+    }
+
+    #[test]
+    fn a_riding_deployer_looks_south_when_vertical() {
+        for d in Dir::ALL {
+            let vertical = matches!(d, Dir::Up | Dir::Down);
+            assert_eq!(riding_yaw(d), if vertical { 0.0 } else { yaw(d) });
+        }
     }
 
     #[test]

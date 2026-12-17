@@ -146,7 +146,7 @@ pub(super) fn use_empty(
 }
 
 /// `DecorBlock`'s `useItemOn` on the server.
-pub(super) fn use_item(
+pub(crate) fn use_item(
     host: &mut dyn crate::platform::ServerHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,
@@ -576,19 +576,25 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
         return Flow::Continue;
     };
     let pos = event.pos;
-    let dim = lv.dim;
     if block == Block::Clipboard {
         collect_clipboard(&mut lv, player, pos);
         return Flow::Cancel;
     }
+    empty_placard(&mut lv, player, pos);
+    Flow::Continue
+}
+
+/// `PlacardBlock.attack`: the item on the placard at `pos`, if any, goes to `player`.
+pub(crate) fn empty_placard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
+    let dim = lv.dim;
     let Some(stack) = with(dim, |d| d.placards.get(&pos).cloned()) else {
-        return Flow::Continue;
+        return;
     };
     // `player.getInventory().placeItemBackInInventory(heldItem)`: the placard lets go of its
     // item only once the player has it.
     if let Err(e) = player.give_stack(&mut *lv.host, stack) {
         crate::create_log!("[create] giving the placard's item back: {e:?}");
-        return Flow::Continue;
+        return;
     }
     with(dim, |d| {
         d.placards.remove(&pos);
@@ -596,7 +602,6 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
     });
     persist::mark_pos_unsaved(dim, pos);
     lv.block_sound("minecraft:entity.item_frame.remove_item", pos, 1.0, 1.0);
-    Flow::Continue
 }
 
 /// Table cloths: `TableClothBlock.useItemOn`.

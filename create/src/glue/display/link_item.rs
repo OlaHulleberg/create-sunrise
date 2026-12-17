@@ -9,8 +9,8 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use crate::glue::names::Named as _;
 use crate::platform::{
-    Compound, Hand, HostSide, InteractionResult, ItemPart, ItemStack, PlayerRef, Registrar,
-    RightClickBlockEvent, Tag, TriState, UseOnEvent,
+    Compound, Hand, HostSide, InteractionResult, ItemPart, ItemStack, OnBlockPlacedByEvent,
+    PlayerRef, Registrar, RightClickBlockEvent, ServerHost, Tag, TriState, UseOnEvent,
 };
 use create_engine::pos::closer_than;
 use std::cell::RefCell;
@@ -61,6 +61,8 @@ struct Placing {
     /// The clicked block (taken when replaceable) and the one on its clicked face.
     at: [[i32; 3]; 2],
     target: [i32; 3],
+    /// Where the game placed it; a placing it refused never gets one.
+    placed: Option<[i32; 3]>,
 }
 
 thread_local! {
@@ -123,6 +125,31 @@ impl ItemPart for LinkItem {
             }
         }
     }
+
+    /// The selection goes off the stack as the link is placed (`stack.remove`), so a deployer's
+    /// hand keeps none, and the player is told (`.success`).
+    fn on_block_placed_by(&self, host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
+        let Some(player) = event.placer else {
+            return;
+        };
+        let uuid = player.uuid();
+        let Some(hand) = PLACING.with_borrow_mut(|p| {
+            let p = p
+                .iter_mut()
+                .find(|p| p.player == uuid && p.placed.is_none() && p.at.contains(&event.pos))?;
+            p.placed = Some(event.pos);
+            Some(p.hand)
+        }) else {
+            return;
+        };
+        if let Some(stack) = items::held(&*host, player, hand)
+            && selection(&stack).is_some()
+        {
+            let _ = items::set_held(host, player, hand, Some(with_selection(&stack, None)));
+        }
+        let text = coloured("create.display_link.success", "green");
+        let _ = player.action_bar(host, text);
+    }
 }
 
 /// `pos.relative(face, canBeReplaced ? 0 : 1)`: the game places on the clicked face's side
@@ -139,7 +166,9 @@ fn server_use_on(
     host: &mut dyn crate::platform::ServerHost,
     event: &mut UseOnEvent<'_>,
 ) -> Option<InteractionResult> {
-    let player = host.player(event.player)?;
+    // What this player used before is over: a link not placed by now was refused.
+    PLACING.with_borrow_mut(|p| p.retain(|p| p.placed.is_some() || p.player != event.player));
+    let player = crate::glue::player_of(&*host, event.player)?;
     let dimension = player.dimension(&*host)?.to_string();
     let sneaking = items::sneaking(&*host, player);
     let selected = selection(event.stack);
@@ -170,6 +199,7 @@ fn server_use_on(
             dimension,
             at: [event.pos, placed],
             target,
+            placed: None,
         })
     });
     None
@@ -180,9 +210,9 @@ fn too_far(host: &mut dyn crate::platform::ServerHost, player: PlayerRef) {
     let _ = player.action_bar(host, text);
 }
 
-/// The display link block was placed where its item said (`useOn` writing `TargetOffset` into
-/// the placed block entity): the link at `at` (the clicked block when it was replaced) takes its
-/// target; the stack's selection goes and the player is told (`.success`).
+/// `useOn` writing `TargetOffset` into the placed block entity: each link placed since the last
+/// tick takes its target. One the game refused to place is forgotten, and the link already in its
+/// way keeps its own.
 pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
     if PLACING.with_borrow(Vec::is_empty) {
         return;
@@ -196,31 +226,17 @@ pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
     });
     let dim = lv.dim;
     for p in mine {
-        let at = p.at.into_iter().find(|q| super::link_at(lv, *q).is_some());
-        let Some(at) = at else {
+        let Some(at) = p.placed.filter(|q| super::link_at(lv, *q).is_some()) else {
             continue;
         };
-        let bound = with_world(|w| {
+        with_world(|w| {
             let l = w.dims[dim].displays.links.get_mut(&at)?;
             l.target_offset = [0, 1, 2].map(|i| p.target[i] - at[i]);
             l.last = None;
             Some(())
         })
         .flatten();
-        if bound.is_none() {
-            continue;
-        }
         super::mark(lv, at);
-        let Some(player) = lv.host.player(p.player) else {
-            continue;
-        };
-        if let Some(stack) = items::held(&*lv.host, player, p.hand)
-            && selection(&stack).is_some()
-        {
-            let _ = items::set_held(lv.host, player, p.hand, Some(with_selection(&stack, None)));
-        }
-        let text = coloured("create.display_link.success", "green");
-        let _ = player.action_bar(lv.host, text);
     }
 }
 

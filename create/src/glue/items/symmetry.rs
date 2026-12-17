@@ -49,7 +49,7 @@ impl ItemPart for WandPart {
         match host {
             HostSide::Server(host) => {
                 // `getCooldowns().addCooldown(this, 5)`.
-                if let Some(player) = host.player(event.player) {
+                if let Some(player) = crate::glue::player_of(&*host, event.player) {
                     player.set_item_cooldown(host, WAND, symmetry::COOLDOWN as i32);
                 }
                 clicked(host, event);
@@ -69,10 +69,10 @@ impl ItemPart for WandPart {
         match host {
             HostSide::Server(host) => {
                 // `getCooldowns().addCooldown(this, 5)`.
-                if let Some(player) = host.player(event.player) {
+                if let Some(player) = crate::glue::player_of(&*host, event.player) {
                     player.set_item_cooldown(host, WAND, symmetry::COOLDOWN as i32);
                 }
-                if let Some(player) = host.player(event.player)
+                if let Some(player) = crate::glue::player_of(&*host, event.player)
                     && !sneaking(&*host, player)
                 {
                     let mut stack = event.stack.clone();
@@ -101,7 +101,7 @@ fn client_sneaking(host: &dyn ClientHost) -> bool {
 }
 
 fn clicked(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<()> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     if sneaking(&*host, player) || event.hand == Hand::Off {
         return None;
     }

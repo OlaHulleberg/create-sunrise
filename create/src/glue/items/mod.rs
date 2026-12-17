@@ -28,7 +28,7 @@ pub(crate) mod filters;
 mod nugget;
 // The potato cannon: a subsystem of its own (its projectiles' flight and hits).
 pub(crate) mod potato;
-mod sandpaper;
+pub(crate) mod sandpaper;
 mod sequenced;
 mod spinning;
 mod sword;
@@ -196,6 +196,16 @@ pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: Ite
     for stack in crate::glue::logistics::items::full_stacks(host, &stack) {
         let _ = player.give_stack(host, stack);
     }
+}
+
+/// What the item in `player`'s main hand does to the left click on the block at `pos`; whether the
+/// click then goes no further.
+pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
+    if worldshaper::left_click(lv, player) {
+        return true;
+    }
+    sword::left_click(lv, player, pos);
+    false
 }
 
 /// [`give_back`] of one item, checked: false when they got nothing. It is thrown at a player with
@@ -381,11 +391,20 @@ impl Subsystem for Items {
     }
 
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut LeftClickBlockEvent) -> Flow {
-        if worldshaper::left_click(host) {
-            return Flow::Cancel;
+        let Some(player) = host.players().acting_player() else {
+            return Flow::Continue;
+        };
+        let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+            return Flow::Continue;
+        };
+        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+            return Flow::Continue;
+        };
+        if left_click(&mut lv, player, event.pos) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
         }
-        sword::left_click(host, event);
-        Flow::Continue
     }
 
     /// `CardboardSwordItem.cardboardSwordsCannotHurtYou`, and

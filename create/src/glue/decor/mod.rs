@@ -32,7 +32,7 @@ mod bell;
 mod bells;
 mod brackets;
 mod carried;
-mod clicks;
+pub(crate) mod clicks;
 pub(crate) use clicks::picked_clipboard;
 pub(crate) mod cloth;
 mod copper;

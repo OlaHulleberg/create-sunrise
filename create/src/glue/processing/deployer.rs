@@ -828,6 +828,7 @@ fn deployer_activate(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, d: &m
         return;
     }
     d.activated = true;
+    d.yaw = deployer::yaw(facing);
     let other = activate(lv, pos, facing, d, deployer::breaker_id(pos));
     crate::glue::advancements::award_placer(lv, pos, "deployer");
     place_back(lv, pos, d, other);
@@ -966,8 +967,33 @@ pub fn activate(
             PlayerAction::UseItem { hand: Hand::Main },
         );
         other.extend(more);
+        finish_polishing(lv, pos, facing, d);
     }
     other
+}
+
+/// A sand paper that took an item in is done with it at once (`stack.finishUsingItem`), with the
+/// sanding sound and the item's crumbs at the hand. What it was polished into goes back before the
+/// paper wears, so never into the hand of a paper that breaks.
+fn finish_polishing(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, d: &mut Deployer) {
+    let Some(held) = held_of(lv, d) else {
+        return;
+    };
+    let Some(done) = crate::glue::items::sandpaper::finish(&*lv.host, &held, true) else {
+        return;
+    };
+    place_back(lv, pos, d, vec![done.result]);
+    set_held_stack(&*lv.host, d, done.paper.as_ref());
+    lv.level.play_sound(
+        &mut *lv.host,
+        "create:sanding_short",
+        centre(pos),
+        crate::platform::SoundSource::Blocks,
+        0.25,
+        1.0,
+        None,
+    );
+    crumbs(lv, pos, facing, d, done.item);
 }
 
 /// A component of `stack`: its own (the patch), else its item's default.
@@ -1025,8 +1051,13 @@ fn feed(
     }
     let left = finish_using(lv, &stack, target, food.filter(|_| eats));
     set_held_stack(&*lv.host, d, left.as_ref());
-    // `SandPaperItem.spawnParticles` at the hand (`getMovementVector().scale(reach + 1)`): 20
-    // crumbs of the stack as it was, each thrown up to 1/8 along each axis.
+    crumbs(lv, pos, facing, d, stack);
+    true
+}
+
+/// `SandPaperItem.spawnParticles` at the hand (`getMovementVector().scale(reach + 1)`): 20
+/// crumbs of `stack`, each thrown up to 1/8 along each axis.
+fn crumbs(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, d: &Deployer, stack: ItemStack) {
     if let Some(key) = ITEM_PARTICLE.get() {
         let o = facing.offset();
         let reach = f64::from(d.reach) + 1.0;
@@ -1042,7 +1073,6 @@ fn feed(
             20,
         );
     }
-    true
 }
 
 /// `ItemStack.finishUsingItem(level, target)` for a consumable `stack` (`Consumable.onConsume`):
@@ -1233,7 +1263,7 @@ fn random_index(lv: &mut ServerLevel<'_>, n: usize) -> usize {
 /// facing down above it, looking the way the deployer faces. For `use_item` the item's own ray
 /// (a bucket's, a bottle's) starts where Create's does (`activateInner`'s ray origin, `3/2 + 1/64`
 /// ahead, eyes on its feet), so it reaches the block two ahead and not the deployer's own pole.
-fn fake_pose(pos: [i32; 3], facing: Dir, use_item: bool) -> ([f64; 3], f32, f32) {
+fn fake_pose(pos: [i32; 3], facing: Dir, yaw: f32, use_item: bool) -> ([f64; 3], f32, f32) {
     let mut eye = pos.map(|v| f64::from(v) + 0.5);
     if use_item {
         let o = facing.offset();
@@ -1241,13 +1271,10 @@ fn fake_pose(pos: [i32; 3], facing: Dir, use_item: bool) -> ([f64; 3], f32, f32)
     } else if facing == Dir::Down {
         eye[1] = f64::from(pos[1]) + 1.63;
     }
-    let (yaw, pitch) = match facing {
-        Dir::Down => (0.0, 90.0),
-        Dir::Up => (0.0, -90.0),
-        Dir::North => (180.0, 0.0),
-        Dir::South => (0.0, 0.0),
-        Dir::West => (90.0, 0.0),
-        Dir::East => (-90.0, 0.0),
+    let pitch = match facing {
+        Dir::Down => 90.0,
+        Dir::Up => -90.0,
+        _ => 0.0,
     };
     (eye, yaw, pitch)
 }
@@ -1257,10 +1284,20 @@ fn prepare_punch_player(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     facing: Dir,
+    yaw: f32,
+    stack: Option<ItemStack>,
+) -> Option<PlayerRef> {
+    let pose = fake_pose(pos, facing, yaw, false);
+    stand_fake_player(lv, pose, stack)
+}
+
+/// The fake player in `pose` ([`fake_pose`]) with `stack` in its main hand.
+fn stand_fake_player(
+    lv: &mut ServerLevel<'_>,
+    (eye, yaw, pitch): ([f64; 3], f32, f32),
     stack: Option<ItemStack>,
 ) -> Option<PlayerRef> {
     let fake = fake_player(lv)?;
-    let (eye, yaw, pitch) = fake_pose(pos, facing, false);
     let feet = [eye[0], eye[1] - 1.62, eye[2]];
     let host = &mut *lv.host;
     if !fake.entity().teleport_to(host, feet, Some([yaw, pitch])) {
@@ -1288,7 +1325,7 @@ fn attack(
     target: crate::platform::EntityRef,
 ) {
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
         return;
     };
     let host = &mut *lv.host;
@@ -1315,7 +1352,8 @@ fn act_with(
         return (None, Vec::new());
     };
     let stack = held_of(lv, d);
-    let (eye, yaw, pitch) = fake_pose(pos, facing, matches!(action, PlayerAction::UseItem { .. }));
+    let use_item = matches!(action, PlayerAction::UseItem { .. });
+    let (eye, yaw, pitch) = fake_pose(pos, facing, d.yaw, use_item);
     let setup = PlayerActionSetup::new(stack, eye, yaw, pitch, false);
     let result = {
         let _acting = Acting::of(d);
@@ -1329,7 +1367,8 @@ fn act_with(
 }
 
 /// `activateInner` in `Mode.PUNCH`: an entity in the block it reaches takes the hit (one at
-/// random, any but a contraption); else, with a held stack, the block there breaks in strokes
+/// random, any but a contraption); else the block is left-clicked (`left_click`), then, with a
+/// held stack, breaks in strokes
 /// (`Deployer::punch`), the fake player's cracks on it, a fire in front of it goes out; a
 /// broken block is broken by the fake player with the held tool (its drops, the tool's wear).
 fn punch(
@@ -1354,13 +1393,90 @@ fn punch(
         d.breaking = None;
         return Vec::new();
     }
+    let (cancelled, mut gained) = left_click(lv, pos, facing, d, at);
+    if cancelled {
+        return gained;
+    }
     // `BlockHelper.extinguishFire`: fire on the face toward the deployer goes out.
     let front = super::step(at, deployer::clicked_face(facing), 1);
     if lv.block_name(front).as_deref() == Some("minecraft:fire") {
         let _ = lv.level.level_event(&mut *lv.host, 1009, front, 0);
         let _ = lv.level.remove_block(&mut *lv.host, front, false);
+        return gained;
+    }
+    // An empty hand doesn't dig with what the block just gave it (`stack` is from before).
+    let empty = d.held.is_none();
+    gained.extend(attack_block(lv, pos, facing, d, at));
+    if !empty {
+        gained.extend(dig(lv, pos, facing, d, breaker, at));
+    }
+    gained
+}
+
+/// `CommonHooks.onLeftClickBlock` by the fake player, as far as Create listens: a clipboard
+/// pastes its settings, a worldshaper picks the block, a cardboard sword sounds. Whether the click
+/// was cancelled, and what the fake ended with.
+fn left_click(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    d: &mut Deployer,
+    at: [i32; 3],
+) -> (bool, Vec<ItemStack>) {
+    let clipboard = match d.held.as_ref().map(|h| h.0.as_str()) {
+        Some("create:clipboard") => true,
+        Some("create:handheld_worldshaper" | "create:cardboard_sword") => false,
+        _ => return (false, Vec::new()),
+    };
+    let Some(stack) = held_of(lv, d) else {
+        return (false, Vec::new());
+    };
+    let pose = fake_pose(pos, facing, d.yaw, true);
+    let Some(fake) = stand_fake_player(lv, pose, Some(stack.clone())) else {
+        return (false, Vec::new());
+    };
+    let _acting = Acting::of(d);
+    let cancelled = if clipboard {
+        let side = deployer::clicked_face(facing);
+        crate::glue::redstone::clipboard_values::paste(lv, fake, at, side, &stack)
+    } else {
+        crate::glue::items::left_click(lv, fake, at)
+    };
+    (cancelled, take_from(lv, fake, d))
+}
+
+/// `clickedState.attack`, as far as Create's blocks answer a fake player's: a placard gives its
+/// item, to an empty hand too. What does not fit the hand.
+pub(crate) fn attack_block(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    d: &mut Deployer,
+    at: [i32; 3],
+) -> Vec<ItemStack> {
+    if lv.create_block(at) != Some(create_engine::Block::Placard) {
         return Vec::new();
     }
+    let stack = held_of(lv, d);
+    if stack.is_none() && d.held.is_some() {
+        return Vec::new();
+    }
+    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
+        return Vec::new();
+    };
+    crate::glue::decor::clicks::empty_placard(lv, fake, at);
+    take_from(lv, fake, d)
+}
+
+/// A stroke at the block at `at` with the held stack, if any: what breaking it gave.
+fn dig(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    d: &mut Deployer,
+    breaker: i32,
+    at: [i32; 3],
+) -> Vec<ItemStack> {
     // A stack whose saved components cannot be restored is no stack to dig with: the stroke is
     // skipped rather than run with a plain substitute.
     let Some(Ok(stack)) = d
@@ -1374,7 +1490,7 @@ fn punch(
     };
     // `DeployerHandler.activateInner`: `getDestroyProgress(player, ..)` of the fake player
     // holding the whole stack, its components and wear included.
-    let Some(fake) = prepare_punch_player(lv, pos, facing, Some(stack)) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, Some(stack)) else {
         return Vec::new();
     };
     let host = &mut *lv.host;
@@ -1428,13 +1544,19 @@ fn harvest(
     d: &mut Deployer,
     at: [i32; 3],
 ) -> Vec<ItemStack> {
-    use crate::glue::owned::OwnedInventory as _;
     let stack = held_of(lv, d);
-    let Some(fake) = prepare_punch_player(lv, pos, facing, stack) else {
+    let Some(fake) = prepare_punch_player(lv, pos, facing, d.yaw, stack) else {
         return Vec::new();
     };
+    fake.destroy_block(&mut *lv.host, at, true);
+    take_from(lv, fake, d)
+}
+
+/// Empties the fake player's inventory: its hand is what the deployer holds now, and the rest is
+/// returned.
+fn take_from(lv: &mut ServerLevel<'_>, fake: PlayerRef, d: &mut Deployer) -> Vec<ItemStack> {
+    use crate::glue::owned::OwnedInventory as _;
     let host = &mut *lv.host;
-    fake.destroy_block(host, at, true);
     let slots = fake.inventory_slots(&*host).unwrap_or_default();
     let mut other = Vec::new();
     let mut held = None;

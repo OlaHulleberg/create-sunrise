@@ -1995,7 +1995,7 @@ fn use_packager(
     if animating {
         return Some(InteractionResult::Success);
     }
-    let player = lv.host.player(click.player)?;
+    let player = crate::glue::clicker(&*lv.host, click)?;
     if !held {
         let Some(stack) = click.stack.cloned() else {
             return Some(InteractionResult::Success);
@@ -2118,12 +2118,16 @@ fn predict_frogport(
     Some(InteractionResult::Success)
 }
 
-/// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's menu.
+/// `PackagePortBlockEntity.use`: the main hand's click, not sneaking, opens the port's menu; a
+/// `FakePlayer`'s passes.
 pub(crate) fn use_port(
     host: &mut dyn ServerHost,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
+    if crate::glue::is_fake(&*host, player) {
+        return Some(InteractionResult::Pass);
+    }
     // Create's `PASS_TO_DEFAULT` opens nothing; `None` would let the game open a bare menu.
     if player.entity().is_shift_key_down(&*host) == Some(true) {
         return Some(InteractionResult::Fail);
@@ -2249,7 +2253,10 @@ impl BlockPart for PackageBlock {
             ) {
                 return None;
             }
-            return use_port(host, event.click);
+            return use_port(host, event.click).map(|r| match r {
+                InteractionResult::Pass => InteractionResult::TryWithEmptyHand,
+                r => r,
+            });
         }
         if !is_packager(b) {
             return None;

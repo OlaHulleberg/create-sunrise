@@ -5,31 +5,25 @@
 //! `CardboardSwordItem` also stops the attacker’s sprint after a positive-strength blow.
 
 use super::{Item, held, is};
+use crate::glue::server::ServerLevel;
 use crate::platform::{
-    ActiveEffect, AttackEntityEvent, Flow, Hand, LeftClickBlockEvent, MobCategory, ServerHost,
-    SoundSource,
+    ActiveEffect, AttackEntityEvent, Flow, Hand, MobCategory, PlayerRef, ServerHost, SoundSource,
 };
 
 /// `EntityTypeTags.ARTHROPOD` (vanilla 26.3's `entity_type/arthropod`).
 const ARTHROPODS: &str = "minecraft:arthropod";
 
 /// A left click on a block with the sword in the main hand: the bonk.
-pub(super) fn left_click(host: &mut dyn ServerHost, event: &LeftClickBlockEvent) {
-    let Some(player) = host.players().acting_player() else {
-        return;
-    };
+pub(super) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     if !is(
-        held(&*host, player, Hand::Main).as_ref(),
+        held(&*lv.host, player, Hand::Main).as_ref(),
         Item::CardboardSword,
     ) {
         return;
     }
-    let Some(level) = player.level(&*host) else {
-        return;
-    };
-    let at = event.pos.map(|v| f64::from(v) + 0.5);
-    level.play_sound(
-        host,
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    lv.level.play_sound(
+        &mut *lv.host,
         "create:cardboard_bonk",
         at,
         SoundSource::Players,
