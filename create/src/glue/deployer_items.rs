@@ -1,11 +1,15 @@
 //! Create's items used and blocks punched by a deployer, beside a player.
 
-use super::deployer_clicks::{FAKE, PLAYER, POS, middle, place, run};
+use super::deployer_clicks::{FAKE, PLAYER, POS, clear, middle, place, run};
 use super::trains::test_server::{BlockUse, TestServer};
+use super::world::with_world;
 use crate::platform::__private::{OnBlockPlacedByCall, UseItemCall, UseOnCall};
 use crate::platform::{BlockHit, Hand, HostSide, InteractionResult, ItemStack};
 use create_engine::deployer::{Deployer, Mode};
 use create_engine::kinetics::Dir;
+
+const ABOVE: [i32; 3] = [POS[0], POS[1] + 1, POS[2]];
+const LINK: &str = "create:display_link[facing=up,powered=false]";
 
 /// `useOn` with `stack` on the top of [`POS`], and what the hand holds then.
 fn use_on(
@@ -51,6 +55,27 @@ fn use_item(
         },
     );
     (result, in_hand(s, uuid))
+}
+
+/// The game placing the display link `stack` of the player `uuid`'s last use on top of [`POS`].
+fn link_placed(s: &mut TestServer, uuid: u128, stack: &ItemStack) {
+    clear(s, ABOVE);
+    place(s, ABOVE, LINK);
+    let state = s.level().block_state(ABOVE).unwrap();
+    let level = s.level().level;
+    let placer = crate::glue::player_of(s, uuid);
+    crate::platform::dispatch_on_block_placed_by(
+        s,
+        OnBlockPlacedByCall {
+            stack,
+            placer,
+            level,
+            pos: ABOVE,
+            state,
+            face: crate::platform::BlockFace::Up,
+            click: middle(Dir::Up).2,
+        },
+    );
 }
 
 fn in_hand(s: &TestServer, uuid: u128) -> Option<ItemStack> {
@@ -134,7 +159,7 @@ fn a_belt_connector_remembers_the_shaft() {
 fn a_display_link_is_placed_without_its_selection() {
     run(
         "glue::deployer_items::a_display_link_is_placed_without_its_selection",
-        &[],
+        &[(LINK, 0)],
         &[],
         |s| {
             place(s, POS, "minecraft:stone");
@@ -145,22 +170,88 @@ fn a_display_link_is_placed_without_its_selection() {
                 let picked = picked.unwrap();
                 assert_ne!(picked, link, "{uuid:x}");
                 assert_eq!(use_on(s, uuid, &picked).0, None, "{uuid:x}");
-                let state = s.level().block_state(POS).unwrap();
-                let level = s.level().level;
-                let placer = crate::glue::player_of(s, uuid);
-                crate::platform::dispatch_on_block_placed_by(
-                    s,
-                    OnBlockPlacedByCall {
-                        stack: &picked,
-                        placer,
-                        level,
-                        pos: [POS[0], POS[1] + 1, POS[2]],
-                        state,
-                        face: crate::platform::BlockFace::Up,
-                        click: middle(Dir::Up).2,
-                    },
-                );
+                link_placed(s, uuid, &picked);
                 assert_eq!(in_hand(s, uuid), Some(link.clone()), "{uuid:x}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_display_link_keeps_its_target_when_the_next_is_refused() {
+    const TARGET: [i32; 3] = [POS[0] + 5, POS[1], POS[2]];
+    run(
+        "glue::deployer_items::a_display_link_keeps_its_target_when_the_next_is_refused",
+        &[(LINK, 0)],
+        &[],
+        |s| {
+            use crate::platform::Tag;
+            let offset = || with_world(|w| w.dims[0].displays.links[&ABOVE].target_offset).unwrap();
+            let tick = |s: &mut TestServer| crate::glue::display::tick_displays(&mut s.level());
+            place(s, POS, "minecraft:stone");
+            for uuid in [PLAYER, FAKE] {
+                clear(s, ABOVE);
+                let mut stack = s.stack("create:display_link", 2);
+                let picked = Tag::Compound(
+                    [
+                        ("selected_pos".into(), Tag::IntArray(TARGET.to_vec())),
+                        (
+                            "selected_dim".into(),
+                            Tag::String("minecraft:overworld".into()),
+                        ),
+                    ]
+                    .into(),
+                );
+                let key = "create:click_to_link_data";
+                crate::glue::items::set_custom(&mut stack, &[(key, Some(picked))]);
+                assert_eq!(use_on(s, uuid, &stack).0, None);
+                link_placed(s, uuid, &stack);
+                tick(s);
+                assert_eq!(offset(), [5, -1, 0], "{uuid:x}");
+                // The next one picks the block under it, and the game finds no room for it.
+                let (_, next) = use_on(s, uuid, &in_hand(s, uuid).unwrap());
+                let next = next.unwrap();
+                assert_eq!(use_on(s, uuid, &next).0, None);
+                tick(s);
+                assert_eq!(offset(), [5, -1, 0], "{uuid:x}");
+                // Refused and then placed within one tick: the target is the placed one's.
+                clear(s, ABOVE);
+                assert_eq!(use_on(s, uuid, &next).0, None);
+                assert_eq!(use_on(s, uuid, &stack).0, None);
+                link_placed(s, uuid, &stack);
+                tick(s);
+                assert_eq!(offset(), [5, -1, 0], "{uuid:x}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_sand_paper_that_breaks_leaves_the_hand_empty() {
+    run(
+        "glue::deployer_items::a_sand_paper_that_breaks_leaves_the_hand_empty",
+        &[],
+        &[],
+        |s| {
+            use crate::platform::Tag;
+            place(s, POS, "minecraft:stone");
+            let nbt = s.stack("minecraft:coal", 1).to_nbt(s).unwrap();
+            let mut paper = s.stack("create:sand_paper", 1);
+            let key = "create:sand_paper_polishing";
+            crate::glue::items::set_custom(&mut paper, &[(key, Some(Tag::Compound(nbt)))]);
+            for (damage, left) in [(6, Some(("create:sand_paper".to_owned(), 1))), (7, None)] {
+                paper.set_damage(damage);
+                let mut d = Deployer::default();
+                crate::glue::processing::set_deployer_held(s, &mut d, Some(&paper));
+                let at = [POS[0], POS[1] + 2, POS[2]];
+                let activate = crate::glue::processing::activate_deployer;
+                let other = activate(&mut s.level(), at, Dir::Down, &mut d, 1);
+                assert!(other.is_empty());
+                assert_eq!(d.held, left);
+                let [(1, coal)] = &d.inventory[..] else {
+                    panic!("{:?}", d.inventory);
+                };
+                assert_eq!((coal.item.as_str(), coal.count), ("minecraft:coal", 1));
             }
         },
     );
@@ -283,7 +374,6 @@ fn a_punch_pastes_a_clipboard_s_settings() {
         &[(CHUTE, 0)],
         &[],
         |s| {
-            use crate::glue::world::with_world;
             let filled = || with_world(|w| w.dims[0].chute_filters.contains_key(&POS)).unwrap();
             place(s, POS, CHUTE);
             let coal = s.stack("minecraft:coal", 1);

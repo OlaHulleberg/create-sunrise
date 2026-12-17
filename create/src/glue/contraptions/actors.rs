@@ -3892,8 +3892,15 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
             let items: Vec<u32> = lv.items_in(lo, hi).iter().map(|i| i.entity.id()).collect();
             (lo, hi, lv.block_state(pos), items)
         });
+        d.yaw = create_engine::deployer::riding_yaw(facing);
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
+        // `tryDisposeOfExcess`: the fake player's inventory past its hand.
+        for (_, s) in std::mem::take(&mut d.inventory) {
+            other.extend(crate::glue::processing::deployer_item_stack(&s, |id, n| {
+                crate::glue::processing::stacks::stack(&*lv.host, id, n)
+            }));
+        }
         stall = d.breaking.is_some();
         // `checkForTrackPlacementAdvancement`: on a cart or a train, a rail or track it placed
         // (`placedTracks`) gives its placer `SELF_DEPLOYING`.

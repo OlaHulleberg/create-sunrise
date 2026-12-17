@@ -93,6 +93,12 @@ API, and remove it once the API has it and the port uses it.
   `CommonHooks.onLeftClickBlock` and `BlockState.attack` with its fake player
   ([`DeployerHandler.java:250-256`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L250-L256)).
   sunrise-org/sunrise#8355
+- **Whether a player may touch a block** (`ServerLevel.mayInteract`: spawn protection, the world border): only a whole
+  scoped action answers it, by refusing (`ActionRefused::Protected`). So a deployer's uses are refused under spawn
+  protection, but its punches aren't: it digs there, takes a placard's item and pastes a clipboard (seen on a dedicated
+  server). Create uses: `level.mayInteract(player, clickedPos)` before a punch does anything to a block
+  ([`DeployerHandler.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L243)).
+  sunrise-org/sunrise#8009
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

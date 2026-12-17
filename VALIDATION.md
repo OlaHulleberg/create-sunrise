@@ -20,12 +20,12 @@ worldshaper's block, sounds the cardboard sword and takes a placard's item, and 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1083 tests (9 new) |
-| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1736 tests |
-| `tools/create-data/` | `test --locked` | Pass, 74 tests |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1088 tests (11 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1744 tests (2 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
 
-With the lookup put back to `ServerHost::player`, seven of the nine new tests fail; the other two (a punch on a placard, a
+With the lookup put back to `ServerHost::player`, seven of the first nine new tests fail; the other two (a punch on a placard, a
 sandpaper's finish) call functions this change adds.
 
 Played before (main `b2c04946`) and after, in single player and on a dedicated server with a client, with the same
@@ -42,7 +42,8 @@ outcome in both. One deployer over each block, the items it holds, in its overfl
 | Sandpaper on oxidized copper; on 3 rose quartz lying there | nothing | copper scraped, 3 wear; 2 left, 1 polished in the overflow, 1 wear |
 | Empty blaze burner on a blaze spawner, vertical gearbox, package, minecart contraption, cart assembler on a rail | nothing | filled, placed or set down, one item used each |
 | Track station on a track, display link on a stone | placed at once, without a target | the target picked; then placed, one item used |
-| 20 tracks with a track end picked, 6 blocks along its line (after only) | | 6 laid, 14 left, the pick cleared |
+| 20, 64 and 6 tracks with a track end picked, 6 blocks east or west of it | refused | 6 laid, the rest kept, the pick cleared |
+| The same, 6 blocks north or south | laid | refused, the tracks and the pick kept, as in Create (below) |
 | Create's five sliding doors and two trapdoors, empty-handed and holding a stick | nothing | open and close |
 | Red dye on a brown toolbox holding 7 coal | nothing | red, coal and dye kept, as in Create |
 | Filters, schedule, shopping list, clipboard, toolbox, postbox, frogport, sequenced gearshift, display link | no screen | no screen for anybody, the item kept, no panic |
@@ -62,7 +63,25 @@ filter and a speed, picked a block with the worldshaper, placed a picked display
 selection), opened a trapdoor, toolbox and postbox, and turned a gearbox. Two deployers beside each other each got their own
 placard's diamond.
 
-Not played: the sounds and particles, a deployer pasting a shop's price, nixie tubes from a moving deployer, a deployer
+After review, played before and after in single player and on a dedicated server with a joined client:
+
+- **A display link keeps its target.** A deployer over one block with 2 or 64 links placed one, picked the block under it
+  for the next, was refused the taken cell, and the refused use then wrote that target to the link already there. Only a
+  link the game has placed takes a target now. Stacks of 1, 2 and 64 keep it; so does a link whose face a survival player
+  clicks with another picked link (that retargeted it on main too), and theirs is kept.
+- **A vertical deployer looks east**, as `Direction.toYRot` gives for up and down (270, read by running vanilla 26.3's); it
+  looked south. A track put down from above takes its line from that look alone (`TrackBlock.getStateForPlacement`), so
+  Create's deployer lays a picked run east and west only, and north and south is "too sharp". The port laid the
+  opposite. A furnace or stairs it places turn with it: the furnace as that of a player looking east. A deployer riding a
+  contraption has another rule in Create (south on one that hasn't turned) and stays as it was.
+- **Sandpaper that breaks on its last polish** left the polished quartz in the deployer's hand; it is in the overflow now
+  and the hand empty. A survival player's was lost altogether; it is in their inventory now.
+
+The tests for the link and the deployer's sandpaper fail without their fixes. Spawn protection doesn't stop a punch
+(API_GAPS.md).
+
+Not played: the turned look of a deployer riding a turned contraption, sandpaper breaking on a moving one,
+the sounds and particles, a deployer pasting a shop's price, nixie tubes from a moving deployer, a deployer
 on a train or minecart, an addon's blocks, and a running Java client beside it. A punching
 deployer still doesn't reach vanilla's or other mods' left clicks (API_GAPS.md).
 

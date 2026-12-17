@@ -276,21 +276,25 @@ fn give_back(host: &mut dyn ServerHost, player: PlayerRef, finished: bool) -> Op
             .then_some((h, s))
             .filter(|(_, s)| polishing(&*host, s).is_some())
     })?;
-    let (paper, given) = if finished {
+    let (worn, given) = if finished {
         let wears = !super::creative(&*host, player);
         let done = finish(&*host, &paper, wears)?;
-        (done.paper, done.result)
+        (Some(done.paper), done.result)
     } else {
-        let item = polishing(&*host, &paper)?;
-        let mut paper = paper;
-        set_custom(&mut paper, &[(POLISHING, None)]);
-        (Some(paper), item)
+        (None, polishing(&*host, &paper)?)
     };
-    if !set_held(host, player, hand, paper.clone()) {
+    let mut paper = paper;
+    set_custom(&mut paper, &[(POLISHING, None)]);
+    if !set_held(host, player, hand, Some(paper.clone())) {
         return None;
     }
+    // The item goes back while the paper is still in the hand, so not into the hand of one that
+    // breaks now.
     super::give_back(host, player, given);
-    paper
+    match worn {
+        Some(worn) if set_held(host, player, hand, worn.clone()) => worn,
+        _ => Some(paper),
+    }
 }
 
 /// A polish finished ([`finish`]).

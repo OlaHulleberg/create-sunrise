@@ -61,6 +61,8 @@ struct Placing {
     /// The clicked block (taken when replaceable) and the one on its clicked face.
     at: [[i32; 3]; 2],
     target: [i32; 3],
+    /// Where the game placed it; a placing it refused never gets one.
+    placed: Option<[i32; 3]>,
 }
 
 thread_local! {
@@ -131,10 +133,12 @@ impl ItemPart for LinkItem {
             return;
         };
         let uuid = player.uuid();
-        let Some(hand) = PLACING.with_borrow(|p| {
-            p.iter()
-                .find(|p| p.player == uuid && p.at.contains(&event.pos))
-                .map(|p| p.hand)
+        let Some(hand) = PLACING.with_borrow_mut(|p| {
+            let p = p
+                .iter_mut()
+                .find(|p| p.player == uuid && p.placed.is_none() && p.at.contains(&event.pos))?;
+            p.placed = Some(event.pos);
+            Some(p.hand)
         }) else {
             return;
         };
@@ -162,6 +166,8 @@ fn server_use_on(
     host: &mut dyn crate::platform::ServerHost,
     event: &mut UseOnEvent<'_>,
 ) -> Option<InteractionResult> {
+    // What this player used before is over: a link not placed by now was refused.
+    PLACING.with_borrow_mut(|p| p.retain(|p| p.placed.is_some() || p.player != event.player));
     let player = crate::glue::player_of(&*host, event.player)?;
     let dimension = player.dimension(&*host)?.to_string();
     let sneaking = items::sneaking(&*host, player);
@@ -193,6 +199,7 @@ fn server_use_on(
             dimension,
             at: [event.pos, placed],
             target,
+            placed: None,
         })
     });
     None
@@ -203,9 +210,9 @@ fn too_far(host: &mut dyn crate::platform::ServerHost, player: PlayerRef) {
     let _ = player.action_bar(host, text);
 }
 
-/// The display link block was placed where its item said (`useOn` writing `TargetOffset` into
-/// the placed block entity): the link at `at` (the clicked block when it was replaced) takes its
-/// target.
+/// `useOn` writing `TargetOffset` into the placed block entity: each link placed since the last
+/// tick takes its target. One the game refused to place is forgotten, and the link already in its
+/// way keeps its own.
 pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
     if PLACING.with_borrow(Vec::is_empty) {
         return;
@@ -219,8 +226,7 @@ pub(super) fn take_placed(lv: &mut ServerLevel<'_>) {
     });
     let dim = lv.dim;
     for p in mine {
-        let at = p.at.into_iter().find(|q| super::link_at(lv, *q).is_some());
-        let Some(at) = at else {
+        let Some(at) = p.placed.filter(|q| super::link_at(lv, *q).is_some()) else {
             continue;
         };
         with_world(|w| {
