@@ -668,7 +668,19 @@ for thin plates, and `notify_signal_change` / `refresh` after the block entity c
 
 ---
 
-## 10. What comes next
+## 10. Addon basin recipe types and basin processing (`create::api::basin`)
+
+For an addon's own `BasinRecipe` type, for letting Create's mechanical press accept it over a basin, and for querying
+or running loaded basin recipes from an addon machine. See [Addon basin recipe types](addon-basin.md) for the recipe
+JSON, press selection and the query/apply table. Registration is `register_recipe_type(r, "mymod:fermenting")` or
+`register_press_recipe_type(r, "mymod:compression_molding")` from `Hooks::register` on both sides, after which
+`recipes`, `matching_recipes`, `recipe_matches` and `apply_recipe` read the same books Create's machines run.
+If any registration for a type opts into the press, the type is accepted; this extends the built-in Java press,
+which only accepts compacting and square crafting recipes over a basin.
+
+---
+
+## 11. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
