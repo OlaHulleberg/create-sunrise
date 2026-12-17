@@ -1433,6 +1433,19 @@ impl ServerHost for TestServer {
         self.fake.transaction_matches(tx)
     }
 
+    /// A scratch stack is the SDK fake's: its check of the stack, and its loan.
+    fn with_scratch_stack_scope(
+        &mut self,
+        stack: ItemStack,
+        callback: &mut dyn for<'loan> FnMut(
+            &'loan mut dyn ServerHost,
+            &'loan TransactionContext,
+            &'loan crate::platform::ItemPlace,
+        ) -> bool,
+    ) -> Result<Option<Option<ItemStack>>, crate::platform::ScratchScopeError> {
+        self.fake.with_scratch_stack_scope(stack, callback)
+    }
+
     fn enlist_snapshot_journal(
         &mut self,
         tx: &TransactionContext,

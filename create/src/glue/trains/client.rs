@@ -9,7 +9,7 @@ use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
 use create_engine::trains::{
-    BogeySize, Clock, Drawn, LocalRange, Motion, Stance, block_coord, has_room,
+    BogeySize, Clock, Drawn, LocalRange, Motion, Rolling, Stance, block_coord, has_room,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +35,8 @@ struct ClientTrain {
     clock: Clock,
     /// `hasSchedule`.
     scheduled: bool,
+    /// Which carriages an actor holds (`isStalled`).
+    stalled: Vec<bool>,
 }
 
 /// The trains are read by the carriage renderer, whose `submit` the game may call
@@ -53,11 +55,12 @@ thread_local! {
 /// The client left its world.
 pub fn reset() {
     trains().clear();
+    super::aloud::reset();
     STATES.with_borrow_mut(HashMap::clear);
 }
 
 /// A client tick: the trains move on, and their bogeys' wheels turn.
-pub fn tick(host: &dyn ClientHost) {
+pub fn tick(host: &mut dyn ClientHost) {
     let frozen = |r: crate::platform::ClientTickRate| r.frozen && r.frozen_ticks_to_run <= 0;
     let stands = host.is_paused() || host.tick_rate().is_some_and(frozen);
     for t in trains().values_mut() {
@@ -69,13 +72,19 @@ pub fn tick(host: &dyn ClientHost) {
             t.roll_wheels();
         }
     }
+    super::aloud::tick(host, stands);
+}
+
+/// The trains' carriages in this tick, by train, as they sound ([`super::aloud`]).
+pub fn rolling() -> Vec<(u32, Vec<Option<Rolling>>)> {
+    (trains().iter())
+        .map(|(id, t)| (*id, (0..t.cars_at.len()).map(|c| t.rolling(c)).collect()))
+        .collect()
 }
 
 /// The way a frame's train runs: `heading` turned and tilted as the frame is.
 fn forward(f: &Frame) -> [f64; 3] {
-    let h = [f64::from(f.heading[0]), 0.0, f64::from(f.heading[1])];
-    let (a, b) = (f.to_world(h), f.to_world([0.0; 3]));
-    std::array::from_fn(|i| a[i] - b[i])
+    f.axes()[2]
 }
 
 impl ClientTrain {
@@ -102,6 +111,9 @@ impl ClientTrain {
             None => Drawn::new(pose, elapsed),
         };
         self.cars_at.resize(m.cars.len(), None);
+        self.stalled = (m.cars.iter())
+            .map(|c| c.as_ref().is_some_and(|c| c.stalled))
+            .collect();
         for (slot, car) in self.cars_at.iter_mut().zip(m.cars) {
             *slot = car.map(|c| (next(slot.map(|s| s.0), c.pose), c.range));
         }
@@ -115,6 +127,26 @@ impl ClientTrain {
         self.wheels.resize(self.bogeys.len(), [0.0; 2]);
         self.shapes = m.shapes;
         self.scheduled = m.scheduled;
+    }
+
+    /// Carriage `car` in this tick, none while it is not in this client's level.
+    fn rolling(&self, car: usize) -> Option<Rolling> {
+        let drawn = &self.cars_at.get(car)?.as_ref()?.0;
+        let (first, two) = *self.shapes.get(car)?;
+        let first = usize::from(first);
+        let last = first + usize::from(two);
+        let bogey = |b: usize, partial| {
+            let (_, drawn) = self.bogeys.get(b)?.as_ref()?;
+            Some(frame(&drawn.at(partial), self.heading))
+        };
+        let [from, to] = [0.0, 1.0].map(|p| frame(&drawn.at(p), self.heading).anchor());
+        let end = |b: usize| bogey(b, 1.0).map_or(to, |f| f.anchor());
+        Some(Rolling {
+            motion: std::array::from_fn(|i| to[i] - from[i]),
+            anchors: [end(first), end(last)],
+            bogeys: [bogey(first, 0.0), if two { bogey(last, 0.0) } else { None }],
+            stalled: self.stalled.get(car).copied().unwrap_or(false),
+        })
     }
 
     /// `CarriageBogey.updateAngles`, a tick: the wheels turn backward by the distance the bogey
@@ -188,6 +220,7 @@ pub fn trains_from_server(d: &[u8]) {
             wheels: Vec::new(),
             clock: Clock::new(m.tick),
             scheduled: m.scheduled,
+            stalled: Vec::new(),
         });
         t.cars = cars;
         t.heading = m.heading;
@@ -420,6 +453,7 @@ mod tests {
     fn train(tick: u32) -> ClientTrain {
         ClientTrain {
             scheduled: false,
+            stalled: Vec::new(),
             cars: Vec::new(),
             heading: [1, 0],
             cars_at: Vec::new(),
@@ -471,6 +505,33 @@ mod tests {
     }
 
     #[test]
+    fn a_carriage_rolls_by_its_own_motion_between_its_bogeys() {
+        let pose = |x: f64| Pose {
+            at: [x, 64.0, 0.0],
+            steps: along([0.5, 0.0, 0.0]),
+            yaw: 90.0,
+            ..Pose::default()
+        };
+        let bogey = |x| Some((BogeySize::Small, Drawn::new(pose(x), 0.0)));
+        let mut t = ClientTrain {
+            stalled: vec![false, true],
+            cars_at: vec![None, Some((Drawn::new(pose(12.0), 0.0), LocalRange::WHOLE))],
+            bogeys: vec![bogey(0.0), bogey(14.0), bogey(10.0)],
+            shapes: vec![(0, false), (1, true)],
+            ..train(0)
+        };
+        t.clock.tick();
+        t.step();
+        assert!(t.rolling(0).is_none());
+        let car = t.rolling(1).unwrap();
+        assert!((car.motion[0] - 0.5).abs() < 1e-6, "{:?}", car.motion);
+        assert!((car.anchors[0][0] - car.anchors[1][0] - 4.0).abs() < 1e-6);
+        let before = car.bogeys.map(|b| b.unwrap().anchor()[0]);
+        assert!((car.anchors[0][0] - before[0] - 0.5).abs() < 1e-6);
+        assert!(car.stalled);
+    }
+
+    #[test]
     fn a_carriage_over_a_portal_stands_with_its_cutoff_and_only_the_bogeys_it_shows() {
         let pose = |x: f64| Pose {
             at: [x, 64.0, 0.0],
@@ -498,6 +559,7 @@ mod tests {
             cars: vec![Some(CarPose {
                 pose: pose(10.0),
                 range,
+                stalled: false,
             })],
             // The leading bogey is over the seam and hidden (`CarriageContraptionVisual`), the
             // trailing one shows.
@@ -548,6 +610,7 @@ mod tests {
                         cars: vec![Some(CarPose {
                             pose,
                             range: LocalRange::WHOLE,
+                            stalled: false,
                         })],
                         bogeys: vec![None],
                         shapes: vec![(0, false)],
@@ -667,6 +730,7 @@ mod tests {
             Some(CarPose {
                 pose: pose(x),
                 range: LocalRange::WHOLE,
+                stalled: false,
             })
         };
         // The bogey the cutoff hides still holds its end.

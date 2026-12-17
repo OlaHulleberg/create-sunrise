@@ -507,15 +507,21 @@ impl Subsystem for Processing {
         crusher::item_left(event.entity);
     }
 
-    /// `CrushingWheelBlockEntity.handleCrushedMobDrops`: a mob crushed to death drops still.
+    /// `CrushingWheelBlockEntity.handleCrushedMobDrops`: a mob crushed to death drops still, at
+    /// its feet. A player's inventory drops from where the game throws it, as in Create.
     fn living_drops(
         &self,
-        _host: &mut dyn ServerHost,
+        host: &mut dyn ServerHost,
         event: &mut LivingDropsEvent<'_>,
     ) -> crate::platform::Flow {
         if create_engine::crusher::crushed(event.source.damage_type) {
+            let feet = host
+                .entity(event.entity)
+                .filter(|_| event.player.is_none())
+                .and_then(|e| e.position(&*host));
             for drop in event.drops.iter_mut() {
-                drop.velocity = [0.0; 3];
+                (drop.position, drop.velocity) =
+                    create_engine::crusher::crushed_drop(feet.unwrap_or(drop.position));
             }
         }
         crate::platform::Flow::Continue

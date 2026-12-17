@@ -11,7 +11,7 @@ use crate::platform::{
     ItemResource, ItemStack, LevelRef, Overanswered, PlayerRef, ResourceHandler, ServerHost,
     SupportType, TransactionContext, TransactionError,
 };
-use create_engine::crafter::{self, Cell, Phase, Pointing, Stack};
+use create_engine::crafter::{self, Cell, Found, Phase, Pointing, Stack};
 use create_engine::kinetics::Dir;
 use create_engine::{Block, belt, crafter_input};
 
@@ -385,8 +385,14 @@ pub fn use_crafter(
 
 /// `RecipeGridHandler.tryToApplyRecipe` on the grid's own stacks (`stacks`, one for each cell
 /// in order): a crafting recipe (the grid in a square of its larger side, up to 3), else a
-/// `create:mechanical_crafting` one; the stack it assembles, whole, components and all.
-fn crafter_recipe(lv: &ServerLevel<'_>, grid: &[Cell], stacks: &[ItemStack]) -> Option<ItemStack> {
+/// `create:mechanical_crafting` one; the stack it assembles, whole. A mechanical crafting
+/// recipe with `copy_from` lays its source's components over its result; a grid that reads
+/// two ways with two sources, or whose result the game would refuse, makes nothing.
+fn crafter_recipe(
+    lv: &mut ServerLevel<'_>,
+    grid: &[Cell],
+    stacks: &[ItemStack],
+) -> Option<ItemStack> {
     let (w, h, places) = crafter::layout(grid);
     let size = w.max(h);
     if (1..=3).contains(&size) {
@@ -400,14 +406,27 @@ fn crafter_recipe(lv: &ServerLevel<'_>, grid: &[Cell], stacks: &[ItemStack]) -> 
             return Some(out);
         }
     }
-    let (_, _, cells) = crafter::input(grid);
-    super::recipes::with(|r| {
-        r.mechanical_crafting
-            .iter()
-            .find(|m| m.shape.matches(w, h, &cells))
-            .map(|m| m.result.clone())
+    let (result, source) = super::recipes::with(|r| {
+        let found = crafter::find(r.mechanical_crafting.iter().map(|m| &m.shape), grid);
+        match found {
+            Found::Recipe { index, source } => {
+                Some((r.mechanical_crafting[index].result.clone(), source))
+            }
+            Found::None | Found::Ambiguous(_) => None,
+        }
     })
-    .flatten()
+    .flatten()?;
+    let Some(source) = source else {
+        return Some(result);
+    };
+    let made = grid_stacks::overlay(&result, &stacks[source]).ok()?;
+    // The game's own check of a stack it is given (a durable item stacking past one, a bad
+    // maximum...), before anything is used up.
+    let writable = lv
+        .host
+        .scratch_stack(made.clone(), |_, _, _| Ok::<(), ()>(()))
+        .is_ok();
+    writable.then_some(made)
 }
 
 /// `ejectWholeGrid`: every crafter of the chain throws out its grid in front of it and goes
@@ -1061,9 +1080,9 @@ mod tests {
         crafter_work(&mut s.level(), POS);
     }
 
-    /// "AX": a stick then a diamond sword make an iron sword whose file gives it a rarity and
-    /// custom data of its own.
-    fn upgrade(s: &TestServer, mirrored: bool) -> MechanicalRecipe {
+    /// "AX" as `copy_from` `X` or not: a stick then a diamond sword make an iron sword whose
+    /// file gives it a rarity and custom data of its own.
+    fn upgrade(s: &TestServer, copy: Option<&str>, mirrored: bool) -> MechanicalRecipe {
         let key = |c: char| match c {
             'A' => Some(vec![STICK.to_owned()]),
             'X' => Some(vec![SWORD.to_owned()]),
@@ -1077,7 +1096,8 @@ mod tests {
             ],
         );
         MechanicalRecipe {
-            shape: crafter::Shaped::parse(&["AX"], key, mirrored, (IRON_SWORD.into(), 1)).unwrap(),
+            shape: crafter::Shaped::parse(&["AX"], key, mirrored, (IRON_SWORD.into(), 1), copy)
+                .unwrap(),
             result,
         }
     }
@@ -1163,7 +1183,7 @@ mod tests {
         run(
             "a_mechanical_result_from_the_file_keeps_its_components",
             |s| {
-                let recipe = upgrade(s, true);
+                let recipe = upgrade(s, None, true);
                 let file = recipe.result.clone();
                 recipes_of(vec![recipe]);
                 let t = tank(s, "Tank", 900);
@@ -1191,7 +1211,7 @@ mod tests {
     #[test]
     fn a_blocked_result_waits_whole_through_a_save() {
         run("a_blocked_result_waits_whole_through_a_save", |s| {
-            recipes_of(vec![upgrade(s, true)]);
+            recipes_of(vec![upgrade(s, Some("X"), true)]);
             // A barrel above, full of something else.
             s.container(ABOVE, BARREL, 1);
             s.put_slot(ABOVE, 0, Some(s.stack(STICK, 64)));
@@ -1335,7 +1355,7 @@ mod tests {
         run(
             "a_blocked_crafter_is_saved_again_only_when_it_changes",
             |s| {
-                recipes_of(vec![upgrade(s, true)]);
+                recipes_of(vec![upgrade(s, None, true)]);
                 s.container(ABOVE, BARREL, 1);
                 s.put_slot(ABOVE, 0, Some(s.stack(STICK, 64)));
                 let t = tank(s, "Tank", 900);
@@ -1398,8 +1418,14 @@ mod tests {
     fn three_sticks(s: &TestServer) -> MechanicalRecipe {
         let key = |c: char| (c == 'A').then(|| vec![STICK.to_owned()]);
         MechanicalRecipe {
-            shape: crafter::Shaped::parse(&["A", "A", "A"], key, false, (IRON_SWORD.into(), 1))
-                .unwrap(),
+            shape: crafter::Shaped::parse(
+                &["A", "A", "A"],
+                key,
+                false,
+                (IRON_SWORD.into(), 1),
+                None,
+            )
+            .unwrap(),
             result: s.stack(IRON_SWORD, 1),
         }
     }
@@ -1485,6 +1511,194 @@ mod tests {
                 for p in chain {
                     assert_eq!(phase_at(p), Some(Phase::Idle), "{p:?}");
                 }
+            },
+        );
+    }
+    #[test]
+    fn copy_from_lays_the_sources_own_components_over_the_result() {
+        run(
+            "copy_from_lays_the_sources_own_components_over_the_result",
+            |s| {
+                recipes_of(vec![upgrade(s, Some("X"), true)]);
+                let t = tank(s, "Tank", 900);
+                assembling(vec![
+                    ((0, 0), cell(s, &s.stack(STICK, 1))),
+                    ((1, 0), cell(s, &t)),
+                ]);
+                work(s);
+                assert_eq!(phase(), Phase::Crafting);
+                let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+                assert!(made.same_item(&s.stack(IRON_SWORD, 1)) && made.count() == 1);
+                assert_eq!(made.damage_component(), Some(5));
+                let c = made.components().unwrap().as_nbt().clone();
+                assert_eq!(
+                    c.get(&"minecraft:custom_name".into()),
+                    Some(&Tag::String("Tank".into()))
+                );
+                // The source's custom data replaces the result's whole; its own rarity stays.
+                assert_eq!(
+                    c.get(&"minecraft:custom_data".into()),
+                    Some(&data(&[("air", 900)]))
+                );
+                assert_eq!(
+                    c.get(&"minecraft:rarity".into()),
+                    Some(&Tag::String("epic".into()))
+                );
+                // Nothing to put it in: it drops whole, and nothing else does.
+                s.dropped_stacks.clear();
+                work(s);
+                assert_eq!(s.dropped_stacks.len(), 1);
+                assert!(same(&s.dropped_stacks[0], &made));
+            },
+        );
+    }
+
+    #[test]
+    fn copy_from_copies_enchantments_whole_and_keeps_the_results_own() {
+        run(
+            "copy_from_copies_enchantments_whole_and_keeps_the_results_own",
+            |s| {
+                let recipe = upgrade(s, Some("X"), true);
+                let file = recipe.result.clone();
+                recipes_of(vec![recipe]);
+                let source = with(
+                    tank(s, "Capacity", 900),
+                    &[(
+                        "minecraft:enchantments",
+                        Tag::Compound(Compound::from([(
+                            "levels".into(),
+                            Tag::Compound(Compound::from([
+                                ("create:capacity".into(), Tag::Int(3)),
+                                ("minecraft:unbreaking".into(), Tag::Int(2)),
+                            ])),
+                        )])),
+                    )],
+                );
+                assembling(vec![
+                    ((0, 0), cell(s, &s.stack(STICK, 1))),
+                    ((1, 0), cell(s, &source)),
+                ]);
+                work(s);
+                let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+                let c = made.components().unwrap().as_nbt().clone();
+                assert_eq!(
+                    c.get(&"minecraft:enchantments".into()),
+                    Some(&Tag::Compound(Compound::from([(
+                        "levels".into(),
+                        Tag::Compound(Compound::from([
+                            ("create:capacity".into(), Tag::Int(3)),
+                            ("minecraft:unbreaking".into(), Tag::Int(2)),
+                        ])),
+                    )])))
+                );
+                // The result's own key stays; its files' own components were overridden
+                // where they conflict.
+                assert_eq!(
+                    c.get(&"minecraft:rarity".into()),
+                    Some(&Tag::String("epic".into()))
+                );
+                assert_eq!(
+                    c.get(&"minecraft:custom_data".into()),
+                    Some(&data(&[("air", 900)]))
+                );
+                assert_ne!(made.components(), file.components());
+            },
+        );
+    }
+
+    #[test]
+    fn a_mirrored_grid_copies_from_its_own_source_cell() {
+        run("a_mirrored_grid_copies_from_its_own_source_cell", |s| {
+            recipes_of(vec![upgrade(s, Some("X"), true)]);
+            let t = tank(s, "Mirror", 3);
+            // "XA": the sword first.
+            assembling(vec![
+                ((0, 0), cell(s, &t)),
+                ((1, 0), cell(s, &s.stack(STICK, 1))),
+            ]);
+            work(s);
+            let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+            let c = made.components().unwrap().as_nbt().clone();
+            assert_eq!(
+                c.get(&"minecraft:custom_name".into()),
+                Some(&Tag::String("Mirror".into()))
+            );
+        });
+    }
+
+    #[test]
+    fn without_copy_from_the_result_is_the_files() {
+        run("without_copy_from_the_result_is_the_files", |s| {
+            let recipe = upgrade(s, None, true);
+            let file = recipe.result.clone();
+            recipes_of(vec![recipe]);
+            let t = tank(s, "Tank", 900);
+            assembling(vec![
+                ((0, 0), cell(s, &s.stack(STICK, 1))),
+                ((1, 0), cell(s, &t)),
+            ]);
+            work(s);
+            let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+            assert!(same(&made, &file));
+        });
+    }
+
+    #[test]
+    fn a_grid_reading_two_ways_with_two_sources_throws_out_its_stacks_as_they_were() {
+        run(
+            "a_grid_reading_two_ways_with_two_sources_throws_out_its_stacks_as_they_were",
+            |s| {
+                // "XAX", copying the first X: read either way, it fits.
+                let key = |c: char| match c {
+                    'A' => Some(vec![STICK.to_owned()]),
+                    'X' | 'Y' => Some(vec![SWORD.to_owned()]),
+                    _ => None,
+                };
+                let shape =
+                    crafter::Shaped::parse(&["YAX"], key, true, (IRON_SWORD.into(), 1), Some("Y"))
+                        .unwrap();
+                recipes_of(vec![MechanicalRecipe {
+                    shape,
+                    result: s.stack(IRON_SWORD, 1),
+                }]);
+                let (full, empty) = (tank(s, "Full", 900), tank(s, "Empty", 0));
+                let stick = s.stack(STICK, 1);
+                assembling(vec![
+                    ((0, 0), cell(s, &full)),
+                    ((1, 0), cell(s, &stick)),
+                    ((2, 0), cell(s, &empty)),
+                ]);
+                s.dropped_stacks.clear();
+                work(s);
+                assert_eq!(phase(), Phase::Idle);
+                let dropped = s.dropped_stacks.clone();
+                assert_eq!(dropped.len(), 3);
+                for original in [&full, &stick, &empty] {
+                    assert!(dropped.iter().any(|d| same(d, original)), "{original:?}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_result_the_game_would_refuse_leaves_the_ingredients_as_they_were() {
+        run(
+            "a_result_the_game_would_refuse_leaves_the_ingredients_as_they_were",
+            |s| {
+                recipes_of(vec![upgrade(s, Some("X"), true)]);
+                // A source whose own stack size laid over the result is no stack size.
+                let bad = with(
+                    tank(s, "Tank", 900),
+                    &[("minecraft:max_stack_size", Tag::Int(0))],
+                );
+                let stick = s.stack(STICK, 1);
+                assembling(vec![((0, 0), cell(s, &stick)), ((1, 0), cell(s, &bad))]);
+                s.dropped_stacks.clear();
+                work(s);
+                assert_eq!(phase(), Phase::Idle);
+                assert_eq!(s.dropped_stacks.len(), 2, "{:?}", s.dropped_stacks);
+                assert!(s.dropped_stacks.iter().any(|d| same(d, &bad)));
+                assert!(s.dropped_stacks.iter().any(|d| same(d, &stick)));
             },
         );
     }
