@@ -10,7 +10,7 @@ use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeRule, ReloadCont
 use create_engine::processing::{Book, Output, Recipe, Slot};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Mutex, RwLock};
 
@@ -275,7 +275,10 @@ pub(crate) fn find_basin_recipe(recipe_type: &str, recipe_id: &str) -> Option<ba
 }
 
 struct BasinIndex {
-    entries: Vec<(usize, usize)>,
+    /// The types the index was built over, sorted and without repeats.
+    keys: Vec<String>,
+    /// For each recipe id, every book it is in: the index into `keys`, and the recipe there.
+    entries: Vec<Vec<(usize, usize)>>,
     trie: basin::RecipeTrie,
 }
 
@@ -287,29 +290,44 @@ pub(super) struct BasinBooks<'recipes, 'types> {
 
 impl<'recipes, 'types> BasinBooks<'recipes, 'types> {
     fn index(&self) -> Rc<BasinIndex> {
-        let key = self.types.iter().map(|kind| (*kind).to_owned()).collect();
+        // The order and repeats of the types do not make another index: it is built over their
+        // set, and a query picks the first type it asked for.
+        let mut key: Vec<String> = self.types.iter().map(|kind| (*kind).to_owned()).collect();
+        key.sort();
+        key.dedup();
         self.indexes
             .borrow_mut()
-            .entry(key)
+            .entry(key.clone())
             .or_insert_with(|| {
-                let mut seen = HashSet::new();
-                let entries: Vec<_> = self
-                    .books
+                let books: Vec<&[basin::Recipe]> = key
                     .iter()
-                    .enumerate()
-                    .flat_map(|(book, recipes)| {
-                        recipes
-                            .iter()
-                            .enumerate()
-                            .map(move |(index, recipe)| ((book, index), recipe.id.as_str()))
+                    .filter_map(|kind| {
+                        let at = self.types.iter().position(|t| *t == kind.as_str())?;
+                        self.books.get(at).copied()
                     })
-                    .filter_map(|(entry, id)| seen.insert(id).then_some(entry))
                     .collect();
+                let mut at: HashMap<&str, usize> = HashMap::new();
+                let mut entries: Vec<Vec<(usize, usize)>> = Vec::new();
+                for (book, recipes) in books.iter().enumerate() {
+                    for (index, recipe) in recipes.iter().enumerate() {
+                        match at.get(recipe.id.as_str()) {
+                            Some(&entry) => entries[entry].push((book, index)),
+                            None => {
+                                at.insert(recipe.id.as_str(), entries.len());
+                                entries.push(vec![(book, index)]);
+                            }
+                        }
+                    }
+                }
                 let trie = basin::RecipeTrie::new(entries.len(), |i| {
-                    let (book, recipe) = entries[i];
-                    &self.books[book][recipe]
+                    let (book, recipe) = entries[i][0];
+                    &books[book][recipe]
                 });
-                Rc::new(BasinIndex { entries, trie })
+                Rc::new(BasinIndex {
+                    keys: key,
+                    entries,
+                    trie,
+                })
             })
             .clone()
     }
@@ -322,8 +340,24 @@ impl<'recipes, 'types> BasinBooks<'recipes, 'types> {
     ) -> Vec<(&'types str, &'recipes basin::Recipe)> {
         let index = self.index();
         let entry = |i: usize| {
-            let (book, recipe) = index.entries[i];
-            (self.types[book], &self.books[book][recipe])
+            // The first type the query asked for that has this recipe (`BasinIndex` is shared
+            // between the same set of types in any order).
+            let at = index.entries[i]
+                .iter()
+                .min_by_key(|&&(book, _)| {
+                    self.types
+                        .iter()
+                        .position(|t| *t == index.keys[book])
+                        .unwrap_or(usize::MAX)
+                })
+                .copied()
+                .unwrap_or((0, 0));
+            let asked = self
+                .types
+                .iter()
+                .position(|t| *t == index.keys[at.0])
+                .unwrap_or(0);
+            (self.types[asked], &self.books[asked][at.1])
         };
         index
             .trie
@@ -1244,7 +1278,52 @@ mod tests {
                 let first = with_basin_books(&types, |books| books.index()).unwrap();
                 let second = with_basin_books(&types, |books| books.index()).unwrap();
                 assert!(Rc::ptr_eq(&first, &second));
-                assert_eq!(first.entries, vec![(0, 0), (2, 0)]);
+                assert_eq!(
+                    first.keys,
+                    [
+                        "create:compacting",
+                        "mymod:compression_molding",
+                        "mymod:fermenting"
+                    ]
+                );
+                assert_eq!(first.entries, vec![vec![(0, 0), (1, 0)], vec![(2, 0)]]);
+                // Another order, or a repeated type, shares the same index; the recipe in two
+                // books is listed under the first type asked for.
+                let reversed = [
+                    "mymod:fermenting",
+                    "mymod:compression_molding",
+                    "create:compacting",
+                    "mymod:fermenting",
+                ];
+                let third = with_basin_books(&reversed, |books| books.index()).unwrap();
+                assert!(Rc::ptr_eq(&first, &third));
+                let mut slots = vec![None; basin::SLOTS];
+                slots[0] = Some(("minecraft:iron_ingot".to_owned(), 1));
+                slots[1] = Some(("mymod:mold".to_owned(), 1));
+                let cx = basin::Context {
+                    heat: create_engine::fan::Heat::None,
+                    max: &|_| 64,
+                    remainder: &|_| None,
+                    spout: false,
+                };
+                let asked = |types: &[&str]| {
+                    with_basin_books(types, |books| {
+                        books
+                            .matching(&slots, &basin::Tanks::default(), &cx)
+                            .into_iter()
+                            .map(|(kind, recipe)| (kind.to_owned(), recipe.id.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap()
+                };
+                assert_eq!(
+                    asked(&["create:compacting", "mymod:compression_molding"]),
+                    [("create:compacting".to_owned(), molding.id.clone())]
+                );
+                assert_eq!(
+                    asked(&["mymod:compression_molding", "create:compacting"]),
+                    [("mymod:compression_molding".to_owned(), molding.id.clone())]
+                );
                 assert!(
                     with_basin_books(&["mymod:compression_molding", "mymod:missing"], |_| ())
                         .is_none()

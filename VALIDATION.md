@@ -93,6 +93,62 @@ test data, not a fault: a creative motor's sign follows its facing.
 flap, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up were each run against the old rule
 too, and fail there.
 
+## Basin recipes: the most ingredients, one roll, and a shared index (branch `fix/basin-recipes`, #1090 and #1093), in game on Dev `814d486`
+
+Java's press over a basin sorts compacting and 2x2/3x3 square crafting together by item-ingredient
+count; here the compacting recipe won even when a square one had more (`press_on_basin` kept its
+index after the crafted recipe had been chosen). A square recipe with strictly more ingredients
+now wins; on a tie the compacting one is kept, as Java's stable sort leaves ties to the trie walk.
+A basin recipe's chances are rolled once: the pass that is written is the pass `acceptOutputs`
+checks, so a real result with no taker leaves the basin untouched while an empty roll uses up the
+ingredients, as in Java. `matching_recipes` keys its index by the sorted, deduplicated recipe
+types, so another order or a repeated type reuses it, and a recipe in more than one book is still
+listed under the first type asked for.
+
+Create's own compacting recipes and the square recipes that can compete with them:
+
+| Compacting recipe | Item ingredients | Shares an item with a 2x2/3x3 recipe | Before | Java / after |
+|---|---|---|---|---|
+| `create:compacting/granite_from_flint` | 3 (2 flint, red sand) | `minecraft:red_sand` with 2x2 `minecraft:red_sandstone` (4) | granite first | red sandstone first |
+| `andesite_from_flint`, `diorite_from_flint` | 3 | none | andesite/diorite | the same |
+| `blaze_cake` | 3 | none | blaze cake base | the same |
+| `chocolate`, `honey` | 0 (fluids) | none | chocolate bar/honey block | the same |
+| `ice` | 9 | none (no 3x3 snow-block recipe) | ice | the same |
+
+The three-ingredient and fluid-only recipes can still lose to a square recipe of *another* item
+that happens to sit in the basin (nine iron beside two flint and a gravel, say); Java loses there
+too. Only granite changes with Create's own data.
+
+Played by a survival player feeding the first scenes by hand and taking the results, in single
+player and on a dedicated server with one joined client, before (main `adf49234`) and after:
+
+| Scene | Before | After |
+|---|---|---|
+| Nine copper ingots and a data pack's one-ingot `create:compacting` recipe | 9 lapis, then a lapis block | one copper block |
+| Nine iron ingots and a stick with a two-ingredient compacting recipe | a diamond and two iron trapdoors | one iron block (the stick stays) |
+| Granite: 2 flint, 1 red sand, 5 red sand, 100 mB lava, 32 rpm | granite first, red sandstone second | red sandstone first, granite second |
+| The same with 1 red sand | granite | granite |
+| Ice, blaze cake, chocolate, honey, andesite, diorite | as Create | as Create |
+| 25 s, press at 256 rpm spouting sideways onto a free 16 rpm belt | 7 of 32 batches, 1 in the spout, 1 on the belt | 7 of 32, 1 in the spout, 1 on the belt |
+| 25 s, mixer at 256 rpm to the same kind of belt | 8 of 32 batches, 2 in the spout, 1 on the belt | 8 of 32, 2 in the spout, 1 on the belt |
+| 0.27 chance, sideways spout with an upward funnel and no inventory, 25 s, four basins | each held a ghast tear in its spout; 2 to 7 ingredient pairs used | no spout result; every pair used up by empty rolls |
+| The same chance into a depot | results arrived | results arrived |
+| `/reload` in a press and a mixer cycle | 17 of 64 and 10 of 32 made, cycles went on | the same |
+
+The batches in the 25 s scenes use a one-ingredient compacting recipe of `minecraft:ink_sac`,
+which has no square recipe, so the square-crafting change does not alter them.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1057 + 3 glue) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1730 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (74) |
+
+The press-selection test fails without the crafted recipe replacing the compacting index; the
+two chance tests fail with the old fixed-seed look; the index test fails without the sorted key.
+Not tried: a refused block write in the middle of a basin apply (a slot write is covered by a
+test), item components on basin slots, or another dimension.
+
 ## Addon API: spout targets for addons (branch `addon-api-spouting`)
 
 `create::api::spouting` lets another mod's block or block entity two blocks below a `create:spout`
