@@ -294,6 +294,14 @@ pub enum PatternError {
     Empty,
     /// A symbol of the pattern its key doesn't name, or names no items of.
     UnknownSymbol(char),
+    /// `copy_from` is not one symbol other than a space.
+    CopySymbol(String),
+    /// `copy_from`'s symbol is not in the key.
+    CopyNotInKey(char),
+    /// `copy_from`'s symbol is in the pattern `n` times, not once.
+    CopyCount(char, usize),
+    /// A recipe that copies makes `n` items, not one.
+    CopyResultCount(u8),
 }
 
 impl std::fmt::Display for PatternError {
@@ -301,12 +309,28 @@ impl std::fmt::Display for PatternError {
         match self {
             PatternError::Empty => f.write_str("the pattern is empty"),
             PatternError::UnknownSymbol(c) => write!(f, "symbol '{c}' is not in the key"),
+            PatternError::CopySymbol(s) => {
+                write!(
+                    f,
+                    "copy_from must be one symbol other than a space, not {s:?}"
+                )
+            }
+            PatternError::CopyNotInKey(c) => write!(f, "copy_from symbol '{c}' is not in the key"),
+            PatternError::CopyCount(c, n) => write!(
+                f,
+                "copy_from symbol '{c}' must be in the pattern once, not {n} times"
+            ),
+            PatternError::CopyResultCount(n) => write!(
+                f,
+                "a recipe with copy_from must make a single item, not {n}"
+            ),
         }
     }
 }
 
 /// A `create:mechanical_crafting` recipe: its pattern's cells (each the items it takes), whether
-/// it also fits mirrored (`acceptMirrored`), and its result.
+/// it also fits mirrored (`acceptMirrored`), its result, and the cell (row by row from the top)
+/// whose stack's components its result takes, if it names one (`copy_from`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaped {
     pub width: usize,
@@ -314,17 +338,33 @@ pub struct Shaped {
     pub cells: Vec<Option<Vec<String>>>,
     pub mirrored: bool,
     pub result: (String, u8),
+    pub copy_from: Option<usize>,
+}
+
+/// Which recipe a grid makes ([`find`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// None of them.
+    None,
+    /// Recipe `index`; when it copies, from the cell of the grid at `source`.
+    Recipe { index: usize, source: Option<usize> },
+    /// Recipe `index` fits both ways round, and the two ways name different stacks to copy
+    /// from: the grid makes nothing, rather than one of them picked.
+    Ambiguous(usize),
 }
 
 impl Shaped {
     /// `ShapedRecipePattern.of` from a recipe file's `pattern` rows: the pattern cut to its
     /// symbols (`shrink`: rows and columns of spaces round it go), each symbol's items from
-    /// `key` (None: the key doesn't name it).
+    /// `key` (None: the key doesn't name it), and the `copy_from` symbol, which must be one
+    /// symbol other than a space, in the key, in the pattern exactly once, with a result of
+    /// one item.
     pub fn parse(
         pattern: &[&str],
         key: impl Fn(char) -> Option<Vec<String>>,
         mirrored: bool,
         result: (String, u8),
+        copy_from: Option<&str>,
     ) -> Result<Shaped, PatternError> {
         // A shorter row reads as ending in spaces, as the port always read it.
         let width = pattern.iter().map(|l| l.chars().count()).max().unwrap_or(0);
@@ -351,31 +391,61 @@ impl Shaped {
         ) else {
             return Err(PatternError::Empty);
         };
+        let copy = match copy_from {
+            None => None,
+            Some(s) => {
+                let mut chars = s.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(c), None) if c != ' ' => Some(c),
+                    _ => return Err(PatternError::CopySymbol(s.to_owned())),
+                }
+            }
+        };
         let (width, height) = (c1 - c0 + 1, r1 - r0 + 1);
         let mut cells = Vec::with_capacity(width * height);
+        let mut source = Vec::new();
         for row in &rows[r0..=r1] {
             for &ch in &row[c0..=c1] {
                 if ch == ' ' {
                     cells.push(None);
                     continue;
                 }
+                if copy == Some(ch) {
+                    source.push(cells.len());
+                }
                 cells.push(Some(key(ch).ok_or(PatternError::UnknownSymbol(ch))?));
             }
         }
+        let copy_from = match copy {
+            None => None,
+            Some(c) => {
+                if key(c).is_none() {
+                    return Err(PatternError::CopyNotInKey(c));
+                }
+                if source.len() != 1 {
+                    return Err(PatternError::CopyCount(c, source.len()));
+                }
+                if result.1 != 1 {
+                    return Err(PatternError::CopyResultCount(result.1));
+                }
+                Some(source[0])
+            }
+        };
         Ok(Shaped {
             width,
             height,
             cells,
             mirrored,
             result,
+            copy_from,
         })
     }
 
-    /// `ShapedRecipe.matches` on the cut grid: the same size, each cell's item taken by the
-    /// pattern (mirrored too, when allowed).
-    pub fn matches(&self, w: usize, h: usize, cells: &[Option<String>]) -> bool {
+    /// `ShapedRecipePattern.matches` on the cut grid, each way round it may be read: whether it
+    /// fits as it is, and whether it fits mirrored (only when allowed).
+    pub fn fits(&self, w: usize, h: usize, cells: &[Option<String>]) -> (bool, bool) {
         if (w, h) != (self.width, self.height) || cells.len() != w * h {
-            return false;
+            return (false, false);
         }
         let fits = |mirror: bool| {
             (0..h).all(|r| {
@@ -389,8 +459,66 @@ impl Shaped {
                 })
             })
         };
-        fits(false) || self.mirrored && fits(true)
+        (fits(false), self.mirrored && fits(true))
     }
+
+    /// Whether the cut grid makes this recipe, either way round it may be read.
+    pub fn matches(&self, w: usize, h: usize, cells: &[Option<String>]) -> bool {
+        let (direct, mirrored) = self.fits(w, h, cells);
+        direct || mirrored
+    }
+
+    /// The place in the cut grid (row by row from the top) of the cell this recipe copies
+    /// from, read `mirror`ed or not.
+    pub fn source_cell(&self, mirror: bool) -> Option<usize> {
+        let i = self.copy_from?;
+        let (r, c) = (i / self.width, i % self.width);
+        Some(r * self.width + if mirror { self.width - 1 - c } else { c })
+    }
+}
+
+/// `MechanicalCraftingRecipe` lookup on a grid: the first of `recipes` it makes, and the cell
+/// of the grid that recipe copies from, through the way round it fits. When it fits both ways
+/// round and the two cells hold different stacks, the grid makes nothing ([`Found::Ambiguous`]):
+/// no other cell is taken in their place.
+pub fn find<'a>(recipes: impl IntoIterator<Item = &'a Shaped>, grid: &[Cell]) -> Found {
+    let (w, h, places) = layout(grid);
+    let ids: Vec<Option<String>> = places
+        .iter()
+        .map(|c| c.map(|i| grid[i].1.id.clone()))
+        .collect();
+    for (index, recipe) in recipes.into_iter().enumerate() {
+        let (direct, mirrored) = recipe.fits(w, h, &ids);
+        if !direct && !mirrored {
+            continue;
+        }
+        if recipe.copy_from.is_none() {
+            return Found::Recipe {
+                index,
+                source: None,
+            };
+        }
+        let at = |mirror: bool| recipe.source_cell(mirror).and_then(|p| places[p]);
+        let source = match (direct, mirrored) {
+            (true, true) => {
+                let (a, b) = (at(false), at(true));
+                match (a, b) {
+                    (Some(a), Some(b)) if grid[a].1.same_kind(&grid[b].1) => Some(a),
+                    _ => return Found::Ambiguous(index),
+                }
+            }
+            (true, false) => at(false),
+            _ => at(true),
+        };
+        let Some(source) = source else {
+            return Found::Ambiguous(index);
+        };
+        return Found::Recipe {
+            index,
+            source: Some(source),
+        };
+    }
+    Found::None
 }
 
 /// The rotation axis of a crafter facing `facing` (its cog's).
@@ -431,6 +559,7 @@ mod tests {
             cells: vec![Some(vec!["coal".into()]), Some(vec!["stick".into()])],
             mirrored: true,
             result: ("torch".into(), 4),
+            copy_from: None,
         };
         assert!(torch.matches(w, h, &cells));
         assert!(!torch.matches(1, 2, &[Some("stick".into()), Some("coal".into())]));
@@ -546,24 +675,173 @@ mod tests {
             key("ABCX"),
             true,
             ("r".into(), 1),
+            None,
         )
         .unwrap();
         assert_eq!((s.width, s.height), (3, 2));
         assert_eq!(s.cells[3], Some(vec!["c".to_owned()]));
         assert_eq!(s.cells[4], None);
         // A shorter row ends in spaces.
-        let plain = Shaped::parse(&["AB", "C"], key("ABC"), false, ("r".into(), 4)).unwrap();
+        let plain = Shaped::parse(&["AB", "C"], key("ABC"), false, ("r".into(), 4), None).unwrap();
         assert_eq!(
             (plain.width, plain.height, plain.cells[3].clone()),
             (2, 2, None)
         );
         assert_eq!(
-            Shaped::parse(&["AQ"], key("A"), true, ("r".into(), 1)),
+            Shaped::parse(&["AQ"], key("A"), true, ("r".into(), 1), None),
             Err(PatternError::UnknownSymbol('Q'))
         );
         assert_eq!(
-            Shaped::parse(&["  ", ""], key("A"), true, ("r".into(), 1)),
+            Shaped::parse(&["  ", ""], key("A"), true, ("r".into(), 1), None),
             Err(PatternError::Empty)
+        );
+    }
+
+    /// A grid from rows read from the top, each symbol its own lowercase item, plain unless
+    /// `data` gives it some.
+    fn grid(rows: &[&str], data: &[((i32, i32), &[u8])]) -> Vec<Cell> {
+        let h = rows.len() as i32;
+        let mut g = Vec::new();
+        for (r, row) in rows.iter().enumerate() {
+            for (c, ch) in row.chars().enumerate() {
+                if ch == ' ' {
+                    continue;
+                }
+                let at = (c as i32, h - 1 - r as i32);
+                let id = ch.to_ascii_lowercase().to_string();
+                g.push(match data.iter().find(|(p, _)| *p == at) {
+                    Some((_, d)) => (at, named(&id, d)),
+                    None => (at, Stack::plain(id, 1)),
+                });
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn a_pattern_is_cut_to_its_symbols_and_keeps_its_copy_cell() {
+        let s = Shaped::parse(
+            &["     ", " ABX ", " C   ", "     "],
+            key("ABCX"),
+            true,
+            ("r".into(), 1),
+            Some("X"),
+        )
+        .unwrap();
+        assert_eq!((s.width, s.height), (3, 2));
+        assert_eq!(s.copy_from, Some(2));
+        assert_eq!(s.cells[3], Some(vec!["c".to_owned()]));
+        assert_eq!(s.cells[4], None);
+        // Read mirrored, the copy cell is the first of its row.
+        assert_eq!(
+            (s.source_cell(false), s.source_cell(true)),
+            (Some(2), Some(0))
+        );
+        // A shorter row ends in spaces; without copy_from nothing is copied.
+        let plain = Shaped::parse(&["AB", "C"], key("ABC"), false, ("r".into(), 4), None);
+        assert_eq!(
+            plain.as_ref().map(|s| (s.copy_from, s.cells[3].clone())),
+            Ok((None, None))
+        );
+    }
+
+    #[test]
+    fn a_copy_symbol_must_be_one_keyed_symbol_once_with_one_result() {
+        let parse = |rows: &[&str], copy: &str, n: u8| {
+            Shaped::parse(rows, key("ABX"), true, ("r".into(), n), Some(copy)).map(|_| ())
+        };
+        assert_eq!(
+            parse(&["AX"], "", 1),
+            Err(PatternError::CopySymbol(String::new()))
+        );
+        assert_eq!(
+            parse(&["AX"], " ", 1),
+            Err(PatternError::CopySymbol(" ".into()))
+        );
+        assert_eq!(
+            parse(&["AX"], "XA", 1),
+            Err(PatternError::CopySymbol("XA".into()))
+        );
+        assert_eq!(parse(&["AX"], "Z", 1), Err(PatternError::CopyNotInKey('Z')));
+        assert_eq!(
+            parse(&["XAX"], "X", 1),
+            Err(PatternError::CopyCount('X', 2))
+        );
+        assert_eq!(parse(&["AA"], "X", 1), Err(PatternError::CopyCount('X', 0)));
+        assert_eq!(
+            parse(&["AX"], "X", 2),
+            Err(PatternError::CopyResultCount(2))
+        );
+        assert_eq!(parse(&["AX"], "X", 1), Ok(()));
+        assert_eq!(
+            Shaped::parse(&["AQ"], key("A"), true, ("r".into(), 1), None).map(|_| ()),
+            Err(PatternError::UnknownSymbol('Q'))
+        );
+        assert_eq!(
+            Shaped::parse(&["  ", ""], key("A"), true, ("r".into(), 1), None).map(|_| ()),
+            Err(PatternError::Empty)
+        );
+    }
+
+    #[test]
+    fn an_asymmetric_recipe_copies_from_the_cell_of_the_way_it_fits() {
+        // "AX" over "B ": its mirror is "XA" over " B".
+        let r = Shaped::parse(&["AX", "B "], key("ABX"), true, ("r".into(), 1), Some("X")).unwrap();
+        let direct = grid(&["AX", "B "], &[((1, 1), b"tank")]);
+        let mirrored = grid(&["XA", " B"], &[((0, 1), b"tank")]);
+        for g in [&direct, &mirrored] {
+            let Found::Recipe {
+                index: 0,
+                source: Some(i),
+            } = find([&r], g)
+            else {
+                panic!("{g:?}");
+            };
+            assert_eq!(g[i].1, named("x", b"tank"));
+        }
+        // Not allowed mirrored: the mirrored grid makes nothing.
+        let strict = Shaped {
+            mirrored: false,
+            ..r.clone()
+        };
+        assert_eq!(find([&strict], &mirrored), Found::None);
+    }
+
+    #[test]
+    fn a_grid_fitting_both_ways_copies_only_when_both_cells_agree() {
+        // "XAX" with copy_from the first X: both ways fit, from different cells.
+        let r = Shaped::parse(
+            &["YAX"],
+            |c| match c {
+                'Y' | 'X' => Some(vec!["x".to_owned()]),
+                'A' => Some(vec!["a".to_owned()]),
+                _ => None,
+            },
+            true,
+            ("r".into(), 1),
+            Some("Y"),
+        )
+        .unwrap();
+        let same = grid(&["XAX"], &[((0, 0), b"t"), ((2, 0), b"t")]);
+        assert_eq!(
+            find([&r], &same),
+            Found::Recipe {
+                index: 0,
+                source: Some(0)
+            }
+        );
+        let differ = grid(&["XAX"], &[((0, 0), b"full"), ((2, 0), b"empty")]);
+        assert_eq!(find([&r], &differ), Found::Ambiguous(0));
+        // A later recipe is not tried in its place.
+        let other = Shaped::parse(&["XAX"], key("AX"), true, ("o".into(), 1), None).unwrap();
+        assert_eq!(find([&r, &other], &differ), Found::Ambiguous(0));
+        // Without copy_from it is no question.
+        assert_eq!(
+            find([&other], &differ),
+            Found::Recipe {
+                index: 0,
+                source: None
+            }
         );
     }
 

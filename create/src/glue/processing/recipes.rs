@@ -68,10 +68,7 @@ impl Recipes {
 
 /// A `create:mechanical_crafting` recipe: its shape as the engine matches it, and its result
 /// as the file gives it (`getResultItem`), components and all.
-pub struct MechanicalRecipe {
-    pub shape: create_engine::crafter::Shaped,
-    pub result: ItemStack,
-}
+pub type MechanicalRecipe = MechanicalRecipeOf<ItemStack>;
 
 /// Create's recipe serializers (`AllRecipeTypes`), each declaring a recipe type of the same id:
 /// the game loads a recipe file only through a registered serializer, and lists it under its
@@ -993,29 +990,89 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
         .collect()
 }
 
-/// `create:mechanical_crafting`: a pattern of up to any size, its key, `accept_mirrored`.
-/// Its result is kept as a full game stack, components and all.
+/// `create:mechanical_crafting`: a pattern of up to any size, its key, `accept_mirrored`, and
+/// the port's optional `copy_from`: the one symbol of the pattern whose stack's own components
+/// the result takes (read here, before the key names its items). A file the engine refuses
+/// (`crafter::PatternError`) is logged and left out.
 fn read_mechanical_crafting(host: &dyn ReloadContext) -> Vec<MechanicalRecipe> {
     host.recipes_of_type("create:mechanical_crafting")
         .iter()
         .filter_map(|r| {
-            let json = &*r.json;
-            let pattern: Vec<&str> = json["pattern"]
-                .as_array()?
-                .iter()
-                .filter_map(|l| l.as_str())
-                .collect();
-            let out = result(host, &json["result"])?;
-            let shape = create_engine::crafter::Shaped::parse(
-                &pattern,
-                |c| ingredient(host, &json["key"][c.to_string()]),
-                json["accept_mirrored"].as_bool().unwrap_or(true),
-                (item_name(host, out.item()), out.count().min(64) as u8),
-            )
-            .ok()?;
-            Some(MechanicalRecipe { shape, result: out })
+            let read = mechanical_recipe(
+                &r.json,
+                |json| ingredient(host, json),
+                |json| {
+                    result(host, json).map(|out| {
+                        let n = out.count().min(64) as u8;
+                        ((item_name(host, out.item()), n), out)
+                    })
+                },
+            );
+            match read {
+                Ok(m) => m,
+                Err(e) => {
+                    crate::create_log!("[create] mechanical crafting recipe {}: {e}", r.id);
+                    None
+                }
+            }
         })
         .collect()
+}
+
+/// A `create:mechanical_crafting` file's recipe, its ingredients and result read by
+/// `ingredient` and `result`: Ok(None) for a file whose ingredients or result this game
+/// doesn't have (as before `copy_from`, left out quietly), Err for one the recipe's own
+/// rules refuse.
+fn mechanical_recipe<R>(
+    json: &Value,
+    ingredient: impl Fn(&Value) -> Option<Vec<String>>,
+    result: impl Fn(&Value) -> Option<((String, u8), R)>,
+) -> Result<Option<MechanicalRecipeOf<R>>, String> {
+    let Some(rows) = json["pattern"].as_array() else {
+        return Ok(None);
+    };
+    let pattern: Vec<&str> = rows.iter().filter_map(|l| l.as_str()).collect();
+    let copy_from = match &json["copy_from"] {
+        Value::Null => None,
+        Value::String(s) => Some(s.as_str()),
+        other => return Err(format!("copy_from must be a string, not {other}")),
+    };
+    let Some((out, stack)) = result(&json["result"]) else {
+        return Ok(None);
+    };
+    // Each symbol's items, once. The file's own rules are checked against its key as written;
+    // a symbol whose items this game lacks then makes the recipe none, as before.
+    let symbols = pattern
+        .iter()
+        .flat_map(|l| l.chars())
+        .chain(copy_from.into_iter().flat_map(str::chars));
+    let mut key: std::collections::HashMap<char, Option<Vec<String>>> =
+        std::collections::HashMap::new();
+    for c in symbols {
+        let entry = &json["key"][c.to_string()];
+        if c != ' ' && !entry.is_null() && !key.contains_key(&c) {
+            key.insert(c, ingredient(entry));
+        }
+    }
+    let shape = create_engine::crafter::Shaped::parse(
+        &pattern,
+        |c| key.get(&c).map(|items| items.clone().unwrap_or_default()),
+        json["accept_mirrored"].as_bool().unwrap_or(true),
+        out,
+        copy_from,
+    )
+    .map_err(|e| e.to_string())?;
+    let lacking = key.values().any(Option::is_none);
+    Ok((!lacking).then_some(MechanicalRecipeOf {
+        shape,
+        result: stack,
+    }))
+}
+
+/// A mechanical crafting recipe with a result of any type, as [`mechanical_recipe`] reads it.
+pub struct MechanicalRecipeOf<R> {
+    pub shape: create_engine::crafter::Shaped,
+    pub result: R,
 }
 
 /// `RecipeManager.getRecipeFor(CRAFTING, ..)` on a square grid of `size` (row-major, one item
@@ -1336,5 +1393,118 @@ mod tests {
                 assert!(with_basin_books(&types, |_| ()).is_none());
             },
         );
+    }
+    /// [`mechanical_recipe`] with each key entry naming one item (`{"item": id}`) or a
+    /// missing one (`{"item": "missing"}`), and the result's id and count.
+    fn read_jetpack_like(json: Value) -> Result<Option<MechanicalRecipeOf<()>>, String> {
+        mechanical_recipe(
+            &json,
+            |v| {
+                let id = v.as_str().or_else(|| v["item"].as_str())?;
+                (id != "missing").then(|| vec![id.to_owned()])
+            },
+            |v| {
+                let id = v["id"].as_str()?.to_owned();
+                Some(((id, v["count"].as_u64().unwrap_or(1) as u8), ()))
+            },
+        )
+    }
+
+    fn jetpack_like(copy: Value, count: u64, tank: &str, result: &str) -> Value {
+        crate::platform::serde_json::json!({
+            "type": "create:mechanical_crafting",
+            "accept_mirrored": true,
+            "pattern": [" PSP ", "PYXYP", "PCECP", " C C "],
+            "key": {
+                "E": "minecraft:elytra", "C": "create:chute", "X": tank,
+                "S": "create:shaft", "Y": "create:precision_mechanism", "P": "create:brass_sheet"
+            },
+            "result": {"count": count, "id": result},
+            "copy_from": copy
+        })
+    }
+
+    fn jetpack(copy: Value, count: u64) -> Value {
+        jetpack_like(
+            copy,
+            count,
+            "create:copper_backtank",
+            "create_jetpack:jetpack",
+        )
+    }
+
+    #[test]
+    fn copy_from_is_read_from_the_file_before_its_key() {
+        let r = read_jetpack_like(jetpack("X".into(), 1)).unwrap().unwrap();
+        // The backtank is the third of the second row of the 5 x 4 pattern.
+        assert_eq!((r.shape.width, r.shape.height), (5, 4));
+        assert_eq!(r.shape.copy_from, Some(7));
+        assert_eq!(
+            r.shape.cells[7],
+            Some(vec!["create:copper_backtank".to_owned()])
+        );
+        // Without the field: no copying, the rest as it was.
+        let mut plain = jetpack(Value::Null, 1);
+        plain.as_object_mut().unwrap().remove("copy_from");
+        let p = read_jetpack_like(plain).unwrap().unwrap();
+        assert_eq!(p.shape.copy_from, None);
+        assert_eq!(p.shape.cells, r.shape.cells);
+    }
+
+    #[test]
+    fn copy_from_is_read_for_both_jetpack_tiers() {
+        for (tank, made) in [
+            ("create:copper_backtank", "create_jetpack:jetpack"),
+            (
+                "create:netherite_backtank",
+                "create_jetpack:netherite_jetpack",
+            ),
+        ] {
+            let r = read_jetpack_like(jetpack_like("X".into(), 1, tank, made))
+                .unwrap()
+                .unwrap();
+            assert_eq!((r.shape.width, r.shape.height), (5, 4));
+            assert_eq!(r.shape.copy_from, Some(7));
+            assert_eq!(r.shape.cells[7], Some(vec![tank.to_owned()]));
+            assert_eq!(r.shape.result, (made.to_owned(), 1));
+        }
+    }
+
+    #[test]
+    fn a_bad_copy_from_is_an_error_of_the_recipe() {
+        for (copy, count) in [
+            (Value::from(""), 1),
+            (Value::from("E E"), 1),
+            (Value::from("C"), 1),
+            (Value::from("Q"), 1),
+            (Value::from(" "), 1),
+            (Value::from(3), 1),
+            (Value::from("X"), 2),
+        ] {
+            assert!(
+                read_jetpack_like(jetpack(copy.clone(), count)).is_err(),
+                "{copy} x{count}"
+            );
+        }
+        // A key this game lacks items of: the recipe is quietly none, as before.
+        let mut lacking = jetpack("X".into(), 1);
+        lacking["key"]["E"] = crate::platform::serde_json::json!({"item": "missing"});
+        assert!(matches!(read_jetpack_like(lacking), Ok(None)));
+        // But a file whose copy symbol is lacking items is still checked first.
+        let mut both = jetpack("Z".into(), 1);
+        both["key"]["E"] = crate::platform::serde_json::json!({"item": "missing"});
+        assert!(read_jetpack_like(both).is_err());
+    }
+
+    #[test]
+    fn a_pattern_with_spaces_round_it_is_cut_to_its_symbols() {
+        let json = crate::platform::serde_json::json!({
+            "pattern": ["    ", " AB ", "    "],
+            "key": {"A": "a", "B": "b"},
+            "result": {"id": "r", "count": 2}
+        });
+        let r = read_jetpack_like(json).unwrap().unwrap();
+        assert_eq!((r.shape.width, r.shape.height), (2, 1));
+        assert_eq!(r.shape.result, ("r".to_owned(), 2));
     }
 }

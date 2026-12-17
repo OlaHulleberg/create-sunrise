@@ -270,6 +270,17 @@ API, and remove it once the API has it and the port uses it.
   tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
   [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). sunrise-org/sunrise#7565 (closed as done; not in Dev `814d486` yet).
 
+## Items
+
+- **An item's default component ids** (`Item.components()`, `DataComponentMap.keySet`): `item_default_component`
+  reads one default by name, and nothing lists which an item has. A `create:mechanical_crafting` recipe with
+  `copy_from` lays the source stack's own components (its patch) over its result, not its item's defaults, so a
+  default of the source's item that the result's item lacks or holds otherwise (its attribute modifiers, rarity) isn't
+  copied. Create: Jetpack lays the whole effective map
+  (`result.applyComponents(source.getComponents())` in `CopyComponentsMechanicalCraftingRecipe`); the components the
+  Jetpack port reads (`minecraft:custom_data`, `minecraft:enchantments`) are a backtank's own and are copied. Nothing
+  asked upstream yet.
+
 ## Blocks and world
 
 - **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
