@@ -837,6 +837,13 @@ impl TestServer {
         self.entity_kinds.insert(pos, kind);
     }
 
+    /// Removes the block entity at `pos` (its kind and saved data), as breaking it does.
+    pub(in crate::glue) fn remove_entity(&mut self, pos: [i32; 3]) {
+        self.fake.level.remove_block_entity(pos);
+        self.entity_kinds.remove(&pos);
+        self.entity_data.remove(&pos);
+    }
+
     /// The block of state `name` at `pos` with a block entity of kind `kind` holding `data`; one
     /// written into the level later stands with an empty one.
     pub(in crate::glue) fn with_entity(

@@ -732,6 +732,7 @@ mod sound_tests {
                             spout::Spout {
                                 fluid: Some((Fluid::Water, 1000)),
                                 processing: -1,
+                                ..Default::default()
                             },
                         );
                         w.dims[0]

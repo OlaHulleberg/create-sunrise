@@ -76,11 +76,8 @@ pub enum ActsAsError {
     UnknownCreateBlock { create_block: String },
     /// Create's block is not one another block may act as yet.
     Unsupported { create_block: String },
-    /// The block already acts as one of Create's, or is a kinetic part of its own
-    /// ([`register_part`](super::kinetics::register_part)), or its block entity type is a
-    /// kinetic part's: a type has Create's kinetic parts one way only. Or it is a machine over a
-    /// belt or depot of its own
-    /// ([`register_belt_processing`](super::processing::register_belt_processing)).
+    /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
+    /// Redstone Link participant or a spouting target, or its block entity type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -105,7 +102,7 @@ impl std::fmt::Display for ActsAsError {
             }
             Self::AlreadyRegistered { block } => write!(
                 f,
-                "`{block}` already acts as one of Create's blocks, is a kinetic part, a belt processing machine or a Redstone Link participant, or has one of their block entity types"
+                "`{block}` already acts as one of Create's blocks, is a kinetic part, a belt processing machine, a Redstone Link participant or a spouting target, or has one of their block entity types"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
             Self::UnsupportedReplacement { create_block } => {
@@ -250,6 +247,7 @@ pub fn acts_as_with(
         || crate::glue::processing::addon::process_fn(block).is_some()
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
+        || crate::glue::fluids::spouting::is_registered_id(block)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
