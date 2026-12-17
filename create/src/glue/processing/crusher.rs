@@ -252,7 +252,11 @@ fn fix_controllers(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     continue;
                 };
                 if lv.block_state(cpos) != Some(state) {
-                    lv.set_state(cpos, state, update_all());
+                    // The engine takes the controller as it is written: `updateSpeed` below
+                    // reads its block entity, which Create has by now.
+                    crate::glue::kinetics::write_now(lv, cpos, |lv| {
+                        lv.set_state(cpos, state, update_all())
+                    });
                 }
                 let crushing = if valid {
                     crate::glue::advancements::crushing(lv, pos, side);
@@ -607,7 +611,158 @@ fn crush_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, entity: En
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
     use create_engine::world::{CreateWorld, StateTable};
+
+    /// A pair of wheels on axis x, side by side along z, at 64 rpm against each other: wheels
+    /// turn at these speeds (`-16` and `16`), the controller between them faces down.
+    const WHEEL: &str = "create:crushing_wheel[axis=x,waterlogged=false]";
+    const CONTROLLER: &str = "create:crushing_wheel_controller[facing=down,valid=false]";
+    const CONTROLLER_VALID: &str = "create:crushing_wheel_controller[facing=down,valid=true]";
+
+    const A: [i32; 3] = [10, 64, 20];
+    const B: [i32; 3] = [10, 64, 22];
+    const C: [i32; 3] = [10, 64, 21];
+
+    fn pair() -> (TestServer, CreateWorld) {
+        TestServer::with_create(&[(WHEEL, 0), (CONTROLLER, 0), (CONTROLLER_VALID, 1)], &[])
+    }
+
+    /// The pair in the fake level and the engine, its wheels turning at `speeds` (`None`: as
+    /// a pair placed while the level is frozen, its speeds not yet solved).
+    fn place_pair(s: &mut TestServer, world: &mut CreateWorld, speeds: Option<[f32; 2]>) {
+        let state = states::id(s.state(WHEEL)).unwrap();
+        for pos in [A, B] {
+            s.place(pos, WHEEL);
+            world.block_loaded(0, pos, state);
+            if let Some(speeds) = speeds {
+                let mut saved = world.dims[0].kinetics.saved_state(pos).unwrap();
+                saved.speed = if pos == A { speeds[0] } else { speeds[1] };
+                assert!(world.dims[0].kinetics.restore_state(pos, saved));
+            }
+        }
+    }
+
+    /// The controller's crushing speed in the engine, if it has the controller at all.
+    fn speed_at(world: &CreateWorld, pos: [i32; 3]) -> Option<f32> {
+        world.dims[0].crushers.get(&pos).map(|(_, speed)| *speed)
+    }
+
+    /// A wheel taken and put back: the engine loses the controller with it (`onRemove`), and
+    /// `updateControllers` writes a new one between the wheels.
+    fn a_replaced_wheel_takes_its_controller_speed_before_the_notice(wheel: [i32; 3]) {
+        let (mut s, mut world) = pair();
+        place_pair(&mut s, &mut world, Some([16.0, -16.0]));
+        with_test_world(world, || {
+            let wheel_state = states::id(s.state(WHEEL)).unwrap();
+            let controller = states::id(s.state(CONTROLLER_VALID)).unwrap();
+            let change = |pos, old, new| {
+                with_world(|w| w.apply_block_change(0, pos, old, new, false));
+            };
+            // A working pair, its controller's notice out.
+            s.held_notices = Some(Vec::new());
+            {
+                let mut lv = s.level();
+                fix_controllers(&mut lv, wheel);
+            }
+            s.release_notices();
+            assert_eq!(
+                try_with_world(|w| speed_at(w, C)).unwrap(),
+                Some(crusher::crushing_speed(16.0))
+            );
+            // The wheel is taken and put back; its controller went with it.
+            s.place(wheel, AIR);
+            change(wheel, wheel_state, 0);
+            s.place(C, AIR);
+            change(C, controller, 0);
+            s.place(wheel, WHEEL);
+            change(wheel, 0, wheel_state);
+            // The controller is written again inside the tick, its notice still to come; the
+            // wheel's speed only solves after that first look.
+            s.held_notices = Some(Vec::new());
+            {
+                let mut lv = s.level();
+                fix_controllers(&mut lv, wheel);
+            }
+            with_world(|w| {
+                let mut saved = w.dims[0].kinetics.saved_state(wheel).unwrap();
+                saved.speed = if wheel == A { 16.0 } else { -16.0 };
+                w.dims[0].kinetics.restore_state(wheel, saved);
+            });
+            {
+                let mut lv = s.level();
+                fix_controllers(&mut lv, wheel);
+                assert_eq!(
+                    try_with_world(|w| speed_at(w, C)).unwrap(),
+                    Some(crusher::crushing_speed(16.0)),
+                    "wheel {wheel:?}"
+                );
+            }
+            s.release_notices();
+            assert_eq!(
+                try_with_world(|w| speed_at(w, C)).unwrap(),
+                Some(crusher::crushing_speed(16.0))
+            );
+        });
+    }
+
+    #[test]
+    fn a_replaced_north_wheel_takes_its_controller_speed_before_the_notice() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_replaced_north_wheel_takes_its_controller_speed_before_the_notice",
+            || a_replaced_wheel_takes_its_controller_speed_before_the_notice(A),
+        );
+    }
+
+    #[test]
+    fn a_replaced_south_wheel_takes_its_controller_speed_before_the_notice() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_replaced_south_wheel_takes_its_controller_speed_before_the_notice",
+            || a_replaced_wheel_takes_its_controller_speed_before_the_notice(B),
+        );
+    }
+
+    /// Both wheels go and come back while the level is frozen: their speeds only solve after
+    /// the controller's first writes, all inside one tick before its notice.
+    #[test]
+    fn a_pair_placed_while_frozen_starts_when_its_wheels_turn() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_pair_placed_while_frozen_starts_when_its_wheels_turn",
+            || {
+                let (mut s, mut world) = pair();
+                place_pair(&mut s, &mut world, None);
+                with_test_world(world, || {
+                    s.held_notices = Some(Vec::new());
+                    {
+                        let mut lv = s.level();
+                        // Placed while frozen: no wheel has a speed yet.
+                        fix_controllers(&mut lv, A);
+                        fix_controllers(&mut lv, B);
+                    }
+                    with_world(|w| {
+                        for (pos, speed) in [(A, 16.0), (B, -16.0)] {
+                            let mut saved = w.dims[0].kinetics.saved_state(pos).unwrap();
+                            saved.speed = speed;
+                            w.dims[0].kinetics.restore_state(pos, saved);
+                        }
+                    });
+                    {
+                        let mut lv = s.level();
+                        fix_controllers(&mut lv, A);
+                        fix_controllers(&mut lv, B);
+                    }
+                    // Still inside the tick: the controller's notice has not gone out.
+                    assert_eq!(
+                        try_with_world(|w| speed_at(w, C)).unwrap(),
+                        Some(crusher::crushing_speed(16.0))
+                    );
+                    s.release_notices();
+                    assert_eq!(s.blocks.get(&C), Some(&s.state(CONTROLLER_VALID)));
+                });
+            },
+        );
+    }
 
     fn empty_world() -> CreateWorld {
         CreateWorld::new(StateTable::new(
