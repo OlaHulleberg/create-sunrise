@@ -19,53 +19,79 @@ sound Create's Java does, at the right moment of its cycle, with the entry's own
 spout, crafter, depot, funnel's flap note and burner; the client, from the block entity's data, for the mixer, saw,
 packager and the `SoundScapes` ambience. Nothing is predicted on the client and sent by the server, so nothing is
 heard twice. The ambience's groups now include crushing wheels and millstones (`Crush`/`Mill` keys in the block
-entity's data tell the client a controller holds something at what speed and a millstone's input is not empty). The
-new synced keys change only when the speed/occupied or the input changes.
+entity's data tell the client at what speed a controller turns and whether it holds an entity or its input, and whether a
+millstone's input is not empty). The new synced keys change only when one of these does.
 
-Single player, creative, sounds counted from the mod's `CREATE_DEBUG_LOG` lines at each play call (the harness has no
-audio device, so the client's sound engine never starts; its `play_sound` hook does not fire even for `/playsound`).
-Every count is the sounds asked for, per machine, in a 5 to 20 second window; "expected" is Create's Java.
+An idle kinetic block has no client tick and no part for this: the client notes the mixers, saws and packagers that run
+as their data arrives and ticks only those.
 
-| Machine | Cycles run | Sounds asked for | Expected |
+Played on 58840d63 (the branch merged with main at 4916f87d) with log lines added at every play call in a build of their
+own, in single player (creative) and on a dedicated server with a joined survival client, whose connection ran through a
+proxy that counted the sounds on the wire. The harness has no audio device: these are the sounds asked for, nothing was
+heard by ear, and looping sounds always read as stopped, so their restarts could not be judged.
+
+| Scene | Expected from Java | Single player | Dedicated server |
 |---|---|---|---|
-| Press over a depot, 3 iron ingots put on by hand | 3 | 3 × `block.anvil.land` .0625 / .8125 and 3 × `entity.item.break` .25 / .8125; 1 × `block.sand.break` .125 / 1.5 as the hand put the stack down | one clang pair per cycle, at pitch .75 + 64/1024; the slide once |
-| Press over a basin, 9 iron ingots | 2 | 2 × the same clang pair | one per cycle |
-| Press over a wool-sounding block (the belt variant's rule), 1 ingot | 1 | 1 × `block.wool.hit` .75 / 1 and `entity.item.break` .15 / .75 | the bonk pair, once |
-| Saw on oak log, facing up | 1 cut | 1 × `entity.boat.paddle_land` 2.25 / 1.5 | once per cut, volume 3 |
-| Saw on stone | 1 cut | 1 × `ui.stonecutter.take_result` .375 / 1.25 | once per cut, volume 3 |
-| Millstone, 9 wheat at 64 rpm, player 2 blocks away | 9 milled | `block.netherrack.hit` every client tick (241 in 250) and `block.gravel.place` every other (126) at .638 = .85 × .75, volume .062 = the group's × 1.545 | the repeating scape, every tick and every other tick |
-| Funnel extracting from a chest | 1 flap | 1 × `entity.item_frame.rotate_item` .125 / 1.5 and `block.wool.break` .0425 / .75 | the flap pair, once per flap |
-| Item landing on an empty depot | 1 | 1 × `entity.item_frame.add_item` .25 / 1.25 | the plop, once |
-| Packager packing a chest, redstone pulse | 1 animation | 1 × `block.shulker_box.open` .5 / .75 and 1 × `block.iron_trapdoor.close` .25 / .75 | the opening once as the tray starts out, the hatch once at 5 ticks |
-| Egg thrown at a lit blaze burner | 1 | 1 × `entity.generic.eat` .5 / 1 | the munch, and the burner's fuel rose by 80 |
-| Mechanical crafter, one oak log at 64 rpm | 1 craft | 1 × `block.netherite_block.hit` .25 / 2 + `block.wooden_trapdoor.open` .125 / 2 and 1 × `entity.item.break` .125 / .75 | the click and craft at the middle of the crafting countdown |
-| Mechanical mixer, andesite and an iron nugget, 64 rpm | 1 mix | 23 × `block.gilded_blackstone.break` and 23 × `block.netherrack.break` at .094 / .5 | every other tick at the bottom below 65 rpm (46 ticks there) |
-| Mixer's whirlpool | not run (the basin held no fluid) | — | .75 volume, pitch 1.5, once as the processing time is worked out |
+| Press over a depot, 10 ingots | 10 clang pairs, 1 plop | 10, 1 | 10, 1 |
+| Press over a basin, 10 cycles | 10 pairs | 10 | 10 |
+| Press over a moving belt, 10 ingots | 10 bonk pairs | 10 | 10 |
+| Saw at 256 rpm, oak x10 and stone x10 | 10 wood, 10 stone | 10, 10 | 10, 10 |
+| Spout over a depot, 10 bottles | 10, 1 plop | 10, 1 | 10, 1 |
+| Spout over a moving belt, 10 bottles | 10 | 10 | 10 |
+| Millstone, 10 wheat | one netherrack a tick while it mills | 200 | 200 |
+| Millstone idle, stopped with wheat in, broken | 0 | 0 | 0 |
+| Crushing wheels, 10 cobblestone | 15 ticks each, about 150 netherrack | 146 | 150 |
+| Crusher whose result cannot leave, 12 s, then 5 s more | 15 ticks once, then silence | 14, 0 | 15, 0 |
+| Mixer with water, 4 cycles | 4 whirlpools | 4 | 4 |
+| Mixer, dry, 10 cycles | 0 whirlpools, about 23.5 mixing pairs a cycle | 0, 237 | 0, 236 |
+| Mixer, chocolate x4 (fluid only in the output tank from the second on) | 3 whirlpools | 3 | 3 |
+| Two crafters, 10 crafts | 20 clicks, 10 crafts | 20, 10 | 20, 10 |
+| Crafter filled by a hopper x10, by hand x10 | 10, 10 | 10, 10 | 10, 10 |
+| Hopper over a full crafter or an occupied depot | 0 | 0 | 0 |
+| Sideways funnel, 10 thrown out | 10 flap pairs | 10 | 10 |
+| Vertical funnel, 10 thrown down | 10 flap pairs | 10 | 10 |
+| Belt funnel onto a depot x10 | 10 flap pairs, 10 slides | 10, 10 | 10, 10 |
+| Andesite tunnel, 10 items | 0 | 0 | 0 |
+| Hopper, dropped item, arm, ejector onto a depot x10 each | 10 plops each | 10 each | 10 each |
+| Stack put on a depot by hand x10 | 10 slides | 10 | 10 |
+| Ejector, 10 launches at 64 rpm | 10 launch pairs, 4 or 5 clicks each winding up | 10, 45 | 10, 42 |
+| Packager sending x10 | 10 openings, 10 hatches | 10, 10 | 10, 10 |
+| Egg on a burner: kindled x10, smouldering, empty, blaze cake, creative cake x2, lit burner block | 10, 1, 0, 1, 2, 0 | the same | the same |
+| Millstone and mixer under `/tick freeze` | 0 | 0 | 0 |
+| Mixer while the game is paused | 0 | 0 | cannot pause |
+| 5 idle funnels after a walk of 300 blocks, the Nether and back, a rejoin | 0 | 0 | 0 |
+| Funnel throwing 5, the camera 39 and 53 blocks off | 5, delayed 19 and 26 ticks | 5 at 19 | 5 at 26 |
 
-A dedicated server with one joined survival client, the same calls counted on the server and on the client:
+Each sound the server sent was on the wire once, and the client asked for none of those itself. The first real flap after a
+rejoin sounded (single player).
 
-| Machine | Server sent | Client asked for | Expected |
+Frame rate, uncapped, optimised builds, 8,000 idle `create:shaft` in view, 15 s windows, main (4916f87d) against
+58840d63. The machine was shared and busy, so both ran at the same time and swapped game folders every round:
+
+| | main | 58840d63 | ratio of each pair, mean |
 |---|---|---|---|
-| Depot landing | 1 × `entity.item_frame.add_item` | 0 | server only |
-| Press over a depot (an item dropped on it started the cycle) | 1 × `block.anvil.land` + `entity.item.break`, 1 × the depot's plop | 0 | server only |
-| Saw on oak | 0 | 1 × `entity.boat.paddle_land` | client only |
-| Mixer | 0 | 23 + 23 mixing events | client only |
-| Blaze burner egg | 1 × `entity.generic.eat` | 0 | server only |
-| Funnel flap | 0 | 1 × `entity.item_frame.rotate_item` + `block.wool.break` | client only |
+| Single player, 20 windows | 38.4 fps | 37.5 fps | 0.98 |
+| Joined client, 15 windows | 48.9 fps | 48.1 fps | 0.98 |
+| Single player, one at a time, 3 alternating runs of 3 windows | 53.9 fps | 47.5 fps | samples from 43 to 70 and 34 to 56 |
+| Joined client, one at a time, the same | 53.2 fps | 55.1 fps | samples from 41 to 60 and 37 to 62 |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, joined, 10 windows | 5.98 ms | 5.99 ms | 1.00 (frame time) |
 
-Not played in game: the spout (a spout is filled by pipes/pumps, and the harness could not fill one by command; its
-sound is covered by the glue test `a_spout_spurts_once_as_a_fill_starts` below, which starts a real fill on a depot
-and reads the id, .75 volume and .9–1.1 pitch) and the crushing wheels (the two creative motors laid either side still
-generated +64 in this build, so the controller never became valid; the same `SoundScapes` repeating code is played by
-the millstone above, and the scape lists and pitch are engine-tested). A press over a real belt was not built: a belt
-chain needs a pulley, so the belt variant was heard over a wool block, which is exactly the Java condition
-(`getSoundType() == SoundType.WOOL`).
+Before this, the branch ran at 19 fps in single player and 1.2 joined where main had 65 and 62. About 2 % is left at 8,000
+shafts. A build without the data hooks the sounds add to the shared parts was as far from main, and with no shafts the two
+were equal, so it is not those hooks; its cause was not found. In the 50-press scene the client gets about 75 sounds and
+110 more block entity updates a second than on main (wire bytes +17 %).
 
-`cargo sunrise-mod check`, `cargo fmt`, clippy and the tests pass: the mod 1043 + 3 (1 ignored), the engine 1745 + 1,
-`tools/create-data` 74, with the new engine tests for every id, volume and pitch and for the moments (press at
-`CYCLE / 2` once, mixer at the bottom, saw once per cut, packager at 19/15 and 5/1, crafter at the 1000 crossing, the
-ambience lists), a glue test for the depot slide/plop and one for the spout's start. The new tests fail without their
-change: the sound functions did not exist, and the glue tests find no `[sound]` line without the play.
+Not played: a saw recipe whose input and result differ between wood and stone (an engine test covers which one is told), an
+addon block under a spout (a glue test covers that it is silent), an aborted insert into a depot or a crafter (glue tests),
+water wheels, and machines on moving structures.
+
+The earlier note here that the crushing wheels could not be run because two creative motors "still generated +64" was wrong
+test data, not a fault: a creative motor's sign follows its facing.
+
+`check.sh` on the same code: the SDK check, `cargo fmt`, clippy and the tests pass: the mod 1068 + 4 (1 ignored), the engine
+1755 + 1, `tools/create-data` 74. The engine tests for the blocked crusher, the tunnel and the vertical funnel, the first-seen
+flap, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up were each run against the old rule
+too, and fail there.
 
 ## Addon API: spout targets for addons (branch `addon-api-spouting`)
 
