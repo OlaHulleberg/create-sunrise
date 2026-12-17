@@ -17,15 +17,6 @@ appear at the feet now, as in Create's game. The controller also takes an entity
 (`entityInside`, as Create does), not when it finds one standing there. Cause of #1114: `lazyTick` was missing. Each
 wheel calls `fixControllers` every 21 ticks now.
 
-## The sounds and particles of running trains (branch `fix/train-sounds`, #877), in game on Dev `814d486`
-
-Cause: `CarriageSounds`, `CarriageParticles` and `ArrivalSoundQueue` were never ported, so a train rolled, braked and stopped in
-silence. The first two run on the client now, from the carriages it already places (`trains/sounds.rs`,
-`glue/trains/aloud.rs`); the server sends only whether an actor holds a carriage, a spare bit of a byte it sent before. The
-tune of bells, note blocks and whistles is the server's, as in Create (`trains/arrival.rs`, `glue/trains/arrival.rs`).
-Create plays nothing on departure. A loop starts when it can first be heard and stops when it can't, where Create's
-play silently from the start.
-
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
@@ -69,6 +60,18 @@ Not done: idle wheels in single player. In an earlier batch, one of 8
 cows hit by the player left neither items nor experience, and it did not come back in the 24 above. A controller
 removed by command while it holds items loses them, on main as well; Create drops them.
 
+## The sounds and particles of running trains (branch `fix/train-sounds`, #877), in game on Dev `814d486`
+
+Cause: `CarriageSounds`, `CarriageParticles` and `ArrivalSoundQueue` were never ported, so a train rolled, braked and stopped in
+silence. The first two run on the client now, from the carriages it already places (`trains/sounds.rs`,
+`glue/trains/aloud.rs`); the server sends only whether an actor holds a carriage, a spare bit of a byte it sent before. The
+tune of bells, note blocks and whistles is the server's, as in Create (`trains/arrival.rs`, `glue/trains/arrival.rs`).
+Create plays nothing on departure. A loop starts when it can first be heard and stops when it can't, where Create's
+play silently from the start.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
 | `create/` | `cargo +1.99.1 test --locked` | Pass, 1103 tests (4 new) |
 | `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1776 tests (6 new) |
 | `tools/create-data/` | `test --locked` | Pass, 76 tests |
