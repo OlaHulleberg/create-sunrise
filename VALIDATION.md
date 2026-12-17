@@ -124,6 +124,107 @@ Not tried: a clone into another dimension, a frogport aimed at a conveyor (unit 
 Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1086 + 4), the engine (1742 + 1), `tools/create-data`
 (74) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
+## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
+
+Cause, from a debug log on main in single player and on a server: `CrushingWheelBlock.updateControllers` writes the
+controller block, and the port then sets the crushing speed in the engine. The host tells the mod of its own block
+writes after the level's block-entity walk, so at that moment the engine had no controller yet and
+`set_crusher_speed` did nothing. The notice later created the controller with speed 0 and no later speed change set it
+again: the block says `valid=true` and items rest on it. The same log shows it for a wheel taken and put back, for a pair
+placed while ticks are frozen, and for wheels put on motors that already run (#960's first box); all entries read
+`speed=0` and `running=false` after the fix's state write. A pair placed wheels-first and driven afterwards only worked
+because the wheels' later speed change healed it; breaking and replacing a wheel does not.
+
+The state write now goes through `glue::kinetics::write_now`, the idiom for a write of the mod's own that what follows
+reads at once, so the engine has the controller before `set_crusher_speed`, as Create's Java has its block entity.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1073 tests (3 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1736 tests |
+| `tools/create-data/` | `test --locked` | Pass, 74 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The new tests use the fake server the trains' tests share, which holds the mod's `block_changed` notices until after the
+walk as the game does: a wheel taken and put back (north and south, each its own test) and a pair placed while frozen.
+All three fail on main and pass with the change.
+
+In game, a survival player, by picking and placing with a pickaxe and the item, and by `/setblock`, single player and a
+dedicated server with a joined client, 10 cobblestone in each case (10 gravel out on a fresh pair at 16 rpm):
+
+| Case | main, single player | main, server | fixed, single player | fixed, server |
+|---|---|---|---|---|
+| Fresh pair, wheels first, motors after (usual build order) | 10 gravel | 10 gravel | — | 10 gravel |
+| Fresh pair, motors placed first, wheels by command | 10 cobble rest | — | 10 gravel | — |
+| Motors already running, wheels by command (#960) | 10 cobble rest | 10 cobble rest | 10 gravel | 10 gravel |
+| Motors already running, wheels by hand (#960) | 10 cobble rest | — | 10 gravel | 10 gravel |
+| Break north wheel by hand, place by hand | 10 gravel before, 10 cobble rest after | 10 gravel before, 10 cobble rest after | 10 gravel | 10 gravel |
+| Break south wheel by hand, place by command | — | — | 10 gravel | 10 gravel |
+| Break and place a wheel by command | 10 cobble rest | — | 10 gravel | — |
+| Break a wheel while crushing, put it back | — | — | 10 cobble spill, kept; then 10 in → 10 gravel | 10 cobble spill, kept; then 10 in → 10 gravel |
+| Put back turning the wrong way, then right | — | — | rests at `valid=false`, then 10 gravel | — |
+| Stop the drive (cut a shaft), then put it back | — | — | rests, then 10 gravel | — |
+| Freeze, place the pair, unfreeze | 10 cobble rest | 10 cobble rest | 10 gravel | 10 gravel |
+| Leave the chunk, come back | — | — | 10 gravel | — |
+| Restart | — | — | 10 gravel | 10 gravel |
+| Three pairs in a row sharing wheels | — | — | 3 × 10 gravel (up-facing ones fed from below) | — |
+| Axis z pair | — | — | 10 gravel | — |
+| Axis y pair, wheels side by side | — | — | state `south,valid=true`, 10 gravel | — |
+
+Not played: moving a wheel away and back with a piston. In this build a piston refuses Create's shaft and crushing wheel
+(a stone in the same place is pushed; neither kinetic block is), which is the host's piston rule, not this change; a
+wheel leaving and returning is otherwise covered by the break-and-replace cases. Also not played: the fixed build's
+axis y and z pairs on the server, and the three-pair row on the server.
+
+## A rider run over by their own train at a portal (branch `fix/portal-riders`, #1104), in game on Dev `814d486`
+
+At a portal the rider is let off their seat and taken to the track at the exit, where they sit down again once the carriage shows their
+seat. In the same tick, or one later when the exit's chunk was still loading, their own train ran them over first. It happened both ways,
+not only into the Nether. A train no longer runs over who waits there for a seat of its own; whoever else is on the rails is still hurt.
+
+Survival, 20 health, no effects, natural regeneration off; three carriages with a villager on two seats of each, at 0.7 to 1.0 blocks a tick
+(slow) and 1.4 (full) through the portal, chunks kept loaded at both ends. A pig stands on the rails at the exit. "Server" is a dedicated
+one with a joined client, "100 ms" the same with that delay there and back. Every seat row uses all three carriages.
+
+| Case (single player / server / server at 100 ms) | Before | Now |
+|---|---|---|
+| Seated, slow, into the Nether: run over | 6 / 6 / 6 of 6 | 0 / 0 / 0 of 6 |
+| Seated, slow, back | 2 / 3 / 3 of 6 | 0 / 0 / 0 of 6 |
+| Seated, full speed, into the Nether: run over, which kills | 3 / 3 / 3 of 6 | 0 / 0 / 0 of 6 |
+| Seated, full speed, back | 0 / 1 / 1 of 6 | 0 / 0 / 0 of 6 |
+| Still seated after all of these | 21 / 20 / 20 of 24 | 24 / 24 / 24 of 24 |
+| Two players on one carriage, 12 rides: players run over | - / 13 / - of 24 | 0 / 0 / 0 of 24 |
+| Conductor-driven by a schedule, a villager conducting, player in the first carriage | - / killed at the first portal / - | 0 / 0 / 0 of 12, all seated |
+| Stand up just after the portal | - / 6 / - of 6 | 0 / 0 / 0 of 6 |
+| Stand up 10 blocks before, or at the portal | - / 1 / - of 12 | 0 / 0 / 0 of 12 |
+| Stand up as the second carriage crosses at full speed, with logging | - / - / 12 of 12 | - / - / 0 of 12 |
+| Standing, not seated (the train leaves them behind at the portal) | - / 0 / - of 6 | 0 / 0 / 0 of 6 |
+| The pig on the rails, in the 24 seated rides: killed | 24 / 23 / 23 | 24 / 24 / 22 |
+
+The seated villagers and the villager conductor kept their seats and their 20 health in every ride above, before and now.
+Who stands up 10 blocks before stays behind in the level they were in. Who does it as they cross slides back along the carriages (`y` logged on top of
+them), and some fall off behind the last one, onto a track the train has left. The pigs that lived were pushed along ahead
+of the train, as fast as it goes, which hurts nobody (`handleDamageFromTrain`); both were looked at in the log.
+With the player in the second carriage of the scheduled train nobody was hurt in 12 rides on a server, before or now.
+In two of the "at the portal" rides now (one in single player, one on the server) the key came too late and the player rode on, seated.
+
+With the chunks not kept loaded, 12 rides each: single player and server 12 of 12 seated and unhurt, and so on main's server. At 100 ms 9 of
+12: on the last carriage the rider was let off, unhurt, about 160 blocks from where they had boarded or come through. Main does the same.
+The server loads chunks around the place a seated rider started from until the train has all but stopped, when their client is 100 ms away.
+That is a fault of its own and isn't fixed here.
+
+Leaving the server while seated (quit and kicked, train parked and moving, once each): back in the world the player is not seated, on the
+train if it stood still, else where they left, unhurt. By its code Create does the same: the carriage says it has no player as its only
+passenger (`hasExactlyOnePlayerPassenger`), so the game doesn't save it with them, and it keeps no player as a passenger. Create was not run.
+
+| Directory | Check | Result |
+|---|---|---|
+| `create/` | SDK `check`, fmt, clippy `-D warnings`, `cargo +1.99.1 test --locked` | Pass (1071). New: a waiting player and a waiting mob are spared; who found their seat taken, another train's rider and a bystander are hurt. Fails without the fix |
+| `create/src/engine`, `tools/create-data`, `tools/create-fuzz/rust` | fmt (not create-data), clippy (not create-data), tests | Pass (1736 + 1, 74, 173 + 1) |
+
+Not played: the cells marked "-"; a mob run over at the exit, which never happened on main either, so only the unit test shows that half; a seated villager as the only rider; a portal whose exit has never been loaded; Create itself.
+
 ## Riders on a moving train: standing up, sitting, going down a slope (branch `fix/riders-seats`, #1086, #956, #1081), in game on Dev `814d486`
 
 Causes, from logs in single player and on a server:
