@@ -636,6 +636,7 @@ impl Train {
     pub fn start(&mut self, net: &Network, found: Found) {
         self.manual = None;
         self.reserved.clear();
+        self.will_announce(found.distance.abs());
         self.nav = Some(Nav {
             station: net.stations[found.station].0,
             distance: found.distance.abs(),
