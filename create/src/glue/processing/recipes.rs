@@ -1038,6 +1038,13 @@ fn mechanical_recipe<R>(
         other => return Err(format!("copy_from must be a string, not {other}")),
     };
     let Some((out, stack)) = result(&json["result"]) else {
+        create_engine::crafter::Shaped::check_copy_from(
+            &pattern,
+            |c| !json["key"][c.to_string()].is_null(),
+            copy_from,
+            json["result"]["count"].as_u64().unwrap_or(1).min(64) as u8,
+        )
+        .map_err(|e| e.to_string())?;
         return Ok(None);
     };
     // Each symbol's items, once. The file's own rules are checked against its key as written;
@@ -1404,8 +1411,9 @@ mod tests {
                 (id != "missing").then(|| vec![id.to_owned()])
             },
             |v| {
-                let id = v["id"].as_str()?.to_owned();
-                Some(((id, v["count"].as_u64().unwrap_or(1) as u8), ()))
+                let id = v["id"].as_str()?;
+                (id != "missing")
+                    .then(|| ((id.to_owned(), v["count"].as_u64().unwrap_or(1) as u8), ()))
             },
         )
     }
@@ -1494,6 +1502,26 @@ mod tests {
         let mut both = jetpack("Z".into(), 1);
         both["key"]["E"] = crate::platform::serde_json::json!({"item": "missing"});
         assert!(read_jetpack_like(both).is_err());
+    }
+
+    #[test]
+    fn a_bad_copy_from_is_checked_without_its_result_item() {
+        for (copy, count) in [
+            (Value::from(""), 1),
+            (Value::from("E E"), 1),
+            (Value::from("C"), 1),
+            (Value::from("Q"), 1),
+            (Value::from(" "), 1),
+            (Value::from(3), 1),
+            (Value::from("X"), 2),
+        ] {
+            let mut json = jetpack(copy.clone(), count);
+            json["result"]["id"] = Value::from("missing");
+            assert!(read_jetpack_like(json).is_err(), "{copy} x{count}");
+        }
+        let mut good = jetpack("X".into(), 1);
+        good["result"]["id"] = Value::from("missing");
+        assert!(matches!(read_jetpack_like(good), Ok(None)));
     }
 
     #[test]

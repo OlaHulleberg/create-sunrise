@@ -11,7 +11,7 @@ running server was not. Earlier in-game results below are historical, from the b
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §9): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -21,8 +21,9 @@ mirrored; `source_cell(mirror)` maps the source across the mirror; `find` return
 `Found::Recipe { index, source }`, `Found::None` or `Found::Ambiguous(index)`. A grid that fits both
 ways with two different source stacks (`Stack::same_kind` ignores counts) makes nothing, with no
 fallback to another cell or recipe. Glue (`create/src/glue/processing/recipes.rs`):
-`mechanical_recipe` reads `copy_from` from the JSON before resolving the key's items and is tested
-without a host; `read_mechanical_crafting` logs a refused recipe (`[create] mechanical crafting
+`mechanical_recipe` reads `copy_from` from the JSON before resolving the key's items or result,
+checks its rules even when the result item is missing from this game, and is tested without a host;
+`read_mechanical_crafting` logs a refused recipe (`[create] mechanical crafting
 recipe <id>: ...`) and leaves it out, while a key naming items this game lacks still omits the
 recipe quietly after the recipe's own rules pass. `grid_stacks::overlay` lays the source's own
 component patch over a fresh clone of the result (each key replaced whole, compounds not merged;
@@ -30,22 +31,25 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §9 documents the field; `API_GAPS.md` "Items" records that no API lists an
-item's default component ids, so only the source stack's own patch (not its item's prototype
-defaults) is copied.
+fake. `docs/addon-api.md` §13 documents the field and says its item's defaults are deliberately not
+copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
+jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
+Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own
+patch is the intended behaviour.
 
 Checked against Create `b62e837` and Create: Jetpack `466baa6d`:
 
 | Upstream | Here |
 |---|---|
 | Create's `MechanicalCraftingRecipe.matches` accepts mirrored patterns through `ShapedRecipe`; Jetpack's `CopyComponentsMechanicalCraftingRecipe` picks the first `BacktankItem` in the grid (`findUpgradable`), assembles normally, then applies `source.getComponents()` | One optional `copy_from` symbol, resolved through trimming and the winning direct or mirrored orientation; same-key compounds replace whole; ambiguities make nothing rather than picking a cell |
-| Jetpack's `assemble` applies the source's effective component map (defaults included); it reads `minecraft:custom_data.create:backtank_air` and `minecraft:enchantments.create:capacity` | The source's own patch is copied, including those two components; prototype defaults are not copied (gap above); port recipes are unchanged in this PR |
+| Jetpack's `assemble` applies the source's effective component map (defaults included); it reads `minecraft:custom_data.create:backtank_air` and `minecraft:enchantments.create:capacity` | The source's own patch is copied, including those two components; the source item's defaults are deliberately not copied (a backtank's include `item_model`, `item_name` and `equippable`, which would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour); port recipes are unchanged in this PR |
 
 Parity limits:
 
-- Only the source stack's own components are laid over the result. An item default component the
-  source inherits (for example a default rarity or attribute modifier) is not copied; the Jetpack
-  port's two read components are its own and are copied. Recorded in `API_GAPS.md` under Items.
+- Only the source stack's own components are laid over the result. Its item's defaults are
+  deliberately not copied: a backtank's include `item_model`, `item_name` and `equippable`, which
+  would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the
+  Jetpack port's two read components are the tank's own and are copied.
 - `scratch_stack` is the host's write check; the fake refuses an unknown item or a zero stack size
   while the game's other refusals (a durable item stacking past one) are trusted to the host and
   were exercised only by the fake-host test, not in game.
@@ -57,7 +61,7 @@ Checks on this worktree off `origin/main` `31a880e8` (Linux x86_64, Rust 1.99.1;
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1146 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1147 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
 | `create/src/engine` | fmt, clippy `-D warnings`, tests | Pass; 1786 + 1 doctest passed |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release -D warnings`, tests | Pass; 173 + 1 passed |
 | `tools/create-data/` | fmt, clippy `-D warnings`, tests | Pass; 76 passed |
@@ -67,7 +71,8 @@ Focused tests: engine `crafter::tests::a_pattern_is_cut_to_its_symbols_and_keeps
 `an_asymmetric_recipe_copies_from_the_cell_of_the_way_it_fits`,
 `a_grid_fitting_both_ways_copies_only_when_both_cells_agree`; `recipes::tests`
 `copy_from_is_read_from_the_file_before_its_key`, `copy_from_is_read_for_both_jetpack_tiers`,
-`a_bad_copy_from_is_an_error_of_the_recipe`; `grid_stacks::tests`
+`a_bad_copy_from_is_an_error_of_the_recipe`, `a_bad_copy_from_is_checked_without_its_result_item`;
+`grid_stacks::tests`
 `an_overlay_replaces_same_keys_whole_and_keeps_the_results_own` (name, damage, custom data
 replaced whole with an unrelated source key kept, target rarity kept, removal marker ignored, plain
 source unchanged), `an_overlay_leaves_source_defaults_and_target_defaults_alone`; `crafter::tests`
@@ -134,9 +139,10 @@ output barrel above it, driven at 16 rpm by creative motor → shaft → cogwhee
   valid datapack recipes were still usable after reload.
 
 Not tried in game: a dedicated server run (the same server-side recipe path ran in the integrated
-server), a host-refused overlaid result (zero stack size covered by fake-host test), source item
-defaults (the documented gap), and port recipe changes (deliberately left for a follow-up). No
-mutation test run for this slice; `./run.sh fuzz check` against a running server was not run.
+server), a host-refused overlaid result (zero stack size covered by fake-host test), a bad
+`copy_from` with a missing result item (covered by unit test), source item defaults (deliberately
+not copied), and port recipe changes (deliberately left for a follow-up). No mutation test run for
+this slice; `./run.sh fuzz check` against a running server was not run.
 
 ## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
 

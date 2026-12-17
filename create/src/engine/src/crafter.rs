@@ -353,7 +353,56 @@ pub enum Found {
     Ambiguous(usize),
 }
 
+fn copy_symbol(copy_from: Option<&str>) -> Result<Option<char>, PatternError> {
+    let Some(s) = copy_from else {
+        return Ok(None);
+    };
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c != ' ' => Ok(Some(c)),
+        _ => Err(PatternError::CopySymbol(s.to_owned())),
+    }
+}
+
+fn check_copy_rules(
+    symbol: char,
+    in_key: bool,
+    occurrences: usize,
+    result_count: u8,
+) -> Result<(), PatternError> {
+    if !in_key {
+        return Err(PatternError::CopyNotInKey(symbol));
+    }
+    if occurrences != 1 {
+        return Err(PatternError::CopyCount(symbol, occurrences));
+    }
+    if result_count != 1 {
+        return Err(PatternError::CopyResultCount(result_count));
+    }
+    Ok(())
+}
+
 impl Shaped {
+    /// Checks `copy_from` against the pattern and key before a result is resolved: one symbol
+    /// other than a space, in the key, in the pattern once, and with a result count of one.
+    /// `key` answers whether the key names a symbol.
+    pub fn check_copy_from(
+        pattern: &[&str],
+        key: impl Fn(char) -> bool,
+        copy_from: Option<&str>,
+        result_count: u8,
+    ) -> Result<(), PatternError> {
+        let Some(symbol) = copy_symbol(copy_from)? else {
+            return Ok(());
+        };
+        let occurrences = pattern
+            .iter()
+            .flat_map(|l| l.chars())
+            .filter(|&c| c == symbol)
+            .count();
+        check_copy_rules(symbol, key(symbol), occurrences, result_count)
+    }
+
     /// `ShapedRecipePattern.of` from a recipe file's `pattern` rows: the pattern cut to its
     /// symbols (`shrink`: rows and columns of spaces round it go), each symbol's items from
     /// `key` (None: the key doesn't name it), and the `copy_from` symbol, which must be one
@@ -391,16 +440,7 @@ impl Shaped {
         ) else {
             return Err(PatternError::Empty);
         };
-        let copy = match copy_from {
-            None => None,
-            Some(s) => {
-                let mut chars = s.chars();
-                match (chars.next(), chars.next()) {
-                    (Some(c), None) if c != ' ' => Some(c),
-                    _ => return Err(PatternError::CopySymbol(s.to_owned())),
-                }
-            }
-        };
+        let copy = copy_symbol(copy_from)?;
         let (width, height) = (c1 - c0 + 1, r1 - r0 + 1);
         let mut cells = Vec::with_capacity(width * height);
         let mut source = Vec::new();
@@ -419,15 +459,7 @@ impl Shaped {
         let copy_from = match copy {
             None => None,
             Some(c) => {
-                if key(c).is_none() {
-                    return Err(PatternError::CopyNotInKey(c));
-                }
-                if source.len() != 1 {
-                    return Err(PatternError::CopyCount(c, source.len()));
-                }
-                if result.1 != 1 {
-                    return Err(PatternError::CopyResultCount(result.1));
-                }
+                check_copy_rules(c, key(c).is_some(), source.len(), result.1)?;
                 Some(source[0])
             }
         };

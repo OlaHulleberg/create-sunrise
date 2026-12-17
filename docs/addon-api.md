@@ -697,7 +697,61 @@ register_point(
 
 ---
 
-## 9. Mechanical crafting that keeps a source's data (`copy_from`)
+## 9. Redstone Link participants (`create::api::links`)
+
+For a block or controller that joins Create's Redstone Link networks (`LinkBehaviour`, `IRedstoneLinkable`,
+`RedstoneLinkNetworkHandler`), with slot tuning, drawing and clipboard copies (`RedstoneLinkFrequencySlot`,
+`LinkHandler`, `LinkRenderer`), as Create's own `create:redstone_link` and Linked Controller do. A registered state
+is a transmitter with a signal supplier or a receiver with a tick-delivered callback when the signal changes.
+Create tunes, draws, copies and persists its two frequency slots. Unlike in Java, a Linked Controller can bind to
+an addon's link as well as Create's own.
+
+See [Addon Redstone Links](addon-links.md) for the registration, callback and network rules. In short:
+`register_link(r, block, &kind, LinkFn)` from `Hooks::register` on both sides, `LinkParticipant::transmitter(slots,
+signal)` or `::receiver(slots, callback)`, `LinkSlots::new` for custom slots or `LinkSlots::redstone_link(facing)`
+for thin plates, and `notify_signal_change` / `refresh` after the block entity changes what the state would answer.
+
+---
+
+## 10. Addon basin recipe types and basin processing (`create::api::basin`)
+
+For an addon's own `BasinRecipe` type, for letting Create's mechanical press accept it over a basin, and for querying
+or running loaded basin recipes from an addon machine. See [Addon basin recipe types](addon-basin.md) for the recipe
+JSON, press selection and the query/apply table. Registration is `register_recipe_type(r, "mymod:fermenting")` or
+`register_press_recipe_type(r, "mymod:compression_molding")` from `Hooks::register` on both sides, after which
+`recipes`, `matching_recipes`, `recipe_matches` and `apply_recipe` read the same books Create's machines run.
+If any registration for a type opts into the press, the type is accepted; this extends the built-in Java press,
+which only accepts compacting and square crafting recipes over a basin.
+
+---
+
+## 11. Spouting targets (`create::api::spouting`)
+
+For a block or block entity two below a `create:spout` that takes the spout's fluid
+(`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
+`register_block(id, Behaviour::new(fill))` or `register_block_entity(id, ...)` from
+`Hooks::register` on both sides.
+
+See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
+`simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with
+`simulate = false` to commit and drain the answered amount capped to what is in the tank.
+
+---
+
+## 12. What comes next
+
+The planned order of the next API areas, and progress on each, is kept on
+[issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
+addon needs, one area at a time.
+
+**Not needed in `create::api`:**
+- **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
+  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
+- **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
+
+---
+
+## 13. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
@@ -723,62 +777,10 @@ in `copy_from`; the stack in that cell lends its components to the result, as Cr
 - **What is copied:** each component the source stack holds of its own (its patch: a name, enchantments, custom data,
   damage...) replaces the result's of the same key, whole: two `minecraft:custom_data` compounds are not merged. The
   result keeps its item, its count and every component only it has. What the source removed from its item's
-  defaults leaves the result's alone. The source item's own defaults are not copied (`API_GAPS.md`, Items).
+  defaults leaves the result's alone. The source item's defaults are deliberately not copied: a backtank's include
+  `item_model`, `item_name` and `equippable`, which would draw the jetpack as a backtank, name it "Copper Backtank"
+  and equip it as armour, while the air and Capacity Jetpack reads are the tank's own.
 - **A result the game refuses** (a durable item made to stack, a bad stack size...) is not made: the crafters throw
   their items out as they were.
 - **Ordinary crafting first:** as Create does, a grid of up to 3 × 3 that a crafting recipe takes makes that recipe's
   result; `copy_from` applies only to the mechanical crafting recipe.
-
----
-
-## 10. Redstone Link participants (`create::api::links`)
-
-For a block or controller that joins Create's Redstone Link networks (`LinkBehaviour`, `IRedstoneLinkable`,
-`RedstoneLinkNetworkHandler`), with slot tuning, drawing and clipboard copies (`RedstoneLinkFrequencySlot`,
-`LinkHandler`, `LinkRenderer`), as Create's own `create:redstone_link` and Linked Controller do. A registered state
-is a transmitter with a signal supplier or a receiver with a tick-delivered callback when the signal changes.
-Create tunes, draws, copies and persists its two frequency slots. Unlike in Java, a Linked Controller can bind to
-an addon's link as well as Create's own.
-
-See [Addon Redstone Links](addon-links.md) for the registration, callback and network rules. In short:
-`register_link(r, block, &kind, LinkFn)` from `Hooks::register` on both sides, `LinkParticipant::transmitter(slots,
-signal)` or `::receiver(slots, callback)`, `LinkSlots::new` for custom slots or `LinkSlots::redstone_link(facing)`
-for thin plates, and `notify_signal_change` / `refresh` after the block entity changes what the state would answer.
-
----
-
-## 11. Addon basin recipe types and basin processing (`create::api::basin`)
-
-For an addon's own `BasinRecipe` type, for letting Create's mechanical press accept it over a basin, and for querying
-or running loaded basin recipes from an addon machine. See [Addon basin recipe types](addon-basin.md) for the recipe
-JSON, press selection and the query/apply table. Registration is `register_recipe_type(r, "mymod:fermenting")` or
-`register_press_recipe_type(r, "mymod:compression_molding")` from `Hooks::register` on both sides, after which
-`recipes`, `matching_recipes`, `recipe_matches` and `apply_recipe` read the same books Create's machines run.
-If any registration for a type opts into the press, the type is accepted; this extends the built-in Java press,
-which only accepts compacting and square crafting recipes over a basin.
-
----
-
-## 12. Spouting targets (`create::api::spouting`)
-
-For a block or block entity two below a `create:spout` that takes the spout's fluid
-(`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
-`register_block(id, Behaviour::new(fill))` or `register_block_entity(id, ...)` from
-`Hooks::register` on both sides.
-
-See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
-`simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with
-`simulate = false` to commit and drain the answered amount capped to what is in the tank.
-
----
-
-## 13. What comes next
-
-The planned order of the next API areas, and progress on each, is kept on
-[issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
-addon needs, one area at a time.
-
-**Not needed in `create::api`:**
-- **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
-  `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
-- **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
