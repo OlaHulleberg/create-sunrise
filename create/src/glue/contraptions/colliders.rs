@@ -363,6 +363,17 @@ impl Subsystem for Colliders {
         contacts::server_pass(lv, &placing);
         super::footing::tick(lv, &placing);
         super::moving_seats::tick(lv);
+        let carriers: Vec<_> = PLACED.with_borrow(|m| {
+            let here = m.iter().filter(|(k, _)| k.0 == dim);
+            here.map(|(k, p)| (k.1, p.entity)).collect()
+        });
+        for (owner, carrier) in carriers {
+            let seats = match owner {
+                Owner::Carriage(train, car) => crate::glue::trains::seats_of(dim, train, car),
+                _ => super::moving_seats::seats_of(dim, owner),
+            };
+            contacts::set_seats(&mut *lv.host, carrier, seats);
+        }
     }
 }
 

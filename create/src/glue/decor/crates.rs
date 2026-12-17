@@ -38,8 +38,7 @@ impl BlockEntityPart for CrateDraw {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let supply = event.entity.nbt().get(&FILTER_SHOWN.into())?.clone();
-        Some(Compound::from([(FILTER_SHOWN.into(), supply)]))
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), [FILTER_SHOWN].into_iter())
     }
 
     fn block_entity_submit(

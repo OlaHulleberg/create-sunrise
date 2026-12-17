@@ -591,15 +591,11 @@ impl BlockEntityPart for CopycatEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let nbt = &event.entity.nbt();
-        let material = nbt.get(&MATERIAL.into())?.clone();
-        let special = nbt.get(&SPECIAL.into()).cloned().unwrap_or(Tag::Byte(0));
-        let hidden = nbt.get(&HIDDEN.into()).cloned().unwrap_or(Tag::Byte(0));
-        Some(Compound::from([
-            (MATERIAL.into(), material),
-            (SPECIAL.into(), special),
-            (HIDDEN.into(), hidden),
-        ]))
+        crate::glue::told::update_tag(
+            event.pos,
+            event.entity.nbt(),
+            [MATERIAL, SPECIAL, HIDDEN].into_iter(),
+        )
     }
 
     /// `CopycatModel`: the material cut to the copycat's box, the copycat base when it holds

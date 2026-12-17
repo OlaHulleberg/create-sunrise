@@ -1871,8 +1871,7 @@ impl BlockEntityPart for SchematicEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let aim = event.entity.nbt().get(&AIM.into())?.clone();
-        Some(Compound::from([(AIM.into(), aim)]))
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), [AIM].into_iter())
     }
 
     fn block_entity_submit(
