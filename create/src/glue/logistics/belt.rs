@@ -956,7 +956,7 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
                 continue;
             }
             create_engine::world::EntityTurn::Spout(p) => {
-                with_world(|w| w.tick_spout(dim, p));
+                crate::glue::fluids::spouting::tick(lv, p);
                 continue;
             }
             create_engine::world::EntityTurn::Drain(p) => {
