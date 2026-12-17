@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Linked controller: a button bound again, and a controller on a lectern (branch `fix/controller-rebind`, #1088), in game on Dev `814d486`
+
+A click on a link made the server tell the client to start bind mode, so a key pressed between the
+click and that message counted as held since before, and was missed. The client now starts bind mode
+at the click, as `LinkedControllerItem.onItemUseFirst` does, and the message is gone. A key held
+through the click still has to be let go first, as in Java.
+`put_on` and `replace_with_lectern` (`create/src/glue/contraptions/controller.rs`)
+write the block first: a refused write leaves the controller in the hand and the lectern as it
+was, or keeps it on the lectern.
+
+Played by a survival player with real clicks and keys, in single player, on a dedicated server with
+one joined client, and on it through a proxy with 100 ms each way (main `c3aa58b3` not through the
+proxy):
+
+| Case | Main | Now |
+|---|---|---|
+| W bound, let go, second link clicked, W pressed 50 ms later | 0 of 3 in single player, 2 of 5 on the server; from 100 ms on 9 of 9 and 10 of 10 | 5 of 5 in each set-up, and 10 of 10 from 100 ms on |
+| The same, W pressed within the tick of the click | 0 of 3, 0 of 5 | 1 of 5, 5 of 5, 4 of 5 through the proxy; Java's tick misses it too |
+| W held through the click on the second link, or held from walking | Not bound until pressed again | The same, 10 of 10 in each set-up |
+| Six buttons to six links in a row | Not played | 10 of 10 rounds in each set-up |
+| Second click, Escape, a screen, another item in bind mode | Leaves it | The same, 10 of 10 in each set-up |
+| On a lectern, used, taken off, swapped | One controller, frequencies kept | The same |
+
+A refused block write cannot be produced in game; both paths are unit-tested with the test
+server's refused writes.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1067 + 4 glue) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1732 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (74) |
+
+The two new glue tests fail without the write-first order; the click test fails
+when the client doesn't start bind mode itself.
+Not tried: a refused write in game (there is no way to make the level refuse one), an off-hand
+controller put on a lectern, creative mode, or several clients at one lectern.
+
 ## Basin recipes: the most ingredients, one roll, and a shared index (branch `fix/basin-recipes`, #1090 and #1093), in game on Dev `814d486`
 
 Java's press over a basin sorts compacting and 2x2/3x3 square crafting together by item-ingredient

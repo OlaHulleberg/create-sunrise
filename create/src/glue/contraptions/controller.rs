@@ -409,8 +409,8 @@ impl Subsystem for Controller {
         true
     }
 
-    /// The server's word: the controller's use toggles it, a click on a link binds, a lectern
-    /// started or stopped being used by this player.
+    /// The server's word: the controller's use toggles it, a lectern started or stopped being
+    /// used by this player.
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         if channel != ct::CHANNEL {
             return false;
@@ -420,7 +420,6 @@ impl Subsystem for Controller {
         };
         apply(host, |c| match m {
             ToClient::Toggle => c.toggle(),
-            ToClient::BindMode(at) => c.toggle_bind(at),
             ToClient::LecternOn(at) => {
                 c.activate_in_lectern(at);
                 Vec::new()
@@ -831,7 +830,13 @@ impl ItemPart for ControllerItem {
                 let state = state_at(&*host, pos)?;
                 let block = crate::glue::client_state(&*host, state).map(|(b, _)| b);
                 let target = target(&*host, is_link(&*host, pos), block, state);
-                return Some(answer(ct::use_first(target, user)));
+                let does = ct::use_first(target, user);
+                // At the click, not at an answer of the server's: the keys down now are held, and
+                // the next one is the button.
+                if does == ct::Use::Bind {
+                    apply(host, |c| c.toggle_bind(pos));
+                }
+                return Some(answer(does));
             }
             HostSide::Server(host) => host,
         };
@@ -846,7 +851,6 @@ impl ItemPart for ControllerItem {
             let does = ct::use_first(target(&*lv.host, link, block, state), user);
             match does {
                 ct::Use::Bind => {
-                    send_client(lv.host, player, ToClient::BindMode(pos));
                     player.set_item_cooldown(lv.host, ITEM, COOLDOWN);
                 }
                 ct::Use::PutOn => put_on(lv, player, pos, stack, hand),
@@ -941,10 +945,12 @@ fn put_on(
     ) else {
         return;
     };
-    let items = controller_items(stack);
-    if !items::use_one(&mut *lv.host, player, hand) {
+    // The block first: a refused write leaves the controller in the hand and the lectern as it
+    // was.
+    if !lv.set_num(pos, new, update_all()) {
         return;
     }
+    let items = controller_items(stack);
     let dim = lv.dim;
     with_world(|w| {
         w.dims[dim].lecterns.insert(
@@ -955,7 +961,24 @@ fn put_on(
             },
         )
     });
-    lv.set_num(pos, new, update_all());
+    if !items::use_one(&mut *lv.host, player, hand) {
+        // The hand kept it: the lectern lets it go again, so there is only one.
+        with_world(|w| {
+            w.dims[dim].lecterns.remove(&pos);
+        });
+        if let Some(back) = super::state_with(
+            &*lv.host,
+            "minecraft:lectern",
+            &[
+                ("facing", facing.as_str()),
+                ("powered", powered.as_str()),
+                ("has_book", "false"),
+            ],
+        ) {
+            lv.set_num(pos, back, update_all());
+        }
+        return;
+    }
     mark_pos_unsaved(dim, pos);
     // `AllSoundEvents.CONTROLLER_PUT`: the book's.
     book_sound(lv, pos, "minecraft:item.book.put");
@@ -1282,11 +1305,15 @@ fn replace_with_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             ("has_book", "false"),
         ],
     );
+    let Some(lectern) = lectern else {
+        return;
+    };
+    // The block first: a refused write leaves the controller on the lectern.
+    if !lv.set_num(pos, lectern, update_all()) {
+        return;
+    }
     drop_controller(lv, pos, &facing);
     book_sound(lv, pos, "minecraft:entity.item_frame.remove_item");
-    if let Some(lectern) = lectern {
-        lv.set_num(pos, lectern, update_all());
-    }
 }
 
 /// The lectern at `pos` is forgotten and its user stops: what it held, and whether it had a user.
@@ -1484,13 +1511,123 @@ mod tests {
     use super::*;
     use crate::glue::interaction::TestClient;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
     use crate::platform::prelude::*;
 
     const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
     const LECTERN: &str = "minecraft:lectern[facing=south,has_book=false,powered=false]";
     const BOOKED: &str = "minecraft:lectern[facing=south,has_book=true,powered=false]";
     const HELD: &str = "create:lectern_controller[facing=south,has_book=true,powered=false]";
+    /// The same states with the properties in the order `state_with` builds them.
+    const LECTERN_WRITTEN: &str = "minecraft:lectern[facing=south,powered=false,has_book=false]";
+    const HELD_WRITTEN: &str =
+        "create:lectern_controller[facing=south,powered=false,has_book=true]";
     const STONE: &str = "minecraft:stone";
+
+    /// A refused write of the lectern controller block leaves the controller in the hand
+    /// (`replaceLectern` wrote the block before the hand gave the controller up).
+    #[test]
+    fn a_refused_block_write_leaves_the_controller_in_hand() {
+        isolated_assembly(
+            "glue::contraptions::controller::tests::a_refused_block_write_leaves_the_controller_in_hand",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[
+                        (LECTERN, 0),
+                        (LECTERN_WRITTEN, 1),
+                        (HELD, 0),
+                        (HELD_WRITTEN, 1),
+                    ],
+                    &[ITEM],
+                );
+                with_test_world(world, || {
+                    let pos = [1, 64, 1];
+                    let lectern = s.state(LECTERN);
+                    assert!(TestServer::level(&mut s).set_state(pos, lectern, update_all()));
+                    s.join(1);
+                    s.set_game_mode(1, crate::platform::GameMode::Survival);
+                    let stack = s.stack(ITEM, 1);
+                    s.act(1, Some(&stack));
+                    let player = s.player(1).unwrap();
+                    s.refuse.insert(pos);
+                    let writes = s.writes.len();
+                    put_on(
+                        &mut TestServer::level(&mut s),
+                        player,
+                        pos,
+                        &stack,
+                        Hand::Main,
+                    );
+                    assert_eq!(s.writes.len(), writes + 1, "the block write was tried");
+                    assert_eq!(
+                        items::held(&s, player, Hand::Main).map(|held| held.count()),
+                        Some(1),
+                        "the controller is still in the hand"
+                    );
+                    assert_eq!(
+                        TestServer::level(&mut s).block_state(pos),
+                        Some(lectern),
+                        "the lectern is as it was"
+                    );
+                    assert!(
+                        with_world(|w| !w.dims[0].lecterns.contains_key(&pos)).unwrap(),
+                        "no lectern holds a controller"
+                    );
+                });
+            },
+        );
+    }
+
+    /// A refused write back to the lectern keeps the controller on it: nothing drops, and its
+    /// data stays.
+    #[test]
+    fn a_refused_write_back_leaves_the_controller_on_the_lectern() {
+        isolated_assembly(
+            "glue::contraptions::controller::tests::a_refused_write_back_leaves_the_controller_on_the_lectern",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[
+                        (LECTERN, 0),
+                        (LECTERN_WRITTEN, 1),
+                        (HELD, 0),
+                        (HELD_WRITTEN, 1),
+                    ],
+                    &[ITEM],
+                );
+                with_test_world(world, || {
+                    let pos = [1, 64, 1];
+                    let held = s.state(HELD);
+                    assert!(TestServer::level(&mut s).set_state(pos, held, update_all()));
+                    let items = vec!["minecraft:stone".to_owned()];
+                    with_world(|w| {
+                        w.dims[0].lecterns.insert(
+                            pos,
+                            Lectern {
+                                items: items.clone(),
+                                ..Lectern::default()
+                            },
+                        )
+                    });
+                    s.refuse.insert(pos);
+                    let writes = s.writes.len();
+                    replace_with_lectern(&mut TestServer::level(&mut s), pos);
+                    assert_eq!(s.writes.len(), writes + 1, "the block write was tried");
+                    assert_eq!(
+                        TestServer::level(&mut s).block_state(pos),
+                        Some(held),
+                        "the lectern controller is still there"
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0].lecterns.get(&pos).map(|l| l.items.clone()))
+                            .unwrap(),
+                        Some(items),
+                        "its controller did not drop"
+                    );
+                    assert!(s.dropped.is_empty(), "nothing was dropped");
+                });
+            },
+        );
+    }
 
     /// The client's answer to a click on each block, standing and sneaking, with a hand.
     #[test]
@@ -1545,6 +1682,10 @@ mod tests {
                         &mut answer,
                     );
                     assert_eq!(answer, Some(want), "{block} sneaking {sneaking} {hand:?}");
+                    let binds = block == LINK && !sneaking;
+                    let mode = CLIENT.take().mode;
+                    assert_eq!(mode == ct::Mode::Bind(pos), binds, "{block} {sneaking}");
+                    ACTIVE.set(false);
                 }
             },
         );
