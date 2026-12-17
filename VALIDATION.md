@@ -154,9 +154,15 @@ on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
 A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
 doesn't name where it came from.
 
+With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
+have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
+working chain leaves the rest waiting.
+
+A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
+
 Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
 
-Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1105 + 4), the engine (1774 + 1), `tools/create-data`
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1134 + 4), the engine (1782 + 1), `tools/create-data`
 (76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
 ## Mechanical crafters keep each stack whole (branch `fix-crafter-stacks`, #1075)
