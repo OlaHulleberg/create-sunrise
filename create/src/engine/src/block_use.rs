@@ -207,11 +207,13 @@ pub enum BurnerItem {
 }
 
 /// `BlazeBurnerBlock.useItemOn` on the client, from what the burner shows: its heat, its
-/// `goggles` and whether a stock ticker is beside it (`keeper`). The time its fuel has left is
-/// the server's, so special fuel on a seething blaze counts as taken.
+/// `goggles`, whether it is `creative` (`tryUpdateFuel` takes no fuel then) and whether a stock
+/// ticker is beside it (`keeper`). The time its fuel has left is the server's, so special fuel on
+/// a seething blaze counts as taken.
 pub fn blaze_burner(
     heat: crate::fan::Heat,
     goggles: bool,
+    creative: bool,
     keeper: bool,
     held: BurnerItem,
 ) -> Option<Answer> {
@@ -223,7 +225,9 @@ pub fn blaze_burner(
         BurnerItem::Goggles => !goggles,
         _ if keeper => true,
         BurnerItem::Empty => goggles,
-        BurnerItem::CreativeFuel | BurnerItem::Fuel(Fuel::Special) => true,
+        BurnerItem::CreativeFuel => true,
+        BurnerItem::Fuel(_) if creative => false,
+        BurnerItem::Fuel(Fuel::Special) => true,
         BurnerItem::Fuel(Fuel::Normal) => heat != Heat::Seething,
         _ => false,
     };
@@ -335,8 +339,14 @@ mod tests {
         use crate::burner::Fuel;
         use crate::fan::Heat;
         let used = |heat, goggles, keeper, held| {
-            blaze_burner(heat, goggles, keeper, held) == Some(Answer::Success)
+            blaze_burner(heat, goggles, false, keeper, held) == Some(Answer::Success)
         };
+        // A creative burner takes no fuel, only another creative cake.
+        let creative =
+            |held| blaze_burner(Heat::Kindled, false, true, false, held) == Some(Answer::Success);
+        assert!(!creative(BurnerItem::Fuel(Fuel::Normal)));
+        assert!(!creative(BurnerItem::Fuel(Fuel::Special)));
+        assert!(creative(BurnerItem::CreativeFuel) && !creative(BurnerItem::Other));
         let calm = |held| used(Heat::Smouldering, false, false, held);
         assert!(calm(BurnerItem::Fuel(Fuel::Normal)) && calm(BurnerItem::Goggles));
         assert!(calm(BurnerItem::CreativeFuel) && !calm(BurnerItem::Empty));

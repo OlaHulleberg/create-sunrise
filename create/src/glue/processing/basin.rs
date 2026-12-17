@@ -1405,10 +1405,11 @@ pub(super) fn predict_burner(
             .and_then(|s| fuel_of(host, s))
             .map_or(BurnerItem::Other, |(fuel, _)| BurnerItem::Fuel(fuel)),
     };
-    let goggles = host
-        .block_entity(level, pos)
-        .and_then(|e| e.data(host))
+    let data = host.block_entity(level, pos).and_then(|e| e.data(host));
+    let goggles = data
+        .as_ref()
         .is_some_and(|d| d.get(&GOGGLES_KEY.into()) == Some(&Tag::Byte(1)));
+    let creative = data.as_ref().is_some_and(super::persist::creative_burner);
     let keeper = Dir::ALL
         .into_iter()
         .filter(|d| d.axis() != create_engine::kinetics::Axis::Y)
@@ -1417,7 +1418,7 @@ pub(super) fn predict_burner(
             crate::glue::cracks::block_at(host, level, p)
                 .is_some_and(|(b, _)| b == Block::StockTicker)
         });
-    create_engine::block_use::blaze_burner(heat, goggles, keeper, item)
+    create_engine::block_use::blaze_burner(heat, goggles, creative, keeper, item)
 }
 
 #[cfg(test)]

@@ -811,6 +811,11 @@ fn read_burner(tag: &Compound, shown: Option<create_engine::fan::Heat>) -> burne
     }
 }
 
+/// `BlazeBurnerBlockEntity.isCreative` as its data reads (`getBoolean`).
+pub(super) fn creative_burner(tag: &Compound) -> bool {
+    get_int(tag, IS_CREATIVE) & 0xFF != 0
+}
+
 /// `CompoundTag.getInt`: any number (`NumericTag.getAsInt`: a long's low bits, a float or double
 /// floored), else 0. `getBoolean` is its low byte not 0.
 fn get_int(c: &Compound, k: &str) -> i32 {
