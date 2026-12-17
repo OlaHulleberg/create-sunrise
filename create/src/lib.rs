@@ -203,6 +203,7 @@ impl Hooks for Create {
             glue::entity_data::column_unloaded(level, event.chunk);
         }
         glue::forget_column(dim, event.chunk);
+        glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
         }
@@ -313,6 +314,7 @@ impl Hooks for Create {
             }
         }
         persist::publish(&mut lv);
+        glue::told::level_tick(&mut lv);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

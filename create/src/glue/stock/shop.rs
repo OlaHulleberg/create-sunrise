@@ -1385,11 +1385,11 @@ impl BlockEntityPart for ClothEntity {
     ) -> Option<Compound> {
         // The shop and its items, and the sides its neighbours cull for the corners
         // (`decor::cloth`, drawn by its part on this type).
-        let shown: Compound = [DATA, crate::glue::decor::cloth::CULL]
-            .into_iter()
-            .filter_map(|k| Some((k.into(), event.entity.nbt().get(&k.into())?.clone())))
-            .collect();
-        (!shown.is_empty()).then_some(shown)
+        crate::glue::told::update_tag(
+            event.pos,
+            event.entity.nbt(),
+            [DATA, crate::glue::decor::cloth::CULL].into_iter(),
+        )
     }
 
     fn block_entity_submit(

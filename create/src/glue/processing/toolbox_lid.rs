@@ -58,9 +58,8 @@ pub(super) fn loaded(
     }
 }
 
-pub(super) fn update_tag(nbt: &Compound) -> Option<Compound> {
-    let open = nbt.get(&OPEN.into())?.clone();
-    Some(Compound::from([(OPEN.into(), open)]))
+pub(super) fn update_tag(pos: [i32; 3], nbt: &Compound) -> Option<Compound> {
+    crate::glue::told::update_tag(pos, nbt, [OPEN].into_iter())
 }
 
 /// `ToolboxBlockEntity.tick` on a client.
