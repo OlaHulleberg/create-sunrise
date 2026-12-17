@@ -3,10 +3,11 @@
 //! heating it (`BlazeBurnerBlockEntity`).
 
 use super::{recipes, stacks};
+use crate::api::basin::{BasinRecipe, summary};
 use crate::glue::items;
 use crate::glue::server::ServerLevel;
-use crate::glue::world::with_world;
-use crate::platform::{Compound, ItemStack, PlayerRef, Tag};
+use crate::glue::world::{try_with_world_mut, with_world};
+use crate::platform::{Compound, Host, ItemStack, LevelRef, PlayerRef, ServerHost, Tag};
 use create_engine::basin::{self, MixStep};
 use create_engine::basin_operator::CRAFTED;
 use create_engine::fan::Heat;
@@ -39,29 +40,65 @@ pub fn clear() {
     BACKUP.with_borrow_mut(HashMap::clear);
 }
 
-/// The recipes were read again: what was worked out from them goes.
+/// The recipes were read again: basin operators forget old indices and look again. Cancel
+/// indexed basin cycles and sync the reset, without interrupting belt or world pressing.
 pub fn recipes_changed() {
     COMPRESSED.with_borrow_mut(HashMap::clear);
+    PRESS_CRAFTED.with_borrow_mut(HashMap::clear);
+    let _ = try_with_world_mut(|w| {
+        for d in &mut w.dims {
+            for m in d.mixers.values_mut() {
+                m.operator.recipe = None;
+                m.operator.checker.schedule();
+                if m.running {
+                    m.basin_removed();
+                }
+            }
+            for (&pos, p) in &mut d.presses {
+                p.operator.recipe = None;
+                p.operator.checker.schedule();
+                if p.mode == create_engine::press::Mode::Basin && p.running {
+                    p.running = false;
+                    p.ticks = 0;
+                    d.press_changes.push(pos);
+                }
+            }
+        }
+    });
 }
 
 /// The heat under a basin (`BasinBlockEntity.getHeatLevelOf`): any block's `blaze` property,
 /// smouldering for another passive heater, else none.
 pub fn basin_heat(lv: &ServerLevel<'_>, basin: [i32; 3]) -> Heat {
+    basin_heat_of(&*lv.host, lv.level, basin)
+}
+
+/// [`basin_heat`] from a host and level directly.
+pub(crate) fn basin_heat_of(host: &dyn Host, level: LevelRef, basin: [i32; 3]) -> Heat {
     let under = [basin[0], basin[1] - 1, basin[2]];
     // Not only a blaze burner: any block with Create's `blaze` property heats by it.
-    let blaze = lv
-        .property(under, "blaze")
-        .as_deref()
+    let blaze = level
+        .block_property(host, under, "blaze")
         .and_then(Heat::from_name);
+    let block = level.block(host, under);
+    let tags = host.tags();
     // `BlockHelper.isNotUnheated` reads a campfire's `lit`, and only a campfire's.
-    let campfire_lit = if lv.block_tagged(under, "minecraft:campfires") {
-        lv.property(under, "lit").map(|lit| lit != "false")
+    let campfire_lit = if block
+        .and_then(|k| crate::glue::block_in_tag(tags, k, "minecraft:campfires"))
+        == Some(true)
+    {
+        Some(
+            level
+                .block_property(host, under, "lit")
+                .is_none_or(|lit| lit != "false"),
+        )
     } else {
         None
     };
     basin::heat_of(
         blaze,
-        lv.block_tagged(under, "create:passive_boiler_heaters"),
+        block.and_then(|k| crate::glue::block_in_tag(tags, k, "create:passive_boiler_heaters"))
+            == Some(true),
         campfire_lit,
     )
 }
@@ -512,73 +549,103 @@ pub(crate) fn mixer_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         MixStep::None => {}
         MixStep::Done => m.operator.checker.schedule(),
         MixStep::Apply => {
-            let heat = basin_heat(lv, basin_pos);
             let mut rng = Rng::new(lv.seed_at(pos));
-            // `acceptOutputs(.., true)`: a basin spouting to a side needs a taker there.
-            let gives_items = recipes::with(|r| {
-                m.operator
-                    .recipe
-                    .and_then(|i| r.mixing.get(i))
-                    .is_some_and(|x| !x.results.is_empty())
-            })
-            .unwrap_or(false);
-            let can_output = !gives_items || super::spoutput::accepts(lv, basin_pos);
-            if let (Some(before), Some(i), true) =
-                (basin_slots(lv, basin_pos), m.operator.recipe, can_output)
-            {
-                // `wasEmpty = basin.canContinueProcessing()`, before the recipe applies.
-                let was_empty = super::spoutput::can_continue(lv, basin_pos);
-                let mut slots = before.clone();
+            if let (Some(before), Some(recipe)) = (
+                basin_slots(lv, basin_pos),
+                recipes::with(|r| m.operator.recipe.and_then(|i| r.mixing.get(i)).cloned())
+                    .flatten(),
+            ) {
                 let fluids_before = basin_tanks(dim, basin_pos);
-                let mut tanks = fluids_before;
-                let spout = super::spoutput::facing(lv, basin_pos) != Dir::Down;
-                let made = {
-                    let host = &*lv.host;
-                    let limit = |i: &str| stacks::limit(host, i);
-                    let remainder = |i: &str| stacks::remainder(host, i);
-                    let cx = basin::Context {
-                        heat,
-                        max: &limit,
-                        remainder: &remainder,
-                        spout,
-                    };
-                    recipes::with(|r| {
-                        let recipe = r.mixing.get(i)?;
+                // `acceptOutputs(.., true)`: a basin spouting to a side needs a taker there.
+                if can_accept_outputs(lv, basin_pos, &before, &fluids_before, &recipe) {
+                    // `wasEmpty = basin.canContinueProcessing()`, before the recipe applies.
+                    let was_empty = super::spoutput::can_continue(lv, basin_pos);
+                    let mut slots = before.clone();
+                    let mut tanks = fluids_before;
+                    let made = with_context(lv, basin_pos, |cx| {
                         let made =
-                            basin::apply(&mut slots, &mut tanks, recipe, &cx, &mut rng, false)?;
+                            basin::apply(&mut slots, &mut tanks, &recipe, cx, &mut rng, false)?;
                         let again = basin::apply(
                             &mut slots.clone(),
                             &mut tanks.clone(),
-                            recipe,
-                            &cx,
+                            &recipe,
+                            cx,
                             &mut rng,
                             true,
                         )
                         .is_some();
                         Some((made, again))
-                    })
-                    .flatten()
-                };
-                let again = made.as_ref().is_some_and(|(_, again)| *again);
-                let applied = Applied {
-                    before,
-                    slots,
-                    fluids_before,
-                    tanks,
-                    made: made.map(|m| m.0),
-                };
-                let applied_one = applied.made.is_some();
-                write_applied(lv, pos, basin_pos, "mechanical_mixer", applied);
-                // `if (wasEmpty && matchBasinRecipe(currentRecipe)) continueWithPreviousRecipe()`,
-                // only after a recipe applied.
-                if applied_one {
-                    m.continue_with_previous_recipe(was_empty, again);
+                    });
+                    let again = made.as_ref().is_some_and(|(_, again)| *again);
+                    let post = (slots.clone(), tanks);
+                    let applied = Applied {
+                        before,
+                        slots,
+                        fluids_before,
+                        tanks,
+                        made: made.map(|m| m.0),
+                    };
+                    let applied_one = applied.made.is_some();
+                    let written =
+                        write_applied(lv, pos, basin_pos, Some("mechanical_mixer"), applied);
+                    // `if (wasEmpty && matchBasinRecipe(currentRecipe)) continueWithPreviousRecipe()`,
+                    // only after a recipe applied, its results were written, and another pass
+                    // (spout included) still fits.
+                    if applied_one
+                        && written
+                        && again
+                        && can_accept_outputs(lv, basin_pos, &post.0, &post.1, &recipe)
+                    {
+                        m.continue_with_previous_recipe(was_empty, true);
+                    }
                 }
             }
         }
     }
     with_world(|w| w.dims[dim].mixers.insert(pos, m));
     show_mixer(lv, pos, &m);
+}
+
+/// Builds a [`basin::Context`] for `basin_pos` and passes it to `f`.
+fn with_context<R>(
+    lv: &ServerLevel<'_>,
+    basin_pos: [i32; 3],
+    f: impl FnOnce(&basin::Context<'_>) -> R,
+) -> R {
+    let spout = super::spoutput::facing(lv, basin_pos) != Dir::Down;
+    let heat = basin_heat(lv, basin_pos);
+    let host = &*lv.host;
+    let limit = |i: &str| stacks::limit(host, i);
+    let remainder = |i: &str| stacks::remainder(host, i);
+    let cx = basin::Context {
+        heat,
+        max: &limit,
+        remainder: &remainder,
+        spout,
+    };
+    f(&cx)
+}
+
+/// Whether `recipe` fits and can route its outputs. Item results only need a target to be present
+/// when facing sideways, even if they have to wait in the spout buffer.
+fn can_accept_outputs(
+    lv: &mut ServerLevel<'_>,
+    basin_pos: [i32; 3],
+    slots: &[Slot],
+    tanks: &basin::Tanks,
+    recipe: &basin::Recipe,
+) -> bool {
+    let made = with_context(lv, basin_pos, |cx| {
+        basin::apply(
+            &mut slots.to_vec(),
+            &mut tanks.clone(),
+            recipe,
+            cx,
+            &mut Rng::new(1),
+            true,
+        )
+    });
+    made.is_some_and(|made| super::spoutput::accepts(lv, basin_pos, &made))
 }
 
 /// `BasinOperatingBlockEntity.updateBasin` of a mixer: turning at the medium speed, not running,
@@ -601,33 +668,36 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
         return;
     };
     let tanks = basin_tanks(dim, basin_pos);
-    let spout = super::spoutput::facing(lv, basin_pos) != Dir::Down;
-    let heat = basin_heat(lv, basin_pos);
-    let host = &*lv.host;
-    let limit = |i: &str| stacks::limit(host, i);
-    let remainder = |i: &str| stacks::remainder(host, i);
-    let cx = basin::Context {
-        heat,
-        max: &limit,
-        remainder: &remainder,
-        spout,
-    };
+    if basin::is_empty(&slots, &tanks) {
+        return;
+    }
     // `matchBasinRecipe`: the basin's filter on the recipe's result.
     let filter = super::filtering::filter_at(dim, basin_pos);
-    let found = recipes::with(|r| {
-        basin::matching(&r.mixing, &slots, &tanks, &cx)
-            .into_iter()
-            .find(|&i| super::filtering::basin_recipe_passes(host, filter.as_ref(), &r.mixing[i]))
+    let candidates = with_context(lv, basin_pos, |cx| {
+        recipes::with(|r| {
+            let host = &*lv.host;
+            basin::matching(&r.mixing, &slots, &tanks, cx)
+                .into_iter()
+                .filter(|&i| {
+                    super::filtering::basin_recipe_passes(host, filter.as_ref(), &r.mixing[i])
+                })
+                .map(|i| (i, r.mixing[i].clone()))
+                .collect::<Vec<_>>()
+        })
     })
-    .flatten();
+    .unwrap_or_default();
+    let found = candidates
+        .into_iter()
+        .find(|(_, recipe)| can_accept_outputs(lv, basin_pos, &slots, &tanks, recipe))
+        .map(|(i, _)| i);
     if let Some(i) = found {
         m.start(i);
     }
 }
 
 /// `MechanicalPressBlockEntity` as a basin operator (`updateBasin`): a turning press with a
-/// basin two below starts a cycle over it (`Mode.BASIN`) for the compacting recipe with the most
-/// ingredients the basin can do.
+/// basin two below starts a cycle over it (`Mode.BASIN`) for the compacting recipe (including
+/// registered addon press basin recipe types) with the most ingredients the basin can do.
 pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(p) = with_world(|w| w.dims[dim].presses.get(&pos).copied()).flatten() else {
@@ -644,36 +714,41 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(slots) = basin_slots(lv, basin_pos) else {
         return;
     };
-    let heat = basin_heat(lv, basin_pos);
     let tanks = basin_tanks(dim, basin_pos);
+    if basin::is_empty(&slots, &tanks) {
+        return;
+    }
     let crafted = compressible(lv, &slots);
-    let spout = super::spoutput::facing(lv, basin_pos) != Dir::Down;
-    let host = &*lv.host;
-    let limit = |i: &str| stacks::limit(host, i);
-    let remainder = |i: &str| stacks::remainder(host, i);
-    let cx = basin::Context {
-        heat,
-        max: &limit,
-        remainder: &remainder,
-        spout,
-    };
     // `matchBasinRecipe`: the basin's filter on the recipe's result.
     let filter = super::filtering::filter_at(dim, basin_pos);
-    let passes =
-        |c: &basin::Recipe| super::filtering::basin_recipe_passes(host, filter.as_ref(), c);
-    let found = recipes::with(|r| {
-        let i = basin::matching(&r.compacting, &slots, &tanks, &cx)
+    let candidates = with_context(lv, basin_pos, |cx| {
+        let host = &*lv.host;
+        let passes =
+            |c: &basin::Recipe| super::filtering::basin_recipe_passes(host, filter.as_ref(), c);
+        let book = recipes::with(|r| {
+            basin::matching(&r.compacting, &slots, &tanks, cx)
+                .into_iter()
+                .filter(|&i| passes(&r.compacting[i]))
+                .map(|i| (i, r.compacting[i].clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        let crafted = crafted
             .into_iter()
-            .find(|&i| passes(&r.compacting[i]))?;
-        Some((i, r.compacting[i].ingredients.len()))
-    })
-    .flatten();
+            .filter(|c| passes(c))
+            .find(|c| !basin::matching(std::slice::from_ref(c), &slots, &tanks, cx).is_empty());
+        (book, crafted)
+    });
+    let found = candidates
+        .0
+        .into_iter()
+        .find(|(_, recipe)| can_accept_outputs(lv, basin_pos, &slots, &tanks, recipe))
+        .map(|(i, recipe)| (i, recipe.ingredients.len()));
     // Square crafting recipes of one item (`canCompress`), with the compacting ones: the one
     // with the most ingredients first (`getMatchingRecipes`' order).
-    let crafted = crafted
-        .into_iter()
-        .filter(|c| passes(c))
-        .find(|c| !basin::matching(std::slice::from_ref(c), &slots, &tanks, &cx).is_empty())
+    let crafted = candidates
+        .1
+        .filter(|c| can_accept_outputs(lv, basin_pos, &slots, &tanks, c))
         .filter(|c| found.is_none_or(|(_, n)| c.ingredients.len() > n));
     PRESS_CRAFTED.with_borrow_mut(|m| match &crafted {
         Some(c) => {
@@ -742,39 +817,57 @@ pub fn compact_in_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let basin_pos = [pos[0], pos[1] - 2, pos[2]];
-    // `acceptOutputs(.., true)`: compacting always gives items.
-    if !super::spoutput::accepts(lv, basin_pos) {
-        return;
-    }
-    let Some(before) = basin_slots(lv, basin_pos) else {
-        return;
-    };
-    let mut slots = before.clone();
-    let heat = basin_heat(lv, basin_pos);
-    let mut rng = Rng::new(lv.seed_at(pos));
-    let fluids_before = basin_tanks(dim, basin_pos);
-    let mut tanks = fluids_before;
     let crafted = PRESS_CRAFTED.with_borrow(|m| m.get(&(dim, pos)).cloned());
-    let spout = super::spoutput::facing(lv, basin_pos) != Dir::Down;
-    let made = {
-        let host = &*lv.host;
-        let limit = |i: &str| stacks::limit(host, i);
-        let remainder = |i: &str| stacks::remainder(host, i);
-        let cx = basin::Context {
-            heat,
-            max: &limit,
-            remainder: &remainder,
-            spout,
-        };
-        match crafted.filter(|_| i == CRAFTED) {
-            Some(recipe) => basin::apply(&mut slots, &mut tanks, &recipe, &cx, &mut rng, false),
-            None => recipes::with(|r| {
-                let recipe = r.compacting.get(i)?;
-                basin::apply(&mut slots, &mut tanks, recipe, &cx, &mut rng, false)
-            })
-            .flatten(),
-        }
+    let recipe = match crafted.filter(|_| i == CRAFTED) {
+        Some(recipe) => recipe,
+        None => match recipes::with(|r| r.compacting.get(i).cloned()).flatten() {
+            Some(recipe) => recipe,
+            None => return,
+        },
     };
+    let _ = apply_loaded_recipe(lv, pos, basin_pos, Some("compacting"), &recipe);
+}
+
+/// Applies `recipe` to the basin at `basin_pos` (`BasinRecipe.apply`) and writes back slots,
+/// fluids, spout buffers, and content notifications. Returns `None` if `basin_pos` has no
+/// loaded basin inventory, `Some(true)` if the recipe succeeded, or `Some(false)` otherwise.
+fn apply_loaded_recipe(
+    lv: &mut ServerLevel<'_>,
+    machine_pos: [i32; 3],
+    basin_pos: [i32; 3],
+    advancement: Option<&str>,
+    recipe: &basin::Recipe,
+) -> Option<bool> {
+    if !basin_at(lv, basin_pos) {
+        return None;
+    }
+    let before = basin_slots(lv, basin_pos)?;
+    let dim = lv.dim;
+    let fluids_before = basin_tanks(dim, basin_pos);
+    // The items a pass would emit (results and the remainders of what it takes), not every
+    // item sitting in the basin: only those need somewhere to go when spouting to a side.
+    let simulated = with_context(lv, basin_pos, |cx| {
+        basin::apply(
+            &mut before.clone(),
+            &mut fluids_before.clone(),
+            recipe,
+            cx,
+            &mut Rng::new(1),
+            true,
+        )
+    });
+    if let Some(made) = &simulated
+        && !super::spoutput::accepts(lv, basin_pos, made)
+    {
+        return Some(false);
+    }
+    let mut slots = before.clone();
+    let mut tanks = fluids_before;
+    let mut rng = Rng::new(lv.seed_at(machine_pos));
+    let made = with_context(lv, basin_pos, |cx| {
+        basin::apply(&mut slots, &mut tanks, recipe, cx, &mut rng, false)
+    });
+    let ok = made.is_some();
     let applied = Applied {
         before,
         slots,
@@ -782,7 +875,8 @@ pub fn compact_in_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         tanks,
         made,
     };
-    write_applied(lv, pos, basin_pos, "compacting", applied);
+    let written = write_applied(lv, machine_pos, basin_pos, advancement, applied);
+    Some(ok && written)
 }
 
 /// The press's `currentRecipe`: the recipe its last look chose, by index (`CRAFTED`: one of the
@@ -794,46 +888,61 @@ fn press_recipe(dim: usize, pos: [i32; 3]) -> Option<usize> {
 /// `MechanicalPressBlockEntity.onPressingCompleted`'s test: the press's `currentRecipe` still
 /// fits the basin below (`matchBasinRecipe`, with the basin's filter) and nothing waits at its
 /// spout (`canContinueProcessing`).
-pub(super) fn press_recipe_fits(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+pub(super) fn press_recipe_fits(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let dim = lv.dim;
     let Some(i) = press_recipe(dim, pos) else {
         return false;
     };
     let basin_pos = [pos[0], pos[1] - 2, pos[2]];
-    if !basin_at(lv, basin_pos) || !super::spoutput::can_continue(lv, basin_pos) {
+    let crafted = PRESS_CRAFTED.with_borrow(|m| m.get(&(dim, pos)).cloned());
+    let recipe = match crafted.filter(|_| i == CRAFTED) {
+        Some(recipe) => recipe,
+        None => match recipes::with(|r| r.compacting.get(i).cloned()).flatten() {
+            Some(recipe) => recipe,
+            None => return false,
+        },
+    };
+    basin_recipe_matches(lv, basin_pos, &recipe, true)
+}
+
+/// `BasinOperatingBlockEntity.matchBasinRecipe` / `BasinRecipe.match`: whether `recipe` matches
+/// the basin at `basin_pos` (filter, heat, items, fluids, and output/spout room). When
+/// `require_can_continue` is true, also checks `canContinueProcessing`.
+fn basin_recipe_matches(
+    lv: &mut ServerLevel<'_>,
+    basin_pos: [i32; 3],
+    recipe: &basin::Recipe,
+    require_can_continue: bool,
+) -> bool {
+    let dim = lv.dim;
+    if !basin_at(lv, basin_pos) {
+        return false;
+    }
+    if require_can_continue && !super::spoutput::can_continue(lv, basin_pos) {
         return false;
     }
     let Some(slots) = basin_slots(lv, basin_pos) else {
         return false;
     };
     let tanks = basin_tanks(dim, basin_pos);
-    let crafted = PRESS_CRAFTED.with_borrow(|m| m.get(&(dim, pos)).cloned());
-    let host = &*lv.host;
-    let limit = |i: &str| stacks::limit(host, i);
-    let remainder = |i: &str| stacks::remainder(host, i);
-    let cx = basin::Context {
-        heat: basin_heat(lv, basin_pos),
-        max: &limit,
-        remainder: &remainder,
-        spout: super::spoutput::facing(lv, basin_pos) != Dir::Down,
-    };
     let filter = super::filtering::filter_at(dim, basin_pos);
-    let fits = |recipe: &basin::Recipe| {
-        super::filtering::basin_recipe_passes(host, filter.as_ref(), recipe)
-            && basin::apply(
-                &mut slots.clone(),
-                &mut tanks.clone(),
-                recipe,
-                &cx,
-                &mut Rng::new(1),
-                true,
-            )
-            .is_some()
-    };
-    match crafted.filter(|_| i == CRAFTED) {
-        Some(recipe) => fits(&recipe),
-        None => recipes::with(|r| r.compacting.get(i).is_some_and(fits)).unwrap_or(false),
+    if !super::filtering::basin_recipe_passes(&*lv.host, filter.as_ref(), recipe) {
+        return false;
     }
+    let made = with_context(lv, basin_pos, |cx| {
+        basin::apply(
+            &mut slots.clone(),
+            &mut tanks.clone(),
+            recipe,
+            cx,
+            &mut Rng::new(1),
+            true,
+        )
+    });
+    let Some(made) = made else {
+        return false;
+    };
+    made.is_empty() || super::spoutput::accepts(lv, basin_pos, &made)
 }
 
 /// A basin before and after `basin::apply`, and the item results when it succeeded.
@@ -852,16 +961,18 @@ fn write_applied(
     lv: &mut ServerLevel<'_>,
     machine: [i32; 3],
     basin_pos: [i32; 3],
-    advancement: &str,
+    advancement: Option<&str>,
     mut a: Applied,
-) {
+) -> bool {
     let dim = lv.dim;
     if !write_basin(lv, basin_pos, &a.before, &a.slots) {
-        return;
+        return false;
     }
     if a.made.is_some() {
         super::spoutput::route_fluids(lv, basin_pos, &a.fluids_before, &mut a.tanks);
-        crate::glue::advancements::award_placer(lv, machine, advancement);
+        if let Some(advancement) = advancement {
+            crate::glue::advancements::award_placer(lv, machine, advancement);
+        }
     }
     if a.made.is_some() || a.tanks != a.fluids_before {
         with_world(|w| w.set_basin_fluids(dim, basin_pos, a.tanks));
@@ -876,6 +987,141 @@ fn write_applied(
     if applied {
         with_world(|w| w.dims[dim].notify_basin_contents(basin_pos));
     }
+    true
+}
+
+fn with_api_level<R>(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    f: impl FnOnce(&mut ServerLevel<'_>) -> Option<R>,
+) -> Option<R> {
+    crate::glue::world::try_with_world_mut(|_| ())?;
+    let dimension = level.dimension().id(&*host)?.to_owned();
+    let dim = crate::glue::world::level_index(&dimension)?;
+    crate::glue::world::note_level(level, dim);
+    crate::glue::world::note_level_key(level.dimension(), dim);
+    let mut lv = ServerLevel {
+        host,
+        level,
+        dim,
+        dimension: &dimension,
+    };
+    f(&mut lv)
+}
+
+/// `create::api::basin::is_basin`: whether `pos` holds a loaded Create basin.
+pub(crate) fn api_is_basin(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    if crate::glue::world::try_with_world(|_| ()).is_none() || !level.is_loaded(host, pos) {
+        return false;
+    }
+    let Some(state) = level.block_state(host, pos) else {
+        return false;
+    };
+    crate::glue::states::key_of(Block::Basin) == Some(state.block())
+}
+
+/// `create::api::basin::can_continue`: whether nothing is waiting in the basin's spout buffer.
+pub(crate) fn api_can_continue(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<bool> {
+    if !api_is_basin(host, level, pos) {
+        return None;
+    }
+    // `canContinueProcessing` is the block entity's: without one there is no basin to ask,
+    // and its saved data (none: nothing waiting) is read as the game reads it.
+    let entity = host.block_entity(level, pos)?;
+    Some(
+        entity
+            .data(host)
+            .is_none_or(|d| super::spoutput::can_continue_data(&d)),
+    )
+}
+
+/// `create::api::basin::heat_level`: heat below the loaded basin at `pos`.
+pub(crate) fn api_heat_level(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<Heat> {
+    if !api_is_basin(host, level, pos) {
+        return None;
+    }
+    Some(basin_heat_of(host, level, pos))
+}
+
+/// `create::api::basin::matching_recipes`: matching recipes for `recipe_types` in the basin at
+/// `pos`, in Create's `RecipeTrie` + descending item-ingredient-count order.
+pub(crate) fn api_matching_recipes(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_types: &[&str],
+) -> Option<Vec<BasinRecipe>> {
+    if !recipes::ready() || !api_is_basin(host, level, pos) {
+        return None;
+    }
+    with_api_level(host, level, |lv| {
+        let slots = basin_slots(lv, pos)?;
+        let tanks = basin_tanks(lv.dim, pos);
+        recipes::with_basin_books(recipe_types, |books| {
+            if basin::is_empty(&slots, &tanks) || recipe_types.is_empty() {
+                return Vec::new();
+            }
+            let filter = super::filtering::filter_at(lv.dim, pos);
+            let candidates = with_context(lv, pos, |cx| {
+                books
+                    .matching(&slots, &tanks, cx)
+                    .into_iter()
+                    .filter(|&(_, recipe)| {
+                        super::filtering::basin_recipe_passes(&*lv.host, filter.as_ref(), recipe)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            candidates
+                .into_iter()
+                .filter(|&(_, recipe)| can_accept_outputs(lv, pos, &slots, &tanks, recipe))
+                .map(|(kind, recipe)| summary(kind, recipe))
+                .collect()
+        })
+    })
+}
+
+/// `create::api::basin::recipe_matches`: whether `recipe_id` of `recipe_type` matches the basin
+/// at `pos` (`BasinRecipe.match`).
+pub(crate) fn api_recipe_matches(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_type: &str,
+    recipe_id: &str,
+) -> Option<bool> {
+    if !recipes::ready() || !api_is_basin(host, level, pos) {
+        return None;
+    }
+    let recipe = recipes::find_basin_recipe(recipe_type, recipe_id)?;
+    with_api_level(host, level, |lv| {
+        Some(basin_recipe_matches(lv, pos, &recipe, false))
+    })
+}
+
+/// `create::api::basin::apply_recipe`: applies `recipe_id` of `recipe_type` to the basin at `pos`
+/// (`BasinRecipe.apply` + `notifyChangeOfContents`).
+pub(crate) fn api_apply_recipe(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    recipe_type: &str,
+    recipe_id: &str,
+) -> Option<bool> {
+    if !recipes::ready() || !api_is_basin(host, level, pos) {
+        return None;
+    }
+    let recipe = recipes::find_basin_recipe(recipe_type, recipe_id)?;
+    with_api_level(host, level, |lv| {
+        apply_loaded_recipe(lv, pos, pos, None, &recipe)
+    })
 }
 
 /// Blaze burners' ticks (`BlazeBurnerBlockEntity.tick`): the fuel burns down, and the heat a tick
@@ -1280,6 +1526,1010 @@ mod shown_tests {
                     crate::glue::processing::Processing.entity_gone(0, POS);
                     show_mixer(&mut s.level(), POS, &resting);
                     assert!(!shown(&s));
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod addon_basin_tests {
+    use super::*;
+    use crate::glue::processing::press::press_turn;
+    use crate::glue::processing::recipes::{Recipes, clear_addon_basin_types_for_test};
+    use crate::glue::server::update_all;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::test_server::{
+        AIR, BELT, BELT_END, BELT_MIDDLE, MOTOR, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::{note_level, with_test_world};
+    use crate::platform::serde_json::json;
+    use create_engine::belt::{Item, Process};
+    use create_engine::filter::Filter;
+    use create_engine::press::Mode;
+    use create_engine::processing::{Book, Output};
+    use create_engine::tank::{Fluid, Ingredient};
+
+    const PRESS: &str = "create:mechanical_press[facing=east]";
+    const BASIN_DOWN: &str = "create:basin[facing=down]";
+    const BASIN_EAST: &str = "create:basin[facing=east]";
+    const CHUTE: &str = "create:chute[facing=down,shape=normal,waterlogged=false]";
+    const BURNER_NONE: &str = "create:blaze_burner[blaze=none,facing=north]";
+    const BURNER_KINDLED: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+    const MOLD: &str = "createdieselgenerators:mold";
+    const PLATE: &str = "createdieselgenerators:plate";
+    const IRON: &str = "minecraft:iron_ingot";
+    const IRON_BLOCK: &str = "minecraft:iron_block";
+    const IRON_SHEET: &str = "create:iron_sheet";
+    const SUGAR: &str = "minecraft:sugar";
+    const MOLDING: &str = "createdieselgenerators:compression_molding";
+    const MOLDING_RECIPE: &str = "createdieselgenerators:compression_molding/plate";
+
+    const BASIN_POS: [i32; 3] = [2, 64, 1];
+    const BURNER_POS: [i32; 3] = [2, 63, 1];
+    const PRESS_POS: [i32; 3] = [2, 66, 1];
+    const MOTOR_POS: [i32; 3] = [1, 66, 1];
+
+    struct MoldingAddon;
+
+    #[crate::platform::__subscriptions]
+    impl crate::platform::Hooks for MoldingAddon {
+        fn register(
+            &self,
+            registrar: &mut dyn crate::platform::Registrar,
+            _: &crate::platform::RegistrationContext,
+        ) {
+            crate::api::basin::register_press_recipe_type(registrar, MOLDING).unwrap();
+            crate::api::basin::register_recipe_type(registrar, MOLDING).unwrap();
+        }
+    }
+
+    fn install_recipes(
+        compacting: Vec<basin::Recipe>,
+        basin_types: HashMap<String, Vec<basin::Recipe>>,
+    ) {
+        recipes::set_test_recipes(Recipes {
+            milling: Book::default(),
+            pressing: Book::default(),
+            crushing: Book::default(),
+            cutting: Book::default(),
+            mixing: Vec::new(),
+            compacting,
+            basin_types,
+            splashing: Book::default(),
+            haunting: Book::default(),
+            smoking: Book::default(),
+            smelting: Book::default(),
+            blasting: Book::default(),
+            deploying: Vec::new(),
+            manual_application: Vec::new(),
+            emptying: Vec::new(),
+            filling: Vec::new(),
+            sequenced: Vec::new(),
+            mechanical_crafting: Vec::new(),
+            polishing: Book::default(),
+        });
+    }
+
+    fn seed_compressed(items: &[&str]) {
+        COMPRESSED.with_borrow_mut(|c| {
+            for item in items {
+                c.insert((*item).to_owned(), Vec::new());
+            }
+        });
+    }
+
+    fn setup_basin(s: &mut TestServer, state_name: &str) {
+        let state = s.state(state_name);
+        assert!(s.level().set_state(BASIN_POS, state, update_all()));
+        s.with_entity(
+            BASIN_POS,
+            state_name,
+            crate::glue::kinetics::kind().unwrap(),
+            Compound::new(),
+        );
+        s.container(BASIN_POS, state_name, basin::SLOTS);
+    }
+
+    fn setup_press(s: &mut TestServer) {
+        crate::glue::ensure_column(&mut *s.level().host, "minecraft:overworld", [0, 0]);
+        for (pos, name) in [(MOTOR_POS, MOTOR), (PRESS_POS, PRESS)] {
+            let state = s.state(name);
+            assert!(s.level().set_state(pos, state, update_all()));
+        }
+        crate::glue::kinetics::Kinetics.level_tick(&mut s.level());
+        with_world(|w| {
+            let mut turns = w.block_entity_ticks(0, 0);
+            while turns.next(w).is_some() {}
+        })
+        .unwrap();
+        crate::glue::kinetics::Solve.level_tick(&mut s.level());
+        assert_ne!(s.level().speed(PRESS_POS), 0.0, "motor turns the press");
+    }
+
+    fn step_press(s: &mut TestServer) {
+        s.game_time += 1;
+        with_world(|w| w.tick(0, &mut Vec::new()));
+        super::super::spoutput::turn(&mut s.level(), BASIN_POS);
+        press_turn(&mut s.level(), PRESS_POS);
+        crate::glue::processing::Processing.level_tick(&mut s.level());
+    }
+
+    fn set_pressing(s: &mut TestServer) {
+        s.set_recipes(
+            "create:pressing",
+            &[(
+                "create:pressing/iron_ingot",
+                json!({"ingredients": [{"item": IRON}], "results": [{"id": IRON_SHEET}]}),
+            )],
+        );
+    }
+
+    #[test]
+    fn press_accepts_addon_compression_molding_over_compacting_and_restarts() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::press_accepts_addon_compression_molding_over_compacting_and_restarts",
+            || {
+                clear_addon_basin_types_for_test();
+                let extra = [
+                    (PRESS, 0),
+                    (BASIN_DOWN, 0),
+                    (BASIN_EAST, 1),
+                    (BURNER_NONE, 0),
+                    (BURNER_KINDLED, 1),
+                ];
+                let items = [IRON, IRON_BLOCK, IRON_SHEET, MOLD, PLATE, SUGAR];
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    &extra,
+                    &items,
+                    Some(crate::platform::ModEntry::new(
+                        "createdieselgenerators",
+                        Box::new(MoldingAddon),
+                    )),
+                );
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    let level = s.level().level;
+                    note_level(level, 0);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    setup_press(&mut s);
+                    set_pressing(&mut s);
+                    s.set_recipes(
+                        "create:compacting",
+                        &[(
+                            "create:compacting/iron_block",
+                            json!({"ingredients": [{"item": IRON}], "results": [{"id": IRON_BLOCK}]}),
+                        )],
+                    );
+                    s.set_recipes(
+                        MOLDING,
+                        &[(
+                            MOLDING_RECIPE,
+                            json!({"ingredients": [{"item": IRON}, {"item": MOLD}], "results": [{"id": PLATE, "chance": 1.5}]}),
+                        )],
+                    );
+                    crate::glue::processing::Processing.tags_updated(&s);
+                    seed_compressed(&items);
+                    assert_eq!(
+                        recipes::with(|r| (
+                            r.compacting[1].id.clone(),
+                            r.compacting[1].results[0].chance
+                        )),
+                        Some((MOLDING_RECIPE.to_owned(), 1.5)),
+                    );
+
+                    // Two ingots + two molds: the 2-ingredient molding recipe beats the
+                    // 1-ingredient compacting recipe, runs both cycles back-to-back, and then
+                    // stops once inputs run out.
+                    let iron = s.stack(IRON, 2);
+                    let mold = s.stack(MOLD, 2);
+                    s.put_slot(BASIN_POS, 0, Some(iron));
+                    s.put_slot(BASIN_POS, 1, Some(mold));
+                    let types = ["create:compacting", MOLDING];
+                    let matched = api_matching_recipes(&mut s, level, BASIN_POS, &types).unwrap();
+                    assert_eq!(matched.len(), 2);
+                    assert_eq!(matched[0].id, MOLDING_RECIPE);
+                    assert_eq!(matched[0].recipe_type, "create:compacting");
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+
+                    // First turn triggers basin -> press look -> press starts Mode::Basin.
+                    step_press(&mut s);
+                    let started = with_world(|w| w.dims[0].presses[&PRESS_POS]).unwrap();
+                    assert_eq!((started.running, started.mode), (true, Mode::Basin));
+                    assert_eq!(started.operator.recipe, Some(1));
+
+                    // Run until two cycles finish (16 RPM -> 2 cycle ticks/tick -> ~122 ticks each).
+                    for _ in 0..260 {
+                        step_press(&mut s);
+                        if s.level().slot(BASIN_POS, 0).is_none()
+                            && with_world(|w| !w.dims[0].presses[&PRESS_POS].running).unwrap()
+                        {
+                            break;
+                        }
+                    }
+
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
+                    assert_eq!(s.level().slot(BASIN_POS, 1), None);
+                    let out = s.level().slot(BASIN_POS, 9).unwrap();
+                    assert_eq!(stacks::id(&s, &out), PLATE);
+                    assert_eq!(out.count(), 2);
+                    let ended = with_world(|w| w.dims[0].presses[&PRESS_POS]).unwrap();
+                    assert_eq!(
+                        (
+                            ended.running,
+                            ended.mode,
+                            ended.finished,
+                            ended.operator.checker.pending()
+                        ),
+                        (false, Mode::Basin, true, true)
+                    );
+
+                    s.set_recipes(MOLDING, &[]);
+                    crate::glue::processing::Processing.tags_updated(&s);
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 1)));
+                    s.put_slot(BASIN_POS, 1, Some(s.stack(MOLD, 1)));
+                    let matched = api_matching_recipes(&mut s, level, BASIN_POS, &types).unwrap();
+                    assert_eq!(matched.len(), 1);
+                    assert_eq!(matched[0].id, "create:compacting/iron_block");
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_full_sideways_target_buffers_results_then_wakes_the_press() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_full_sideways_target_buffers_results_then_wakes_the_press",
+            || {
+                use super::super::spoutput;
+                let extra = [(PRESS, 0), (BASIN_DOWN, 0), (BASIN_EAST, 1), (CHUTE, 0)];
+                let (mut s, world) = TestServer::with_create(&extra, &[IRON, IRON_BLOCK]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    s.hollow.insert(s.state(AIR));
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_EAST);
+                    setup_press(&mut s);
+                    seed_compressed(&[IRON]);
+                    let results = vec![(IRON_BLOCK.to_owned(), 1)];
+                    assert!(!spoutput::accepts(&mut s.level(), BASIN_POS, &results));
+                    assert!(spoutput::accepts(&mut s.level(), BASIN_POS, &[]));
+
+                    let target = [3, 63, 1];
+                    let state = s.state(CHUTE);
+                    assert!(s.level().set_state(target, state, update_all()));
+                    s.with_entity(
+                        target,
+                        CHUTE,
+                        crate::glue::kinetics::kind().unwrap(),
+                        Compound::new(),
+                    );
+                    s.container(target, CHUTE, 1);
+                    s.put_slot(target, 0, Some(s.stack(IRON, 64)));
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 2)));
+                    install_recipes(
+                        vec![basin::Recipe {
+                            id: "create:compacting/iron_block".into(),
+                            ingredients: vec![vec![IRON.into()]],
+                            results: vec![Output {
+                                item: IRON_BLOCK.into(),
+                                count: 1,
+                                chance: 1.0,
+                            }],
+                            time: 0,
+                            heat: basin::HeatReq::None,
+                            fluids: Vec::new(),
+                            fluid_results: Vec::new(),
+                        }],
+                        HashMap::new(),
+                    );
+
+                    assert!(spoutput::accepts(&mut s.level(), BASIN_POS, &results));
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    for _ in 0..130 {
+                        step_press(&mut s);
+                    }
+                    assert_eq!(spoutput::facing(&s.level(), BASIN_POS), Dir::East);
+                    assert_eq!(s.level().slot(BASIN_POS, 0).unwrap().count(), 1);
+                    assert_eq!(s.level().slot(BASIN_POS, 9), None);
+                    assert_eq!(s.level().slot(target, 0).unwrap().count(), 64);
+                    assert!(!spoutput::can_continue(&s.level(), BASIN_POS));
+                    assert!(!with_world(|w| w.dims[0].presses[&PRESS_POS].running).unwrap());
+
+                    s.put_slot(target, 0, None);
+                    step_press(&mut s);
+                    let delivered = s.level().slot(target, 0).unwrap();
+                    assert_eq!(stacks::id(&s, &delivered), IRON_BLOCK);
+                    assert!(spoutput::can_continue(&s.level(), BASIN_POS));
+                    assert!(with_world(|w| w.dims[0].presses[&PRESS_POS].running).unwrap());
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn press_respects_basin_filter_heat_and_fluid_only_spout() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::press_respects_basin_filter_heat_and_fluid_only_spout",
+            || {
+                let extra = [
+                    (PRESS, 0),
+                    (BASIN_DOWN, 0),
+                    (BASIN_EAST, 1),
+                    (BURNER_NONE, 0),
+                    (BURNER_KINDLED, 1),
+                ];
+                let items = [IRON, IRON_BLOCK, MOLD, PLATE];
+                let (mut s, world) = TestServer::with_create(&extra, &items);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    seed_compressed(&items);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    setup_press(&mut s);
+
+                    let heated_molding = basin::Recipe {
+                        id: "createdieselgenerators:compression_molding/heated".into(),
+                        ingredients: vec![vec![IRON.into()], vec![MOLD.into()]],
+                        results: vec![Output {
+                            item: PLATE.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::Heated,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    let compacting_iron = basin::Recipe {
+                        id: "create:compacting/iron_block".into(),
+                        ingredients: vec![vec![IRON.into()]],
+                        results: vec![Output {
+                            item: IRON_BLOCK.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    let fluid_press = basin::Recipe {
+                        id: "mymod:press/squeeze".into(),
+                        ingredients: vec![vec![MOLD.into()]],
+                        results: Vec::new(),
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: vec![(Fluid::Water, 250)],
+                    };
+                    install_recipes(
+                        vec![
+                            heated_molding.clone(),
+                            compacting_iron.clone(),
+                            fluid_press.clone(),
+                        ],
+                        HashMap::from([(
+                            "createdieselgenerators:compression_molding".into(),
+                            vec![heated_molding, fluid_press],
+                        )]),
+                    );
+
+                    // Unheated burner: heated_molding does not match, so compacting runs if iron
+                    // is present.
+                    let none_burner = s.state(BURNER_NONE);
+                    assert!(s.level().set_state(BURNER_POS, none_burner, update_all()));
+                    let iron = s.stack(IRON, 1);
+                    let mold = s.stack(MOLD, 1);
+                    s.put_slot(BASIN_POS, 0, Some(iron));
+                    s.put_slot(BASIN_POS, 1, Some(mold));
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].presses[&PRESS_POS].operator.recipe).flatten(),
+                        Some(1),
+                        "falls back to unheated compacting"
+                    );
+
+                    // Reset press, heat burner, and set basin filter to PLATE: heated_molding wins.
+                    with_world(|w| {
+                        let p = w.dims[0].presses.get_mut(&PRESS_POS).unwrap();
+                        p.running = false;
+                        p.operator.recipe = None;
+                        w.dims[0]
+                            .chute_filters
+                            .insert(BASIN_POS, Filter::item(PLATE));
+                    });
+                    let kindled = s.state(BURNER_KINDLED);
+                    assert!(s.level().set_state(BURNER_POS, kindled, update_all()));
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].presses[&PRESS_POS].operator.recipe).flatten(),
+                        Some(0)
+                    );
+
+                    // Fluid-only press recipe with sideways basin (no item target below spout):
+                    // `compact_in_basin` succeeds and puts water into the output tank.
+                    setup_basin(&mut s, BASIN_EAST);
+                    let mold = s.stack(MOLD, 1);
+                    s.put_slot(BASIN_POS, 1, Some(mold));
+                    with_world(|w| {
+                        let p = w.dims[0].presses.get_mut(&PRESS_POS).unwrap();
+                        p.running = false;
+                        p.operator.recipe = Some(2);
+                        w.dims[0].chute_filters.remove(&BASIN_POS);
+                    });
+                    compact_in_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(s.level().slot(BASIN_POS, 1), None);
+                    assert_eq!(
+                        basin_tanks(0, BASIN_POS).output,
+                        [Some((Fluid::Water, 250)), None]
+                    );
+
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_basin_processing_queries_match_filter_heat_and_spout_and_apply_safely() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::addon_basin_processing_queries_match_filter_heat_and_spout_and_apply_safely",
+            || {
+                let extra = [
+                    (PRESS, 0),
+                    (BASIN_DOWN, 0),
+                    (BASIN_EAST, 1),
+                    (BURNER_NONE, 0),
+                    (BURNER_KINDLED, 1),
+                ];
+                let items = [IRON, MOLD, PLATE, SUGAR];
+                let (mut s, world) = TestServer::with_create(&extra, &items);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    seed_compressed(&items);
+                    let level = s.level().level;
+
+                    // Non-basin position returns false / None.
+                    assert!(!api_is_basin(&*s.level().host, level, [5, 64, 5]));
+                    assert_eq!(api_can_continue(&*s.level().host, level, [5, 64, 5]), None);
+                    assert_eq!(api_heat_level(&*s.level().host, level, [5, 64, 5]), None);
+
+                    setup_basin(&mut s, BASIN_DOWN);
+                    let kindled = s.state(BURNER_KINDLED);
+                    assert!(s.level().set_state(BURNER_POS, kindled, update_all()));
+                    assert!(api_is_basin(&*s.level().host, level, BASIN_POS));
+                    assert_eq!(
+                        api_can_continue(&*s.level().host, level, BASIN_POS),
+                        Some(true)
+                    );
+                    assert_eq!(
+                        api_heat_level(&*s.level().host, level, BASIN_POS),
+                        Some(Heat::Kindled)
+                    );
+
+                    let ferment_zero = basin::Recipe {
+                        id: "mymod:ferment/zero".into(),
+                        ingredients: Vec::new(),
+                        results: vec![Output {
+                            item: PLATE.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 50,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    let ferment_one = basin::Recipe {
+                        id: "mymod:ferment/one".into(),
+                        ingredients: vec![vec![SUGAR.into()]],
+                        results: vec![Output {
+                            item: IRON.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 100,
+                        heat: basin::HeatReq::Heated,
+                        fluids: vec![(Ingredient::Fluid(Fluid::Water), 250)],
+                        fluid_results: vec![(Fluid::Honey, 100)],
+                    };
+                    let ferment_two = basin::Recipe {
+                        id: "mymod:ferment/two".into(),
+                        ingredients: vec![vec![SUGAR.into()], vec![MOLD.into()]],
+                        results: vec![Output {
+                            item: PLATE.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 200,
+                        heat: basin::HeatReq::Heated,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    install_recipes(
+                        Vec::new(),
+                        HashMap::from([(
+                            "mymod:fermenting".into(),
+                            vec![ferment_zero, ferment_one, ferment_two],
+                        )]),
+                    );
+
+                    // Empty basin matches nothing (even a 0-ingredient recipe).
+                    assert_eq!(
+                        api_matching_recipes(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            &["mymod:fermenting"],
+                        ),
+                        Some(Vec::new())
+                    );
+
+                    // Add sugar, mold, and water: two-ingredient ferment_two sorts before
+                    // one-ingredient ferment_one, and zero-ingredient ferment_zero is last.
+                    let sugar = s.stack(SUGAR, 1);
+                    let mold = s.stack(MOLD, 1);
+                    s.put_slot(BASIN_POS, 0, Some(sugar));
+                    s.put_slot(BASIN_POS, 1, Some(mold));
+                    with_world(|w| {
+                        w.set_basin_fluids(
+                            0,
+                            BASIN_POS,
+                            basin::Tanks {
+                                input: [Some((Fluid::Water, 500)), None],
+                                output: [None, None],
+                            },
+                        );
+                    });
+
+                    // Press does NOT accept `mymod:fermenting` because `compacting` has none.
+                    setup_press(&mut s);
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].presses[&PRESS_POS].running),
+                        Some(false)
+                    );
+
+                    let matched = api_matching_recipes(
+                        &mut *s.level().host,
+                        level,
+                        BASIN_POS,
+                        &["mymod:fermenting"],
+                    )
+                    .unwrap();
+                    let ids: Vec<&str> = matched.iter().map(|r| r.id.as_str()).collect();
+                    assert_eq!(
+                        ids,
+                        vec![
+                            "mymod:ferment/two",
+                            "mymod:ferment/one",
+                            "mymod:ferment/zero"
+                        ]
+                    );
+
+                    // Filtering for IRON leaves only ferment_one.
+                    with_world(|w| {
+                        w.dims[0]
+                            .chute_filters
+                            .insert(BASIN_POS, Filter::item(IRON));
+                    });
+                    assert_eq!(
+                        api_recipe_matches(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            "mymod:fermenting",
+                            "mymod:ferment/two",
+                        ),
+                        Some(false)
+                    );
+                    assert_eq!(
+                        api_recipe_matches(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            "mymod:fermenting",
+                            "mymod:ferment/one",
+                        ),
+                        Some(true)
+                    );
+
+                    // Point spout sideways onto a belt and apply `mymod:ferment/one`.
+                    let belt_start = [3, 63, 0];
+                    s.held_notices = Some(Vec::new());
+                    let belt = s.state(BELT);
+                    let belt_mid = s.state(BELT_MIDDLE);
+                    let belt_end = s.state(BELT_END);
+                    assert!(s.level().set_state(belt_start, belt, update_all()));
+                    assert!(s.level().set_state([3, 63, 1], belt_mid, update_all()));
+                    assert!(s.level().set_state([3, 63, 2], belt_end, update_all()));
+                    s.release_notices();
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    setup_basin(&mut s, BASIN_EAST);
+                    let sugar = s.stack(SUGAR, 1);
+                    s.put_slot(BASIN_POS, 0, Some(sugar));
+
+                    assert_eq!(
+                        api_apply_recipe(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            "mymod:fermenting",
+                            "mymod:ferment/one",
+                        ),
+                        Some(true)
+                    );
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
+                    assert_eq!(
+                        basin_tanks(0, BASIN_POS),
+                        basin::Tanks {
+                            input: [Some((Fluid::Water, 250)), None],
+                            output: [Some((Fluid::Honey, 100)), None],
+                        }
+                    );
+                    // Item output went into the spout buffer (`can_continue` false) until the
+                    // basin's turn clears it onto the belt.
+                    assert_eq!(
+                        api_can_continue(&*s.level().host, level, BASIN_POS),
+                        Some(false)
+                    );
+                    assert!(with_world(|w| w.dims[0].basin_contents.contains(&BASIN_POS)).unwrap());
+                    super::super::spoutput::turn(&mut s.level(), BASIN_POS);
+                    assert_eq!(
+                        api_can_continue(&*s.level().host, level, BASIN_POS),
+                        Some(true)
+                    );
+                    crate::glue::logistics::Logistics.level_tick(&mut s.level());
+                    let belt_items =
+                        with_world(|w| w.dims[0].belts[&belt_start].items.clone()).unwrap();
+                    assert_eq!(belt_items.items.len(), 1);
+                    assert_eq!(belt_items.items[0].item, IRON);
+
+                    // Re-entrancy inside `with_world` returns false / None cleanly.
+                    with_world(|_| {
+                        assert!(!api_is_basin(&*s.level().host, level, BASIN_POS));
+                        assert_eq!(api_can_continue(&*s.level().host, level, BASIN_POS), None);
+                        assert_eq!(api_heat_level(&*s.level().host, level, BASIN_POS), None);
+                        assert_eq!(
+                            api_matching_recipes(
+                                &mut *s.level().host,
+                                level,
+                                BASIN_POS,
+                                &["mymod:fermenting"],
+                            ),
+                            None
+                        );
+                        assert_eq!(
+                            api_recipe_matches(
+                                &mut *s.level().host,
+                                level,
+                                BASIN_POS,
+                                "mymod:fermenting",
+                                "mymod:ferment/one",
+                            ),
+                            None
+                        );
+                        assert_eq!(
+                            api_apply_recipe(
+                                &mut *s.level().host,
+                                level,
+                                BASIN_POS,
+                                "mymod:fermenting",
+                                "mymod:ferment/one",
+                            ),
+                            None
+                        );
+                    });
+
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn api_registration_and_reentrant_queries_behave_safely() {
+        use crate::api::basin::{
+            apply_recipe, can_continue, heat_level, is_basin, matching_recipes, recipe_matches,
+            register_press_recipe_type, register_recipe_type,
+        };
+        use crate::glue::trains::test_server::BASIN;
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::api_registration_and_reentrant_queries_behave_safely",
+            || {
+                clear_addon_basin_types_for_test();
+                let (mut server, world) = TestServer::with_extra_states(&[], &[], |registrar| {
+                    register_recipe_type(registrar, "apitest:fermenting").unwrap();
+                    assert!(
+                        recipes::addon_basin_types()
+                            .iter()
+                            .any(|t| t.id == "apitest:fermenting" && !t.press)
+                    );
+                    register_press_recipe_type(registrar, "apitest:fermenting").unwrap();
+                    assert!(
+                        recipes::addon_basin_types()
+                            .iter()
+                            .any(|t| t.id == "apitest:fermenting" && t.press)
+                    );
+                    register_recipe_type(registrar, "apitest:fermenting").unwrap();
+                    assert!(
+                        recipes::addon_basin_types()
+                            .iter()
+                            .any(|t| t.id == "apitest:fermenting" && t.press)
+                    );
+                });
+                with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    server.place(pos, BASIN);
+                    let lv = server.level();
+                    let level = lv.level;
+                    assert!(is_basin(&*lv.host, level, pos));
+                    with_world(|_| {
+                        assert!(!is_basin(&*lv.host, level, pos));
+                        assert_eq!(can_continue(&*lv.host, level, pos), None);
+                        assert_eq!(heat_level(&*lv.host, level, pos), None);
+                        assert_eq!(
+                            matching_recipes(&mut *lv.host, level, pos, &["create:compacting"]),
+                            None
+                        );
+                        assert_eq!(
+                            recipe_matches(
+                                &mut *lv.host,
+                                level,
+                                pos,
+                                "create:compacting",
+                                "create:missing",
+                            ),
+                            None
+                        );
+                        assert_eq!(
+                            apply_recipe(
+                                &mut *lv.host,
+                                level,
+                                pos,
+                                "create:compacting",
+                                "create:missing",
+                            ),
+                            None
+                        );
+                    });
+                });
+                clear_addon_basin_types_for_test();
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_slot_write_reports_failure_and_leaves_the_basin_alone() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_refused_slot_write_reports_failure_and_leaves_the_basin_alone",
+            || {
+                let extra = [(BASIN_DOWN, 0), (BURNER_NONE, 0)];
+                let (mut s, world) = TestServer::with_create(&extra, &[SUGAR, IRON]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    let sugar = s.stack(SUGAR, 1);
+                    s.put_slot(BASIN_POS, 0, Some(sugar.clone()));
+                    with_world(|w| {
+                        w.set_basin_fluids(
+                            0,
+                            BASIN_POS,
+                            basin::Tanks {
+                                input: [Some((Fluid::Water, 500)), None],
+                                output: [None, None],
+                            },
+                        );
+                    });
+                    install_recipes(
+                        Vec::new(),
+                        HashMap::from([(
+                            "mymod:fermenting".into(),
+                            vec![basin::Recipe {
+                                id: "mymod:ferment/blocked".into(),
+                                ingredients: vec![vec![SUGAR.into()]],
+                                results: vec![Output {
+                                    item: IRON.into(),
+                                    count: 1,
+                                    chance: 1.0,
+                                }],
+                                time: 100,
+                                heat: basin::HeatReq::None,
+                                fluids: vec![(Ingredient::Fluid(Fluid::Water), 250)],
+                                fluid_results: vec![(Fluid::Honey, 100)],
+                            }],
+                        )]),
+                    );
+                    let level = s.level().level;
+                    with_world(|w| w.dims[0].basin_contents.remove(&BASIN_POS));
+                    // The recipe applies in memory, but its slots cannot be written: the call
+                    // reports failure and nothing of the basin changed.
+                    s.refuse_slots.insert(BASIN_POS);
+                    assert_eq!(
+                        api_apply_recipe(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            "mymod:fermenting",
+                            "mymod:ferment/blocked",
+                        ),
+                        Some(false)
+                    );
+                    assert_eq!(s.level().slot(BASIN_POS, 0), Some(sugar));
+                    assert_eq!(
+                        basin_tanks(0, BASIN_POS).input[0],
+                        Some((Fluid::Water, 500))
+                    );
+                    assert!(
+                        !with_world(|w| w.dims[0].basin_contents.contains(&BASIN_POS)).unwrap()
+                    );
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_belt_press_finishes_its_cycle_across_reload() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_belt_press_finishes_its_cycle_across_reload",
+            || {
+                use super::super::press::press_on_belt;
+                let (mut s, world) = TestServer::with_create(&[(PRESS, 0)], &[IRON, IRON_SHEET]);
+                with_test_world(world, || {
+                    setup_press(&mut s);
+                    set_pressing(&mut s);
+                    let processing = crate::glue::processing::Processing;
+                    processing.tags_updated(&s);
+
+                    let mut item = Item::new(IRON, 1, 0, false);
+                    assert_eq!(
+                        press_on_belt(&mut s.level(), BASIN_POS, &mut item, false),
+                        Some(Process::Hold)
+                    );
+                    for _ in 0..5 {
+                        step_press(&mut s);
+                    }
+                    let before = with_world(|w| w.dims[0].presses[&PRESS_POS]).unwrap();
+                    assert!(before.running && before.ticks > 0);
+                    processing.tags_updated(&s);
+                    let after = with_world(|w| w.dims[0].presses[&PRESS_POS]).unwrap();
+                    assert_eq!(
+                        (after.running, after.ticks, after.mode),
+                        (true, before.ticks, Mode::Belt)
+                    );
+
+                    let mut sheet = None;
+                    for _ in 0..=create_engine::press::CYCLE + 2 {
+                        if sheet.is_none() {
+                            match press_on_belt(&mut s.level(), BASIN_POS, &mut item, true) {
+                                Some(Process::Hold) => {}
+                                Some(Process::Convert { held, mut outputs }) => {
+                                    assert!(held.is_empty());
+                                    assert_eq!(outputs.len(), 1);
+                                    sheet = outputs.pop();
+                                }
+                                other => panic!("the press abandoned the held ingot: {other:?}"),
+                            }
+                        }
+                        step_press(&mut s);
+                    }
+                    let sheet = sheet.unwrap();
+                    assert_eq!((sheet.item.as_str(), sheet.count), (IRON_SHEET, 1));
+                    assert!(with_world(|w| w.dims[0].presses[&PRESS_POS].finished).unwrap());
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_data_reload_forgets_press_and_mixer_recipe_indices() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_data_reload_forgets_press_and_mixer_recipe_indices",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let mixer_pos = [0, 66, 0];
+                    let press_pos = [4, 66, 0];
+                    let world_press_pos = [8, 66, 0];
+                    let mut look = create_engine::basin_operator::Deferral::default();
+                    look.schedule();
+                    with_world(|w| {
+                        w.dims[0].mixers.insert(
+                            mixer_pos,
+                            basin::Mixer {
+                                operator: create_engine::basin_operator::Operator {
+                                    recipe: Some(7),
+                                    checker: look,
+                                    removed: false,
+                                },
+                                running: true,
+                                running_ticks: 25,
+                                processing_ticks: 5,
+                            },
+                        );
+                        w.dims[0].presses.insert(
+                            press_pos,
+                            create_engine::press::Press {
+                                operator: create_engine::basin_operator::Operator {
+                                    recipe: Some(3),
+                                    checker: look,
+                                    removed: false,
+                                },
+                                running: true,
+                                ticks: 100,
+                                mode: Mode::Basin,
+                                finished: false,
+                            },
+                        );
+                        w.dims[0].presses.insert(
+                            world_press_pos,
+                            create_engine::press::Press {
+                                running: true,
+                                ticks: 100,
+                                mode: Mode::World,
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    COMPRESSED.with_borrow_mut(|c| {
+                        c.insert("minecraft:iron_ingot".into(), Vec::new());
+                    });
+                    PRESS_CRAFTED.with_borrow_mut(|m| {
+                        m.insert(
+                            (0, press_pos),
+                            basin::Recipe {
+                                id: "test:crafted".into(),
+                                ingredients: Vec::new(),
+                                results: Vec::new(),
+                                time: 0,
+                                heat: Default::default(),
+                                fluids: Vec::new(),
+                                fluid_results: Vec::new(),
+                            },
+                        );
+                    });
+
+                    recipes_changed();
+
+                    with_world(|w| {
+                        let m = w.dims[0].mixers[&mixer_pos];
+                        assert_eq!(m.operator.recipe, None);
+                        assert!(m.operator.checker.pending());
+                        assert!(!m.running);
+                        assert_eq!(m.running_ticks, 40);
+                        let p = w.dims[0].presses[&press_pos];
+                        assert_eq!(p.operator.recipe, None);
+                        assert!(p.operator.checker.pending());
+                        assert!(!p.running);
+                        assert_eq!(p.ticks, 0);
+                        let world_press = w.dims[0].presses[&world_press_pos];
+                        assert_eq!((world_press.running, world_press.ticks), (true, 100));
+                        assert_eq!(w.dims[0].press_changes, vec![press_pos]);
+                    });
+                    s.join(1);
+                    s.online.push(1);
+                    super::super::press::tick_presses(&mut s.level());
+                    let (_, _, packet) = s
+                        .sent
+                        .iter()
+                        .find(|(_, channel, _)| channel == create_engine::press::CHANNEL)
+                        .unwrap();
+                    let reset = create_engine::press::decode(packet);
+                    assert_eq!(reset.len(), 1);
+                    assert_eq!(
+                        (reset[0].0, reset[0].1.running, reset[0].1.ticks),
+                        (press_pos, false, 0)
+                    );
+                    assert!(COMPRESSED.with_borrow(HashMap::is_empty));
+                    assert!(PRESS_CRAFTED.with_borrow(HashMap::is_empty));
                 });
             },
         );

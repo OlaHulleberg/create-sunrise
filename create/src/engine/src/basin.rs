@@ -183,6 +183,12 @@ pub struct Context<'a> {
     pub spout: bool,
 }
 
+/// `BasinBlockEntity.isEmpty`: whether all item slots and fluid tanks of the basin are empty.
+pub fn is_empty(slots: &[Slot], tanks: &Tanks) -> bool {
+    slots.iter().all(Option::is_none)
+        && tanks.input.iter().chain(&tanks.output).all(Option::is_none)
+}
+
 /// `BasinBlockEntity.fluidCapability`'s tanks in order: the outputs, then the inputs.
 fn tank(tanks: &mut Tanks, i: usize) -> &mut Option<(Fluid, u32)> {
     if i < 2 {
@@ -198,8 +204,9 @@ fn tank(tanks: &mut Tanks, i: usize) -> &mut Option<(Fluid, u32)> {
 /// are rolled in the simulated pass, followed by the taken items' crafting remainders, and each
 /// must fit on its own (`acceptOutputs`). The item results, on success.
 ///
-/// The real pass changes the basin as it goes: when it fails part way (two ingredients counted
-/// on one tank, results that only fit one at a time), what it took stays taken, as in Java.
+/// Simulation reserves the fluid each ingredient takes, so two draws from one tank cannot pass
+/// the test and later lose the items as they can in Java. The real pass still changes the basin
+/// as it goes: if results only fit one at a time, what it already took stays taken, as in Java.
 pub fn apply(
     slots: &mut [Slot],
     tanks: &mut Tanks,
@@ -236,7 +243,14 @@ pub fn apply(
         for &(fluid, amount) in &recipe.fluids {
             let t = (0..4).find(|&t| {
                 tank(tanks, t).is_some_and(|(f, n)| {
-                    !(simulate && n <= drained[t]) && fluid.test(f) && n >= amount
+                    // A simulated pass must leave what earlier ingredients of the same tank
+                    // already took; the real pass has drained the tank itself.
+                    let left = if simulate {
+                        n.saturating_sub(drained[t])
+                    } else {
+                        n
+                    };
+                    fluid.test(f) && left >= amount
                 })
             })?;
             if !simulate {
@@ -398,7 +412,7 @@ enum Abstract {
 /// manager's list, where vanilla's recipes come before mods' (data pack load order): the
 /// recipes are met by namespace (`minecraft` first), then by id, so the order is the same
 /// whichever order the slice has.
-struct RecipeTrie {
+pub struct RecipeTrie {
     trie: IntArrayTrie<usize>,
     /// The ids of the ingredients each variant is one of.
     ingredients: HashMap<Variant, Vec<u32>>,
@@ -408,18 +422,18 @@ struct RecipeTrie {
 const UNIVERSAL: u32 = 0;
 
 impl RecipeTrie {
-    fn new(recipes: &[Recipe]) -> RecipeTrie {
+    pub fn new<'a>(len: usize, recipe_at: impl Fn(usize) -> &'a Recipe) -> RecipeTrie {
         let mut ids: HashMap<Abstract, u32> = HashMap::from([(Abstract::Universal, UNIVERSAL)]);
         let mut ingredients: HashMap<Variant, Vec<u32>> = HashMap::new();
         let mut trie = IntArrayTrie::new();
-        let mut order: Vec<usize> = (0..recipes.len()).collect();
+        let mut order: Vec<usize> = (0..len).collect();
         let met = |i: usize| {
-            let id = recipes[i].id.as_str();
+            let id = recipe_at(i).id.as_str();
             (!id.starts_with("minecraft:"), id)
         };
         order.sort_by(|&a, &b| met(a).cmp(&met(b)));
         for i in order {
-            let recipe = &recipes[i];
+            let recipe = recipe_at(i);
             let from_items = recipe.ingredients.iter().map(|ingredient| {
                 if ingredient.is_empty() {
                     return Abstract::Universal;
@@ -493,29 +507,41 @@ impl RecipeTrie {
         }
         self.trie.lookup(&pool)
     }
+
+    /// Matches against the recipes in the same order used to build this trie.
+    pub fn matching<'a>(
+        &self,
+        recipe_at: impl Fn(usize) -> &'a Recipe,
+        slots: &[Slot],
+        tanks: &Tanks,
+        cx: &Context,
+    ) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .lookup(slots, tanks)
+            .into_iter()
+            .filter(|&i| {
+                apply(
+                    &mut slots.to_vec(),
+                    &mut tanks.clone(),
+                    recipe_at(i),
+                    cx,
+                    &mut Rng::new(1),
+                    true,
+                )
+                .is_some()
+            })
+            .collect();
+        out.sort_by_key(|&i| std::cmp::Reverse(recipe_at(i).ingredients.len()));
+        out
+    }
 }
 
 /// `getMatchingRecipes`: the recipes that would apply now, found through `RecipeTrie` and then
 /// sorted stably by descending item-ingredient count (`Recipe.getIngredients().size()`, which
 /// counts item ingredients only, not fluids).
 pub fn matching(recipes: &[Recipe], slots: &[Slot], tanks: &Tanks, cx: &Context) -> Vec<usize> {
-    let mut out: Vec<usize> = RecipeTrie::new(recipes)
-        .lookup(slots, tanks)
-        .into_iter()
-        .filter(|&i| {
-            apply(
-                &mut slots.to_vec(),
-                &mut tanks.clone(),
-                &recipes[i],
-                cx,
-                &mut Rng::new(1),
-                true,
-            )
-            .is_some()
-        })
-        .collect();
-    out.sort_by_key(|&i| std::cmp::Reverse(recipes[i].ingredients.len()));
-    out
+    let recipe_at = |i: usize| &recipes[i];
+    RecipeTrie::new(recipes.len(), recipe_at).matching(recipe_at, slots, tanks, cx)
 }
 
 /// A mechanical mixer's block entity (`MechanicalMixerBlockEntity`): the basin operator it is,
@@ -958,9 +984,10 @@ mod tests {
         assert!(run(&mut slots, &mut tanks, &twice, Heat::None, false));
         assert_eq!(tanks.output[0], None);
         assert_eq!(tanks.input[0], Some((Fluid::Water, 400)));
-        // Both counted on the one tank: the simulated pass passes, the real one fails part way.
+        // Both counted on the one tank: neither pass can take 1200 from 1000, so nothing is
+        // consumed.
         tanks.input[0] = Some((Fluid::Water, 1000));
-        assert!(run(
+        assert!(!run(
             &mut slots.clone(),
             &mut tanks.clone(),
             &twice,
@@ -968,8 +995,8 @@ mod tests {
             true
         ));
         assert!(!run(&mut slots, &mut tanks, &twice, Heat::None, false));
-        assert_eq!(slots[0], None);
-        assert_eq!(tanks.input[0], Some((Fluid::Water, 400)));
+        assert_eq!(slots[0], Some(("minecraft:sugar".into(), 1)));
+        assert_eq!(tanks.input[0], Some((Fluid::Water, 1000)));
     }
 
     #[test]
@@ -1534,5 +1561,27 @@ mod admits_tests {
         ] {
             assert_eq!(Heat::from_name(crate::burner::heat_name(heat)), Some(heat));
         }
+    }
+
+    #[test]
+    fn empty_basin_detects_items_and_fluids_across_inputs_and_outputs() {
+        let empty = vec![None; SLOTS];
+        assert!(is_empty(&empty, &Tanks::default()));
+
+        let mut with_output = empty.clone();
+        with_output[OUTPUTS.start] = Some(("minecraft:iron_ingot".into(), 1));
+        assert!(!is_empty(&with_output, &Tanks::default()));
+
+        let with_input_fluid = Tanks {
+            input: [Some((Fluid::Water, 1)), None],
+            output: [None, None],
+        };
+        assert!(!is_empty(&empty, &with_input_fluid));
+
+        let with_output_fluid = Tanks {
+            input: [None, None],
+            output: [None, Some((Fluid::Lava, 1))],
+        };
+        assert!(!is_empty(&empty, &with_output_fluid));
     }
 }
