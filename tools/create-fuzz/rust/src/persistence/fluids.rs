@@ -320,7 +320,8 @@ pub fn load(w: &mut CreateWorld, pos: Pos, block: create_engine::Block, tag: &Co
             pos,
             spout::Spout {
                 fluid: fluid_tank_of(c),
-                processing: int(c, "ProcessingTicks"),
+                processing: int(c, "ProcessingTicks").max(-1),
+                ..Default::default()
             },
         );
     }

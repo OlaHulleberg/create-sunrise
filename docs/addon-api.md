@@ -680,7 +680,20 @@ which only accepts compacting and square crafting recipes over a basin.
 
 ---
 
-## 11. What comes next
+## 11. Spouting targets (`create::api::spouting`)
+
+For a block or block entity two below a `create:spout` that takes the spout's fluid
+(`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
+`register_block(id, Behaviour::new(fill))` or `register_block_entity(id, ...)` from
+`Hooks::register` on both sides.
+
+See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
+`simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with
+`simulate = false` to commit and drain the answered amount capped to what is in the tank.
+
+---
+
+## 12. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported

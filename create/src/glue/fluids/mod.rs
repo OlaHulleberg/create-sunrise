@@ -63,6 +63,7 @@ mod reach;
 pub(crate) mod rims;
 mod saved;
 mod spouted;
+pub(crate) mod spouting;
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
