@@ -171,11 +171,13 @@ pub(super) fn hose_of(c: &Compound) -> (f32, Tank) {
     (float(c, "Offset").max(0.0), tank)
 }
 
-/// What `SpoutBlockEntity.write` saved: its fluid and `ProcessingTicks`.
+/// What `SpoutBlockEntity.write` saved: its fluid and `ProcessingTicks` (`int` returns `0` when
+/// the key is absent; present values below `-1` clamp to `-1`, idle).
 fn spout_of(c: &Compound) -> create_engine::spout::Spout {
     create_engine::spout::Spout {
         fluid: fluid_tank_of(c),
-        processing: processing_ticks(c),
+        processing: int(c, "ProcessingTicks").max(-1),
+        custom_process: None,
     }
 }
 
@@ -480,8 +482,8 @@ mod tests {
                 ("ProcessingTicks".into(), Tag::Int(ticks)),
             ]))
         };
-        assert_eq!(spout(i32::MIN, 1).processing, 0);
-        assert_eq!(spout(-1, 1).processing, 0);
+        assert_eq!(spout(i32::MIN, 1).processing, -1);
+        assert_eq!(spout(-1, 1).processing, -1, "idle stays the sentinel");
         assert_eq!(spout(20, 1).processing, 20);
         assert_eq!(spout(0, i32::MIN).fluid.map(|f| f.1), Some(0));
         assert_eq!(spout(0, 250).fluid.map(|f| f.1), Some(250));

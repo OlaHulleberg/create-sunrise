@@ -15,6 +15,7 @@ pub mod goggles;
 pub mod kinetics;
 pub mod links;
 pub mod processing;
+pub mod spouting;
 pub mod trains;
 
 /// The version of this API.

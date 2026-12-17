@@ -64,6 +64,105 @@ The cart rows were played on that build; nothing in it concerns carts.
 Who gets off a moving cart ends up to 1.2 blocks behind the seat (before: 0.8 ahead), as the game carries them only once they have landed.
 Not tried: several players, a portal, a real network, landing on the ground right beside a train (a test covers it).
 
+## Basin recipes: the most ingredients, one roll, and a shared index (branch `fix/basin-recipes`, #1090 and #1093), in game on Dev `814d486`
+
+Java's press over a basin sorts compacting and 2x2/3x3 square crafting together by item-ingredient
+count; here the compacting recipe won even when a square one had more (`press_on_basin` kept its
+index after the crafted recipe had been chosen). A square recipe with strictly more ingredients
+now wins; on a tie the compacting one is kept, as Java's stable sort leaves ties to the trie walk.
+A basin recipe's chances are rolled once: the pass that is written is the pass `acceptOutputs`
+checks, so a real result with no taker leaves the basin untouched while an empty roll uses up the
+ingredients, as in Java. `matching_recipes` keys its index by the sorted, deduplicated recipe
+types, so another order or a repeated type reuses it, and a recipe in more than one book is still
+listed under the first type asked for.
+
+Create's own compacting recipes and the square recipes that can compete with them:
+
+| Compacting recipe | Item ingredients | Shares an item with a 2x2/3x3 recipe | Before | Java / after |
+|---|---|---|---|---|
+| `create:compacting/granite_from_flint` | 3 (2 flint, red sand) | `minecraft:red_sand` with 2x2 `minecraft:red_sandstone` (4) | granite first | red sandstone first |
+| `andesite_from_flint`, `diorite_from_flint` | 3 | none | andesite/diorite | the same |
+| `blaze_cake` | 3 | none | blaze cake base | the same |
+| `chocolate`, `honey` | 0 (fluids) | none | chocolate bar/honey block | the same |
+| `ice` | 9 | none (no 3x3 snow-block recipe) | ice | the same |
+
+The three-ingredient and fluid-only recipes can still lose to a square recipe of *another* item
+that happens to sit in the basin (nine iron beside two flint and a gravel, say); Java loses there
+too. Only granite changes with Create's own data.
+
+Played by a survival player feeding the first scenes by hand and taking the results, in single
+player and on a dedicated server with one joined client, before (main `adf49234`) and after:
+
+| Scene | Before | After |
+|---|---|---|
+| Nine copper ingots and a data pack's one-ingot `create:compacting` recipe | 9 lapis, then a lapis block | one copper block |
+| Nine iron ingots and a stick with a two-ingredient compacting recipe | a diamond and two iron trapdoors | one iron block (the stick stays) |
+| Granite: 2 flint, 1 red sand, 5 red sand, 100 mB lava, 32 rpm | granite first, red sandstone second | red sandstone first, granite second |
+| The same with 1 red sand | granite | granite |
+| Ice, blaze cake, chocolate, honey, andesite, diorite | as Create | as Create |
+| 25 s, press at 256 rpm spouting sideways onto a free 16 rpm belt | 7 of 32 batches, 1 in the spout, 1 on the belt | 7 of 32, 1 in the spout, 1 on the belt |
+| 25 s, mixer at 256 rpm to the same kind of belt | 8 of 32 batches, 2 in the spout, 1 on the belt | 8 of 32, 2 in the spout, 1 on the belt |
+| 0.27 chance, sideways spout with an upward funnel and no inventory, 25 s, four basins | each held a ghast tear in its spout; 2 to 7 ingredient pairs used | no spout result; every pair used up by empty rolls |
+| The same chance into a depot | results arrived | results arrived |
+| `/reload` in a press and a mixer cycle | 17 of 64 and 10 of 32 made, cycles went on | the same |
+
+The batches in the 25 s scenes use a one-ingredient compacting recipe of `minecraft:ink_sac`,
+which has no square recipe, so the square-crafting change does not alter them.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1057 + 3 glue) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1730 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (74) |
+
+The press-selection test fails without the crafted recipe replacing the compacting index; the
+two chance tests fail with the old fixed-seed look; the index test fails without the sorted key.
+Not tried: a refused block write in the middle of a basin apply (a slot write is covered by a
+test), item components on basin slots, or another dimension.
+
+## Addon API: spout targets for addons (branch `addon-api-spouting`)
+
+`create::api::spouting` lets another mod's block or block entity two blocks below a `create:spout`
+take its fluid (`com.simibubi.create.content.fluids.spout.BlockSpoutingBehaviour`). `register_block`
+and `register_block_entity` register a single callback (`Behaviour::new(fill)` with
+`fn(&mut dyn ServerHost, &Fill, bool) -> u32`) from `Hooks::register` on both sides: an idle spout
+asks `fill` with `simulate = true` (any answer above `0` starts a cycle; while it answers
+`0` it is asked every tick, so the simulate path must be cheap and change nothing), and 15 ticks
+after the start asks `fill` again with `simulate = false` and the fluid then in the tank, draining
+the answered amount capped to what is in the tank. A non-zero drain updates the spout's comparator;
+a `0` answer drains nothing and leaves the comparator unchanged. Registration refuses malformed ids,
+`create:` ids (`minecraft:` is allowed) and aliases (`acts_as`, since an aliased depot or belt would
+have two paths driving one spout); other addon roles (kinetic parts/forwarders, belt processing,
+Redstone Link participants) are allowed in either order. See `docs/addon-spouting.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BlockSpoutingBehaviour`: spouting targets registered by block and block entity type (cauldrons, farmland, mud; buckets and bottles are the item path `FillingBySpout`/`GenericItemFilling`), block looked up before its block entity, second registration for the same id refused | `register_block`/`register_block_entity` replace an earlier registration for that id (documented contrast); the spout asks the block's registration first, then the block entity type's; malformed ids, `create:` and `acts_as` aliases are refused while `minecraft:` and other addon roles are allowed |
+| `SpoutBlock`, `SpoutBlockEntity` cycle: `fillBlock(..., true) > 0` starts the cycle, `fillBlock(..., false)` runs 15 ticks later at `processingTicks == 5` and drains the returned amount capped to the tank | `Spout::offer_block` starts on `simulate = true` returning `> 0` (`custom_process`), and commits 15 ticks later at `processing == 5` draining `amount.min(available)`; `on_belt` holds items during a cycle as Java does; a spout saved mid-cycle drops the callback but keeps `ProcessingTicks` (`-1` idle preserved) |
+| Spout callback result and comparator | A non-zero drain updates the spout comparator (`analog_touched`); a `0` answer drains nothing and leaves the comparator unchanged |
+| Callback lifetime | `custom_process` lives in the spout's block entity, is not saved, and clears on commit or when the cycle passes tick 5; save/load or chunk unload drops the callback like Java; a moved spout starts idle |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1062 tests; 4 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1731 + 1) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+Tests cover callback construction and id/namespace validation (`create:` refused, `minecraft:`
+accepted), block-before-block-entity lookup and replacement, block-entity fallback, zero-answer
+retry every tick, mid-cycle registration change guarding against stale commits, draining capped to
+what is in the tank plus partial fills, `EntityTurn::Spout` dispatch through `belt::tick_transport`,
+alias refusal with other addon roles allowed in either order, and an engine cycle that commits once
+15 ticks after start, caps to the tank, holds belt items while active, and never resumes a saved
+callback.
+
+In game on Dev `814d486`, in single player with the `spouting` probe: `register_block("spoutprobe:mould", Behaviour::new(fill))` and `register_block("minecraft:cauldron", ...)` succeeded while `register_block("create:spout", ...)` returned `ReservedNamespace` and `register_block("Bad Id", ...)` returned `InvalidId`. Two spouts holding 1000 mB of water stood two blocks over `spoutprobe:mould` targets. On the accepting rig, `fill` was asked with `simulate = true` and `simulate = false` each cycle; it answered 250 mB at each call and successive cycles saw `available` 1000, 750, 500 then 250 before stopping empty. The second rig returned 0 on `simulate = true`: by t=300 it had been asked 259 times, was never called with `simulate = false`, and no fluid was drained. Not tried in game: block entity targets (only block registration), target changes/removal mid-cycle, save/load dropping an in-progress callback, or a dedicated server. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: addon basin recipe types and basin processing (branch `addon-api-basin`)
 
 `create::api::basin` lets another mod register its own `BasinRecipe` type from `Hooks::register` on
