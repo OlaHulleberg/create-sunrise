@@ -363,6 +363,7 @@ mod tests {
             create_engine::spout::Spout {
                 fluid: Some((Fluid::Water, 750)),
                 processing: 8,
+                ..Default::default()
             },
         );
         d.drains.insert(

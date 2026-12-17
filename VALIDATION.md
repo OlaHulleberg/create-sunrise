@@ -59,6 +59,49 @@ blocks of addons.
 Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1050), the engine (1731 + 1) and
 `tools/create-data` (74) pass.
 
+## Addon API: spout targets for addons (branch `addon-api-spouting`)
+
+`create::api::spouting` lets another mod's block or block entity two blocks below a `create:spout`
+take its fluid (`com.simibubi.create.content.fluids.spout.BlockSpoutingBehaviour`). `register_block`
+and `register_block_entity` register a single callback (`Behaviour::new(fill)` with
+`fn(&mut dyn ServerHost, &Fill, bool) -> u32`) from `Hooks::register` on both sides: an idle spout
+asks `fill` with `simulate = true` (any answer above `0` starts a cycle; while it answers
+`0` it is asked every tick, so the simulate path must be cheap and change nothing), and 15 ticks
+after the start asks `fill` again with `simulate = false` and the fluid then in the tank, draining
+the answered amount capped to what is in the tank. A non-zero drain updates the spout's comparator;
+a `0` answer drains nothing and leaves the comparator unchanged. Registration refuses malformed ids,
+`create:` ids (`minecraft:` is allowed) and aliases (`acts_as`, since an aliased depot or belt would
+have two paths driving one spout); other addon roles (kinetic parts/forwarders, belt processing,
+Redstone Link participants) are allowed in either order. See `docs/addon-spouting.md`.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BlockSpoutingBehaviour`: spouting targets registered by block and block entity type (cauldrons, farmland, mud; buckets and bottles are the item path `FillingBySpout`/`GenericItemFilling`), block looked up before its block entity, second registration for the same id refused | `register_block`/`register_block_entity` replace an earlier registration for that id (documented contrast); the spout asks the block's registration first, then the block entity type's; malformed ids, `create:` and `acts_as` aliases are refused while `minecraft:` and other addon roles are allowed |
+| `SpoutBlock`, `SpoutBlockEntity` cycle: `fillBlock(..., true) > 0` starts the cycle, `fillBlock(..., false)` runs 15 ticks later at `processingTicks == 5` and drains the returned amount capped to the tank | `Spout::offer_block` starts on `simulate = true` returning `> 0` (`custom_process`), and commits 15 ticks later at `processing == 5` draining `amount.min(available)`; `on_belt` holds items during a cycle as Java does; a spout saved mid-cycle drops the callback but keeps `ProcessingTicks` (`-1` idle preserved) |
+| Spout callback result and comparator | A non-zero drain updates the spout comparator (`analog_touched`); a `0` answer drains nothing and leaves the comparator unchanged |
+| Callback lifetime | `custom_process` lives in the spout's block entity, is not saved, and clears on commit or when the cycle passes tick 5; save/load or chunk unload drops the callback like Java; a moved spout starts idle |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1062 tests; 4 doc tests passed, 1 ignored) |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass (1731 + 1) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets -- -D warnings`, `test --release` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+Tests cover callback construction and id/namespace validation (`create:` refused, `minecraft:`
+accepted), block-before-block-entity lookup and replacement, block-entity fallback, zero-answer
+retry every tick, mid-cycle registration change guarding against stale commits, draining capped to
+what is in the tank plus partial fills, `EntityTurn::Spout` dispatch through `belt::tick_transport`,
+alias refusal with other addon roles allowed in either order, and an engine cycle that commits once
+15 ticks after start, caps to the tank, holds belt items while active, and never resumes a saved
+callback.
+
+In game on Dev `814d486`, in single player with the `spouting` probe: `register_block("spoutprobe:mould", Behaviour::new(fill))` and `register_block("minecraft:cauldron", ...)` succeeded while `register_block("create:spout", ...)` returned `ReservedNamespace` and `register_block("Bad Id", ...)` returned `InvalidId`. Two spouts holding 1000 mB of water stood two blocks over `spoutprobe:mould` targets. On the accepting rig, `fill` was asked with `simulate = true` and `simulate = false` each cycle; it answered 250 mB at each call and successive cycles saw `available` 1000, 750, 500 then 250 before stopping empty. The second rig returned 0 on `simulate = true`: by t=300 it had been asked 259 times, was never called with `simulate = false`, and no fluid was drained. Not tried in game: block entity targets (only block registration), target changes/removal mid-cycle, save/load dropping an in-progress callback, or a dedicated server. `./run.sh fuzz check` wasn't run.
+
 ## Addon API: addon basin recipe types and basin processing (branch `addon-api-basin`)
 
 `create::api::basin` lets another mod register its own `BasinRecipe` type from `Hooks::register` on
