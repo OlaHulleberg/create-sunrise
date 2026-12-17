@@ -106,6 +106,7 @@ test data, not a fault: a creative motor's sign follows its facing.
 vertical funnel, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up, and the glue test for a
 vertical funnel's data, were each run against the old rule too, and fail there.
 
+
 ## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
 
 A client merges each update tag into its copy, so a key taken away has to be told once as `absent()`. Every kinetic block was
