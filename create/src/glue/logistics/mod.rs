@@ -1275,6 +1275,13 @@ pub(crate) fn item_landed(
                 items::upright(&*lv.host, &id),
             );
             with_world(|w| w.depot_put(dim, spot, Some(held)));
+            // `DepotBehaviour.insert` from above: `DEPOT_PLOP`.
+            crate::glue::processing::play_sounds(
+                lv,
+                spot,
+                crate::platform::SoundSource::Blocks,
+                create_engine::depot::arrival_sound(false),
+            );
         }
         _ => {
             // A belt carries the stack by its name, components and all (a sequenced

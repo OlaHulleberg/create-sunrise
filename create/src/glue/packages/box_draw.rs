@@ -13,8 +13,8 @@ use super::super::states;
 use super::{body, with};
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
-    SoundSource, Tag,
+    BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost,
+    Compound, ItemDisplayContext, SoundPlay, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -67,6 +67,9 @@ thread_local! {
     static UNWRAPPED: RefCell<HashMap<(usize, [i32; 3]), String>> = RefCell::new(HashMap::new());
     /// Client: the animations drawn to their end, by position (their start tick or flag tick).
     static ENDED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
+    /// Client: each packager's animation ticked locally, by position: its tray's start and the
+    /// tick to hear and draw next (`PackagerBlockEntity.animationTicks`).
+    static TICKED: RefCell<HashMap<[i32; 3], (i64, u32)>> = RefCell::new(HashMap::new());
 }
 
 /// The block at `pos` came or went: its clients are told afresh.
@@ -83,6 +86,7 @@ pub(super) fn reset() {
 
 pub(super) fn client_reset() {
     ENDED.with_borrow_mut(HashMap::clear);
+    TICKED.with_borrow_mut(HashMap::clear);
 }
 
 /// The boxes drawn at `positions` (a structure's carried blocks) are no longer drawn.
@@ -327,6 +331,53 @@ impl BlockEntityPart for BoxDraw {
     ) {
         if let Some(mut event) = crate::glue::Submit::of(event) {
             self.submit(host, &mut event);
+        }
+    }
+
+    /// `PackagerBlockEntity.tick`'s client audio: the tray's sound as it starts sliding and
+    /// the hatch's as it shuts, at the ticks the server's animation is at.
+    fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
+        let Some((pos, tray)) = event
+            .subject
+            .with_view(|v| (v.position(), tray_of(v.nbt())))
+        else {
+            return;
+        };
+        let Some(tray) = tray else {
+            return;
+        };
+        let level = event.subject.with_view(|v| v.level());
+        let Some(level) = level else {
+            return;
+        };
+        let host = event.subject.host();
+        let Some(now) = level.game_time(host) else {
+            return;
+        };
+        let told = i64::from(CYCLE) - (now - tray.start);
+        if !(0..=i64::from(CYCLE)).contains(&told) {
+            return;
+        }
+        let ticks = TICKED.with_borrow_mut(|m| {
+            let ticks = match m.get(&pos) {
+                Some((start, ticks)) if *start == tray.start => *ticks,
+                // A tray whose cycle starts again starts it here too, as Java's own counter
+                // does. One first seen part way through starts where the server's is.
+                Some(_) => CYCLE,
+                // Its first data, within the first five ticks of the server's cycle: a tray
+                // that starts now.
+                None if told >= i64::from(CYCLE - 5) => CYCLE,
+                None => told as u32,
+            };
+            m.insert(pos, (tray.start, ticks.saturating_sub(1)));
+            ticks
+        });
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        for (id, volume, pitch) in create_engine::packager::audio(ticks, tray.inward) {
+            let play = SoundPlay::at(id, SoundSource::Blocks, at)
+                .with_volume(volume)
+                .with_pitch(pitch);
+            let _ = host.play_local_sound(&play, 0);
         }
     }
 }

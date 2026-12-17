@@ -259,7 +259,18 @@ impl DepotItems {
         else {
             return Ok(());
         };
-        hold_journaled(host, tx, self.0.dim, self.0.pos, Some(motion))
+        hold_journaled(host, tx, self.0.dim, self.0.pos, Some(motion))?;
+        // `DepotBehaviour.insert` onto an empty depot from its handler, arriving from above:
+        // `DEPOT_PLOP`.
+        if let Some(mut lv) = super::super::server::ServerLevel::new(host, &dimension) {
+            crate::glue::processing::play_sounds(
+                &mut lv,
+                self.0.pos,
+                crate::platform::SoundSource::Blocks,
+                create_engine::depot::arrival_sound(false),
+            );
+        }
+        Ok(())
     }
 }
 

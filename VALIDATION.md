@@ -9,6 +9,64 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Machine sounds (branch `fix/machine-sounds`, #885), in game on Dev `814d486`
+
+The port played no sound for its machines: pressing, mixing, spouting, crafting, sawing, the crushing wheels' and
+millstone's grinding, items landing on a depot, funnel flaps, packaging and feeding a blaze burner had no
+`play_sound`/`play_local_sound` call at all (the issue's list, read against the pinned Java). Each now asks for the
+sound Create's Java does, at the right moment of its cycle, with the entry's own volume and pitch times the play's
+(`AllSoundEvents`' wrapped events), once per cycle or per item, from the side Java uses: the server for the press,
+spout, crafter, depot, funnel's flap note and burner; the client, from the block entity's data, for the mixer, saw,
+packager and the `SoundScapes` ambience. Nothing is predicted on the client and sent by the server, so nothing is
+heard twice. The ambience's groups now include crushing wheels and millstones (`Crush`/`Mill` keys in the block
+entity's data tell the client a controller holds something at what speed and a millstone's input is not empty). The
+new synced keys change only when the speed/occupied or the input changes.
+
+Single player, creative, sounds counted from the mod's `CREATE_DEBUG_LOG` lines at each play call (the harness has no
+audio device, so the client's sound engine never starts; its `play_sound` hook does not fire even for `/playsound`).
+Every count is the sounds asked for, per machine, in a 5 to 20 second window; "expected" is Create's Java.
+
+| Machine | Cycles run | Sounds asked for | Expected |
+|---|---|---|---|
+| Press over a depot, 3 iron ingots put on by hand | 3 | 3 × `block.anvil.land` .0625 / .8125 and 3 × `entity.item.break` .25 / .8125; 1 × `block.sand.break` .125 / 1.5 as the hand put the stack down | one clang pair per cycle, at pitch .75 + 64/1024; the slide once |
+| Press over a basin, 9 iron ingots | 2 | 2 × the same clang pair | one per cycle |
+| Press over a wool-sounding block (the belt variant's rule), 1 ingot | 1 | 1 × `block.wool.hit` .75 / 1 and `entity.item.break` .15 / .75 | the bonk pair, once |
+| Saw on oak log, facing up | 1 cut | 1 × `entity.boat.paddle_land` 2.25 / 1.5 | once per cut, volume 3 |
+| Saw on stone | 1 cut | 1 × `ui.stonecutter.take_result` .375 / 1.25 | once per cut, volume 3 |
+| Millstone, 9 wheat at 64 rpm, player 2 blocks away | 9 milled | `block.netherrack.hit` every client tick (241 in 250) and `block.gravel.place` every other (126) at .638 = .85 × .75, volume .062 = the group's × 1.545 | the repeating scape, every tick and every other tick |
+| Funnel extracting from a chest | 1 flap | 1 × `entity.item_frame.rotate_item` .125 / 1.5 and `block.wool.break` .0425 / .75 | the flap pair, once per flap |
+| Item landing on an empty depot | 1 | 1 × `entity.item_frame.add_item` .25 / 1.25 | the plop, once |
+| Packager packing a chest, redstone pulse | 1 animation | 1 × `block.shulker_box.open` .5 / .75 and 1 × `block.iron_trapdoor.close` .25 / .75 | the opening once as the tray starts out, the hatch once at 5 ticks |
+| Egg thrown at a lit blaze burner | 1 | 1 × `entity.generic.eat` .5 / 1 | the munch, and the burner's fuel rose by 80 |
+| Mechanical crafter, one oak log at 64 rpm | 1 craft | 1 × `block.netherite_block.hit` .25 / 2 + `block.wooden_trapdoor.open` .125 / 2 and 1 × `entity.item.break` .125 / .75 | the click and craft at the middle of the crafting countdown |
+| Mechanical mixer, andesite and an iron nugget, 64 rpm | 1 mix | 23 × `block.gilded_blackstone.break` and 23 × `block.netherrack.break` at .094 / .5 | every other tick at the bottom below 65 rpm (46 ticks there) |
+| Mixer's whirlpool | not run (the basin held no fluid) | — | .75 volume, pitch 1.5, once as the processing time is worked out |
+
+A dedicated server with one joined survival client, the same calls counted on the server and on the client:
+
+| Machine | Server sent | Client asked for | Expected |
+|---|---|---|---|
+| Depot landing | 1 × `entity.item_frame.add_item` | 0 | server only |
+| Press over a depot (an item dropped on it started the cycle) | 1 × `block.anvil.land` + `entity.item.break`, 1 × the depot's plop | 0 | server only |
+| Saw on oak | 0 | 1 × `entity.boat.paddle_land` | client only |
+| Mixer | 0 | 23 + 23 mixing events | client only |
+| Blaze burner egg | 1 × `entity.generic.eat` | 0 | server only |
+| Funnel flap | 0 | 1 × `entity.item_frame.rotate_item` + `block.wool.break` | client only |
+
+Not played in game: the spout (a spout is filled by pipes/pumps, and the harness could not fill one by command; its
+sound is covered by the glue test `a_spout_spurts_once_as_a_fill_starts` below, which starts a real fill on a depot
+and reads the id, .75 volume and .9–1.1 pitch) and the crushing wheels (the two creative motors laid either side still
+generated +64 in this build, so the controller never became valid; the same `SoundScapes` repeating code is played by
+the millstone above, and the scape lists and pitch are engine-tested). A press over a real belt was not built: a belt
+chain needs a pulley, so the belt variant was heard over a wool block, which is exactly the Java condition
+(`getSoundType() == SoundType.WOOL`).
+
+`cargo sunrise-mod check`, `cargo fmt`, clippy and the tests pass: the mod 1043 + 3 (1 ignored), the engine 1745 + 1,
+`tools/create-data` 74, with the new engine tests for every id, volume and pitch and for the moments (press at
+`CYCLE / 2` once, mixer at the bottom, saw once per cut, packager at 19/15 and 5/1, crafter at the 1000 crossing, the
+ambience lists), a glue test for the depot slide/plop and one for the spout's start. The new tests fail without their
+change: the sound functions did not exist, and the glue tests find no `[sound]` line without the play.
+
 ## Linked Controller: binding a button, and its other clicks (branch `fix/controller-bind`, #1082), in game on Dev `814d486`
 
 A trace of one click on a link showed the cause, the same in single player and on a server: the client's

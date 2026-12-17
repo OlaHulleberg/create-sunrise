@@ -47,6 +47,62 @@ pub(crate) fn crusher_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if recipes::ready() {
         tick_crusher(lv, pos);
     }
+    tell_heard(lv, pos);
+}
+
+/// A controller's block entity key its clients hear its grinding from: `S`, its crushing
+/// speed, and `O`, whether it holds something (`CrushingWheelControllerBlockEntity.write`).
+pub const HEARD_KEY: &str = "Crush";
+
+/// A controller's told speed bits and whether it holds something.
+type Told = (u32, bool);
+
+thread_local! {
+    /// What each controller's clients were last told, by dimension and controller.
+    static HEARD: RefCell<HashMap<(usize, [i32; 3]), Told>> = RefCell::new(HashMap::new());
+}
+
+/// Forgets the controllers' told state (the world closed).
+pub fn clear_heard() {
+    HEARD.with_borrow_mut(HashMap::clear);
+}
+
+/// Tells the controller at `pos`'s clients its speed and whether it holds something, when they
+/// changed: the background sound of `SoundScapes` needs both.
+fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let dim = lv.dim;
+    let Some((occupied, speed)) = with_world(|w| {
+        w.dims[dim]
+            .crushers
+            .get(&pos)
+            .map(|(c, speed)| (c.occupied(), *speed))
+    })
+    .flatten() else {
+        HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
+        return;
+    };
+    let value = (speed.to_bits(), occupied);
+    if HEARD.with_borrow(|h| h.get(&(dim, pos)).copied()) == Some(value) {
+        return;
+    }
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let data = Compound::from([(
+        HEARD_KEY.into(),
+        Tag::Compound(Compound::from([
+            ("S".into(), Tag::Float(speed.to_bits())),
+            ("O".into(), Tag::Byte(i8::from(occupied))),
+        ])),
+    )]);
+    if entity.merge_data(&mut *lv.host, data).is_ok() {
+        HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
+    }
+}
+
+/// A removed controller's clients stop hearing it.
+pub fn heard_gone(dim: usize, pos: [i32; 3]) {
+    HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
 }
 
 /// `BypassCrushingWheel` in an item's persistent data: the controller that let it out, which
@@ -261,6 +317,9 @@ fn fix_controllers(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     0.0
                 };
                 with_world(|w| w.set_crusher_speed(dim, cpos, crushing));
+                // The controller's clients hear its grinding from its speed: one that stops or
+                // starts is told here, where its turn no longer runs (`running_crushers`).
+                tell_heard(lv, cpos);
             }
         }
     }

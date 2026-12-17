@@ -132,6 +132,35 @@ pub fn clear() {
     RECIPES.with_borrow_mut(|r| *r = None);
 }
 
+/// Installs empty books in a test, so a machine's turn runs without Create's data (thread-local:
+/// one test's install reaches no other).
+#[cfg(test)]
+pub fn install_empty() {
+    let book = || Book::new(Vec::new());
+    RECIPES.with_borrow_mut(|r| {
+        *r = Some(Recipes {
+            milling: book(),
+            pressing: book(),
+            crushing: book(),
+            cutting: book(),
+            mixing: Vec::new(),
+            compacting: Vec::new(),
+            splashing: book(),
+            haunting: book(),
+            smoking: book(),
+            smelting: book(),
+            blasting: book(),
+            deploying: Vec::new(),
+            manual_application: Vec::new(),
+            emptying: Vec::new(),
+            filling: Vec::new(),
+            sequenced: Vec::new(),
+            mechanical_crafting: Vec::new(),
+            polishing: book(),
+        })
+    });
+}
+
 /// Reads every book from the server's recipes in force and replaces the old ones at once.
 /// None at all when Create's milling and pressing recipes are missing (its data isn't there).
 pub fn publish(host: &dyn ReloadContext) {

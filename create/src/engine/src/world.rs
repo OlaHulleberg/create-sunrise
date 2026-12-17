@@ -5696,6 +5696,23 @@ impl CreateWorld {
         true
     }
 
+    /// `BlazeBurnerHandler.thrownEggsGetEatenByBurner`: the egg feeds the lit burner at `pos`
+    /// (`crate::burner::munch`); none when no burner has a block entity there (an empty one).
+    /// The heat it shows now.
+    pub fn feed_burner_egg(&mut self, dim: usize, pos: [i32; 3]) -> Option<crate::fan::Heat> {
+        let d = &mut self.dims[dim];
+        let b = d.burners.get_mut(&pos)?;
+        let before = b.heat();
+        let heat = crate::burner::munch(b);
+        if b.burning() && !d.burning.contains(&pos) {
+            d.burning.push(pos);
+        }
+        if heat != before {
+            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        }
+        Some(heat)
+    }
+
     /// One tick of the burning burners: those whose tick sets their block's heat
     /// (`updateBlockState`), with that heat, for their block to show if it doesn't. A burner
     /// whose fuel ran out leaves the list.

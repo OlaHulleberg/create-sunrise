@@ -1,10 +1,17 @@
 //! Create's spout (`SpoutBlockEntity`, `FillingBySpout`, `GenericItemFilling`): a one-bucket
 //! tank that fills the container held on the depot or belt two below, one per 20-tick cycle.
 
+use crate::sound::{self, Played};
 use crate::tank::{BUCKET, Codes, Fluid, Ingredient};
 
 /// `SmartFluidTankBehaviour.single(this, 1000)`.
 pub const CAPACITY: u32 = BUCKET;
+
+/// `AllSoundEvents.SPOUTING.playOnServer(level, pos, .75, .9 + .2 * random)`: `roll` is the
+/// random, 0 to 1.
+pub fn sound(roll: f32) -> Vec<Played> {
+    sound::entry(&[("create:spout", 1.0, 1.0)], 0.75, 0.9 + 0.2 * roll)
+}
 /// `FILLING_TIME`.
 pub const FILLING_TIME: i32 = 20;
 
@@ -183,6 +190,14 @@ mod tests {
         }
         assert_eq!(stream_radius(10.0), 1.0 / 32.0);
         assert_eq!(stream_radius(12.5), stream_radius(7.5));
+    }
+
+    /// `SPOUTING` at the play's `.75` volume and a pitch of `.9` to `1.1` by the random.
+    #[test]
+    fn a_spout_spurts_with_a_pitch_a_tenth_either_side_of_one() {
+        assert_eq!(sound(0.0), vec![("create:spout", 0.75, 0.9)]);
+        assert!((sound(0.5)[0].2 - 1.0).abs() < 1e-6);
+        assert!((sound(0.999)[0].2 - 1.0998).abs() < 1e-4);
     }
 
     fn step(s: &mut Spout, item: Option<&str>, recipes: &[Filling]) -> Option<String> {

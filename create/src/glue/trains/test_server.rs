@@ -442,6 +442,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds: Vec<String>,
     /// Where each of `sounds` played.
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
+    /// The volume and pitch each of `sounds` played at.
+    pub(in crate::glue) sounds_volume: Vec<(f32, f32)>,
     /// The particles sent to the level: the position of each burst and its count.
     pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
 }
@@ -544,6 +546,7 @@ impl TestServer {
             action_bars: Vec::new(),
             sounds: Vec::new(),
             sounds_at: Vec::new(),
+            sounds_volume: Vec::new(),
             particles: Vec::new(),
         }
     }
@@ -1555,12 +1558,13 @@ impl LevelEffectsBackendMut for TestServer {
         sound: &str,
         at: [f64; 3],
         _: crate::platform::SoundSource,
-        _: f32,
-        _: f32,
+        volume: f32,
+        pitch: f32,
         _: Option<PlayerRef>,
     ) -> bool {
         self.sounds.push(sound.to_owned());
         self.sounds_at.push(at);
+        self.sounds_volume.push((volume, pitch));
         true
     }
 

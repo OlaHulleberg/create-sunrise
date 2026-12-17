@@ -19,8 +19,9 @@ use crate::glue::kept::Kept;
 use crate::glue::kinetics::{self, dir_name};
 use crate::glue::states;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockKey, BlockPart, ClientHost, Compound,
-    ItemDisplayContext, Registrar, Tag,
+    BlockEntityClientTickEvent, BlockEntityDrawContext, BlockEntityPart, BlockKey, BlockPart,
+    BlockSoundTypeIdentity, ClientHost, Compound, Identifier, ItemDisplayContext, Registrar,
+    SoundPlay, SoundSource, Tag,
 };
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
@@ -73,6 +74,9 @@ pub fn register(r: &mut dyn Registrar) {
     kinetics::on_kind(r, |r, kind| {
         if let Err(e) = r.block_entity_part(kind, MachineDraw) {
             crate::create_log!("[create] the machines' drawing part was refused: {e:?}");
+        }
+        if let Err(e) = r.block_entity_part(kind, MachineSound) {
+            crate::create_log!("[create] the machines' sound part was refused: {e:?}");
         }
     });
 }
@@ -362,6 +366,7 @@ pub fn reset() {
     PRESSES.with_borrow_mut(Kept::clear);
     DEPLOYERS.with_borrow_mut(Kept::clear);
     SPINS.with_borrow_mut(HashMap::clear);
+    SAW_APPLIED.with_borrow_mut(HashMap::clear);
 }
 
 fn presses_from_server(data: &[u8]) {
@@ -1162,6 +1167,118 @@ pub(super) fn draw_carried(
         Block::Basin | Block::MechanicalCrafter | Block::MechanicalPress | Block::MechanicalMixer
     ) {
         MachineDraw.submit(host, event);
+    }
+}
+
+thread_local! {
+    /// Each saw's `applied` flag as this client last saw it (whether its cut was heard).
+    static SAW_APPLIED: RefCell<HashMap<[i32; 3], bool>> = RefCell::new(HashMap::new());
+}
+
+/// The machines' sounds the client runs itself (`tickAudio`), from what the server told its
+/// block entities: a running mixer's mixing noises at the bottom, a saw's cut as it applies its
+/// recipe. Played locally, so the server sends nothing for them.
+pub(super) struct MachineSound;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for MachineSound {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for MachineSound {
+    fn block_entity_client_tick(&self, event: &mut BlockEntityClientTickEvent<'_>) {
+        let Some((state, pos, nbt, level)) = event
+            .subject
+            .with_view(|v| (v.state(), v.position(), v.nbt().clone(), v.level()))
+        else {
+            return;
+        };
+        let host = event.subject.host();
+        let Some((block, _)) = crate::glue::client_state(host, state) else {
+            return;
+        };
+        match block {
+            Block::MechanicalMixer => {
+                let Some(Tag::Compound(c)) = nbt.get(&basin_glue::MIXER_KEY.into()) else {
+                    return;
+                };
+                let (Some(Tag::Int(told)), Some(Tag::Long(at))) =
+                    (c.get(&"T".into()), c.get(&"S".into()))
+                else {
+                    return;
+                };
+                let Some(now) = level.game_time(host) else {
+                    return;
+                };
+                let ticks = create_engine::basin::shown_ticks(*told, now - at);
+                let sounds = create_engine::basin::mixing_sound(
+                    ticks,
+                    kinetics::speeds_of(&nbt)[0],
+                    now as u64,
+                );
+                play_at(host, pos, sounds);
+            }
+            Block::MechanicalSaw => {
+                let applied = match nbt.get(&super::saw::SAW_KEY.into()) {
+                    Some(Tag::Compound(c)) => {
+                        matches!(c.get(&"A".into()), Some(Tag::Byte(a)) if *a != 0)
+                    }
+                    _ => {
+                        SAW_APPLIED.with_borrow_mut(|m| m.remove(&pos));
+                        return;
+                    }
+                };
+                let speed = kinetics::speeds_of(&nbt)[0];
+                let seen = SAW_APPLIED.with_borrow_mut(|m| m.insert(pos, applied));
+                if !seen.is_some_and(|seen| create_engine::saw::cut_started(applied, seen, speed)) {
+                    return;
+                }
+                let item = match nbt.get(&super::saw::SAW_KEY.into()) {
+                    Some(Tag::Compound(c)) => match c.get(&"Items".into()) {
+                        Some(Tag::List(items)) => items.first().and_then(|i| match i {
+                            Tag::Compound(i) => match i.get(&"id".into()) {
+                                Some(Tag::String(id)) => Some(id.to_string_lossy()),
+                                _ => None,
+                            },
+                            _ => None,
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let wood = item.is_some_and(|item| wood_item(host, &item));
+                play_at(host, pos, create_engine::saw::cut_sound(wood));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `item`'s block has `SoundType.WOOD` (`SawBlockEntity.tickAudio`); anything else,
+/// no block item too, sounds as stone.
+fn wood_item(host: &dyn ClientHost, item: &str) -> bool {
+    use crate::platform::HostBlockStates as _;
+    let Some(key) = Identifier::parse(item)
+        .ok()
+        .and_then(|id| host.item_key(&id))
+    else {
+        return false;
+    };
+    let identity = (|| {
+        let block = host.item_block(key)?;
+        let state = host.block_state_default(block)?;
+        Some(host.block_states().sound(state)?.identity)
+    })();
+    identity == Some(BlockSoundTypeIdentity::Wood)
+}
+
+/// Plays `sounds` at the centre of `pos` on this client.
+fn play_at(host: &dyn ClientHost, pos: [i32; 3], sounds: Vec<create_engine::sound::Played>) {
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    for (id, volume, pitch) in sounds {
+        let play = SoundPlay::at(id, SoundSource::Blocks, at)
+            .with_volume(volume)
+            .with_pitch(pitch);
+        let _ = host.play_local_sound(&play, 0);
     }
 }
 

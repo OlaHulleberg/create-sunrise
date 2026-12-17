@@ -556,7 +556,8 @@ pub fn handle_insertion(
         let mut item = item.clone();
         let mut rest = 0;
         let empty = depot_is_empty(lv, next);
-        if super::arms::is_ejector(dim, next) {
+        let ejector = super::arms::is_ejector(dim, next);
+        if ejector {
             let left = super::arms::depot_insert(lv, next, &item.item, item.count, held, true);
             if left == item.count || simulate {
                 return Some(left);
@@ -585,6 +586,16 @@ pub fn handle_insertion(
             return None;
         }
         with_world(|w| w.depot_put(dim, next, Some(held)));
+        // `DepotBehaviour.insert`: `DEPOT_SLIDE` from a side, `DEPOT_PLOP` from above. An
+        // ejector's held stack takes it without a sound (its merging branch returns before).
+        if !ejector {
+            super::super::processing::play_sounds(
+                lv,
+                next,
+                crate::platform::SoundSource::Blocks,
+                create_engine::depot::arrival_sound(side.axis() != Axis::Y),
+            );
+        }
         return Some(rest + item.count - put.count);
     }
     // BeltBlockEntity.tryInsertingFromSide on the next belt.
@@ -2072,6 +2083,52 @@ mod tests {
                         let held = items::slot(lv, at, 0).map(|s| s.count());
                         assert_eq!(held, Some(64), "{at:?}");
                     }
+                });
+            },
+        );
+    }
+
+    /// `DepotBehaviour.insert`: a stack arriving from a side slides in (`DEPOT_SLIDE`), one from
+    /// above plops down (`DEPOT_PLOP`), once each.
+    #[test]
+    fn a_stack_landing_on_an_empty_depot_sounds_once() {
+        isolated_assembly(
+            "glue::logistics::belt::tests::a_stack_landing_on_an_empty_depot_sounds_once",
+            || {
+                let extra = [("create:depot", 0)];
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra, |_| {});
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    let depot = [0, 64, 0];
+                    s.container(depot, "create:depot", create_engine::depot::SLOTS);
+                    with_world(|w| w.dims[0].depots.insert(depot, None));
+                    let item = belt::Item::new(DIAMOND, 1, 0, false);
+                    {
+                        let lv = &mut s.level();
+                        assert_eq!(
+                            handle_insertion(lv, depot, Dir::East, &item, true, false),
+                            Some(0)
+                        );
+                    }
+                    assert_eq!(s.sounds, ["minecraft:block.sand.break"]);
+                    assert_eq!(s.sounds_volume, [(0.125, 1.5)]);
+
+                    {
+                        let lv = &mut s.level();
+                        assert!(items::set_slot(lv, depot, 0, None));
+                    }
+                    with_world(|w| w.depot_put(0, depot, None));
+                    s.sounds.clear();
+                    s.sounds_volume.clear();
+                    {
+                        let lv = &mut s.level();
+                        assert_eq!(
+                            handle_insertion(lv, depot, Dir::Down, &item, true, false),
+                            Some(0)
+                        );
+                    }
+                    assert_eq!(s.sounds, ["minecraft:entity.item_frame.add_item"]);
+                    assert_eq!(s.sounds_volume, [(0.25, 1.25)]);
                 });
             },
         );

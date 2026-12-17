@@ -69,9 +69,10 @@ pub use press::transitional_of;
 // The press's depot callbacks and its own turn, and the mixer's, in logistics' transport walk.
 pub(crate) use basin::mixer_turn;
 pub(crate) use crafter::crafter_turn;
-pub(crate) use crusher::{crusher_turn, fix_pending as fix_crushers};
+pub(crate) use crusher::{HEARD_KEY as CRUSH_HEARD_KEY, crusher_turn, fix_pending as fix_crushers};
 pub(crate) use deployer::{deployer_on_depot, deployer_turn};
 pub(crate) use fan::fan_turn;
+pub(crate) use millstone::HEARD_KEY as MILL_HEARD_KEY;
 pub(crate) use millstone::millstone_turn;
 pub(crate) use press::{depot_turn as press_depot_turn, press_turn};
 pub(crate) use saw::{drill_turn, saw_turn};
@@ -91,9 +92,24 @@ use crate::platform::{
     HostSide, ItemAfterVerticalCollisionEvent, LivingDropsEvent, PlayerRef, Registrar,
     RegistrationContext, RightClickBlockEvent, ServerHost,
 };
-use create_engine::Block;
 use create_engine::kinetics::Dir;
 use create_engine::parts::StateInfo;
+use create_engine::{Block, burner};
+
+/// Plays the sounds the engine asked for at the centre of `pos` (Create's `playOnServer`).
+pub(crate) fn play_sounds(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    source: crate::platform::SoundSource,
+    sounds: Vec<create_engine::sound::Played>,
+) {
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    for (id, volume, pitch) in sounds {
+        let _ = lv
+            .level
+            .play_sound(&mut *lv.host, id, at, source, volume, pitch, None);
+    }
+}
 
 /// `Container.canPlaceItem` of a kinetic block entity's slots: the millstone's handler and the
 /// basin's inventory (`BasinInventory.insertItem`).
@@ -337,6 +353,8 @@ impl Subsystem for Processing {
             crafter::CRAFTER_KEY,
             saw::SAW_KEY,
             spoutput::VISUALIZED_KEY,
+            crusher::HEARD_KEY,
+            millstone::HEARD_KEY,
         ]
     }
 
@@ -377,6 +395,53 @@ impl Subsystem for Processing {
 
     fn world_opened(&self, host: &mut dyn ServerHost) {
         crusher::world_opened(&*host);
+    }
+
+    /// `BlazeBurnerHandler.thrownEggsGetEatenByBurner`: an egg thrown at a lit blaze burner is
+    /// eaten, feeding it 80 ticks of normal fuel (unless it burns special fuel or is creative),
+    /// its block's heat updated and the burner munching.
+    fn projectile_impact(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::ProjectileImpactEvent<'_>,
+    ) -> crate::platform::Flow {
+        if event.kind != "minecraft:egg" || event.cancelled || event.entity.is_some() {
+            return crate::platform::Flow::Continue;
+        }
+        let pos = event.block;
+        let Some(dim) = super::world::level_index(event.dimension) else {
+            return crate::platform::Flow::Continue;
+        };
+        let Some(mut lv) = ServerLevel::new(host, event.dimension) else {
+            return crate::platform::Flow::Continue;
+        };
+        if !lv.info(pos).is_some_and(|(b, _)| b == Block::BlazeBurner) {
+            return crate::platform::Flow::Continue;
+        }
+        let Some(Some(heat)) = with_world(|w| w.feed_burner_egg(dim, pos)) else {
+            return crate::platform::Flow::Continue;
+        };
+        // `updateBlockState`: the block shows the burner's heat.
+        if lv.property(pos, "blaze").as_deref() != Some(burner::heat_name(heat)) {
+            lv.set_property(
+                pos,
+                "blaze",
+                burner::heat_name(heat),
+                super::server::update_all(),
+            );
+        }
+        // `projectile.discard()`.
+        if let Some(egg) = lv.host.entity(event.projectile) {
+            let _ = egg.discard(&mut *lv.host);
+        }
+        play_sounds(
+            &mut lv,
+            pos,
+            crate::platform::SoundSource::Blocks,
+            vec![burner::MUNCH],
+        );
+        event.cancelled = true;
+        crate::platform::Flow::Cancel
     }
 
     fn entity_join_level(
@@ -427,6 +492,8 @@ impl Subsystem for Processing {
         recipes::clear();
         stacks::clear_items();
         crusher::clear();
+        crusher::clear_heard();
+        millstone::clear_heard();
         saw::clear();
         press::clear();
         basin::clear();
@@ -504,6 +571,8 @@ impl Subsystem for Processing {
 
     fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
         basin::mixer_gone(dim, pos);
+        crusher::heard_gone(dim, pos);
+        millstone::heard_gone(dim, pos);
     }
 
     fn tags_updated(&self, cx: &dyn crate::platform::ReloadContext) {

@@ -152,6 +152,13 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
         }
         let dim = self.lv.dim;
         with_world(|w| w.depot_put(dim, self.pos, Some(put)));
+        // `SharedDepotBlockMethods.onUse`: `DEPOT_SLIDE` as a player's stack goes down.
+        crate::glue::processing::play_sounds(
+            self.lv,
+            self.pos,
+            crate::platform::SoundSource::Blocks,
+            create_engine::depot::arrival_sound(true),
+        );
     }
 }
 

@@ -5,6 +5,18 @@
 //! passing it into the inventory behind it, or puts that inventory's items onto the belt.
 
 use crate::kinetics::Dir;
+use crate::sound::Played;
+
+/// `AllSoundEvents.FUNNEL_FLAP`'s events, at their relative volumes and pitches.
+pub const FLAP: [(&str, f32, f32); 2] = [
+    ("minecraft:entity.item_frame.rotate_item", 0.125, 1.5),
+    ("minecraft:block.wool.break", 0.0425, 0.75),
+];
+
+/// `FunnelBlockEntity.flap` on the client that hears it: the flap's sound at volume and pitch 1.
+pub fn flap_sound() -> Vec<Played> {
+    crate::sound::entry(&FLAP, 1.0, 1.0)
+}
 
 /// Whether `block` is a funnel (`AbstractFunnelBlock.isFunnel`).
 pub fn is_funnel(block: crate::Block) -> bool {
@@ -485,5 +497,17 @@ mod tests {
         assert_eq!(segments(1.2, 2.6, true, 4).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(segments(2.7, 1.9, false, 4).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(segments(3.9, 4.0, true, 4).collect::<Vec<_>>(), [3, 4]);
+    }
+
+    /// A flap is an item frame's turn and a little wool, at volume and pitch 1.
+    #[test]
+    fn a_funnel_flap_sounds_like_a_turning_item_frame() {
+        assert_eq!(
+            flap_sound(),
+            vec![
+                ("minecraft:entity.item_frame.rotate_item", 0.125, 1.5),
+                ("minecraft:block.wool.break", 0.0425, 0.75),
+            ]
+        );
     }
 }

@@ -8,8 +8,8 @@ use crate::glue::logistics::{random_angle, upright};
 use crate::glue::net;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{PlayerRef, ServerHost};
-use create_engine::{belt, depot, press, processing, sequenced};
+use crate::platform::{HostBlockStates as _, PlayerRef, ServerHost};
+use create_engine::{Block, belt, depot, press, processing, sequenced};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -29,7 +29,6 @@ pub fn clear() {
 /// Whether a press over `at` (two below it) stands over a belt, depot or ejector
 /// (`TransportedItemStackHandlerBehaviour`) or a basin, which it works on instead of the ground.
 fn over_handler(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
-    use create_engine::Block;
     matches!(
         lv.info([at[0], at[1] - 2, at[2]]).map(|(b, _)| b),
         Some(Block::Belt | Block::Depot | Block::WeightedEjector | Block::Basin)
@@ -93,6 +92,20 @@ fn scan_world(lv: &mut ServerLevel<'_>) {
                 }
             });
         }
+    }
+}
+
+/// Whether the block two below the press at `at` has `SoundType.WOOL`
+/// (`PressingBehaviour.tick`'s belt variant), which a belt is. A host that cannot tell a
+/// state's sound type answers by the belt itself.
+fn over_wool(lv: &ServerLevel<'_>, at: [i32; 3]) -> bool {
+    let below = [at[0], at[1] - 2, at[2]];
+    let Some(state) = lv.block_state(below) else {
+        return false;
+    };
+    match lv.host.block_states().sound(state) {
+        Some(sound) => sound.place.as_str() == "minecraft:block.wool.place",
+        None => lv.info(below).is_some_and(|(b, _)| b == Block::Belt),
     }
 }
 
@@ -255,8 +268,17 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
         super::basin::press_on_basin(lv, at);
     }
     match with_world(|w| w.tick_press(dim, at)).flatten() {
-        Some((Mode::World, Tick::Down)) => press_in_world(lv, at),
-        Some((Mode::Basin, Tick::Down)) => super::basin::compact_in_basin(lv, at),
+        Some((mode, Tick::Down)) => {
+            // `PressingBehaviour.tick`: the clang (or the bonk over a belt) at the head's
+            // lowest point, from the server.
+            let sounds = press::activation(lv.speed(at), over_wool(lv, at));
+            super::play_sounds(lv, at, crate::platform::SoundSource::Blocks, sounds);
+            match mode {
+                Mode::World => press_in_world(lv, at),
+                Mode::Basin => super::basin::compact_in_basin(lv, at),
+                Mode::Belt => {}
+            }
+        }
         Some((_, Tick::Done)) => {
             // `onPressingCompleted`.
             let Some(mut p) = with_world(|w| w.dims[dim].presses.get(&at).copied()).flatten()

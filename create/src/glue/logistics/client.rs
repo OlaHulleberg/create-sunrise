@@ -12,8 +12,9 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, Host, ItemDisplayContext, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDrawContext, BlockEntityPart,
+    BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost, Compound, Host, ItemDisplayContext,
+    SoundPlay, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::arm;
@@ -1260,6 +1261,35 @@ impl BlockPart for LogisticsEntity {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for LogisticsEntity {
+    /// `FunnelBlockEntity.flap` on the client the server told of it: the flap's sound, once for
+    /// each new flap the block entity's data brings (a block first seen is past).
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        let Some((serial, flaps)) = super::flaps::read(event.tag) else {
+            return;
+        };
+        let Some(pos) = event.subject.with_view(|v| v.position()) else {
+            return;
+        };
+        let seen = CLIENT.with_borrow_mut(|c| c.flapped.insert(pos, serial));
+        if seen == Some(serial) || flaps.is_empty() {
+            return;
+        }
+        CLIENT.with_borrow_mut(|c| {
+            for (side, inward) in &flaps {
+                let e = c.flaps.entry((pos, *side)).or_insert((0.0, 0.0));
+                e.1 = if *inward { -1.0 } else { 1.0 };
+            }
+        });
+        let host = event.subject.host();
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        for (id, volume, pitch) in create_engine::funnel::flap_sound() {
+            let play = SoundPlay::at(id, SoundSource::Blocks, at)
+                .with_volume(volume)
+                .with_pitch(pitch);
+            let _ = host.play_local_sound(&play, 0);
+        }
+    }
+
     fn block_entity_submit(
         &self,
         host: &dyn crate::platform::ClientHost,

@@ -123,6 +123,7 @@ pub mod sequencer;
 pub mod server_speed;
 pub mod shapes;
 pub mod soul;
+pub mod sound;
 pub mod spout;
 pub mod states;
 pub mod station_map;

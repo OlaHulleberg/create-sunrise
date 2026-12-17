@@ -64,6 +64,15 @@ pub fn crushing_speed(wheel_speed: f32) -> f32 {
     (wheel_speed / 50.0).abs()
 }
 
+/// `SoundScapes.crushing`: each sound (its event and the entry's first event's relative volume
+/// and pitch), how long after the last it plays again, and whether the group is heard every
+/// `delay` ticks.
+pub const CRUSHING_SCAPE: [(&str, f32, f32, i32); 3] = [
+    ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
+    ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+    ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+];
+
 /// A controller's state: the item entity it holds, else what it took in and made.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Crusher {
@@ -441,6 +450,19 @@ mod tests {
         assert_eq!(
             output([0, 0, 0], Dir::East),
             ([0.5 + f64::from(0.55f32), 0.5, 0.5], [0.25, 0.0, 0.0])
+        );
+    }
+
+    /// `SoundScapes.crushing`: three sounds, the first every tick, the others every other.
+    #[test]
+    fn crushing_wheels_grind_with_three_scape_sounds() {
+        assert_eq!(
+            CRUSHING_SCAPE,
+            [
+                ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
+                ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+                ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+            ]
         );
     }
 }

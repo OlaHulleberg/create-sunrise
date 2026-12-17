@@ -647,6 +647,33 @@ impl Mixer {
     }
 }
 
+/// `AllSoundEvents.MIXING`'s events, at their relative volumes and pitches.
+pub const MIXING: [(&str, f32, f32); 2] = [
+    ("minecraft:block.gilded_blackstone.break", 0.125, 0.5),
+    ("minecraft:block.netherrack.break", 0.125, 0.5),
+];
+
+/// `MechanicalMixerBlockEntity.tickAudio` at the bottom of a cycle: the mixing noises at `.75`
+/// volume and pitch 1 while the head works the bottom, every other tick below 65 RPM
+/// (`AnimationTickHolder.getTicks() % 2 == 0` returns early).
+pub fn mixing_sound(running_ticks: i32, speed: f32, client_tick: u64) -> Vec<super::sound::Played> {
+    if running_ticks != 20 || (speed.abs() < 65.0 && client_tick.is_multiple_of(2)) {
+        return Vec::new();
+    }
+    super::sound::entry(&MIXING, 0.75, 1.0)
+}
+
+/// `MechanicalMixerBlockEntity.tick` as its processing time is worked out at the bottom: the
+/// whirlpool's sound while the basin holds fluid, at `.75` volume and a pitch of `.75` below
+/// 65 RPM or `1.5`.
+pub fn whirlpool_sound(speed: f32) -> super::sound::Played {
+    (
+        "minecraft:block.bubble_column.whirlpool_ambient",
+        0.75,
+        if speed.abs() < 65.0 { 0.75 } else { 1.5 },
+    )
+}
+
 /// The mixer's `runningTicks` a client works out `elapsed` ticks after it was told `told`, as
 /// the client's own `tick` runs it on: down to the bottom (20), where it waits for the server,
 /// then up again to 40.
@@ -706,6 +733,38 @@ mod tests {
         assert_eq!(head_offset(false, 0, 0.0), 7.0 / 16.0);
         assert_eq!(head_offset(true, 20, 0.5), 1.0 + 7.0 / 16.0);
         assert!((head_offset(true, 0, 0.0) - 7.0 / 16.0).abs() < 1e-6);
+    }
+
+    /// `MechanicalMixerBlockEntity.tickAudio`: nothing away from the bottom, the mixing noises
+    /// at the bottom at .75 volume and pitch 1, and every other client tick below 65 RPM.
+    #[test]
+    fn a_mixer_sounds_while_it_works_the_bottom() {
+        assert!(mixing_sound(19, 32.0, 0).is_empty());
+        assert!(mixing_sound(21, 32.0, 0).is_empty());
+        assert_eq!(
+            mixing_sound(20, 100.0, 0),
+            vec![
+                ("minecraft:block.gilded_blackstone.break", 0.09375, 0.5),
+                ("minecraft:block.netherrack.break", 0.09375, 0.5),
+            ]
+        );
+        assert!(mixing_sound(20, 32.0, 0).is_empty(), "slow, even tick");
+        assert_eq!(mixing_sound(20, 32.0, 1).len(), 2, "slow, odd tick");
+        assert!(mixing_sound(20, 64.0, 0).is_empty(), "64 RPM is slow too");
+        assert_eq!(mixing_sound(20, 65.0, 0).len(), 2, "65 RPM is not");
+    }
+
+    /// The whirlpool's pitch halves below 65 RPM.
+    #[test]
+    fn a_basins_whirlpool_sounds_deeper_below_65_rpm() {
+        assert_eq!(whirlpool_sound(32.0).2, 0.75);
+        assert_eq!(whirlpool_sound(-32.0).2, 0.75);
+        assert_eq!(whirlpool_sound(65.0).2, 1.5);
+        assert_eq!(
+            whirlpool_sound(128.0).0,
+            "minecraft:block.bubble_column.whirlpool_ambient"
+        );
+        assert_eq!(whirlpool_sound(128.0).1, 0.75);
     }
 
     #[test]
