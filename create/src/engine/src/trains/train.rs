@@ -55,6 +55,7 @@ pub struct Train {
     pub double_ended: bool,
     pub speed: f64,
     pub nav: Option<Nav>,
+    pub announce: super::Announce,
     pub at_station: Option<Place>,
     pub manual: Option<Manual>,
     /// The share of its top speed a driver may take (`throttle`, set by the HUD's wheel in
@@ -142,6 +143,7 @@ impl Train {
             double_ended: true,
             speed: 0.0,
             nav: None,
+            announce: Default::default(),
             at_station: None,
             manual: None,
             throttle: 1.0,

@@ -9,6 +9,7 @@
 //! is, reserving the sections it is about to enter) and stops with its front just past the
 //! station. A schedule sends it from station to station; a player's controls drive it by hand.
 
+mod arrival;
 mod assembly;
 mod carriage;
 mod collision;
@@ -24,11 +25,13 @@ mod railway;
 mod relocate;
 mod saved;
 mod signals;
+mod sounds;
 mod station;
 #[cfg(test)]
 mod test_support;
 mod train;
 
+pub use arrival::*;
 pub use assembly::*;
 pub use carriage::*;
 pub use collision::*;
@@ -42,4 +45,5 @@ pub use observers::*;
 pub use railway::*;
 pub use saved::*;
 pub use signals::*;
+pub use sounds::*;
 pub use train::*;

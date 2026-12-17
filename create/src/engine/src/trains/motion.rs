@@ -85,6 +85,8 @@ pub struct Step {
 pub struct CarPose {
     pub pose: Pose,
     pub range: LocalRange,
+    /// `isStalled`: an actor of its blocks holds the train.
+    pub stalled: bool,
 }
 
 /// A bogey in the level a message is for: its size, its pose there and whether it shows (its
@@ -210,12 +212,12 @@ impl Motion {
     }
 
     /// The message: id, tick, heading, carriage and bogey counts, whether blocks follow (and 2
-    /// more when it has a schedule); each
-    /// carriage's presence byte, then (when present) its pose and the range that shows; each
-    /// bogey's byte (0 not here, 1 small, 2 large, 2 more when hidden), then (when here) its pose;
-    /// then each carriage's first bogey and whether it has a second; then each carriage's block
-    /// count and blocks, and the gaps between the carriages. A message of the id alone clears the
-    /// train. Carriages, bogeys and blocks over the number [`Motion::decode`] takes are left out.
+    /// more when it has a schedule); each carriage's presence byte (2 more when stalled), then
+    /// (when present) its pose and the range that shows; each bogey's byte (0 not here, 1 small,
+    /// 2 large, 2 more when hidden), then (when here) its pose; then each carriage's first bogey
+    /// and whether it has a second; then each carriage's block count and blocks, and the gaps
+    /// between the carriages. A message of the id alone clears the train. Carriages, bogeys and
+    /// blocks over the number [`Motion::decode`] takes are left out.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             12 + (POSE_BYTES + 9) * self.cars.len() + (POSE_BYTES + 1) * self.bogeys.len(),
@@ -232,7 +234,8 @@ impl Motion {
         out.push(self.bogeys.len().min(MAX_CARS) as u8);
         out.push(u8::from(self.blocks.is_some()) + 2 * u8::from(self.scheduled));
         for c in self.cars.iter().take(MAX_CARS) {
-            out.push(u8::from(c.is_some()));
+            let stalled = c.as_ref().is_some_and(|c| c.stalled);
+            out.push(u8::from(c.is_some()) + 2 * u8::from(stalled));
             if let Some(c) = c {
                 put_pose(&mut out, &c.pose);
                 out.extend_from_slice(&c.range.min.to_le_bytes());
@@ -305,9 +308,9 @@ impl Motion {
         let mut k = 12;
         let mut cars = Vec::with_capacity(n_cars);
         for _ in 0..n_cars {
-            let here = *d.get(k)? != 0;
+            let here = *d.get(k)?;
             k += 1;
-            if !here {
+            if here == 0 {
                 cars.push(None);
                 continue;
             }
@@ -321,6 +324,7 @@ impl Motion {
                     min: i(0),
                     max: i(4),
                 },
+                stalled: here & 2 != 0,
             }));
             k += POSE_BYTES + 8;
         }
@@ -449,6 +453,7 @@ impl TrainOnTrack {
                 Some(CarPose {
                     pose: pose(&|t| t.level_pose(g, c, dim, self.heading))?,
                     range: self.train.level_range(c, dim),
+                    stalled: false,
                 })
             })
             .collect();
@@ -560,6 +565,7 @@ mod tests {
         let car = Some(CarPose {
             pose,
             range: LocalRange::WHOLE,
+            stalled: false,
         });
         let bogey = |size| {
             Some(BogeyPose {
@@ -568,11 +574,12 @@ mod tests {
                 shown: size == BogeySize::Small,
             })
         };
+        let held = car.map(|c| CarPose { stalled: true, ..c });
         let motion = Motion {
             id: 9,
             tick: 1200,
             heading: [0, -1],
-            cars: vec![car, None, car],
+            cars: vec![car, None, held],
             bogeys: vec![bogey(BogeySize::Small), None, bogey(BogeySize::Large)],
             shapes: vec![(0, true), (2, false), (2, true)],
             blocks: None,
@@ -656,6 +663,7 @@ mod tests {
         let car = CarPose {
             pose: Pose::default(),
             range: LocalRange::WHOLE,
+            stalled: false,
         };
         Motion {
             id: 9,
@@ -770,6 +778,7 @@ mod tests {
             m.cars[0] = Some(CarPose {
                 pose,
                 range: LocalRange::WHOLE,
+                stalled: false,
             });
             let car = Motion::decode(&m.encode()).is_ok();
             m.cars[0] = None;

@@ -9,6 +9,57 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## The sounds and particles of running trains (branch `fix/train-sounds`, #877), in game on Dev `814d486`
+
+Cause: `CarriageSounds`, `CarriageParticles` and `ArrivalSoundQueue` were never ported, so a train rolled, braked and stopped in
+silence. The first two run on the client now, from the carriages it already places (`trains/sounds.rs`,
+`glue/trains/aloud.rs`); the server sends only whether an actor holds a carriage, a spare bit of a byte it sent before. The
+tune of bells, note blocks and whistles is the server's, as in Create (`trains/arrival.rs`, `glue/trains/arrival.rs`).
+Create plays nothing on departure. A loop starts when it can first be heard and stops when it can't, where Create's
+play silently from the start.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1103 tests (4 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1776 tests (6 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+With each of nine lines of it broken in turn (the 100 blocks, the steam halved at rest, the stalled carriage, a carriage
+gone, the tune's flag in the save, a silent loop's stop, an ended loop's restart, moves sent unasked, the stalled bit), a
+new test fails.
+
+This machine has no audio device, so the game played into a silent one; for the recordings (passing, a portal ride, the pause,
+F3+T) and the frame rates it took sound at the speed it would be heard. A
+build with log lines, not in this change, wrote down every sound and particle asked for, and every tick of every train
+was compared with `CarriageSounds` worked out apart from this code, from the same positions. Played in single player and on
+a dedicated server with a joined client, with a train of three carriages carrying note blocks, bells and whistles. Main was
+played as it starts, runs and stops on the server, and as it passes in single player:
+
+| Scene | Before (main) | After |
+|---|---|---|
+| Start, cruise, brake, stop, near and passing by | nothing: the recording is silent, no particle | rumble, wheels and steam, volume, pitch and place equal to Create's within 1e-6; sparks; the release and its steam once stopped |
+| 110 blocks away | not played | no loop started |
+| A rider in a seat | not played | `create:train3` plays in place of `create:train2` |
+| Two trains; a bend and slopes | not played | each its own loops, never one twice |
+| A drill stopped by iron | not played | the wheels fade while it drills and come back, no release of steam |
+| Through a portal, watched from each side, and riding | not played | the loops end with the level or the train and start on the other side; silence once it stands |
+| Pause (single player), `/tick freeze`, watched and riding | not played | nothing new asked for; silence in the pause; the loops go on after |
+| Resources reloaded (F3+T) as it runs | not played | the two loops the game ended start again |
+| Rejoined while it runs; unloaded and loaded | not played | its loops again, none left over |
+| Arriving, either way round | no sound sent to the client | note blocks 0.5, 0.667, 1 and 2, bell, haunted, peculiar, low and high whistle at Create's pitches, in order from the leading end |
+
+Not one sound was missing of some 2,200 in single player and 2,000 on the server that Create would have played. A client was
+sent 70 kB a second before and after.
+
+Ten trains of two carriages, all running and in view, this build and main at the same time in 18 pairs of 15 s with their
+folders swapped each round: the frame rate was 1.5% above main's in single player (pairs from 5% below to 12% above) and
+1.2% below on the server (7% below to 3% above); a client tick took 4.3 ms against 4.1, and 4.1 against 4.1.
+
+Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
+has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
+
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
 `create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's

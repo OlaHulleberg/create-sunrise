@@ -33,6 +33,11 @@ pub fn forget() {
     LAST.with_borrow_mut(HashMap::clear);
 }
 
+/// Whether an actor of carriage `car` of train `train` holds it in level `dim`.
+pub fn stalled(dim: usize, train: u32, car: usize) -> bool {
+    CARRIED.with_borrow(|m| m.get(&(dim, train, car)).is_some_and(|c| c.stalled))
+}
+
 /// After the trains moved: each loaded carriage's actors tick where it is now; a train whose
 /// carriage an actor stalls stands still on its next tick.
 pub fn tick(lv: &mut ServerLevel<'_>) {
