@@ -3,6 +3,7 @@
   "properties": {
     "hardness": 0.3,
     "explosion_resistance": 0.3,
+    "sounds": "minecraft:redstone_lamp",
     "light": 0,
     "map_color": 42
   },

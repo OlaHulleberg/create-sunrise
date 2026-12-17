@@ -3,7 +3,8 @@
   "properties": {
     "hardness": 2.5,
     "explosion_resistance": 2.5,
-    "push_reaction": "IMMOVEABLE"
+    "push_reaction": "IMMOVEABLE",
+    "sounds": "minecraft:lectern"
   },
   "item": true,
   "shapes": {
