@@ -22,7 +22,7 @@ use std::sync::{OnceLock, RwLock};
 
 /// `CrushingWheelBlock.updateControllers` of the wheels whose controllers must be looked at:
 /// placed or removed since, or whose speed changed (`CrushingWheelBlockEntity.onSpeedChanged`,
-/// `fixControllers`) in a base tick before the next turn.
+/// `fixControllers`) in a base tick before the next turn, or due for their `lazyTick`.
 pub fn fix_pending(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut checks = with_world(|w| {
@@ -298,13 +298,20 @@ fn fix_controllers(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .map(|(_, i)| i.axis);
     for side in Dir::ALL {
         let cpos = super::step(pos, side, 1);
-        let existing = lv
+        let opos = super::step(pos, side, 2);
+        // Create's game loads the other wheel's chunk to look; until it is loaded here, the
+        // controller stays as it is.
+        if wheel.is_some() && !lv.is_loaded(opos) {
+            continue;
+        }
+        let found = lv
             .info(cpos)
-            .is_some_and(|(b, _)| b == Block::CrushingWheelController);
+            .filter(|(b, _)| *b == Block::CrushingWheelController)
+            .and_then(|(_, i)| i.facing);
+        let existing = found.is_some();
         let want = wheel.and_then(|axis| {
             let axis = axis?;
             let speed = lv.speed(pos);
-            let opos = super::step(pos, side, 2);
             let other = lv
                 .info(opos)
                 .filter(|(b, _)| *b == Block::CrushingWheel)
@@ -323,13 +330,18 @@ fn fix_controllers(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 if !existing && !lv.replaceable(cpos) {
                     continue;
                 }
-                let Some(state) = lv.host.block_state_id(&format!(
-                    "create:crushing_wheel_controller[facing={},valid={valid}]",
-                    dir_name(facing)
-                )) else {
-                    continue;
-                };
-                if lv.block_state(cpos) != Some(state) {
+                let stands = found == Some(facing)
+                    && lv
+                        .block_state(cpos)
+                        .zip(VALID_FACINGS.get())
+                        .is_some_and(|(s, valid_ones)| valid_ones.contains_key(&s) == valid);
+                if !stands {
+                    let Some(state) = lv.host.block_state_id(&format!(
+                        "create:crushing_wheel_controller[facing={},valid={valid}]",
+                        dir_name(facing)
+                    )) else {
+                        continue;
+                    };
                     // The engine takes the controller as it is written: `updateSpeed` below
                     // reads its block entity, which Create has by now.
                     crate::glue::kinetics::write_now(lv, cpos, |lv| {
@@ -694,7 +706,7 @@ fn crush_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, entity: En
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{AIR, STONE, TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
     use create_engine::world::{CreateWorld, StateTable};
 
@@ -842,6 +854,84 @@ mod tests {
                     );
                     s.release_notices();
                     assert_eq!(s.blocks.get(&C), Some(&s.state(CONTROLLER_VALID)));
+                });
+            },
+        );
+    }
+
+    /// Level ticks until the pair's controller crushes, at most `limit`.
+    fn ticks_until_it_crushes(s: &mut TestServer, limit: usize) -> Option<usize> {
+        use crate::glue::subsystem::Subsystem as _;
+        (1..=limit).find(|_| {
+            s.held_notices = Some(Vec::new());
+            crate::glue::kinetics::Kinetics.level_tick(&mut s.level());
+            crate::glue::logistics::Logistics.level_tick(&mut s.level());
+            crate::glue::kinetics::Solve.level_tick(&mut s.level());
+            s.release_notices();
+            s.blocks.get(&C) == Some(&s.state(CONTROLLER_VALID))
+                && try_with_world(|w| speed_at(w, C)).unwrap()
+                    == Some(crusher::crushing_speed(16.0))
+        })
+    }
+
+    /// `CrushingWheelBlockEntity.lazyTick`: what stood between the wheels is dug out, or a
+    /// command takes their controller. No wheel hears of either.
+    #[test]
+    fn a_pair_gets_its_controller_back_by_itself() {
+        const EAST: &str = "create:creative_motor[facing=east]";
+        const WEST: &str = "create:creative_motor[facing=west]";
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_pair_gets_its_controller_back_by_itself",
+            || {
+                let (mut s, world) = TestServer::with_create(
+                    &[
+                        (WHEEL, 0),
+                        (CONTROLLER, 0),
+                        (CONTROLLER_VALID, 1),
+                        (EAST, 0),
+                        (WEST, 1),
+                    ],
+                    &[],
+                );
+                with_test_world(world, || {
+                    s.place(C, STONE);
+                    for (pos, block) in [
+                        (A, WHEEL),
+                        (B, WHEEL),
+                        ([A[0] - 1, A[1], A[2]], EAST),
+                        ([B[0] + 1, B[1], B[2]], WEST),
+                    ] {
+                        let state = s.state(block);
+                        assert!(s.level().set_state(pos, state, update_all()));
+                    }
+                    assert_eq!(ticks_until_it_crushes(&mut s, 30), None);
+                    assert_eq!(s.blocks.get(&C), Some(&s.state(STONE)));
+                    s.place(C, AIR);
+                    assert!(ticks_until_it_crushes(&mut s, 21).is_some(), "dug out");
+                    let controller = states::id(s.state(CONTROLLER_VALID)).unwrap();
+                    s.place(C, AIR);
+                    with_world(|w| w.apply_block_change(0, C, controller, 0, false));
+                    assert!(ticks_until_it_crushes(&mut s, 21).is_some(), "taken");
+                });
+            },
+        );
+    }
+
+    /// A wheel whose partner's chunk is not loaded leaves the controller alone.
+    #[test]
+    fn a_controller_stays_while_the_other_wheel_s_chunk_is_away() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_controller_stays_while_the_other_wheel_s_chunk_is_away",
+            || {
+                let (mut s, world) = pair();
+                let (wheel, controller, other) = ([10, 64, 14], [10, 64, 15], [10, 64, 16]);
+                s.place(wheel, WHEEL);
+                s.place(controller, CONTROLLER_VALID);
+                with_test_world(world, || {
+                    s.unloaded.insert([other[0] >> 4, other[2] >> 4]);
+                    fix_controllers(&mut s.level(), wheel);
+                    let valid = s.state(CONTROLLER_VALID);
+                    assert_eq!(s.blocks.get(&controller), Some(&valid));
                 });
             },
         );

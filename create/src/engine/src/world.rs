@@ -342,6 +342,9 @@ pub struct Dimension {
     /// the controllers: their state and crushing speed; the turning ones tick. Contents saved with
     /// a column wait for their controller.
     pub crusher_checks: Vec<[i32; 3]>,
+    /// Crushing wheels, which look at their controllers again every 21 ticks
+    /// (`setLazyTickRate(20)`, `lazyTick`).
+    crushing_wheels: HashMap<[i32; 3], crate::block_entity::SmartBlockEntity>,
     pub crushers: HashMap<[i32; 3], (crate::crusher::Crusher, f32)>,
     pub running_crushers: Vec<[i32; 3]>,
     /// The inventories of removed crushing wheel controllers and saws, for their block entities'
@@ -1746,6 +1749,9 @@ impl CreateWorld {
         }
         if block == Block::CrushingWheel {
             d.crusher_checks.push(pos);
+            d.crushing_wheels
+                .entry(pos)
+                .or_insert_with(|| crate::block_entity::SmartBlockEntity::new(20));
         }
         if is_plumbing(block) {
             self.plumbing_placed(dim, pos, block, info);
@@ -2707,6 +2713,7 @@ impl CreateWorld {
         }
         if gone == Block::CrushingWheel {
             d.crusher_checks.push(pos);
+            d.crushing_wheels.remove(&pos);
         }
         if is_fluid_block(gone) {
             d.fluid_transport
@@ -3071,6 +3078,8 @@ impl CreateWorld {
                 d.handles.remove(&pos);
             }
             d.wheels.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.crushing_wheels
+                .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.millstones
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.basins.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
@@ -3367,6 +3376,10 @@ impl CreateWorld {
         {
             d.kinetics.skip_registered_base(pos);
             return false;
+        }
+        // `CrushingWheelBlockEntity.lazyTick`: `fixControllers`, at [`EntityTurn::Wheels`].
+        if d.crushing_wheels.get_mut(&pos).is_some_and(|be| be.tick()) {
+            d.crusher_checks.push(pos);
         }
         let began = d.kinetics.begin_registered_base(pos);
         // `WaterWheelBlockEntity.lazyTick`: once in `initialize`, then every 61 ticks.
@@ -17109,6 +17122,26 @@ mod tests {
         assert_eq!(lazy, [0, 10, 21]);
     }
 
+    /// A crushing wheel looks at its controllers at its first tick, then every 21st.
+    #[test]
+    fn a_crushing_wheel_looks_at_its_controllers_again_every_21_ticks() {
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            [("create:crushing_wheel", [("axis", "x")].into_iter())].into_iter(),
+        ));
+        let at = [0, 8, 0];
+        w.block_changed(0, at, 0, 10);
+        w.dims[0].crusher_checks.clear();
+        let due: Vec<usize> = (1..=42)
+            .filter(|_| {
+                let mut turns = w.block_entity_ticks(0, 0);
+                while turns.next(&mut w).is_some() {}
+                std::mem::take(&mut w.dims[0].crusher_checks) == [at]
+            })
+            .collect();
+        assert_eq!(due, [1, 21, 42]);
+    }
+
     /// A mixer that is running turns every tick, with nothing asked of it; one at rest does not.
     #[test]
     fn a_running_mixer_turns_and_an_idle_one_does_not() {
@@ -17971,6 +18004,11 @@ mod tests {
                 name: "create:water_wheel",
                 props: &[("axis", "x")],
                 kept: |d, p| d.wheels.contains_key(&p),
+            },
+            Case {
+                name: "create:crushing_wheel",
+                props: &[("axis", "x")],
+                kept: |d, p| d.crushing_wheels.contains_key(&p),
             },
             Case {
                 name: "create:brass_tunnel",

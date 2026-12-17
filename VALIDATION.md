@@ -9,6 +9,57 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Crushing wheels: all of a crushed mob's drops, and wheels that look for their controller (branch `fix/crusher-drops`, #1113, #1114), in game on Dev `814d486`
+
+Cause of #1113, logged on main: the controller moves a dying mob out below itself, but the game drops half a block above
+the mob's feet, back inside the controller. The next stack was caught there, had no recipe and was destroyed. The drops
+appear at the feet now, as in Create's game. The controller also takes an entity when the game says it moved into it
+(`entityInside`, as Create does), not when it finds one standing there. Cause of #1114: `lazyTick` was missing. Each
+wheel calls `fixControllers` every 21 ticks now.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1102 tests (3 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1773 tests (3 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+Each of the six new tests was run with its part of the fix taken out, and fails: the drop's place, the hurt time, who is
+noted, the 21-tick turn (twice), the unloaded chunk.
+
+Played in single player (sp) and on a dedicated server with a client (srv), main and the fix. Mobs that left each kind:
+
+| Crushed over open ground | Main sp | Main srv | Fix sp | Fix srv |
+|---|---|---|---|---|
+| 20 cows: leather / beef | 0 / 16 | 0 / 14 | 19 / 20 | 19 / 20 |
+| 20 sheep: mutton / wool | 0 / 18 | 1 / 17 | 20 / 20 | 20 / 20 |
+| 10 chickens: chicken / feather | 9 / 0 | 9 / 0 | 10 / 9 | 10 / 10 |
+| 5 zombies: helmet / chestplate / sword | 5 / 5 / 4 | 4 / 4 / 5 | 5 / 5 / 5 | 5 / 5 / 5 |
+
+Leather and feathers can roll none.
+
+| Check | Main | Fix |
+|---|---|---|
+| Over a hopper, 10 cows, 6 sheep, 2 zombies each mode | mostly one kind a mob, wool crushed to string | all kinds (one cow, beef only) |
+| Over a belt, 60 sheep: mutton / wool | | sp 60 / 59, srv 60 / 60; Create itself 60 / 58 |
+| Cow hit by the player, then crushed, 24 in sp | 24 gave experience, 4 no items | 24 gave experience, all gave items |
+| A player crushed to death | inventory destroyed | the same; not tried in Create |
+| Block between the wheels dug out by hand, motors or wheels first | never starts | starts at once, 16 of 16 crushed |
+| Controller set to air | gone for good | back after 0.6 to 1.6 s (Create 0.2 to 1.1 s) |
+| Pair across a chunk border holding 64, left and come back to | crushes | 64 crushed, both modes |
+| 4 stacks of 16 dropped at once, or one each half second, 3 runs each | taken one after another | the same as main, run for run |
+| Items thrown into a pair, all six directions | crushed | crushed, as in Create |
+| Items summoned at rest inside a pair | always taken | mostly left lying, as in Create; a south-facing pair took them 6 of 6 times (Create 0 of 3) |
+| 200 idle wheels, srv, tick threads' CPU, medians of two runs (no wheels: 4.1 to 4.4 ms) | at rest 4.0, 3.4; turning 4.7, 3.4 ms a tick | at rest 3.2, 4.1; turning 4.0, 4.3 |
+
+The idle cost is below what this shared machine can show. Wheels broken and put back by hand, and a player walking in,
+work as before. "Create" is Create's own jar on a Java server.
+
+Not done: idle wheels in single player. In an earlier batch, one of 8
+cows hit by the player left neither items nor experience, and it did not come back in the 24 above. A controller
+removed by command while it holds items loses them, on main as well; Create drops them.
+
 ## Deployers with Create's items, doors and punches (branch `fix/deployer-uses`, #1084, #904), in game on Dev `814d486`
 
 Cause: the items and blocks looked the user up with `ServerHost::player`, which knows real players only; a deployer acts
