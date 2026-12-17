@@ -85,6 +85,7 @@ impl Subsystem for Trains {
         super::conductor::register(r);
         super::structure_renderer::register(r);
         super::bogey::register(r);
+        super::aloud::register(r);
         states::block_part(r, Block::TrackStation, assembly::Station);
         states::block_part(r, Block::Track, assembly::TrackClick);
         states::block_part(r, Block::TrackObserver, Observer);
@@ -137,6 +138,7 @@ impl Subsystem for Trains {
         super::tracking::forget();
         super::structure_renderer::forget();
         super::actors::forget();
+        super::arrival::forget();
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
         CHANGES.take();
@@ -336,6 +338,7 @@ impl Subsystem for Trains {
         run_trains(lv);
         apply_changes(lv);
         super::actors::tick(lv);
+        super::arrival::tick(lv);
         super::cargo::tick_interfaces(lv);
         if lv.game_time() % 4 == 0 {
             super::doors::tick(lv);
@@ -707,7 +710,12 @@ fn send_trains_to(
             if tracking.is_empty() && !full {
                 continue;
             }
-            let m = t.motion(&r.net, tick, full, dim);
+            let mut m = t.motion(&r.net, tick, full, dim);
+            for (c, car) in m.cars.iter_mut().enumerate() {
+                if let Some(car) = car {
+                    car.stalled = super::actors::stalled(dim, t.id, c);
+                }
+            }
             if to_all {
                 t.sent(tick, &m);
             }

@@ -256,6 +256,7 @@ mod tests {
                 spacing: Vec::new(),
                 double_ended: false,
                 speed: 0.5,
+                announce: Default::default(),
                 nav: to.map(|station| Nav {
                     station,
                     distance: 10.0,

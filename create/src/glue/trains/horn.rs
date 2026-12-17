@@ -112,37 +112,46 @@ fn first_whistle(
     for blocks in cars {
         let mut sorted: Vec<&([i32; 3], u32)> = blocks.iter().collect();
         sorted.sort_by_key(|(o, _)| *o);
-        let parts = |o: [i32; 3]| {
-            let (_, s) = blocks.iter().find(|(p, _)| *p == o)?;
-            super::state_parts(host, super::car_state(*s)?)
-        };
         for (o, s) in sorted {
             let Some(st) = super::car_state(*s) else {
                 continue;
             };
-            if !super::super::states::acts_as(st, create_engine::Block::SteamWhistle) {
-                continue;
+            if super::super::states::acts_as(st, create_engine::Block::SteamWhistle)
+                && let Some(found) = whistle(host, blocks, *o, st)
+            {
+                return Some(found);
             }
-            let Some((_, props)) = super::state_parts(host, st) else {
-                continue;
-            };
-            let size = props
-                .iter()
-                .find(|(k, _)| k == "size")
-                .map(|(_, v)| v.as_str());
-            let pitch = create_engine::whistle::pitch(|h| {
-                let (n, p) = parts([o[0], o[1] + h, o[2]])?;
-                if n != "create:steam_whistle_extension" {
-                    return None;
-                }
-                let shape = p.iter().find(|(k, _)| k == "shape")?.1.clone();
-                create_engine::whistle::Shape::read(&shape)
-            });
-            let small = size == Some("small");
-            return Some((size == Some("large"), if small { 12 } else { 0 } - pitch));
         }
     }
     None
+}
+
+/// The steam whistle `st` at `o` of a carriage of `blocks`: whether it is large, and its pitch.
+pub fn whistle(
+    host: &dyn crate::platform::Host,
+    blocks: &[([i32; 3], u32)],
+    o: [i32; 3],
+    st: crate::platform::BlockState,
+) -> Option<(bool, i32)> {
+    let parts = |o: [i32; 3]| {
+        let (_, s) = blocks.iter().find(|(p, _)| *p == o)?;
+        super::state_parts(host, super::car_state(*s)?)
+    };
+    let (_, props) = super::state_parts(host, st)?;
+    let size = props
+        .iter()
+        .find(|(k, _)| k == "size")
+        .map(|(_, v)| v.as_str());
+    let pitch = create_engine::whistle::pitch(|h| {
+        let (n, p) = parts([o[0], o[1] + h, o[2]])?;
+        if n != "create:steam_whistle_extension" {
+            return None;
+        }
+        let shape = p.iter().find(|(k, _)| k == "shape")?.1.clone();
+        create_engine::whistle::Shape::read(&shape)
+    });
+    let small = size == Some("small");
+    Some((size == Some("large"), if small { 12 } else { 0 } - pitch))
 }
 
 /// `HonkPacket.Clientbound.handle`: a honk starts a train's horn (20 ticks, or 13 while it

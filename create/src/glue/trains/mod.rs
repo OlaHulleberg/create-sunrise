@@ -64,6 +64,8 @@
 //! sync_movement_capture`).
 
 pub mod actors;
+mod aloud;
+mod arrival;
 pub mod assembly;
 pub(in crate::glue) mod bogey;
 mod cargo;

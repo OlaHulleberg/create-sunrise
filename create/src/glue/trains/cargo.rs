@@ -589,6 +589,7 @@ mod tests {
                 double_ended: false,
                 speed: 0.0,
                 nav: None,
+                announce: Default::default(),
                 at_station: None,
                 manual: None,
                 throttle: 1.0,
