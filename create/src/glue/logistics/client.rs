@@ -1484,17 +1484,18 @@ fn scrolled(
 /// A cased segment's casing, its block model drawn by its block entity (`BeltModel`): the brass
 /// casing's model with its sprite swapped for its material's (`belt::casing_draw`: none for
 /// brass, the andesite casing's or an addon's), and the material's cover over a horizontal one a
-/// block stands on. A casing no registration names here (an addon's that is gone) isn't drawn.
+/// block stands on. No casing name, or one no registration names here (an addon's that is gone),
+/// draws the brass casing's model as it is, without a cover (`belt::casing_draw_saved`).
 fn draw_casing(draw: &mut dyn BlockEntityDrawContext, seg: &belt::Segment, nbt: &Compound) {
     let saved = match nbt.get(&super::BELT_CASING.into()) {
         Some(Tag::String(k)) => k.to_string_lossy(),
         _ => "".into(),
     };
-    let belt::SavedCasing::Known(material) = super::casing::saved_on_client(&saved) else {
-        return;
-    };
+    // No casing name or one no registration has (its mod is gone) draws Create's brass casing
+    // model without a cover, as `BeltModel.getQuads` does for `casing=true`.
+    let casing = super::casing::saved_on_client(&saved);
     let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
-    let d = belt::casing_draw(seg, &material, covered);
+    let d = belt::casing_draw_saved(seg, &casing, covered);
     let options = match d.sprite {
         Some(sprite) => crate::platform::TerrainModelOptions::default().with_uv_shift(
             crate::platform::TerrainUvShift::new(

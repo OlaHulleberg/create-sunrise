@@ -1,6 +1,6 @@
 //! Addons' belt casings (`create::api::blocks::register_belt_casing`), beside Create's andesite
 //! and brass: what a segment's saved casing name is, the item that cases a belt, and the covers
-//! the client loads. The rules are the engine's (`belt::saved_casing`, `belt::casing_draw`).
+//! the client loads. The rules are the engine's (`belt::saved_casing`, `belt::casing_draw_saved`).
 
 use create_engine::belt::{self, CasingMaterial, SavedCasing};
 use std::sync::{LazyLock, RwLock};
@@ -91,7 +91,7 @@ pub(crate) fn cover_models() -> Vec<&'static str> {
 }
 
 /// When a world opens: each registered casing whose block or item the game hasn't is not used
-/// (the game's log says why), and its segments keep the name as an unknown casing.
+/// (a warning in the game's log says why), and its segments keep the name as an unknown casing.
 pub(crate) fn world_opened(host: &dyn crate::platform::Host) {
     let mut all = CASINGS.write().unwrap_or_else(|e| e.into_inner());
     for e in all.iter_mut() {
@@ -99,14 +99,16 @@ pub(crate) fn world_opened(host: &dyn crate::platform::Host) {
         let item = super::items::stack_of(host, e.material.item, 1).is_some();
         e.usable = block && item;
         if !block {
-            crate::create_log!(
-                "[create] belt casing `{}`: no such block; belts keep it but can't be cased in it",
+            log::warn!(
+                "create: belt casing block `{}` isn't in this game: belts keep the casing but \
+                 can't be cased in it",
                 e.material.block
             );
         }
         if !item {
-            crate::create_log!(
-                "[create] belt casing `{}`: no item `{}`; belts keep it but can't be cased in it",
+            log::warn!(
+                "create: belt casing `{}` has no item `{}` in this game: belts keep the casing \
+                 but can't be cased in it",
                 e.material.block,
                 e.material.item
             );

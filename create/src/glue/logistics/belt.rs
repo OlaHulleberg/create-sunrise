@@ -2211,12 +2211,7 @@ mod tests {
                 "alloyed:block/belt_cover/bronze_belt_cover_z",
             ),
         };
-        crate::api::blocks::BeltCasing {
-            item,
-            sprite,
-            cover_x,
-            cover_z,
-        }
+        crate::api::blocks::BeltCasing::new(item, sprite, cover_x, cover_z)
     }
 
     /// Registration refuses ids that aren't namespaced, Create's and the game's namespaces for
@@ -2227,65 +2222,61 @@ mod tests {
             "glue::logistics::belt::tests::belt_casing_registrations_are_refused_with_their_reason",
             || {
                 fn register(r: &mut dyn crate::platform::Registrar) {
-                    use crate::api::blocks::{FamilyError, register_belt_casing};
+                    use crate::api::blocks::{BeltCasing, BeltCasingError, register_belt_casing};
                     let steel = alloyed_casing("steel");
                     let id = |id: &str| id.to_owned();
                     for (block, casing, refusal) in [
                         (
                             "steel_casing",
                             steel,
-                            FamilyError::InvalidId {
+                            BeltCasingError::InvalidId {
                                 id: id("steel_casing"),
                             },
                         ),
                         (
                             "Alloyed:steel",
                             steel,
-                            FamilyError::InvalidId {
+                            BeltCasingError::InvalidId {
                                 id: id("Alloyed:steel"),
                             },
                         ),
                         (
                             "create:steel_casing",
                             steel,
-                            FamilyError::ReservedNamespace {
+                            BeltCasingError::ReservedNamespace {
                                 id: id("create:steel_casing"),
                             },
                         ),
                         (
                             "minecraft:steel_casing",
                             steel,
-                            FamilyError::ReservedNamespace {
+                            BeltCasingError::ReservedNamespace {
                                 id: id("minecraft:steel_casing"),
                             },
                         ),
                         (
                             STEEL,
-                            crate::api::blocks::BeltCasing {
-                                item: "create:brass_casing",
-                                ..steel
-                            },
-                            FamilyError::ReservedNamespace {
+                            BeltCasing::new(
+                                "create:brass_casing",
+                                steel.sprite,
+                                steel.cover_x,
+                                steel.cover_z,
+                            ),
+                            BeltCasingError::ReservedNamespace {
                                 id: id("create:brass_casing"),
                             },
                         ),
                         (
                             STEEL,
-                            crate::api::blocks::BeltCasing {
-                                sprite: "steel belt",
-                                ..steel
-                            },
-                            FamilyError::InvalidId {
+                            BeltCasing::new(steel.item, "steel belt", steel.cover_x, steel.cover_z),
+                            BeltCasingError::InvalidId {
                                 id: id("steel belt"),
                             },
                         ),
                         (
                             STEEL,
-                            crate::api::blocks::BeltCasing {
-                                cover_z: "",
-                                ..steel
-                            },
-                            FamilyError::InvalidId { id: id("") },
+                            BeltCasing::new(steel.item, steel.sprite, steel.cover_x, ""),
+                            BeltCasingError::InvalidId { id: id("") },
                         ),
                     ] {
                         assert_eq!(
@@ -2299,23 +2290,23 @@ mod tests {
                     assert_eq!(register_belt_casing(r, STEEL, steel), Ok(()));
                     assert_eq!(
                         register_belt_casing(r, STEEL, alloyed_casing("bronze")),
-                        Err(FamilyError::Duplicate { id: id(STEEL) })
+                        Err(BeltCasingError::Duplicate { id: id(STEEL) })
                     );
                     assert_eq!(
                         register_belt_casing(r, BRONZE, steel),
-                        Err(FamilyError::Duplicate { id: id(STEEL) })
+                        Err(BeltCasingError::Duplicate { id: id(STEEL) })
                     );
                     assert_eq!(
                         register_belt_casing(r, BRONZE, alloyed_casing("bronze")),
                         Ok(())
                     );
                     // A Create cover or sprite may be reused; only the ids are checked.
-                    let reuse = crate::api::blocks::BeltCasing {
-                        item: "other:casing",
-                        sprite: create_engine::belt::CASING_SPRITE,
-                        cover_x: create_engine::belt::COVER_MODELS[2],
-                        cover_z: create_engine::belt::COVER_MODELS[3],
-                    };
+                    let reuse = BeltCasing::new(
+                        "other:casing",
+                        create_engine::belt::CASING_SPRITE,
+                        create_engine::belt::COVER_MODELS[2],
+                        create_engine::belt::COVER_MODELS[3],
+                    );
                     assert_eq!(register_belt_casing(r, "other:casing", reuse), Ok(()));
                     let blocks: Vec<_> = super::super::casing::usable()
                         .iter()
@@ -2344,16 +2335,12 @@ mod tests {
                     register_belt_casing(r, STEEL, alloyed_casing("steel")).unwrap();
                     register_belt_casing(r, BRONZE, alloyed_casing("bronze")).unwrap();
                     // A casing whose mod declares neither its block nor its item here.
-                    let gone = crate::api::blocks::BeltCasing {
-                        item: "gone:casing",
-                        ..alloyed_casing("steel")
-                    };
-                    let gone = crate::api::blocks::BeltCasing {
-                        sprite: "gone:block/casing",
-                        cover_x: "gone:block/cover_x",
-                        cover_z: "gone:block/cover_z",
-                        ..gone
-                    };
+                    let gone = crate::api::blocks::BeltCasing::new(
+                        "gone:casing",
+                        "gone:block/casing",
+                        "gone:block/cover_x",
+                        "gone:block/cover_z",
+                    );
                     register_belt_casing(r, "gone:casing", gone).unwrap();
                 }
                 let props: crate::glue::states::tests::Props = &[
@@ -2513,12 +2500,13 @@ mod tests {
     }
 
     /// A belt saved with a casing no registration names (its mod is gone) keeps the id: it is
-    /// neither brass nor drawn, a block above leaves it, and the wrench or another casing replace
-    /// it, without particles of a block the game hasn't.
+    /// read as no other casing, a client draws Create's brass casing model for it without a
+    /// cover (as for a cased belt with no casing name), a block above leaves it, and the wrench
+    /// or another casing replace it, without particles of a block the game hasn't.
     #[test]
-    fn an_unknown_saved_casing_is_kept_and_not_taken_for_brass() {
+    fn an_unknown_saved_casing_is_kept_and_drawn_as_brass_without_a_cover() {
         isolated_assembly(
-            "glue::logistics::belt::tests::an_unknown_saved_casing_is_kept_and_not_taken_for_brass",
+            "glue::logistics::belt::tests::an_unknown_saved_casing_is_kept_and_drawn_as_brass_without_a_cover",
             || {
                 fn register(r: &mut dyn crate::platform::Registrar) {
                     r.block_key(STEEL);
@@ -2564,6 +2552,25 @@ mod tests {
                     ] {
                         assert_eq!(read, belt::SavedCasing::Unknown("gone:casing"));
                     }
+                    // Drawn as `BeltModel` draws an unknown or missing casing: the brass model
+                    // as it is, no sprite swapped and no cover even where a block stands on it.
+                    let seg = belt::Segment {
+                        facing: Dir::East,
+                        slope: belt::Slope::Horizontal,
+                        part: belt::Part::Middle,
+                    };
+                    let brass = belt::casing_draw(&seg, &belt::BRASS_CASING, false);
+                    for name in ["gone:casing", ""] {
+                        let read = super::super::casing::saved_on_client(name);
+                        let d = belt::casing_draw_saved(&seg, &read, true);
+                        assert_eq!(d, brass, "{name:?}");
+                        assert_eq!((d.sprite, d.cover), (None, None), "{name:?}");
+                    }
+                    // A registered casing is still drawn in its own sprite and cover.
+                    let steel = super::super::casing::saved_on_client(STEEL);
+                    let d = belt::casing_draw_saved(&seg, &steel, true);
+                    assert_eq!(d.sprite, Some("alloyed:block/steel_belt_casing"));
+                    assert_eq!(d.cover, Some("alloyed:block/belt_cover/steel_belt_cover_x"));
                     update_cover(&mut s.level(), a);
                     assert_eq!(saved(&mut s, a), "gone:casing");
 

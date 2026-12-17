@@ -904,8 +904,9 @@ pub enum SavedCasing<'a> {
     None,
     /// A casing this game knows.
     Known(CasingMaterial),
-    /// A name no casing of this game has, kept as it is: an addon's that isn't here now. It is
-    /// not drawn, and isn't taken for any other casing.
+    /// A name no casing of this game has, kept as it is: an addon's that isn't here now. It
+    /// isn't taken for any other casing, and is drawn as Create's brass casing model without a
+    /// cover ([`casing_draw_saved`]).
     Unknown(&'a str),
 }
 
@@ -987,6 +988,17 @@ pub fn casing_draw(seg: &Segment, m: &CasingMaterial, covered: bool) -> CasingDr
         model: casing_model(seg),
         sprite: (m.sprite != CASING_SPRITE).then_some(m.sprite),
         cover,
+    }
+}
+
+/// `BeltModel.getQuads` for a cased segment `seg` whose saved casing is `saved`, `covered` while
+/// a block stands on it: a known casing draws as [`casing_draw`]; no casing name and an unknown
+/// one draw Create's brass casing model as it is, with no sprite swapped and no cover, as Java
+/// draws a `casing=true` belt whose casing is `NONE` or unreadable.
+pub fn casing_draw_saved(seg: &Segment, saved: &SavedCasing<'_>, covered: bool) -> CasingDraw {
+    match saved {
+        SavedCasing::Known(m) => casing_draw(seg, m, covered),
+        SavedCasing::None | SavedCasing::Unknown(_) => casing_draw(seg, &BRASS_CASING, false),
     }
 }
 
@@ -4068,7 +4080,8 @@ mod casing_tests {
         }
     }
 
-    /// An id no registered casing has stays as it is, and is neither brass nor andesite.
+    /// An id no registered casing has stays as it is, and isn't read as brass, andesite or any
+    /// other casing (it is only drawn with the brass model: `casing_draw_saved`).
     #[test]
     fn an_unknown_casing_id_is_kept_and_is_no_other_casing() {
         for saved in ["alloyed:steel_casing", "gone:casing", "copper"] {
@@ -4155,5 +4168,39 @@ mod casing_tests {
             .flat_map(|m| [flat_x, flat_z].map(|s| casing_draw(&s, m, true).cover.unwrap()))
             .collect();
         assert_eq!(covers, COVER_MODELS);
+    }
+
+    /// `BeltModel.getQuads` for a `casing=true` segment with no casing name or an unknown one:
+    /// Create's brass casing model as it is, with no sprite swapped and no cover even where a
+    /// block stands on it; a known casing still draws its own sprite and cover.
+    #[test]
+    fn no_or_unknown_saved_casing_draws_brass_without_a_cover() {
+        for seg in every_segment() {
+            for covered in [false, true] {
+                for saved in [SavedCasing::None, SavedCasing::Unknown("gone:casing")] {
+                    let d = casing_draw_saved(&seg, &saved, covered);
+                    assert_eq!(d.model, casing_model(&seg), "{seg:?} {saved:?}");
+                    assert_eq!(d.sprite, None, "{seg:?} {saved:?}");
+                    assert_eq!(d.cover, None, "{seg:?} {saved:?} {covered}");
+                    assert_eq!(d, casing_draw(&seg, &BRASS_CASING, false));
+                }
+                for m in [ANDESITE_CASING, BRASS_CASING, STEEL, BRONZE] {
+                    assert_eq!(
+                        casing_draw_saved(&seg, &SavedCasing::Known(m), covered),
+                        casing_draw(&seg, &m, covered),
+                        "{seg:?} {m:?} {covered}"
+                    );
+                }
+            }
+        }
+        // A known addon casing over a covered horizontal segment keeps its sprite and cover.
+        let flat = Segment {
+            facing: Dir::East,
+            slope: Slope::Horizontal,
+            part: Part::Middle,
+        };
+        let d = casing_draw_saved(&flat, &SavedCasing::Known(STEEL), true);
+        assert_eq!(d.sprite, Some(STEEL.sprite));
+        assert_eq!(d.cover, Some(STEEL.cover_x));
     }
 }
