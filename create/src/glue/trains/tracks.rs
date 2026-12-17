@@ -2288,20 +2288,14 @@ impl BlockEntityPart for TrackEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let nbt = event.entity.nbt();
-        let mut out = Compound::new();
-        for key in [
+        let keys = [
             CURVES,
             LIGHT,
             SIGNAL_STATE,
             super::station_draw::KEY,
             super::station_draw::MARK,
-        ] {
-            if let Some(v) = nbt.get(&key.into()) {
-                out.insert(key.into(), v.clone());
-            }
-        }
-        (!out.is_empty()).then_some(out)
+        ];
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), keys.into_iter())
     }
 
     fn block_entity_render_bounding_box(

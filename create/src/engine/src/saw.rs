@@ -3,6 +3,25 @@
 
 use crate::processing::{Recipe, Rng, roll};
 use crate::sequenced::{Advanced, Assembly, Progress};
+use crate::sound::Played;
+
+/// `AllSoundEvents.SAW_ACTIVATE_WOOD`'s event, at the play's volume 3 and pitch 1.
+pub const ACTIVATE_WOOD: (&str, f32, f32) = ("minecraft:entity.boat.paddle_land", 0.75 * 3.0, 1.5);
+/// `AllSoundEvents.SAW_ACTIVATE_STONE`'s event.
+pub const ACTIVATE_STONE: (&str, f32, f32) =
+    ("minecraft:ui.stonecutter.take_result", 0.125 * 3.0, 1.25);
+
+/// `SawBlockEntity.tickAudio`: the item it cut, once (`playEvent`), at volume 3; wood when its
+/// block's sound type is `SoundType.WOOD`, stone otherwise.
+pub fn cut_sound(wood: bool) -> Vec<Played> {
+    vec![if wood { ACTIVATE_WOOD } else { ACTIVATE_STONE }]
+}
+
+/// Whether a client plays a saw's cut now: the saw applied its recipe since the client last
+/// looked (`playEvent` set), and it is not standing still.
+pub fn cut_started(applied: bool, seen_applied: bool, speed: f32) -> bool {
+    applied && !seen_applied && speed != 0.0
+}
 
 /// The saw's inventory (`ProcessingInventory`): the input, then up to 9 results.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +33,8 @@ pub struct Saw {
     /// The sequenced assembly progress its items carry (`SequencedAssembly`), the input's
     /// before its step, the results' after.
     pub progress: Option<Progress>,
+    /// `playEvent`: the item of the cut made this tick, for its sound.
+    pub cut: Option<String>,
 }
 
 impl Default for Saw {
@@ -24,6 +45,7 @@ impl Default for Saw {
             applied: false,
             index: 0,
             progress: None,
+            cut: None,
         }
     }
 }
@@ -76,6 +98,7 @@ impl Saw {
 
     /// `tick` at `speed` rpm.
     pub fn tick(&mut self, speed: f32) -> Step {
+        self.cut = None;
         if speed == 0.0 {
             return Step::Wait;
         }
@@ -90,6 +113,7 @@ impl Saw {
         if self.remaining < 5.0 && !self.applied {
             self.applied = true;
             self.remaining = 20.0;
+            self.cut = self.slots.first().map(|s| s.0.clone());
             return Step::Apply;
         }
         if self.remaining > 0.0 {
@@ -196,11 +220,14 @@ mod tests {
         }
         // 32 rpm: 1.33 a tick, 50 → under 5 after 34 ticks.
         assert_eq!(ticks, 33);
+        // `playEvent`: the input, once, whatever it is cut into.
+        assert_eq!(s.cut.as_deref(), Some("minecraft:oak_log"));
         s.apply(Some(&log), |_| 64, &mut Rng::new(1), None);
         assert_eq!(s.slots, vec![("minecraft:stripped_oak_log".to_owned(), 2)]);
         let mut out = 0;
         while s.tick(32.0) != Step::Out {
             out += 1;
+            assert_eq!(s.cut, None);
         }
         assert_eq!(out, 15);
         assert_eq!(movement(false, -8.0), [-1, 0, 0]);
@@ -299,5 +326,23 @@ mod tests {
         saw.apply_assembly(&a, &mut rng);
         assert_eq!(saw.slots, vec![("x:done".to_string(), 2)]);
         assert_eq!(saw.progress, None);
+    }
+
+    /// A cut sounds once, as the saw applies its recipe, at volume 3: the wood event or the
+    /// stone one.
+    #[test]
+    fn a_saw_sounds_once_as_it_cuts_wood_or_stone() {
+        assert_eq!(
+            cut_sound(true),
+            vec![("minecraft:entity.boat.paddle_land", 2.25, 1.5)]
+        );
+        assert_eq!(
+            cut_sound(false),
+            vec![("minecraft:ui.stonecutter.take_result", 0.375, 1.25)]
+        );
+        assert!(cut_started(true, false, 32.0));
+        assert!(!cut_started(true, true, 32.0), "the same cut again");
+        assert!(!cut_started(true, false, 0.0), "a saw that stands still");
+        assert!(!cut_started(false, false, 32.0));
     }
 }

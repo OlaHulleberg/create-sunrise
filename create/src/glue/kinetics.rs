@@ -58,6 +58,9 @@ thread_local! {
     /// Whether the client's world is frozen (`/tick freeze`), read at its tick. Freezing is
     /// server-wide, so every level's parts stand still together.
     static CLIENT_FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The client level's game time at its last tick, and whether that tick moved it.
+    static CLIENT_TIME: std::cell::Cell<(Option<i64>, bool)> =
+        const { std::cell::Cell::new((None, false)) };
     /// The freeze each level's turning parts were last drawn for (`/tick freeze`), by level.
     static FROZEN_SHOWN: std::cell::RefCell<Vec<bool>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1531,6 +1534,22 @@ pub fn set_client_frozen(frozen: bool) {
     CLIENT_FROZEN.set(frozen);
 }
 
+pub fn client_frozen() -> bool {
+    CLIENT_FROZEN.get()
+}
+
+/// The client ticked with its level at `time`: the game still ticks while it is paused or frozen,
+/// the level's block entities do not.
+pub fn set_client_time(time: Option<i64>) {
+    let (last, _) = CLIENT_TIME.get();
+    CLIENT_TIME.set((time, time.is_some() && time != last));
+}
+
+/// Whether the client's block entities tick in this client tick.
+pub fn client_entities_tick() -> bool {
+    CLIENT_TIME.get().1
+}
+
 /// Puts `speeds` (none: stopped, it left the network) in the block entity at `pos`, which
 /// sends them to the clients that see it.
 fn set_speeds(
@@ -1649,6 +1668,7 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
 /// The world closed: the next one starts unfrozen.
 pub fn forget_freeze() {
     CLIENT_FROZEN.set(false);
+    CLIENT_TIME.set((None, false));
     FROZEN_SHOWN.with_borrow_mut(Vec::clear);
     BRACKETS.with_borrow_mut(Vec::clear);
 }
@@ -1752,9 +1772,8 @@ impl BlockEntityPart for KineticEntity {
 
 impl KineticEntity {
     fn update_tag(pos: [i32; 3], nbt: &Compound) -> Option<Compound> {
-        // The speeds, and what other subsystems keep in the same block entity for its clients:
-        // every synced key, `absent()` for one the block entity doesn't hold (`synced`).
-        let mut shown: Compound = [
+        // The speeds, and what other subsystems keep in the same block entity for its clients.
+        let keys = [
             SPEEDS,
             THEORY,
             OVER,
@@ -1768,12 +1787,8 @@ impl KineticEntity {
             super::SUBSYSTEMS
                 .iter()
                 .flat_map(|s| s.synced_keys().iter().copied()),
-        )
-        .map(|k| {
-            let value = nbt.get(&k.into()).cloned();
-            (k.into(), value.unwrap_or_else(absent))
-        })
-        .collect();
+        );
+        let mut shown = super::told::update_tag(pos, nbt, keys).unwrap_or_default();
         // `/tick freeze`: a new tag makes clients draw the parts again, at rest or turning.
         // How often a player looked at its value box: a new number makes clients draw it again
         // (`interaction::value_text`).
@@ -1833,27 +1848,31 @@ impl KineticEntity {
     }
 }
 
-/// What an update tag carries for a synced key (`Subsystem::synced_keys`) the block entity
-/// doesn't hold: a client merges each update tag into its copy (`block_entity_update_tag`), so a
-/// key left out would keep its last value there. No synced key holds an empty long array.
+/// What an update tag carries for a synced key (`Subsystem::synced_keys`) its clients were told
+/// with a value and the block entity holds no more ([`told::update_tag`](super::told::update_tag)).
+/// No synced key holds an empty long array.
 pub fn absent() -> Tag {
     Tag::LongArray(Vec::new())
 }
 
-/// The speed keys of a kinetic block entity's data (`nbt`) as its clients get them, with the
-/// speed it generates and the `/tick freeze` count: `absent()` for one it doesn't hold.
+/// The speed keys of a kinetic block entity's data, with the speed it generates and the
+/// `/tick freeze` count.
+pub(crate) const SPEED_KEYS: [&str; 6] = [
+    SPEEDS,
+    THEORY,
+    OVER,
+    SOURCE_FACE,
+    super::sources::GENERATED,
+    FREEZES,
+];
+
+/// [`SPEED_KEYS`] of `nbt` as an addon sends them in a tag of its own: `absent()` for one it
+/// doesn't hold.
 pub(crate) fn synced_speeds(nbt: &Compound) -> Compound {
-    [
-        SPEEDS,
-        THEORY,
-        OVER,
-        SOURCE_FACE,
-        super::sources::GENERATED,
-        FREEZES,
-    ]
-    .into_iter()
-    .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
-    .collect()
+    SPEED_KEYS
+        .into_iter()
+        .map(|k| (k.into(), nbt.get(&k.into()).cloned().unwrap_or_else(absent)))
+        .collect()
 }
 
 /// Synced key `key` of a block entity's data as its clients should read it: None when the server
@@ -3231,9 +3250,9 @@ mod saved_state_tests {
                     assert_eq!(cap.blocks, vec![default]);
                     assert_eq!(cap.kept, 1);
 
-                    // Update-tag sync still emits Speeds/Theory/Over/Freezes for `own`.
+                    // Update-tag sync still emits what `own` holds, and no word of the keys it never had.
                     let synced = KineticEntity::update_tag([0, 64, 0], &nbt).expect("update tag");
-                    assert_eq!(synced.get(&SPEEDS.into()), nbt.get(&SPEEDS.into()));
+                    assert_eq!(synced, nbt);
                 });
             },
         );

@@ -4,6 +4,18 @@
 //! and draws them. A depot whose stack has arrived does nothing per tick.
 
 use crate::math::{Mat4, Vec3};
+use crate::sound::Played;
+
+/// `AllSoundEvents.DEPOT_SLIDE`'s event (sand breaking).
+pub const SLIDE: (&str, f32, f32) = ("minecraft:block.sand.break", 0.125, 1.5);
+/// `AllSoundEvents.DEPOT_PLOP`'s event (an item frame's item).
+pub const PLOP: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 1.25);
+
+/// `DepotBehaviour.insert` onto an empty depot: `DEPOT_SLIDE` when the stack came in from a
+/// side (`insertedFrom.getAxis().isHorizontal()`), else `DEPOT_PLOP`.
+pub fn arrival_sound(horizontal: bool) -> Vec<Played> {
+    vec![if horizontal { SLIDE } else { PLOP }]
+}
 
 /// The block entity's slots: the held stack, then the processing outputs.
 pub const SLOTS: usize = 9;
@@ -803,6 +815,19 @@ mod tests {
         assert_eq!(
             messages.iter().map(|m| decode(m).len()).sum::<usize>(),
             2000
+        );
+    }
+
+    /// A stack slid in from a side, or dropped from above.
+    #[test]
+    fn a_depot_slides_a_stack_in_from_the_side_and_plops_one_from_above() {
+        assert_eq!(
+            arrival_sound(true),
+            vec![("minecraft:block.sand.break", 0.125, 1.5)]
+        );
+        assert_eq!(
+            arrival_sound(false),
+            vec![("minecraft:entity.item_frame.add_item", 0.25, 1.25)]
         );
     }
 }

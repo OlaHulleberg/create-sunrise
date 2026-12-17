@@ -5,9 +5,31 @@
 //! arrived.
 
 use crate::depot::Held;
+use crate::sound::{self, Played};
 
 /// `PressingBehaviour.CYCLE`.
 pub const CYCLE: i32 = 240;
+
+/// `AllSoundEvents.MECHANICAL_PRESS_ACTIVATION`'s events, at their relative volumes and pitches.
+pub const ACTIVATION: [(&str, f32, f32); 2] = [
+    ("minecraft:block.anvil.land", 0.125, 1.0),
+    ("minecraft:entity.item.break", 0.5, 1.0),
+];
+/// `AllSoundEvents.MECHANICAL_PRESS_ACTIVATION_ON_BELT`'s events.
+pub const ACTIVATION_ON_BELT: [(&str, f32, f32); 2] = [
+    ("minecraft:block.wool.hit", 0.75, 1.0),
+    ("minecraft:entity.item.break", 0.15, 0.75),
+];
+
+/// `PressingBehaviour.tick` at the head's lowest point: the clang at `.5` volume and pitch
+/// `.75 + |speed| / 1024`, or the bonk over a wool-sounding block (a belt) at `1, 1`.
+pub fn activation(speed: f32, over_wool: bool) -> Vec<Played> {
+    if over_wool {
+        sound::entry(&ACTIVATION_ON_BELT, 1.0, 1.0)
+    } else {
+        sound::entry(&ACTIVATION, 0.5, 0.75 + speed.abs() / 1024.0)
+    }
+}
 
 /// `PressingBehaviour.Mode`: where it presses, and how far its head goes down (blocks).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -390,6 +412,55 @@ mod tests {
         assert_eq!(press.operator.recipe, Some(3));
         assert_eq!((press.running, press.mode), (true, Mode::Basin));
         assert_eq!(Press::default().operator.recipe, None);
+    }
+
+    /// `PressingBehaviour.tick`: the clang at the head's lowest point, its pitch rising with
+    /// the speed, and the bonk over a belt at volume and pitch 1.
+    #[test]
+    fn a_press_clangs_at_the_bottom_and_bonks_on_a_belt() {
+        assert_eq!(
+            activation(0.0, false),
+            vec![
+                ("minecraft:block.anvil.land", 0.0625, 0.75),
+                ("minecraft:entity.item.break", 0.25, 0.75),
+            ]
+        );
+        assert_eq!(
+            activation(256.0, false),
+            vec![
+                ("minecraft:block.anvil.land", 0.0625, 1.0),
+                ("minecraft:entity.item.break", 0.25, 1.0),
+            ]
+        );
+        assert_eq!(activation(-128.0, false)[0].2, 0.75 + 128.0 / 1024.0);
+        assert_eq!(
+            activation(512.0, true),
+            vec![
+                ("minecraft:block.wool.hit", 0.75, 1.0),
+                ("minecraft:entity.item.break", 0.15, 0.75),
+            ]
+        );
+    }
+
+    /// The head is down for one tick (`Tick::Down`) in the middle of the cycle, after which the
+    /// clang plays, and the cycle ends 120 ticks later.
+    #[test]
+    fn the_head_is_down_once_in_the_middle_of_a_cycle() {
+        let mut press = Press::default();
+        press.start(Mode::World);
+        let mut downs = 0;
+        let mut ticks = 0;
+        loop {
+            ticks += 1;
+            match press.tick(32.0) {
+                Tick::Down => downs += 1,
+                Tick::Done => break,
+                Tick::Moving => {}
+            }
+            assert!(ticks < 1000, "the cycle ends");
+        }
+        assert_eq!(downs, 1);
+        assert!(ticks < 100, "the cycle ran {ticks} ticks");
     }
 
     #[test]

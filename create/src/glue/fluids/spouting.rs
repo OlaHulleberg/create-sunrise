@@ -217,6 +217,8 @@ mod tests {
                         with_world(|world| world.dims[0].spouts[&pos].processing),
                         Some(-1)
                     );
+                    // `SpoutBlockEntity.tick`: only an item's fill plays `SPOUTING`.
+                    assert!(server.sounds.is_empty(), "{:?}", server.sounds);
 
                     // Target replaced mid-cycle: old casting behaviour never runs.
                     server.place(target, "test:other");

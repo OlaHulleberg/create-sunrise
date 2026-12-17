@@ -80,6 +80,37 @@ pub enum Phase {
     Inserting,
 }
 
+/// `Inventory.insertItem` as an item goes into a crafter.
+pub const INSERT: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 0.5);
+/// `AllSoundEvents.CRAFTER_CLICK`'s events, at their relative volumes and pitches.
+pub const CLICK: [(&str, f32, f32); 2] = [
+    ("minecraft:block.netherite_block.hit", 0.25, 1.0),
+    ("minecraft:block.wooden_trapdoor.open", 0.125, 1.0),
+];
+/// `AllSoundEvents.CRAFTER_CRAFT`'s events.
+pub const CRAFT: [(&str, f32, f32); 1] = [("minecraft:entity.item.break", 0.125, 0.75)];
+
+/// `MechanicalCrafterBlockEntity.tick` when the grid is passed on: `CRAFTER_CLICK` at the size
+/// the target holds after the merge, `.5` to `1.5` (`grid.size() * 1/16 + .5`), only when the
+/// grid had an item.
+pub fn export_sound(target_grid: usize) -> Vec<crate::sound::Played> {
+    let pitch = target_grid as f32 / 16.0 + 0.5;
+    crate::sound::entry(&CLICK, 1.0, pitch)
+}
+
+/// `MechanicalCrafterBlockEntity.tick` at the middle of a craft: `CRAFTER_CLICK` at pitch 2 and
+/// `CRAFTER_CRAFT`.
+pub fn craft_sound() -> Vec<crate::sound::Played> {
+    let mut all = crate::sound::entry(&CLICK, 1.0, 2.0);
+    all.extend(crate::sound::entry(&CRAFT, 1.0, 1.0));
+    all
+}
+
+/// `tick` halfway through a craft: the countdown crossed below 1000 this tick.
+pub fn craft_sound_due(phase: Phase, before: i32, after: i32) -> bool {
+    phase == Phase::Crafting && before >= 1000 && after < 1000
+}
+
 /// A crafter's typed state: its phase, `countDown`, the grid it holds (`groupedItems`), and its
 /// lazy tick (`setLazyTickRate(20)`).
 #[derive(Clone, Debug, PartialEq)]
@@ -210,5 +241,37 @@ mod tests {
             ),
             (16, 4, 250)
         );
+    }
+
+    /// Passing a grid on clicks at the size the target then holds `.5` to `1.5`; the middle of
+    /// a craft clicks at pitch 2 and crafts.
+    #[test]
+    fn a_crafter_clicks_passing_a_grid_on_and_twice_as_it_crafts() {
+        assert_eq!(
+            export_sound(0),
+            vec![
+                ("minecraft:block.netherite_block.hit", 0.25, 0.5),
+                ("minecraft:block.wooden_trapdoor.open", 0.125, 0.5),
+            ]
+        );
+        assert_eq!(export_sound(16)[0].2, 1.5);
+        assert_eq!(
+            craft_sound(),
+            vec![
+                ("minecraft:block.netherite_block.hit", 0.25, 2.0),
+                ("minecraft:block.wooden_trapdoor.open", 0.125, 2.0),
+                ("minecraft:entity.item.break", 0.125, 0.75),
+            ]
+        );
+    }
+
+    /// The click and craft happen the one tick the countdown crosses 1000, even over it.
+    #[test]
+    fn a_craft_sounds_once_as_its_countdown_crosses_the_middle() {
+        assert!(!craft_sound_due(Phase::Crafting, 1016, 1000));
+        assert!(craft_sound_due(Phase::Crafting, 1016, 900));
+        assert!(craft_sound_due(Phase::Crafting, 1000, 984));
+        assert!(!craft_sound_due(Phase::Exporting, 1016, 900));
+        assert!(!craft_sound_due(Phase::Crafting, 900, 884));
     }
 }

@@ -12,8 +12,9 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, Host, ItemDisplayContext, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
+    BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost, Compound, Host, ItemDisplayContext,
+    SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::arm;
@@ -88,7 +89,7 @@ struct Client {
     /// Flaps swinging back to rest, by block and side (`flaps::FUNNEL` for a funnel's): where
     /// they were a tick ago and are now (`LerpedFloat` chasing 0 at 0.05, exponentially).
     flaps: HashMap<([i32; 3], u8), (f32, f32)>,
-    /// The count of flaps each funnel and tunnel drawn has had (`flaps::KEY`).
+    /// When each funnel and tunnel last flapped, as it was last told (`flaps::KEY`).
     flapped: HashMap<[i32; 3], i32>,
 }
 
@@ -594,24 +595,6 @@ pub fn tick_client_flaps() {
             *now -= *now * 0.05;
             true
         });
-    });
-}
-
-/// The flaps the server noted on the block entity at `pos` since it was last drawn start to
-/// swing (`flap`: out 1, in -1); those of a block first seen are past.
-fn new_flaps(pos: [i32; 3], data: &Compound) {
-    let Some((serial, flaps)) = super::flaps::read(data) else {
-        return;
-    };
-    CLIENT.with_borrow_mut(|c| {
-        let seen = c.flapped.insert(pos, serial);
-        if seen.is_none_or(|s| s == serial) {
-            return;
-        }
-        for (side, inward) in flaps {
-            let e = c.flaps.entry((pos, side)).or_insert((0.0, 0.0));
-            e.1 = if inward { -1.0 } else { 1.0 };
-        }
     });
 }
 
@@ -1260,6 +1243,40 @@ impl BlockPart for LogisticsEntity {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for LogisticsEntity {
+    /// `FunnelFlapPacket`, `TunnelFlapPacket`: the flaps the server noted start to swing (`flap`:
+    /// out 1, in -1), a funnel's with its sound.
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        let Some(pos) = event.subject.with_view(|v| v.position()) else {
+            return;
+        };
+        let Some((at, flaps)) = super::flaps::read(event.tag, pos) else {
+            return;
+        };
+        let with_chunk = matches!(event.source, BlockEntityDataSource::Chunk);
+        let new = CLIENT.with_borrow_mut(|c| {
+            let seen = c.flapped.insert(pos, at);
+            let new = create_engine::funnel::new_flap(seen, at, with_chunk);
+            if new {
+                for (side, inward) in &flaps {
+                    let e = c.flaps.entry((pos, *side)).or_insert((0.0, 0.0));
+                    e.1 = if *inward { -1.0 } else { 1.0 };
+                }
+            }
+            new
+        });
+        if !new {
+            return;
+        }
+        for (side, _) in flaps {
+            crate::glue::processing::play_locally(
+                event.subject.host(),
+                pos.map(|v| f64::from(v) + 0.5),
+                SoundSource::Blocks,
+                &create_engine::funnel::flap_sound(side != super::flaps::FUNNEL),
+            );
+        }
+    }
+
     fn block_entity_submit(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -1307,7 +1324,6 @@ impl LogisticsEntity {
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
-        new_flaps(event.pos, event.entity.nbt());
         if matches!(block, Block::Chute | Block::SmartChute) {
             let smart = block == Block::SmartChute;
             draw_chute_item(&mut *event.draw, host, event.entity.nbt(), smart);

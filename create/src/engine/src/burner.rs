@@ -8,6 +8,20 @@ use crate::fan::Heat;
 pub const MAX_HEAT_CAPACITY: i32 = 10_000;
 pub const INSERTION_THRESHOLD: i32 = 500;
 
+/// `AllSoundEvents.BLAZE_MUNCH`'s event (a generic eat).
+pub const MUNCH: (&str, f32, f32) = ("minecraft:entity.generic.eat", 0.5, 1.0);
+
+/// `BlazeBurnerHandler.thrownEggsGetEatenByBurner`: an egg gives the burner 80 ticks of
+/// normal fuel, up to the capacity, unless it burns special fuel; a creative one keeps its
+/// heat. The heat it shows after.
+pub fn munch(b: &mut Burner) -> Heat {
+    if b.creative.is_none() && b.fuel != Fuel::Special {
+        b.fuel = Fuel::Normal;
+        b.remaining = b.remaining.saturating_add(80).clamp(0, MAX_HEAT_CAPACITY);
+    }
+    b.heat()
+}
+
 /// `BlazeBurnerBlockEntity.FuelType`, in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fuel {
@@ -396,5 +410,36 @@ mod tests {
         assert!(!b.try_fuel(Fuel::Special, 3200, true));
         assert!(!b.burning() && b.saved());
         assert_eq!(b.heat(), Heat::Kindled);
+    }
+
+    /// `thrownEggsGetEatenByBurner`: 80 ticks of normal fuel, up to the capacity; special fuel
+    /// and a creative heat are left as they are.
+    #[test]
+    fn an_egg_feeds_a_burner_normal_fuel_up_to_its_capacity() {
+        let mut b = Burner::default();
+        assert_eq!(
+            munch(&mut b),
+            Heat::Fading,
+            "80 ticks is under the fading mark"
+        );
+        assert_eq!((b.fuel, b.remaining), (Fuel::Normal, 80));
+        b.remaining = MAX_HEAT_CAPACITY - 10;
+        munch(&mut b);
+        assert_eq!(b.remaining, MAX_HEAT_CAPACITY);
+
+        let mut special = Burner {
+            fuel: Fuel::Special,
+            remaining: 3200,
+            ..Burner::default()
+        };
+        assert_eq!(munch(&mut special), Heat::Seething);
+        assert_eq!(special.remaining, 3200);
+
+        let mut creative = Burner {
+            creative: Some(Heat::Fading),
+            ..Burner::default()
+        };
+        assert_eq!(munch(&mut creative), Heat::Fading);
+        assert_eq!((creative.fuel, creative.remaining), (Fuel::None, 0));
     }
 }

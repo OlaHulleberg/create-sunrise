@@ -1234,6 +1234,7 @@ pub(super) fn depot_insert(
             return count;
         }
         with_world(|w| w.depot_put(dim, pos, Some(motion)));
+        super::depot::arrival_sound(lv, pos, &motion);
     }
     count - n
 }
@@ -1516,6 +1517,7 @@ fn land(
             let h =
                 create_engine::depot::Held::new(random_angle(lv, target), upright(&*lv.host, item));
             with_world(|w| w.depot_put(dim, target, Some(h)));
+            super::depot::arrival_sound(lv, target, &h);
         }
         return Some(count - n);
     }
@@ -1651,6 +1653,15 @@ impl ejector::World for EjectorWorld<'_, '_> {
 
     fn extracting_funnel(&mut self, pos: [i32; 3]) -> bool {
         funnel_at(self.lv, pos).is_some_and(|f| f.belt.is_none() && f.extracting)
+    }
+
+    fn game_time(&self) -> i64 {
+        self.lv.game_time()
+    }
+
+    fn play(&mut self, sounds: &[create_engine::sound::Played]) {
+        let source = crate::platform::SoundSource::Blocks;
+        crate::glue::processing::play_sounds(self.lv, self.pos, source, sounds.to_vec());
     }
 }
 
