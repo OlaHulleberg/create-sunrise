@@ -1232,10 +1232,7 @@ fn told_sounds(event: &mut BlockEntityDataReceivedEvent<'_>) {
         };
         let applied =
             shown.is_some_and(|c| matches!(c.get(&"A".into()), Some(Tag::Byte(a)) if *a != 0));
-        let cut = shown.and_then(|c| match c.get(&super::saw::CUT.into()) {
-            Some(Tag::String(id)) => Some(id.to_string_lossy()),
-            _ => None,
-        });
+        let cut = shown.and_then(|c| super::saw::cut_at(c, v.position()));
         (v.position(), kinetics::speeds_of(v.nbt())[0], applied, cut)
     }) else {
         return;
@@ -1244,11 +1241,12 @@ fn told_sounds(event: &mut BlockEntityDataReceivedEvent<'_>) {
         .with_borrow_mut(|m| m.insert(pos, applied))
         .unwrap_or(false);
     // What comes with its chunk was cut before.
-    if matches!(event.source, BlockEntityDataSource::UpdatePacket)
+    if let Some(item) = cut
+        && matches!(event.source, BlockEntityDataSource::UpdatePacket)
         && create_engine::saw::cut_started(applied, seen, speed)
     {
         let host = event.subject.host();
-        let wood = cut.is_some_and(|item| wood_item(host, &item));
+        let wood = wood_item(host, &item);
         play_at(host, pos, create_engine::saw::cut_sound(wood));
     }
 }

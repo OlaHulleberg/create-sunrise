@@ -11,8 +11,10 @@ use create_engine::Block;
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 
-/// The block entity key holding a funnel's or tunnel's latest flaps, synced to its clients:
-/// a count of the ticks it flapped, then each flap as its side times two, plus one inward.
+/// The block entity key holding a funnel's or tunnel's latest flaps, synced to its clients: the
+/// game time they were at and the block that flapped, so that data copied elsewhere (`/clone`) or
+/// put where another stood tells which flaps are its own; then each flap as its side times two,
+/// plus one inward.
 pub const KEY: &str = "Flaps";
 
 /// The side a funnel's flap is noted on (a tunnel's are its sides, 0 to 5).
@@ -71,16 +73,13 @@ pub fn send(lv: &mut ServerLevel<'_>) {
     });
     mine.sort_by_key(|e| (e.0, e.1));
     mine.dedup_by_key(|e| (e.0, e.1));
+    let now = lv.game_time() as i32;
     for group in mine.chunk_by(|a, b| a.0 == b.0) {
         let pos = group[0].0;
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             continue;
         };
-        let serial = match e.data(&*lv.host).and_then(|d| d.get(&KEY.into()).cloned()) {
-            Some(Tag::IntArray(v)) => v.first().copied().unwrap_or(0).wrapping_add(1),
-            _ => 1,
-        };
-        let mut v = vec![serial];
+        let mut v = vec![now, pos[0], pos[1], pos[2]];
         v.extend(
             group
                 .iter()
@@ -93,14 +92,18 @@ pub fn send(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// What a block entity's `KEY` holds: the count, and each flap's side and whether inward.
-pub fn read(data: &Compound) -> Option<(i32, Vec<(u8, bool)>)> {
+/// The flaps the data of the block entity at `pos` holds: their game time, and each one's side and
+/// whether inward. None for those of a block elsewhere.
+pub fn read(data: &Compound, pos: [i32; 3]) -> Option<(i32, Vec<(u8, bool)>)> {
     let Some(Tag::IntArray(v)) = data.get(&KEY.into()) else {
         return None;
     };
-    let (serial, flaps) = v.split_first()?;
+    let (&[at, x, y, z], flaps) = v.split_first_chunk()?;
+    if [x, y, z] != pos {
+        return None;
+    }
     Some((
-        *serial,
+        at,
         flaps.iter().map(|f| ((f / 2) as u8, f % 2 == 1)).collect(),
     ))
 }
@@ -124,11 +127,22 @@ pub fn flap_angle(flapness: f32, segment: usize) -> f32 {
 mod tests {
     use super::*;
 
+    /// A flap is its own block's: a copy of a used funnel, or one put down elsewhere, has had none.
+    #[test]
+    fn a_flap_copied_to_another_block_is_not_its_own() {
+        let data = Compound::from([(KEY.into(), Tag::IntArray(vec![900, 3, 64, -5, 13, 4]))]);
+        assert_eq!(
+            read(&data, [3, 64, -5]),
+            Some((900, vec![(FUNNEL, true), (2, false)]))
+        );
+        assert_eq!(read(&data, [3, 65, -5]), None);
+        let saved_by_0_2_3 = Compound::from([(KEY.into(), Tag::IntArray(vec![3, 12]))]);
+        assert_eq!(read(&saved_by_0_2_3, [3, 64, -5]), None);
+    }
+
     #[test]
     fn flaps_swing_both_ways() {
         assert_eq!(flap_angle(0.0, 0), 0.0);
         assert!(flap_angle(-0.5, 0) < 0.0);
-        let data = Compound::from([(KEY.into(), Tag::IntArray(vec![3, 13, 4]))]);
-        assert_eq!(read(&data), Some((3, vec![(6, true), (2, false)])));
     }
 }

@@ -29,10 +29,10 @@ pub fn flaps(facing: Dir, inward: bool) -> bool {
     !inward || facing.axis() != crate::kinetics::Axis::Y
 }
 
-/// Whether a client that last heard of flap `seen` hears of a new one with `serial`: a chunk
-/// brings the last flap of a funnel long at rest, which is past.
-pub fn new_flap(seen: Option<i32>, serial: i32, with_chunk: bool) -> bool {
-    !with_chunk && seen != Some(serial)
+/// Whether a client that last heard of a funnel's flap at game time `seen` hears of a new one with
+/// that at `at`: a chunk brings the last flap of a funnel long at rest, which is past.
+pub fn new_flap(seen: Option<i32>, at: i32, with_chunk: bool) -> bool {
+    !with_chunk && seen != Some(at)
 }
 
 /// Whether `block` is a funnel (`AbstractFunnelBlock.isFunnel`).

@@ -89,7 +89,7 @@ struct Client {
     /// Flaps swinging back to rest, by block and side (`flaps::FUNNEL` for a funnel's): where
     /// they were a tick ago and are now (`LerpedFloat` chasing 0 at 0.05, exponentially).
     flaps: HashMap<([i32; 3], u8), (f32, f32)>,
-    /// The count of flaps each funnel and tunnel was last told it had (`flaps::KEY`).
+    /// When each funnel and tunnel last flapped, as it was last told (`flaps::KEY`).
     flapped: HashMap<[i32; 3], i32>,
 }
 
@@ -1246,16 +1246,16 @@ impl BlockEntityPart for LogisticsEntity {
     /// `FunnelFlapPacket`, `TunnelFlapPacket`: the flaps the server noted start to swing (`flap`:
     /// out 1, in -1), a funnel's with its sound.
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
-        let Some((serial, flaps)) = super::flaps::read(event.tag) else {
+        let Some(pos) = event.subject.with_view(|v| v.position()) else {
             return;
         };
-        let Some(pos) = event.subject.with_view(|v| v.position()) else {
+        let Some((at, flaps)) = super::flaps::read(event.tag, pos) else {
             return;
         };
         let with_chunk = matches!(event.source, BlockEntityDataSource::Chunk);
         let new = CLIENT.with_borrow_mut(|c| {
-            let seen = c.flapped.insert(pos, serial);
-            let new = create_engine::funnel::new_flap(seen, serial, with_chunk);
+            let seen = c.flapped.insert(pos, at);
+            let new = create_engine::funnel::new_flap(seen, at, with_chunk);
             if new {
                 for (side, inward) in &flaps {
                     let e = c.flaps.entry((pos, *side)).or_insert((0.0, 0.0));

@@ -670,6 +670,18 @@ fn passes(
 pub const SAW_KEY: &str = "SawItems";
 /// In it, the item of the cut just made (`PlayEvent`), told once for its sound.
 pub const CUT: &str = "Cut";
+/// With it, the saw that made it: data copied to another tells of no cut there.
+pub const CUT_AT: &str = "CutAt";
+
+/// The item the saw at `pos` just cut, of what its [`SAW_KEY`] tells.
+pub fn cut_at(shown: &Compound, pos: [i32; 3]) -> Option<String> {
+    match (shown.get(&CUT.into()), shown.get(&CUT_AT.into())) {
+        (Some(Tag::String(id)), Some(Tag::IntArray(at))) if *at == pos => {
+            Some(id.to_string_lossy())
+        }
+        _ => None,
+    }
+}
 
 /// Tells the clients of the saw at `pos` what it holds and how far it is (`sendData`).
 fn show_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
@@ -702,6 +714,7 @@ fn show_saw(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         ]);
         if let Some(cut) = &s.cut {
             shown.insert(CUT.into(), Tag::String(cut.as_str().into()));
+            shown.insert(CUT_AT.into(), Tag::IntArray(pos.to_vec()));
         }
         Tag::Compound(shown)
     });
@@ -1027,6 +1040,21 @@ pub fn hurt_inside(lv: &mut ServerLevel<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saw is heard cutting what it cut itself: `/clone` copies what the other told of its cut.
+    #[test]
+    fn a_cut_copied_to_another_saw_is_not_its_own() {
+        let shown = Compound::from([
+            (CUT.into(), Tag::String("minecraft:oak_log".into())),
+            (CUT_AT.into(), Tag::IntArray(vec![3, 64, -5])),
+        ]);
+        assert_eq!(
+            cut_at(&shown, [3, 64, -5]).as_deref(),
+            Some("minecraft:oak_log")
+        );
+        assert_eq!(cut_at(&shown, [7, 64, -5]), None);
+        assert_eq!(cut_at(&Compound::new(), [3, 64, -5]), None);
+    }
 
     /// `SawBlockEntity.write` then `read`: a saw part way through cutting, and one that has cut
     /// its input into results (slots from 1), come back as they were.
