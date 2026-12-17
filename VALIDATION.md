@@ -62,7 +62,7 @@ heard by ear, and looping sounds always read as stopped, so their restarts could
 | Packager sending x10 | 10 openings, 10 hatches | 10, 10 | 10, 10 |
 | Egg on a burner: kindled x10, smouldering, empty, blaze cake, creative cake x2, lit burner block | 10, 1, 0, 1, 2, 0 | the same | the same |
 | Millstone and mixer under `/tick freeze` | 0 | 0 | 0 |
-| Mixer while the game is paused | 0 | 0 in two runs; in the last one mixing pair, a second into the pause | cannot pause |
+| Mixer while the game is paused | 0 | 0 in 60 pauses (before the last change 52 of 60 had one mixing pair, up to 1.1 s in) | cannot pause |
 | 5 idle funnels after a walk of 300 blocks, the Nether and back | 0 | 0 | 0 |
 | A funnel put six times where one had stood, throwing 1, 1, 3, 3, 1, 1 | as many | the same | the same |
 | `/clone` of a used funnel; one landed by a piston; back at its first place, then throwing 1 | 0; 0; 0, then 1 | the same | the same |
@@ -70,7 +70,8 @@ heard by ear, and looping sounds always read as stopped, so their restarts could
 | Spout over five addon blocks that take a fluid (`create::api::spouting`), and a cauldron | 0 | 0 | 0 |
 | Funnel throwing 5, the camera 70 and 63 blocks off | 5, delayed by half as many ticks | 5 at 35 | 5 at 31 |
 
-The late pair in the pause was not traced. On 58840d63, with the client joined through a proxy, each sound the server sent was on the
+The late pair came from the level's time, which moves once more after the game paused; it is no longer taken for a tick of the
+block entities. Millstones and crushing wheels go on grinding in a pause, as in Java (`SoundScapes.tick` runs there too). On 58840d63, with the client joined through a proxy, each sound the server sent was on the
 wire once, the client asked for none of those itself, idle funnels were silent after a rejoin, and the first real flap after it sounded; that was not
 played again.
 

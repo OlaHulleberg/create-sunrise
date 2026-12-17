@@ -383,8 +383,9 @@ impl Hooks for Create {
         glue::lang::install(host);
         glue::decor::ladders::client_tick(host);
         glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
-        let level = host.level(host.dimension());
-        glue::kinetics::set_client_time(level.and_then(|l| l.game_time(&*host)));
+        // The level's time still moves once after the game paused.
+        let level = (!host.is_paused()).then(|| host.level(host.dimension()));
+        glue::kinetics::set_client_time(level.flatten().and_then(|l| l.game_time(&*host)));
         for s in SUBSYSTEMS {
             s.client_tick(host);
         }
