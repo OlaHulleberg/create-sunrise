@@ -172,25 +172,46 @@ pub(super) fn land(
     LANDED.with_borrow_mut(|l| l.push((dim, pos, now)));
 }
 
+/// Where a port's block entity was saved: `PackagePortTarget.relativePos` goes from there.
+const PLACE: &str = "At";
+
+/// Notes in each port of `own` where it is, for [`from_places`].
+pub(super) fn note_places(own: &mut Compound) {
+    each(own, "ports", |c| {
+        if let Some(pos) = c.get(&"Pos".into()).cloned() {
+            c.insert(PLACE.into(), pos);
+        }
+    });
+}
+
+/// The ports of `own`, read at `pos`, aim as far from there as they did where they were saved.
+pub(super) fn from_places(own: &mut Compound, pos: [i32; 3]) {
+    each(own, "ports", |c| {
+        let at = ints(c.remove(&PLACE.into()).as_ref());
+        if let Ok(at) = <[i32; 3]>::try_from(at.as_slice()) {
+            shift_port(c, at, pos);
+        }
+    });
+}
+
+fn shift_port(c: &mut Compound, from: [i32; 3], to: [i32; 3]) {
+    for key in ["Target", "Station"] {
+        if let Some(Tag::IntArray(v)) = c.get_mut(&key.into()) {
+            for (v, (a, b)) in v.iter_mut().zip(from.into_iter().zip(to)) {
+                *v = v.wrapping_sub(a).wrapping_add(b);
+            }
+        }
+    }
+}
+
 /// What points somewhere in `own`, read at `from` and back at `to`.
 fn moved(own: &mut Compound, from: [i32; 3], to: [i32; 3], turn: Transform) {
-    let shift = |v: &mut [i32]| {
-        for (v, (a, b)) in v.iter_mut().zip(from.into_iter().zip(to)) {
-            *v = v.wrapping_sub(a).wrapping_add(b);
-        }
-    };
     let turned = |v: &mut [i32]| {
         for k in v.as_chunks_mut::<3>().0 {
             *k = turn.checked_vec(*k).unwrap_or(*k);
         }
     };
-    each(own, "ports", |c| {
-        for key in ["Target", "Station"] {
-            if let Some(Tag::IntArray(v)) = c.get_mut(&key.into()) {
-                shift(v);
-            }
-        }
-    });
+    each(own, "ports", |c| shift_port(c, from, to));
     each(own, "conveyors", |c| {
         if let Some(Tag::IntArray(v)) = c.get_mut(&"Connections".into()) {
             turned(v);
@@ -203,7 +224,7 @@ fn moved(own: &mut Compound, from: [i32; 3], to: [i32; 3], turn: Transform) {
     });
 }
 
-fn each(data: &mut Compound, key: &str, mut f: impl FnMut(&mut Compound)) {
+pub(super) fn each(data: &mut Compound, key: &str, mut f: impl FnMut(&mut Compound)) {
     if let Some(Tag::List(l)) = data.get_mut(&key.into()) {
         for t in l {
             if let Tag::Compound(c) = t {

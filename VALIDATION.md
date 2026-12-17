@@ -9,6 +9,56 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
+
+`/clone` copies the data the game holds for a block entity and never asks for what the mod saves with it. Only arms and
+stock blocks kept theirs there, merged in, so what is gone from a nested compound would stay. Now every block's fields go
+there when they change, in place of the old ones; the rest of the data is left as it is. Main's merge itself showed
+nothing in play: an arm's goggles come off with `/data` alone, which writes the game's data too, and a gauge's panels are
+a list, which a merge replaces. A unit test shows it.
+
+In game, with debug logs: `replace_data_quiet` runs neither `load_additional` nor `on_load`, and `/clone` over the same
+block state gives no block change, only a new block entity. Contents and settings were put in by clicks, clipboards
+and hoppers, not with `/setblock` data. Played in single player and on a dedicated server with a joined client. Main is
+`3e175fb4`.
+
+| Case | Main | This branch |
+|---|---|---|
+| 62 blocks set up and cloned once | Filters, frequencies, speeds, modes, chassis ranges, fluids, items, placard, copycat, bracket and burner fuel lost, 9 (single player) and 13 (server) copies alike | All settings and contents kept. 47 alike; the rest differ in their own position, a timer or an empty value written out, or weren't set up: toolbox, clipboard, ticker, gauge and millstone, set up again below |
+| Arm whose goggles were taken off with `/data` | Copy without them | The same |
+| Gauge with one of two panels broken off, cloned over a copy that has both | One panel, but its clients are still sent both, and so is its outline (server) | One panel, alike |
+| Controls with an actor's item, roller, track observer | Copy empty | Kept; `/clone … move` drops nothing |
+| An emptied or untouched block over one that holds something | Nothing left, as copies are empty anyway | The old contents are gone |
+| `/clone … move` with items counted: 14 containers, a 3-long belt, a 3-long vault, a 2x2x2 tank, a deployer, a packager holding a box | Belt: copy empty, its item dropped or gone. Tank: copy empty | Same count in the copy, nothing dropped |
+| Blocks with a Create filter item in them, moved, and replaced by `/setblock` | Copies empty | Kept, and no filter dropped |
+| Curve: both ends copied, over a curve, moved; one end alone | No curve in any copy (server) | Curve kept, no track dropped; one end alone has none |
+| Assembled bearing | The same (server) | The copy has no structure, the original keeps its own |
+| Chain conveyors joined by hand, display link, clipboard | Copies empty (server) | Kept |
+| Stock ticker, millstone, postbox and frogport with a package | Kept | Kept |
+| Copies after closing and opening the world; a structure block's save and load | A smart observer's Create filter isn't shown | Kept |
+| Eight blocks and their copies saved to a schematic (`create_debug schematic save … instant`), single player | The file lacks a motor's speed, a chassis' range and more; the copies' file has a vault's items and one filter | Both files hold all settings and items, alike |
+| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel and cart assembler have their settings; roller and track observer none, as in Create (no `safe_nbt`) |
+| A world of main's with controls, roller, track observer and cart assembler set, opened and cloned (server) | - | Kept |
+| Toolbox and vault with a name, a lock and, in the vault, data of no one's, then filled; creative crate with a name (server) | Not run | All still there, in the copy too |
+
+No run logged a panic. In two screenshots the single player copies look like their originals.
+
+Tick cost on a dedicated server, CPU ms per tick over `tick sprint 600`, builds in turn on a shared, busy machine. 54 rows
+of a belt, depots, burner, millstone and turning arm: main 6.1 to 9.9 (median 6.9), this branch 6.3 to 8.6 (7.9). Timed
+inside, keeping the copies took 0.53 ms of that tick: 0.37 to see that nothing but progress changed, 0.16 for about 7
+writes. Six trains: main 2.0 to 2.5, this branch 1.9 to 3.8; no column was saved while they ran or stood, so the
+difference isn't the copies'.
+
+Checked that the new tests fail with their part of the fix taken out: copies not kept, the data merged and not
+replaced, a structure or progress copied, a new block entity not noticed, the older assembler's column not saved again,
+a port's target or a curve not moved along, and drops not held back.
+
+Not tried: a clone into another dimension, schematics on a server, a frogport aimed at a conveyor (unit test only), and
+blocks of addons.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1050), the engine (1731 + 1) and
+`tools/create-data` (74) pass.
+
 ## Linked Controller: binding a button, and its other clicks (branch `fix/controller-bind`, #1082), in game on Dev `814d486`
 
 A trace of one click on a link showed the cause, the same in single player and on a server: the client's

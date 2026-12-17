@@ -116,6 +116,35 @@ fn write_press(pr: &press::Press, out: &mut Compound) {
     write_checker(&pr.operator, out);
 }
 
+/// How far each machine is in what it processes. A burner's time left counts in steps of 100
+/// ticks, as a copy must not burn much longer than it.
+pub(super) fn steady(block: Block, fields: &mut Compound) {
+    use super::saw;
+    use crate::glue::entity_data::{strip, zero};
+    match block {
+        Block::Deployer => zero(fields, [DEPLOYER, "Values"], |i| i == 1),
+        Block::CrushingWheelController => strip(fields, &[CRUSHER, "Remaining"]),
+        Block::BlazeBurner => {
+            if let Some(Tag::Int(left)) = fields.get_mut(&BURN_TIME.into()) {
+                *left = *left / 100 + i32::from(*left % 100 > 0);
+            }
+        }
+        Block::MechanicalDrill => {
+            strip(fields, &[saw::PROGRESS]);
+            strip(fields, &[saw::NEXT_TICK]);
+        }
+        Block::MechanicalSaw => {
+            strip(fields, &[saw::INVENTORY, "ProcessingTime"]);
+            strip(fields, &[saw::PROGRESS]);
+            strip(fields, &[saw::NEXT_TICK]);
+        }
+        Block::Millstone => strip(fields, &[TIMER]),
+        Block::MechanicalPress => strip(fields, &[PRESS_TICKS]),
+        Block::MechanicalMixer => strip(fields, &[MIXER_TICKS]),
+        _ => {}
+    }
+}
+
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::Deployer => &[DEPLOYER],

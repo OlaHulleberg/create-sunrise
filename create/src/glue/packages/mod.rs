@@ -628,17 +628,50 @@ impl Subsystem for Packages {
         chunk: [i32; 2],
         out: &mut super::entity_data::Entities,
     ) {
-        if let Some(own) = own_data(lv, &|p| [p[0] >> 4, p[2] >> 4] == chunk) {
+        if let Some(mut own) = own_data(lv, &|p| [p[0] >> 4, p[2] >> 4] == chunk) {
+            carried::note_places(&mut own);
             super::entity_data::split(&own, "Pos", &SAVED, out);
         }
     }
 
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
-        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+        let mut own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {
+            carried::from_places(&mut own, pos);
             // What stood there goes before the new block's data is read.
             carried::settle(lv, Some(pos));
             chunk_load(lv, &own);
+        }
+    }
+
+    /// Where a conveyor's packages are and how far a packager's animation is.
+    fn steady(&self, block: Block, fields: &mut Compound) {
+        use super::entity_data::strip;
+        if !ours(block) {
+            return;
+        }
+        let conveyor = SAVED[2].1;
+        strip(fields, &[conveyor, "*", "LoopingPackages", "*", "Position"]);
+        strip(
+            fields,
+            &[
+                conveyor,
+                "*",
+                "TravellingPackages",
+                "*",
+                "Packages",
+                "*",
+                "Position",
+            ],
+        );
+        if let Some(Tag::List(l)) = fields.get_mut(&SAVED[0].1.into()) {
+            for tag in l {
+                if let Tag::Compound(c) = tag
+                    && let Some(Tag::IntArray(v)) = c.get_mut(&"State".into())
+                {
+                    v.iter_mut().skip(1).step_by(2).for_each(|ticks| *ticks = 0);
+                }
+            }
         }
     }
 

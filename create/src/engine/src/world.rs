@@ -1556,6 +1556,11 @@ impl CreateWorld {
         self.dims[dim].moved.remove(&pos)
     }
 
+    /// Whether the block entity at `pos` was placed and has not loaded since ([`Self::take_moved`]).
+    pub fn was_moved(&self, dim: usize, pos: [i32; 3]) -> bool {
+        self.dims[dim].moved.contains(&pos)
+    }
+
     /// `SmartBlockEntity.setRemoved` of the breaker at `pos`: `invalidate` clears the cracks it
     /// showed.
     fn breaker_removed(&mut self, dim: usize, pos: [i32; 3]) {
@@ -2645,17 +2650,33 @@ impl CreateWorld {
         }
     }
 
-    /// `Clearable.tryClear` of the block entity at `pos`, as `/setblock`, `/fill` and `/clone move`
-    /// do before they replace its block: the drain's and the arm's stack
-    /// (`ItemDrainBlockEntity`, `ArmBlockEntity`), which nothing then drops.
-    pub fn clear_content(&mut self, dim: usize, pos: [i32; 3]) {
+    /// Runs `change`, a write that skips the side effects of the block entity it removes
+    /// (`Clearable.tryClear` before `/setblock`, `/fill` and `/clone move` replace its block):
+    /// nothing it held drops.
+    pub fn without_drops(&mut self, dim: usize, change: impl FnOnce(&mut Self)) {
+        let d = &self.dims[dim];
+        let depots = d.depot_drops.len();
+        let drains = d.drain_drops.len();
+        let belts = d.belt_drops.len();
+        let crafters = d.crafter_drops.len();
+        let filters = d.dropped_filters.len();
+        let arms = d.arm_drops.len();
+        let ejectors = d.ejector_drops.len();
+        let detectors = d.detectors.dropped.len();
+        let curves = d.track_curves.dropped.len();
+        let schedules = self.railway.dropped_schedules.len();
+        change(self);
         let d = &mut self.dims[dim];
-        if let Some(drain) = d.drains.get_mut(&pos) {
-            drain.held = None;
-        }
-        if let Some(arm) = d.arms.arms.get_mut(&pos) {
-            arm.held = None;
-        }
+        d.depot_drops.truncate(depots);
+        d.drain_drops.truncate(drains);
+        d.belt_drops.truncate(belts);
+        d.crafter_drops.truncate(crafters);
+        d.dropped_filters.truncate(filters);
+        d.arm_drops.truncate(arms);
+        d.ejector_drops.truncate(ejectors);
+        d.detectors.dropped.truncate(detectors);
+        d.track_curves.dropped.truncate(curves);
+        self.railway.dropped_schedules.truncate(schedules);
     }
 
     /// What the block entity of the block at `pos` kept goes with it (`BlockEntity.setRemoved`,
@@ -11417,9 +11438,10 @@ mod tests {
             let side = crate::kinetics::Dir::North;
             assert_eq!(crate::drain::insert(d, &gold.0, gold.1, side, &[]), 9);
             if cleared {
-                w.clear_content(0, pos);
+                w.without_drops(0, |w| w.block_changed(0, pos, drain, new));
+            } else {
+                w.block_changed(0, pos, drain, new);
             }
-            w.block_changed(0, pos, drain, new);
             assert!(!w.dims[0].drains.contains_key(&pos));
             let drops = std::mem::take(&mut w.dims[0].drain_drops);
             let want = (!cleared).then(|| (pos, gold.0.clone(), gold.1));
@@ -17823,6 +17845,27 @@ mod tests {
         assert_eq!(w.dims[0].arms.watch[&target], [pos]);
         assert!(w.dims[0].arm_drops.is_empty());
         assert_eq!(w.state_at(0, pos), Some(REPLACE_ARM_CEILING));
+    }
+
+    #[test]
+    fn an_ejector_taken_away_without_side_effects_drops_nothing() {
+        let pos = [1, 8, 1];
+        let mut w = replace_world();
+        w.block_changed(0, pos, 0, REPLACE_EJECTOR);
+        let flying = crate::ejector::Flying {
+            id: 0,
+            time: 2,
+            item: "minecraft:gold_ingot".to_string(),
+            count: 3,
+        };
+        let ejector = w.dims[0].ejectors.get_mut(&pos).unwrap();
+        ejector.flying.push(flying);
+        let earlier = (pos, "minecraft:stick".to_string(), 1);
+        w.dims[0].depot_drops.push(earlier.clone());
+        w.without_drops(0, |w| w.block_changed(0, pos, REPLACE_EJECTOR, 0));
+        assert!(!w.dims[0].ejectors.contains_key(&pos));
+        assert!(w.dims[0].ejector_drops.is_empty());
+        assert_eq!(w.dims[0].depot_drops, [earlier], "another's stays");
     }
 
     #[test]

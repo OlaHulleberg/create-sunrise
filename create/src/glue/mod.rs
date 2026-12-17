@@ -311,6 +311,28 @@ pub fn block_changed(
     }
 }
 
+/// Whether nothing the block entity of `old` held drops as `new` replaces it: the write skips
+/// its side effects (`/setblock`, `/fill` and the source of `/clone move`).
+pub(crate) fn keeps_contents(old: u32, new: u32, flags: crate::platform::BlockUpdateFlags) -> bool {
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+        && block(old) != block(new)
+}
+
+/// A block entity with data took the place of the one at `pos`, whose block has the same `state`:
+/// the host tells no change. The old one goes, dropping nothing, before the new one's data is read.
+pub fn entity_replaced(dim: usize, pos: [i32; 3], state: u32) {
+    let cleared = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
+        | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
+    world::with_world(|w| {
+        if w.block_at(dim, pos) == Some(create_engine::Block::Belt) {
+            w.remove_belt_quietly(dim, pos);
+        }
+    });
+    tell_change(dim, pos, state, 0, cleared, None);
+    tell_change(dim, pos, 0, state, server::update_all(), None);
+}
+
 /// Tells every subsystem of a change, those in `took` without what stood there.
 fn tell_change(
     dim: usize,
@@ -526,6 +548,8 @@ pub fn load_entities(lv: &mut ServerLevel<'_>) {
             load_column(lv, chunk);
         } else {
             entity_data::load(lv, chunk, false);
+            // What they took of it is not all it held: a copy has its own place.
+            persist::mark_unsaved(lv.dim, chunk);
         }
     }
 }

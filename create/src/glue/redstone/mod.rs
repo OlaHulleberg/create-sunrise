@@ -264,6 +264,10 @@ impl Subsystem for Redstone {
         saved::saved_keys(block)
     }
 
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        saved::steady(block, fields);
+    }
+
     fn live_fields(
         &self,
         dim: usize,

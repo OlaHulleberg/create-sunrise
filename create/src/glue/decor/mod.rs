@@ -493,8 +493,11 @@ impl Subsystem for Decor {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
+        if crate::glue::keeps_contents(old, new, flags) {
+            tick::cleared(dim, pos);
+        }
         let (o, n) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
         let mine = |b: Option<Block>| b.is_some_and(ours);
         let bracket = o.is_some_and(bracketed)

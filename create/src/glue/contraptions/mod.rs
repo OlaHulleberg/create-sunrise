@@ -200,12 +200,15 @@ impl Subsystem for Contraptions {
         lifts::chunk_load(lv, data);
         lifts::contacts_load(lv, data);
         actors::glue_chunk_load(&*lv.host, lv.dim, data);
+        if actors::holds_old_settings(data) {
+            super::persist::mark_unsaved(lv.dim, chunk);
+        }
         actors::show_filters(lv, chunk);
     }
 
     /// Superglue and moving gantries are no block entity's: they stay with the column.
     fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
-        actors::glue_chunk_save(&*lv.host, lv.dim, chunk, data);
+        actors::glue_chunk_save(lv.dim, chunk, data);
         bearings::gantries_save(lv, chunk, data);
     }
 
@@ -218,6 +221,7 @@ impl Subsystem for Contraptions {
         chunk: [i32; 2],
         out: &mut super::entity_data::Entities,
     ) {
+        actors::settings_save(&*lv.host, lv.dim, chunk, out);
         let mut data = Compound::new();
         bearings::chunk_save(lv, chunk, &mut data);
         lifts::chunk_save(lv, chunk, &mut data);
@@ -237,11 +241,16 @@ impl Subsystem for Contraptions {
     }
 
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        actors::settings_load(lv, pos, block, tag);
         if tag.contains_key(&ASSEMBLE.into()) {
             with_world(|w| w.dims[lv.dim].request_assembly(block, pos));
         }
         let mut data = super::entity_data::join(tag, pos, "pos", &STRUCTURES);
         for (list, key) in PACKED {
+            // A cart assembler's option is the carts' (`trains::carts`).
+            if block == Block::CartAssembler {
+                break;
+            }
             if let Some(crate::platform::Tag::Int(v)) = tag.get(&key.into()) {
                 let packed = crate::platform::Tag::IntArray(vec![pos[0], pos[1], pos[2], *v]);
                 data.insert(list.into(), packed);
@@ -285,8 +294,22 @@ impl Subsystem for Contraptions {
         patch(STRUCTURES[2].1, lifts::live_lift);
     }
 
-    fn saved_keys(&self, _block: Block) -> &'static [&'static str] {
-        &SAVED_KEYS
+    fn saved_keys(&self, block: Block) -> &'static [&'static str] {
+        match actors::settings_keys(block) {
+            [] => &SAVED_KEYS,
+            keys => keys,
+        }
+    }
+
+    /// A copy holds no structure: that one is its original's.
+    fn copied(&self, block: Block, fields: &mut Compound) {
+        if !actors::settings_keys(block).is_empty() {
+            return;
+        }
+        fields.remove(&ASSEMBLE.into());
+        for (_, key) in STRUCTURES {
+            fields.remove(&key.into());
+        }
     }
 
     fn synced_keys(&self) -> &'static [&'static str] {

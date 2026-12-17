@@ -165,6 +165,29 @@ fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
         .all(|(k, v)| *k == "waterlogged" || pb.iter().any(|(k2, v2)| k2 == k && v2 == v))
 }
 
+/// What the block at `pos` held goes with it, dropping nothing.
+pub(super) fn cleared(dim: usize, pos: [i32; 3]) {
+    let (bracket, held) = with(dim, |d| {
+        let bracket = d.brackets.remove(&pos).is_some();
+        if bracket {
+            d.shown.push(pos);
+        }
+        let held = [
+            d.placards.remove(&pos).is_some(),
+            d.clipboards.remove(&pos).is_some(),
+            d.supplies.remove(&pos).is_some(),
+            d.hatch_filters.remove(&pos).is_some(),
+        ];
+        (bracket, held.contains(&true))
+    });
+    if bracket {
+        girders::around(dim, pos);
+    }
+    if bracket || held {
+        persist::mark_pos_unsaved(dim, pos);
+    }
+}
+
 /// A block of ours placed, changed or removed.
 pub(super) fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u32) {
     let dim = lv.dim;

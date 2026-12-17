@@ -9,6 +9,9 @@
 //! changed entity is marked for its chunk's next save (`setChanged`). Saved data an entity loads
 //! is given to every subsystem ([`Subsystem::load_entity`]) once its column's legacy data is in,
 //! as Create's `read` runs before the block entity first ticks.
+//!
+//! `/clone` asks no `saveAdditional`: it copies the data the game itself holds. So the fields are
+//! also kept there, as a copy has them ([`Subsystem::copied`]), when they change.
 
 use super::SUBSYSTEMS;
 use super::server::ServerLevel;
@@ -16,8 +19,9 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::platform::{
-    BlockEntityLoadAdditionalEvent, BlockEntityPart, BlockEntitySaveAdditionalEvent,
-    BlockEntityTypeKey, BlockPart, Compound, LevelHost, LevelRef, Registrar, Tag,
+    BlockEntityLoadAdditionalEvent, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
+    BlockEntitySaveAdditionalEvent, BlockEntityTypeKey, BlockPart, Compound, LevelHost, LevelRef,
+    Registrar, Tag,
 };
 use create_engine::Block;
 use std::cell::RefCell;
@@ -53,6 +57,9 @@ thread_local! {
     /// Block entities that loaded data and show a filter the world holds: data copied from
     /// another (`/clone`, a structure, pick-block) shows that one's, so it is shown again once read.
     static HELD: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The block entity the engine's block at each place belongs to.
+    static ENTITIES: RefCell<HashMap<(LevelRef, [i32; 3]), BlockEntityRef>> =
+        RefCell::new(HashMap::new());
 }
 
 /// Adds the saved-fields part to block entity type `kind`: every type of Create's has it.
@@ -96,10 +103,19 @@ impl BlockEntityPart for SavedFields {
         write_record(SUBSYSTEMS, event.level, event.pos, block, event.tag);
     }
 
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        if let Some((entity, host)) = super::loaded_entity(&mut event.subject)
+            && let Some(level) = entity.level(&*host)
+            && let Some(pos) = entity.position(&*host)
+        {
+            ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+        }
+    }
+
     fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
-        let Some((at, pos, state)) = event
+        let Some((at, pos, state, entity)) = event
             .subject
-            .with_view(|v| (v.level(), v.position(), v.state()))
+            .with_view(|v| (v.level(), v.position(), v.state(), v.handle()))
         else {
             return;
         };
@@ -107,6 +123,7 @@ impl BlockEntityPart for SavedFields {
         let Some(block) = states::level_block(level, state) else {
             return;
         };
+        attached(at, pos, states::id_or_none(state), entity);
         loaded_held(at, pos, block);
         if matches!(block, Block::Chute | Block::SmartChute)
             && let Some(dim) = super::world::level_of(at)
@@ -114,14 +131,44 @@ impl BlockEntityPart for SavedFields {
             super::logistics::chute::forget_at(dim, pos);
         }
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
-        let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
+        let Some((mut fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
             return;
         };
+        if moved(at, pos) {
+            fields = copied(SUBSYSTEMS, block, &fields);
+        }
         PENDING.with_borrow_mut(|p| {
             p.retain(|(l, q, _, _)| (*l, *q) != (at, pos));
             p.push((at, pos, Record { block, fields }, sure));
         });
     }
+}
+
+/// `entity` is the one at `pos` of `level` now, with the block `state` there. Where the engine
+/// still has the block of another, which no change told of (a copy put over the same block), that
+/// one is gone with what it kept.
+fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) {
+    let before = ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+    if before.is_none_or(|before| before == entity) || moved(level, pos) {
+        return;
+    }
+    let Some(dim) = super::world::level_of(level) else {
+        return;
+    };
+    if with_world(|w| w.block_at(dim, pos)).flatten().is_none() {
+        return;
+    }
+    RECORDS.with_borrow_mut(|r| r.remove(&(level, pos)));
+    forget_loaded(level, pos);
+    super::entity_replaced(dim, pos, state);
+}
+
+/// Whether the block entity at `pos` of `level` was placed and not loaded since: data given to it
+/// is another's (`wasMoved`).
+fn moved(level: LevelRef, pos: [i32; 3]) -> bool {
+    super::world::level_of(level)
+        .and_then(|dim| with_world(|w| w.was_moved(dim, pos)))
+        .unwrap_or(false)
 }
 
 /// The `block` at `pos` of `level` loaded data: what filter it shows is set again from the world
@@ -369,18 +416,113 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         if let Some(r) = record {
             super::logistics::show_saved_filter(lv, pos, r.block, &r.fields);
         }
-        let copied = RECORDS.with_borrow(|r| {
-            let record = r.get(&(lv.level, pos))?;
-            let copied = SUBSYSTEMS
-                .iter()
-                .any(|s| s.copied(record.block, &was, &record.fields));
-            copied.then(|| record.fields.clone())
-        });
-        if let Some(fields) = copied
-            && let Some(entity) = lv.host.block_entity(lv.level, pos)
-        {
-            let _ = entity.merge_data_quiet(&mut *lv.host, fields);
+        keep_copy(lv, pos, &was);
+    }
+}
+
+/// What a copy of the `block` that saved `fields` has of them.
+fn copied(systems: &[&dyn Subsystem], block: Block, fields: &Compound) -> Compound {
+    let mut fields = fields.clone();
+    for s in systems {
+        s.copied(block, &mut fields);
+    }
+    fields
+}
+
+/// Whether copies of a block are to have `now` written for them, which had `was`.
+fn worth_writing(systems: &[&dyn Subsystem], was: &Record, now: &Record) -> bool {
+    let changed = |record: &Record, other: &Record| {
+        let mut fields: Compound = record
+            .fields
+            .iter()
+            .filter(|(key, tag)| other.fields.get(key) != Some(*tag))
+            .map(|(key, tag)| (key.clone(), tag.clone()))
+            .collect();
+        for s in systems {
+            s.copied(record.block, &mut fields);
+            s.steady(record.block, &mut fields);
         }
+        fields
+    };
+    was.block != now.block || changed(was, now) != changed(now, was)
+}
+
+/// Takes what is at `path` out of `fields`; `*` is every entry of a compound or list.
+pub fn strip(fields: &mut Compound, path: &[&str]) {
+    let [key, rest @ ..] = path else { return };
+    if rest.is_empty() {
+        fields.remove(&(*key).into());
+    } else if *key == "*" {
+        for key in fields.keys().cloned().collect::<Vec<_>>() {
+            if let Some(tag) = fields.get_mut(&key) {
+                strip_tag(tag, rest);
+            }
+        }
+    } else if let Some(tag) = fields.get_mut(&(*key).into()) {
+        strip_tag(tag, rest);
+    }
+}
+
+fn strip_tag(tag: &mut Tag, path: &[&str]) {
+    match (tag, path) {
+        (Tag::Compound(c), _) => strip(c, path),
+        (Tag::List(l), ["*", rest @ ..]) => l.iter_mut().for_each(|tag| strip_tag(tag, rest)),
+        _ => {}
+    }
+}
+
+/// Puts 0 in the places `at` takes of the numbers at `path` in `fields`.
+pub fn zero(fields: &mut Compound, [outer, inner]: [&str; 2], at: impl Fn(usize) -> bool) {
+    if let Some(Tag::Compound(c)) = fields.get_mut(&outer.into())
+        && let Some(Tag::IntArray(v)) = c.get_mut(&inner.into())
+    {
+        let chosen = v.iter_mut().enumerate().filter(|(i, _)| at(*i));
+        chosen.for_each(|(_, n)| *n = 0);
+    }
+}
+
+/// `data`, a block entity's of the game, with `fields` in place of those `was` and `now` save.
+fn with_fields(
+    systems: &[&dyn Subsystem],
+    [was, now]: [Block; 2],
+    mut data: Compound,
+    fields: Compound,
+) -> Compound {
+    for key in keys(systems, was).chain(keys(systems, now)) {
+        data.remove(&key.into());
+    }
+    data.extend(fields);
+    data
+}
+
+/// Keeps what a copy of the block entity at `pos` has in the game's own data of it, where that
+/// changed since `was`. Replaced whole, as a merge keeps what is gone from a nested compound.
+/// Its clients aren't sent it: what they show goes through [`Subsystem::synced_keys`].
+fn keep_copy(lv: &mut ServerLevel<'_>, pos: [i32; 3], was: &Record) {
+    // Data it loaded and nothing read yet is newer than the record.
+    if PENDING.with_borrow(|p| p.iter().any(|(l, q, _, _)| (*l, *q) == (lv.level, pos))) {
+        return;
+    }
+    let at = lv.info(pos).map(|(block, _)| block);
+    let Some((block, fields)) = RECORDS.with_borrow(|r| {
+        let record = r.get(&(lv.level, pos))?;
+        if at != Some(record.block) {
+            return None;
+        }
+        worth_writing(SUBSYSTEMS, was, record).then(|| {
+            (
+                record.block,
+                copied(SUBSYSTEMS, record.block, &record.fields),
+            )
+        })
+    }) else {
+        return;
+    };
+    if let Some(entity) = lv.host.block_entity(lv.level, pos)
+        && let Some(data) = entity.data(&*lv.host)
+    {
+        let data = with_fields(SUBSYSTEMS, [was.block, block], data, fields);
+        let _ = entity.replace_data_quiet(&mut *lv.host, data);
     }
 }
 
@@ -389,11 +531,11 @@ fn changed(
     level: LevelRef,
     chunk: [i32; 2],
     fresh: Vec<([i32; 3], Record)>,
-) -> Vec<([i32; 3], Compound)> {
+) -> Vec<([i32; 3], Record)> {
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let mut fresh: HashMap<[i32; 3], Record> = fresh.into_iter().collect();
     RECORDS.with_borrow_mut(|r| {
-        let mut changed: Vec<([i32; 3], Compound)> = r
+        let mut changed: Vec<([i32; 3], Record)> = r
             .iter_mut()
             .filter(|((l, p), _)| *l == level && inside(p))
             .filter_map(|((_, p), old)| {
@@ -401,13 +543,17 @@ fn changed(
                     block: old.block,
                     fields: Compound::new(),
                 });
-                (*old != new).then(|| (*p, std::mem::replace(old, new).fields))
+                (*old != new).then(|| (*p, std::mem::replace(old, new)))
             })
             .collect();
         for (p, new) in fresh {
             if !new.fields.is_empty() {
+                let was = Record {
+                    block: new.block,
+                    fields: Compound::new(),
+                };
                 r.insert((level, p), new);
-                changed.push((p, Compound::new()));
+                changed.push((p, was));
             }
         }
         changed.sort_unstable_by_key(|(p, _)| *p);
@@ -474,6 +620,7 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     RECORDS.with_borrow_mut(|r| r.retain(|(l, p), _| *l != level || outside(p)));
     PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| *l != level || outside(q)));
     HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
+    ENTITIES.with_borrow_mut(|e| e.retain(|(l, p), _| *l != level || outside(p)));
 }
 
 #[cfg(test)]
@@ -497,6 +644,7 @@ pub fn clear() {
     RECORDS.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
     HELD.with_borrow_mut(Vec::clear);
+    ENTITIES.with_borrow_mut(HashMap::clear);
 }
 
 #[cfg(test)]
@@ -642,5 +790,249 @@ mod tests {
         );
         write_record(SUBSYSTEMS, level, pos, Some(Block::Shaft), &mut tag);
         assert_eq!(tag.get(&MARKER.into()), Some(&Tag::Byte(1)));
+    }
+
+    const FROM: [i32; 3] = [4, 64, 4];
+    const TO: [i32; 3] = [9, 70, 9];
+
+    /// Runs `set` on a placed `name`, then gives the game's own data of it to one placed at
+    /// [`TO`], as `/clone` does, and runs `check`.
+    fn cloned(
+        test: &str,
+        name: &'static str,
+        set: impl FnOnce(&mut ServerLevel<'_>),
+        check: impl FnOnce(&mut ServerLevel<'_>),
+    ) {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(&format!("glue::entity_data::tests::{test}"), || {
+            let (mut s, world) =
+                TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+            crate::glue::world::with_test_world(world, || {
+                for pos in [FROM, TO] {
+                    s.place(pos, name);
+                    s.set_entity_kind(pos, kind().unwrap());
+                    s.entity_data.insert(pos, Compound::new());
+                }
+                set(&mut s.level());
+                save(&mut s.level(), [0, 0]);
+                let data = s.entity_data[&FROM].clone();
+                let mut lv = s.level();
+                let block = lv.info(FROM).unwrap().0;
+                let fields = copied(SUBSYSTEMS, block, &own_fields(SUBSYSTEMS, block, &data));
+                for s in SUBSYSTEMS {
+                    s.load_entity(&mut lv, TO, block, &fields);
+                }
+                check(&mut lv);
+            });
+        });
+    }
+
+    #[test]
+    fn contraption_controls_are_copied_with_their_settings() {
+        use create_engine::actors::Controls;
+        let set = Controls {
+            filter: Some("minecraft:diamond".into()),
+            disabled: true,
+            powered: false,
+        };
+        let want = set.clone();
+        cloned(
+            "contraption_controls_are_copied_with_their_settings",
+            "create:contraption_controls[facing=north,open=false,waterlogged=false]",
+            |lv| {
+                with_world(|w| w.dims[lv.dim].controls.insert(FROM, set));
+            },
+            |lv| {
+                let got = with_world(|w| w.dims[lv.dim].controls.get(&TO).cloned()).unwrap();
+                assert_eq!(got, Some(want));
+            },
+        );
+    }
+
+    #[test]
+    fn a_roller_is_copied_with_its_filter_and_mode() {
+        let mode = create_engine::actors::RollingMode::ALL[1];
+        cloned(
+            "a_roller_is_copied_with_its_filter_and_mode",
+            "create:mechanical_roller[facing=north,waterlogged=false]",
+            |lv| {
+                let settings = (Some("minecraft:stone".into()), mode);
+                with_world(|w| w.dims[lv.dim].rollers.insert(FROM, settings));
+            },
+            |lv| {
+                let got = with_world(|w| w.dims[lv.dim].rollers.get(&TO).cloned()).unwrap();
+                assert_eq!(got, Some((Some("minecraft:stone".into()), mode)));
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_assembler_is_copied_with_its_mode() {
+        use crate::glue::trains::carts::{assembler_mode, set_assembler_mode};
+        cloned(
+            "a_cart_assembler_is_copied_with_its_mode",
+            "create:cart_assembler[backwards=false,powered=false,rail_shape=north_south,rail_type=regular,waterlogged=false]",
+            |lv| set_assembler_mode(lv.dim, FROM, 1),
+            |lv| {
+                assert_eq!(assembler_mode(lv.dim, TO), 1);
+                // No one else keeps the option it loaded.
+                assert_eq!(with_world(|w| w.dims[lv.dim].scroll_options.len()), Some(0));
+            },
+        );
+    }
+
+    /// The mode an older version kept in the world's file alone is copied once the column loads.
+    #[test]
+    fn an_older_cart_assembler_s_column_is_saved_again() {
+        use crate::glue::trains::carts::{Carts, set_assembler_mode};
+        cloned(
+            "an_older_cart_assembler_s_column_is_saved_again",
+            "create:cart_assembler[backwards=false,powered=false,rail_shape=north_south,rail_type=regular,waterlogged=false]",
+            |_| {},
+            |lv| {
+                let load = |lv: &mut ServerLevel<'_>| {
+                    crate::glue::persist::clear();
+                    Carts.chunk_load(lv, [0, 0], &Compound::new());
+                    crate::glue::persist::marked(lv.dim, FROM)
+                };
+                assert!(!load(lv));
+                set_assembler_mode(lv.dim, FROM, 1);
+                assert!(load(lv));
+            },
+        );
+    }
+
+    #[test]
+    fn a_copy_has_no_structure_of_its_original() {
+        let structure = Tag::Compound(Compound::new());
+        for (block, gone) in [
+            (Block::MechanicalBearing, "Bearing"),
+            (Block::MechanicalPiston, "Piston"),
+            (Block::RopePulley, "Lift"),
+        ] {
+            let fields = Compound::from([
+                (gone.into(), structure.clone()),
+                ("AssembleNextTick".into(), Tag::Byte(1)),
+                (MARKER.into(), Tag::Byte(1)),
+            ]);
+            let kept = copied(SUBSYSTEMS, block, &fields);
+            assert_eq!(kept.len(), 1, "{block:?}");
+        }
+    }
+
+    /// What changes every tick as a machine works costs no write; its items and settings do.
+    #[test]
+    fn progress_alone_is_not_written_for_copies() {
+        let nested = |entries: &[(&str, Tag)]| -> Tag {
+            Tag::Compound(
+                entries
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), v.clone()))
+                    .collect(),
+            )
+        };
+        let belt = |at: i32, count: i32| {
+            let items = ("items", Tag::IntArray(vec![at, at, at, count, 0]));
+            [("Inventory", nested(&[items]))]
+        };
+        let pipe = |progress: i32, fluid: i32| {
+            let flow = nested(&[("Progress", Tag::Int(progress)), ("Fluid", Tag::Int(fluid))]);
+            [(
+                "Connections",
+                nested(&[("south", nested(&[("Flow", flow)]))]),
+            )]
+        };
+        let conveyor = |at: i32, item: i32| {
+            let package = nested(&[("Position", Tag::Int(at)), ("Item", Tag::Int(item))]);
+            let looping = nested(&[("LoopingPackages", Tag::List(vec![package]))]);
+            [("ChainConveyor", Tag::List(vec![looping]))]
+        };
+        let burner = |left: i32| [("burnTimeRemaining", Tag::Int(left))];
+        let timer = |left: i32| [("Timer", Tag::Int(left))];
+        for (block, was, now, writes) in [
+            (Block::Belt, belt(1, 3), belt(2, 3), false),
+            (Block::Belt, belt(1, 3), belt(1, 2), true),
+            (Block::FluidPipe, pipe(1, 4), pipe(2, 4), false),
+            (Block::FluidPipe, pipe(1, 4), pipe(1, 5), true),
+            (Block::ChainConveyor, conveyor(1, 4), conveyor(2, 4), false),
+            (Block::ChainConveyor, conveyor(1, 4), conveyor(1, 5), true),
+            (Block::BlazeBurner, burner(300), burner(299), false),
+            (Block::BlazeBurner, burner(201), burner(200), true),
+            (Block::Millstone, timer(9), timer(8), false),
+        ] {
+            let [was, now] = [was, now].map(|entries| Record {
+                block,
+                fields: entries.map(|(k, v)| (k.into(), v)).into_iter().collect(),
+            });
+            assert_eq!(worth_writing(SUBSYSTEMS, &was, &now), writes, "{block:?}");
+        }
+    }
+
+    #[test]
+    fn fields_gone_from_the_record_go_from_the_game_s_data() {
+        let nested = |keys: &[&str]| -> Tag {
+            Tag::Compound(keys.iter().map(|k| ((*k).into(), Tag::Int(1))).collect())
+        };
+        let deployer = Block::Deployer;
+        let data = Compound::from([
+            ("DeployerState".into(), nested(&["Held", "Mode"])),
+            ("Items".into(), Tag::Int(3)),
+        ]);
+        let now = Compound::from([("DeployerState".into(), nested(&["Mode"]))]);
+        let got = with_fields(SUBSYSTEMS, [deployer; 2], data.clone(), now);
+        assert_eq!(got.get(&"DeployerState".into()), Some(&nested(&["Mode"])));
+        assert_eq!(got.get(&"Items".into()), Some(&Tag::Int(3)));
+        let got = with_fields(SUBSYSTEMS, [deployer; 2], data, Compound::new());
+        assert_eq!(
+            got.len(),
+            1,
+            "a record gone empty leaves what isn't the port's"
+        );
+    }
+
+    /// `/clone` over the same block: the host tells no change, only data of a new block entity.
+    #[test]
+    fn a_block_copied_over_the_same_block_starts_afresh() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::entity_data::tests::a_block_copied_over_the_same_block_starts_afresh",
+            || {
+                let name = "create:deployer[axis_along_first=false,facing=south]";
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    // The fake level names every entity at a place alike: one of another place
+                    // stands for the old one.
+                    let [(level, state, old), (_, _, new)] = [TO, FROM].map(|pos| {
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, kind().unwrap());
+                        let lv = s.level();
+                        let state = states::id(lv.block_state(pos).unwrap()).unwrap();
+                        (
+                            lv.level,
+                            state,
+                            lv.host.block_entity(lv.level, pos).unwrap(),
+                        )
+                    });
+                    crate::glue::world::note_level(level, 0);
+                    let held = || with_world(|w| w.dims[0].deployers[&FROM].held.clone()).unwrap();
+                    let sword = Some(("minecraft:iron_sword".to_owned(), 1));
+                    let update = crate::glue::server::update_all();
+                    crate::glue::block_changed(0, FROM, 0, state, update);
+                    with_world(|w| {
+                        w.take_moved(0, FROM);
+                        w.dims[0].deployers.get_mut(&FROM).unwrap().held = sword.clone();
+                    });
+                    attached(level, FROM, state, old);
+                    attached(level, FROM, state, old);
+                    assert_eq!(held(), sword, "data merged into it");
+                    attached(level, FROM, state, new);
+                    assert_eq!(held(), None);
+                    assert!(moved(level, FROM), "the data is another's");
+                });
+            },
+        );
     }
 }

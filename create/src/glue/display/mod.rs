@@ -167,6 +167,13 @@ impl Subsystem for Display {
         load_entity(lv.dim, pos, block, tag);
     }
 
+    /// The lines a link holds at its target are its own.
+    fn copied(&self, _block: create_engine::Block, fields: &mut Compound) {
+        if let Some(Tag::Compound(c)) = fields.get_mut(&LINK.into()) {
+            c.remove(&"Reserved".into());
+        }
+    }
+
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         match block {
             create_engine::Block::DisplayLink => &[LINK],

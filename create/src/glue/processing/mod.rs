@@ -545,6 +545,10 @@ impl Subsystem for Processing {
         persist::saved_keys(block)
     }
 
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        persist::steady(block, fields);
+    }
+
     fn live_fields(
         &self,
         dim: usize,

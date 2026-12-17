@@ -333,7 +333,7 @@ impl Subsystem for Copycats {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         if is_copycat_id(old) || is_copycat_id(new) {
             let block = |id: u32| states::state(id).and_then(|s| copycat_block(s.block()));
@@ -341,7 +341,8 @@ impl Subsystem for Copycats {
             with(dim, |d| {
                 let gone = (was.is_some() && was != block(new))
                     .then(|| d.copycats.remove(&pos)?.item)
-                    .flatten();
+                    .flatten()
+                    .filter(|_| !crate::glue::keeps_contents(old, new, flags));
                 d.changes.push((pos, new, gone));
             });
         }

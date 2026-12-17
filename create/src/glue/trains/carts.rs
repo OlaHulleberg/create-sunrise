@@ -718,6 +718,9 @@ fn held_key(uuid: u128) -> [i32; 3] {
     [CART_KEY, (uuid >> 32) as i32, uuid as i32]
 }
 
+/// The key a cart assembler saves its movement mode under.
+const MODE: &str = "ScrollOption";
+
 /// A cart assembler's block entity: its cooldown, its mode (`movementMode`) and the cart that
 /// passed it since its last tick (`cartToAssemble`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -830,6 +833,54 @@ impl Subsystem for Carts {
         }
         if CARTS.with_borrow(|c| c.dirty && c.loaded) {
             save(overworld);
+        }
+    }
+
+    /// An older version's assemblers have no mode in their block entities.
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], _data: &Compound) {
+        let set = CARTS.with_borrow(|c| {
+            c.stations.iter().any(|((dim, p), s)| {
+                *dim == lv.dim && [p[0] >> 4, p[2] >> 4] == chunk && s.mode != Mode::Rotate
+            })
+        });
+        if set {
+            crate::glue::persist::mark_unsaved(lv.dim, chunk);
+        }
+    }
+
+    /// `CartAssemblerBlockEntity`'s `movementMode`, for copies and prints of the block: its
+    /// own is the world's ([`save`]).
+    fn save_entities(
+        &self,
+        lv: &ServerLevel<'_>,
+        chunk: [i32; 2],
+        out: &mut crate::glue::entity_data::Entities,
+    ) {
+        CARTS.with_borrow(|c| {
+            for ((dim, p), s) in &c.stations {
+                if *dim == lv.dim && [p[0] >> 4, p[2] >> 4] == chunk {
+                    out.entry(*p)
+                        .or_default()
+                        .insert(MODE.into(), Tag::Int(s.mode.index() as i32));
+                }
+            }
+        });
+    }
+
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        if block == Block::CartAssembler
+            && let Some(Tag::Int(mode)) = tag.get(&MODE.into())
+            && *mode != assembler_mode(lv.dim, pos)
+        {
+            set_assembler_mode(lv.dim, pos, *mode);
+        }
+    }
+
+    fn saved_keys(&self, block: Block) -> &'static [&'static str] {
+        if block == Block::CartAssembler {
+            &[MODE]
+        } else {
+            &[]
         }
     }
 
@@ -1208,6 +1259,7 @@ pub fn set_assembler_mode(dim: usize, pos: [i32; 3], value: i32) {
         c.stations.entry((dim, pos)).or_default().mode = mode;
         c.dirty = true;
     });
+    crate::glue::persist::mark_pos_unsaved(dim, pos);
 }
 
 fn assembler(state: u32) -> Option<create_engine::parts::StateInfo> {
@@ -3727,6 +3779,9 @@ fn load(lv: &mut ServerLevel<'_>) {
                 ..Station::default()
             },
         );
+    }
+    for (dim, pos) in stations.keys() {
+        crate::glue::persist::mark_pos_unsaved(*dim, *pos);
     }
     CARTS.with_borrow_mut(|c| {
         c.couplings = couplings;

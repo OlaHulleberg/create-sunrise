@@ -302,6 +302,34 @@ impl Subsystem for Logistics {
         saved_keys(block)
     }
 
+    /// `ItemVaultBlockEntity.onPositionChanged`'s `removeController`: a copy looks for a vault of
+    /// its own.
+    fn copied(&self, block: Block, fields: &mut Compound) {
+        if block == Block::ItemVault && fields.contains_key(&VAULT_KEYS[1].into()) {
+            fields.remove(&CONTROLLER.into());
+            fields.extend([
+                (VAULT_KEYS[1].into(), Tag::Int(1)),
+                (VAULT_KEYS[2].into(), Tag::Int(1)),
+                (VAULT_KEYS[3].into(), Tag::Byte(1)),
+            ]);
+        }
+    }
+
+    /// Where a belt's items and a chute's stack are, a funnel's cooldown and a tunnel's progress.
+    fn steady(&self, block: Block, fields: &mut Compound) {
+        use super::entity_data::{strip, zero};
+        match block {
+            Block::Belt => zero(fields, [INVENTORY, "items"], |i| i % 5 < 3),
+            Block::Chute | Block::SmartChute => strip(fields, &[ITEM_POSITION]),
+            Block::BrassTunnel => strip(fields, &[BRASS_TUNNEL, "DistributionProgress"]),
+            Block::AndesiteFunnel
+            | Block::AndesiteBeltFunnel
+            | Block::BrassFunnel
+            | Block::BrassBeltFunnel => strip(fields, &[TRANSFER_COOLDOWN]),
+            _ => {}
+        }
+    }
+
     fn live_fields(
         &self,
         dim: usize,
