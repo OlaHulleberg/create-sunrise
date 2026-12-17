@@ -387,6 +387,10 @@ impl Subsystem for Kinetics {
         with_world(|w| w.column_unloaded(dim, chunk[0], chunk[1]));
     }
 
+    fn entity_gone(&self, dim: usize, pos: [i32; 3]) {
+        with_world(|w| w.copy_gone(dim, pos));
+    }
+
     /// A creative motor's or speed controller's speed (`ScrollValue`) rides with it.
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _b: Block, out: &mut Compound) {
         if let Some(rpm) = with_world(|w| w.take_motor_setting(lv.dim, pos)).flatten() {
@@ -424,10 +428,10 @@ impl Subsystem for Kinetics {
             if !taken {
                 let known_shape = flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE);
                 if super::keeps_contents(old, new, flags) {
-                    w.clear_content(dim, pos);
                     if flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS) {
                         w.moved_away(dim, pos);
                     }
+                    w.clear_content(dim, pos);
                 }
                 apply_change(w, dim, pos, old, new, known_shape);
             }
@@ -671,7 +675,7 @@ fn engine_from_nbt(data: &Compound) -> create_engine::steam::Output {
 
 /// `BeltBlockEntity.read`'s `Controller`, `Index` and `Length`; none unless the three are there
 /// and the index is inside the length.
-fn belt_segment_from_nbt(data: &Compound) -> Option<create_engine::belt::SavedSegment> {
+pub(crate) fn belt_segment_from_nbt(data: &Compound) -> Option<create_engine::belt::SavedSegment> {
     let (Some(Tag::IntArray(c)), Some(Tag::Int(index)), Some(Tag::Int(length))) = (
         data.get(&"Controller".into()),
         data.get(&"Index".into()),

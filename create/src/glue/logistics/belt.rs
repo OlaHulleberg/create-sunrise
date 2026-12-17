@@ -903,7 +903,7 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     with_world(|w| {
         w.dims[dim].belt_copied.clear();
-        w.moves_over();
+        w.settle_moves();
     });
     flush_belt_drops(lv);
 }

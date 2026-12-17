@@ -65,7 +65,7 @@ use crate::platform::text::TextContent;
 use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Text};
 use create_engine::world::StateTable;
 use server::ServerLevel;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use subsystem::Subsystem;
 
@@ -319,23 +319,17 @@ pub(crate) fn keeps_contents(old: u32, new: u32, flags: crate::platform::BlockUp
         && block(old) != block(new)
 }
 
-thread_local! {
-    /// The level and block of the last write, if it suppressed drops.
-    static CLEARING: Cell<Option<(usize, crate::platform::BlockState)>> = const { Cell::new(None) };
-}
-
-/// Every write of a block, before the engine is told of it. `/clone move` clears all its blocks to
-/// the same one first; any other write ends that.
-pub fn note_write(
-    dim: usize,
-    new: crate::platform::BlockState,
+/// As `keeps_contents`, for what the `was` there held besides an inventory: a placard's item and a
+/// bracket drop from the block itself (`onRemove`), unless the write suppresses drops.
+pub(crate) fn empties(
+    was: create_engine::Block,
+    old: u32,
+    new: u32,
     flags: crate::platform::BlockUpdateFlags,
-) {
-    let suppressed = flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
-    let clearing = suppressed.then_some((dim, new));
-    if CLEARING.replace(clearing) != clearing {
-        world::with_world(create_engine::world::CreateWorld::moves_over);
-    }
+) -> bool {
+    keeps_contents(old, new, flags)
+        && (flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS)
+            || !decor::drops_by_itself(was))
 }
 
 /// A block entity with data took the place of the one at `pos`, whose block has the same `state`:
@@ -365,6 +359,18 @@ fn tell_change(
     // One broken for a landing was told of as it broke; what landed may have been shown since.
     let block = |id| states::state(id).map(crate::platform::BlockState::block);
     let entity_gone = took.is_none() && old != 0 && block(old) != block(new);
+    if entity_gone {
+        let info = |id| world::with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten();
+        let (was, is) = (info(old), info(new));
+        if let Some(was) = was
+            && !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b))
+        {
+            entity_data::saved_gone(dim, pos, was);
+            if empties(was, old, new, flags) {
+                entity_data::emptied(dim, pos, was);
+            }
+        }
+    }
     for (i, s) in SUBSYSTEMS.iter().enumerate() {
         let gone = took.as_ref().is_some_and(|t| t.contains(&i));
         let old = if gone { 0 } else { old };

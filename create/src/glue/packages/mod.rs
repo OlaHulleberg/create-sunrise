@@ -71,7 +71,7 @@ pub type Pk = Packaging<ItemStack>;
 /// A block of ours placed or removed: level, position, was, is, what drops of it.
 type Change = (usize, [i32; 3], Option<Block>, Option<Block>, Spill);
 
-/// What a chain conveyor drops as it goes.
+/// What a packager or a chain conveyor drops as it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spill {
     All,
@@ -634,13 +634,16 @@ impl Subsystem for Packages {
         }
     }
 
-    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         let mut own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {
             carried::from_places(&mut own, pos);
             // What stood there goes before the new block's data is read.
-            carried::settle(lv, Some(pos));
-            chunk_load(lv, &own);
+            carried::settle_placed(lv, pos);
+            // The slots of a port gone already dropped what it held.
+            if !is_port(block) || lv.create_block(pos) == Some(block) {
+                chunk_load(lv, &own);
+            }
         }
     }
 
@@ -1228,7 +1231,9 @@ fn block_moved(
     match was {
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
-            if let Some(p) = pk.remove_packager(pos) {
+            if let Some(p) = pk.remove_packager(pos)
+                && spill != Spill::Nothing
+            {
                 for b in p.held.into_iter().chain(p.sliding) {
                     drops.push((center(pos), b.stack));
                 }

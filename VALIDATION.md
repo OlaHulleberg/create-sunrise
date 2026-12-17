@@ -58,7 +58,8 @@ a port's target or a curve not moved along, and drops not held back.
 A command that replaces a block takes only what the block entity there held (`Clearable.tryClear`). A belt's items are its
 controller's and a curve is neither end's, so they drop when another part goes. `/clone move` gives the copy all of it, so
 nothing drops. Every item was counted, with ticks frozen while counting, in single player and on a dedicated server with
-a joined client; both gave the same numbers, but for a few mB an opened pipe lets out. Main is `4916f87d`.
+a joined client; both gave the same numbers, but for what an opened pipe lets out (some 230 to 500 mB on either build).
+Main is `4916f87d`.
 
 | Case | Main | This branch |
 |---|---|---|
@@ -72,7 +73,12 @@ a joined client; both gave the same numbers, but for a few mB an opened pipe let
 | Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
 | Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
 | Stone, air or chests cloned, or chests loaded by a structure block, over a belt or both ends of a curve | Drops | Drops; only a chest structure over an east belt takes its item, with the controller first |
+| Whole west belt or both ends of a curve by `/fill … strict`, or `/clone … strict` of stone over them | 1 and 18 drop | 1 and 18 drop |
 | Two chain conveyors with 3 boxes: one end by `/setblock` / both by `/fill` / both moved | 9 / 9 / 9 gold drop | 9 / 0 / 0 |
+| Packager with a box held, or two queued: moved / by `/setblock` | Drops and is in the copy too / drops | In the copy / gone, as its `clearContent` in Create |
+| Placard's item, shaft's bracket: by `/setblock` or `/fill` / the same `strict` | Drops / drops | Drops, as `PlacardBlock.onRemove` and `removeBracket` / gone |
+| A filled placard, or bracketed shaft, cloned over another / moved over another | One of the two items lost | Both there, and the copy has one / both there |
+| Copycat's block, hatch's filter, clipboard: by `/setblock` or `/fill` | Drops | Gone, as in Create: the first two have a `clearContent`, a clipboard drops only when broken |
 | Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
 | Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
 | Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it; the old copy's belts drop 10, 9 of which land on the new belts |
@@ -81,10 +87,42 @@ a joined client; both gave the same numbers, but for a few mB an opened pipe let
 
 A structure over a loaded belt still breaks the new belt, as on main.
 
+### Several commands in one tick
+
+A function, or two command blocks, can move the parts of a build one after the other before the mod reads what the copies
+were given. The flags of a write don't tell a move from `/fill … strict`, so what tells it is the copy: its data names
+the belt segment or track it came from. When the tick begins, a belt's items and a curve are taken back from the drops if
+a copy has them (a curve needs a track at its other end, as `validateConnections`). What a block between two moves was
+given is forgotten as the second takes it; what one broken before that was read was given drops, but for a copied curve or
+belt, whose own tracks or items are then lost, as on main. Each row was run as one
+function and with its commands 0.25 s apart, on a server and in single player. Main is the review's build of `c3aa58b3`,
+on the server, or `4916f87d` for the last five rows.
+
+| In one tick | Main | This branch |
+|---|---|---|
+| Belt with a diamond, east and west: middle or end out, then the rest moved; moved in two parts; there and back; moved, then an end of the copy out or all of it broken by `/fill … destroy` | 1 | 1 |
+| Curve, 18 + 2 tracks: an end moved and then the other, in either order; there and back; broken as a copy | 20 | 20; with the two ends moved apart in time it drops, 20 |
+| The running factory area moved in 4 slices that cut through its belts | 262 gold, 9 filters, no lava | 262 gold, 9 filters, 12000 mB |
+| Belt cut and moved by two command blocks | 1 | 1 |
+| Placard with a diamond, hatch with a filter: there and back / on to a third place / copied, the copy moved on (2 expected) | 0 / 1 / 1 | 1 / 1 / 2 |
+| Two conveyors with 27 gold in boxes: there and back / moved and broken / one end and then the other | 36 / 9, no chain / 36 | 27 / 27 and 4 chains / 27 |
+| The same, an end by `/setblock` and the other moved / both moved, then an end of the copy by `/setblock`: the boxes on that end go with it, as its `clearContent` in Create | 18 / 27 | 9 / 9 |
+| Packager with a box of 9 gold, the first three as for the placard, and moved and broken | 18 / 18 / 18 / 9 | 9 / 9 / 18 / 9 |
+| Clipboard, the same four | 2 / 3 / 3 / 2 | 1 / 1 / 2 / 1 |
+| Copycat with a block, the same four | 2 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Shaft with a bracket, the same four | 1 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Frogport with a package, the same four | 9 / 9 / 18 / 9 | The same |
+
+A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
+A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so
+on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
+A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
+doesn't name where it came from.
+
 Not tried: a clone into another dimension, a frogport aimed at a conveyor (unit test only), and blocks of addons.
 
-Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1075 + 4), the engine (1736 + 1) and
-`tools/create-data` (74) pass. The second round's tests fail with their part of the fix taken out.
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1086 + 4), the engine (1742 + 1), `tools/create-data`
+(74) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
 ## Riders on a moving train: standing up, sitting, going down a slope (branch `fix/riders-seats`, #1086, #956, #1081), in game on Dev `814d486`
 

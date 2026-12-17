@@ -186,8 +186,9 @@ const MAPPINGS: [&str; 6] = [
     "key.sneak",
 ];
 
-/// A lectern controller placed or removed: its level, position, whether placed, old state.
-type Change = (usize, [i32; 3], bool, u32);
+/// A lectern controller placed or removed: its level, position, whether placed, old state, what
+/// one removed was.
+type Change = (usize, [i32; 3], bool, u32, Option<Lectern>);
 
 thread_local! {
     /// The client's controller (the window's thread) and whether it is active: the key hook's
@@ -288,7 +289,10 @@ impl Subsystem for Controller {
         let lectern = |s: u32| create_info(s).map(|(b, _)| b) == Some(Block::LecternController);
         let (was, is) = (lectern(old), lectern(new));
         if was != is {
-            CHANGES.with_borrow_mut(|c| c.push((dim, pos, is, old)));
+            let gone = (was.then(|| with_world(|w| w.dims[dim].lecterns.remove(&pos))))
+                .flatten()
+                .flatten();
+            CHANGES.with_borrow_mut(|c| c.push((dim, pos, is, old, gone)));
             BUSY.set(true);
         }
     }
@@ -1318,32 +1322,44 @@ fn replace_with_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// The lectern at `pos` is forgotten and its user stops: what it held, and whether it had a user.
 fn take_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<(Lectern, bool)> {
+    let mut l = with_world(|w| w.dims[lv.dim].lecterns.remove(&pos)).flatten()?;
+    let used = stop_lectern(lv, pos, &mut l);
+    Some((l, used))
+}
+
+/// The user of the lectern `l` gone from `pos` stops; whether it had one.
+fn stop_lectern(lv: &mut ServerLevel<'_>, pos: [i32; 3], l: &mut Lectern) -> bool {
     let dim = lv.dim;
     let now = lv.game_time();
-    let mut l = with_world(|w| w.dims[dim].lecterns.remove(&pos)).flatten()?;
     SHOWN_USERS.with_borrow_mut(|s| s.remove(&(dim, pos)));
     let user = l.stop(now);
     if let Some(p) = user.and_then(|user| lv.host.player(user)) {
         send_client(lv.host, p, ToClient::LecternOff(pos));
     }
-    Some((l, user.is_some()))
+    user.is_some()
 }
 
 /// Broken (`onRemove`): the lectern drops by its loot table, the controller here.
 fn lectern_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) {
-    let facing = name_props(&*lv.host, old)
-        .and_then(|(_, p)| prop(&p, "facing").map(str::to_owned))
-        .unwrap_or_default();
+    let facing = facing_of(lv, old);
     drop_controller(lv, pos, &facing);
+}
+
+fn facing_of(lv: &ServerLevel<'_>, state: u32) -> String {
+    name_props(&*lv.host, state)
+        .and_then(|(_, p)| prop(&p, "facing").map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// `dropController`: the lectern's user stops, its controller drops a quarter block toward its
 /// facing, one block up; the lectern is forgotten.
 fn drop_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str) {
-    let dim = lv.dim;
-    let Some((l, _)) = take_lectern(lv, pos) else {
-        return;
-    };
+    if let Some((l, _)) = take_lectern(lv, pos) {
+        spawn_controller(lv, pos, facing, &l);
+    }
+}
+
+fn spawn_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str, l: &Lectern) {
     let step = match facing {
         "south" => [0.0, 0.25],
         "west" => [-0.25, 0.0],
@@ -1358,7 +1374,7 @@ fn drop_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str) {
     if let Some(stack) = controller_stack(&*lv.host, &l.items) {
         lv.drop_stack(at, [0.0; 3], stack, 10);
     }
-    mark_pos_unsaved(dim, pos);
+    mark_pos_unsaved(lv.dim, pos);
 }
 
 /// The level's tick: lecterns placed (by a command: an empty one) or removed (the controller
@@ -1370,16 +1386,14 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         return;
     }
     let dim = lv.dim;
-    let changes: Vec<([i32; 3], bool, u32)> = CHANGES.with_borrow_mut(|c| {
-        let mine = c
-            .iter()
-            .filter(|x| x.0 == dim)
-            .map(|x| (x.1, x.2, x.3))
-            .collect();
-        c.retain(|x| x.0 != dim);
-        mine
-    });
-    for (pos, placed, old) in changes {
+    let changes: Vec<Change> =
+        CHANGES.with_borrow_mut(|c| c.extract_if(.., |x| x.0 == dim).collect());
+    for (_, pos, placed, old, gone) in changes {
+        if let Some(mut l) = gone {
+            stop_lectern(lv, pos, &mut l);
+            let facing = facing_of(lv, old);
+            spawn_controller(lv, pos, &facing, &l);
+        }
         let here = lv.create_block(pos) == Some(Block::LecternController);
         if placed && here {
             with_world(|w| {

@@ -21,12 +21,15 @@ thread_local! {
     /// Blocks put back and when: the notices of what stood there before, and of their own
     /// placing, may still be to come.
     static LANDED: RefCell<Vec<(usize, [i32; 3], i64)>> = const { RefCell::new(Vec::new()) };
+    /// Blocks placed and gone again before their data was read ([`settle_placed`]).
+    static GONE_UNREAD: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn reset() {
     RIDING.with_borrow_mut(HashSet::clear);
     UNCHECKED.with_borrow_mut(Vec::clear);
     LANDED.with_borrow_mut(Vec::clear);
+    GONE_UNREAD.with_borrow_mut(Vec::clear);
 }
 
 pub(super) fn begin(dim: usize, positions: &HashSet<[i32; 3]>) {
@@ -41,14 +44,45 @@ pub(super) fn begin(dim: usize, positions: &HashSet<[i32; 3]>) {
     });
 }
 
-/// The blocks placed and removed since, those at `at` or all the level's. What stood where a
-/// block was put back went as it landed, so its notice takes nothing from the landed block.
+/// The blocks placed and removed since, those at `at` or all the level's.
 pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
     let dim = lv.dim;
-    let changes: Vec<Change> = CHANGES.with_borrow_mut(|c| {
-        c.extract_if(.., |x| x.0 == dim && at.is_none_or(|p| p == x.1))
-            .collect()
-    });
+    let mut changes: Vec<Change> = Vec::new();
+    for list in [&GONE_UNREAD, &CHANGES] {
+        list.with_borrow_mut(|c| {
+            changes.extend(c.extract_if(.., |x| x.0 == dim && at.is_none_or(|p| p == x.1)));
+        });
+    }
+    replay(lv, &changes);
+    if at.is_none() {
+        CHAINS_KEPT.with_borrow_mut(|k| k.retain(|x| x.0 != dim));
+        let now = lv.game_time();
+        LANDED.with_borrow_mut(|l| l.retain(|x| x.0 != dim || x.2 >= now));
+    }
+}
+
+/// The level's blocks placed and removed since, before the data of the one at `at` is read. One
+/// placed and gone again goes later ([`settle`]), with what its data gives it.
+pub(super) fn settle_placed(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
+    let dim = lv.dim;
+    let changes: Vec<Change> =
+        CHANGES.with_borrow_mut(|c| c.extract_if(.., |x| x.0 == dim).collect());
+    let placed: HashMap<[i32; 3], usize> = (changes.iter().enumerate())
+        .filter(|(_, x)| x.3.is_some())
+        .map(|(i, x)| (x.1, i))
+        .collect();
+    let waits = |i: usize, x: &Change| placed.get(&x.1).map_or(x.1 == at, |p| i > *p);
+    let (later, now): (Vec<_>, Vec<_>) =
+        (changes.into_iter().enumerate()).partition(|(i, x)| waits(*i, x));
+    GONE_UNREAD.with_borrow_mut(|g| g.extend(later.into_iter().map(|(_, x)| x)));
+    let now: Vec<Change> = now.into_iter().map(|(_, x)| x).collect();
+    replay(lv, &now);
+}
+
+/// `changes` in turn. What stood where a block was put back went as it landed, so its notice takes
+/// nothing from the landed block.
+fn replay(lv: &mut ServerLevel<'_>, changes: &[Change]) {
+    let dim = lv.dim;
     // Conveyors replaced together were all emptied before any lets go of another.
     for (_, pos, ..) in changes.iter().filter(|c| c.4 == super::Spill::Nothing) {
         with(dim, |pk| pk.chains.clear_packages(*pos));
@@ -60,11 +94,6 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
             LANDED.with_borrow_mut(|l| l.retain(|x| (x.0, x.1) != (dim, pos)));
         }
         block_moved(lv, dim, pos, was.filter(|_| !landing), is, spill);
-    }
-    if at.is_none() {
-        CHAINS_KEPT.with_borrow_mut(|k| k.retain(|x| x.0 != dim));
-        let now = lv.game_time();
-        LANDED.with_borrow_mut(|l| l.retain(|x| x.0 != dim || x.2 >= now));
     }
 }
 

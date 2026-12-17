@@ -277,6 +277,8 @@ impl Subsystem for Trains {
             return;
         }
         // `validateConnections`: a copied curve needs a track at its other end too.
+        let dim = lv.dim;
+        let stayed = !with_world(|w| w.has_moved_away(dim, pos)).unwrap_or(false);
         let curves: Vec<_> = saved::curves_of(tag.get(&CONNECTIONS.into()))
             .into_iter()
             .filter_map(|c| {
@@ -285,10 +287,9 @@ impl Subsystem for Trains {
                     lv.info(p)
                         .is_some_and(|(b, _)| b == create_engine::Block::Track)
                 };
-                (c.from == pos || track(here.to)).then_some(here)
+                (c.from == pos && stayed || track(here.to)).then_some(here)
             })
             .collect();
-        let dim = lv.dim;
         let bound = match (
             tag.get(&BOUND_LOCATION.into()),
             tag.get(&BOUND_DIMENSION.into()),

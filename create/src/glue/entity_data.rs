@@ -135,6 +135,9 @@ impl BlockEntityPart for SavedFields {
             return;
         };
         if moved(at, pos) {
+            if let Some((dim, source)) = super::world::level_of(at).zip(source(event.tag)) {
+                with_world(|w| w.copy_came(dim, pos, source));
+            }
             fields = copied(SUBSYSTEMS, block, &fields);
         }
         PENDING.with_borrow_mut(|p| {
@@ -145,22 +148,33 @@ impl BlockEntityPart for SavedFields {
 }
 
 /// `entity` is the one at `pos` of `level` now, with the block `state` there. Where the engine
-/// still has the block of another, which no change told of (a copy put over the same block), that
-/// one is gone with what it kept.
+/// still has the block of another, or decor a placard's item, which no change told of (a copy put
+/// over the same block), that one is gone with what it kept.
 fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) {
     let before = ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
-    if before.is_none_or(|before| before == entity) || moved(level, pos) {
+    if before.is_none_or(|before| before == entity) {
         return;
     }
     let Some(dim) = super::world::level_of(level) else {
         return;
     };
-    if with_world(|w| w.block_at(dim, pos)).flatten().is_none() {
+    let engine_has = || with_world(|w| w.block_at(dim, pos)).flatten().is_some();
+    if !super::decor::holds_placard(dim, pos) && (moved(level, pos) || !engine_has()) {
         return;
     }
     RECORDS.with_borrow_mut(|r| r.remove(&(level, pos)));
     forget_loaded(level, pos);
     super::entity_replaced(dim, pos, state);
+}
+
+/// Where the block entity whose data `tag` is stood, if it held a belt's items or a curve's end.
+fn source(tag: &Compound) -> Option<[i32; 3]> {
+    if let Some(Tag::Compound(belt)) = tag.get(&super::kinetics::BELT_STATE.into()) {
+        let segment = super::kinetics::belt_segment_from_nbt(belt)?;
+        return (segment.index == 0).then_some(segment.controller);
+    }
+    let curves = super::trains::saved::curves_of(tag.get(&"Connections".into()));
+    curves.first().map(|c| c.from)
 }
 
 /// Whether the block entity at `pos` of `level` was placed and not loaded since: data given to it
@@ -321,11 +335,30 @@ pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound
 /// and what it saved, are not the next one's there. The notice of a write of the mod's own comes
 /// after data its new block was given ([`merged`]), which another block's going leaves.
 pub fn gone(dim: usize, pos: [i32; 3], block: Block) {
-    let its = |l: LevelRef, q: [i32; 3], r: &Record| {
-        q == pos && r.block == block && super::world::level_of(l) == Some(dim)
+    emptied(dim, pos, block);
+    saved_gone(dim, pos, block);
+}
+
+/// The `block` at `pos` of level `dim` went by a write that drops nothing: what its block entity
+/// loaded and nothing read yet is gone with it.
+pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, r, _)| {
+            !(*q == pos && r.block == block && super::world::level_of(*l) == Some(dim))
+        });
+    });
+}
+
+/// The `block` at `pos` of level `dim` is gone: one placed there since saves none of its fields.
+pub fn saved_gone(dim: usize, pos: [i32; 3], block: Block) {
+    let Some(level) = super::world::level_handle(dim) else {
+        return;
     };
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, r, _)| !its(*l, *q, r)));
-    RECORDS.with_borrow_mut(|r| r.retain(|(l, q), r| !its(*l, *q, r)));
+    RECORDS.with_borrow_mut(|r| {
+        if r.get(&(level, pos)).is_some_and(|r| r.block == block) {
+            r.remove(&(level, pos));
+        }
+    });
 }
 
 /// Whether `key` is one the subsystems save for `block` or send its clients.
@@ -1051,6 +1084,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_data_of_a_belt_s_controller_and_of_a_track_names_where_it_was() {
+        use crate::glue::trains::saved::curves_to_nbt;
+        let belt = |index| {
+            let state = Compound::from([
+                ("Controller".into(), Tag::IntArray(vec![1, 2, 3])),
+                ("Index".into(), Tag::Int(index)),
+                ("Length".into(), Tag::Int(3)),
+            ]);
+            let key = crate::glue::kinetics::BELT_STATE;
+            Compound::from([(key.into(), Tag::Compound(state))])
+        };
+        assert_eq!(source(&belt(0)), Some([1, 2, 3]));
+        assert_eq!(source(&belt(1)), None);
+        let curve = create_engine::track_curves::Saved::from_numbers([1, 2, 3, 9, 2, 8], [0.; 18]);
+        let track = Compound::from([("Connections".into(), curves_to_nbt(&[curve]))]);
+        assert_eq!(source(&track), Some([1, 2, 3]));
+        assert_eq!(source(&Compound::new()), None);
+    }
+
     /// `/clone` of one segment over one of another belt: that belt breaks and its item drops, as
     /// `/clone` of the whole puts a whole one there.
     #[test]
@@ -1149,6 +1202,275 @@ mod tests {
                     attached(level, FROM, state, new);
                     assert_eq!(held(), None);
                     assert!(moved(level, FROM), "the data is another's");
+                });
+            },
+        );
+    }
+    /// `/clone … move` by the data the game has of `from`, and the writes of other commands.
+    struct Commands<'a> {
+        s: &'a mut crate::glue::trains::test_server::TestServer,
+        name: &'static str,
+        block: Block,
+        data: HashMap<[i32; 3], Compound>,
+    }
+
+    impl Commands<'_> {
+        fn write(&mut self, pos: [i32; 3], is: &str, flags: crate::platform::BlockUpdateFlags) {
+            let old = self.s.level().block(pos);
+            self.s.place(pos, is);
+            let new = self.s.level().block(pos);
+            crate::glue::block_changed(0, pos, old, new, flags);
+            self.data.remove(&pos);
+        }
+
+        fn place(&mut self, pos: [i32; 3], data: Compound) {
+            self.write(pos, self.name, crate::glue::server::update_all());
+            self.s
+                .set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+            let level = self.s.level().level;
+            let fields = own_fields(SUBSYSTEMS, self.block, &data);
+            note_loaded(level, pos, self.block, fields);
+            self.data.insert(pos, data);
+        }
+
+        fn copy(&mut self, from: [i32; 3], to: [i32; 3], moved: bool) {
+            let level = self.s.level().level;
+            let mut data = self.data.get(&from).cloned().unwrap_or_default();
+            write_record(SUBSYSTEMS, level, from, Some(self.block), &mut data);
+            if moved {
+                self.clear(from, true);
+            }
+            self.place(to, data);
+        }
+
+        fn clear(&mut self, pos: [i32; 3], moved: bool) {
+            use crate::platform::BlockUpdateFlags as Flags;
+            let air = crate::glue::trains::test_server::AIR;
+            let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+            let flags = if moved {
+                set | Flags::SUPPRESS_DROPS
+            } else {
+                set
+            };
+            self.write(pos, air, flags);
+        }
+
+        fn destroy(&mut self, pos: [i32; 3]) {
+            let air = crate::glue::trains::test_server::AIR;
+            self.write(pos, air, crate::glue::server::update_all());
+        }
+
+        /// The next tick, and what dropped in it.
+        fn dropped(&mut self) -> usize {
+            let lv = &mut self.s.level();
+            crate::glue::load_entities(lv);
+            crate::glue::packages::Packages.level_tick(lv);
+            crate::glue::decor::tick::settle(lv);
+            crate::glue::copycat::Copycats.level_tick(lv);
+            crate::glue::contraptions::controller::Controller.level_tick(lv);
+            save(lv, [0, 0]);
+            std::mem::take(&mut self.s.dropped).len()
+        }
+    }
+
+    /// Every step is a command of the same tick: what a block holds is never there twice after it,
+    /// nor gone with a block broken before its data was read.
+    #[test]
+    fn what_several_commands_move_in_one_tick_is_there_once() {
+        use crate::glue::kinetics::register_kinetics;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const STONE: &str = "minecraft:stone";
+        const FILTER: &str = "create:filter";
+        const BOX: &str = "create:cardboard_package_12x12";
+        const COPYCAT: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+        const A: [i32; 3] = [4, 64, 4];
+        const B: [i32; 3] = [4, 64, 8];
+        const C: [i32; 3] = [4, 64, 12];
+        let blocks = [
+            (
+                "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+                Block::Placard,
+            ),
+            (
+                "create:item_hatch[facing=north,open=false,waterlogged=false]",
+                Block::ItemHatch,
+            ),
+            (
+                "create:clipboard[face=wall,facing=north,written=true]",
+                Block::Clipboard,
+            ),
+            ("create:shaft[axis=x,waterlogged=false]", Block::Shaft),
+            (
+                "create:packager[facing=north,linked=false,powered=false]",
+                Block::Packager,
+            ),
+            (COPYCAT, Block::CopycatPanel),
+            (
+                "create:lectern_controller[facing=north,has_book=true,powered=false]",
+                Block::LecternController,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::what_several_commands_move_in_one_tick_is_there_once",
+            || {
+                let names = blocks.map(|(name, _)| (name, 0));
+                let items = [
+                    STONE,
+                    FILTER,
+                    BOX,
+                    "create:clipboard",
+                    "create:wooden_bracket",
+                    "create:linked_controller",
+                ];
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&names, &items, register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::load_entities(&mut s.level());
+                    for (name, block) in blocks {
+                        let stack = |s: &TestServer, id| {
+                            Tag::Compound(s.stack_of(id, 1).to_nbt(s).unwrap())
+                        };
+                        let data = match block {
+                            Block::Placard => {
+                                Compound::from([("PlacardItem".into(), stack(&s, STONE))])
+                            }
+                            Block::ItemHatch => {
+                                Compound::from([("HatchFilter".into(), stack(&s, FILTER))])
+                            }
+                            Block::Clipboard => {
+                                let item = stack(&s, "create:clipboard");
+                                Compound::from([("ClipboardItem".into(), item)])
+                            }
+                            Block::Shaft => {
+                                let bracket = Compound::from([
+                                    ("Wooden".into(), Tag::Byte(1)),
+                                    ("Kind".into(), Tag::Int(2)),
+                                ]);
+                                Compound::from([("BracketState".into(), Tag::Compound(bracket))])
+                            }
+                            Block::Packager => {
+                                let held = Tag::compound([("Item", stack(&s, BOX))]);
+                                let own = Tag::compound([("HeldBox", held)]);
+                                Compound::from([("Packager".into(), Tag::List(vec![own]))])
+                            }
+                            Block::LecternController => {
+                                let items = vec![Tag::String("".into()); 12];
+                                Compound::from([("ControllerData".into(), Tag::List(items))])
+                            }
+                            _ => Compound::from([("CopycatItem".into(), stack(&s, STONE))]),
+                        };
+                        let mut c = Commands {
+                            s: &mut s,
+                            name,
+                            block,
+                            data: HashMap::new(),
+                        };
+                        type Step = fn(&mut Commands);
+                        // A placard's item and a bracket drop whatever sets the block.
+                        let set = usize::from(matches!(block, Block::Placard | Block::Shaft));
+                        let cases: [(Step, usize, usize); 9] = [
+                            (|c| c.copy(A, B, true), 0, 1),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.copy(B, A, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.copy(B, C, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, false);
+                                    c.copy(B, C, true);
+                                },
+                                0,
+                                2,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.destroy(B);
+                                },
+                                1,
+                                0,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, false);
+                                    c.destroy(A);
+                                    c.copy(B, A, true);
+                                },
+                                1,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.write(A, c.name, crate::glue::server::update_all());
+                                    c.copy(A, C, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.clear(B, false);
+                                },
+                                set,
+                                0,
+                            ),
+                            (|c| c.clear(A, false), set, 0),
+                        ];
+                        for (n, (steps, drops, left)) in cases.iter().enumerate() {
+                            // A copycat's material is the game's to look up. A lectern's controller
+                            // drops wherever it is cleared, as in Create.
+                            match block {
+                                Block::CopycatPanel if n != 4 => continue,
+                                Block::LecternController if n != 5 => continue,
+                                _ => {}
+                            }
+                            c.place(A, data.clone());
+                            if block != Block::CopycatPanel {
+                                assert_eq!(c.dropped(), 0, "{name} {n}: before");
+                            }
+                            steps(&mut c);
+                            assert_eq!(c.dropped(), *drops, "{name} {n}: dropped");
+                            for pos in [A, B, C] {
+                                if c.s.level().block(pos) != 0 {
+                                    c.destroy(pos);
+                                }
+                            }
+                            assert_eq!(c.dropped(), *left, "{name} {n}: left");
+                        }
+                        if block == Block::Placard {
+                            // A copy put over it: the game tells no change.
+                            c.place(B, data.clone());
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            let lv = c.s.level();
+                            let copy = lv.host.block_entity(lv.level, B).unwrap();
+                            let (level, state) = (lv.level, lv.block(A));
+                            let known = lv.host.block_entity(level, A).unwrap();
+                            ENTITIES.with_borrow_mut(|e| e.insert((level, A), known));
+                            attached(level, A, state, known);
+                            assert_eq!(c.dropped(), 0, "its own data again");
+                            attached(level, A, state, copy);
+                            assert_eq!(c.dropped(), 1, "the old one's item");
+                            c.destroy(A);
+                            c.destroy(B);
+                            assert_eq!(c.dropped(), 1);
+                        }
+                    }
                 });
             },
         );
