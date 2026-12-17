@@ -9,6 +9,54 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A rider run over by their own train at a portal (branch `fix/portal-riders`, #1104), in game on Dev `814d486`
+
+At a portal the rider is let off their seat and taken to the track at the exit, where they sit down again once the carriage shows their
+seat. In the same tick, or one later when the exit's chunk was still loading, their own train ran them over first. It happened both ways,
+not only into the Nether. A train no longer runs over who waits there for a seat of its own; whoever else is on the rails is still hurt.
+
+Survival, 20 health, no effects, natural regeneration off; three carriages with a villager on two seats of each, at 0.7 to 1.0 blocks a tick
+(slow) and 1.4 (full) through the portal, chunks kept loaded at both ends. A pig stands on the rails at the exit. "Server" is a dedicated
+one with a joined client, "100 ms" the same with that delay there and back. Every seat row uses all three carriages.
+
+| Case (single player / server / server at 100 ms) | Before | Now |
+|---|---|---|
+| Seated, slow, into the Nether: run over | 6 / 6 / 6 of 6 | 0 / 0 / 0 of 6 |
+| Seated, slow, back | 2 / 3 / 3 of 6 | 0 / 0 / 0 of 6 |
+| Seated, full speed, into the Nether: run over, which kills | 3 / 3 / 3 of 6 | 0 / 0 / 0 of 6 |
+| Seated, full speed, back | 0 / 1 / 1 of 6 | 0 / 0 / 0 of 6 |
+| Still seated after all of these | 21 / 20 / 20 of 24 | 24 / 24 / 24 of 24 |
+| Two players on one carriage, 12 rides: players run over | - / 13 / - of 24 | 0 / 0 / 0 of 24 |
+| Conductor-driven by a schedule, a villager conducting, player in the first carriage | - / killed at the first portal / - | 0 / 0 / 0 of 12, all seated |
+| Stand up just after the portal | - / 6 / - of 6 | 0 / 0 / 0 of 6 |
+| Stand up 10 blocks before, or at the portal | - / 1 / - of 12 | 0 / 0 / 0 of 12 |
+| Stand up as the second carriage crosses at full speed, with logging | - / - / 12 of 12 | - / - / 0 of 12 |
+| Standing, not seated (the train leaves them behind at the portal) | - / 0 / - of 6 | 0 / 0 / 0 of 6 |
+| The pig on the rails, in the 24 seated rides: killed | 24 / 23 / 23 | 24 / 24 / 22 |
+
+The seated villagers and the villager conductor kept their seats and their 20 health in every ride above, before and now.
+Who stands up 10 blocks before stays behind in the level they were in. Who does it as they cross slides back along the carriages (`y` logged on top of
+them), and some fall off behind the last one, onto a track the train has left. The pigs that lived were pushed along ahead
+of the train, as fast as it goes, which hurts nobody (`handleDamageFromTrain`); both were looked at in the log.
+With the player in the second carriage of the scheduled train nobody was hurt in 12 rides on a server, before or now.
+In two of the "at the portal" rides now (one in single player, one on the server) the key came too late and the player rode on, seated.
+
+With the chunks not kept loaded, 12 rides each: single player and server 12 of 12 seated and unhurt, and so on main's server. At 100 ms 9 of
+12: on the last carriage the rider was let off, unhurt, about 160 blocks from where they had boarded or come through. Main does the same.
+The server loads chunks around the place a seated rider started from until the train has all but stopped, when their client is 100 ms away.
+That is a fault of its own and isn't fixed here.
+
+Leaving the server while seated (quit and kicked, train parked and moving, once each): back in the world the player is not seated, on the
+train if it stood still, else where they left, unhurt. By its code Create does the same: the carriage says it has no player as its only
+passenger (`hasExactlyOnePlayerPassenger`), so the game doesn't save it with them, and it keeps no player as a passenger. Create was not run.
+
+| Directory | Check | Result |
+|---|---|---|
+| `create/` | SDK `check`, fmt, clippy `-D warnings`, `cargo +1.99.1 test --locked` | Pass (1071). New: a waiting player and a waiting mob are spared; who found their seat taken, another train's rider and a bystander are hurt. Fails without the fix |
+| `create/src/engine`, `tools/create-data`, `tools/create-fuzz/rust` | fmt (not create-data), clippy (not create-data), tests | Pass (1736 + 1, 74, 173 + 1) |
+
+Not played: the cells marked "-"; a mob run over at the exit, which never happened on main either, so only the unit test shows that half; a seated villager as the only rider; a portal whose exit has never been loaded; Create itself.
+
 ## Riders on a moving train: standing up, sitting, going down a slope (branch `fix/riders-seats`, #1086, #956, #1081), in game on Dev `814d486`
 
 Causes, from logs in single player and on a server:
