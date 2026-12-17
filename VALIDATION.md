@@ -9,6 +9,38 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Linked controller: a button bound again, and a controller on a lectern (branch `fix/controller-rebind`, #1088), in game on Dev `814d486`
+
+Binding a button again kept `Client.pressed` as it was (`create/src/engine/src/controller.rs`,
+`toggle_bind`), so a key already down when the server's bind-mode message arrived counted as held
+and its press was missed; Java starts bind mode on the client at the click. Bind mode now starts
+with no button held. `put_on` and `replace_with_lectern` (`create/src/glue/contraptions/controller.rs`)
+write the block first: a refused write leaves the controller in the hand and the lectern as it
+was, or keeps it on the lectern.
+
+Played by a survival player with real clicks and keys, single player and on a dedicated server
+with one joined client, before (main `adf49234`) and after:
+
+| Case | Before | After |
+|---|---|---|
+| Bind W, then click a second link and hold W while its message starts bind mode, 20 times | 0 of 20 bound the second link | 20 of 20 |
+| The same through a proxy with 100 ms each way, 20 times | 0 of 20 | 20 of 20 |
+| A controller put on a lectern and taken off again, 10 times | 10 of 10, one controller | 10 of 10, one controller |
+
+A refused block write cannot be produced in game; both paths are unit-tested with the test
+server's refused writes.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1056 + 3 glue) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1731 + 1) |
+| `tools/create-data/` | `test --locked` | Pass (74) |
+
+The two new glue tests fail without the write-first order; the engine test fails without the
+cleared `pressed`.
+Not tried: a refused write in game (there is no way to make the level refuse one), an off-hand
+controller put on a lectern, or several clients at one lectern.
+
 ## Addon API: addon basin recipe types and basin processing (branch `addon-api-basin`)
 
 `create::api::basin` lets another mod register its own `BasinRecipe` type from `Hooks::register` on

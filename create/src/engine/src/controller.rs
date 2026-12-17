@@ -303,6 +303,9 @@ impl Client {
     pub fn toggle_bind(&mut self, link: [i32; 3]) -> Vec<ToServer> {
         if self.mode == Mode::Idle {
             self.mode = Mode::Bind(link);
+            // Bind mode starts when the server's message arrives, after the click: a key still
+            // down from the last mode is the one to bind, not one already seen.
+            self.pressed = 0;
             Vec::new()
         } else {
             self.mode = Mode::Idle;
@@ -713,6 +716,33 @@ mod tests {
                     lectern: None
                 }
             ]
+        );
+    }
+
+    /// Binding the same button again right after the first bind: the key is still down, but the
+    /// new mode must take it as its first press.
+    #[test]
+    fn a_button_bound_again_binds_on_its_first_press() {
+        let mut c = Client::default();
+        c.toggle_bind([1, 2, 3]);
+        assert_eq!(
+            c.tick(1 << 3).0,
+            [ToServer::Bind {
+                button: 3,
+                link: [1, 2, 3]
+            }]
+        );
+        assert_eq!((c.mode, c.pressed), (Mode::Idle, 1 << 3));
+        // Idle ticks leave the keys as they were, held or released.
+        c.tick(0);
+        assert_eq!(c.pressed, 1 << 3);
+        c.toggle_bind([4, 5, 6]);
+        assert_eq!(
+            c.tick(1 << 3).0,
+            [ToServer::Bind {
+                button: 3,
+                link: [4, 5, 6]
+            }]
         );
     }
 
