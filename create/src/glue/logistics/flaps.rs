@@ -8,7 +8,7 @@ use super::super::server::ServerLevel;
 use super::info_at;
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
-use create_engine::kinetics::{Axis, Dir};
+use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 
 /// The block entity key holding a funnel's or tunnel's latest flaps, synced to its clients:
@@ -24,13 +24,16 @@ thread_local! {
     static FLAPS: RefCell<Vec<(usize, [i32; 3], u8, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// `FunnelBlockEntity.flap`: the funnel at `pos` flaps in or out, when it has a flap
-/// (`hasFlap`: facing sideways).
+/// `FunnelBlockEntity.flap`: the funnel at `pos` flaps in or out (`funnel::flaps`).
 pub fn funnel(lv: &ServerLevel<'_>, pos: [i32; 3], inward: bool) {
     let Some((block, info)) = info_at(lv, pos) else {
         return;
     };
-    if !create_engine::funnel::is_funnel(block) || info.facing.is_none_or(|f| f.axis() == Axis::Y) {
+    if !create_engine::funnel::is_funnel(block)
+        || !info
+            .facing
+            .is_some_and(|f| create_engine::funnel::flaps(f, inward))
+    {
         return;
     }
     let dim = lv.dim;

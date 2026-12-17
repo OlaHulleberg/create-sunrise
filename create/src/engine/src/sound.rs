@@ -20,6 +20,17 @@ pub fn scape_pitch(speed: f32) -> f32 {
     (speed.abs() / 256.0 + 0.45).clamp(0.85, 1.0)
 }
 
+/// `ClientLevel.playLocalSound` with `distanceDelay`: a sound more than 10 blocks from the camera
+/// is heard later, at 40 blocks a second. The ticks it waits.
+pub fn distance_delay(camera: [f64; 3], at: [f64; 3]) -> u32 {
+    let squared: f64 = (0..3).map(|i| (camera[i] - at[i]).powi(2)).sum();
+    if squared > 100.0 {
+        (squared.sqrt() / 40.0 * 20.0) as u32
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,5 +50,15 @@ mod tests {
         assert!((scape_pitch(128.0) - 0.95).abs() < 1e-6);
         assert_eq!(scape_pitch(-256.0), 1.0);
         assert_eq!(scape_pitch(4096.0), 1.0);
+    }
+
+    #[test]
+    fn a_sound_over_ten_blocks_away_is_heard_later() {
+        let at = |x: f64| distance_delay([0.5, 64.0, 0.5], [0.5 + x, 64.0, 0.5]);
+        assert_eq!(at(0.0), 0);
+        assert_eq!(at(10.0), 0);
+        assert_eq!(at(10.5), 5);
+        assert_eq!(at(-16.0), 8);
+        assert_eq!(at(40.0), 20);
     }
 }

@@ -586,15 +586,8 @@ pub fn handle_insertion(
             return None;
         }
         with_world(|w| w.depot_put(dim, next, Some(held)));
-        // `DepotBehaviour.insert`: `DEPOT_SLIDE` from a side, `DEPOT_PLOP` from above. An
-        // ejector's held stack takes it without a sound (its merging branch returns before).
         if !ejector {
-            super::super::processing::play_sounds(
-                lv,
-                next,
-                crate::platform::SoundSource::Blocks,
-                create_engine::depot::arrival_sound(side.axis() != Axis::Y),
-            );
+            super::depot::arrival_sound(lv, next, &held);
         }
         return Some(rest + item.count - put.count);
     }

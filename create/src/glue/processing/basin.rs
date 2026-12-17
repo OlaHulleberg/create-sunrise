@@ -533,16 +533,11 @@ pub(crate) fn mixer_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let basin_pos = [pos[0], pos[1] - 2, pos[2]];
     let was_processing = m.processing_ticks;
     let step = m.tick(speed, time);
-    // `MechanicalMixerBlockEntity.tick`: the whirlpool's sound as the time is worked out while
-    // the basin holds fluid.
+    // `MechanicalMixerBlockEntity.tick`: the whirlpool's sound as the time is worked out.
     if was_processing < 0
         && m.processing_ticks > 0
-        && basin_tanks(dim, basin_pos)
-            .input
-            .iter()
-            .any(|t| t.is_some_and(|(_, n)| n > 0))
+        && let Some(sound) = basin::whirlpool_sound(&basin_tanks(dim, basin_pos), speed)
     {
-        let sound = basin::whirlpool_sound(speed);
         super::play_sounds(lv, pos, crate::platform::SoundSource::Blocks, vec![sound]);
     }
     match step {

@@ -1409,6 +1409,15 @@ impl ServerHost for TestServer {
     fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
         self.fake.transaction_matches(tx)
     }
+
+    fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: crate::platform::__private::SnapshotJournalId,
+        capture: &mut dyn FnMut() -> crate::platform::__private::SnapshotEntry,
+    ) -> Result<(), crate::platform::InvalidTransactionContext> {
+        self.fake.enlist_snapshot_journal(tx, id, capture)
+    }
 }
 
 impl crate::platform::Backend for TestServer {}

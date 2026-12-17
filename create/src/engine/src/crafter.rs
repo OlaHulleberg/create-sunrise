@@ -80,6 +80,8 @@ pub enum Phase {
     Inserting,
 }
 
+/// `Inventory.insertItem` as an item goes into a crafter.
+pub const INSERT: (&str, f32, f32) = ("minecraft:entity.item_frame.add_item", 0.25, 0.5);
 /// `AllSoundEvents.CRAFTER_CLICK`'s events, at their relative volumes and pitches.
 pub const CLICK: [(&str, f32, f32); 2] = [
     ("minecraft:block.netherite_block.hit", 0.25, 1.0),

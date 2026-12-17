@@ -10571,6 +10571,10 @@ mod tests {
     /// An ejector with nothing on it and nothing in its arc.
     struct EmptyArc;
     impl crate::ejector::World for EmptyArc {
+        fn game_time(&self) -> i64 {
+            0
+        }
+        fn play(&mut self, _: &[crate::sound::Played]) {}
         fn present(&mut self) -> crate::ejector::Present {
             crate::ejector::Present {
                 count: 0,

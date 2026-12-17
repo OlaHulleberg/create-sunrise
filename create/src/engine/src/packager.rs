@@ -27,6 +27,22 @@ pub fn audio(ticks: u32, inward: bool) -> Vec<crate::sound::Played> {
         Vec::new()
     }
 }
+
+/// The tick of its animation a client starts a packager at, told `since` game ticks after the
+/// server started it: from the beginning when the server tells it of a new one, where the server
+/// is when it comes with the chunk; none once it is over.
+pub fn told_ticks(since: i64, with_chunk: bool) -> Option<u32> {
+    let left = i64::from(CYCLE) - since;
+    if left <= 0 {
+        return None;
+    }
+    Some(if with_chunk {
+        left.min(i64::from(CYCLE)) as u32
+    } else {
+        CYCLE
+    })
+}
+
 /// `activate`: no second package while a button's signal lasts.
 pub const BUTTON_COOLDOWN: u32 = 40;
 
@@ -222,6 +238,18 @@ impl<P: Clone> Packager<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `animationTicks` of a client: a new animation from its start however late it is told,
+    /// one under way from where it is, none once it is over.
+    #[test]
+    fn a_client_starts_a_packager_where_it_is_told() {
+        assert_eq!(told_ticks(0, false), Some(CYCLE));
+        assert_eq!(told_ticks(7, false), Some(CYCLE));
+        assert_eq!(told_ticks(7, true), Some(CYCLE - 7));
+        for with_chunk in [false, true] {
+            assert_eq!(told_ticks(i64::from(CYCLE), with_chunk), None);
+        }
+    }
 
     #[test]
     fn a_pulse_sends_one_package_and_holds_it_after_the_cycle() {

@@ -33,6 +33,8 @@ pub struct Saw {
     /// The sequenced assembly progress its items carry (`SequencedAssembly`), the input's
     /// before its step, the results' after.
     pub progress: Option<Progress>,
+    /// `playEvent`: the item of the cut made this tick, for its sound.
+    pub cut: Option<String>,
 }
 
 impl Default for Saw {
@@ -43,6 +45,7 @@ impl Default for Saw {
             applied: false,
             index: 0,
             progress: None,
+            cut: None,
         }
     }
 }
@@ -95,6 +98,7 @@ impl Saw {
 
     /// `tick` at `speed` rpm.
     pub fn tick(&mut self, speed: f32) -> Step {
+        self.cut = None;
         if speed == 0.0 {
             return Step::Wait;
         }
@@ -109,6 +113,7 @@ impl Saw {
         if self.remaining < 5.0 && !self.applied {
             self.applied = true;
             self.remaining = 20.0;
+            self.cut = self.slots.first().map(|s| s.0.clone());
             return Step::Apply;
         }
         if self.remaining > 0.0 {
@@ -215,11 +220,14 @@ mod tests {
         }
         // 32 rpm: 1.33 a tick, 50 → under 5 after 34 ticks.
         assert_eq!(ticks, 33);
+        // `playEvent`: the input, once, whatever it is cut into.
+        assert_eq!(s.cut.as_deref(), Some("minecraft:oak_log"));
         s.apply(Some(&log), |_| 64, &mut Rng::new(1), None);
         assert_eq!(s.slots, vec![("minecraft:stripped_oak_log".to_owned(), 2)]);
         let mut out = 0;
         while s.tick(32.0) != Step::Out {
             out += 1;
+            assert_eq!(s.cut, None);
         }
         assert_eq!(out, 15);
         assert_eq!(movement(false, -8.0), [-1, 0, 0]);

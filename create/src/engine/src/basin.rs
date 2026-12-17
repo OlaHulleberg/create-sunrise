@@ -31,6 +31,16 @@ pub struct Tanks {
     pub output: [Option<(Fluid, u32)>; 2],
 }
 
+impl Tanks {
+    /// Whether any of them, input or output, holds fluid.
+    pub fn hold_fluid(&self) -> bool {
+        self.input
+            .iter()
+            .chain(&self.output)
+            .any(|t| t.is_some_and(|(_, n)| n > 0))
+    }
+}
+
 /// Takes up to `amount` from the first non-empty tank: the fluid and how much.
 pub fn drain(tanks: &mut [Option<(Fluid, u32)>; 2], amount: u32) -> Option<(Fluid, u32)> {
     drain_matching(tanks, amount, None)
@@ -690,14 +700,14 @@ pub fn mixing_sound(running_ticks: i32, speed: f32, client_tick: u64) -> Vec<sup
 }
 
 /// `MechanicalMixerBlockEntity.tick` as its processing time is worked out at the bottom: the
-/// whirlpool's sound while the basin holds fluid, at `.75` volume and a pitch of `.75` below
-/// 65 RPM or `1.5`.
-pub fn whirlpool_sound(speed: f32) -> super::sound::Played {
-    (
+/// whirlpool's sound while the basin holds fluid in its input or output tanks, at `.75` volume and
+/// a pitch of `.75` below 65 RPM or `1.5`.
+pub fn whirlpool_sound(tanks: &Tanks, speed: f32) -> Option<super::sound::Played> {
+    tanks.hold_fluid().then_some((
         "minecraft:block.bubble_column.whirlpool_ambient",
         0.75,
         if speed.abs() < 65.0 { 0.75 } else { 1.5 },
-    )
+    ))
 }
 
 /// The mixer's `runningTicks` a client works out `elapsed` ticks after it was told `told`, as
@@ -783,14 +793,30 @@ mod tests {
     /// The whirlpool's pitch halves below 65 RPM.
     #[test]
     fn a_basins_whirlpool_sounds_deeper_below_65_rpm() {
-        assert_eq!(whirlpool_sound(32.0).2, 0.75);
-        assert_eq!(whirlpool_sound(-32.0).2, 0.75);
-        assert_eq!(whirlpool_sound(65.0).2, 1.5);
+        let water = Tanks {
+            input: [Some((Fluid::Water, 250)), None],
+            ..Tanks::default()
+        };
+        let sound = |speed| whirlpool_sound(&water, speed).unwrap();
+        assert_eq!(sound(32.0).2, 0.75);
+        assert_eq!(sound(-32.0).2, 0.75);
+        assert_eq!(sound(65.0).2, 1.5);
         assert_eq!(
-            whirlpool_sound(128.0).0,
-            "minecraft:block.bubble_column.whirlpool_ambient"
+            sound(128.0),
+            ("minecraft:block.bubble_column.whirlpool_ambient", 0.75, 1.5)
         );
-        assert_eq!(whirlpool_sound(128.0).1, 0.75);
+    }
+
+    /// `MechanicalMixerBlockEntity.tick` asks both of the basin's tank pairs (`getTanks`).
+    #[test]
+    fn a_basins_whirlpool_sounds_for_fluid_in_either_tank_pair() {
+        let some = Some((Fluid::Water, 1));
+        let heard = |input, output| whirlpool_sound(&Tanks { input, output }, 64.0).is_some();
+        assert!(!heard([None; 2], [None; 2]));
+        assert!(heard([None, some], [None; 2]));
+        assert!(heard([None; 2], [some, None]));
+        assert!(heard([None; 2], [None, some]));
+        assert!(!heard([None; 2], [Some((Fluid::Water, 0)), None]));
     }
 
     #[test]

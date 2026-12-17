@@ -167,19 +167,22 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let (near, crushers, mills) = CLIENT.with_borrow(|c| {
+    let (near, crushers) = CLIENT.with_borrow(|c| {
+        // `KineticBlockEntity.getSpeed` is 0 while frozen.
+        if kinetics::client_frozen() {
+            return (Vec::new(), Vec::new());
+        }
         (
             c.speeds
                 .iter()
                 .filter(|(p, _)| closer_than(**p, cam_block, RANGE))
-                .map(|(p, s)| (*p, *s))
+                .map(|(p, s)| (*p, *s, !c.mills.is_empty() && c.mills.contains(p)))
                 .collect::<Vec<_>>(),
             c.crushers
                 .iter()
                 .filter(|(p, (_, holds))| *holds && closer_than(**p, cam_block, RANGE))
                 .map(|(p, (s, _))| (*p, *s))
                 .collect::<Vec<_>>(),
-            c.mills.clone(),
         )
     });
     // (group, pitch group) -> the pitch of the first block heard, and the blocks.
@@ -193,7 +196,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             .1
             .push(pos);
     };
-    for (pos, speed) in near {
+    for (pos, speed, milling) in near {
         let Some((block, _)) = level
             .block_state(&*host, pos)
             .and_then(|state| super::super::client_state(&*host, state))
@@ -207,7 +210,7 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             }
         }
         // `MillstoneBlockEntity.tickAudio`: a turning millstone with an item in its input.
-        if block == Block::Millstone && mills.contains(&pos) && speed != 0.0 {
+        if block == Block::Millstone && milling && speed != 0.0 {
             by(&mut heard, Group::Milling, speed, pos);
         }
     }
@@ -270,10 +273,16 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                     if !c.ticks.is_multiple_of(*delay as u64) {
                         continue;
                     }
-                    let play = SoundPlay::at(event, SoundSource::Ambient, mean)
-                        .with_volume((heard_volume * *relative_volume).max(0.0001))
-                        .with_pitch(scape.pitch * *relative_pitch);
-                    let _ = host.play_local_sound(&play, 0);
+                    crate::glue::processing::play_locally(
+                        &*host,
+                        mean,
+                        SoundSource::Ambient,
+                        &[(
+                            *event,
+                            (heard_volume * *relative_volume).max(0.0001),
+                            scape.pitch * *relative_pitch,
+                        )],
+                    );
                 }
                 continue;
             }

@@ -111,6 +111,47 @@ pub(crate) fn play_sounds(
     }
 }
 
+/// Plays `sounds` at `at` on this client, later when they are far (`playAt` with its distance
+/// delay).
+pub(crate) fn play_locally(
+    host: &dyn ClientHost,
+    at: [f64; 3],
+    source: crate::platform::SoundSource,
+    sounds: &[create_engine::sound::Played],
+) {
+    if sounds.is_empty() {
+        return;
+    }
+    let delay = host
+        .camera()
+        .map_or(0, |c| create_engine::sound::distance_delay(c.position, at));
+    for (id, volume, pitch) in sounds {
+        let play = crate::platform::SoundPlay::at(id, source, at)
+            .with_volume(*volume)
+            .with_pitch(*pitch);
+        let _ = host.play_local_sound(&play, delay);
+    }
+}
+
+/// [`play_sounds`] once the transaction `tx` is kept: never for one that is given up.
+pub(crate) fn play_when_kept(
+    host: &mut dyn ServerHost,
+    tx: &crate::platform::TransactionContext,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+    sounds: Vec<create_engine::sound::Played>,
+) -> Result<(), crate::platform::InvalidTransactionContext> {
+    use crate::platform::SnapshotJournal as _;
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    crate::platform::RootCommitJournal::new(move |host: &mut dyn ServerHost| {
+        for (id, volume, pitch) in &sounds {
+            let source = crate::platform::SoundSource::Blocks;
+            let _ = level.play_sound(&mut *host, id, at, source, *volume, *pitch, None);
+        }
+    })
+    .update_snapshots(host, tx)
+}
+
 /// `Container.canPlaceItem` of a kinetic block entity's slots: the millstone's handler and the
 /// basin's inventory (`BasinInventory.insertItem`).
 pub(crate) fn can_place_item(event: &crate::platform::CanPlaceItemEvent<'_>) -> Option<bool> {

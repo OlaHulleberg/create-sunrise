@@ -51,10 +51,10 @@ pub(crate) fn crusher_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// A controller's block entity key its clients hear its grinding from: `S`, its crushing
-/// speed, and `O`, whether it holds something (`CrushingWheelControllerBlockEntity.write`).
+/// speed, and `O`, whether it holds an entity or its input (`tickAudio`).
 pub const HEARD_KEY: &str = "Crush";
 
-/// A controller's told speed bits and whether it holds something.
+/// A controller's told speed bits and whether it is heard.
 type Told = (u32, bool);
 
 thread_local! {
@@ -67,21 +67,21 @@ pub fn clear_heard() {
     HEARD.with_borrow_mut(HashMap::clear);
 }
 
-/// Tells the controller at `pos`'s clients its speed and whether it holds something, when they
-/// changed: the background sound of `SoundScapes` needs both.
+/// Tells the controller at `pos`'s clients its speed and whether it is heard, when they changed: the
+/// background sound of `SoundScapes` needs both.
 fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((occupied, speed)) = with_world(|w| {
+    let Some((audible, speed)) = with_world(|w| {
         w.dims[dim]
             .crushers
             .get(&pos)
-            .map(|(c, speed)| (c.occupied(), *speed))
+            .map(|(c, speed)| (c.audible(), *speed))
     })
     .flatten() else {
         HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
         return;
     };
-    let value = (speed.to_bits(), occupied);
+    let value = (speed.to_bits(), audible);
     if HEARD.with_borrow(|h| h.get(&(dim, pos)).copied()) == Some(value) {
         return;
     }
@@ -92,7 +92,7 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         HEARD_KEY.into(),
         Tag::Compound(Compound::from([
             ("S".into(), Tag::Float(speed.to_bits())),
-            ("O".into(), Tag::Byte(i8::from(occupied))),
+            ("O".into(), Tag::Byte(i8::from(audible))),
         ])),
     )]);
     if entity.merge_data(&mut *lv.host, data).is_ok() {

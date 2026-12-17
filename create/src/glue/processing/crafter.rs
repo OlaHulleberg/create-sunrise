@@ -140,6 +140,13 @@ pub fn crafter_handler_insert(
                 continue;
             }
             with_world(|w| w.dims[dim].crafter_checks.push(p));
+            // `Inventory.insertItem`.
+            super::play_sounds(
+                lv,
+                p,
+                crate::platform::SoundSource::Blocks,
+                vec![crafter::INSERT],
+            );
         }
         left -= 1;
     }
@@ -238,7 +245,10 @@ impl ResourceHandler<ItemResource> for CrafterItems {
             return Ok(0);
         };
         match e.set_item_slot(host, tx, 0, Some(one)) {
-            Ok(_) => Ok(1),
+            Ok(_) => {
+                super::play_when_kept(host, tx, self.level, p, vec![crafter::INSERT])?;
+                Ok(1)
+            }
             Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
             Err(_) => Ok(0),
         }

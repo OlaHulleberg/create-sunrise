@@ -239,6 +239,18 @@ pub(super) fn merge_insert(
     count - n
 }
 
+/// `DepotBehaviour.insert` onto the empty depot at `pos`, its stack in: `DEPOT_SLIDE` for one that
+/// came in from a side, `DEPOT_PLOP` for one from above. An ejector's takes its stack without a
+/// sound (`canMergeItems`).
+pub(super) fn arrival_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: &depot::Held) {
+    crate::glue::processing::play_sounds(
+        lv,
+        pos,
+        crate::platform::SoundSource::Blocks,
+        depot::arrival_sound(motion.from.is_some()),
+    );
+}
+
 /// `DepotBehaviour.tick`'s incoming stacks: each slides, and one at the centre becomes the
 /// held stack (none was held) or joins it; one that cannot stack with it
 /// (`canItemStackAmountsStack`) drops at the centre, half a block up

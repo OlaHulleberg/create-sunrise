@@ -795,6 +795,7 @@ impl Subsystem for Packages {
         riding::client_tick(host);
         frog_draw::client_tick(host);
         clicks::client_tick(host);
+        box_draw::client_tick(host);
         if !SYNCED.get() && net::send_to_server(host, create_engine::client::CHANNEL, b"sync") {
             SYNCED.set(true);
         }

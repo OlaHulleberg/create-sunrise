@@ -14,8 +14,25 @@ pub const FLAP: [(&str, f32, f32); 2] = [
 ];
 
 /// `FunnelBlockEntity.flap` on the client that hears it: the flap's sound at volume and pitch 1.
-pub fn flap_sound() -> Vec<Played> {
+/// `BeltTunnelBlockEntity.flap` only swings the tunnel's.
+pub fn flap_sound(tunnel: bool) -> Vec<Played> {
+    if tunnel {
+        return Vec::new();
+    }
     crate::sound::entry(&FLAP, 1.0, 1.0)
+}
+
+/// Whether a funnel facing `facing` is told to flap: one that gives items out always is
+/// (`activateExtractor`), one that takes them in only when it has a flap (`hasFlap`: facing
+/// sideways).
+pub fn flaps(facing: Dir, inward: bool) -> bool {
+    !inward || facing.axis() != crate::kinetics::Axis::Y
+}
+
+/// Whether a client that last heard of flap `seen` hears of a new one with `serial`: a chunk
+/// brings the last flap of a funnel long at rest, which is past.
+pub fn new_flap(seen: Option<i32>, serial: i32, with_chunk: bool) -> bool {
+    !with_chunk && seen != Some(serial)
 }
 
 /// Whether `block` is a funnel (`AbstractFunnelBlock.isFunnel`).
@@ -499,15 +516,35 @@ mod tests {
         assert_eq!(segments(3.9, 4.0, true, 4).collect::<Vec<_>>(), [3, 4]);
     }
 
-    /// A flap is an item frame's turn and a little wool, at volume and pitch 1.
+    /// A funnel's flap is an item frame's turn and a little wool, at volume and pitch 1; a
+    /// tunnel's is silent.
     #[test]
-    fn a_funnel_flap_sounds_like_a_turning_item_frame() {
+    fn a_funnel_flap_sounds_like_a_turning_item_frame_and_a_tunnels_is_silent() {
         assert_eq!(
-            flap_sound(),
+            flap_sound(false),
             vec![
                 ("minecraft:entity.item_frame.rotate_item", 0.125, 1.5),
                 ("minecraft:block.wool.break", 0.0425, 0.75),
             ]
         );
+        assert!(flap_sound(true).is_empty());
+    }
+
+    /// `activateExtractor` flaps without asking `hasFlap`; what takes items in asks it.
+    #[test]
+    fn a_vertical_funnel_flaps_giving_items_out_only() {
+        for d in Dir::ALL {
+            assert!(flaps(d, false), "{d:?} out");
+            assert_eq!(flaps(d, true), !matches!(d, Dir::Up | Dir::Down), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_flap_that_came_with_its_chunk_is_past() {
+        assert!(!new_flap(None, 4, true));
+        assert!(!new_flap(Some(3), 4, true));
+        assert!(!new_flap(Some(4), 4, false), "another change of its data");
+        assert!(new_flap(Some(3), 4, false));
+        assert!(new_flap(None, 1, false), "its first");
     }
 }

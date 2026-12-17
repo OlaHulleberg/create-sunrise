@@ -58,6 +58,9 @@ thread_local! {
     /// Whether the client's world is frozen (`/tick freeze`), read at its tick. Freezing is
     /// server-wide, so every level's parts stand still together.
     static CLIENT_FROZEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The client level's game time at its last tick, and whether that tick moved it.
+    static CLIENT_TIME: std::cell::Cell<(Option<i64>, bool)> =
+        const { std::cell::Cell::new((None, false)) };
     /// The freeze each level's turning parts were last drawn for (`/tick freeze`), by level.
     static FROZEN_SHOWN: std::cell::RefCell<Vec<bool>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1531,6 +1534,22 @@ pub fn set_client_frozen(frozen: bool) {
     CLIENT_FROZEN.set(frozen);
 }
 
+pub fn client_frozen() -> bool {
+    CLIENT_FROZEN.get()
+}
+
+/// The client ticked with its level at `time`: the game still ticks while it is paused or frozen,
+/// the level's block entities do not.
+pub fn set_client_time(time: Option<i64>) {
+    let (last, _) = CLIENT_TIME.get();
+    CLIENT_TIME.set((time, time.is_some() && time != last));
+}
+
+/// Whether the client's block entities tick in this client tick.
+pub fn client_entities_tick() -> bool {
+    CLIENT_TIME.get().1
+}
+
 /// Puts `speeds` (none: stopped, it left the network) in the block entity at `pos`, which
 /// sends them to the clients that see it.
 fn set_speeds(
@@ -1649,6 +1668,7 @@ pub fn show_freeze(lv: &mut ServerLevel<'_>) {
 /// The world closed: the next one starts unfrozen.
 pub fn forget_freeze() {
     CLIENT_FROZEN.set(false);
+    CLIENT_TIME.set((None, false));
     FROZEN_SHOWN.with_borrow_mut(Vec::clear);
     BRACKETS.with_borrow_mut(Vec::clear);
 }
