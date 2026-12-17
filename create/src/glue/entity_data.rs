@@ -334,6 +334,22 @@ pub fn owned_key(block: Block, key: &str) -> bool {
         || SUBSYSTEMS.iter().any(|s| s.synced_keys().contains(&key))
 }
 
+/// Takes the fields `keys` names for its block out of the data the one at `pos` loaded, not read
+/// yet: newer ones were found.
+pub fn forget_saved(
+    level: LevelRef,
+    pos: [i32; 3],
+    keys: impl Fn(Block) -> &'static [&'static str],
+) {
+    PENDING.with_borrow_mut(|p| {
+        for (_, _, r, _) in p.iter_mut().filter(|e| (e.0, e.1) == (level, pos)) {
+            for key in keys(r.block) {
+                r.fields.remove(&(*key).into());
+            }
+        }
+    });
+}
+
 /// The columns of `lv` holding loaded data still to be read.
 pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
     let mut columns: Vec<[i32; 2]> = PENDING.with_borrow(|p| {
@@ -988,6 +1004,108 @@ mod tests {
             got.len(),
             1,
             "a record gone empty leaves what isn't the port's"
+        );
+    }
+
+    /// Settings an older version put in the column after this one saved the block entity win.
+    #[test]
+    fn an_older_column_s_settings_win_over_the_block_entity_s() {
+        use crate::glue::contraptions::Contraptions;
+        use create_engine::actors::RollingMode;
+        for (name, set, mode) in [("set", "minecraft:dirt", 2), ("untouched", "", 0)] {
+            cloned(
+                "an_older_column_s_settings_win_over_the_block_entity_s",
+                "create:mechanical_roller[facing=north,waterlogged=false]",
+                |_| {},
+                |lv| {
+                    let fields = Compound::from([
+                        (MARKER.into(), Tag::Byte(1)),
+                        ("Filter".into(), Tag::String("minecraft:stone".into())),
+                        ("ScrollValue".into(), Tag::Int(1)),
+                    ]);
+                    let block = Block::MechanicalRoller;
+                    PENDING.with_borrow_mut(|p| {
+                        p.push((lv.level, FROM, Record { block, fields }, true));
+                    });
+                    let rollers = Compound::from([
+                        ("nums".into(), Tag::IntArray([&FROM[..], &[mode]].concat())),
+                        ("filters".into(), Tag::List(vec![Tag::String(set.into())])),
+                    ]);
+                    let glue = Compound::from([("rollers".into(), Tag::Compound(rollers))]);
+                    let column = Compound::from([("create_glue".into(), Tag::Compound(glue))]);
+                    Contraptions.chunk_load(lv, [0, 0], &column);
+                    load(lv, [0, 0], false);
+                    let got = with_world(|w| w.dims[lv.dim].rollers[&FROM].clone()).unwrap();
+                    let want = if set.is_empty() {
+                        ("minecraft:stone", 1)
+                    } else {
+                        (set, 2)
+                    };
+                    assert_eq!(
+                        got,
+                        (Some(want.0.into()), RollingMode::ALL[want.1]),
+                        "{name}"
+                    );
+                },
+            );
+        }
+    }
+
+    /// `/clone` of one segment over one of another belt: that belt breaks and its item drops, as
+    /// `/clone` of the whole puts a whole one there.
+    #[test]
+    fn a_segment_copied_over_a_belt_breaks_it() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{
+            BELT_EAST, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::entity_data::tests::a_segment_copied_over_a_belt_breaks_it",
+            || {
+                let names = [BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST];
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    for (taken, dropped, broken) in [
+                        (vec![1], 1, vec![2, 0]),
+                        (vec![2], 1, vec![1]),
+                        (vec![0], 0, vec![1]),
+                        (vec![0, 1, 2], 0, vec![]),
+                        (vec![2, 1, 0], 1, vec![]),
+                    ] {
+                        let at = |x: i32| [x, 64, 0];
+                        let states: Vec<u32> = (0..)
+                            .zip(names)
+                            .map(|(x, name)| {
+                                s.place(at(x), name);
+                                s.set_entity_kind(at(x), kind().unwrap());
+                                states::id(s.level().block_state(at(x)).unwrap()).unwrap()
+                            })
+                            .collect();
+                        let item = create_engine::belt::Item::new("minecraft:stick", 3, 0, false);
+                        with_world(|w| {
+                            w.dims[0] = Default::default();
+                            for (x, state) in (0..).zip(&states) {
+                                w.apply_block_change(0, at(x), 0, *state, false);
+                            }
+                            let mut turns = w.block_entity_ticks(0, 0);
+                            while turns.next(w).is_some() {}
+                            let belt = w.dims[0].belts.get_mut(&at(0)).unwrap();
+                            belt.items.items.push(item);
+                        });
+                        for &x in &taken {
+                            crate::glue::entity_replaced(0, at(x), states[x as usize]);
+                        }
+                        with_world(|w| {
+                            let d = &w.dims[0];
+                            assert_eq!(d.belt_drops.len(), dropped, "{taken:?}");
+                            assert_eq!(
+                                d.belt_breaks,
+                                broken.iter().map(|x| at(*x)).collect::<Vec<_>>()
+                            );
+                        });
+                    }
+                });
+            },
         );
     }
 

@@ -423,12 +423,13 @@ impl Subsystem for Kinetics {
         let watched = with_world(|w| {
             if !taken {
                 let known_shape = flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE);
-                let change = |w: &mut _| apply_change(w, dim, pos, old, new, known_shape);
                 if super::keeps_contents(old, new, flags) {
-                    w.without_drops(dim, change);
-                } else {
-                    change(w);
+                    w.clear_content(dim, pos);
+                    if flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS) {
+                        w.moved_away(dim, pos);
+                    }
                 }
+                apply_change(w, dim, pos, old, new, known_shape);
             }
             [old, new].iter().any(|&s| {
                 matches!(

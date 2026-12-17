@@ -262,6 +262,12 @@ pub struct Dimension {
     /// Segments to replace because their neighbour broke, and items a broken belt drops (with
     /// the controller and segment they were on, the belt's length and the speed it turned at).
     pub belt_breaks: Vec<[i32; 3]>,
+    /// Segments a copy put in place of another's since the last breaks (`/clone`): the belts those
+    /// were in don't break them.
+    pub belt_copied: HashSet<[i32; 3]>,
+    /// How many belts' items and curves had dropped when the `/clone move` under way began to clear
+    /// its blocks ([`CreateWorld::moved_away`]).
+    moving: Option<(usize, usize)>,
     pub belt_drops: Vec<([i32; 3], crate::belt::Segment, i32, crate::belt::Item, f32)>,
     /// Inventories kept until their belts' chains are whole.
     belt_saved: HashMap<[i32; 3], StagedBelt>,
@@ -2650,33 +2656,61 @@ impl CreateWorld {
         }
     }
 
-    /// Runs `change`, a write that skips the side effects of the block entity it removes
-    /// (`Clearable.tryClear` before `/setblock`, `/fill` and `/clone move` replace its block):
-    /// nothing it held drops.
-    pub fn without_drops(&mut self, dim: usize, change: impl FnOnce(&mut Self)) {
-        let d = &self.dims[dim];
-        let depots = d.depot_drops.len();
-        let drains = d.drain_drops.len();
-        let belts = d.belt_drops.len();
-        let crafters = d.crafter_drops.len();
-        let filters = d.dropped_filters.len();
-        let arms = d.arm_drops.len();
-        let ejectors = d.ejector_drops.len();
-        let detectors = d.detectors.dropped.len();
-        let curves = d.track_curves.dropped.len();
-        let schedules = self.railway.dropped_schedules.len();
-        change(self);
+    /// `Clearable.tryClear` before `/setblock`, `/fill` and `/clone move` replace the block at
+    /// `pos`: what its block entity holds is gone, and doesn't drop. What else the change takes
+    /// down (a belt's items at its controller, a curve to another track) is not its own.
+    pub fn clear_content(&mut self, dim: usize, pos: [i32; 3]) {
         let d = &mut self.dims[dim];
-        d.depot_drops.truncate(depots);
-        d.drain_drops.truncate(drains);
-        d.belt_drops.truncate(belts);
-        d.crafter_drops.truncate(crafters);
-        d.dropped_filters.truncate(filters);
-        d.arm_drops.truncate(arms);
-        d.ejector_drops.truncate(ejectors);
-        d.detectors.dropped.truncate(detectors);
-        d.track_curves.dropped.truncate(curves);
-        self.railway.dropped_schedules.truncate(schedules);
+        if let Some(drain) = d.drains.get_mut(&pos) {
+            drain.held = None;
+        }
+        if let Some(arm) = d.arms.arms.get_mut(&pos) {
+            arm.held = None;
+        }
+        if let Some(ejector) = d.ejectors.get_mut(&pos) {
+            ejector.flying.clear();
+        }
+        if let Some(belt) = d.belts.get_mut(&pos) {
+            belt.items = Default::default();
+        }
+        if let Some(staged) = d.belt_saved.get_mut(&pos) {
+            staged.items = Default::default();
+        }
+        if let Some(crafter) = d.crafters.get_mut(&pos) {
+            crafter.grid.clear();
+        }
+        d.depot_incoming.remove(&pos);
+        d.crafter_covers.remove(&pos);
+        d.chute_filters.remove(&pos);
+        d.observer_filters.remove(&pos);
+        d.tunnel_filters.retain(|(p, _), _| *p != pos);
+        d.detectors.clear_filter(pos);
+        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        let station = crate::network::Place { dim, pos };
+        self.railway.auto_schedules.remove(&station);
+    }
+
+    /// The block entity at `pos` goes elsewhere with all it holds (`/clone move`): so do the items
+    /// of its belt and the track of its curve, where the same move broke them already.
+    pub fn moved_away(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        let curves = &mut d.track_curves.dropped;
+        let began = (d.belt_drops.len(), curves.len());
+        let (belts_from, curves_from) = *d.moving.get_or_insert(began);
+        let mut index = 0..;
+        curves.retain(|c| index.next() < Some(curves_from) || (c.from != pos && c.to != pos));
+        if !d.belts.contains_key(&pos) {
+            let mut index = 0..;
+            d.belt_drops
+                .retain(|(controller, ..)| index.next() < Some(belts_from) || *controller != pos);
+        }
+    }
+
+    /// The `/clone move` under way has cleared its blocks: what the next takes down is another's.
+    pub fn moves_over(&mut self) {
+        for d in &mut self.dims {
+            d.moving = None;
+        }
     }
 
     /// What the block entity of the block at `pos` kept goes with it (`BlockEntity.setRemoved`,
@@ -4539,6 +4573,9 @@ impl CreateWorld {
                 continue;
             };
             if refused.as_ref().is_some_and(|r| r.contains(&next)) {
+                continue;
+            }
+            if d.belt_copied.contains(&next) {
                 continue;
             }
             if d.states
@@ -9169,6 +9206,120 @@ mod tests {
         assert!(w.dims[0].portal_checks.is_empty());
     }
 
+    /// A command's change of `pos` to air: `/setblock` and `/fill`, or `/clone move` (`moved`).
+    fn cleared(w: &mut CreateWorld, pos: [i32; 3], old: u32, moved: bool) {
+        w.clear_content(0, pos);
+        if moved {
+            w.moved_away(0, pos);
+        }
+        w.block_changed(0, pos, old, 0);
+    }
+
+    #[test]
+    fn a_command_takes_a_belt_s_items_only_with_its_controller() {
+        let at = |z| [0, 8, z];
+        let parts = [BELT_START, BELT_MIDDLE, BELT_END];
+        for (taken, moved, dropped) in [
+            (vec![1], false, 1),
+            (vec![2], false, 1),
+            (vec![1, 2], false, 1),
+            (vec![0], false, 0),
+            (vec![0, 1, 2], false, 0),
+            (vec![2], true, 1),
+            (vec![2, 1], true, 1),
+            (vec![0, 1, 2], true, 0),
+            (vec![2, 1, 0], true, 0),
+        ] {
+            let mut w = belt_states_world();
+            for (z, part) in (0..).zip(parts) {
+                w.block_changed(0, at(z), 0, part);
+            }
+            transport_walk(&mut w);
+            let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+            let belt = w.dims[0].belts.get_mut(&at(0)).unwrap();
+            belt.items.items.push(item);
+            for &z in &taken {
+                cleared(&mut w, at(z), parts[z as usize], moved);
+            }
+            let drops = &w.dims[0].belt_drops;
+            assert_eq!(drops.len(), dropped, "{taken:?} moved: {moved}");
+            assert!(drops.iter().all(|d| d.0 == at(0) && d.3.count == 3));
+        }
+    }
+
+    /// A structure's writes look like those of `/clone move`, but for the block it puts there
+    /// before it clears the next.
+    #[test]
+    fn a_structure_over_a_belt_and_a_curve_drops_what_it_broke() {
+        let parts = [BELT_START, BELT_MIDDLE, BELT_END];
+        let (here, there) = ([0, 64, 0], [8, 64, 8]);
+        for (structure, dropped) in [(true, 1), (false, 0)] {
+            let mut w = belt_states_world();
+            for (z, part) in (0..).zip(parts) {
+                w.block_changed(0, [0, 8, z], 0, part);
+            }
+            transport_walk(&mut w);
+            let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+            let belt = w.dims[0].belts.get_mut(&[0, 8, 0]).unwrap();
+            belt.items.items.push(item);
+            w.dims[0].track_curves.add(crate::track_curves::Saved {
+                from: here,
+                to: there,
+                starts: [[0.5, 64.0, 1.0], [8.0, 64.0, 8.5]],
+                axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+            });
+            for z in (0..3).rev() {
+                cleared(&mut w, [0, 8, z], parts[z as usize], true);
+                if structure {
+                    w.moves_over();
+                }
+            }
+            assert_eq!(w.dims[0].belt_drops.len(), dropped);
+            w.moved_away(0, here);
+            w.dims[0].track_curves.remove_at(here);
+            if structure {
+                w.moves_over();
+            }
+            w.moved_away(0, there);
+            assert_eq!(w.dims[0].track_curves.dropped.len(), dropped);
+        }
+    }
+
+    #[test]
+    fn a_command_drops_a_curve_unless_both_ends_move() {
+        let (here, there) = ([0, 64, 0], [8, 64, 8]);
+        for (taken, moved, dropped) in [
+            (vec![here], false, 1),
+            (vec![there], false, 1),
+            (vec![here, there], false, 1),
+            (vec![here], true, 1),
+            (vec![here, there], true, 0),
+            (vec![there, here], true, 0),
+        ] {
+            let props = [("shape", "zo"), ("turn", "true")];
+            let table = StateTable::new(10, std::iter::once(("create:track", props.into_iter())));
+            let mut w = CreateWorld::new(table);
+            for pos in [here, there] {
+                w.block_changed(0, pos, 0, 10);
+            }
+            w.dims[0].track_curves.add(crate::track_curves::Saved {
+                from: here,
+                to: there,
+                starts: [[0.5, 64.0, 1.0], [8.0, 64.0, 8.5]],
+                axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+            });
+            for &pos in &taken {
+                cleared(&mut w, pos, 10, moved);
+            }
+            let got = w.dims[0].track_curves.dropped.len();
+            assert_eq!(got, dropped, "{taken:?} moved: {moved}");
+        }
+    }
+
     #[test]
     fn cancel_belt_quiet_restores_normal_belt_removal_cleanup() {
         let mut w = belt_states_world();
@@ -11438,10 +11589,9 @@ mod tests {
             let side = crate::kinetics::Dir::North;
             assert_eq!(crate::drain::insert(d, &gold.0, gold.1, side, &[]), 9);
             if cleared {
-                w.without_drops(0, |w| w.block_changed(0, pos, drain, new));
-            } else {
-                w.block_changed(0, pos, drain, new);
+                w.clear_content(0, pos);
             }
+            w.block_changed(0, pos, drain, new);
             assert!(!w.dims[0].drains.contains_key(&pos));
             let drops = std::mem::take(&mut w.dims[0].drain_drops);
             let want = (!cleared).then(|| (pos, gold.0.clone(), gold.1));
@@ -17862,7 +18012,8 @@ mod tests {
         ejector.flying.push(flying);
         let earlier = (pos, "minecraft:stick".to_string(), 1);
         w.dims[0].depot_drops.push(earlier.clone());
-        w.without_drops(0, |w| w.block_changed(0, pos, REPLACE_EJECTOR, 0));
+        w.clear_content(0, pos);
+        w.block_changed(0, pos, REPLACE_EJECTOR, 0);
         assert!(!w.dims[0].ejectors.contains_key(&pos));
         assert!(w.dims[0].ejector_drops.is_empty());
         assert_eq!(w.dims[0].depot_drops, [earlier], "another's stays");

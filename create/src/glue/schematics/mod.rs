@@ -1510,9 +1510,10 @@ fn shaft_axis(slope: cn::BeltSlope, facing: [i32; 3]) -> &'static str {
     }
 }
 
-/// `prepareBlockEntityData`'s blocks: `AllBlockTags.SAFE_NBT`, or a copycat (`writeSafe`).
+/// `prepareBlockEntityData`'s blocks: `AllBlockTags.SAFE_NBT`, or one with a `writeSafe`.
 fn safe_nbt(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true)
+        || saved_data::partly_safe(state.block())
         || matches!(
             states::id(state).and_then(block_of),
             Some(Block::CopycatPanel | Block::CopycatStep)

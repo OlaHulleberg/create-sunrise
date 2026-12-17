@@ -238,6 +238,22 @@ fn a_command_clears_a_conveyor_with_what_it_holds() {
 }
 
 #[test]
+fn conveyors_a_command_clears_together_drop_nothing_of_each_other() {
+    each_kind(
+        "conveyors_a_command_clears_together_drop_nothing_of_each_other",
+        |s, name| {
+            joined(s, name);
+            for pos in [A, B] {
+                write(s, pos, AIR, CLEARED);
+            }
+            tick(s);
+            assert_eq!(dropped(s), (0, 0), "{name}");
+            assert!(connections(0, C).is_empty());
+        },
+    );
+}
+
+#[test]
 fn another_mod_s_conveyor_put_in_place_of_create_s_is_a_new_one() {
     each_kind(
         "another_mod_s_conveyor_put_in_place_of_create_s_is_a_new_one",

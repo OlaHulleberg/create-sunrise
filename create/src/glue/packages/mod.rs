@@ -1254,9 +1254,6 @@ fn block_moved(
                 if spill == Spill::All {
                     chains = pk.chains.chain_drops(pos);
                 }
-                if spill == Spill::Nothing {
-                    pk.chains.clear_packages(pos);
-                }
                 let mut ev = Vec::new();
                 pk.chains.remove(pos, &mut ev);
                 for e in ev {

@@ -65,7 +65,7 @@ use crate::platform::text::TextContent;
 use crate::platform::{ClientHost, Compound, Host, ItemStack, ServerHost, Tag, Text};
 use create_engine::world::StateTable;
 use server::ServerLevel;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use subsystem::Subsystem;
 
@@ -319,15 +319,35 @@ pub(crate) fn keeps_contents(old: u32, new: u32, flags: crate::platform::BlockUp
         && block(old) != block(new)
 }
 
+thread_local! {
+    /// The level and block of the last write, if it suppressed drops.
+    static CLEARING: Cell<Option<(usize, crate::platform::BlockState)>> = const { Cell::new(None) };
+}
+
+/// Every write of a block, before the engine is told of it. `/clone move` clears all its blocks to
+/// the same one first; any other write ends that.
+pub fn note_write(
+    dim: usize,
+    new: crate::platform::BlockState,
+    flags: crate::platform::BlockUpdateFlags,
+) {
+    let suppressed = flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
+    let clearing = suppressed.then_some((dim, new));
+    if CLEARING.replace(clearing) != clearing {
+        world::with_world(create_engine::world::CreateWorld::moves_over);
+    }
+}
+
 /// A block entity with data took the place of the one at `pos`, whose block has the same `state`:
-/// the host tells no change. The old one goes, dropping nothing, before the new one's data is read.
+/// the host tells no change. The old one goes as `/setblock` takes it, before the new one's data is
+/// read.
 pub fn entity_replaced(dim: usize, pos: [i32; 3], state: u32) {
     let cleared = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
         | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
     world::with_world(|w| {
-        if w.block_at(dim, pos) == Some(create_engine::Block::Belt) {
-            w.remove_belt_quietly(dim, pos);
-        }
+        let d = &mut w.dims[dim];
+        d.belt_breaks.retain(|p| *p != pos);
+        d.belt_copied.insert(pos);
     });
     tell_change(dim, pos, state, 0, cleared, None);
     tell_change(dim, pos, 0, state, server::update_all(), None);

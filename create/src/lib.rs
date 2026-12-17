@@ -216,6 +216,7 @@ impl Hooks for Create {
             return;
         };
         let pos = [event.pos.x, event.pos.y, event.pos.z];
+        glue::note_write(dim, event.new, event.flags);
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         if old == 0 && new == 0 {

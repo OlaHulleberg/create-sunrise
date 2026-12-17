@@ -199,7 +199,9 @@ impl Subsystem for Contraptions {
         bearings::chunk_load(lv, data);
         lifts::chunk_load(lv, data);
         lifts::contacts_load(lv, data);
-        actors::glue_chunk_load(&*lv.host, lv.dim, data);
+        for pos in actors::glue_chunk_load(&*lv.host, lv.dim, data) {
+            super::entity_data::forget_saved(lv.level, pos, actors::settings_keys);
+        }
         if actors::holds_old_settings(data) {
             super::persist::mark_unsaved(lv.dim, chunk);
         }

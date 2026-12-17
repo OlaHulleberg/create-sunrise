@@ -49,6 +49,10 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
         c.extract_if(.., |x| x.0 == dim && at.is_none_or(|p| p == x.1))
             .collect()
     });
+    // Conveyors replaced together were all emptied before any lets go of another.
+    for (_, pos, ..) in changes.iter().filter(|c| c.4 == super::Spill::Nothing) {
+        with(dim, |pk| pk.chains.clear_packages(*pos));
+    }
     for (i, &(_, pos, was, is, spill)) in changes.iter().enumerate() {
         let landing = LANDED.with_borrow(|l| l.iter().any(|x| (x.0, x.1) == (dim, pos)))
             && changes[i..].iter().any(|c| c.1 == pos && c.3.is_some());

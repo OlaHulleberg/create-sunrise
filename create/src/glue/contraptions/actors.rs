@@ -798,6 +798,8 @@ fn filter_tag(filter: &Option<String>) -> Tag {
 fn filter_text(t: &Tag) -> Option<String> {
     match t {
         Tag::String(s) => Some(s.to_string_lossy()).filter(|s| !s.is_empty()),
+        // A stack, in a schematic of Create's.
+        Tag::Compound(c) => filter_text(c.get(&"id".into())?),
         _ => None,
     }
 }
@@ -987,10 +989,15 @@ pub(super) fn holds_old_settings(data: &Compound) -> bool {
 
 /// A column's glue back as it loads, and the contraption controls, rollers and track observers'
 /// filters an older version kept with it. A damaged section (a partial record, or a different
-/// count of records and filters) loads as nothing.
-pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data: &Compound) {
+/// count of records and filters) loads as nothing. The blocks with such settings of their own:
+/// this version takes them out of the column, so they were set after it last saved.
+pub(super) fn glue_chunk_load(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    data: &Compound,
+) -> Vec<[i32; 3]> {
     let Some(Tag::Compound(saved)) = data.get(&"create_glue".into()) else {
-        return;
+        return Vec::new();
     };
     let section = |key: &str| match saved.get(&key.into()) {
         Some(Tag::Compound(c)) => Some(c),
@@ -1013,6 +1020,19 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
                 .collect()
         })
         .unwrap_or_default();
+    // An untouched block's record holds only its default, or what powers it.
+    let set_controls = controls
+        .iter()
+        .filter(|(_, c)| c.filter.is_some() || c.disabled)
+        .map(|(p, _)| *p);
+    let set_rollers = rollers
+        .iter()
+        .filter(|(_, r)| *r != Default::default())
+        .map(|(p, _)| *p);
+    let set = set_controls
+        .chain(set_rollers)
+        .chain(observers.iter().map(|(p, _)| *p))
+        .collect();
     with_world(|w| {
         let d = &mut w.dims[dim];
         d.controls.extend(controls);
@@ -1029,6 +1049,7 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
             }
         }
     });
+    set
 }
 
 /// Rollers' settings (`Filter`, `ScrollValue`) as saves keep them: `nums` (x, y, z and the mode's
