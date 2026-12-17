@@ -68,29 +68,31 @@ heard by ear, and looping sounds always read as stopped, so their restarts could
 | `/clone` of a used funnel; one landed by a piston; back at its first place, then throwing 1 | 0; 0; 0, then 1 | the same | the same |
 | `/clone` of a saw that has just cut; landed by a piston; replaced, then cutting 1 | 0; 0; 1 | the same | the same |
 | Spout over five addon blocks that take a fluid (`create::api::spouting`), and a cauldron | 0 | 0 | 0 |
-| Funnel throwing 5, the camera 63 and 70 blocks off | 5, delayed by half as many ticks | 5 at 31 | 5 at 35 |
+| Funnel throwing 5, the camera 70 and 63 blocks off | 5, delayed by half as many ticks | 5 at 35 | 5 at 31 |
 
 The late pair in the pause was not traced. On 58840d63, with the client joined through a proxy, each sound the server sent was on the
 wire once, the client asked for none of those itself, idle funnels were silent after a rejoin, and the first real flap after it sounded; that was not
 played again.
 
-Frame rate of 79490cb1 (the same without main b2c04946), joined client, optimised builds, 15 s windows. The machine was shared
+Frame rate, joined client, optimised builds, 15 s windows. The machine was shared
 and busy, so both builds ran at the same time and swapped game folders every round; the ratio is the mean of the pairs, with
 their range:
 
-| Scene | Against | Frame rate | Ratio |
-|---|---|---|---|
-| 8,000 idle `create:shaft` in view, 4 pairs | main f4dee8bd | 51.9 → 62.8 fps | 1.21 (1.19 to 1.22) |
-| 16,000, 4 pairs | main f4dee8bd | 14.8 → 24.0 fps | 1.63 (1.58 to 1.69) |
-| 50 presses, 50 belt-fed depots, 20 crushing pairs, 9 pairs | main f4dee8bd | 140.0 → 154.0 fps | 1.10 (1.07 to 1.13) |
-| The same, 12 pairs | `perf/synced-keys` 9b5e3c3d | 150.2 → 150.6 fps | 1.00 (0.96 to 1.03) |
+| Scene | Commit | Against | Frame rate | Ratio |
+|---|---|---|---|---|
+| 8,000 idle `create:shaft` in view, 4 pairs | 79490cb1 | main f4dee8bd | 51.9 → 62.8 fps | 1.21 (1.19 to 1.22) |
+| 16,000, 4 pairs | 79490cb1 | main f4dee8bd | 14.8 → 24.0 fps | 1.63 (1.58 to 1.69) |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, 9 pairs | 52b8985e | main b2c04946 | 129.5 → 140.7 fps | 1.09 (0.97 to 1.17) |
+| The same, 12 pairs | 52b8985e | `perf/synced-keys` cc87e62f | 151.1 → 149.5 fps | 0.99 (0.94 to 1.05) |
 
-The gain over main is that of `perf/synced-keys`; the sounds cost nothing that could be measured on top of it. Two things
-made the branch slower before. The two keys `Crush` and `Mill` were told to every kinetic block (4 % at 8,000 shafts, 9 % at
-16,000; the 2 % first given here without a cause). And each throw of a vertical funnel changed its data, 112 times a second
-in the 50-press scene: 0.95 (0.90 to 0.99) against `perf/synced-keys`, 12 pairs. The sounds themselves were not it: that
-build ran at 0.99 of the same one with them all silent (12 pairs), and at 0.99 of one without the crushers' and millstones'
-updates (9 pairs), both within the spread.
+79490cb1 is the same code without main b2c04946. The gain over main is that of `perf/synced-keys`; on top of it the sounds cost
+about 1 %, within the spread. All 20 crushers ran in the last two rows and told their clients 44 changes a second.
+
+Two things made the branch slower before. The two keys `Crush` and `Mill` were told to every kinetic block (4 % at 8,000 shafts,
+9 % at 16,000; the 2 % first given here without a cause). And each throw of a vertical funnel changed its data: those were the
+110 more block entity updates a second of the 50-press scene, which ran at 0.95 (0.90 to 0.99, 12 pairs) of `perf/synced-keys`.
+The 75 sounds a second were not it: with them all silent that build was no faster (0.99, 12 pairs). In those earlier runs the
+crushers stood still in every build, placed under `/tick freeze` (#1099).
 
 Not played: a saw recipe whose input and result differ between wood and stone (an engine test covers which one is told), an
 aborted insert into a depot or a crafter (glue tests), water wheels, and machines on moving structures.
