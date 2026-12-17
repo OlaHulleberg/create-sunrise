@@ -450,6 +450,41 @@ deployer's overflow slots; don't register another container or store other data 
   A moving structure carries your pulley's hose and fluid and puts them back with it, as Create's own (from
   `6.0.11-0.2.3`; before, both lost them), and shows the hose while it rides.
 
+### Belt casings (`register_belt_casing`)
+
+In Java an addon adds a casing to Create's belt by mixing into `BeltBlock`, `BeltBlockEntity` and `BeltModel`, as
+Alloyed does for bronze and steel. Here, call this from `Hooks::register` on both sides, once per casing, keyed by
+your casing block:
+
+```rust
+use create::api::blocks::{BeltCasing, register_belt_casing};
+register_belt_casing(r, "mymod:steel_casing", BeltCasing {
+    item: "mymod:steel_casing",
+    sprite: "mymod:block/steel_belt_casing",
+    cover_x: "mymod:block/belt_cover/steel_belt_cover_x",
+    cover_z: "mymod:block/belt_cover/steel_belt_cover_z",
+})?;
+```
+
+- **Use:** your item on a belt cases the clicked segment as Create's casings do (`BeltBlock.useItemOn`), on any slope:
+  nothing is used up, your block's place sound plays, and a casing the segment had breaks with its block's particles.
+  The wrench on a side or the bottom takes it off with your block's particles and gives nothing back, as Create's.
+- **Saved:** the segment's block entity keeps your casing block's id in `Casing` (Create's own keep `andesite` and
+  `brass`, so older saves read as before). `Covered`, whether a block above covers a horizontal segment, is Create's
+  and stays apart from the casing.
+- **Drawn:** clients draw Create's casing models with `sprite` where they have `create:block/belt/brass_belt_casing`,
+  as the andesite casing does, and the cover along the belt's axis over a covered horizontal segment. Name `sprite` in
+  one of your own block models, so the block atlas holds it. Create loads `cover_x` and `cover_z` as standalone models
+  at the next resource load.
+- **Checked:** ids must be namespaced; the block and the item must be outside `create:` and `minecraft:`
+  (`FamilyError::InvalidId`, `ReservedNamespace`); a second casing with the same block or item is refused
+  (`FamilyError::Duplicate`). When a world opens, a casing whose block or item the game hasn't is left unused and the
+  game's log says why.
+- **Missing:** a belt saved with a casing no registration names (your mod removed) keeps the id. It is drawn without a
+  casing, not as brass, takes another casing or the wrench as usual, and is cased in yours again once you register it.
+- **Not included:** what lies on the belt, and model geometry or a renderer of your own. A schematicannon prints your
+  casing's segments uncased, as Create's `CasingType` ordinals do in Java with Alloyed.
+
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 
 In Java an addon adds its item to `#create:contraption_controlled` so that contraption controls take it as their

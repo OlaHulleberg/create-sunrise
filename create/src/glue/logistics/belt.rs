@@ -98,6 +98,14 @@ pub fn use_belt_with(
             return apply_color(lv, pos, dye.map(|d| d.name()));
         }
     }
+    // A casing, Create's or an addon's (`register_belt_casing`), cases the segment.
+    if let Some(casing) = held.and_then(|h| belt::casing_for_item(h, &super::casing::usable())) {
+        set_casing(lv, pos, Some(casing));
+        update_cover(lv, pos);
+        // The casing block's place sound, at 0.8 of its pitch, whether or not it changed.
+        casing_sound(lv, pos, casing.block);
+        return true;
+    }
     match held {
         None => hand == crate::platform::Hand::Main && use_belt(lv, pos, player),
         Some("create:shaft") => {
@@ -109,27 +117,6 @@ pub fn use_belt_with(
             }
             crate::glue::items::wrench::switch_property(lv, pos, "part", "pulley")
                 && crate::glue::items::use_one(&mut *lv.host, p, hand)
-        }
-        Some(c @ ("create:andesite_casing" | "create:brass_casing")) => {
-            let kind = if c == "create:brass_casing" {
-                "brass"
-            } else {
-                "andesite"
-            };
-            set_casing(lv, pos, Some(kind));
-            update_cover(lv, pos);
-            // The casing's place sound (wood), at 0.8 of its pitch, whether or not it changed.
-            let at = pos.map(|v| f64::from(v) + 0.5);
-            lv.level.play_sound(
-                &mut *lv.host,
-                "minecraft:block.wood.place",
-                at,
-                crate::platform::SoundSource::Blocks,
-                1.0,
-                0.8,
-                None,
-            );
-            true
         }
         _ => false,
     }
@@ -201,39 +188,60 @@ fn apply_color(lv: &mut ServerLevel<'_>, pos: [i32; 3], color: Option<&str>) -> 
     true
 }
 
-/// `BeltBlockEntity.setCasingType`: cases the segment at `pos` in `kind` (`andesite` or
-/// `brass`) or takes its casing off (None). The block entity keeps the kind for its clients, who
-/// draw the casing (`client`, as `BeltModel` would). A casing it had breaks with its particles
-/// and sound (`levelEvent(PARTICLES_DESTROY_BLOCK)` of the casing block). Nothing happens where
-/// no belt is or the segment already has that casing.
-pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], kind: Option<&str>) {
+/// `BeltBlock.useItemOn`'s sound for a casing: the place sound of `block`'s sound type, at
+/// `(volume + 1) / 2` and `pitch * 0.8`.
+fn casing_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: &str) {
+    let Some(state) = lv.host.block_state_id(block) else {
+        return;
+    };
+    let Some(sound) = lv.host.block_states().sound(state) else {
+        return;
+    };
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    let _ = lv.level.play_sound(
+        &mut *lv.host,
+        sound.place.as_str(),
+        at,
+        crate::platform::SoundSource::Blocks,
+        (sound.volume + 1.0) / 2.0,
+        sound.pitch * 0.8,
+        None,
+    );
+}
+
+/// The casing the belt segment at `pos` keeps, as its block entity saved it (empty for none).
+pub(super) fn saved_casing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
+    let e = lv.host.block_entity(lv.level, pos)?;
+    match e.data(&*lv.host)?.get(&super::BELT_CASING.into()) {
+        Some(crate::platform::Tag::String(k)) => Some(k.to_string_lossy().to_string()),
+        _ => Some(String::new()),
+    }
+}
+
+/// `BeltBlockEntity.setCasingType`: cases the segment at `pos` in `casing` or takes its casing
+/// off (None). The block entity keeps the casing's name (`belt::saved_name`: `andesite`,
+/// `brass` or an addon's casing block id) for its clients, who draw the casing (`client`, as
+/// `BeltModel` would). A casing it had breaks with its block's particles
+/// (`levelEvent(PARTICLES_DESTROY_BLOCK)`), an unknown one's too where the game has its block.
+/// Nothing happens where no belt is or the segment already has that casing.
+pub fn set_casing(lv: &mut ServerLevel<'_>, pos: [i32; 3], casing: Option<belt::CasingMaterial>) {
     if segment_at(lv, pos).is_none() {
         return;
     }
-    let flag = if kind.is_some() { "true" } else { "false" };
-    let entity = lv.host.block_entity(lv.level, pos);
-    let had = entity.and_then(|e| e.data(&*lv.host)).and_then(|d| {
-        match d.get(&super::BELT_CASING.into()) {
-            Some(crate::platform::Tag::String(k)) => {
-                Some(k.to_string_lossy()).filter(|k| !k.is_empty())
-            }
-            _ => None,
-        }
-    });
-    if had.as_deref() == kind {
+    let flag = if casing.is_some() { "true" } else { "false" };
+    let had = saved_casing(lv, pos).unwrap_or_default();
+    let before = super::casing::saved_on_server(&had);
+    if before == casing.map_or(belt::SavedCasing::None, belt::SavedCasing::Known) {
         return;
     }
-    if let Some(had) = had
-        && let Some(state) = lv.host.block_state_id(if had == "brass" {
-            "create:brass_casing"
-        } else {
-            "create:andesite_casing"
-        })
+    if let Some(block) = belt::casing_block(&before)
+        && let Some(state) = lv.host.block_state_id(block)
     {
         lv.destroy_effect(pos, state);
     }
-    if let Some(e) = entity {
-        let tag = crate::platform::Tag::String(kind.unwrap_or("").into());
+    if let Some(e) = lv.host.block_entity(lv.level, pos) {
+        let name = casing.as_ref().map_or("", belt::saved_name);
+        let tag = crate::platform::Tag::String(name.into());
         let _ = e.merge_data(
             &mut *lv.host,
             crate::platform::Compound::from([(super::BELT_CASING.into(), tag)]),
@@ -2154,6 +2162,428 @@ mod tests {
         assert_eq!(checks, vec![(1, b), (1, b)]);
         assert_eq!(take_cover_checks(&mut checks, 1), vec![b]);
         assert!(checks.is_empty());
+    }
+
+    /// Merges `key` = `tag` into the block entity at `pos`, as a load or sync would.
+    fn merge(s: &mut TestServer, pos: [i32; 3], key: &str, tag: crate::platform::Tag) {
+        let lv = s.level();
+        let e = lv.host.block_entity(lv.level, pos).unwrap();
+        let data = crate::platform::Compound::from([(key.into(), tag)]);
+        assert!(e.merge_data(&mut *lv.host, data).is_ok());
+    }
+
+    /// The segment at `pos` a belt of its own in the world, as a placed belt's controller is.
+    fn lone_belt(pos: [i32; 3]) {
+        with_world(|w| {
+            let d = &mut w.dims[0];
+            d.belt_of.insert(pos, pos);
+            d.belts.insert(
+                pos,
+                create_engine::world::Belt {
+                    chain: vec![pos],
+                    segment: belt::Segment {
+                        facing: Dir::East,
+                        slope: belt::Slope::Horizontal,
+                        part: belt::Part::Middle,
+                    },
+                    items: belt::Inventory::fresh(Vec::new()),
+                    passengers: Default::default(),
+                },
+            );
+        });
+    }
+
+    const STEEL: &str = "alloyed:steel_casing";
+    const BRONZE: &str = "alloyed:bronze_casing";
+
+    fn alloyed_casing(metal: &'static str) -> crate::api::blocks::BeltCasing {
+        let (item, sprite, cover_x, cover_z) = match metal {
+            "steel" => (
+                STEEL,
+                "alloyed:block/steel_belt_casing",
+                "alloyed:block/belt_cover/steel_belt_cover_x",
+                "alloyed:block/belt_cover/steel_belt_cover_z",
+            ),
+            _ => (
+                BRONZE,
+                "alloyed:block/bronze_belt_casing",
+                "alloyed:block/belt_cover/bronze_belt_cover_x",
+                "alloyed:block/belt_cover/bronze_belt_cover_z",
+            ),
+        };
+        crate::api::blocks::BeltCasing {
+            item,
+            sprite,
+            cover_x,
+            cover_z,
+        }
+    }
+
+    /// Registration refuses ids that aren't namespaced, Create's and the game's namespaces for
+    /// the block and the item, and a block or item another casing has.
+    #[test]
+    fn belt_casing_registrations_are_refused_with_their_reason() {
+        isolated_assembly(
+            "glue::logistics::belt::tests::belt_casing_registrations_are_refused_with_their_reason",
+            || {
+                fn register(r: &mut dyn crate::platform::Registrar) {
+                    use crate::api::blocks::{FamilyError, register_belt_casing};
+                    let steel = alloyed_casing("steel");
+                    let id = |id: &str| id.to_owned();
+                    for (block, casing, refusal) in [
+                        (
+                            "steel_casing",
+                            steel,
+                            FamilyError::InvalidId {
+                                id: id("steel_casing"),
+                            },
+                        ),
+                        (
+                            "Alloyed:steel",
+                            steel,
+                            FamilyError::InvalidId {
+                                id: id("Alloyed:steel"),
+                            },
+                        ),
+                        (
+                            "create:steel_casing",
+                            steel,
+                            FamilyError::ReservedNamespace {
+                                id: id("create:steel_casing"),
+                            },
+                        ),
+                        (
+                            "minecraft:steel_casing",
+                            steel,
+                            FamilyError::ReservedNamespace {
+                                id: id("minecraft:steel_casing"),
+                            },
+                        ),
+                        (
+                            STEEL,
+                            crate::api::blocks::BeltCasing {
+                                item: "create:brass_casing",
+                                ..steel
+                            },
+                            FamilyError::ReservedNamespace {
+                                id: id("create:brass_casing"),
+                            },
+                        ),
+                        (
+                            STEEL,
+                            crate::api::blocks::BeltCasing {
+                                sprite: "steel belt",
+                                ..steel
+                            },
+                            FamilyError::InvalidId {
+                                id: id("steel belt"),
+                            },
+                        ),
+                        (
+                            STEEL,
+                            crate::api::blocks::BeltCasing {
+                                cover_z: "",
+                                ..steel
+                            },
+                            FamilyError::InvalidId { id: id("") },
+                        ),
+                    ] {
+                        assert_eq!(
+                            register_belt_casing(r, block, casing),
+                            Err(refusal),
+                            "{block}"
+                        );
+                    }
+                    // Nothing refused was kept.
+                    assert!(super::super::casing::usable().is_empty());
+                    assert_eq!(register_belt_casing(r, STEEL, steel), Ok(()));
+                    assert_eq!(
+                        register_belt_casing(r, STEEL, alloyed_casing("bronze")),
+                        Err(FamilyError::Duplicate { id: id(STEEL) })
+                    );
+                    assert_eq!(
+                        register_belt_casing(r, BRONZE, steel),
+                        Err(FamilyError::Duplicate { id: id(STEEL) })
+                    );
+                    assert_eq!(
+                        register_belt_casing(r, BRONZE, alloyed_casing("bronze")),
+                        Ok(())
+                    );
+                    // A Create cover or sprite may be reused; only the ids are checked.
+                    let reuse = crate::api::blocks::BeltCasing {
+                        item: "other:casing",
+                        sprite: create_engine::belt::CASING_SPRITE,
+                        cover_x: create_engine::belt::COVER_MODELS[2],
+                        cover_z: create_engine::belt::COVER_MODELS[3],
+                    };
+                    assert_eq!(register_belt_casing(r, "other:casing", reuse), Ok(()));
+                    let blocks: Vec<_> = super::super::casing::usable()
+                        .iter()
+                        .map(|m| m.block)
+                        .collect();
+                    assert_eq!(blocks, [STEEL, BRONZE, "other:casing"]);
+                }
+                let (_s, _world) = TestServer::with_carts(&[], register);
+            },
+        );
+    }
+
+    /// Stock and addon casings on a belt: each item cases a segment, flat or sloped, keeping its
+    /// own name (`andesite`, `brass` or the casing block's id) and nothing used up; a change shows
+    /// the old casing's particles once; the wrench takes it off with its particles and gives
+    /// nothing back; `Covered` stays apart; and the saved name reads back the same after a reload.
+    #[test]
+    fn stock_and_addon_casings_case_belts_and_come_off_without_refunds() {
+        isolated_assembly(
+            "glue::logistics::belt::tests::stock_and_addon_casings_case_belts_and_come_off_without_refunds",
+            || {
+                fn register(r: &mut dyn crate::platform::Registrar) {
+                    use crate::api::blocks::register_belt_casing;
+                    r.block_key(STEEL);
+                    r.block_key(BRONZE);
+                    register_belt_casing(r, STEEL, alloyed_casing("steel")).unwrap();
+                    register_belt_casing(r, BRONZE, alloyed_casing("bronze")).unwrap();
+                    // A casing whose mod declares neither its block nor its item here.
+                    let gone = crate::api::blocks::BeltCasing {
+                        item: "gone:casing",
+                        ..alloyed_casing("steel")
+                    };
+                    let gone = crate::api::blocks::BeltCasing {
+                        sprite: "gone:block/casing",
+                        cover_x: "gone:block/cover_x",
+                        cover_z: "gone:block/cover_z",
+                        ..gone
+                    };
+                    register_belt_casing(r, "gone:casing", gone).unwrap();
+                }
+                let props: crate::glue::states::tests::Props = &[
+                    ("casing", &["false", "true"]),
+                    ("facing", &["east", "south"]),
+                    ("part", &["start", "middle", "end"]),
+                    (
+                        "slope",
+                        &["horizontal", "upward", "downward", "vertical", "sideways"],
+                    ),
+                ];
+                let mut extra = crate::glue::states::tests::every_state("create:belt", props, &[]);
+                let casings = [
+                    "create:andesite_casing",
+                    "create:brass_casing",
+                    STEEL,
+                    BRONZE,
+                ];
+                extra.extend(casings.map(|c| (c, 0)));
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&extra, &casings, register);
+                with_test_world(world, || {
+                    s.keep_entities_of_same_block = true;
+                    s.join(1);
+                    super::super::casing::world_opened(&s);
+                    let usable: Vec<_> = super::super::casing::usable()
+                        .iter()
+                        .map(|m| m.block)
+                        .collect();
+                    assert_eq!(usable, [STEEL, BRONZE], "the missing casing isn't used");
+
+                    let state = |slope: &str, cased: bool| {
+                        format!("create:belt[casing={cased},facing=east,part=middle,slope={slope}]")
+                    };
+                    let place = |s: &mut TestServer, pos: [i32; 3], slope: &str| {
+                        let st = s.state(&state(slope, false));
+                        assert!(
+                            s.level()
+                                .set_state(pos, st, crate::glue::server::update_all())
+                        );
+                    };
+                    let click = |s: &mut TestServer, pos: [i32; 3], item: &str| {
+                        let at = [
+                            pos[0] as f64 + 0.5,
+                            pos[1] as f64 + 1.0,
+                            pos[2] as f64 + 0.5,
+                        ];
+                        use_belt_with(
+                            &mut s.level(),
+                            pos,
+                            1,
+                            crate::platform::Hand::Main,
+                            Some(item),
+                            (Dir::Up, at),
+                        )
+                    };
+                    let saved = |s: &mut TestServer, pos| saved_casing(&s.level(), pos).unwrap();
+                    let cased = |s: &mut TestServer, pos| {
+                        let st = s.blocks[&pos];
+                        is_cased(&s.level(), st)
+                    };
+
+                    // Every slope takes every casing, under its own name.
+                    let slopes = ["horizontal", "upward", "downward", "vertical", "sideways"];
+                    for (i, slope) in slopes.iter().enumerate() {
+                        for (j, (item, name)) in [
+                            ("create:andesite_casing", "andesite"),
+                            ("create:brass_casing", "brass"),
+                            (STEEL, STEEL),
+                            (BRONZE, BRONZE),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let pos = [i as i32 * 2, 64, j as i32 * 2];
+                            place(&mut s, pos, slope);
+                            assert!(click(&mut s, pos, item), "{slope} {item}");
+                            assert!(cased(&mut s, pos), "{slope} {item}");
+                            assert_eq!(saved(&mut s, pos), name, "{slope} {item}");
+                            assert_eq!(s.blocks[&pos], s.state(&state(slope, true)));
+                        }
+                    }
+                    assert!(s.break_effects.is_empty(), "nothing came off yet");
+                    assert!(s.carried(1).is_empty() && s.dropped.is_empty());
+
+                    // A change shows the old casing's particles once; the same casing again none.
+                    let pos = [20, 64, 0];
+                    place(&mut s, pos, "horizontal");
+                    let steel = s.state(STEEL);
+                    let bronze = s.state(BRONZE);
+                    let brass = s.state("create:brass_casing");
+                    assert!(click(&mut s, pos, STEEL));
+                    assert!(click(&mut s, pos, STEEL));
+                    assert!(s.break_effects.is_empty());
+                    assert!(click(&mut s, pos, BRONZE));
+                    assert_eq!(s.break_effects, [(pos, steel)]);
+                    assert!(click(&mut s, pos, "create:brass_casing"));
+                    assert_eq!(s.break_effects, [(pos, steel), (pos, bronze)]);
+                    assert_eq!(saved(&mut s, pos), "brass");
+                    assert!(click(&mut s, pos, STEEL));
+                    assert_eq!(s.break_effects[2..], [(pos, brass)]);
+
+                    // `Covered` is its own: changing the casing neither sets nor clears it.
+                    let covered = crate::platform::Tag::Byte(1);
+                    merge(&mut s, pos, super::super::BELT_COVERED, covered.clone());
+                    let materials = super::super::casing::usable();
+                    let bronze_casing = belt::casing_for_item(BRONZE, &materials);
+                    set_casing(&mut s.level(), pos, bronze_casing);
+                    let data = s.entity_data[&pos].clone();
+                    assert_eq!(data.get(&super::super::BELT_COVERED.into()), Some(&covered));
+
+                    // A reload keeps the name, which reads back as the same casing.
+                    let reloaded = [22, 64, 0];
+                    let st = s.state(&state("horizontal", true));
+                    assert!(
+                        s.level()
+                            .set_state(reloaded, st, crate::glue::server::update_all())
+                    );
+                    for (k, v) in data.iter() {
+                        merge(&mut s, reloaded, &k.to_string_lossy(), v.clone());
+                    }
+                    assert_eq!(saved(&mut s, reloaded), BRONZE);
+                    let known = super::super::casing::saved_on_server(BRONZE);
+                    assert_eq!(known, super::super::casing::saved_on_client(BRONZE));
+                    let belt::SavedCasing::Known(m) = known else {
+                        panic!("{known:?}")
+                    };
+                    let seg = segment_at(&s.level(), reloaded).unwrap();
+                    let d = belt::casing_draw(&seg, &m, true);
+                    assert_eq!(d.sprite, Some("alloyed:block/bronze_belt_casing"));
+                    assert_eq!(
+                        d.cover,
+                        Some("alloyed:block/belt_cover/bronze_belt_cover_x")
+                    );
+
+                    // The wrench takes each casing off with its particles, and gives nothing back.
+                    let before = s.break_effects.len();
+                    for (pos, block) in [([20, 64, 0], bronze), ([0, 64, 4], steel)] {
+                        lone_belt(pos);
+                        let p = crate::glue::player_of(&s, 1).unwrap();
+                        assert!(wrench_belt(&mut s.level(), pos, p, Dir::North));
+                        assert!(!cased(&mut s, pos));
+                        assert_eq!(saved(&mut s, pos), "");
+                        assert_eq!(s.break_effects.last(), Some(&(pos, block)));
+                    }
+                    assert_eq!(s.break_effects.len(), before + 2);
+                    assert!(s.carried(1).is_empty() && s.dropped.is_empty());
+
+                    // A casing whose block and item aren't here cases nothing.
+                    let pos = [24, 64, 0];
+                    place(&mut s, pos, "horizontal");
+                    assert!(!click(&mut s, pos, "gone:casing"));
+                    assert!(!cased(&mut s, pos));
+                });
+            },
+        );
+    }
+
+    /// A belt saved with a casing no registration names (its mod is gone) keeps the id: it is
+    /// neither brass nor drawn, a block above leaves it, and the wrench or another casing replace
+    /// it, without particles of a block the game hasn't.
+    #[test]
+    fn an_unknown_saved_casing_is_kept_and_not_taken_for_brass() {
+        isolated_assembly(
+            "glue::logistics::belt::tests::an_unknown_saved_casing_is_kept_and_not_taken_for_brass",
+            || {
+                fn register(r: &mut dyn crate::platform::Registrar) {
+                    r.block_key(STEEL);
+                    crate::api::blocks::register_belt_casing(r, STEEL, alloyed_casing("steel"))
+                        .unwrap();
+                }
+                let props: crate::glue::states::tests::Props = &[
+                    ("casing", &["false", "true"]),
+                    ("facing", &["east", "south"]),
+                    ("part", &["start", "middle", "end"]),
+                    ("slope", &["horizontal"]),
+                ];
+                let mut extra = crate::glue::states::tests::every_state("create:belt", props, &[]);
+                extra.extend([(STEEL, 0), ("minecraft:stone", 0)]);
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&extra, &[STEEL], register);
+                with_test_world(world, || {
+                    s.keep_entities_of_same_block = true;
+                    s.join(1);
+                    super::super::casing::world_opened(&s);
+                    let cased = "create:belt[casing=true,facing=east,part=middle,slope=horizontal]";
+                    // As a save with an addon's casing loads where the addon is gone.
+                    let gone = |at: [i32; 3], s: &mut TestServer| {
+                        let st = s.state(cased);
+                        assert!(
+                            s.level()
+                                .set_state(at, st, crate::glue::server::update_all())
+                        );
+                        merge(
+                            s,
+                            at,
+                            super::super::BELT_CASING,
+                            crate::platform::Tag::String("gone:casing".into()),
+                        );
+                    };
+                    let [a, b] = [[0, 64, 0], [2, 64, 0]];
+                    gone(a, &mut s);
+                    gone(b, &mut s);
+                    let saved = |s: &mut TestServer, pos| saved_casing(&s.level(), pos).unwrap();
+                    for read in [
+                        super::super::casing::saved_on_server("gone:casing"),
+                        super::super::casing::saved_on_client("gone:casing"),
+                    ] {
+                        assert_eq!(read, belt::SavedCasing::Unknown("gone:casing"));
+                    }
+                    update_cover(&mut s.level(), a);
+                    assert_eq!(saved(&mut s, a), "gone:casing");
+
+                    lone_belt(a);
+                    let p = crate::glue::player_of(&s, 1).unwrap();
+                    assert!(wrench_belt(&mut s.level(), a, p, Dir::North));
+                    assert_eq!(saved(&mut s, a), "");
+                    let at = [2.5, 65.0, 0.5];
+                    let hit = (Dir::Up, at);
+                    let hand = crate::platform::Hand::Main;
+                    assert!(use_belt_with(&mut s.level(), b, 1, hand, Some(STEEL), hit));
+                    assert_eq!(saved(&mut s, b), STEEL);
+                    assert!(
+                        s.break_effects.is_empty(),
+                        "the game has no `gone:casing` block"
+                    );
+                    assert!(s.carried(1).is_empty() && s.dropped.is_empty());
+                });
+            },
+        );
     }
 
     #[test]

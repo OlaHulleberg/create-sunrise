@@ -276,3 +276,104 @@ pub fn acts_as_with(
     crate::glue::kinetics::attach_to_alias(r, kind);
     Ok(())
 }
+
+/// Why a family registration ([`register_belt_casing`]) was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FamilyError {
+    /// An id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its path),
+    /// as `mymod:steel_casing`.
+    InvalidId { id: String },
+    /// A block or item id is in a namespace whose blocks Create or the game already decide
+    /// (`create:`, `minecraft:`).
+    ReservedNamespace { id: String },
+    /// Another registration of the family has this block or item already.
+    Duplicate { id: String },
+}
+
+impl std::fmt::Display for FamilyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
+            Self::ReservedNamespace { id } => {
+                write!(f, "`{id}` is in a namespace Create or the game decides")
+            }
+            Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
+        }
+    }
+}
+
+impl std::error::Error for FamilyError {}
+
+/// What a belt cased in an addon's casing is cased with, beside Create's andesite and brass
+/// (`BeltBlockEntity.CasingType`): ids, never asset bytes.
+///
+/// - `item`: the item that cases a belt when used on it, as Create's casing blocks' items do.
+/// - `sprite`: the block-atlas sprite drawn where Create's casing models have
+///   `create:block/belt/brass_belt_casing`, as the andesite casing swaps it (`BeltModel`). Name
+///   it in one of your own block models too, so the block atlas holds it.
+/// - `cover_x`, `cover_z`: the model files of the cover over a cased horizontal belt with a
+///   block on it, for a belt along x and along z (as `create:block/belt_cover/brass_belt_cover_x`
+///   and `_z`). Create loads them as standalone models on the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeltCasing {
+    pub item: &'static str,
+    pub sprite: &'static str,
+    pub cover_x: &'static str,
+    pub cover_z: &'static str,
+}
+
+/// Lets Create's belts be cased in `block` (`mymod:steel_casing`), the casing block of an addon,
+/// beside andesite and brass. Call it at registration, on both sides; `r` is the registration
+/// the call belongs to, since the client loads the covers at the next resource load.
+///
+/// Using `casing.item` on a belt cases the clicked segment as Create's casings do
+/// (`BeltBlock.useItemOn`): nothing is used up, the block's place sound plays, and a casing the
+/// segment had breaks with its block's particles. The wrench takes it off again, giving nothing
+/// back, as Create's. The segment's block entity keeps `block`'s id (Create's own keep `andesite`
+/// and `brass`) and its clients draw Create's casing models with `casing.sprite`, and the
+/// cover over a horizontal segment with a block on it, which stays Create's `Covered` rule.
+///
+/// The block and the item are checked when a world opens: where the game hasn't one of them,
+/// the game's log says so and nothing is cased in it. A belt saved with a casing no registration
+/// names (its mod is gone) keeps that id, is not drawn cased in anything, and comes back cased
+/// in it once the casing is registered again.
+///
+/// ```ignore
+/// create::api::blocks::register_belt_casing(r, "mymod:steel_casing", BeltCasing {
+///     item: "mymod:steel_casing",
+///     sprite: "mymod:block/steel_belt_casing",
+///     cover_x: "mymod:block/belt_cover/steel_belt_cover_x",
+///     cover_z: "mymod:block/belt_cover/steel_belt_cover_z",
+/// })?;
+/// ```
+pub fn register_belt_casing(
+    r: &mut dyn Registrar,
+    block: &str,
+    casing: BeltCasing,
+) -> Result<(), FamilyError> {
+    let _ = r;
+    let owned = |id: &str| {
+        if !super::is_id(id) {
+            Err(FamilyError::InvalidId { id: id.to_owned() })
+        } else if id.starts_with("create:") || id.starts_with("minecraft:") {
+            Err(FamilyError::ReservedNamespace { id: id.to_owned() })
+        } else {
+            Ok(())
+        }
+    };
+    owned(block)?;
+    owned(casing.item)?;
+    for id in [casing.sprite, casing.cover_x, casing.cover_z] {
+        if !super::is_id(id) {
+            return Err(FamilyError::InvalidId { id: id.to_owned() });
+        }
+    }
+    crate::glue::logistics::add_casing(
+        block,
+        casing.item,
+        casing.sprite,
+        [casing.cover_x, casing.cover_z],
+    )
+    .map_err(|crate::glue::logistics::CasingTaken(id)| FamilyError::Duplicate { id })
+}

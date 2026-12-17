@@ -1482,40 +1482,38 @@ fn scrolled(
 }
 
 /// A cased segment's casing, its block model drawn by its block entity (`BeltModel`): the brass
-/// casing's model, its texture swapped for the andesite casing's on an andesite one, and the
-/// cover over a horizontal one a block stands on.
+/// casing's model with its sprite swapped for its material's (`belt::casing_draw`: none for
+/// brass, the andesite casing's or an addon's), and the material's cover over a horizontal one a
+/// block stands on. A casing no registration names here (an addon's that is gone) isn't drawn.
 fn draw_casing(draw: &mut dyn BlockEntityDrawContext, seg: &belt::Segment, nbt: &Compound) {
-    let andesite = matches!(
-        nbt.get(&super::BELT_CASING.into()),
-        Some(Tag::String(k)) if k.to_string_lossy() == "andesite"
-    );
-    let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
-    let shift = crate::platform::TerrainUvShift::new(
-        "create:block/belt/brass_belt_casing",
-        "create:block/belt/andesite_belt_casing",
-        [1.0, 1.0],
-        [0.0, 0.0],
-    );
-    let options = if andesite {
-        crate::platform::TerrainModelOptions::default().with_uv_shift(shift)
-    } else {
-        crate::platform::TerrainModelOptions::default()
+    let saved = match nbt.get(&super::BELT_CASING.into()) {
+        Some(Tag::String(k)) => k.to_string_lossy(),
+        _ => "".into(),
     };
-    let (file, x, y) = belt::casing_model(seg);
+    let belt::SavedCasing::Known(material) = super::casing::saved_on_client(&saved) else {
+        return;
+    };
+    let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
+    let d = belt::casing_draw(seg, &material, covered);
+    let options = match d.sprite {
+        Some(sprite) => crate::platform::TerrainModelOptions::default().with_uv_shift(
+            crate::platform::TerrainUvShift::new(
+                belt::CASING_SPRITE,
+                sprite,
+                [1.0, 1.0],
+                [0.0, 0.0],
+            ),
+        ),
+        None => crate::platform::TerrainModelOptions::default(),
+    };
+    let (file, x, y) = d.model;
     draw.push();
     // A block state variant's turns: x first, then y, both clockwise.
     draw.rotate_about([0.0, 1.0, 0.0], -(y as f32), [0.5; 3]);
     draw.rotate_about([1.0, 0.0, 0.0], -(x as f32), [0.5; 3]);
     terrain(draw, file, options);
     draw.pop();
-    if covered && seg.slope == belt::Slope::Horizontal {
-        let along_x = seg.facing.axis() == Axis::X;
-        let cover = match (andesite, along_x) {
-            (true, true) => belt::COVER_MODELS[0],
-            (true, false) => belt::COVER_MODELS[1],
-            (false, true) => belt::COVER_MODELS[2],
-            (false, false) => belt::COVER_MODELS[3],
-        };
+    if let Some(cover) = d.cover {
         terrain(draw, cover, crate::platform::TerrainModelOptions::default());
     }
 }
@@ -1541,6 +1539,7 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
         .chain(FLAP_MODELS.iter())
         .chain(ARM_BODY.iter())
         .copied()
+        .chain(super::casing::cover_models())
         .filter_map(|file| {
             let id = crate::platform::Identifier::parse(file).ok()?;
             Some((file, host.render_assets().model(&id).ok()?))
