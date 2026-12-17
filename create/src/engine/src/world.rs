@@ -399,6 +399,8 @@ pub struct Dimension {
     pub crafting: Vec<[i32; 3]>,
     pub crafter_checks: Vec<[i32; 3]>,
     pub crafter_drops: Vec<([i32; 3], crate::crafter::Stack)>,
+    /// Crafters a broken crafter's chain threw out and left idle, for their clients to be told.
+    pub crafter_ejected: Vec<[i32; 3]>,
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
@@ -2791,10 +2793,44 @@ impl CreateWorld {
         }
         if let Some(c) = d.crafters.remove(&pos) {
             d.crafting.retain(|p| *p != pos);
-            // `ejectWholeGrid` when it breaks: what it held drops (its slot drops with its
-            // block entity).
+            // Its work was saved with its block: the column is saved again without it, so a
+            // crafter placed here later starts empty.
+            d.unsaved.push(column);
+            // `onRemove` → `ejectWholeGrid` when it breaks: every crafter of its chain throws out
+            // its grid and goes idle (`eject`), as it would at work, so none is left waiting on
+            // it. Its own grid drops here (its slot drops with its block entity). The chain is
+            // found as it stood, this crafter still in it.
+            let table = &self.table;
+            let at = |p: [i32; 3]| {
+                let info = if p == pos {
+                    table.get(old).map(|(_, i)| i)
+                } else {
+                    d.states
+                        .get(&p)
+                        .and_then(|s| table.get(*s))
+                        .filter(|(b, _)| *b == Block::MechanicalCrafter)
+                        .map(|(_, i)| i)
+                };
+                Some((info?.facing?, info?.pointing?))
+            };
+            let chain = crate::crafter::chain(pos, at, |_| true, true).unwrap_or_default();
             d.crafter_drops
                 .extend(c.grid.into_iter().map(|(_, stack)| (pos, stack)));
+            for p in chain.into_iter().filter(|p| *p != pos) {
+                let Some(other) = d.crafters.get_mut(&p) else {
+                    continue;
+                };
+                if other.phase == crate::crafter::Phase::Idle && other.grid.is_empty() {
+                    continue;
+                }
+                other.phase = crate::crafter::Phase::Idle;
+                let grid = std::mem::take(&mut other.grid);
+                d.crafter_drops
+                    .extend(grid.into_iter().map(|(_, stack)| (p, stack)));
+                d.crafting.retain(|q| *q != p);
+                d.crafter_ejected.push(p);
+                d.unsaved.push((p[0] >> 4, p[2] >> 4));
+            }
         }
         if let Some(dp) = d.deployers.remove(&pos) {
             d.deployer_changes.push(pos);
@@ -18015,5 +18051,112 @@ mod tests {
         w.block_changed(0, pos, 10, 0);
         assert_eq!(w.take_unsaved(0), [(1, 0)]);
         assert!(w.column_backtanks(0, 1, 0).is_empty());
+    }
+
+    /// A crafter's work is saved with its block, so one that goes has its column written without
+    /// it: a crafter placed there later would otherwise load its grid again.
+    #[test]
+    fn a_broken_crafter_with_work_has_its_column_saved() {
+        let names = [(
+            "create:mechanical_crafter",
+            vec![("facing", "south"), ("pointing", "up")],
+        )];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let pos = [17, 8, 1];
+        w.block_changed(0, pos, 0, 10);
+        {
+            let c = w.dims[0].crafters.get_mut(&pos).unwrap();
+            c.phase = crate::crafter::Phase::Inserting;
+            c.grid = vec![((0, 0), crate::crafter::Stack::plain("minecraft:bread", 1))];
+        }
+        w.dims[0].crafting.push(pos);
+        w.take_unsaved(0);
+        w.block_changed(0, pos, 10, 0);
+        assert_eq!(w.take_unsaved(0), [(1, 0)]);
+        assert_eq!(
+            w.dims[0].crafter_drops,
+            [(pos, crate::crafter::Stack::plain("minecraft:bread", 1))]
+        );
+        assert!(w.dims[0].crafting.is_empty());
+        // One placed there again starts idle and empty.
+        w.block_changed(0, pos, 0, 10);
+        assert_eq!(w.dims[0].crafters[&pos], crate::crafter::Crafter::default());
+    }
+
+    /// `onRemove` → `ejectWholeGrid`: breaking the middle of three crafters while the first has
+    /// handed its grid over throws out the whole chain, so none is left waiting on the one that
+    /// went; a crafter beside them in no chain of theirs works on.
+    #[test]
+    fn a_broken_crafter_throws_out_its_whole_chain() {
+        use crate::crafter::{Phase, Stack};
+        // Facing south, pointing right is east; pointing up, up.
+        let names = [
+            (
+                "create:mechanical_crafter",
+                vec![("facing", "south"), ("pointing", "right")],
+            ),
+            (
+                "create:mechanical_crafter",
+                vec![("facing", "south"), ("pointing", "up")],
+            ),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        // A → B → C across a column border; U above A, pointing away, in a chain of its own.
+        let (a, b, c, u) = ([15, 64, 0], [16, 64, 0], [17, 64, 0], [15, 65, 0]);
+        for p in [a, b, c] {
+            w.block_changed(0, p, 0, 10);
+        }
+        w.block_changed(0, u, 0, 11);
+        let wheat = |n| Stack::plain("minecraft:wheat", n);
+        let set = |w: &mut CreateWorld, p, phase, grid: Vec<crate::crafter::Cell>| {
+            let x = w.dims[0].crafters.get_mut(&p).unwrap();
+            x.phase = phase;
+            x.grid = grid;
+        };
+        // A handed its grid to B and waits, off the working list; B assembles; C waits for B.
+        set(&mut w, a, Phase::Waiting, Vec::new());
+        set(
+            &mut w,
+            b,
+            Phase::Assembling,
+            vec![((0, 0), wheat(1)), ((-1, 0), wheat(1))],
+        );
+        set(&mut w, c, Phase::Accepting, vec![((0, 0), wheat(1))]);
+        set(&mut w, u, Phase::Assembling, vec![((0, 0), wheat(2))]);
+        w.dims[0].crafting = vec![b, c, u];
+        w.dims[0].crafter_drops.clear();
+        w.take_unsaved(0);
+        w.block_changed(0, b, 10, 0);
+        let d = &w.dims[0];
+        assert!(!d.crafters.contains_key(&b));
+        for p in [a, c] {
+            assert_eq!(d.crafters[&p].phase, Phase::Idle, "{p:?}");
+            assert!(d.crafters[&p].grid.is_empty(), "{p:?}");
+        }
+        assert_eq!(d.crafters[&u].phase, Phase::Assembling);
+        assert_eq!(d.crafters[&u].grid, [((0, 0), wheat(2))]);
+        assert_eq!(d.crafting, [u]);
+        let mut drops = d.crafter_drops.clone();
+        drops.sort_by_key(|(p, _)| *p);
+        assert_eq!(drops, [(b, wheat(1)), (b, wheat(1)), (c, wheat(1))]);
+        let mut ejected = d.crafter_ejected.clone();
+        ejected.sort();
+        assert_eq!(ejected, [a, c]);
+        let mut unsaved = w.take_unsaved(0);
+        unsaved.sort();
+        unsaved.dedup();
+        assert_eq!(unsaved, [(0, 0), (1, 0)]);
+        // Put back, the chain has nothing of the old round: each crafter is idle and empty.
+        w.block_changed(0, b, 0, 10);
+        for p in [a, b, c] {
+            assert_eq!(w.dims[0].crafters[&p].phase, Phase::Idle, "{p:?}");
+            assert!(w.dims[0].crafters[&p].grid.is_empty(), "{p:?}");
+        }
     }
 }

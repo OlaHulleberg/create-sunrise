@@ -249,6 +249,15 @@ pub fn live_fields(dim: usize, pos: [i32; 3], block: Block, fields: &mut Compoun
                     write_mixer(m, fields);
                 }
             }
+            // Its phase and grid are saved again as they change; its countdown runs on between,
+            // and is written as it is now.
+            Block::MechanicalCrafter => {
+                if fields.contains_key(&PHASE.into())
+                    && let Some(c) = d.crafters.get(&pos)
+                {
+                    fields.insert(COUNT_DOWN.into(), Tag::Int(c.count_down));
+                }
+            }
             _ => {}
         }
     });
@@ -1214,6 +1223,47 @@ mod tests {
         let mut odd = out.clone();
         odd.insert(PHASE.into(), Tag::String("DANCING".into()));
         assert_eq!(read_crafter(&odd).unwrap().phase, crafter::Phase::Idle);
+    }
+
+    /// The record of a crafter is made as its phase begins; saved later, it has the countdown as
+    /// it is then, so a reload goes on with the phase rather than start it over.
+    #[test]
+    fn a_crafter_saves_its_countdown_as_it_runs() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        let pos = [3, 64, 5];
+        isolated_assembly(
+            "glue::processing::persist::tests::a_crafter_saves_its_countdown_as_it_runs",
+            || {
+                let (_s, world) = TestServer::with_extra_states(&[], &[], |_| {});
+                with_test_world(world, || {
+                    let c = crafter::Crafter {
+                        phase: crafter::Phase::Crafting,
+                        count_down: 2000,
+                        grid: vec![((0, 0), crafter::Stack::plain("minecraft:bread", 1))],
+                        ..crafter::Crafter::default()
+                    };
+                    let mut record = Compound::new();
+                    write_crafter(&c, &mut record);
+                    with_world(|w| {
+                        let d = &mut w.dims[0];
+                        d.crafters.insert(pos, c);
+                        d.crafters.get_mut(&pos).unwrap().count_down = 1234;
+                    });
+                    live_fields(0, pos, Block::MechanicalCrafter, &mut record);
+                    assert_eq!(record.get(&COUNT_DOWN.into()), Some(&Tag::Int(1234)));
+                    let back = read_crafter(&record).unwrap();
+                    assert_eq!(
+                        (back.phase, back.count_down),
+                        (crafter::Phase::Crafting, 1234)
+                    );
+                    // A crafter whose record has no work gains no countdown.
+                    let mut idle = Compound::new();
+                    live_fields(0, pos, Block::MechanicalCrafter, &mut idle);
+                    assert!(idle.is_empty());
+                });
+            },
+        );
     }
 
     #[test]

@@ -67,6 +67,77 @@ pub fn target(facing: Dir, pointing: Pointing) -> Dir {
     }
 }
 
+/// `p` moved one block toward `d`.
+fn step(p: [i32; 3], d: Dir) -> [i32; 3] {
+    let o = d.offset();
+    [p[0] + o[0], p[1] + o[1], p[2] + o[2]]
+}
+
+/// `RecipeGridHandler.getTargetingCrafter`: the crafter `p` points at, facing the same way. `at`
+/// gives the facing and pointing of the crafter at a place (None: no crafter there).
+pub fn target_of(
+    p: [i32; 3],
+    at: impl Fn([i32; 3]) -> Option<(Dir, Pointing)>,
+) -> Option<[i32; 3]> {
+    let (f, pointing) = at(p)?;
+    let t = step(p, target(f, pointing));
+    (at(t)?.0 == f).then_some(t)
+}
+
+/// `RecipeGridHandler.getPrecedingCrafters`: crafters beside `p` in its plane, facing the same
+/// way, pointing at it.
+pub fn preceding(p: [i32; 3], at: impl Fn([i32; 3]) -> Option<(Dir, Pointing)>) -> Vec<[i32; 3]> {
+    let Some((f, pointing)) = at(p) else {
+        return Vec::new();
+    };
+    let own = target(f, pointing);
+    Dir::ALL
+        .into_iter()
+        .filter(|d| d.axis() != f.axis() && *d != own)
+        .filter_map(|d| {
+            let n = step(p, d);
+            let (nf, np) = at(n)?;
+            (nf == f && target(nf, np) == d.opposite()).then_some(n)
+        })
+        .collect()
+}
+
+/// `RecipeGridHandler.getAllCraftersOfChainIf`: the chain through `root`, following targets and
+/// preceding crafters; None for a loop, or (unless `all`) when one of them fails `test`, or when
+/// all do.
+pub fn chain(
+    root: [i32; 3],
+    at: impl Fn([i32; 3]) -> Option<(Dir, Pointing)>,
+    mut test: impl FnMut([i32; 3]) -> bool,
+    all: bool,
+) -> Option<Vec<[i32; 3]>> {
+    let mut frontier = std::collections::VecDeque::from([(root, None)]);
+    let mut chain: Vec<[i32; 3]> = Vec::new();
+    let (mut empty, mut all_empty) = (false, true);
+    while let Some((current, last)) = frontier.pop_front() {
+        if chain.contains(&current) {
+            return None;
+        }
+        if test(current) {
+            all_empty = false;
+        } else {
+            empty = true;
+        }
+        chain.push(current);
+        if let Some(t) = target_of(current, &at)
+            && Some(t) != last
+        {
+            frontier.push_back((t, Some(current)));
+        }
+        for p in preceding(current, &at) {
+            if Some(p) != last {
+                frontier.push_back((p, Some(current)));
+            }
+        }
+    }
+    (!(empty && !all || all_empty)).then_some(chain)
+}
+
 /// `MechanicalCrafterBlockEntity.Phase`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -403,6 +474,52 @@ mod tests {
         assert!(craft_sound_due(Phase::Crafting, 1000, 984));
         assert!(!craft_sound_due(Phase::Exporting, 1016, 900));
         assert!(!craft_sound_due(Phase::Crafting, 900, 884));
+    }
+
+    /// Two crafters pointing at a third, which points on at a fourth: the chain is all four from
+    /// any of them; a loop is none; one beside them, pointing away, is not in it.
+    #[test]
+    fn a_chain_follows_targets_and_preceding_crafters() {
+        use std::collections::HashMap;
+        // Facing south: right is east, left west.
+        let mut at: HashMap<[i32; 3], (Dir, Pointing)> = HashMap::from([
+            ([0, 0, 0], (Dir::South, Pointing::Right)),
+            ([2, 0, 0], (Dir::South, Pointing::Left)),
+            ([1, 0, 0], (Dir::South, Pointing::Up)),
+            ([1, 1, 0], (Dir::South, Pointing::Up)),
+            ([0, 1, 0], (Dir::South, Pointing::Up)),
+        ]);
+        let look = |m: &HashMap<[i32; 3], (Dir, Pointing)>| {
+            let m = m.clone();
+            move |p: [i32; 3]| m.get(&p).copied()
+        };
+        assert_eq!(target_of([0, 0, 0], look(&at)), Some([1, 0, 0]));
+        let mut before = preceding([1, 0, 0], look(&at));
+        before.sort();
+        assert_eq!(before, [[0, 0, 0], [2, 0, 0]]);
+        for root in [[0, 0, 0], [1, 1, 0], [2, 0, 0]] {
+            let mut c = chain(root, look(&at), |_| true, true).unwrap();
+            c.sort();
+            assert_eq!(c, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [2, 0, 0]], "{root:?}");
+        }
+        // One failing the test: no chain unless all are asked for.
+        assert!(chain([0, 0, 0], look(&at), |p| p != [2, 0, 0], false).is_none());
+        assert!(chain([0, 0, 0], look(&at), |p| p != [2, 0, 0], true).is_some());
+        assert!(chain([0, 0, 0], look(&at), |_| false, true).is_none());
+        // Facing another way, a crafter is no part of it.
+        at.insert([1, 1, 0], (Dir::North, Pointing::Up));
+        assert_eq!(
+            chain([1, 0, 0], look(&at), |_| true, true).unwrap().len(),
+            3
+        );
+        // A loop.
+        let ring = HashMap::from([
+            ([0, 0, 0], (Dir::South, Pointing::Right)),
+            ([1, 0, 0], (Dir::South, Pointing::Up)),
+            ([1, 1, 0], (Dir::South, Pointing::Left)),
+            ([0, 1, 0], (Dir::South, Pointing::Down)),
+        ]);
+        assert!(chain([0, 0, 0], look(&ring), |_| true, true).is_none());
     }
 
     fn named(id: &str, data: &[u8]) -> Stack {

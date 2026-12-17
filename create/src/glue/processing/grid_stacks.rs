@@ -16,11 +16,13 @@ const COMPONENTS: &str = "components";
 pub fn cell_of(host: &dyn Host, stack: &ItemStack) -> Option<Stack> {
     let count = u8::try_from(stack.count()).ok()?;
     let nbt = stack.to_nbt(host)?;
-    Some(cell_from_item(&nbt, count))
+    cell_from_item(&nbt, count)
 }
 
-/// The cell an item's NBT (`id`, `count`, `components`) makes, of `count` items.
-fn cell_from_item(nbt: &Compound, count: u8) -> Stack {
+/// The cell an item's NBT (`id`, `count`, `components`) makes, of `count` items; None when its
+/// components can't be written as bytes (a text or nesting past what NBT holds), as a cell
+/// without them would be another stack.
+fn cell_from_item(nbt: &Compound, count: u8) -> Option<Stack> {
     let id = match nbt.get(&ID.into()) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
@@ -29,11 +31,11 @@ fn cell_from_item(nbt: &Compound, count: u8) -> Stack {
         Some(Tag::Compound(c)) if !c.is_empty() => {
             let mut rest = nbt.clone();
             rest.remove(&COUNT.into());
-            Tag::Compound(rest).to_network_bytes().ok()
+            Some(Tag::Compound(rest).to_network_bytes().ok()?)
         }
         _ => None,
     };
-    Stack { id, count, data }
+    Some(Stack { id, count, data })
 }
 
 /// The item NBT of `cell` (`ItemStack.save`): its id, count and components.
@@ -87,7 +89,7 @@ pub fn cell_from_tag(tag: &Tag) -> Option<((i32, i32), Stack)> {
                 Some(Tag::Int(n)) => *n,
                 _ => 1,
             };
-            let cell = cell_from_item(item, u8::try_from(count).ok().filter(|n| *n > 0)?);
+            let cell = cell_from_item(item, u8::try_from(count).ok().filter(|n| *n > 0)?)?;
             if cell.id.is_empty() {
                 return None;
             }
@@ -173,6 +175,56 @@ mod tests {
         // An undamaged one is another stack.
         let plain = cell_of(&h, &stack(&h, "minecraft:diamond_sword", 1)).unwrap();
         assert!(!plain.same_kind(&cell));
+    }
+
+    /// A stack whose item NBT can be held but not written as bytes: a name past the 65,535
+    /// bytes a string takes, or custom data nested deeper than NBT reads.
+    fn unwritable(h: &FakeHost) -> Vec<ItemStack> {
+        let long = with(
+            stack(h, "minecraft:diamond_sword", 1),
+            &[(
+                "minecraft:custom_name",
+                Tag::String("x".repeat(70_000).as_str().into()),
+            )],
+        );
+        let mut deep = Tag::Compound(Compound::new());
+        for _ in 0..600 {
+            deep = Tag::Compound(Compound::from([("d".into(), deep)]));
+        }
+        let nested = with(
+            stack(h, "minecraft:diamond_sword", 1),
+            &[("minecraft:custom_data", deep)],
+        );
+        vec![long, nested]
+    }
+
+    #[test]
+    fn a_stack_whose_components_cant_be_written_is_no_cell() {
+        let h = host();
+        for s in unwritable(&h) {
+            assert!(s.to_nbt(&h).is_some());
+            assert_eq!(cell_of(&h, &s), None);
+        }
+        // Read from a save, such an entry is left rather than read as a plain item.
+        let long = Tag::Compound(Compound::from([
+            ("x".into(), Tag::Int(0)),
+            ("y".into(), Tag::Int(0)),
+            (
+                "item".into(),
+                Tag::Compound(Compound::from([
+                    ("id".into(), Tag::String("minecraft:diamond_sword".into())),
+                    ("count".into(), Tag::Int(1)),
+                    (
+                        "components".into(),
+                        Tag::Compound(Compound::from([(
+                            "minecraft:custom_name".into(),
+                            Tag::String("x".repeat(70_000).as_str().into()),
+                        )])),
+                    ),
+                ])),
+            ),
+        ]));
+        assert_eq!(cell_from_tag(&long), None);
     }
 
     #[test]
