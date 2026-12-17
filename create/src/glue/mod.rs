@@ -314,6 +314,38 @@ pub fn block_changed(
     }
 }
 
+/// Whether nothing the block entity of `old` held drops as `new` replaces it: the write skips
+/// its side effects (`/setblock`, `/fill` and the source of `/clone move`).
+pub(crate) fn keeps_contents(old: u32, new: u32, flags: crate::platform::BlockUpdateFlags) -> bool {
+    let block = |id| states::state(id).map(crate::platform::BlockState::block);
+    flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+        && block(old) != block(new)
+}
+
+/// As `keeps_contents`, for what the `was` there held besides an inventory: a placard's item and a
+/// bracket drop from the block itself (`onRemove`), unless the write suppresses drops.
+pub(crate) fn empties(
+    was: create_engine::Block,
+    old: u32,
+    new: u32,
+    flags: crate::platform::BlockUpdateFlags,
+) -> bool {
+    keeps_contents(old, new, flags)
+        && (flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS)
+            || !decor::drops_by_itself(was))
+}
+
+/// A block entity with data took the place of the one at `pos`, whose block has the same `state`:
+/// the host tells no change. The old one goes as `/setblock` takes it, before the new one's data is
+/// read.
+pub fn entity_replaced(dim: usize, pos: [i32; 3], state: u32) {
+    let cleared = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS
+        | crate::platform::BlockUpdateFlags::KNOWN_SHAPE;
+    world::with_world(|w| w.belt_copied_over(dim, pos));
+    tell_change(dim, pos, state, 0, cleared, None);
+    tell_change(dim, pos, 0, state, server::update_all(), None);
+}
+
 /// Tells every subsystem of a change, those in `took` without what stood there.
 fn tell_change(
     dim: usize,
@@ -326,6 +358,18 @@ fn tell_change(
     // One broken for a landing was told of as it broke; what landed may have been shown since.
     let block = |id| states::state(id).map(crate::platform::BlockState::block);
     let entity_gone = took.is_none() && old != 0 && block(old) != block(new);
+    if entity_gone {
+        let info = |id| world::with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten();
+        let (was, is) = (info(old), info(new));
+        if let Some(was) = was
+            && !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b))
+        {
+            entity_data::saved_gone(dim, pos, was);
+            if empties(was, old, new, flags) {
+                entity_data::emptied(dim, pos, was);
+            }
+        }
+    }
     for (i, s) in SUBSYSTEMS.iter().enumerate() {
         let gone = took.as_ref().is_some_and(|t| t.contains(&i));
         let old = if gone { 0 } else { old };
@@ -529,6 +573,8 @@ pub fn load_entities(lv: &mut ServerLevel<'_>) {
             load_column(lv, chunk);
         } else {
             entity_data::load(lv, chunk, false);
+            // What they took of it is not all it held: a copy has its own place.
+            persist::mark_unsaved(lv.dim, chunk);
         }
     }
 }

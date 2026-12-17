@@ -318,11 +318,13 @@ API, and remove it once the API has it and the port uses it.
   that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
 - **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
-  mod's `block_entity_save_additional` adds (Dev `814d486`, seen on a dedicated server: a factory gauge placed by hand,
-  whose `/data` shows its panels, was cloned without them). Every block entity field the port saves goes through that
-  hook, so a copy of a block placed by hand can start empty, and one of a block placed with data or loaded from disk can
-  carry what it held then. Stock links, tickers, requesters, gauges and mechanical arms keep the game's data up to date
-  themselves (`Subsystem::copied`). sunrise-org/sunrise#8339.
+  mod's `block_entity_save_additional` adds (Dev `814d486`). So the port also writes every block entity's fields into the
+  game's data whenever they change (`entity_data::keep_copy`), at some 2 µs a tick for each working machine. What only
+  counts on as a machine works costs no write (`Subsystem::steady`), so a copy can have it as it last was: where items
+  are on a belt, a chute or a chain conveyor, a machine's timer, a burner's fuel to 100 ticks. sunrise-org/sunrise#8339.
+- **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
+  (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
+  sunrise-org/sunrise#8354.
 - **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
   the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
   depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision

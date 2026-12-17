@@ -1192,7 +1192,11 @@ impl TestServer {
     /// The fake level as level `dim` of the engine, named `dimension`: the writes the mod is
     /// told of are that level's, for tests of a link between two levels the one fake stands in
     /// for (their positions must not meet).
-    pub(super) fn level_as<'a>(&'a mut self, dim: usize, dimension: &'a str) -> ServerLevel<'a> {
+    pub(in crate::glue) fn level_as<'a>(
+        &'a mut self,
+        dim: usize,
+        dimension: &'a str,
+    ) -> ServerLevel<'a> {
         self.dim = dim;
         let level = self.fake.level.level();
         ServerLevel {
@@ -1277,6 +1281,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_blocks,
         level_effects,
         level_entities,
+        level_light,
         level_spawning,
         living,
         payloads,
@@ -2805,6 +2810,16 @@ impl EntityDamageBackendMut for TestServer {
 }
 
 impl LevelEntitiesBackendMut for TestServer {
+    fn level_pop_resource(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: ItemStack,
+    ) -> Result<Option<EntityRef>, StackWriteError> {
+        let [x, y, z] = pos.map(|v| f64::from(v) + 0.5);
+        self.level_spawn_item(level, x, y, z, stack, 10)
+    }
+
     fn level_spawn_item(
         &mut self,
         level: LevelRef,
@@ -2844,6 +2859,12 @@ impl LevelEntitiesBackendMut for TestServer {
         let entity = self.fake.entity(id);
         spawned.extend(entity);
         Ok(entity)
+    }
+}
+
+impl LevelLightBackendMut for TestServer {
+    fn level_check_light(&mut self, _: LevelRef, _: [i32; 3]) -> bool {
+        true
     }
 }
 

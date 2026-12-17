@@ -35,6 +35,17 @@ pub(super) fn live_fields(dim: usize, pos: [i32; 3], block: Block, fields: &mut 
     }
 }
 
+/// What a spout and a drain are processing, how far each flow and a drain's stack are, and the
+/// water a boiler was given lately.
+pub(super) fn steady(fields: &mut Compound) {
+    use crate::glue::entity_data::strip;
+    strip(fields, &[SPOUT, "ProcessingTicks"]);
+    strip(fields, &[DRAIN, "ProcessingTicks"]);
+    strip(fields, &[DRAIN, "HeldItem", "BeltPosition"]);
+    strip(fields, &[BOILER, "Supply"]);
+    strip(fields, &[CONNECTIONS[0], "*", "Flow", "Progress"]);
+}
+
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::FluidTank => &[TANK, BOILER],

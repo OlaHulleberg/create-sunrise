@@ -912,6 +912,11 @@ pub fn save_belts(lv: &mut ServerLevel<'_>) {
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
     belt::break_cascade(&mut BeltBreakWorld(lv));
+    let dim = lv.dim;
+    with_world(|w| {
+        w.settle_belt_copies(dim);
+        w.settle_moves();
+    });
     flush_belt_drops(lv);
 }
 

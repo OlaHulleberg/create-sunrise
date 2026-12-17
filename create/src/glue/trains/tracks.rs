@@ -892,8 +892,11 @@ fn pay_item(
 /// sleeper segment but the last, and two metal girders beside it on a girder curve.
 fn drop_curves(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let dropped =
-        with_world(|w| std::mem::take(&mut w.dims[dim].track_curves.dropped)).unwrap_or_default();
+    let dropped = with_world(|w| {
+        w.settle_moves();
+        std::mem::take(&mut w.dims[dim].track_curves.dropped)
+    })
+    .unwrap_or_default();
     for s in dropped {
         spawn_curve_items(lv, &s);
     }
@@ -1775,6 +1778,9 @@ pub fn curve_destroy_message(
     else {
         return;
     };
+    for end in [pos, key] {
+        crate::glue::persist::mark_pos_unsaved(dim, end);
+    }
     let creative = items::creative(&*lv.host, player);
     let at = sound.map(|v| f64::from(v) + 0.5);
     if wrench {

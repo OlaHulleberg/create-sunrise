@@ -60,6 +60,17 @@ const SWITCH_KEYS: [&str; 10] = [
 ];
 
 /// The keys a redstone block entity of `block` saves.
+/// How long a lever, an observer and a diode still wait.
+pub(super) fn steady(block: Block, fields: &mut Compound) {
+    use crate::glue::entity_data::strip;
+    match block {
+        Block::AnalogLever => strip(fields, &[CHANGE_TIMER]),
+        Block::ContentObserver => strip(fields, &[TURN_OFF]),
+        b if create_engine::world::diode_kind(b).is_some() => strip(fields, &[STATE]),
+        _ => {}
+    }
+}
+
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::RedstoneLink => &[FREQUENCY_FIRST, FREQUENCY_LAST, TRANSMIT],

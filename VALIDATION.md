@@ -9,6 +9,162 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
+
+`/clone` copies the data the game holds for a block entity and never asks for what the mod saves with it. Only arms and
+stock blocks kept theirs there, merged in, so what is gone from a nested compound would stay. Now every block's fields go
+there when they change, in place of the old ones; the rest of the data is left as it is. Main's merge itself showed
+nothing in play: an arm's goggles come off with `/data` alone, which writes the game's data too, and a gauge's panels are
+a list, which a merge replaces. A unit test shows it.
+
+In game, with debug logs: `replace_data_quiet` runs neither `load_additional` nor `on_load`, and `/clone` over the same
+block state gives no block change, only a new block entity. Contents and settings were put in by clicks, clipboards
+and hoppers, not with `/setblock` data. Played in single player and on a dedicated server with a joined client. Main is
+`3e175fb4`.
+
+| Case | Main | This branch |
+|---|---|---|
+| 62 blocks set up and cloned once | Filters, frequencies, speeds, modes, chassis ranges, fluids, items, placard, copycat, bracket and burner fuel lost, 9 (single player) and 13 (server) copies alike | All settings and contents kept. 47 alike; the rest differ in their own position, a timer or an empty value written out, or weren't set up: toolbox, clipboard, ticker, gauge and millstone, set up again below |
+| Arm whose goggles were taken off with `/data` | Copy without them | The same |
+| Gauge with one of two panels broken off, cloned over a copy that has both | One panel, but its clients are still sent both, and so is its outline (server) | One panel, alike |
+| Controls with an actor's item, roller, track observer | Copy empty | Kept; `/clone … move` drops nothing |
+| An emptied or untouched block over one that holds something | Nothing left, as copies are empty anyway | The old contents are gone |
+| `/clone … move` with items counted: 14 containers, a 3-long belt, a 3-long vault, a 2x2x2 tank, a deployer, a packager holding a box | Belt: copy empty, its item dropped or gone. Tank: copy empty | Same count in the copy, nothing dropped |
+| Blocks with a Create filter item in them, moved, and replaced by `/setblock` | Copies empty | Kept, and no filter dropped |
+| Curve: both ends copied, over a curve, moved; one end alone | No curve in any copy (server) | Curve kept, no track dropped; one end alone has none |
+| Assembled bearing | The same (server) | The copy has no structure, the original keeps its own |
+| Chain conveyors joined by hand, display link, clipboard | Copies empty (server) | Kept |
+| Stock ticker, millstone, postbox and frogport with a package | Kept | Kept |
+| Copies after closing and opening the world; a structure block's save and load | A smart observer's Create filter isn't shown | Kept |
+| Eight blocks and their copies saved to a schematic (`create_debug schematic save … instant`), single player | The file lacks a motor's speed, a chassis' range and more; the copies' file has a vault's items and one filter | Both files hold all settings and items, alike |
+| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel, cart assembler, and since the second round roller and track observer have their settings (`SmartBlockEntity.writeSafe`) |
+| A world of main's with controls, roller, track observer and cart assembler set, opened and cloned (server) | - | Kept |
+| Toolbox and vault with a name, a lock and, in the vault, data of no one's, then filled; creative crate with a name (server) | Not run | All still there, in the copy too |
+
+No run logged a panic. In two screenshots the single player copies look like their originals.
+
+Tick cost on a dedicated server, CPU ms per tick over `tick sprint 600`, builds in turn on a shared, busy machine. 54 rows
+of a belt, depots, burner, millstone and turning arm: main 6.1 to 9.9 (median 6.9), this branch 6.3 to 8.6 (7.9). Timed
+inside, keeping the copies took 0.53 ms of that tick: 0.37 to see that nothing but progress changed, 0.16 for about 7
+writes. Six trains: main 2.0 to 2.5, this branch 1.9 to 3.8; no column was saved while they ran or stood, so the
+difference isn't the copies'.
+
+Checked that the new tests fail with their part of the fix taken out: copies not kept, the data merged and not
+replaced, a structure or progress copied, a new block entity not noticed, the older assembler's column not saved again,
+a port's target or a curve not moved along, and drops not held back.
+
+### Second round: what a command drops
+
+A command that replaces a block takes only what the block entity there held (`Clearable.tryClear`). A belt's items are its
+controller's and a curve is neither end's, so they drop when another part goes. `/clone move` gives the copy all of it, so
+nothing drops. Every item was counted, with ticks frozen while counting, in single player and on a dedicated server with
+a joined client; both gave the same numbers, but for what an opened pipe lets out (some 230 to 500 mB on either build).
+Main is `4916f87d`.
+
+| Case | Main | This branch |
+|---|---|---|
+| Belt with an ingot: middle, end, or three of five replaced by `/setblock` or `/fill`, or the middle moved | 1 drops | 1 drops |
+| Its first segment by `/setblock`; all of an east belt by `/fill` | 1 drops | Gone: the controller goes first and is cleared, as in Create |
+| All of a west belt by `/fill` | 1 drops | 1 drops: its far end goes first |
+| Whole belt, or a part with its controller first, `/clone … move` | 1 drops, copy empty | In the copy, nothing dropped |
+| One segment cloned over one of another loaded belt | The other belt stays | It breaks; its item drops, unless its controller was replaced |
+| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own, the old one's are gone |
+| Curve of 18 tracks: either end by `/setblock`, `/fill`, or moved alone | 18 drop | 18 drop |
+| Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
+| Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
+| Stone, air or chests cloned, or chests loaded by a structure block, over a belt or both ends of a curve | Drops | Drops; only a chest structure over an east belt takes its item, with the controller first |
+| Whole west belt or both ends of a curve by `/fill … strict`, or `/clone … strict` of stone over them | 1 and 18 drop | 1 and 18 drop |
+| Two chain conveyors with 3 boxes: one end by `/setblock` / both by `/fill` / both moved | 9 / 9 / 9 gold drop | 9 / 0 / 0 |
+| Packager with a box held, or two queued: moved / by `/setblock` | Drops and is in the copy too / drops | In the copy / gone, as its `clearContent` in Create |
+| Placard's item, shaft's bracket: by `/setblock` or `/fill` / the same `strict` | Drops / drops | Drops, as `PlacardBlock.onRemove` and `removeBracket` / gone |
+| A filled placard, or bracketed shaft, cloned over another / moved over another | One of the two items lost | Both there, and the copy has one / both there |
+| Copycat's block, hatch's filter, clipboard: by `/setblock` or `/fill` | Drops | Gone, as in Create: the first two have a `clearContent`, a clipboard drops only when broken |
+| Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
+| Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
+| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it, nothing dropped |
+| World set on 0.2.3, opened here, changed on 0.2.3, opened here again | - | What was changed on 0.2.3 wins for controls, roller, track observer and cart assembler. A filter only taken out there comes back, as 0.2.3 saves that like one never set. On 0.2.3 itself the controls, roller and track observer are empty until then |
+| Schematic with roller and track observer, saved and printed by hand | - | Both print their settings |
+
+A structure over a loaded belt still breaks the new belt, as on main.
+
+### Several commands in one tick
+
+A function, or two command blocks, can move the parts of a build one after the other before the mod reads what the copies
+were given. The flags of a write don't tell a move from `/fill … strict`, so what tells it is the copy: its data names
+the belt segment or track it came from. When the tick begins, a belt's items and a curve are taken back from the drops if
+a copy has them (a curve needs a track at its other end, as `validateConnections`). What a block between two moves was
+given is forgotten as the second takes it; what one broken before that was read was given drops, but for a copied curve or
+belt, whose own tracks or items are then lost, as on main. Each row was run as one
+function and with its commands 0.25 s apart, on a server and in single player. Main is the review's build of `c3aa58b3`,
+on the server, or `4916f87d` for the last five rows.
+
+| In one tick | Main | This branch |
+|---|---|---|
+| Belt with a diamond, east and west: middle or end out, then the rest moved; moved in two parts; there and back; moved, then an end of the copy out or all of it broken by `/fill … destroy` | 1 | 1 |
+| Curve, 18 + 2 tracks: an end moved and then the other, in either order; there and back; broken as a copy | 20 | 20; with the two ends moved apart in time it drops, 20 |
+| The running factory area moved in 4 slices that cut through its belts | 262 gold, 9 filters, no lava | 262 gold, 9 filters, 12000 mB |
+| Belt cut and moved by two command blocks | 1 | 1 |
+| Placard with a diamond, hatch with a filter: there and back / on to a third place / copied, the copy moved on (2 expected) | 0 / 1 / 1 | 1 / 1 / 2 |
+| Two conveyors with 27 gold in boxes: there and back / moved and broken / one end and then the other | 36 / 9, no chain / 36 | 27 / 27 and 4 chains / 27 |
+| The same, an end by `/setblock` and the other moved / both moved, then an end of the copy by `/setblock`: the boxes on that end go with it, as its `clearContent` in Create | 18 / 27 | 9 / 9 |
+| Packager with a box of 9 gold, the first three as for the placard, and moved and broken | 18 / 18 / 18 / 9 | 9 / 9 / 18 / 9 |
+| Clipboard, the same four | 2 / 3 / 3 / 2 | 1 / 1 / 2 / 1 |
+| Copycat with a block, the same four | 2 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Shaft with a bracket, the same four | 1 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Frogport with a package, the same four | 9 / 9 / 18 / 9 | The same |
+
+### A curve between levels
+
+A curve's data names its own place, which is the same place in every level. Only a track that came with its chunk or a
+schematic is now believed without a look at the other end; one that was placed needs a track there, in its level. Curve
+of 18 tracks + 2, each end counted as it lies after breaking what is left in both levels, the Nether to the overworld and
+the overworld to the Nether, in single player and on a server. "Before" is this branch at `4545d8c0`, from the review, on
+the server from the Nether only.
+
+| Case | Before | Now |
+|---|---|---|
+| First end moved / cloned to the same place in the other level (cloned: one more track) | 38 / 39 | 20 / 21 |
+| First end moved, then the other, in one tick / 1 s apart | not run / 38 | 20 / 20 |
+| First end cloned twice, the second onto the first copy, in one tick / apart | not run | 21 / 21 |
+| Both moved, then only the first back, in one tick / apart | 38 / 38 | 20 / 20 |
+| Other end moved; both moved; both cloned; both there and back | 20 / 20 / 40 / 20 | The same |
+| Within the Nether, both moved up and only the first back, in one tick / apart | 38 / 20 | 20 / 20 |
+| The same within the overworld | 20 / 20 | 20 / 20 |
+| Curve from chunk 0 to chunk 2, world opened again; again with only the first end's chunk loaded, twice | not run | Curve still there, 20 |
+| Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
+| 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
+
+A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+
+### A running factory over another one
+
+The same factory moved (6 times) and cloned (6 times) onto a running one that held emeralds in place of gold, half in
+single player and half on a server. Before, each run left 10 emeralds, 9 of them on the new belts: where a copy of a
+belt's far end came first, the old belt broke and dropped its items, though its controller was copied over next. Those go
+with the controller now, whichever end comes first. An item is still dropped where the controller stays, or where another
+command had taken the end.
+
+| Case | Before (server, 4 runs) | Now (12 runs) |
+|---|---|---|
+| Moved onto it / cloned onto it | 262 gold and 10 emeralds in the copy | 262 gold, 9 filters, no emerald, nothing lying |
+
+A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
+A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so
+on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
+A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
+doesn't name where it came from.
+
+With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
+have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
+working chain leaves the rest waiting.
+
+A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
+
+Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1134 + 4), the engine (1782 + 1), `tools/create-data`
+(76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+
 ## Mechanical crafters keep each stack whole (branch `fix-crafter-stacks`, #1075)
 
 Mechanical crafters kept their grid as item ids and refused any slot with components or damage
