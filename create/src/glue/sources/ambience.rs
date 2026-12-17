@@ -18,8 +18,9 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::pos::closer_than;
+use create_engine::processing;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// `SoundScapes.MAX_AMBIENT_SOURCE_DISTANCE`, `UPDATE_INTERVAL`, `SOUND_VOLUME_ARG_MAX`.
 const RANGE: i32 = 16;
@@ -28,19 +29,33 @@ const VOLUME_ARG_MAX: f32 = 15.0;
 /// `CClient.ambientVolumeCap`'s default.
 const VOLUME_CAP: f32 = 0.1;
 
-/// `AmbienceGroup`'s two kinetic groups: their sound and its volume (`SoundScapes.kinetic`,
-/// `cogwheel`).
+/// `AmbienceGroup`: the kinetic groups whose sounds loop (`SoundScapes.kinetic`, `cogwheel`),
+/// and the crushing wheels' and millstones' repeated grinding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Group {
     Kinetic,
     Cog,
+    Crushing,
+    Milling,
 }
 
 impl Group {
-    fn sound(self) -> (&'static str, f32) {
+    /// The looping sound and its relative volume (`ContinuousSound`).
+    fn continuous(self) -> Option<(&'static str, f32)> {
         match self {
-            Group::Kinetic => ("minecraft:entity.minecart.inside", 0.25),
-            Group::Cog => ("create:cogs", 1.5),
+            Group::Kinetic => Some(("minecraft:entity.minecart.inside", 0.25)),
+            Group::Cog => Some(("create:cogs", 1.5)),
+            Group::Crushing | Group::Milling => None,
+        }
+    }
+
+    /// The sounds repeated while it is heard (`RepeatingSound`): event, relative volume,
+    /// relative pitch and every how many ticks (`SoundScapes.crushing`, `milling`).
+    fn repeated(self) -> Option<&'static [(&'static str, f32, f32, i32)]> {
+        match self {
+            Group::Crushing => Some(&create_engine::crusher::CRUSHING_SCAPE),
+            Group::Milling => Some(&processing::MILLING_SCAPE),
+            Group::Kinetic | Group::Cog => None,
         }
     }
 }
@@ -111,6 +126,11 @@ struct Scape {
 struct Client {
     /// Each kinetic block's speed (`getSpeed`) as its data last told it, turning ones only.
     speeds: HashMap<[i32; 3], f32>,
+    /// Each crushing wheel controller's speed and whether it holds something
+    /// (`CrushingWheelControllerBlockEntity.tickAudio`).
+    crushers: HashMap<[i32; 3], (f32, bool)>,
+    /// The millstones whose input holds an item (`MillstoneBlockEntity.tickAudio`).
+    mills: HashSet<[i32; 3]>,
     scapes: HashMap<(Group, u8), Scape>,
     ticks: u64,
 }
@@ -147,17 +167,36 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let near: Vec<([i32; 3], f32)> = CLIENT.with_borrow(|c| {
-        c.speeds
-            .iter()
-            .filter(|(p, _)| closer_than(**p, cam_block, RANGE))
-            .map(|(p, s)| (*p, *s))
-            .collect()
+    let (near, crushers) = CLIENT.with_borrow(|c| {
+        // `KineticBlockEntity.getSpeed` is 0 while frozen.
+        if kinetics::client_frozen() {
+            return (Vec::new(), Vec::new());
+        }
+        (
+            c.speeds
+                .iter()
+                .filter(|(p, _)| closer_than(**p, cam_block, RANGE))
+                .map(|(p, s)| (*p, *s, !c.mills.is_empty() && c.mills.contains(p)))
+                .collect::<Vec<_>>(),
+            c.crushers
+                .iter()
+                .filter(|(p, (_, holds))| *holds && closer_than(**p, cam_block, RANGE))
+                .map(|(p, (s, _))| (*p, *s))
+                .collect::<Vec<_>>(),
+        )
     });
     // (group, pitch group) -> the pitch of the first block heard, and the blocks.
     let mut heard: HashMap<(Group, u8), Heard> = HashMap::new();
     let mut gone = Vec::new();
-    for (pos, speed) in near {
+    let by = |heard: &mut HashMap<(Group, u8), Heard>, group: Group, speed: f32, pos| {
+        let pitch = create_engine::sound::scape_pitch(speed);
+        heard
+            .entry((group, pitch_group(pitch)))
+            .or_insert_with(|| (pitch, Vec::new()))
+            .1
+            .push(pos);
+    };
+    for (pos, speed, milling) in near {
         let Some((block, _)) = level
             .block_state(&*host, pos)
             .and_then(|state| super::super::client_state(&*host, state))
@@ -165,21 +204,38 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
             gone.push(pos);
             continue;
         };
-        let pitch = (speed.abs() / 256.0 + 0.45).clamp(0.85, 1.0);
-        let pg = pitch_group(pitch);
         for (group, on) in [(Group::Kinetic, noisy(block)), (Group::Cog, clicks(block))] {
             if on {
-                heard
-                    .entry((group, pg))
-                    .or_insert_with(|| (pitch, Vec::new()))
-                    .1
-                    .push(pos);
+                by(&mut heard, group, speed, pos);
             }
+        }
+        // `MillstoneBlockEntity.tickAudio`: a turning millstone with an item in its input.
+        if block == Block::Millstone && milling && speed != 0.0 {
+            by(&mut heard, Group::Milling, speed, pos);
+        }
+    }
+    // `CrushingWheelControllerBlockEntity.tickAudio`: a controller between turning wheels
+    // holding an item or a mob.
+    let mut crushers_gone = Vec::new();
+    for (pos, speed) in crushers {
+        let wheel = level
+            .block_state(&*host, pos)
+            .and_then(|state| super::super::client_state(&*host, state))
+            .is_some_and(|(b, _)| b == Block::CrushingWheelController);
+        if !wheel {
+            crushers_gone.push(pos);
+            continue;
+        }
+        if speed != 0.0 {
+            by(&mut heard, Group::Crushing, speed, pos);
         }
     }
     CLIENT.with_borrow_mut(|c| {
         for pos in gone {
             c.speeds.remove(&pos);
+        }
+        for pos in crushers_gone {
+            c.crushers.remove(&pos);
         }
         c.ticks += 1;
         let update = c.ticks.is_multiple_of(UPDATE_INTERVAL);
@@ -201,17 +257,41 @@ pub(super) fn client_tick(host: &mut dyn ClientHost) {
                 .map(|i| (camera[i] - mean[i]).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            let (event, relative) = key.0.sound();
-            // `ContinuousSound.getVolume`; the linear fade over 16 blocks comes from the sound
-            // engine, the sound being at the mean.
-            let vol = volume(blocks.len(), distance) * relative;
+            let group = key.0;
+            let heard_volume = volume(blocks.len(), distance);
             let fresh = !c.scapes.contains_key(&key);
             let scape = c.scapes.entry(key).or_insert(Scape {
                 sound: None,
                 pitch,
-                volume: vol,
+                volume: heard_volume,
                 mean,
             });
+            // `RepeatingSound.tick`: each of the group's sounds at its own volume and pitch
+            // when its delay is due, at the mean of the blocks.
+            if let Some(repeated) = group.repeated() {
+                for (event, relative_volume, relative_pitch, delay) in repeated {
+                    if !c.ticks.is_multiple_of(*delay as u64) {
+                        continue;
+                    }
+                    crate::glue::processing::play_locally(
+                        &*host,
+                        mean,
+                        SoundSource::Ambient,
+                        &[(
+                            *event,
+                            (heard_volume * *relative_volume).max(0.0001),
+                            scape.pitch * *relative_pitch,
+                        )],
+                    );
+                }
+                continue;
+            }
+            let Some((event, relative)) = group.continuous() else {
+                continue;
+            };
+            // `ContinuousSound.getVolume`; the linear fade over 16 blocks comes from the sound
+            // engine, the sound being at the mean.
+            let vol = heard_volume * relative;
             // A new group starts at once; one whose sound ended starts again on an update.
             let stopped = scape.sound.is_none_or(|s| {
                 matches!(
@@ -253,29 +333,60 @@ impl BlockPart for Listen {}
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for Listen {
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
-        let Some(Tag::List(speeds)) = event.tag.get(&kinetics::SPEEDS.into()) else {
-            return;
-        };
         let Some(pos) = event.subject.with_view(|v| v.position()) else {
             return;
         };
-        let speed = match speeds.first() {
-            Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
-            _ => 0.0,
-        };
-        CLIENT.with_borrow_mut(|c| {
-            if speed == 0.0 {
-                c.speeds.remove(&pos);
-            } else {
-                c.speeds.insert(pos, speed);
-            }
-        });
+        if let Some(Tag::List(speeds)) = event.tag.get(&kinetics::SPEEDS.into()) {
+            let speed = match speeds.first() {
+                Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
+                _ => 0.0,
+            };
+            CLIENT.with_borrow_mut(|c| {
+                if speed == 0.0 {
+                    c.speeds.remove(&pos);
+                } else {
+                    c.speeds.insert(pos, speed);
+                }
+            });
+        }
+        if let Some(crush) = event
+            .tag
+            .get(&super::super::processing::CRUSH_HEARD_KEY.into())
+        {
+            CLIENT.with_borrow_mut(|c| match crush {
+                Tag::Compound(t) => {
+                    let speed = match t.get(&"S".into()) {
+                        Some(Tag::Float(bits)) => crate::glue::finite_f32(f32::from_bits(*bits)),
+                        _ => 0.0,
+                    };
+                    let holds = matches!(t.get(&"O".into()), Some(Tag::Byte(o)) if *o != 0);
+                    c.crushers.insert(pos, (speed, holds));
+                }
+                _ => {
+                    c.crushers.remove(&pos);
+                }
+            });
+        }
+        if let Some(mill) = event
+            .tag
+            .get(&super::super::processing::MILL_HEARD_KEY.into())
+        {
+            CLIENT.with_borrow_mut(|c| {
+                if matches!(mill, Tag::Byte(m) if *m != 0) {
+                    c.mills.insert(pos);
+                } else {
+                    c.mills.remove(&pos);
+                }
+            });
+        }
     }
 
     fn on_chunk_unloaded(&self, host: HostSide, event: &mut OnChunkUnloadedEvent<'_>) {
         if let HostSide::Client(_) = host {
             CLIENT.with_borrow_mut(|c| {
                 c.speeds.remove(&event.pos);
+                c.crushers.remove(&event.pos);
+                c.mills.remove(&event.pos);
             });
         }
     }

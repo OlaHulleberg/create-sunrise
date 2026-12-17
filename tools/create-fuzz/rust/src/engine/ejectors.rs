@@ -301,6 +301,11 @@ fn full_cube(p: Pos) -> [f64; 6] {
 }
 
 impl ejector::World for EjectorSide<'_> {
+    /// Only for sounds, which are not compared.
+    fn game_time(&self) -> i64 {
+        0
+    }
+    fn play(&mut self, _: &[create_engine::sound::Played]) {}
     fn present(&mut self) -> ejector::Present {
         let held = self.run.depot_stacks.get(&self.pos);
         let outputs: u32 = self

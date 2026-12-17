@@ -300,7 +300,7 @@ pub fn saw_of(tag: &Compound) -> (Option<create_engine::saw::Saw>, usize, f32) {
         remaining: float("ProcessingTime"),
         applied: matches!(inventory.get("AppliedRecipe"), Some(Tag::Byte(b)) if *b != 0),
         index,
-        progress: None,
+        ..Default::default()
     };
     (Some(s), index, duration)
 }

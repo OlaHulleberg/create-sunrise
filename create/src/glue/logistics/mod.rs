@@ -1281,6 +1281,7 @@ pub(crate) fn item_landed(
                 items::upright(&*lv.host, &id),
             );
             with_world(|w| w.depot_put(dim, spot, Some(held)));
+            depot::arrival_sound(lv, spot, &held);
         }
         _ => {
             // A belt carries the stack by its name, components and all (a sequenced

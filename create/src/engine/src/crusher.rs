@@ -64,6 +64,15 @@ pub fn crushing_speed(wheel_speed: f32) -> f32 {
     (wheel_speed / 50.0).abs()
 }
 
+/// `SoundScapes.crushing`: each sound (its event and the entry's first event's relative volume
+/// and pitch), how long after the last it plays again, and whether the group is heard every
+/// `delay` ticks.
+pub const CRUSHING_SCAPE: [(&str, f32, f32, i32); 3] = [
+    ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
+    ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+    ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+];
+
 /// A controller's state: the item entity it holds, else what it took in and made.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Crusher {
@@ -78,6 +87,12 @@ impl Crusher {
     /// `isOccupied`.
     pub fn occupied(&self) -> bool {
         self.entity.is_some() || !self.slots.is_empty()
+    }
+
+    /// `tickAudio`: it grinds audibly while it holds an entity or its input, slot 0. Results lie
+    /// in the slots after it, so a controller that cannot let them out is silent.
+    pub fn audible(&self) -> bool {
+        self.entity.is_some() || (!self.applied && !self.slots.is_empty())
     }
 }
 
@@ -441,6 +456,41 @@ mod tests {
         assert_eq!(
             output([0, 0, 0], Dir::East),
             ([0.5 + f64::from(0.55f32), 0.5, 0.5], [0.25, 0.0, 0.0])
+        );
+    }
+
+    /// `tickAudio` looks at the entity and slot 0 only: results waiting to leave are silent.
+    #[test]
+    fn a_crusher_is_heard_while_it_crushes_and_not_while_its_results_wait() {
+        let mut c = Crusher::default();
+        assert!(!c.audible());
+        c.entity = Some(7);
+        assert!(c.audible());
+        c.entity = None;
+        intake(&mut c, "minecraft:cobblestone", 1, Some(20));
+        assert!(c.audible());
+        while tick_inventory(&mut c, 2.0) != Step::Apply {
+            assert!(c.audible());
+        }
+        c.slots = vec![("minecraft:gravel".to_owned(), 1)];
+        c.remaining = 0.0;
+        assert!(c.occupied() && !c.audible());
+        assert_eq!(tick_inventory(&mut c, 2.0), Step::Output);
+        assert!(c.occupied() && !c.audible(), "nothing took them");
+        ejected(&mut c);
+        assert!(!c.audible());
+    }
+
+    /// `SoundScapes.crushing`: three sounds, the first every tick, the others every other.
+    #[test]
+    fn crushing_wheels_grind_with_three_scape_sounds() {
+        assert_eq!(
+            CRUSHING_SCAPE,
+            [
+                ("minecraft:block.netherrack.hit", 1.545, 0.75, 1),
+                ("minecraft:block.gravel.place", 0.425, 0.75, 2),
+                ("minecraft:block.netherite_block.break", 2.0, 1.75, 2),
+            ]
         );
     }
 }

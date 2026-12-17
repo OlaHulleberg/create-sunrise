@@ -7,6 +7,25 @@
 
 use crate::kinetics::{Axis, Dir};
 use crate::place::{mth_cos, mth_sin};
+use crate::sound::Played;
+
+/// `activateDeferred`: the plate swinging up as it launches.
+pub const LAUNCH_SOUND: [Played; 2] = [
+    ("minecraft:block.wooden_trapdoor.close", 0.35, 1.0),
+    ("minecraft:block.chest.open", 0.1, 1.4),
+];
+
+/// `EjectorBlockEntity.tick` while it winds up at `wind_up` a tick, its plate at `lid`: a click
+/// every few game ticks, higher as the plate comes down. `i32` and wrapping as Java's `int`: one
+/// that stands still has the rate `Integer.MIN_VALUE`.
+pub fn wind_up_sound(wind_up: f32, lid: f32, game_time: i64) -> Option<Played> {
+    let rate = ((1.0 / (wind_up * 5.0)) as i32).wrapping_add(1);
+    ((game_time as i32).wrapping_rem(rate) == 0).then_some((
+        "minecraft:block.wooden_button.click_off",
+        0.125,
+        1.5 - lid,
+    ))
+}
 
 /// `maxEjectorDistance`.
 pub const MAX_DISTANCE: i32 = 32;
@@ -301,6 +320,10 @@ pub trait World {
     fn funnel_on_top_takes(&mut self) -> Option<bool> {
         None
     }
+    /// The level's game time.
+    fn game_time(&self) -> i64;
+    /// Plays `sounds` at the ejector's centre.
+    fn play(&mut self, sounds: &[Played]);
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -416,8 +439,12 @@ impl Ejector {
                     self.state = State::Charged;
                     self.lid.set(0.0);
                 }
-                let v = (self.lid.value - self.wind_up(speed)).clamp(0.0, 1.0);
+                let wind_up = self.wind_up(speed);
+                let v = (self.lid.value - wind_up).clamp(0.0, 1.0);
                 self.lid.set(v);
+                if let Some(click) = wind_up_sound(wind_up, v, world.game_time()) {
+                    world.play(&[click]);
+                }
             }
         }
         changed || self.state != prev
@@ -433,6 +460,7 @@ impl Ejector {
         }
         self.lid.chase(1.0, 0.8);
         self.state = State::Launching;
+        world.play(&LAUNCH_SOUND);
         true
     }
 
@@ -877,6 +905,8 @@ mod tests {
         dropped: Vec<([f64; 3], String, u8)>,
         wall: Option<[i32; 3]>,
         takes: bool,
+        time: i64,
+        played: Vec<Played>,
     }
 
     impl World for Spot {
@@ -913,6 +943,12 @@ mod tests {
         }
         fn extracting_funnel(&mut self, _: [i32; 3]) -> bool {
             false
+        }
+        fn game_time(&self) -> i64 {
+            self.time
+        }
+        fn play(&mut self, sounds: &[Played]) {
+            self.played.extend_from_slice(sounds);
         }
     }
 
@@ -1038,6 +1074,42 @@ mod tests {
         assert!(!e.launch && w.held.is_some());
     }
 
+    /// `activateDeferred` plays twice as it launches; winding up clicks every
+    /// `(int) (1 / (windUp * 5)) + 1` game ticks, its pitch rising to 1.5.
+    #[test]
+    fn an_ejector_claps_as_it_launches_and_clicks_winding_up() {
+        let mut e = Ejector::default();
+        e.set_target(4, 0);
+        let mut w = Spot::default();
+        // 64 / 256 / 4 a tick: every fourth game tick, sixteen ticks down.
+        while e.state != State::Charged {
+            w.time += 1;
+            e.tick([0; 3], Dir::North, 64.0, &mut w);
+        }
+        let clicks: Vec<f32> = w.played.iter().map(|p| p.2).collect();
+        assert_eq!(clicks, [0.75, 1.0, 1.25, 1.5]);
+        assert_eq!(
+            w.played[0],
+            ("minecraft:block.wooden_button.click_off", 0.125, 0.75)
+        );
+        w.played.clear();
+        w.time += 1;
+        e.tick([0; 3], Dir::North, 64.0, &mut w);
+        assert!(w.played.is_empty(), "charged");
+        e.activate();
+        w.time += 1;
+        e.tick([0; 3], Dir::North, 64.0, &mut w);
+        assert_eq!(w.played, LAUNCH_SOUND);
+    }
+
+    #[test]
+    fn an_ejector_standing_still_does_not_click() {
+        for time in [1, 5, 40, 24_000, i64::from(i32::MAX)] {
+            assert_eq!(wind_up_sound(0.0, 1.0, time), None, "{time}");
+        }
+        assert!(wind_up_sound(1.0, 0.5, 7).is_some(), "every tick at speed");
+    }
+
     #[test]
     fn a_wall_in_the_arc_stops_the_tracked_stack() {
         let mut e = Ejector::default();
@@ -1143,6 +1215,10 @@ mod tests {
                     .collect::<Vec<[f64; 6]>>()
             })
         }
+        fn game_time(&self) -> i64 {
+            0
+        }
+        fn play(&mut self, _: &[Played]) {}
         fn extracting_funnel(&mut self, _: [i32; 3]) -> bool {
             false
         }

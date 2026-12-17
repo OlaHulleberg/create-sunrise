@@ -216,6 +216,34 @@ pub fn clear() {
     RECIPES.with_borrow_mut(|r| *r = None);
 }
 
+/// Installs empty books in a test, so a machine's turn runs without Create's data (thread-local:
+/// one test's install reaches no other).
+#[cfg(test)]
+pub fn install_empty() {
+    let book = || Book::new(Vec::new());
+    replace(Recipes {
+        milling: book(),
+        pressing: book(),
+        crushing: book(),
+        cutting: book(),
+        mixing: Vec::new(),
+        compacting: Vec::new(),
+        basin_types: HashMap::new(),
+        splashing: book(),
+        haunting: book(),
+        smoking: book(),
+        smelting: book(),
+        blasting: book(),
+        deploying: Vec::new(),
+        manual_application: Vec::new(),
+        emptying: Vec::new(),
+        filling: Vec::new(),
+        sequenced: Vec::new(),
+        mechanical_crafting: Vec::new(),
+        polishing: book(),
+    });
+}
+
 /// The book an API query of `recipe_type` reads: Create's effective mixing and compacting books
 /// (shapeless/potion mixing, addon press types), or a basin type as loaded.
 fn book_of<'a>(r: &'a Recipes, recipe_type: &str) -> Option<&'a [basin::Recipe]> {

@@ -7,6 +7,42 @@
 
 /// `PackagerBlockEntity.CYCLE`.
 pub const CYCLE: u32 = 20;
+
+/// `AllSoundEvents.PACKAGER`'s event: a shulker box opening.
+pub const OPEN: [(&str, f32, f32); 1] = [("minecraft:block.shulker_box.open", 0.5, 0.75)];
+/// `SoundEvents.IRON_TRAPDOOR_CLOSE`, played locally as the hatch shuts.
+pub const CLOSE: (&str, f32, f32) = ("minecraft:block.iron_trapdoor.close", 0.25, 0.75);
+
+/// `PackagerBlockEntity.tick`'s client audio at `ticks` of an animation, before it decrements:
+/// the packager's sound once as the tray starts out (or in), the hatch closing once as it ends.
+pub fn audio(ticks: u32, inward: bool) -> Vec<crate::sound::Played> {
+    if ticks == 0 {
+        return Vec::new();
+    }
+    if ticks == CYCLE - if inward { 5 } else { 1 } {
+        crate::sound::entry(&OPEN, 1.0, 1.0)
+    } else if ticks == if inward { 1 } else { 5 } {
+        vec![CLOSE]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The tick of its animation a client starts a packager at, told `since` game ticks after the
+/// server started it: from the beginning when the server tells it of a new one, where the server
+/// is when it comes with the chunk; none once it is over.
+pub fn told_ticks(since: i64, with_chunk: bool) -> Option<u32> {
+    let left = i64::from(CYCLE) - since;
+    if left <= 0 {
+        return None;
+    }
+    Some(if with_chunk {
+        left.min(i64::from(CYCLE)) as u32
+    } else {
+        CYCLE
+    })
+}
+
 /// `activate`: no second package while a button's signal lasts.
 pub const BUTTON_COOLDOWN: u32 = 40;
 
@@ -203,6 +239,18 @@ impl<P: Clone> Packager<P> {
 mod tests {
     use super::*;
 
+    /// `animationTicks` of a client: a new animation from its start however late it is told,
+    /// one under way from where it is, none once it is over.
+    #[test]
+    fn a_client_starts_a_packager_where_it_is_told() {
+        assert_eq!(told_ticks(0, false), Some(CYCLE));
+        assert_eq!(told_ticks(7, false), Some(CYCLE));
+        assert_eq!(told_ticks(7, true), Some(CYCLE - 7));
+        for with_chunk in [false, true] {
+            assert_eq!(told_ticks(i64::from(CYCLE), with_chunk), None);
+        }
+    }
+
     #[test]
     fn a_pulse_sends_one_package_and_holds_it_after_the_cycle() {
         let mut p = Packager::<&str>::default();
@@ -300,5 +348,32 @@ mod tests {
         assert_eq!(p.tray_offset(0.0), 0.0);
         p.animation_ticks = 10;
         assert!(p.tray_offset(0.0) > 0.75, "{}", p.tray_offset(0.0));
+    }
+
+    /// A tray sliding out sounds at 19 and the hatch shuts at 5; sliding in, at 15 and 1.
+    #[test]
+    fn a_packager_sounds_as_its_tray_slides_each_way() {
+        let played = |inward: bool| {
+            (0..=CYCLE)
+                .filter_map(|t| {
+                    let a = audio(t, inward);
+                    (!a.is_empty()).then_some((t, a))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            played(false),
+            vec![
+                (5, vec![("minecraft:block.iron_trapdoor.close", 0.25, 0.75)]),
+                (19, vec![("minecraft:block.shulker_box.open", 0.5, 0.75)]),
+            ]
+        );
+        assert_eq!(
+            played(true),
+            vec![
+                (1, vec![("minecraft:block.iron_trapdoor.close", 0.25, 0.75)]),
+                (15, vec![("minecraft:block.shulker_box.open", 0.5, 0.75)]),
+            ]
+        );
     }
 }

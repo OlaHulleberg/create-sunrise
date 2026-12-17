@@ -152,6 +152,13 @@ impl depot::PlayerUse for DepotUse<'_, '_> {
         }
         let dim = self.lv.dim;
         with_world(|w| w.depot_put(dim, self.pos, Some(put)));
+        // `SharedDepotBlockMethods.onUse`: `DEPOT_SLIDE` as a player's stack goes down.
+        crate::glue::processing::play_sounds(
+            self.lv,
+            self.pos,
+            crate::platform::SoundSource::Blocks,
+            create_engine::depot::arrival_sound(true),
+        );
     }
 }
 
@@ -230,6 +237,18 @@ pub(super) fn merge_insert(
         with_world(|w| w.depot_put(dim, pos, Some(motion)));
     }
     count - n
+}
+
+/// `DepotBehaviour.insert` onto the empty depot at `pos`, its stack in: `DEPOT_SLIDE` for one that
+/// came in from a side, `DEPOT_PLOP` for one from above. An ejector's takes its stack without a
+/// sound (`canMergeItems`).
+pub(super) fn arrival_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: &depot::Held) {
+    crate::glue::processing::play_sounds(
+        lv,
+        pos,
+        crate::platform::SoundSource::Blocks,
+        depot::arrival_sound(motion.from.is_some()),
+    );
 }
 
 /// `DepotBehaviour.tick`'s incoming stacks: each slides, and one at the centre becomes the
