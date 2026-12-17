@@ -85,6 +85,14 @@ API, and remove it once the API has it and the port uses it.
   Create uses: the owner's UUID and last known name, online or not
   ([`DeployerFakePlayer.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L104),
   [`:165`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerFakePlayer.java#L165)). sunrise-org/sunrise#6122 and sunrise-org/sunrise#8320.
+- **A fake player's left click on a block**: `PlayerAction` has `BreakBlock` and `Attack` (an entity), but nothing that
+  starts a dig on a block, and a mod can't raise `left_click_block` itself. A punching deployer does what Create's own
+  listeners and blocks do with the click (a clipboard pastes, a worldshaper picks its block, a cardboard sword sounds, a
+  placard gives its item), but vanilla's `Block.attack` (a note block, a dragon egg, redstone ore) and other mods'
+  `left_click_block` are never told of it, so a protection mod can't refuse the click either. Create uses:
+  `CommonHooks.onLeftClickBlock` and `BlockState.attack` with its fake player
+  ([`DeployerHandler.java:250-256`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L250-L256)).
+  Not yet asked upstream.
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234

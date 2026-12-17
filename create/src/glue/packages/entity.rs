@@ -1363,7 +1363,7 @@ impl ItemPart for PackageItem {
                 Some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 if !items::sneaking(&*host, player) {
                     return None;
                 }
@@ -1391,7 +1391,7 @@ impl ItemPart for PackageItem {
                 (!package_in(host, level, scan)).then_some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 if items::sneaking(&*host, player) {
                     open(host, player, event.hand, event.stack);
                     return Some(InteractionResult::Success);

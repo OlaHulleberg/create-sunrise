@@ -656,7 +656,7 @@ pub(super) fn use_item_on(
     host: &mut dyn ServerHost,
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
-    let player = host.player(click.player)?;
+    let player = crate::glue::clicker(&*host, click)?;
     let stack = click.stack?.clone();
     if stack.item().name(&*host) != "create:factory_gauge" {
         return Some(InteractionResult::Success);

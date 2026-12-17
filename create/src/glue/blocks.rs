@@ -159,22 +159,7 @@ impl BlockPart for TemplateBlock {
             HostSide::Server(host) => host,
             HostSide::Client(host) => return predict_item_on(host, event),
         };
-        let click = event.click;
-        let player = host.player(click.player)?;
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let (block, _, state) = block_at(&lv, click.pos)?;
-        let back = sneaking(&*lv.host, player);
-        let item = click.stack.map(|s| s.item().name(&*lv.host));
-        if dye::is_valve_handle(block) {
-            // `ValveHandleBlock.useItemOn`: its turn is `onBlockActivated`
-            // (`interaction::item_use_overrides`).
-            Some(InteractionResult::TryWithEmptyHand)
-        } else if dye::is_toolbox(block) {
-            use_toolbox(&mut lv, click.pos, block, state, item.as_deref(), back)
-        } else {
-            None
-        }
+        use_item_on(host, event.click)
     }
 
     fn use_without_item(
@@ -186,27 +171,63 @@ impl BlockPart for TemplateBlock {
             HostSide::Server(host) => host,
             HostSide::Client(host) => return predict_without_item(host, event),
         };
-        let click = event.click;
-        let player = host.player(click.player)?;
-        let dimension = click.dimension.key().id().to_owned();
-        let mut lv = ServerLevel::new(host, &dimension)?;
-        let (block, info, state) = block_at(&lv, click.pos)?;
-        let back = sneaking(&*lv.host, player);
-        if dye::is_valve_handle(block) {
-            Some(InteractionResult::Pass)
-        } else if dye::is_toolbox(block) {
-            // `ToolboxBlock.useItemOn` passed a sneaking click on; the block has no
-            // `useWithoutItem`, so it passes too.
-            back.then_some(InteractionResult::Pass)
-        } else if dye::is_sliding_door(block) {
-            use_door(&mut lv, click.pos, block, &info)
-        } else if dye::is_postbox(block) {
-            use_postbox(&mut lv, player, click.pos, block, click.hand, back)
-        } else if matches!(block, Block::TrainTrapdoor | Block::FramedGlassTrapdoor) {
-            use_trapdoor(&mut lv, click.pos, state, info.open)
-        } else {
-            None
-        }
+        use_without_item(host, event.click)
+    }
+}
+
+/// `useItemOn` on the server.
+pub(super) fn use_item_on(
+    host: &mut dyn ServerHost,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = crate::glue::clicker(&*host, click)?;
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let (block, _, state) = block_at(&lv, click.pos)?;
+    let back = sneaking(&*lv.host, player);
+    let fake = super::is_fake(&*lv.host, player);
+    let item = click.stack.map(|s| s.item().name(&*lv.host));
+    if dye::is_valve_handle(block) {
+        // `ValveHandleBlock.useItemOn`: its turn is `onBlockActivated`
+        // (`interaction::item_use_overrides`).
+        Some(InteractionResult::TryWithEmptyHand)
+    } else if dye::is_toolbox(block) {
+        // No menu for a `FakePlayer`: the click passes.
+        use_toolbox(&mut lv, click.pos, block, state, item.as_deref(), back)
+            .or_else(|| fake.then_some(InteractionResult::TryWithEmptyHand))
+    } else {
+        None
+    }
+}
+
+/// `useWithoutItem` on the server.
+pub(super) fn use_without_item(
+    host: &mut dyn ServerHost,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<InteractionResult> {
+    let player = crate::glue::clicker(&*host, click)?;
+    let dimension = click.dimension.key().id().to_owned();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let (block, info, state) = block_at(&lv, click.pos)?;
+    let back = sneaking(&*lv.host, player);
+    let fake = super::is_fake(&*lv.host, player);
+    if dye::is_valve_handle(block) {
+        Some(InteractionResult::Pass)
+    } else if dye::is_toolbox(block) {
+        // `ToolboxBlock.useItemOn` passed a sneaking click and a fake player's on; the block
+        // has no `useWithoutItem`, so it passes too.
+        (back || fake).then_some(InteractionResult::Pass)
+    } else if dye::is_sliding_door(block) {
+        use_door(&mut lv, click.pos, block, &info)
+    } else if dye::is_postbox(block) && fake {
+        // `PackagePortBlockEntity.use` passes for a `FakePlayer`.
+        Some(InteractionResult::Pass)
+    } else if dye::is_postbox(block) {
+        use_postbox(&mut lv, player, click.pos, block, click.hand, back)
+    } else if matches!(block, Block::TrainTrapdoor | Block::FramedGlassTrapdoor) {
+        use_trapdoor(&mut lv, click.pos, state, info.open)
+    } else {
+        None
     }
 }
 

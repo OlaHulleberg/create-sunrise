@@ -175,7 +175,7 @@ impl ItemPart for ScheduleItem {
         let HostSide::Server(host) = host else {
             return Some(InteractionResult::Success);
         };
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         if crate::glue::items::sneaking(&*host, player) {
             return None;
         }

@@ -259,7 +259,7 @@ fn use_clipboard(
     let HostSide::Server(host) = host else {
         return Some(InteractionResult::Success);
     };
-    let player = host.player(uuid)?;
+    let player = crate::glue::player_of(&*host, uuid)?;
     open(host, player, None, stack);
     let mut c = content(stack);
     c.kind = Kind::Editing;
@@ -283,8 +283,7 @@ impl ItemPart for ClipboardItem {
     /// `ClipboardBlockItem.useOn`: not sneaking, as `use`; sneaking places the clipboard.
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let sneaking = match &host {
-            HostSide::Server(h) => h
-                .player(event.player)
+            HostSide::Server(h) => crate::glue::player_of(&**h, event.player)
                 .and_then(|p| p.is_secondary_use_active(&**h)),
             HostSide::Client(h) => h
                 .local_player()

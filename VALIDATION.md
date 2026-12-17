@@ -9,6 +9,63 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Deployers with Create's items, doors and punches (branch `fix/deployer-uses`, #1084, #904), in game on Dev `814d486`
+
+Cause: the items and blocks looked the user up with `ServerHost::player`, which knows real players only; a deployer acts
+as a fake one, so nothing happened. They go through `glue::player_of` now (or `clicker`, for a click), as the blocks of
+#841 did. Where Create itself turns a `FakePlayer` away (a toolbox, a postbox and a frogport, a backtank, a clipboard on
+a wall, a chain conveyor, a seat) the port still does. A punch was only a dig: it now also pastes a clipboard, picks a
+worldshaper's block, sounds the cardboard sword and takes a placard's item, and stops there if Create's click does.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1083 tests (9 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1736 tests |
+| `tools/create-data/` | `test --locked` | Pass, 74 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+With the lookup put back to `ServerHost::player`, seven of the nine new tests fail; the other two (a punch on a placard, a
+sandpaper's finish) call functions this change adds.
+
+Played before (main `b2c04946`) and after, in single player and on a dedicated server with a client, with the same
+outcome in both. One deployer over each block, the items it holds, in its overflow and on the ground read back:
+
+| Deployer | Before | After |
+|---|---|---|
+| Linked Controller on a lectern, with and without frequencies (#1084) | nothing | the lectern holds it, frequencies kept, hand empty |
+| Wrench on a press, gearbox, chute; on a plain stone | nothing | turned each stroke; stone as before |
+| Wrench on a copycat panel filled with stone (after only) | | emptied, the stone in the overflow |
+| Belt connector on two shafts | nothing | first shaft remembered, then the belt; one connector used |
+| Tree fertilizer, 4 on a sapling; 5 experience nuggets | nothing | sapling grows, 0 left; 5 orbs, 0 left |
+| Worldshaper with a block set | nothing | stone shaped to gold |
+| Sandpaper on oxidized copper; on 3 rose quartz lying there | nothing | copper scraped, 3 wear; 2 left, 1 polished in the overflow, 1 wear |
+| Empty blaze burner on a blaze spawner, vertical gearbox, package, minecart contraption, cart assembler on a rail | nothing | filled, placed or set down, one item used each |
+| Track station on a track, display link on a stone | placed at once, without a target | the target picked; then placed, one item used |
+| 20 tracks with a track end picked, 6 blocks along its line (after only) | | 6 laid, 14 left, the pick cleared |
+| Create's five sliding doors and two trapdoors, empty-handed and holding a stick | nothing | open and close |
+| Red dye on a brown toolbox holding 7 coal | nothing | red, coal and dye kept, as in Create |
+| Filters, schedule, shopping list, clipboard, toolbox, postbox, frogport, sequenced gearshift, display link | no screen | no screen for anybody, the item kept, no panic |
+| Punch, placard with a diamond: empty hand, 3 sticks, 3 diamonds | nothing | diamond in hand; in the overflow beside 3 sticks; 4 diamonds |
+| Punch, clipboard on a creative motor, link, pulse repeater, content observer | nothing (the repeater was dug) | settings pasted, clipboard kept |
+| Punch, clipboard asking for a filter item the deployer hasn't; over a filter item | nothing | refused; pasted, the old filter given back |
+| Punch, worldshaper on gold; cardboard sword; wrench, iron shovel on dirt | worldshaper nothing | gold picked; the others as before |
+
+On a moving piston's pole, across a row of blocks each: the blocks of #841 (observer, link, creative
+crate, placard, latch) already worked, and a stockpile switch does (tried after only); a smart chute and an upward funnel
+have no slot on top and stay as they were. The wrench, doors, trapdoor, controller on a
+lectern, dye on a toolbox, belt connector, pasting and placards now do too, with the counts right. A deployer with an empty
+hand takes the first placard's diamond and goes on to the next; main left both.
+
+A player in survival did the same clicks as before the change: took a placard's item with an empty and a full hand, pasted a
+filter and a speed, picked a block with the worldshaper, placed a picked display link (3 to 2, the rest without the
+selection), opened a trapdoor, toolbox and postbox, and turned a gearbox. Two deployers beside each other each got their own
+placard's diamond.
+
+Not played: the sounds and particles, a deployer pasting a shop's price, nixie tubes from a moving deployer, a deployer
+on a train or minecart, an addon's blocks, and a running Java client beside it. A punching
+deployer still doesn't reach vanilla's or other mods' left clicks (API_GAPS.md).
+
 ## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
 
 Cause, from a debug log on main in single player and on a server: `CrushingWheelBlock.updateControllers` writes the

@@ -73,7 +73,7 @@ fn held_by_head(
 }
 
 fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     // `if (player == null || !player.mayBuild()) return super.useOn(context)`.
     if player.may_build(&*host) != Some(true) {
         return None;

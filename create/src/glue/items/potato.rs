@@ -608,7 +608,7 @@ fn recovery_level(stack: &ItemStack) -> i32 {
 }
 
 fn fire(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> bool {
-    let Some(player) = host.player(event.player) else {
+    let Some(player) = crate::glue::player_of(&*host, event.player) else {
         return false;
     };
     let main = event.hand == Hand::Main;

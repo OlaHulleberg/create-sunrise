@@ -1998,7 +1998,7 @@ impl BlockPart for DisplayBlock {
         if block != Block::DisplayLink {
             return None;
         }
-        let player = host.player(event.click.player)?;
+        let player = crate::glue::clicker(&*host, event.click)?;
         if super::items::sneaking(&*host, player) {
             return None;
         }

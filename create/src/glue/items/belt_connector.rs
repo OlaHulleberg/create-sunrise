@@ -95,7 +95,7 @@ fn first_shaft(stack: &ItemStack) -> Option<[i32; 3]> {
 }
 
 fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     let dimension = player.dimension(&*host)?.to_string();
     let back = sneaking(&*host, player);
     let mut lv = ServerLevel::new(host, &dimension)?;
