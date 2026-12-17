@@ -2764,12 +2764,6 @@ impl CreateWorld {
         self.block_at(dim, other) == Some(Block::Track)
     }
 
-    /// Whether a write took the block entity at `pos` away since the last [`Self::settle_moves`],
-    /// dropping nothing.
-    pub fn has_moved_away(&self, dim: usize, pos: [i32; 3]) -> bool {
-        self.dims[dim].moved_away.contains_key(&pos)
-    }
-
     /// What the block entity of the block at `pos` kept goes with it (`BlockEntity.setRemoved`,
     /// `onRemove`, `destroy`): what it held drops, what it told others is undone. That follows the
     /// block's identity, not what replaces it: air, another mod's block and another of Create's

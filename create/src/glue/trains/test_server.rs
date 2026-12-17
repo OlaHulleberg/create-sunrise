@@ -1179,7 +1179,11 @@ impl TestServer {
     /// The fake level as level `dim` of the engine, named `dimension`: the writes the mod is
     /// told of are that level's, for tests of a link between two levels the one fake stands in
     /// for (their positions must not meet).
-    pub(super) fn level_as<'a>(&'a mut self, dim: usize, dimension: &'a str) -> ServerLevel<'a> {
+    pub(in crate::glue) fn level_as<'a>(
+        &'a mut self,
+        dim: usize,
+        dimension: &'a str,
+    ) -> ServerLevel<'a> {
         self.dim = dim;
         let level = self.fake.level.level();
         ServerLevel {

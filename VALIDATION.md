@@ -113,15 +113,37 @@ on the server, or `4916f87d` for the last five rows.
 | Shaft with a bracket, the same four | 1 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
 | Frogport with a package, the same four | 9 / 9 / 18 / 9 | The same |
 
+### A curve between levels
+
+A curve's data names its own place, which is the same place in every level. Only a track that came with its chunk or a
+schematic is now believed without a look at the other end; one that was placed needs a track there, in its level. Curve
+of 18 tracks + 2, each end counted as it lies after breaking what is left in both levels, the Nether to the overworld and
+the overworld to the Nether, in single player and on a server. "Before" is this branch at `4545d8c0`, from the review, on
+the server from the Nether only.
+
+| Case | Before | Now |
+|---|---|---|
+| First end moved / cloned to the same place in the other level (cloned: one more track) | 38 / 39 | 20 / 21 |
+| First end moved, then the other, in one tick / 1 s apart | not run / 38 | 20 / 20 |
+| Both moved, then only the first back, in one tick / apart | 38 / 38 | 20 / 20 |
+| Other end moved; both moved; both cloned; both there and back | 20 / 20 / 40 / 20 | The same |
+| Within the Nether, both moved up and only the first back, in one tick / apart | 38 / 20 | 20 / 20 |
+| The same within the overworld | 20 / 20 | 20 / 20 |
+| Curve from chunk 0 to chunk 2, world opened again; again with only the first end's chunk loaded, twice | not run | Curve still there, 20 |
+| Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
+| 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
+
+A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+
 A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
 A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so
 on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
 A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
 doesn't name where it came from.
 
-Not tried: a clone into another dimension, a frogport aimed at a conveyor (unit test only), and blocks of addons.
+Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
 
-Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1086 + 4), the engine (1742 + 1), `tools/create-data`
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1091 + 4), the engine (1742 + 1), `tools/create-data`
 (74) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
 ## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`

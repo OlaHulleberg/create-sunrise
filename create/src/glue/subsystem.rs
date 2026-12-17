@@ -215,6 +215,18 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// As [`load_entity`](Self::load_entity), for one placed since: the data may be another's, of
+    /// the same place in another level too.
+    fn load_placed(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        self.load_entity(lv, pos, block, tag);
+    }
+
     /// `SmartBlockEntity.write` as the block entity's data is saved (`saveAdditional`): the
     /// fields of `block` at `pos` in level `dim` that count down without a change of their own
     /// (a cooldown, a timer) are written over `fields` from the live state at game time `now`,

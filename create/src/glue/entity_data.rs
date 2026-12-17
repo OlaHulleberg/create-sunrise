@@ -25,7 +25,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the subsystems write for the block entities of one column, by position.
 pub type Entities = BTreeMap<[i32; 3], Compound>;
@@ -54,6 +54,8 @@ thread_local! {
     /// Data block entities loaded that the subsystems have not read yet, and whether it is
     /// known to be the fields (saved with the marker, or loaded into an entity that has some).
     static PENDING: RefCell<Vec<Loaded>> = const { RefCell::new(Vec::new()) };
+    /// Those of them that were placed: the mark of it ([`moved`]) is gone once they join the level.
+    static PLACED: RefCell<HashSet<(LevelRef, [i32; 3])>> = RefCell::new(HashSet::new());
     /// Block entities that loaded data and show a filter the world holds: data copied from
     /// another (`/clone`, a structure, pick-block) shows that one's, so it is shown again once read.
     static HELD: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
@@ -131,20 +133,25 @@ impl BlockEntityPart for SavedFields {
             super::logistics::chute::forget_at(dim, pos);
         }
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
-        let Some((mut fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
-            return;
-        };
-        if moved(at, pos) {
-            if let Some((dim, source)) = super::world::level_of(at).zip(source(event.tag)) {
-                with_world(|w| w.copy_came(dim, pos, source));
-            }
-            fields = copied(SUBSYSTEMS, block, &fields);
+        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) {
+            came(at, pos, Record { block, fields }, sure, event.tag);
         }
-        PENDING.with_borrow_mut(|p| {
-            p.retain(|(l, q, _, _)| (*l, *q) != (at, pos));
-            p.push((at, pos, Record { block, fields }, sure));
-        });
     }
+}
+
+/// `record`, of the data `tag`, came to the block entity at `pos`: it is read at the next tick.
+fn came(level: LevelRef, pos: [i32; 3], mut record: Record, sure: bool, tag: &Compound) {
+    if moved(level, pos) {
+        if let Some((dim, source)) = super::world::level_of(level).zip(source(tag)) {
+            with_world(|w| w.copy_came(dim, pos, source));
+        }
+        record.fields = copied(SUBSYSTEMS, record.block, &record.fields);
+        PLACED.with_borrow_mut(|p| p.insert((level, pos)));
+    }
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, _, _)| (*l, *q) != (level, pos));
+        p.push((level, pos, record, sure));
+    });
 }
 
 /// `entity` is the one at `pos` of `level` now, with the block `state` there. Where the engine
@@ -323,12 +330,11 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
 
 /// Data the mod merges itself, which comes with no `loadAdditional`: the `block` at `pos`
 /// reads its fields in `data` as one placed with them does, once the engine has the block.
+/// A schematic is printed block by block: a curve's other end may only come later.
 pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let fields = own_fields(SUBSYSTEMS, block, data);
-    PENDING.with_borrow_mut(|p| {
-        p.retain(|(l, q, _, _)| (*l, *q) != (lv.level, pos));
-        p.push((lv.level, pos, Record { block, fields }, true));
-    });
+    forget_loaded(lv.level, pos);
+    PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
 }
 
 /// The `block` at `pos` of level `dim` is gone: what its block entity loaded and nothing read yet,
@@ -342,11 +348,7 @@ pub fn gone(dim: usize, pos: [i32; 3], block: Block) {
 /// The `block` at `pos` of level `dim` went by a write that drops nothing: what its block entity
 /// loaded and nothing read yet is gone with it.
 pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
-    PENDING.with_borrow_mut(|p| {
-        p.retain(|(l, q, r, _)| {
-            !(*q == pos && r.block == block && super::world::level_of(*l) == Some(dim))
-        });
-    });
+    forget(|l, q, r| q == pos && r.block == block && super::world::level_of(l) == Some(dim));
 }
 
 /// The `block` at `pos` of level `dim` is gone: one placed there since saves none of its fields.
@@ -415,8 +417,13 @@ pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
             .collect()
     });
     for (pos, record) in loaded {
+        let placed = PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
         for s in SUBSYSTEMS {
-            s.load_entity(lv, pos, record.block, &record.fields);
+            if placed {
+                s.load_placed(lv, pos, record.block, &record.fields);
+            } else {
+                s.load_entity(lv, pos, record.block, &record.fields);
+            }
         }
         super::logistics::show_saved_filter(lv, pos, record.block, &record.fields);
         RECORDS.with_borrow_mut(|r| r.insert((level, pos), record));
@@ -667,7 +674,7 @@ pub fn join(tag: &Compound, pos: [i32; 3], pos_key: &str, names: &[(&str, &str)]
 pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     let outside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] != chunk;
     RECORDS.with_borrow_mut(|r| r.retain(|(l, p), _| *l != level || outside(p)));
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| *l != level || outside(q)));
+    forget(|l, q, _| l == level && !outside(&q));
     HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
     ENTITIES.with_borrow_mut(|e| e.retain(|(l, p), _| *l != level || outside(p)));
 }
@@ -679,7 +686,20 @@ pub fn record(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
 
 /// The block at `pos` of `level` broke before what it loaded was read.
 pub fn forget_loaded(level: LevelRef, pos: [i32; 3]) {
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| (*l, *q) != (level, pos)));
+    forget(|l, q, _| (l, q) == (level, pos));
+}
+
+/// Data loaded and not read yet is `gone`, and that it was given to one placed.
+fn forget(gone: impl Fn(LevelRef, [i32; 3], &Record) -> bool) {
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, r, _)| {
+            let gone = gone(*l, *q, r);
+            if gone {
+                PLACED.with_borrow_mut(|p| p.remove(&(*l, *q)));
+            }
+            !gone
+        });
+    });
 }
 
 #[cfg(test)]
@@ -692,6 +712,7 @@ pub fn clear() {
     CLOCKS.with_borrow_mut(HashMap::clear);
     RECORDS.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
+    PLACED.with_borrow_mut(HashSet::clear);
     HELD.with_borrow_mut(Vec::clear);
     ENTITIES.with_borrow_mut(HashMap::clear);
 }
@@ -1206,6 +1227,167 @@ mod tests {
             },
         );
     }
+
+    /// A curve's data at the place it names: in the chunk it was saved with the curve is there,
+    /// its other end loaded or not. A copy needs a track there, whichever level it came from.
+    #[test]
+    fn a_copied_curve_needs_its_other_end_in_every_level() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::saved::curves_to_nbt;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::platform::BlockUpdateFlags as Flags;
+        const TRACK: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
+        const NETHER: &str = "minecraft:the_nether";
+        const ENDS: [[i32; 3]; 2] = [[1, 64, 1], [9, 64, 9]];
+        const UP: [[i32; 3]; 2] = [[1, 67, 1], [9, 67, 9]];
+        enum Step {
+            /// A track written, with the data of the first end or without.
+            Placed([i32; 3], bool),
+            /// The source of `/clone … move`.
+            Moved([i32; 3]),
+            /// Data loaded again, after the track joined the level.
+            Again([i32; 3]),
+        }
+        use Step::*;
+        let [[a, b], [a2, b2]] = [ENDS, UP];
+        // What is there before, the commands of one tick, then the curves kept and dropped.
+        let cases: &[(bool, &[Step], usize, usize)] = &[
+            // From another level.
+            (false, &[Placed(a, true)], 0, 0),
+            (false, &[Placed(a, true), Again(a)], 0, 0),
+            (false, &[Placed(a, true), Placed(b, false)], 1, 0),
+            (false, &[Placed(a2, true)], 0, 0),
+            // Within the level.
+            (
+                true,
+                &[
+                    Moved(a),
+                    Moved(b),
+                    Placed(a2, true),
+                    Placed(b2, false),
+                    Moved(a2),
+                    Placed(a, true),
+                ],
+                0,
+                1,
+            ),
+            (
+                true,
+                &[
+                    Moved(a),
+                    Moved(b),
+                    Placed(a2, true),
+                    Placed(b2, false),
+                    Moved(a2),
+                    Moved(b2),
+                    Placed(a, true),
+                    Placed(b, false),
+                ],
+                1,
+                0,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::a_copied_curve_needs_its_other_end_in_every_level",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    let curve =
+                        create_engine::track_curves::Saved::from_numbers([1, 64, 1, 9, 64, 9], {
+                            let mut f = [0.; 18];
+                            f[..12].copy_from_slice(&[
+                                1.5, 64., 1.5, 9.5, 64., 9.5, 1., 0., 0., 0., 0., -1.,
+                            ]);
+                            (f[13], f[16]) = (1., 1.);
+                            f
+                        });
+                    let data = Compound::from([("Connections".into(), curves_to_nbt(&[curve]))]);
+                    for (dim, name) in [(0, "minecraft:overworld"), (1, NETHER)] {
+                        let level = s.level().level;
+                        crate::glue::world::note_level(level, dim);
+                        let write = |s: &mut TestServer, pos, is: &str, flags| {
+                            let old = s.level_as(dim, name).block(pos);
+                            s.place(pos, is);
+                            let new = s.level_as(dim, name).block(pos);
+                            crate::glue::block_changed(dim, pos, old, new, flags);
+                        };
+                        let arrives = |pos| {
+                            let fields = own_fields(SUBSYSTEMS, Block::Track, &data);
+                            let block = Block::Track;
+                            came(level, pos, Record { block, fields }, true, &data);
+                            with_world(|w| w.take_moved(dim, pos));
+                        };
+                        let curves = |s: &mut TestServer| {
+                            // The overworld ticks first, and settles every level.
+                            with_world(|w| w.settle_moves());
+                            load(&mut s.level_as(dim, name), [0, 0], false);
+                            with_world(|w| {
+                                let c = &mut w.dims[dim].track_curves;
+                                let dropped = std::mem::take(&mut c.dropped).len();
+                                (c.column(0, 0).len(), dropped)
+                            })
+                            .unwrap()
+                        };
+                        let update = crate::glue::server::update_all();
+                        for (n, (there, steps, kept, dropped)) in cases.iter().enumerate() {
+                            with_world(|w| {
+                                w.ensure_dimension(1);
+                                w.dims[dim] = Default::default();
+                            });
+                            for pos in ENDS.into_iter().chain(UP) {
+                                s.place(pos, AIR);
+                            }
+                            if *there {
+                                for pos in ENDS {
+                                    write(&mut s, pos, TRACK, update);
+                                    s.set_entity_kind(pos, kind().unwrap());
+                                }
+                                arrives(a);
+                                assert_eq!(curves(&mut s), (1, 0), "{name} {n}: before");
+                            }
+                            for step in *steps {
+                                match *step {
+                                    Placed(pos, with) => {
+                                        write(&mut s, pos, TRACK, update);
+                                        s.set_entity_kind(pos, kind().unwrap());
+                                        if with {
+                                            arrives(pos);
+                                        }
+                                    }
+                                    Moved(pos) => {
+                                        let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                                        write(&mut s, pos, AIR, set | Flags::SUPPRESS_DROPS);
+                                    }
+                                    Again(pos) => arrives(pos),
+                                }
+                            }
+                            assert_eq!(curves(&mut s), (*kept, *dropped), "{name} {n}");
+                        }
+                        // A chunk coming in: its blocks are not placed.
+                        with_world(|w| w.dims[dim] = Default::default());
+                        for pos in ENDS {
+                            s.place(pos, AIR);
+                        }
+                        s.place(a, TRACK);
+                        arrives(a);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: loaded with its chunk");
+                        with_world(|w| w.dims[dim] = Default::default());
+                        s.place(a, AIR);
+                        // A copy that came and went just before leaves no mark on it.
+                        write(&mut s, a, TRACK, update);
+                        arrives(a);
+                        let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                        write(&mut s, a, AIR, set | Flags::SUPPRESS_DROPS);
+                        write(&mut s, a, TRACK, update);
+                        s.set_entity_kind(a, kind().unwrap());
+                        merged(&s.level_as(dim, name), a, Block::Track, &data);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: printed first");
+                    }
+                });
+            },
+        );
+    }
+
     /// `/clone … move` by the data the game has of `from`, and the writes of other commands.
     struct Commands<'a> {
         s: &'a mut crate::glue::trains::test_server::TestServer,
