@@ -276,3 +276,134 @@ pub fn acts_as_with(
     crate::glue::kinetics::attach_to_alias(r, kind);
     Ok(())
 }
+
+/// Why [`register_belt_casing`] refused a casing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BeltCasingError {
+    /// An id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its path),
+    /// as `mymod:steel_casing`.
+    InvalidId { id: String },
+    /// A block or item id is in `create:` or `minecraft:`. This is a limit of this API, which
+    /// takes only an addon's own casing block and item; Create and the game do nothing with
+    /// other casings on a belt.
+    ReservedNamespace { id: String },
+    /// Another registered casing has this block or item already.
+    Duplicate { id: String },
+}
+
+impl std::fmt::Display for BeltCasingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
+            Self::ReservedNamespace { id } => {
+                write!(f, "`{id}`: this API refuses `create:` and `minecraft:` ids")
+            }
+            Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
+        }
+    }
+}
+
+impl std::error::Error for BeltCasingError {}
+
+/// What a belt cased in an addon's casing is cased with, beside Create's andesite and brass
+/// (`BeltBlockEntity.CasingType`): ids, never asset bytes. Built with [`BeltCasing::new`].
+///
+/// - `item`: the item that cases a belt when used on it, as Create's casing blocks' items do.
+/// - `sprite`: the block-atlas sprite drawn where Create's casing models have
+///   `create:block/belt/brass_belt_casing`, as the andesite casing swaps it (`BeltModel`).
+///   Naming it under a model's `textures` isn't enough: a face of one of your own block models
+///   must use it, through its texture key, so the block atlas holds it. Your casing block's
+///   model can do it:
+///
+///   ```json
+///   {"parent":"minecraft:block/cube_all","textures":{"all":"mymod:block/steel_belt_casing"}}
+///   ```
+///
+///   `cube_all`'s faces all use the key `#all`, so each face draws the sprite.
+/// - `cover_x`, `cover_z`: the model files of the cover over a cased horizontal belt with a
+///   block on it, for a belt along x and along z (as `create:block/belt_cover/brass_belt_cover_x`
+///   and `_z`). Create loads them as standalone models on the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BeltCasing {
+    pub item: &'static str,
+    pub sprite: &'static str,
+    pub cover_x: &'static str,
+    pub cover_z: &'static str,
+}
+
+impl BeltCasing {
+    /// A casing put on by `item`, drawn with `sprite`, and covered by `cover_x` and `cover_z`.
+    pub const fn new(
+        item: &'static str,
+        sprite: &'static str,
+        cover_x: &'static str,
+        cover_z: &'static str,
+    ) -> Self {
+        Self {
+            item,
+            sprite,
+            cover_x,
+            cover_z,
+        }
+    }
+}
+
+/// Lets Create's belts be cased in `block` (`mymod:steel_casing`), the casing block of an addon,
+/// beside andesite and brass. Call it at registration, on both sides; `r` is the registration
+/// the call belongs to, since the client loads the covers at the next resource load.
+///
+/// Using `casing.item` on a belt cases the clicked segment as Create's casings do
+/// (`BeltBlock.useItemOn`): nothing is used up, the block's place sound plays, and a casing the
+/// segment had breaks with its block's particles. The wrench takes it off again, giving nothing
+/// back, as Create's. The segment's block entity keeps `block`'s id (Create's own keep `andesite`
+/// and `brass`) and its clients draw Create's casing models with `casing.sprite`, and the
+/// cover over a horizontal segment with a block on it, which stays Create's `Covered` rule.
+///
+/// The block and the item are checked when a world opens: where the game hasn't one of them,
+/// a warning in the game's log says so and nothing is cased in it. A belt saved with a casing no
+/// registration names (its mod is gone) keeps that id and is drawn as Create's brass casing
+/// model without a cover, as a cased belt with no casing name is (as Java's `BeltModel` draws
+/// both). It takes another casing or the wrench as usual, and comes back cased in its own once
+/// the casing is registered again.
+///
+/// ```ignore
+/// use create::api::blocks::{BeltCasing, register_belt_casing};
+/// register_belt_casing(r, "mymod:steel_casing", BeltCasing::new(
+///     "mymod:steel_casing",
+///     "mymod:block/steel_belt_casing",
+///     "mymod:block/belt_cover/steel_belt_cover_x",
+///     "mymod:block/belt_cover/steel_belt_cover_z",
+/// ))?;
+/// ```
+pub fn register_belt_casing(
+    r: &mut dyn Registrar,
+    block: &str,
+    casing: BeltCasing,
+) -> Result<(), BeltCasingError> {
+    let _ = r;
+    let owned = |id: &str| {
+        if !super::is_id(id) {
+            Err(BeltCasingError::InvalidId { id: id.to_owned() })
+        } else if id.starts_with("create:") || id.starts_with("minecraft:") {
+            Err(BeltCasingError::ReservedNamespace { id: id.to_owned() })
+        } else {
+            Ok(())
+        }
+    };
+    owned(block)?;
+    owned(casing.item)?;
+    for id in [casing.sprite, casing.cover_x, casing.cover_z] {
+        if !super::is_id(id) {
+            return Err(BeltCasingError::InvalidId { id: id.to_owned() });
+        }
+    }
+    crate::glue::logistics::add_casing(
+        block,
+        casing.item,
+        casing.sprite,
+        [casing.cover_x, casing.cover_z],
+    )
+    .map_err(|crate::glue::logistics::CasingTaken(id)| BeltCasingError::Duplicate { id })
+}
