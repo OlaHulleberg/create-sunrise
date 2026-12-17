@@ -25,9 +25,13 @@ millstone's input is not empty). The new synced keys change only when one of the
 An idle kinetic block has no client tick and no part for this: the client notes the mixers, saws and packagers that run
 as their data arrives and ticks only those.
 
-Played on 58840d63 (the branch merged with main at 4916f87d) with log lines added at every play call in a build of their
-own, in single player (creative) and on a dedicated server with a joined survival client, whose connection ran through a
-proxy that counted the sounds on the wire. The harness has no audio device: these are the sounds asked for, nothing was
+A funnel facing up or down has no flap to swing, so the server plays its sound and leaves its data alone; a client draws a block
+anew for each change of its data. A flap is stored with its time and its block, and a saw's cut with its block: a used
+funnel landed by a structure or copied by `/clone` is silent and doesn't swing, as is a copy of a saw that has just cut, and
+a funnel put where another stood is heard from its first flap on.
+
+Played on 902f4ede (with `perf/synced-keys` and main b2c04946 merged in) with log lines added at every play call in a build of
+their own, in single player and on a dedicated server with a joined client, both in creative. The harness has no audio device: these are the sounds asked for, nothing was
 heard by ear, and looping sounds always read as stopped, so their restarts could not be judged.
 
 | Scene | Expected from Java | Single player | Dedicated server |
@@ -40,8 +44,8 @@ heard by ear, and looping sounds always read as stopped, so their restarts could
 | Spout over a moving belt, 10 bottles | 10 | 10 | 10 |
 | Millstone, 10 wheat | one netherrack a tick while it mills | 200 | 200 |
 | Millstone idle, stopped with wheat in, broken | 0 | 0 | 0 |
-| Crushing wheels, 10 cobblestone | 15 ticks each, about 150 netherrack | 146 | 150 |
-| Crusher whose result cannot leave, 12 s, then 5 s more | 15 ticks once, then silence | 14, 0 | 15, 0 |
+| Crushing wheels, 10 cobblestone | 15 ticks each, about 150 netherrack | 148 | 150 |
+| Crusher whose result cannot leave, 12 s, then 5 s more | 15 ticks once, then silence | 16, 0 | 14, 0 |
 | Mixer with water, 4 cycles | 4 whirlpools | 4 | 4 |
 | Mixer, dry, 10 cycles | 0 whirlpools, about 23.5 mixing pairs a cycle | 0, 237 | 0, 236 |
 | Mixer, chocolate x4 (fluid only in the output tank from the second on) | 3 whirlpools | 3 | 3 |
@@ -54,44 +58,51 @@ heard by ear, and looping sounds always read as stopped, so their restarts could
 | Andesite tunnel, 10 items | 0 | 0 | 0 |
 | Hopper, dropped item, arm, ejector onto a depot x10 each | 10 plops each | 10 each | 10 each |
 | Stack put on a depot by hand x10 | 10 slides | 10 | 10 |
-| Ejector, 10 launches at 64 rpm | 10 launch pairs, 4 or 5 clicks each winding up | 10, 45 | 10, 42 |
+| Ejector, 10 launches at 64 rpm | 10 launch pairs, 4 or 5 clicks each winding up | 10, 40 | 10, 43 |
 | Packager sending x10 | 10 openings, 10 hatches | 10, 10 | 10, 10 |
 | Egg on a burner: kindled x10, smouldering, empty, blaze cake, creative cake x2, lit burner block | 10, 1, 0, 1, 2, 0 | the same | the same |
 | Millstone and mixer under `/tick freeze` | 0 | 0 | 0 |
-| Mixer while the game is paused | 0 | 0 | cannot pause |
-| 5 idle funnels after a walk of 300 blocks, the Nether and back, a rejoin | 0 | 0 | 0 |
-| Funnel throwing 5, the camera 39 and 53 blocks off | 5, delayed 19 and 26 ticks | 5 at 19 | 5 at 26 |
+| Mixer while the game is paused | 0 | 0 in two runs; in the last one mixing pair, a second into the pause | cannot pause |
+| 5 idle funnels after a walk of 300 blocks, the Nether and back | 0 | 0 | 0 |
+| A funnel put six times where one had stood, throwing 1, 1, 3, 3, 1, 1 | as many | the same | the same |
+| `/clone` of a used funnel; one landed by a piston; back at its first place, then throwing 1 | 0; 0; 0, then 1 | the same | the same |
+| `/clone` of a saw that has just cut; landed by a piston; replaced, then cutting 1 | 0; 0; 1 | the same | the same |
+| Spout over five addon blocks that take a fluid (`create::api::spouting`), and a cauldron | 0 | 0 | 0 |
+| Funnel throwing 5, the camera 63 and 70 blocks off | 5, delayed by half as many ticks | 5 at 31 | 5 at 35 |
 
-Each sound the server sent was on the wire once, and the client asked for none of those itself. The first real flap after a
-rejoin sounded (single player).
+The late pair in the pause was not traced. On 58840d63, with the client joined through a proxy, each sound the server sent was on the
+wire once, the client asked for none of those itself, idle funnels were silent after a rejoin, and the first real flap after it sounded; that was not
+played again.
 
-Frame rate, uncapped, optimised builds, 8,000 idle `create:shaft` in view, 15 s windows, main (4916f87d) against
-58840d63. The machine was shared and busy, so both ran at the same time and swapped game folders every round:
+Frame rate of 79490cb1 (the same without main b2c04946), joined client, optimised builds, 15 s windows. The machine was shared
+and busy, so both builds ran at the same time and swapped game folders every round; the ratio is the mean of the pairs, with
+their range:
 
-| | main | 58840d63 | ratio of each pair, mean |
+| Scene | Against | Frame rate | Ratio |
 |---|---|---|---|
-| Single player, 20 windows | 38.4 fps | 37.5 fps | 0.98 |
-| Joined client, 15 windows | 48.9 fps | 48.1 fps | 0.98 |
-| Single player, one at a time, 3 alternating runs of 3 windows | 53.9 fps | 47.5 fps | samples from 43 to 70 and 34 to 56 |
-| Joined client, one at a time, the same | 53.2 fps | 55.1 fps | samples from 41 to 60 and 37 to 62 |
-| 50 presses, 50 belt-fed depots, 20 crushing pairs, joined, 10 windows | 5.98 ms | 5.99 ms | 1.00 (frame time) |
+| 8,000 idle `create:shaft` in view, 4 pairs | main f4dee8bd | 51.9 → 62.8 fps | 1.21 (1.19 to 1.22) |
+| 16,000, 4 pairs | main f4dee8bd | 14.8 → 24.0 fps | 1.63 (1.58 to 1.69) |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, 9 pairs | main f4dee8bd | 140.0 → 154.0 fps | 1.10 (1.07 to 1.13) |
+| The same, 12 pairs | `perf/synced-keys` 9b5e3c3d | 150.2 → 150.6 fps | 1.00 (0.96 to 1.03) |
 
-Before this, the branch ran at 19 fps in single player and 1.2 joined where main had 65 and 62. About 2 % is left at 8,000
-shafts. A build without the data hooks the sounds add to the shared parts was as far from main, and with no shafts the two
-were equal, so it is not those hooks; its cause was not found. In the 50-press scene the client gets about 75 sounds and
-110 more block entity updates a second than on main (wire bytes +17 %).
+The gain over main is that of `perf/synced-keys`; the sounds cost nothing that could be measured on top of it. Two things
+made the branch slower before. The two keys `Crush` and `Mill` were told to every kinetic block (4 % at 8,000 shafts, 9 % at
+16,000; the 2 % first given here without a cause). And each throw of a vertical funnel changed its data, 112 times a second
+in the 50-press scene: 0.95 (0.90 to 0.99) against `perf/synced-keys`, 12 pairs. The sounds themselves were not it: that
+build ran at 0.99 of the same one with them all silent (12 pairs), and at 0.99 of one without the crushers' and millstones'
+updates (9 pairs), both within the spread.
 
 Not played: a saw recipe whose input and result differ between wood and stone (an engine test covers which one is told), an
-addon block under a spout (a glue test covers that it is silent), an aborted insert into a depot or a crafter (glue tests),
-water wheels, and machines on moving structures.
+aborted insert into a depot or a crafter (glue tests), water wheels, and machines on moving structures.
 
 The earlier note here that the crushing wheels could not be run because two creative motors "still generated +64" was wrong
 test data, not a fault: a creative motor's sign follows its facing.
 
-`check.sh` on the same code: the SDK check, `cargo fmt`, clippy and the tests pass: the mod 1068 + 4 (1 ignored), the engine
-1755 + 1, `tools/create-data` 74. The engine tests for the blocked crusher, the tunnel and the vertical funnel, the first-seen
-flap, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up were each run against the old rule
-too, and fail there.
+`check.sh` on the same code: the SDK check, `cargo fmt`, clippy and the tests pass: the mod 1085 + 4 (1 ignored), the engine
+1762 + 1, `tools/create-data` 74, `tools/create-fuzz/rust` 173 + 1. The engine tests for the blocked crusher, the tunnel and the
+vertical funnel, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up, and the glue test for a
+vertical funnel's data, were each run against the old rule too, and fail there.
+
 ## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
 
 A client merges each update tag into its copy, so a key taken away has to be told once as `absent()`. Every kinetic block was
