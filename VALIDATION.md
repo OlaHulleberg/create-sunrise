@@ -39,7 +39,8 @@ In the last scene the client gets 122 kB/s instead of 414. Joining beside 16,000
 tick is 1 to 3 % longer. 29805de1 is the same without the `/clone` part.
 
 Played on 9b5e3c3d, in single player and on a dedicated server with a joined client, with log lines added in a build of its own:
-after each step every block entity's data on the client was compared with the server's, key by key.
+after each step every block entity's data on the client was compared with the server's, key by key. The first four rows were played
+again on c1c1a6ab, where main b2c04946 is merged in, with the same result; it was not measured again.
 
 | Set once and taken away, or worked and run empty | Single player | Dedicated server |
 |---|---|---|
@@ -58,7 +59,7 @@ taken back with an empty hand goes on showing its old text, though neither side'
 
 | Package | Command | Result |
 |---|---|---|
-| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1072 + 4 tests, 1 ignored) |
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1076 + 4 tests, 1 ignored) |
 | `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1738 + 1) |
 | `tools/create-data/`, `tools/create-fuzz/rust` | tests; fmt, clippy and tests | Pass (74; 173 + 1) |
 
