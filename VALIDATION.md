@@ -35,12 +35,14 @@ The ratio is the mean of the pairs, with their range:
 | A base-like mix, 29805de1, 6 pairs | 143.4 → 150.8 fps | 1.05 (1.04 to 1.08) | 7.4 → 5.6 ms | 1079 → 1064 MB | 8.58 → 8.80 ms |
 | 50 presses, 50 belt-fed depots, 20 crushing pairs, 29805de1, 6 pairs | 154.4 → 168.6 fps | 1.09 (1.07 to 1.10) | - | - | - |
 
-In the last scene the client gets 122 kB/s instead of 414. Joining beside 16,000 shafts takes 3.2 MB instead of 3.4. The server
+In the last scene the client gets 122 kB/s instead of 414; its crushers stood still in both builds, placed under `/tick freeze`
+(#1099). Joining beside 16,000 shafts takes 3.2 MB instead of 3.4. The server
 tick is 1 to 3 % longer. 29805de1 is the same without the `/clone` part.
 
 Played on 9b5e3c3d, in single player and on a dedicated server with a joined client, with log lines added in a build of its own:
 after each step every block entity's data on the client was compared with the server's, key by key. The first four rows were played
-again on c1c1a6ab, where main b2c04946 is merged in, with the same result; it was not measured again.
+again on c1c1a6ab, where main b2c04946 is merged in, with the same result, but for the
+display board's text and a filter cloned over, which did not take there; it was not measured again.
 
 | Set once and taken away, or worked and run empty | Single player | Dedicated server |
 |---|---|---|
