@@ -7,6 +7,7 @@
 
 use crate::link::{Key, Links};
 use crate::outline::Corners;
+use crate::train_hud::Lerped;
 
 /// `ControlsUtil.getControls()`: up, down, left, right, jump and sneak, by their default keys
 /// (W, S, A, D, space, left shift).
@@ -401,6 +402,107 @@ impl Client {
     }
 }
 
+/// `LinkedControllerItemRenderer`'s statics: how far the hand holding the controller is raised
+/// (`equipProgress`) and how far each button is pressed (`buttons`), and the ticks it has seen
+/// (`AnimationTickHolder.ticks`, which stand still in a pause too).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub equip: Lerped,
+    pub buttons: [Lerped; 6],
+    pub ticks: u32,
+}
+
+impl Look {
+    /// `tick`, skipped while the game is paused: the hand rises while the controller is on and
+    /// sinks while idle; only while on, each button follows whether it is held.
+    pub fn tick(&mut self, mode: Mode, pressed: u8) {
+        self.ticks = self.ticks.wrapping_add(1);
+        let active = mode != Mode::Idle;
+        self.equip.chase(if active { 1.0 } else { 0.0 }, 0.2);
+        if !active {
+            return;
+        }
+        for (i, b) in self.buttons.iter_mut().enumerate() {
+            b.chase(if pressed & (1 << i) != 0 { 1.0 } else { 0.0 }, 0.4);
+        }
+    }
+
+    /// Nothing left to move: idle with the hand all the way down.
+    pub fn at_rest(&self, mode: Mode) -> bool {
+        mode == Mode::Idle && self.equip == Lerped::default()
+    }
+
+    /// `resetButtons`.
+    pub fn reset_buttons(&mut self) {
+        self.buttons = Default::default();
+    }
+
+    /// How far button `i` is sunk at `partial`, in blocks (down to 3/4 of a pixel).
+    pub fn sink(&self, i: usize, partial: f32) -> f32 {
+        -0.75 / 16.0 * self.buttons[i].get(partial)
+    }
+}
+
+/// Where a first-person hand holds the controller (`render`'s `NORMAL` case).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldIn {
+    /// The left hand's first-person transform (`FIRST_PERSON_LEFT_HAND`), else the right's.
+    pub left: bool,
+    /// The player's main hand is their left (`mainHand() == HumanoidArm.LEFT`).
+    pub left_handed: bool,
+    /// The main hand holds a controller.
+    pub controller_in_main: bool,
+}
+
+impl HeldIn {
+    /// Whether this hand is raised and may be lit: the main hand's, or the off hand's when the
+    /// main hand holds no controller.
+    pub fn raised(self) -> bool {
+        self.left == self.left_handed || !self.controller_in_main
+    }
+
+    /// The hand's raise, about the item's middle: a translation in blocks, then turns about Y
+    /// and Z in degrees (`msr.translate`, `rotateYDegrees`, `rotateZDegrees`).
+    pub fn raise(self, equip: f32) -> ([f32; 3], f32, f32) {
+        let hand = if self.left { -1.0 } else { 1.0 };
+        (
+            [0.0, equip / 4.0, equip / 4.0 * hand],
+            equip * -30.0 * hand,
+            equip * -30.0,
+        )
+    }
+}
+
+/// In a screen, whether the controller is drawn lit: it is the stack in the selected hotbar
+/// slot, the main hand's, while the controller is on (`ItemDisplayContext.GUI`). The off hand's
+/// slot can't be told apart there.
+pub fn lit_in_screen(selected: bool, mode: Mode) -> bool {
+    selected && mode != Mode::Idle
+}
+
+/// The six buttons' places on the controller, from its model's corner, in blocks, in the order
+/// `render` draws them (the order of `ControlsUtil.getControls`).
+pub const BUTTONS: [[f32; 3]; 6] = {
+    const S: f32 = 1.0 / 16.0;
+    [
+        [2.0 * S, 0.0, 8.0 * S],
+        [6.0 * S, 0.0, 8.0 * S],
+        [4.0 * S, 0.0, 10.0 * S],
+        [4.0 * S, 0.0, 6.0 * S],
+        [3.0 * S, 0.0, 3.0 * S],
+        [5.0 * S, 0.0, 3.0 * S],
+    ]
+};
+
+/// While a button waits to be bound, the buttons' light: sky light pulsing between 5 and 15
+/// with `getRenderTime` (`ticks` and the partial tick), packed as `LightTexture` packs it.
+pub fn bind_light(ticks: u32, partial: f32) -> u32 {
+    let render_time = (ticks % 100_000) as f32 + partial;
+    let t = ((render_time / 4.0).sin() + 1.0) / 2.0;
+    let level = (5.0 + (15.0 - 5.0) * t) as u32;
+    level << 20
+}
+
 /// `ManualFrequencyEntry`: a frequency a player holds down, as a transmitter with no block.
 #[derive(Clone, Debug)]
 pub struct Held {
@@ -530,6 +632,78 @@ mod tests {
 
     fn key(a: &str) -> Key {
         (a.to_owned(), String::new())
+    }
+
+    #[test]
+    fn the_hand_rises_while_on_and_buttons_sink_as_held() {
+        let mut look = Look::default();
+        look.tick(Mode::Active, 0b10_0001);
+        assert!((look.equip.get(1.0) - 0.2).abs() < 1e-6);
+        assert!((look.sink(0, 1.0) - -0.75 / 16.0 * 0.4).abs() < 1e-6);
+        assert!((look.sink(5, 0.5) - -0.75 / 16.0 * 0.2).abs() < 1e-6);
+        assert_eq!(look.sink(1, 1.0), 0.0);
+        for _ in 0..40 {
+            look.tick(Mode::Bind([0; 3]), 0b1);
+        }
+        assert!(look.equip.get(1.0) > 0.99);
+        assert!(look.sink(0, 1.0) < -0.74 / 16.0);
+        assert!(look.sink(5, 1.0) > -0.01 / 16.0);
+        // Idle: the hand comes down, the buttons stay as they were until reset.
+        let pressed = look.buttons;
+        look.tick(Mode::Idle, 0b11_1111);
+        assert!((look.equip.get(1.0) - look.equip.get(0.0) * 0.8).abs() < 1e-6);
+        assert_eq!(look.buttons, pressed);
+        look.reset_buttons();
+        assert_eq!(look.sink(0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_main_hand_is_raised_and_the_off_hand_only_alone() {
+        let held = |left, left_handed, controller_in_main| HeldIn {
+            left,
+            left_handed,
+            controller_in_main,
+        };
+        assert!(held(false, false, true).raised());
+        assert!(!held(true, false, true).raised());
+        assert!(held(true, false, false).raised());
+        assert!(held(true, true, true).raised());
+        assert!(!held(false, true, true).raised());
+        assert!(held(false, true, false).raised());
+        assert_eq!(
+            held(false, false, true).raise(1.0),
+            ([0.0, 0.25, 0.25], -30.0, -30.0)
+        );
+        assert_eq!(
+            held(true, true, true).raise(0.5),
+            ([0.0, 0.125, -0.125], 15.0, -15.0)
+        );
+    }
+
+    #[test]
+    fn a_screen_lights_only_the_selected_stack_while_on() {
+        assert!(lit_in_screen(true, Mode::Active));
+        assert!(lit_in_screen(true, Mode::Bind([1, 2, 3])));
+        assert!(!lit_in_screen(true, Mode::Idle));
+        assert!(!lit_in_screen(false, Mode::Active));
+        let mut look = Look::default();
+        assert!(look.at_rest(Mode::Idle));
+        assert!(!look.at_rest(Mode::Active));
+        look.tick(Mode::Active, 0);
+        look.tick(Mode::Idle, 0);
+        assert!(!look.at_rest(Mode::Idle));
+    }
+
+    #[test]
+    fn buttons_sit_where_render_steps_them_and_pulse_while_binding() {
+        let s = 1.0 / 16.0;
+        assert_eq!(BUTTONS[1], [6.0 * s, 0.0, 8.0 * s]);
+        assert_eq!(BUTTONS[3], [4.0 * s, 0.0, 6.0 * s]);
+        assert_eq!(BUTTONS[5], [5.0 * s, 0.0, 3.0 * s]);
+        assert_eq!(bind_light(0, 0.0), 10 << 20);
+        assert_eq!(bind_light(0, 1.0), 11 << 20);
+        assert_eq!(bind_light(20, 0.0), 5 << 20);
+        assert_eq!(bind_light(29, 1.0), 14 << 20);
     }
 
     #[test]

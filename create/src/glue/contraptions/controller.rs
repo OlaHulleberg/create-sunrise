@@ -23,14 +23,17 @@ use crate::glue::keys;
 use crate::glue::names::Named as _;
 use crate::glue::outline::Lines;
 use crate::glue::owned::OwnedEquipment as _;
+use crate::glue::pipelines::Pose;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
     BlockPart, BlockShapeKind, BlockState, ClientHost, Command, CommandArgumentValue,
     CommandSource, Compound, Flow, Hand, Host, HostSide, HudMode, InteractionKey,
     InteractionKeyMappingTriggeredEvent, InteractionResult, ItemPart, ItemStack, LivingRef,
     MovementInput, OnItemUseFirstEvent, PlayerRef, PlayerTickPostEvent, PrepareRenderBuffersEvent,
-    Registrar, RegistrationContext, RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource, Tag,
-    Text, UseItemEvent, UseItemOnEvent,
+    Registrar, RegistrationContext, RenderGuiPostEvent, ServerHost, SoundPlay, SoundSource,
+    SpecialModelBakeContext, SpecialModelCollector, SpecialModelContext, SpecialModelFactory,
+    SpecialModelGeometry, SpecialModelRenderer, SpecialModelRenderers, SpecialModelStack,
+    SpecialModelSubmitOptions, SpecialModelTints, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::controller::{self as ct, Client, Lectern, ToClient, ToServer};
@@ -130,35 +133,151 @@ fn draw_powered(
     if !drawn {
         return false;
     }
-    let s = 1.0 / 16.0;
-    let b = s * -0.75;
-    let presses = BUTTONS.with_borrow(|v| *v);
-    // The buttons' places, each from the last (`msr.translate` between `renderButton`s).
-    let steps: [[f32; 3]; 6] = [
-        [2.0 * s, 0.0, 8.0 * s],
-        [4.0 * s, 0.0, 0.0],
-        [-2.0 * s, 0.0, 2.0 * s],
-        [0.0, 0.0, -4.0 * s],
-        [3.0 * s, 0.0, 3.0 * s],
-        [2.0 * s, 0.0, 0.0],
-    ];
-    let mut at = [0.0f32; 3];
-    for (i, step) in steps.iter().enumerate() {
-        // The first four are drawn in a pushed pose, the last two from where it was.
-        if i == 4 {
-            at = [0.0; 3];
-        }
-        at = [at[0] + step[0], at[1] + step[1], at[2] + step[2]];
-        let sink = depression.map_or(0.0, |t| {
-            let (prev, now) = presses[i];
-            b * (prev + (now - prev) * t)
-        });
+    let look = LOOK.with_borrow(|l| *l);
+    for (i, at) in ct::BUTTONS.iter().enumerate() {
+        let sink = depression.map_or(0.0, |t| look.sink(i, t));
         draw.push();
         draw.translate([at[0] - 0.5, at[1] + sink - 0.5, at[2] - 0.5]);
         let _ = draw.terrain_model(button, options());
         draw.pop();
     }
     true
+}
+
+/// `LinkedControllerItemRenderer.render` for the controller as an item (`RenderType.NORMAL`):
+/// in the first-person hand that holds it as in use (the main hand, or the off hand when the
+/// main hand holds none), raised as the controller turns on and lowered as it goes idle, and
+/// while on, the lit model with its buttons sunk as they are held and, while a button waits to
+/// be bound, pulsing. Anywhere else (third person, other players' hands, frames, the ground, a
+/// lectern) the plain model. In a screen it is lit in the selected hotbar slot while on (its item
+/// definition's `selected`); the off hand's slot can't be told apart there (API_GAPS.md).
+struct HeldModel {
+    selected: bool,
+    plain: SpecialModelGeometry,
+    powered: SpecialModelGeometry,
+    button: SpecialModelGeometry,
+}
+
+/// What one draw of the held controller shows: the hand's pose (about the model's corner), and
+/// while lit, each button's sink and the buttons' light.
+#[derive(Clone, Copy, Default)]
+struct HeldDraw {
+    pose: Option<[f32; 12]>,
+    lit: Option<([f32; 6], Option<u32>)>,
+}
+
+fn register_held(renderers: &mut dyn SpecialModelRenderers) {
+    let id = crate::platform::Identifier::parse(ITEM).expect("valid identifier");
+    renderers.register(
+        id,
+        SpecialModelFactory::new(
+            |config| config.decode::<crate::platform::serde_json::Value>(),
+            |config, bake: &dyn SpecialModelBakeContext| {
+                Ok(HeldModel {
+                    selected: config["selected"].as_bool().unwrap_or(false),
+                    plain: bake.bake_model("create:item/linked_controller")?,
+                    powered: bake.bake_model(POWERED_MODEL)?,
+                    button: bake.bake_model(BUTTON_MODEL)?,
+                })
+            },
+        ),
+    );
+}
+
+/// The hand a first-person draw is in, and the player's hands.
+fn held_in(
+    host: &dyn ClientHost,
+    display: crate::platform::ItemDisplayContext,
+) -> Option<ct::HeldIn> {
+    use crate::platform::ItemDisplayContext as D;
+    let left = match display {
+        D::FirstPersonLeftHand => true,
+        D::FirstPersonRightHand => false,
+        _ => return None,
+    };
+    let player = host.local_player()?.entity();
+    let left_handed = player.main_arm(host) == Some(crate::platform::MainHand::Left);
+    let key = CONTROLLER_KEY.get()?;
+    let controller_in_main = host
+        .living(player)
+        .and_then(|l| l.with_hand_item(host, Hand::Main, |s| s.item() == *key))
+        .unwrap_or(false);
+    Some(ct::HeldIn {
+        left,
+        left_handed,
+        controller_in_main,
+    })
+}
+
+impl SpecialModelRenderer for HeldModel {
+    type Argument = HeldDraw;
+
+    fn extract_argument(
+        &self,
+        host: &dyn ClientHost,
+        _stack: &SpecialModelStack<'_>,
+        context: &SpecialModelContext,
+    ) -> HeldDraw {
+        let t = context.partial_tick;
+        let look = LOOK.with_borrow(|l| *l);
+        let mode = CLIENT.with_borrow(|c| c.mode);
+        let lit = (mode != ct::Mode::Idle).then(|| {
+            let light = matches!(mode, ct::Mode::Bind(_)).then(|| ct::bind_light(look.ticks, t));
+            (std::array::from_fn(|i| look.sink(i, t)), light)
+        });
+        if matches!(context.display, crate::platform::ItemDisplayContext::Gui) {
+            return HeldDraw {
+                pose: None,
+                lit: lit.filter(|_| ct::lit_in_screen(self.selected, mode)),
+            };
+        }
+        let Some(hand) = held_in(host, context.display).filter(|h| h.raised()) else {
+            return HeldDraw::default();
+        };
+        let (moved, y, z) = hand.raise(look.equip.get(t));
+        let pose = Pose::at([0.5; 3])
+            .translate(moved.map(f64::from))
+            .rotate([0.0, 1.0, 0.0], y.into(), [0.0; 3])
+            .rotate([0.0, 0.0, 1.0], z.into(), [0.0; 3])
+            .translate([-0.5; 3]);
+        HeldDraw {
+            pose: Some(pose.affine()),
+            lit,
+        }
+    }
+
+    fn submit(
+        &self,
+        draw: &HeldDraw,
+        _context: &SpecialModelContext,
+        collector: &mut SpecialModelCollector<'_>,
+    ) -> Result<(), String> {
+        let pose = draw.pose.unwrap_or(Pose::at([0.0; 3]).affine());
+        collector.with_pose(pose, |c| {
+            let Some((sinks, light)) = draw.lit else {
+                return c.submit_model(
+                    &self.plain,
+                    SpecialModelTints::Untinted,
+                    SpecialModelSubmitOptions::default(),
+                );
+            };
+            c.submit_model(
+                &self.powered,
+                SpecialModelTints::Untinted,
+                SpecialModelSubmitOptions::default(),
+            )?;
+            let options = light.map_or(SpecialModelSubmitOptions::default(), |l| {
+                SpecialModelSubmitOptions::default().with_packed_light(l)
+            });
+            for (at, sink) in ct::BUTTONS.iter().zip(sinks) {
+                let at = [at[0], at[1] + sink, at[2]].map(f64::from);
+                c.with_pose(Pose::at(at).affine(), |c| {
+                    c.submit_model(&self.button, SpecialModelTints::Untinted, options)
+                })?;
+            }
+            Ok(())
+        })
+    }
 }
 
 /// The standalone model `id`, resolved once.
@@ -195,8 +314,8 @@ thread_local! {
     /// and the client tick's one test.
     static CLIENT: RefCell<Client> = RefCell::new(Client::default());
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    /// The buttons' presses (`LinkedControllerItemRenderer.buttons`): a tick ago and now.
-    static BUTTONS: RefCell<[(f32, f32); 6]> = const { RefCell::new([(0.0, 0.0); 6]) };
+    /// How the controller is drawn in hand and on a lectern in use (`LinkedControllerItemRenderer`).
+    static LOOK: RefCell<ct::Look> = RefCell::new(ct::Look::default());
     /// The outline of the link a button is bound to (`Outliner`'s "controller").
     static OUTLINE: RefCell<Outliner<(), Corners>> = RefCell::new(Outliner::default());
     /// The lecterns' partial models, resolved.
@@ -240,6 +359,10 @@ impl Subsystem for Controller {
         models.extend([POWERED_MODEL, BUTTON_MODEL].map(str::to_owned));
     }
 
+    fn special_model_renderers(&self, renderers: &mut dyn SpecialModelRenderers) {
+        register_held(renderers);
+    }
+
     fn models_baked(&self, _host: &mut dyn ClientHost) {
         MODELS.with_borrow_mut(std::collections::HashMap::clear);
     }
@@ -265,7 +388,7 @@ impl Subsystem for Controller {
 
     fn client_reset(&self) {
         CLIENT.with_borrow_mut(|c| *c = Client::default());
-        BUTTONS.with_borrow_mut(|b| *b = [(0.0, 0.0); 6]);
+        LOOK.with_borrow_mut(|l| *l = ct::Look::default());
         OUTLINE.with_borrow_mut(Outliner::clear);
         ACTIVE.set(false);
     }
@@ -643,7 +766,7 @@ fn apply(host: &mut dyn ClientHost, change: impl FnOnce(&mut Client) -> Vec<ToSe
 
 /// `LinkedControllerItemRenderer.resetButtons`.
 fn reset_buttons() {
-    BUTTONS.with_borrow_mut(|b| *b = [(0.0, 0.0); 6]);
+    LOOK.with_borrow_mut(ct::Look::reset_buttons);
 }
 
 /// Whether a button can be bound to the block at `pos`.
@@ -710,8 +833,12 @@ fn key_label(host: &dyn ClientHost, b: usize) -> Text {
 
 /// `LinkedControllerClientHandler.tick`: idle again when a screen opens, escape is down, the
 /// player is a spectator or no longer holds a controller (in neither hand, not at a lectern);
-/// else the held buttons go to the server. Nothing runs while idle.
+/// else the held buttons go to the server. While idle, only the hand lowering runs.
 fn client_tick(host: &mut dyn ClientHost) {
+    let (mode, pressed) = CLIENT.with_borrow(|c| (c.mode, c.pressed));
+    if !host.is_paused() && !LOOK.with_borrow(|l| l.at_rest(mode)) {
+        LOOK.with_borrow_mut(|l| l.tick(mode, pressed));
+    }
     if !ACTIVE.get() {
         return;
     }
@@ -776,19 +903,6 @@ fn client_tick(host: &mut dyn ClientHost) {
     } else {
         sync_movement_capture(host);
     }
-    // `LinkedControllerItemRenderer.tick`: each button chases its key, while active.
-    let pressed = CLIENT.with_borrow(|c| c.pressed);
-    BUTTONS.with_borrow_mut(|v| {
-        for (i, b) in v.iter_mut().enumerate() {
-            let target = if active && pressed & (1 << i) != 0 {
-                1.0
-            } else {
-                0.0
-            };
-            b.0 = b.1;
-            b.1 += (target - b.1) * 0.4;
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------------------------
