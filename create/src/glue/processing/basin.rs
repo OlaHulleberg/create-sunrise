@@ -682,8 +682,9 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
 }
 
 /// `MechanicalPressBlockEntity` as a basin operator (`updateBasin`): a turning press with a
-/// basin two below starts a cycle over it (`Mode.BASIN`) for the compacting recipe (including
-/// registered addon press basin recipe types) with the most ingredients the basin can do.
+/// basin two below starts a cycle over it (`Mode.BASIN`) for the recipe with the most
+/// ingredients the basin can do, among the compacting ones (including registered addon press
+/// basin recipe types) and the square crafting ones (`canCompress`).
 pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(p) = with_world(|w| w.dims[dim].presses.get(&pos).copied()).flatten() else {
@@ -744,7 +745,9 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             m.remove(&(dim, pos));
         }
     });
-    let found = found.map(|f| f.0).or(crafted.as_ref().map(|_| CRAFTED));
+    // The square recipe wins when it has more ingredients (`getMatchingRecipes`' sort); a tie
+    // keeps the compacting one, as the sort keeps the trie's order there.
+    let found = crafted.as_ref().map(|_| CRAFTED).or(found.map(|f| f.0));
     if let Some(i) = found {
         with_world(|w| {
             let d = &mut w.dims[dim];
@@ -1571,6 +1574,7 @@ mod addon_basin_tests {
     }
 
     fn install_recipes(
+        mixing: Vec<basin::Recipe>,
         compacting: Vec<basin::Recipe>,
         basin_types: HashMap<String, Vec<basin::Recipe>>,
     ) {
@@ -1579,7 +1583,7 @@ mod addon_basin_tests {
             pressing: Book::default(),
             crushing: Book::default(),
             cutting: Book::default(),
-            mixing: Vec::new(),
+            mixing,
             compacting,
             basin_types,
             splashing: Book::default(),
@@ -1795,6 +1799,7 @@ mod addon_basin_tests {
                     s.put_slot(target, 0, Some(s.stack(IRON, 64)));
                     s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 2)));
                     install_recipes(
+                        Vec::new(),
                         vec![basin::Recipe {
                             id: "create:compacting/iron_block".into(),
                             ingredients: vec![vec![IRON.into()]],
@@ -1892,6 +1897,7 @@ mod addon_basin_tests {
                         fluid_results: vec![(Fluid::Water, 250)],
                     };
                     install_recipes(
+                        Vec::new(),
                         vec![
                             heated_molding.clone(),
                             compacting_iron.clone(),
@@ -2037,6 +2043,7 @@ mod addon_basin_tests {
                         fluid_results: Vec::new(),
                     };
                     install_recipes(
+                        Vec::new(),
                         Vec::new(),
                         HashMap::from([(
                             "mymod:fermenting".into(),
@@ -2315,6 +2322,7 @@ mod addon_basin_tests {
                     });
                     install_recipes(
                         Vec::new(),
+                        Vec::new(),
                         HashMap::from([(
                             "mymod:fermenting".into(),
                             vec![basin::Recipe {
@@ -2355,6 +2363,75 @@ mod addon_basin_tests {
                     assert!(
                         !with_world(|w| w.dims[0].basin_contents.contains(&BASIN_POS)).unwrap()
                     );
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_square_crafting_recipe_with_more_ingredients_wins_over_compacting() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_square_crafting_recipe_with_more_ingredients_wins_over_compacting",
+            || {
+                const COPPER: &str = "minecraft:copper_ingot";
+                const COPPER_BLOCK: &str = "minecraft:copper_block";
+                const DIAMOND: &str = "minecraft:diamond";
+                let extra = [(PRESS, 0), (BASIN_DOWN, 0)];
+                let (mut s, world) =
+                    TestServer::with_create(&extra, &[COPPER, COPPER_BLOCK, DIAMOND]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    setup_press(&mut s);
+                    seed_compressed(&[COPPER]);
+                    install_recipes(
+                        Vec::new(),
+                        vec![basin::Recipe {
+                            id: "pack:compacting/copper".into(),
+                            ingredients: vec![vec![COPPER.into()]],
+                            results: vec![Output {
+                                item: DIAMOND.into(),
+                                count: 1,
+                                chance: 1.0,
+                            }],
+                            time: 0,
+                            heat: basin::HeatReq::None,
+                            fluids: Vec::new(),
+                            fluid_results: Vec::new(),
+                        }],
+                        HashMap::new(),
+                    );
+                    // The press's `canCompress` answer for nine of one item: the 3×3 crafting
+                    // recipe the fake level cannot look up.
+                    let square = basin::Recipe {
+                        id: "crafting:copper_ingot:3".into(),
+                        ingredients: vec![vec![COPPER.into()]; 9],
+                        results: vec![Output {
+                            item: COPPER_BLOCK.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    COMPRESSED.with_borrow_mut(|c| c.insert(COPPER.into(), vec![square]));
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(COPPER, 9)));
+
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].presses[&PRESS_POS].operator.recipe).flatten(),
+                        Some(CRAFTED),
+                        "the nine-ingredient square recipe beats the one-ingredient compacting one"
+                    );
+                    compact_in_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
+                    let out = s.level().slot(BASIN_POS, 9).unwrap();
+                    assert_eq!(stacks::id(&s, &out), COPPER_BLOCK);
+                    assert_eq!(out.count(), 1);
                     recipes::clear();
                 });
             },

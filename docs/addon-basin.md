@@ -47,9 +47,9 @@ When a turning mechanical press sits two blocks above a `create:basin`, it index
 together with every registered press addon recipe type in Create's `RecipeTrie`
 (`BasinOperatingBlockEntity.getMatchingRecipes`), filters by `BasinRecipe.match` (the basin's
 recipe filter, heat under the basin, item and fluid ingredients, and whether outputs can be
-routed). Among matching processing recipes, the one with the most item ingredients comes first,
-with deterministic trie order for ties. Square crafting is also supported, but does not yet
-reliably take precedence over a processing recipe with fewer ingredients ([#1090][issue-1090]).
+routed). Among all matching recipes — processing ones and 2×2 / 3×3 square crafting — the one
+with the most item ingredients comes first. A tie keeps the processing recipe, as Java's stable
+sort leaves ties to the recipe trie's walk.
 
 At the bottom of the 240-tick cycle (`Mode::Basin`), the press applies the recipe (`BasinRecipe.apply`),
 routes outputs to the basin's output slots/tanks or sideways spout buffer, awards Create's
@@ -121,4 +121,3 @@ world writes return `false` or `None` instead of panicking.
   not an `acts_as` target. In your own block entity tick, check `can_continue` first and only
   look for matches after a relevant change or every few ticks rather than every tick.
 
-[issue-1090]: https://github.com/OlaHulleberg/create-sunrise/issues/1090
