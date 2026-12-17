@@ -170,6 +170,10 @@ impl Event {
             Event::Changed(d, ..) | Event::Placed(d, ..) | Event::Wake(d, ..) => *d,
         }
     }
+
+    fn changed_at(&self, dim: usize, pos: [i32; 3]) -> bool {
+        matches!(self, Event::Changed(d, p, _) if (*d, *p) == (dim, pos))
+    }
 }
 
 /// The states a cannon met, numbered from 1, both ways.
@@ -512,13 +516,16 @@ impl Subsystem for Schematics {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         let (was, is) = (
             block_of(old) == Some(Block::Schematicannon),
             block_of(new) == Some(Block::Schematicannon),
         );
-        if was != is {
+        if was && !is && super::keeps_contents(old, new, flags) {
+            EVENTS.with_borrow_mut(|e| e.retain(|e| !e.changed_at(dim, pos)));
+            with(dim, |d| d.forget(pos));
+        } else if was != is {
             EVENTS.with_borrow_mut(|e| e.push(Event::Changed(dim, pos, is)));
         }
     }
@@ -1503,9 +1510,10 @@ fn shaft_axis(slope: cn::BeltSlope, facing: [i32; 3]) -> &'static str {
     }
 }
 
-/// `prepareBlockEntityData`'s blocks: `AllBlockTags.SAFE_NBT`, or a copycat (`writeSafe`).
+/// `prepareBlockEntityData`'s blocks: `AllBlockTags.SAFE_NBT`, or one with a `writeSafe`.
 fn safe_nbt(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true)
+        || saved_data::partly_safe(state.block())
         || matches!(
             states::id(state).and_then(block_of),
             Some(Block::CopycatPanel | Block::CopycatStep)

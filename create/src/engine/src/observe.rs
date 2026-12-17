@@ -563,6 +563,16 @@ impl Detectors {
         saved
     }
 
+    /// The filter of the detector at `pos` is gone.
+    pub fn clear_filter(&mut self, pos: [i32; 3]) {
+        if let Some(o) = self.observers.get_mut(&pos) {
+            o.filter = None;
+        }
+        if let Some(s) = self.switches.get_mut(&pos) {
+            s.filter = None;
+        }
+    }
+
     /// What the detector at `pos` holds, taken out of it. A fresh one stands there until the block
     /// goes, or for good when it refuses to.
     pub fn take(&mut self, pos: [i32; 3]) -> (Option<Observer>, Option<Switch>) {

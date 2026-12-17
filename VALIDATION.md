@@ -60,6 +60,366 @@ Not done: idle wheels in single player. In an earlier batch, one of 8
 cows hit by the player left neither items nor experience, and it did not come back in the 24 above. A controller
 removed by command while it holds items loses them, on main as well; Create drops them.
 
+## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
+
+`/clone` copies the data the game holds for a block entity and never asks for what the mod saves with it. Only arms and
+stock blocks kept theirs there, merged in, so what is gone from a nested compound would stay. Now every block's fields go
+there when they change, in place of the old ones; the rest of the data is left as it is. Main's merge itself showed
+nothing in play: an arm's goggles come off with `/data` alone, which writes the game's data too, and a gauge's panels are
+a list, which a merge replaces. A unit test shows it.
+
+In game, with debug logs: `replace_data_quiet` runs neither `load_additional` nor `on_load`, and `/clone` over the same
+block state gives no block change, only a new block entity. Contents and settings were put in by clicks, clipboards
+and hoppers, not with `/setblock` data. Played in single player and on a dedicated server with a joined client. Main is
+`3e175fb4`.
+
+| Case | Main | This branch |
+|---|---|---|
+| 62 blocks set up and cloned once | Filters, frequencies, speeds, modes, chassis ranges, fluids, items, placard, copycat, bracket and burner fuel lost, 9 (single player) and 13 (server) copies alike | All settings and contents kept. 47 alike; the rest differ in their own position, a timer or an empty value written out, or weren't set up: toolbox, clipboard, ticker, gauge and millstone, set up again below |
+| Arm whose goggles were taken off with `/data` | Copy without them | The same |
+| Gauge with one of two panels broken off, cloned over a copy that has both | One panel, but its clients are still sent both, and so is its outline (server) | One panel, alike |
+| Controls with an actor's item, roller, track observer | Copy empty | Kept; `/clone … move` drops nothing |
+| An emptied or untouched block over one that holds something | Nothing left, as copies are empty anyway | The old contents are gone |
+| `/clone … move` with items counted: 14 containers, a 3-long belt, a 3-long vault, a 2x2x2 tank, a deployer, a packager holding a box | Belt: copy empty, its item dropped or gone. Tank: copy empty | Same count in the copy, nothing dropped |
+| Blocks with a Create filter item in them, moved, and replaced by `/setblock` | Copies empty | Kept, and no filter dropped |
+| Curve: both ends copied, over a curve, moved; one end alone | No curve in any copy (server) | Curve kept, no track dropped; one end alone has none |
+| Assembled bearing | The same (server) | The copy has no structure, the original keeps its own |
+| Chain conveyors joined by hand, display link, clipboard | Copies empty (server) | Kept |
+| Stock ticker, millstone, postbox and frogport with a package | Kept | Kept |
+| Copies after closing and opening the world; a structure block's save and load | A smart observer's Create filter isn't shown | Kept |
+| Eight blocks and their copies saved to a schematic (`create_debug schematic save … instant`), single player | The file lacks a motor's speed, a chassis' range and more; the copies' file has a vault's items and one filter | Both files hold all settings and items, alike |
+| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel, cart assembler, and since the second round roller and track observer have their settings (`SmartBlockEntity.writeSafe`) |
+| A world of main's with controls, roller, track observer and cart assembler set, opened and cloned (server) | - | Kept |
+| Toolbox and vault with a name, a lock and, in the vault, data of no one's, then filled; creative crate with a name (server) | Not run | All still there, in the copy too |
+
+No run logged a panic. In two screenshots the single player copies look like their originals.
+
+Tick cost on a dedicated server, CPU ms per tick over `tick sprint 600`, builds in turn on a shared, busy machine. 54 rows
+of a belt, depots, burner, millstone and turning arm: main 6.1 to 9.9 (median 6.9), this branch 6.3 to 8.6 (7.9). Timed
+inside, keeping the copies took 0.53 ms of that tick: 0.37 to see that nothing but progress changed, 0.16 for about 7
+writes. Six trains: main 2.0 to 2.5, this branch 1.9 to 3.8; no column was saved while they ran or stood, so the
+difference isn't the copies'.
+
+Checked that the new tests fail with their part of the fix taken out: copies not kept, the data merged and not
+replaced, a structure or progress copied, a new block entity not noticed, the older assembler's column not saved again,
+a port's target or a curve not moved along, and drops not held back.
+
+### Second round: what a command drops
+
+A command that replaces a block takes only what the block entity there held (`Clearable.tryClear`). A belt's items are its
+controller's and a curve is neither end's, so they drop when another part goes. `/clone move` gives the copy all of it, so
+nothing drops. Every item was counted, with ticks frozen while counting, in single player and on a dedicated server with
+a joined client; both gave the same numbers, but for what an opened pipe lets out (some 230 to 500 mB on either build).
+Main is `4916f87d`.
+
+| Case | Main | This branch |
+|---|---|---|
+| Belt with an ingot: middle, end, or three of five replaced by `/setblock` or `/fill`, or the middle moved | 1 drops | 1 drops |
+| Its first segment by `/setblock`; all of an east belt by `/fill` | 1 drops | Gone: the controller goes first and is cleared, as in Create |
+| All of a west belt by `/fill` | 1 drops | 1 drops: its far end goes first |
+| Whole belt, or a part with its controller first, `/clone … move` | 1 drops, copy empty | In the copy, nothing dropped |
+| One segment cloned over one of another loaded belt | The other belt stays | It breaks; its item drops, unless its controller was replaced |
+| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own, the old one's are gone |
+| Curve of 18 tracks: either end by `/setblock`, `/fill`, or moved alone | 18 drop | 18 drop |
+| Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
+| Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
+| Stone, air or chests cloned, or chests loaded by a structure block, over a belt or both ends of a curve | Drops | Drops; only a chest structure over an east belt takes its item, with the controller first |
+| Whole west belt or both ends of a curve by `/fill … strict`, or `/clone … strict` of stone over them | 1 and 18 drop | 1 and 18 drop |
+| Two chain conveyors with 3 boxes: one end by `/setblock` / both by `/fill` / both moved | 9 / 9 / 9 gold drop | 9 / 0 / 0 |
+| Packager with a box held, or two queued: moved / by `/setblock` | Drops and is in the copy too / drops | In the copy / gone, as its `clearContent` in Create |
+| Placard's item, shaft's bracket: by `/setblock` or `/fill` / the same `strict` | Drops / drops | Drops, as `PlacardBlock.onRemove` and `removeBracket` / gone |
+| A filled placard, or bracketed shaft, cloned over another / moved over another | One of the two items lost | Both there, and the copy has one / both there |
+| Copycat's block, hatch's filter, clipboard: by `/setblock` or `/fill` | Drops | Gone, as in Create: the first two have a `clearContent`, a clipboard drops only when broken |
+| Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
+| Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
+| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it, nothing dropped |
+| World set on 0.2.3, opened here, changed on 0.2.3, opened here again | - | What was changed on 0.2.3 wins for controls, roller, track observer and cart assembler. A filter only taken out there comes back, as 0.2.3 saves that like one never set. On 0.2.3 itself the controls, roller and track observer are empty until then |
+| Schematic with roller and track observer, saved and printed by hand | - | Both print their settings |
+
+A structure over a loaded belt still breaks the new belt, as on main.
+
+### Several commands in one tick
+
+A function, or two command blocks, can move the parts of a build one after the other before the mod reads what the copies
+were given. The flags of a write don't tell a move from `/fill … strict`, so what tells it is the copy: its data names
+the belt segment or track it came from. When the tick begins, a belt's items and a curve are taken back from the drops if
+a copy has them (a curve needs a track at its other end, as `validateConnections`). What a block between two moves was
+given is forgotten as the second takes it; what one broken before that was read was given drops, but for a copied curve or
+belt, whose own tracks or items are then lost, as on main. Each row was run as one
+function and with its commands 0.25 s apart, on a server and in single player. Main is the review's build of `c3aa58b3`,
+on the server, or `4916f87d` for the last five rows.
+
+| In one tick | Main | This branch |
+|---|---|---|
+| Belt with a diamond, east and west: middle or end out, then the rest moved; moved in two parts; there and back; moved, then an end of the copy out or all of it broken by `/fill … destroy` | 1 | 1 |
+| Curve, 18 + 2 tracks: an end moved and then the other, in either order; there and back; broken as a copy | 20 | 20; with the two ends moved apart in time it drops, 20 |
+| The running factory area moved in 4 slices that cut through its belts | 262 gold, 9 filters, no lava | 262 gold, 9 filters, 12000 mB |
+| Belt cut and moved by two command blocks | 1 | 1 |
+| Placard with a diamond, hatch with a filter: there and back / on to a third place / copied, the copy moved on (2 expected) | 0 / 1 / 1 | 1 / 1 / 2 |
+| Two conveyors with 27 gold in boxes: there and back / moved and broken / one end and then the other | 36 / 9, no chain / 36 | 27 / 27 and 4 chains / 27 |
+| The same, an end by `/setblock` and the other moved / both moved, then an end of the copy by `/setblock`: the boxes on that end go with it, as its `clearContent` in Create | 18 / 27 | 9 / 9 |
+| Packager with a box of 9 gold, the first three as for the placard, and moved and broken | 18 / 18 / 18 / 9 | 9 / 9 / 18 / 9 |
+| Clipboard, the same four | 2 / 3 / 3 / 2 | 1 / 1 / 2 / 1 |
+| Copycat with a block, the same four | 2 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Shaft with a bracket, the same four | 1 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Frogport with a package, the same four | 9 / 9 / 18 / 9 | The same |
+
+### A curve between levels
+
+A curve's data names its own place, which is the same place in every level. Only a track that came with its chunk or a
+schematic is now believed without a look at the other end; one that was placed needs a track there, in its level. Curve
+of 18 tracks + 2, each end counted as it lies after breaking what is left in both levels, the Nether to the overworld and
+the overworld to the Nether, in single player and on a server. "Before" is this branch at `4545d8c0`, from the review, on
+the server from the Nether only.
+
+| Case | Before | Now |
+|---|---|---|
+| First end moved / cloned to the same place in the other level (cloned: one more track) | 38 / 39 | 20 / 21 |
+| First end moved, then the other, in one tick / 1 s apart | not run / 38 | 20 / 20 |
+| First end cloned twice, the second onto the first copy, in one tick / apart | not run | 21 / 21 |
+| Both moved, then only the first back, in one tick / apart | 38 / 38 | 20 / 20 |
+| Other end moved; both moved; both cloned; both there and back | 20 / 20 / 40 / 20 | The same |
+| Within the Nether, both moved up and only the first back, in one tick / apart | 38 / 20 | 20 / 20 |
+| The same within the overworld | 20 / 20 | 20 / 20 |
+| Curve from chunk 0 to chunk 2, world opened again; again with only the first end's chunk loaded, twice | not run | Curve still there, 20 |
+| Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
+| 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
+
+A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+
+### A running factory over another one
+
+The same factory moved (6 times) and cloned (6 times) onto a running one that held emeralds in place of gold, half in
+single player and half on a server. Before, each run left 10 emeralds, 9 of them on the new belts: where a copy of a
+belt's far end came first, the old belt broke and dropped its items, though its controller was copied over next. Those go
+with the controller now, whichever end comes first. An item is still dropped where the controller stays, or where another
+command had taken the end.
+
+| Case | Before (server, 4 runs) | Now (12 runs) |
+|---|---|---|
+| Moved onto it / cloned onto it | 262 gold and 10 emeralds in the copy | 262 gold, 9 filters, no emerald, nothing lying |
+
+A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
+A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so
+on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
+A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
+doesn't name where it came from.
+
+With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
+have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
+working chain leaves the rest waiting.
+
+A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
+
+Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1134 + 4), the engine (1782 + 1), `tools/create-data`
+(76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+
+## Mechanical crafters keep each stack whole (branch `fix-crafter-stacks`, #1075)
+
+Mechanical crafters kept their grid as item ids and refused any slot with components or damage
+(`crafter_handler_insert` and `CrafterItems::insert_at`). They now keep each cell's whole stack
+from a slot through a craft, an ejection or a container, as Create's `MechanicalCrafterBlockEntity`
+does. Engine (`create/src/engine/src/crafter.rs`): `crafter::Stack { id, count, data }` is a cell,
+`data` being the stack's item NBT less its count, serialized by the glue and only kept, moved and
+compared by the engine (`plain`, `same_kind`). `Crafter.grid`, `crafter_drops` and
+`layout`/`input` use it; `crafted(result, containers)` is `RecipeGridHandler`'s grid after a craft
+(the result at `(0, 0)`, each remainder merged to its right); `Shaped::parse` cuts a pattern to its
+symbols (`ShapedRecipePattern.shrink`), so blank rows or columns round it match as Create's do.
+`target_of`, `preceding` and `chain` are `RecipeGridHandler`'s crafter chain walk, using
+`StateInfo.pointing`; the engine and glue share them. Removing a crafter marks its column unsaved
+and, as Java's `onRemove` calls `ejectWholeGrid`, throws out its whole chain: the other crafters go
+idle, their grids drop in front of them (`crafter_drops`, with `crafter_ejected` telling their
+clients), they leave `crafting`, and their columns are marked unsaved. An idle crafter handed a
+grid is added to `crafting` as it becomes `Assembling`, so it works without a reload.
+
+Glue (`create/src/glue/processing/grid_stacks.rs`, new) is the only place `ItemStack`/NBT meets the
+engine cell: `cell_of`, `stack_of`, and the saved form `{x, y, id, item}` (`id` kept so an older
+version still reads a plain item); an old `{x, y, id}` entry reads as one plain item. Admission takes
+any stack the grid can keep whole, refusing one whose item NBT can't be written or whose count
+doesn't fit a cell: `cell_from_item` returns `None` when `to_network_bytes` fails (a text over
+65,535 bytes or nesting past NBT's depth), so such a stack stays out whole rather than become a
+plain item; a saved cell like that reads as none too. Hand retrieval takes the slot's item back
+only when `same_item && same_components` (`isSameItemSameComponents`), as Create does; an empty
+hand takes it back whole.
+`crafter_check` converts every slot of the chain before any slot is emptied; a chain holding a
+stack the grid can't keep doesn't start. Assembly passes real stacks to ordinary crafting
+(`RecipeInput::Crafting`, `recipes::craft_stacks`) and keeps the returned stack whole; a mechanical
+recipe's result is the file's full `ItemStack` (`recipes::MechanicalRecipe`), components and all;
+remainders are `item_crafting_remainder` of each real stack. 3 × 3 crafting is tried first; a cell
+or result the game can't make/keep ejects the grid as it was. Output is `tryInsert` per cell: each
+cell whole into the container it points at (as a hopper puts it in) or on to a belt or depot; what
+a cell can't put out stays with its exact data, less what went. A belt names a stack by
+`items::key_of`; as a guard, a stack whose key wouldn't give back the same stack is not put on as
+another and stays in the grid (no stack tried failed this check). Ejection and breaking drop each
+cell as its stack (`spawn_stack`), the slot cover too. Saving writes
+`MechanicalCrafterBlockEntity.write`'s `GroupedItems` (its `Grid` of cells), `Phase` (by name) and
+`CountDown` while a crafter works or holds a grid (before, a world restart mid-craft or with a
+blocked result lost the grid); every change of grid or phase marks the column unsaved, and the save
+hook (`persist::live_fields`) writes the current `CountDown` as the phase runs, so a reload goes on
+with the phase rather than start it over. A blocked crafter's retries mark its column only when the
+phase or grid changes. A loaded idle crafter still holding a grid (a phase name it doesn't know)
+drops it where it stands.
+Carried crafters (`CrafterGrid`) keep stacks whole the same way; old carried grids read as plain
+items. `TestServer` records `dropped_stacks` whole.
+
+Checked against Create's source at the pin, `b62e837`:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `MechanicalCrafterBlockEntity` holds `ItemStack`s in a one-item `Inventory` and in `GroupedItems.grid`; `write`/`read` save `GroupedItems`, `Phase`, `CountDown`, `GroupedItems.write` with `stack.saveOptional`; its `Inventory` takes any item | Same: the grid keeps each stack's id, count and item NBT bytes; old id-only saves load as plain items; the three keys are saved/read, `CountDown` is current at save, and mid-craft or blocked grids survive reload |
+| `MechanicalCrafterBlock.onRemove` → `ejectWholeGrid`: removing one crafter ejects its whole chain's grids and returns it idle | Same: removing a crafter marks its column unsaved, drops its own grid and ejects the chain's other crafters (their grids drop in front, they leave `crafting`, go idle and tell clients); a loop or a carried crafter differs as below |
+| `MechanicalCrafterBlock.useItemOn`: a non-empty hand that isn't the wrench goes to the inventory; retrieval with a held item needs `ItemStack.isSameItemSameComponents` | Same: component stacks go into the slot, an empty hand retrieves whole, a held item retrieves only the same item with the same components |
+| `RecipeGridHandler.tryToApplyRecipe`: `CRAFTING` first (`MechanicalCraftingInput` of the real stacks), then `MECHANICAL_CRAFTING`, each `assemble`d; `tick` uses `getCraftingRemainingItem`, merged left | Same: ordinary crafting gets the real stacks and keeps the result stack; mechanical recipe result is the file's stack; remainders keep their components and merge to the right of the result |
+| `tryInsert` inserts each cell whole and keeps its remainder count; `eject` drops each cell's stack | Same: per-cell container/belt/depot output with exact leftovers; ejection and breaking spawn each exact stack |
+
+Parity limits:
+
+- A blocked output is retried every tick as before (Create retries on `lazyTick` unless it targets a
+  belt); each retry rebuilds a component cell's stack from its saved NBT. Idle crafters do no NBT work.
+- Clients still draw each cell's item id only (`Crafter.G`/`B`/`I`), not enchantment glint or a name.
+  Client click prediction compares the slot by id, so a wrench with other components is predicted to
+  take a slot's wrench that the server keeps.
+- A cell whose item the game no longer has (its mod removed) can't be made into a stack: it waits in
+  the grid, or is logged when ejected, rather than drop.
+- A broken crafter's own grid drops at its block centre, as before, not 0.75 in front as Java's
+  `eject` does; a chain that loops drops only the broken crafter's grid (Java drops nothing).
+  Crafters carried by a contraption keep their chain, as they do not break in place.
+- Unit tests do not cover belt or depot output of a component stack, a redstone-powered start
+  through `crafter_check`, or crafting remainders (the fake game has none); belt/depot output was
+  exercised in game, see below.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1117 tests; 4 doc tests passed, 2 ignored) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 test --locked` | Pass (1775 + 1; 3 new crafter tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass (173 + 1) |
+| `tools/create-data/` | `fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked` | Pass (76) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+New tests:
+- Engine `crafter::tests`: `a_pattern_is_cut_to_its_symbols` (blank rows/columns trimmed, shorter
+  rows padded, empty/unknown symbol errors); `a_crafted_grid_is_the_result_then_its_remainders_to_its_right`
+  (result then remainders, stack identity ignores count but not data); and
+  `a_chain_follows_targets_and_preceding_crafters` (target/preceding walk, test/all cases, a
+  different facing and a loop).
+- Engine `world.rs`: `a_broken_crafter_with_work_has_its_column_saved` (removal marks the column
+  unsaved, drops its grid and leaves an empty idle crafter when replaced) and
+  `a_broken_crafter_throws_out_its_whole_chain` (middle break ejects the chain, leaves a nearby
+  other chain alone and saves the columns).
+- `grid_stacks::tests` (4): plain stack round trip; named/damaged stack with custom data comes back
+  whole and saves/reads via `{x, y, id, item}`; old id-only cell reads as one plain item; and
+  `a_stack_whose_components_cant_be_written_is_no_cell` (70,000-byte name and 600-deep data:
+  `cell_of`/saved cell return `None`, not a plain item).
+- `carried::tests::a_carried_grid_keeps_each_stack_and_an_old_one_reads_as_plain_items`: carried grid
+  keeps data, old id-only grid reads plain.
+- `persist::tests`: `a_crafters_work_reads_back_and_an_old_save_has_none` (`GroupedItems`/`Phase`/
+  `CountDown` round trip, idle/empty writes nothing, old save has none, unknown phase reads idle)
+  and `a_crafter_saves_its_countdown_as_it_runs` (live `CountDown` written at save, reload resumes
+  the phase at that count, idle record gets none).
+- Glue/TestServer `crafter::tests` (10): the earlier six (whole hand/handler insertion, retrieval
+  only with same components, file result components, blocked output across a save, whole cell
+  drops, no-recipe ejection whole); `a_stack_whose_components_cant_be_written_stays_out` (refused
+  by handler and start, kept in the slot); `an_idle_crafter_handed_a_grid_works_on_at_once` (target
+  added to `crafting`, ticks and ejects without reload); `a_blocked_crafter_is_saved_again_only_when_it_changes`
+  (one mark on Crafting → Inserting, none on blocked retries, mark when a cell goes); and
+  `a_chain_broken_while_handing_over_crafts_again_once_mended` (three powered crafters, middle
+  broken in hand-over drops the chain grids, replaced and refed it crafts again).
+
+In game on Dev `814d486` with the `belt-casing` probe rebuilt against this branch (the build was
+made before the final rebases onto #1123, #1118 and #1094, which changed block sounds/data,
+synced-key notifications and machine sound playback only; the #1075 grid logic is unchanged and
+all checks above were rerun after the rebase; probe-only mechanical recipe `casingprobe:mechanical_crafting/component_crafter`: pattern `S`/`S` on
+`minecraft:stone` → `minecraft:stick` with custom name `Made` and custom data `{marker: 42}`; the
+probe also registers casings):
+
+Single player, two vertical mechanical crafters facing south pointing up, driven by a cogwheel,
+shaft and creative motor:
+
+- Hand-inserted `minecraft:oak_planks[minecraft:custom_name="Plank A"/"Plank B"]` (component stacks
+  the old code refused) crafted the vanilla stick recipe into 4 `minecraft:stick`; both
+  component planks left the hands and no duplicate remained.
+- Hand-inserted named/custom-data stone (`StoneA`/`StoneB` with `{frag:1}`/`{frag:2}`) into the two
+  crafters with a stone barrel above: the component recipe produced a `minecraft:stick` with
+  `custom_name: "Made"`, `custom_data: {marker: 42}` in the barrel; crafters ended empty.
+- Same component recipe output went to a `create:depot` above the top crafter: `data get block`
+  showed `stick` with `custom_name: "Made"`, `custom_data: {marker: 42}`.
+- Same output went on to a running 3-segment belt above the top crafter; breaking the belt dropped
+  one `minecraft:stick` with `"Made"`/`{marker:42}` (no component loss).
+- Two hoppers feeding named/custom-data stones into the two crafters (automation) produced the exact
+  component stick in the barrel above; hoppers and crafters ended empty.
+- Failed match: a damaged (7) named enchanted (`sharpness 3`) diamond sword and a dyed (3949738)
+  named leather chestplate inserted by hand were ejected as exactly those two component stacks, with
+  crafters empty and no duplicates.
+- Broken mid-craft: two named/custom-data stones inserted, then both crafters destroyed while in
+  `EXPORTING`; the two item entities were exactly `StoneA {frag:1}` and `StoneB {frag:2}`.
+- Blocked output across restart: a barrel full of 27 × 64 dirt stacks held the component result in
+  the top crafter (`Phase: "INSERTING"`, `GroupedItems.Grid` cell item with `"Made"`/`{marker:42}`);
+  after save/quit/reopen the same `Phase`, `CountDown` and `GroupedItems` were read back; after
+  emptying the barrel the exact component stick went into it and the crafter returned idle.
+- Dedicated server built for `814d486` with the same probe, a joined client (`CrafterDS`), same
+  two-crafter rig: the client inserted two stones by hand; the server's barrel then held
+  `minecraft:stick` with `custom_name: "Made"` and `custom_data: {marker: 42}` in slot 0, crafters
+  idle/empty and the client's screenshot showed the working crafter rig.
+
+Review pass on the final head (probe rebuilt against this branch; the build was made before the
+final rebases onto #1122 and #1130, which changed deployers and cloned block-entity sync only, and
+all checks above were rerun after those rebases; fresh single-player creative world, horizontal
+three-crafter chains along x facing south pointing right, driven by a cogwheel, shaft and creative
+motor, fed by hoppers):
+
+- Saved work after a break: four three-crafter wheat chains were fed by hoppers until every last
+  crafter showed `Phase: "CRAFTING"`; about 1 s into that phase the last crafter of each was set to
+  air (`setblock ... air`, dropping its grid), giving exactly 4 `minecraft:bread` item entities.
+  Each last crafter was set back `create:mechanical_crafter[facing=south,pointing=right]`; after
+  save/quit/reopen the world still held exactly the same 4 bread entities and every replaced crafter
+  had no `Phase` or `GroupedItems` (idle/empty), with no extra bread.
+- Chain broken while handing over: a hopper-fed three-crafter wheat chain was watched until the
+  first crafter showed `Phase: "EXPORTING"` while the other two were `ACCEPTING`; the middle crafter
+  was set to air. Exactly 3 `minecraft:wheat` entities dropped, the first and third showed
+  `Crafter.P: 0` and no `GroupedItems`, and the middle was set back. After save/quit/reopen all
+  three showed no `Phase`/`GroupedItems`; feeding all three hoppers again crafted one
+  `minecraft:bread` entity and all three ended idle/empty.
+
+Not tried in game: an old world with a crafter saved mid-craft by main (main saved no mid-craft grid;
+unit tests cover old id-only grids and old crafter saves with no work), crafting remainders with
+components (the recipe used has none; unit tests with the fake host have none either), a
+redstone-powered start, or `./run.sh fuzz check` against the server. Client drawing of component
+stacks (glint/name) is not in this fix (limits above).
+
+## A block put over its like by `/clone` shows its own contents (branch `fix/clone-shown`, #1125), in game on Dev `814d486`
+
+`/clone` over the same block state replaces the block entity, and the game sends clients nothing. `told::loaded` sends it, but only
+kinetic blocks, addon parts and addon links called it. It is now in one part that `entity_data::attach` gives every block
+entity type of Create's. It also sends one that comes where clients were sent one with nothing to tell: a used crate, placard,
+hatch, cloth or shop cloned over an idle one showed as empty.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, `clippy --all-targets --locked -- -D warnings`, `cargo +1.99.1 test --locked` | Pass, 1100 + 4 tests (1 new, over eight block entity types; it fails without the part) |
+| `create/src/engine` | fmt, clippy, tests | Pass, 1770 + 1 tests |
+| `tools/create-data/`, `tools/create-fuzz/rust/` | tests; fmt, clippy and tests | Pass, 76; 173 + 1 tests |
+
+Played on main 39d42b70 and on the branch, in single player and on a dedicated server with a joined client, with log lines added in
+a build of its own: client and server data compared, and each block looked at in pictures. The outcome is the same in both modes:
+
+| Creative crate, placard, hatch, table cloth, shop, toolbox with its lid open | Main | Branch |
+|---|---|---|
+| Idle ones over used ones by `/clone`, and by `/clone … replace move` | all 6 show the old contents | all 6 show none, lid shut |
+| The same by a structure (`/place template`) | right | right |
+| Used ones over idle ones by `/clone` | 5 show nothing | all show theirs (a lid is shut, as nobody looks in) |
+| 17 kinds of block, each used, then `/clone` of each idle kind over it in one tick | 6 of 289 differ | 0 differ |
+
+An addon's part and link (single player only): 0 differ. Joining beside 10,240 of the five kinds, half of them used, and twice
+leaving and coming back, two rounds each: 2.81 MB of chunks on join and 2.89 MB on each return in both builds, no block entity
+update, and nothing sent anew.
+
+Not measured: placing by hand where clients were sent another block entity before, which now always sends it once more.
+Copycats and the schematicannon were only compared as data.
+
 ## Deployers with Create's items, doors and punches (branch `fix/deployer-uses`, #1084, #904), in game on Dev `814d486`
 
 Cause: the items and blocks looked the user up with `ServerHost::player`, which knows real players only; a deployer acts
@@ -234,7 +594,6 @@ test data, not a fault: a creative motor's sign follows its facing.
 vertical funnel, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up, and the glue test for a
 vertical funnel's data, were each run against the old rule too, and fail there.
 
-
 ## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
 
 A client merges each update tag into its copy, so a key taken away has to be told once as `absent()`. Every kinetic block was
@@ -249,9 +608,7 @@ it holds. `create::api::kinetics::synced_keys` for addons is as it was.
 
 `/clone` over a block of the same kind replaces the block entity without a block change or an update tag, so clients kept
 showing the one that was there (lava in an empty basin); this was so on main too. A kinetic block, an addon's part or an
-addon's link that loads where clients were told something is now told anew. Creative crates, placards, hatches, table cloths and
-shops, and toolbox lids are not yet: after `/clone` of an idle one over a used one of the same kind, clients go on showing the
-used one's item, filter, goods or open lid, as on main.
+addon's link that loads where clients were told something is now told anew. The other block entities are since #1125 (above).
 
 Joined client against main f4dee8bd, both at the same time on a busy machine, game folders swapped every round, 15 s windows.
 The ratio is the mean of the pairs, with their range:

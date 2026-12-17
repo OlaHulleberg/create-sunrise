@@ -3,8 +3,8 @@
 //! or creative heat (`BlazeBurnerBlockEntity.write`), a basin's tanks, a saw's inventory, a
 //! crafter's slot cover and its joined inputs (`ConnectedInput`, turned with the structure as
 //! `MechanicalCrafterBlockEntity.transform` turns them), and its phase, countdown and the grid
-//! it holds mid-craft (`Phase`, `CountDown`, `GroupedItems`: they ride and go back rather than
-//! drop). The keys are this module's.
+//! it holds mid-craft (`Phase`, `CountDown`, `GroupedItems`, each cell's whole stack: they ride
+//! and go back rather than drop). The keys are this module's.
 
 use super::persist::{CREATIVE_BURNER, basin_amount, burner_from, slot_count};
 use crate::glue::server::ServerLevel;
@@ -95,14 +95,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                             CRAFTING.into(),
                             Tag::IntArray(vec![c.phase as i32, c.count_down]),
                         );
-                        let grid = c.grid.iter().map(|((x, y), item)| {
-                            Tag::Compound(Compound::from([
-                                ("x".into(), Tag::Int(*x)),
-                                ("y".into(), Tag::Int(*y)),
-                                ("id".into(), Tag::String(item.as_str().into())),
-                            ]))
-                        });
-                        out.insert(GRID.into(), Tag::List(grid.collect()));
+                        out.insert(GRID.into(), super::grid_stacks::grid_tag(&c.grid));
                     }
                 }
             }
@@ -148,21 +141,8 @@ fn crafter_from(v: &[i32], data: &Compound) -> Option<crafter::Crafter> {
     ]
     .get(usize::try_from(*v.first()?).ok()?)
     .copied()?;
-    let grid = match data.get(&GRID.into()) {
-        Some(Tag::List(l)) => l
-            .iter()
-            .filter_map(|t| {
-                let Tag::Compound(c) = t else { return None };
-                let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::String(id))) =
-                    (c.get(&"x".into()), c.get(&"y".into()), c.get(&"id".into()))
-                else {
-                    return None;
-                };
-                Some(((*x, *y), id.to_string_lossy()))
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    // Each cell's whole stack; a grid saved before stacks were kept, one plain item each.
+    let grid = super::grid_stacks::grid_from_tag(data.get(&GRID.into()));
     Some(crafter::Crafter {
         phase,
         count_down: v.get(1).copied().unwrap_or(0).max(0),
@@ -339,5 +319,45 @@ mod tests {
         land_crafter(&mut d, idle, crafter::Crafter::default());
         assert_eq!(d.crafting, vec![pos]);
         assert!(d.crafters.contains_key(&idle));
+    }
+
+    #[test]
+    fn a_carried_grid_keeps_each_stack_and_an_old_one_reads_as_plain_items() {
+        let rest = Compound::from([
+            ("id".into(), Tag::String("minecraft:diamond_sword".into())),
+            (
+                "components".into(),
+                Tag::Compound(Compound::from([(
+                    "minecraft:custom_name".into(),
+                    Tag::String("Tank".into()),
+                )])),
+            ),
+        ]);
+        let named = crafter::Stack {
+            id: "minecraft:diamond_sword".into(),
+            count: 1,
+            data: Some(Tag::Compound(rest).to_network_bytes().unwrap()),
+        };
+        let grid = vec![
+            ((0, 0), named.clone()),
+            ((1, 0), crafter::Stack::plain("minecraft:stick", 1)),
+        ];
+        let data = Compound::from([(GRID.into(), super::super::grid_stacks::grid_tag(&grid))]);
+        let c = crafter_from(&[2, 5], &data).unwrap();
+        assert_eq!(c.grid, grid);
+        // Saved before stacks were kept: x, y and an id each.
+        let old = Compound::from([(
+            GRID.into(),
+            Tag::List(vec![Tag::Compound(Compound::from([
+                ("x".into(), Tag::Int(0)),
+                ("y".into(), Tag::Int(1)),
+                ("id".into(), Tag::String("minecraft:stick".into())),
+            ]))]),
+        )]);
+        let c = crafter_from(&[2, 5], &old).unwrap();
+        assert_eq!(
+            c.grid,
+            vec![((0, 1), crafter::Stack::plain("minecraft:stick", 1))]
+        );
     }
 }

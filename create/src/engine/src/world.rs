@@ -17,7 +17,7 @@ fn entity_view(block: Block) -> Option<View> {
 /// whose `onRemove` keeps it for its own kind (`ValveHandleBlock`, `NixieTubeBlock` and
 /// `ToolboxBlock` for another colour; `FunnelBlock` and `BeltFunnelBlock` for the other form of
 /// the same material, `isOfSameType`).
-fn keeps_block_entity(old: Block, new: Block) -> bool {
+pub fn keeps_block_entity(old: Block, new: Block) -> bool {
     use crate::dye::{is_nixie_tube, is_toolbox, is_valve_handle};
     let funnel = |b| match b {
         Block::AndesiteFunnel | Block::AndesiteBeltFunnel => Some(false),
@@ -262,6 +262,14 @@ pub struct Dimension {
     /// Segments to replace because their neighbour broke, and items a broken belt drops (with
     /// the controller and segment they were on, the belt's length and the speed it turned at).
     pub belt_breaks: Vec<[i32; 3]>,
+    /// Segments a copy put in place of another's since the last breaks (`/clone`): the belts those
+    /// were in don't break them.
+    belt_copied: HashSet<[i32; 3]>,
+    /// Controllers of the belts those segments broke, whose items are to drop.
+    belt_copied_over: HashSet<[i32; 3]>,
+    /// Positions a write that suppresses drops cleared since the last tick, as `/clone move` does
+    /// its source, and whether a belt's items were still kept there.
+    moved_away: HashMap<[i32; 3], bool>,
     pub belt_drops: Vec<([i32; 3], crate::belt::Segment, i32, crate::belt::Item, f32)>,
     /// Inventories kept until their belts' chains are whole.
     belt_saved: HashMap<[i32; 3], StagedBelt>,
@@ -401,7 +409,9 @@ pub struct Dimension {
     pub crafters: HashMap<[i32; 3], crate::crafter::Crafter>,
     pub crafting: Vec<[i32; 3]>,
     pub crafter_checks: Vec<[i32; 3]>,
-    pub crafter_drops: Vec<([i32; 3], String)>,
+    pub crafter_drops: Vec<([i32; 3], crate::crafter::Stack)>,
+    /// Crafters a broken crafter's chain threw out and left idle, for their clients to be told.
+    pub crafter_ejected: Vec<[i32; 3]>,
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
@@ -1488,6 +1498,11 @@ pub struct CreateWorld {
     /// Track, stations and signals of every level, the graph built from them, and the trains on
     /// it (`GlobalRailwayManager`).
     pub railway: crate::trains::Railway,
+    /// Block entities that data copied from others came to since the last tick, with where those
+    /// stood ([`Self::copy_came`]).
+    copies: HashMap<(usize, [i32; 3]), [i32; 3]>,
+    /// Those that were copied elsewhere since, whether or not a copy is left.
+    copied: HashSet<[i32; 3]>,
 }
 
 /// `minecraft:overworld` 0, `minecraft:the_nether` 1, `minecraft:the_end` 2.
@@ -1506,6 +1521,8 @@ impl CreateWorld {
             table,
             dims: (0..3).map(|_| Dimension::default()).collect(),
             railway: Default::default(),
+            copies: HashMap::new(),
+            copied: HashSet::new(),
         }
     }
 
@@ -1557,6 +1574,11 @@ impl CreateWorld {
     /// speed, source or network (`KineticBlockEntity.read` with `wasMoved`).
     pub fn take_moved(&mut self, dim: usize, pos: [i32; 3]) -> bool {
         self.dims[dim].moved.remove(&pos)
+    }
+
+    /// Whether the block entity at `pos` was placed and has not loaded since ([`Self::take_moved`]).
+    pub fn was_moved(&self, dim: usize, pos: [i32; 3]) -> bool {
+        self.dims[dim].moved.contains(&pos)
     }
 
     /// `SmartBlockEntity.setRemoved` of the breaker at `pos`: `invalidate` clears the cracks it
@@ -2302,8 +2324,10 @@ impl CreateWorld {
         // A track that is gone takes its curves (`TrackBlockEntity.removeInboundConnections`).
         let track = |s: u32| self.table.get(s).is_some_and(|(b, _)| b == Block::Track);
         if track(old) && !track(new) && self.dims[dim].track_curves.at.contains_key(&pos) {
-            self.dims[dim].track_curves.remove_at(pos);
-            self.dims[dim].unsaved.push((pos[0] >> 4, pos[2] >> 4));
+            let d = &mut self.dims[dim];
+            for p in d.track_curves.remove_at(pos).into_iter().chain([pos]) {
+                d.unsaved.push((p[0] >> 4, p[2] >> 4));
+            }
         }
         // A sliding door opened or closed (or was placed): Create's rules after the tick.
         if let Some((b, n)) = self.table.get(new)
@@ -2651,9 +2675,9 @@ impl CreateWorld {
         }
     }
 
-    /// `Clearable.tryClear` of the block entity at `pos`, as `/setblock`, `/fill` and `/clone move`
-    /// do before they replace its block: the drain's and the arm's stack
-    /// (`ItemDrainBlockEntity`, `ArmBlockEntity`), which nothing then drops.
+    /// `Clearable.tryClear` before `/setblock`, `/fill` and `/clone move` replace the block at
+    /// `pos`: what its block entity holds is gone, and doesn't drop. What else the change takes
+    /// down (a belt's items at its controller, a curve to another track) is not its own.
     pub fn clear_content(&mut self, dim: usize, pos: [i32; 3]) {
         let d = &mut self.dims[dim];
         if let Some(drain) = d.drains.get_mut(&pos) {
@@ -2662,6 +2686,112 @@ impl CreateWorld {
         if let Some(arm) = d.arms.arms.get_mut(&pos) {
             arm.held = None;
         }
+        if let Some(ejector) = d.ejectors.get_mut(&pos) {
+            ejector.flying.clear();
+        }
+        if !d.moved_away.contains_key(&pos) {
+            if let Some(belt) = d.belts.get_mut(&pos) {
+                belt.items = Default::default();
+            }
+            if let Some(staged) = d.belt_saved.get_mut(&pos) {
+                staged.items = Default::default();
+            }
+        }
+        if let Some(crafter) = d.crafters.get_mut(&pos) {
+            crafter.grid.clear();
+        }
+        d.depot_incoming.remove(&pos);
+        d.crafter_covers.remove(&pos);
+        d.chute_filters.remove(&pos);
+        d.observer_filters.remove(&pos);
+        d.tunnel_filters.retain(|(p, _), _| *p != pos);
+        d.detectors.clear_filter(pos);
+        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        let station = crate::network::Place { dim, pos };
+        self.railway.auto_schedules.remove(&station);
+    }
+
+    /// A copy takes the place of the belt segment at `pos`, if one is there. What a belt held goes
+    /// with its controller, also where the copy of another segment broke it first.
+    pub fn belt_copied_over(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        d.belt_breaks.retain(|p| *p != pos);
+        d.belt_copied.insert(pos);
+        if d.belt_copied_over.remove(&pos) {
+            d.belt_drops.retain(|(controller, ..)| *controller != pos);
+        } else if let Some(&controller) = d.belt_of.get(&pos) {
+            d.belt_copied_over.insert(controller);
+        }
+    }
+
+    /// The belts copied over since the last call have broken.
+    pub fn settle_belt_copies(&mut self, dim: usize) {
+        let d = &mut self.dims[dim];
+        d.belt_copied.clear();
+        d.belt_copied_over.clear();
+    }
+
+    /// A write that suppresses drops clears the block entity at `pos`: `/clone move` does, and then
+    /// a copy has what it held; `/fill … strict` and structures do, and then none has. What of it
+    /// drops, [`Self::settle_moves`] finds.
+    pub fn moved_away(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        let items = d.belts.contains_key(&pos) || d.belt_saved.contains_key(&pos);
+        *d.moved_away.entry(pos).or_default() |= items;
+    }
+
+    /// Data copied from the block entity at `source` came to the one at `pos`. A structure saved
+    /// here and loaded here again is no copy of what it replaced.
+    pub fn copy_came(&mut self, dim: usize, pos: [i32; 3], source: [i32; 3]) {
+        let replaced = pos == source && self.dims[dim].moved_away.contains_key(&pos);
+        if replaced && !self.copied.contains(&source) {
+            return;
+        }
+        self.copies.insert((dim, pos), source);
+        self.copied.insert(source);
+    }
+
+    /// The block at `pos` went, with the data copied to it.
+    pub fn copy_gone(&mut self, dim: usize, pos: [i32; 3]) {
+        self.copies.remove(&(dim, pos));
+    }
+
+    /// Takes back the drops of belts and curves that are in a copy now, however many commands moved
+    /// their parts since the last tick. Where the copy went again before its data was read, they
+    /// drop. Where none was made, what the cleared block entity held itself is gone.
+    pub fn settle_moves(&mut self) {
+        let copies = std::mem::take(&mut self.copies);
+        let copied = std::mem::take(&mut self.copied);
+        let mut sources: HashMap<[i32; 3], Vec<(usize, [i32; 3])>> = HashMap::new();
+        for (copy, source) in copies {
+            sources.entry(source).or_default().push(copy);
+        }
+        for dim in 0..self.dims.len() {
+            let away = std::mem::take(&mut self.dims[dim].moved_away);
+            if away.is_empty() {
+                continue;
+            }
+            self.dims[dim]
+                .belt_drops
+                .retain(|(controller, ..)| match away.get(controller) {
+                    Some(_) if sources.contains_key(controller) => false,
+                    Some(own) => !own || copied.contains(controller),
+                    None => true,
+                });
+            let mut curves = std::mem::take(&mut self.dims[dim].track_curves.dropped);
+            curves.retain(|c| {
+                let copies = sources.get(&c.from).filter(|_| away.contains_key(&c.from));
+                !copies.is_some_and(|all| all.iter().any(|at| self.curve_forms(*at, c)))
+            });
+            self.dims[dim].track_curves.dropped = curves;
+        }
+    }
+
+    /// `TrackBlockEntity.validateConnections`: the copy of curve `c` whose first end is at `pos`
+    /// holds if a track is where its other end goes.
+    fn curve_forms(&self, (dim, pos): (usize, [i32; 3]), c: &crate::track_curves::Saved) -> bool {
+        let other = std::array::from_fn(|i| pos[i].wrapping_add(c.to[i].wrapping_sub(c.from[i])));
+        self.block_at(dim, other) == Some(Block::Track)
     }
 
     /// What the block entity of the block at `pos` kept goes with it (`BlockEntity.setRemoved`,
@@ -2790,16 +2920,57 @@ impl CreateWorld {
         // `onRemove`: its slot cover drops.
         d.crafter_unpowered.remove(&pos);
         if d.crafter_covers.remove(&pos) {
-            d.crafter_drops
-                .push((pos, "create:crafter_slot_cover".to_owned()));
+            d.crafter_drops.push((
+                pos,
+                crate::crafter::Stack::plain("create:crafter_slot_cover", 1),
+            ));
             d.unsaved.push(column);
         }
         if let Some(c) = d.crafters.remove(&pos) {
             d.crafting.retain(|p| *p != pos);
-            // `ejectWholeGrid` when it breaks: what it held drops (its slot drops with its
-            // block entity).
+            // Its work was saved with its block: the column is saved again without it, so a
+            // crafter placed here later starts empty.
+            d.unsaved.push(column);
+            // `onRemove` → `ejectWholeGrid` when it breaks: every crafter of its chain throws out
+            // its grid and goes idle (`eject`), as it would at work, so none is left waiting on
+            // it. Its own grid drops here (its slot drops with its block entity). The chain is
+            // found as it stood, this crafter still in it.
+            let table = &self.table;
+            let at = |p: [i32; 3]| {
+                let info = if p == pos {
+                    table.get(old).map(|(_, i)| i)
+                } else {
+                    d.states
+                        .get(&p)
+                        .and_then(|s| table.get(*s))
+                        .filter(|(b, _)| *b == Block::MechanicalCrafter)
+                        .map(|(_, i)| i)
+                };
+                Some((info?.facing?, info?.pointing?))
+            };
+            // One moved away (`isMoving`) throws nothing out: the copies have the chain's grids.
+            let chain = if d.moved_away.contains_key(&pos) {
+                Vec::new()
+            } else {
+                crate::crafter::chain(pos, at, |_| true, true).unwrap_or_default()
+            };
             d.crafter_drops
-                .extend(c.grid.into_iter().map(|(_, item)| (pos, item)));
+                .extend(c.grid.into_iter().map(|(_, stack)| (pos, stack)));
+            for p in chain.into_iter().filter(|p| *p != pos) {
+                let Some(other) = d.crafters.get_mut(&p) else {
+                    continue;
+                };
+                if other.phase == crate::crafter::Phase::Idle && other.grid.is_empty() {
+                    continue;
+                }
+                other.phase = crate::crafter::Phase::Idle;
+                let grid = std::mem::take(&mut other.grid);
+                d.crafter_drops
+                    .extend(grid.into_iter().map(|(_, stack)| (p, stack)));
+                d.crafting.retain(|q| *q != p);
+                d.crafter_ejected.push(p);
+                d.unsaved.push((p[0] >> 4, p[2] >> 4));
+            }
         }
         if let Some(dp) = d.deployers.remove(&pos) {
             d.deployer_changes.push(pos);
@@ -4531,6 +4702,9 @@ impl CreateWorld {
                 continue;
             };
             if refused.as_ref().is_some_and(|r| r.contains(&next)) {
+                continue;
+            }
+            if d.belt_copied.contains(&next) {
                 continue;
             }
             if d.states
@@ -9176,6 +9350,228 @@ mod tests {
         // A portal end laid over it by the glue is not looked at.
         w.block_changed(0, [10, 0, 0], 10, 12);
         assert!(w.dims[0].portal_checks.is_empty());
+    }
+
+    /// A command's change of `pos` to air: `/setblock` and `/fill`, or `/clone move` (`moved`).
+    fn cleared(w: &mut CreateWorld, pos: [i32; 3], old: u32, moved: bool) {
+        if moved {
+            w.moved_away(0, pos);
+        }
+        w.clear_content(0, pos);
+        w.copy_gone(0, pos);
+        w.block_changed(0, pos, old, 0);
+    }
+
+    /// Commands of one tick, on a belt at z 0 to 2 or a curve's two ends at 0 and 1.
+    enum Command {
+        /// `/setblock`, or `/fill … strict`, which suppresses drops.
+        Air(&'static [usize], bool),
+        /// `/clone … move` of these parts by so far.
+        Move(&'static [usize], i32),
+        /// What was moved so far goes, with drops.
+        Break(&'static [usize], i32),
+        /// A structure's write, with data saved at the same place.
+        Structure(&'static [usize]),
+    }
+    use Command::*;
+
+    fn run(
+        w: &mut CreateWorld,
+        commands: &[Command],
+        at: &[[i32; 3]],
+        states: &[u32],
+        data: usize,
+    ) {
+        let there = |i: usize, by: i32| [at[i][0], at[i][1] + by, at[i][2]];
+        // A belt's copy is another belt, of no matter here.
+        let tracks = w.table.belt_segment(states[0]).is_none();
+        for command in commands {
+            match command {
+                Air(parts, strict) => {
+                    for &i in *parts {
+                        cleared(w, at[i], states[i], *strict);
+                    }
+                }
+                Move(parts, by) => {
+                    for &i in *parts {
+                        cleared(w, at[i], states[i], true);
+                    }
+                    for &i in *parts {
+                        if tracks {
+                            w.block_changed(0, there(i, *by), 0, states[i]);
+                        }
+                        if i < data {
+                            w.copy_came(0, there(i, *by), at[i]);
+                        }
+                    }
+                }
+                Break(parts, by) => {
+                    for &i in *parts {
+                        w.copy_gone(0, there(i, *by));
+                        if tracks {
+                            w.block_changed(0, there(i, *by), states[i], 0);
+                        }
+                    }
+                }
+                Structure(parts) => {
+                    for &i in *parts {
+                        cleared(w, at[i], states[i], true);
+                        if tracks {
+                            w.block_changed(0, at[i], 0, states[i]);
+                        }
+                        if i < data {
+                            w.copy_came(0, at[i], at[i]);
+                        }
+                    }
+                }
+            }
+        }
+        w.settle_moves();
+        assert!(w.copies.is_empty() && w.copied.is_empty() && w.dims[0].moved_away.is_empty());
+    }
+
+    #[test]
+    fn a_command_takes_a_belt_s_items_only_with_its_controller() {
+        let at = [0, 1, 2].map(|z| [0, 8, z]);
+        let parts = [BELT_START, BELT_MIDDLE, BELT_END];
+        let cases: &[(&[Command], usize)] = &[
+            (&[Air(&[1], false)], 1),
+            (&[Air(&[2], false)], 1),
+            (&[Air(&[1, 2], false)], 1),
+            (&[Air(&[0], false)], 0),
+            (&[Air(&[0, 1, 2], false)], 0),
+            (&[Air(&[2, 1, 0], true)], 1),
+            (&[Structure(&[2, 1, 0])], 1),
+            (&[Structure(&[0, 1, 2])], 0),
+            (&[Move(&[1], 3)], 1),
+            (&[Move(&[2, 1], 3)], 1),
+            (&[Move(&[0, 1], 3)], 0),
+            (&[Move(&[0, 1, 2], 3)], 0),
+            (&[Move(&[2, 1, 0], 3)], 0),
+            // Several in one tick.
+            (&[Air(&[1], false), Move(&[0], 3)], 0),
+            (&[Move(&[2], 3), Move(&[0, 1], 3)], 0),
+            (&[Move(&[0, 1], 3), Move(&[2], 3)], 0),
+            (&[Air(&[2], true), Air(&[0], true)], 1),
+            (&[Move(&[0, 1, 2], 3), Break(&[0, 1, 2], 3)], 1),
+            (&[Move(&[2, 1, 0], 3), Break(&[0, 1, 2], 3)], 1),
+        ];
+        for (n, (commands, dropped)) in cases.iter().enumerate() {
+            let mut w = belt_states_world();
+            for (pos, part) in at.iter().zip(parts) {
+                w.block_changed(0, *pos, 0, part);
+            }
+            transport_walk(&mut w);
+            let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+            w.dims[0]
+                .belts
+                .get_mut(&at[0])
+                .unwrap()
+                .items
+                .items
+                .push(item);
+            run(&mut w, commands, &at, &parts, 1);
+            let drops = &w.dims[0].belt_drops;
+            assert_eq!(drops.len(), *dropped, "case {n}");
+            assert!(drops.iter().all(|d| d.0 == at[0] && d.3.count == 3));
+        }
+    }
+
+    #[test]
+    fn a_belt_moved_there_and_back_in_one_tick_drops_nothing() {
+        let mut w = belt_states_world();
+        let [here, there] = [[0, 8, 0], [0, 11, 0]];
+        for (z, part) in (0..).zip([BELT_START, BELT_MIDDLE, BELT_END]) {
+            w.block_changed(0, [0, 8, z], 0, part);
+        }
+        transport_walk(&mut w);
+        let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+        w.dims[0]
+            .belts
+            .get_mut(&here)
+            .unwrap()
+            .items
+            .items
+            .push(item);
+        cleared(&mut w, [0, 8, 2], BELT_END, true);
+        cleared(&mut w, here, BELT_START, true);
+        w.copy_came(0, there, here);
+        w.copy_gone(0, there);
+        w.copy_came(0, here, here);
+        w.settle_moves();
+        assert!(w.dims[0].belt_drops.is_empty());
+    }
+
+    #[test]
+    fn a_belt_moved_to_the_same_place_of_another_level_drops_nothing() {
+        let mut w = belt_states_world();
+        let here = [0, 8, 0];
+        for (z, part) in (0..).zip([BELT_START, BELT_MIDDLE, BELT_END]) {
+            w.block_changed(0, [0, 8, z], 0, part);
+        }
+        transport_walk(&mut w);
+        let item = crate::belt::Item::new("minecraft:iron_ingot", 3, 0, false);
+        w.dims[0]
+            .belts
+            .get_mut(&here)
+            .unwrap()
+            .items
+            .items
+            .push(item);
+        cleared(&mut w, [0, 8, 2], BELT_END, true);
+        cleared(&mut w, here, BELT_START, true);
+        w.copy_came(1, here, here);
+        w.settle_moves();
+        assert!(w.dims[0].belt_drops.is_empty());
+    }
+
+    #[test]
+    fn a_command_drops_a_curve_unless_both_ends_move_alike() {
+        let at = [[0, 64, 0], [20, 64, 8]];
+        let cases: &[(&[Command], usize)] = &[
+            (&[Air(&[0], false)], 1),
+            (&[Air(&[1], false)], 1),
+            (&[Air(&[0, 1], false)], 1),
+            (&[Air(&[0, 1], true)], 1),
+            (&[Structure(&[0, 1])], 1),
+            (&[Move(&[0], 3)], 1),
+            (&[Move(&[1], 3)], 1),
+            (&[Move(&[0, 1], 3)], 0),
+            (&[Move(&[1, 0], 3)], 0),
+            // Several in one tick.
+            (&[Move(&[0], 3), Move(&[1], 3)], 0),
+            (&[Move(&[1], 3), Move(&[0], 3)], 0),
+            (&[Move(&[0], 3), Move(&[1], 4)], 1),
+            (&[Air(&[0], false), Move(&[1], 3)], 1),
+            (&[Move(&[0, 1], 3), Break(&[0, 1], 3)], 1),
+            (&[Move(&[0, 1], 3), Break(&[1], 3)], 1),
+            (&[Move(&[0, 1], 3), Break(&[0], 3)], 1),
+        ];
+        for (n, (commands, dropped)) in cases.iter().enumerate() {
+            let props = [("shape", "zo"), ("turn", "true")];
+            let table = StateTable::new(10, std::iter::once(("create:track", props.into_iter())));
+            let mut w = CreateWorld::new(table);
+            for pos in at {
+                w.block_changed(0, pos, 0, 10);
+            }
+            w.dims[0].track_curves.add(crate::track_curves::Saved {
+                from: at[0],
+                to: at[1],
+                starts: [[0.5, 64.0, 1.0], [20.0, 64.0, 8.5]],
+                axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
+                normals: [[0.0, 1.0, 0.0]; 2],
+                girder: false,
+            });
+            w.dims[0].unsaved.clear();
+            // Only its first end's data has it.
+            run(&mut w, commands, &at, &[10, 10], 1);
+            let d = &w.dims[0];
+            assert_eq!(d.track_curves.dropped.len(), *dropped, "case {n}");
+            for [x, _, z] in at {
+                let column = (x >> 4, z >> 4);
+                assert!(d.unsaved.contains(&column), "case {n}: both ends change");
+            }
+        }
     }
 
     #[test]
@@ -17880,6 +18276,28 @@ mod tests {
     }
 
     #[test]
+    fn an_ejector_taken_away_without_side_effects_drops_nothing() {
+        let pos = [1, 8, 1];
+        let mut w = replace_world();
+        w.block_changed(0, pos, 0, REPLACE_EJECTOR);
+        let flying = crate::ejector::Flying {
+            id: 0,
+            time: 2,
+            item: "minecraft:gold_ingot".to_string(),
+            count: 3,
+        };
+        let ejector = w.dims[0].ejectors.get_mut(&pos).unwrap();
+        ejector.flying.push(flying);
+        let earlier = (pos, "minecraft:stick".to_string(), 1);
+        w.dims[0].depot_drops.push(earlier.clone());
+        w.clear_content(0, pos);
+        w.block_changed(0, pos, REPLACE_EJECTOR, 0);
+        assert!(!w.dims[0].ejectors.contains_key(&pos));
+        assert!(w.dims[0].ejector_drops.is_empty());
+        assert_eq!(w.dims[0].depot_drops, [earlier], "another's stays");
+    }
+
+    #[test]
     fn an_ejector_replaced_by_another_block_of_create_s_drops_its_stacks_in_flight() {
         let pos = [1, 8, 1];
         let mut drops = Vec::new();
@@ -18051,5 +18469,144 @@ mod tests {
         w.block_changed(0, pos, 10, 0);
         assert_eq!(w.take_unsaved(0), [(1, 0)]);
         assert!(w.column_backtanks(0, 1, 0).is_empty());
+    }
+
+    /// A crafter's work is saved with its block, so one that goes has its column written without
+    /// it: a crafter placed there later would otherwise load its grid again.
+    #[test]
+    fn a_broken_crafter_with_work_has_its_column_saved() {
+        let names = [(
+            "create:mechanical_crafter",
+            vec![("facing", "south"), ("pointing", "up")],
+        )];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let pos = [17, 8, 1];
+        w.block_changed(0, pos, 0, 10);
+        {
+            let c = w.dims[0].crafters.get_mut(&pos).unwrap();
+            c.phase = crate::crafter::Phase::Inserting;
+            c.grid = vec![((0, 0), crate::crafter::Stack::plain("minecraft:bread", 1))];
+        }
+        w.dims[0].crafting.push(pos);
+        w.take_unsaved(0);
+        w.block_changed(0, pos, 10, 0);
+        assert_eq!(w.take_unsaved(0), [(1, 0)]);
+        assert_eq!(
+            w.dims[0].crafter_drops,
+            [(pos, crate::crafter::Stack::plain("minecraft:bread", 1))]
+        );
+        assert!(w.dims[0].crafting.is_empty());
+        // One placed there again starts idle and empty.
+        w.block_changed(0, pos, 0, 10);
+        assert_eq!(w.dims[0].crafters[&pos], crate::crafter::Crafter::default());
+    }
+
+    /// `/clone move` takes a working chain away crafter by crafter: its copies have the grids, so
+    /// none is thrown out. `/setblock` of one throws out the others' as they break.
+    #[test]
+    fn a_chain_moved_away_throws_out_nothing() {
+        use crate::crafter::{Phase, Stack};
+        let names = [(
+            "create:mechanical_crafter",
+            vec![("facing", "south"), ("pointing", "right")],
+        )];
+        for (moved, thrown) in [(true, 0), (false, 2)] {
+            let mut w = CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ));
+            let chain = [[0, 64, 0], [1, 64, 0], [2, 64, 0]];
+            for p in chain {
+                w.block_changed(0, p, 0, 10);
+            }
+            for p in chain {
+                let c = w.dims[0].crafters.get_mut(&p).unwrap();
+                c.phase = Phase::Accepting;
+                c.grid = vec![((0, 0), Stack::plain("minecraft:wheat", 1))];
+            }
+            for p in chain {
+                cleared(&mut w, p, 10, moved);
+            }
+            w.settle_moves();
+            assert!(w.dims[0].crafters.is_empty());
+            assert_eq!(w.dims[0].crafter_drops.len(), thrown, "moved: {moved}");
+        }
+    }
+
+    /// `onRemove` → `ejectWholeGrid`: breaking the middle of three crafters while the first has
+    /// handed its grid over throws out the whole chain, so none is left waiting on the one that
+    /// went; a crafter beside them in no chain of theirs works on.
+    #[test]
+    fn a_broken_crafter_throws_out_its_whole_chain() {
+        use crate::crafter::{Phase, Stack};
+        // Facing south, pointing right is east; pointing up, up.
+        let names = [
+            (
+                "create:mechanical_crafter",
+                vec![("facing", "south"), ("pointing", "right")],
+            ),
+            (
+                "create:mechanical_crafter",
+                vec![("facing", "south"), ("pointing", "up")],
+            ),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        // A → B → C across a column border; U above A, pointing away, in a chain of its own.
+        let (a, b, c, u) = ([15, 64, 0], [16, 64, 0], [17, 64, 0], [15, 65, 0]);
+        for p in [a, b, c] {
+            w.block_changed(0, p, 0, 10);
+        }
+        w.block_changed(0, u, 0, 11);
+        let wheat = |n| Stack::plain("minecraft:wheat", n);
+        let set = |w: &mut CreateWorld, p, phase, grid: Vec<crate::crafter::Cell>| {
+            let x = w.dims[0].crafters.get_mut(&p).unwrap();
+            x.phase = phase;
+            x.grid = grid;
+        };
+        // A handed its grid to B and waits, off the working list; B assembles; C waits for B.
+        set(&mut w, a, Phase::Waiting, Vec::new());
+        set(
+            &mut w,
+            b,
+            Phase::Assembling,
+            vec![((0, 0), wheat(1)), ((-1, 0), wheat(1))],
+        );
+        set(&mut w, c, Phase::Accepting, vec![((0, 0), wheat(1))]);
+        set(&mut w, u, Phase::Assembling, vec![((0, 0), wheat(2))]);
+        w.dims[0].crafting = vec![b, c, u];
+        w.dims[0].crafter_drops.clear();
+        w.take_unsaved(0);
+        w.block_changed(0, b, 10, 0);
+        let d = &w.dims[0];
+        assert!(!d.crafters.contains_key(&b));
+        for p in [a, c] {
+            assert_eq!(d.crafters[&p].phase, Phase::Idle, "{p:?}");
+            assert!(d.crafters[&p].grid.is_empty(), "{p:?}");
+        }
+        assert_eq!(d.crafters[&u].phase, Phase::Assembling);
+        assert_eq!(d.crafters[&u].grid, [((0, 0), wheat(2))]);
+        assert_eq!(d.crafting, [u]);
+        let mut drops = d.crafter_drops.clone();
+        drops.sort_by_key(|(p, _)| *p);
+        assert_eq!(drops, [(b, wheat(1)), (b, wheat(1)), (c, wheat(1))]);
+        let mut ejected = d.crafter_ejected.clone();
+        ejected.sort();
+        assert_eq!(ejected, [a, c]);
+        let mut unsaved = w.take_unsaved(0);
+        unsaved.sort();
+        unsaved.dedup();
+        assert_eq!(unsaved, [(0, 0), (1, 0)]);
+        // Put back, the chain has nothing of the old round: each crafter is idle and empty.
+        w.block_changed(0, b, 0, 10);
+        for p in [a, b, c] {
+            assert_eq!(w.dims[0].crafters[&p].phase, Phase::Idle, "{p:?}");
+            assert!(w.dims[0].crafters[&p].grid.is_empty(), "{p:?}");
+        }
     }
 }

@@ -1044,8 +1044,27 @@ impl Subsystem for Stock {
         &SAVED_KEYS
     }
 
-    fn copied(&self, block: create_engine::Block, _was: &Compound, _now: &Compound) -> bool {
-        ours(block)
+    /// The age of a gauge's promises.
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        if block != Block::FactoryGauge {
+            return;
+        }
+        let Some(Tag::List(panels)) = fields.get_mut(&SAVED[3].1.into()) else {
+            return;
+        };
+        for panel in panels {
+            if let Tag::Compound(c) = panel
+                && let Some(Tag::List(promises)) = c.get_mut(&"Promises".into())
+            {
+                for promise in promises {
+                    if let Tag::Compound(c) = promise
+                        && let Some(Tag::IntArray(v)) = c.get_mut(&"Count".into())
+                    {
+                        v.truncate(1);
+                    }
+                }
+            }
+        }
     }
 
     /// Every block's data as it stands, before the first one taken lets go of the others.

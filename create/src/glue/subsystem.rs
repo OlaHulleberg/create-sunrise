@@ -215,6 +215,18 @@ pub trait Subsystem: Sync {
     ) {
     }
 
+    /// As [`load_entity`](Self::load_entity), for one placed since: the data may be another's, of
+    /// the same place in another level too.
+    fn load_placed(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        self.load_entity(lv, pos, block, tag);
+    }
+
     /// `SmartBlockEntity.write` as the block entity's data is saved (`saveAdditional`): the
     /// fields of `block` at `pos` in level `dim` that count down without a change of their own
     /// (a cooldown, a timer) are written over `fields` from the live state at game time `now`,
@@ -235,12 +247,14 @@ pub trait Subsystem: Sync {
         &[]
     }
 
-    /// Whether what `block` saves, `now` and no longer `was`, is also kept in the game's own data of
-    /// its block entity, which is all `/clone` copies (it asks no `saveAdditional`). Clients aren't
-    /// sent it: what they show goes through [`synced_keys`](Self::synced_keys).
-    fn copied(&self, _block: create_engine::Block, _was: &Compound, _now: &Compound) -> bool {
-        false
-    }
+    /// Leaves in `fields`, saved by a `block`, what a copy of it elsewhere has: not what belongs
+    /// to the place it was at or to what it was running there (`KineticBlockEntity.read` with
+    /// `wasMoved`).
+    fn copied(&self, _block: create_engine::Block, _fields: &mut Compound) {}
+
+    /// Takes out of `fields`, saved by a `block`, how far along it is, which changes every tick as
+    /// it works: where nothing else changed, what copies of it have isn't written again.
+    fn steady(&self, _block: create_engine::Block, _fields: &mut Compound) {}
 
     /// A moving structure is about to take the blocks at `positions` away, each then through
     /// [`carry_out`](Self::carry_out): what this subsystem keeps for one may depend on which of

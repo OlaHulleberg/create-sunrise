@@ -515,6 +515,12 @@ impl Subsystem for Equipment {
         with_world(|w| w.load_backtanks(dim, std::iter::once((pos, b))));
     }
 
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        if is_backtank(block) {
+            super::entity_data::strip(fields, &[TIMER]);
+        }
+    }
+
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         if is_backtank(block) {
             &[AIR, TIMER, CAPACITY_KEY]

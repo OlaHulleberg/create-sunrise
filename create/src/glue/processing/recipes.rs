@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, RwLock};
 
 /// Create's recipe books, by the machine that runs them.
+#[derive(Default)]
 pub struct Recipes {
     pub milling: Book,
     pub pressing: Book,
@@ -48,7 +49,7 @@ pub struct Recipes {
     /// `create:sequenced_assembly`: steps the machines ask for first.
     pub sequenced: Vec<sequenced::Assembly>,
     /// `create:mechanical_crafting`, shaped.
-    pub mechanical_crafting: Vec<create_engine::crafter::Shaped>,
+    pub mechanical_crafting: Vec<MechanicalRecipe>,
     /// `create:sandpaper_polishing` (sand paper in a player's hands).
     pub polishing: Book,
 }
@@ -63,6 +64,13 @@ impl Recipes {
             blasting: &self.blasting,
         }
     }
+}
+
+/// A `create:mechanical_crafting` recipe: its shape as the engine matches it, and its result
+/// as the file gives it (`getResultItem`), components and all.
+pub struct MechanicalRecipe {
+    pub shape: create_engine::crafter::Shaped,
+    pub result: ItemStack,
 }
 
 /// Create's recipe serializers (`AllRecipeTypes`), each declaring a recipe type of the same id:
@@ -986,7 +994,8 @@ fn read_sequenced(host: &dyn ReloadContext) -> Vec<sequenced::Assembly> {
 }
 
 /// `create:mechanical_crafting`: a pattern of up to any size, its key, `accept_mirrored`.
-fn read_mechanical_crafting(host: &dyn ReloadContext) -> Vec<create_engine::crafter::Shaped> {
+/// Its result is kept as a full game stack, components and all.
+fn read_mechanical_crafting(host: &dyn ReloadContext) -> Vec<MechanicalRecipe> {
     host.recipes_of_type("create:mechanical_crafting")
         .iter()
         .filter_map(|r| {
@@ -996,28 +1005,15 @@ fn read_mechanical_crafting(host: &dyn ReloadContext) -> Vec<create_engine::craf
                 .iter()
                 .filter_map(|l| l.as_str())
                 .collect();
-            let height = pattern.len();
-            let width = pattern.iter().map(|l| l.chars().count()).max()?;
-            let mut cells = Vec::with_capacity(width * height);
-            for line in &pattern {
-                let chars: Vec<char> = line.chars().collect();
-                for c in 0..width {
-                    let ch = chars.get(c).copied().unwrap_or(' ');
-                    cells.push(if ch == ' ' {
-                        None
-                    } else {
-                        Some(ingredient(host, &json["key"][ch.to_string()])?)
-                    });
-                }
-            }
             let out = result(host, &json["result"])?;
-            Some(create_engine::crafter::Shaped {
-                width,
-                height,
-                cells,
-                mirrored: json["accept_mirrored"].as_bool().unwrap_or(true),
-                result: (item_name(host, out.item()), out.count().min(64) as u8),
-            })
+            let shape = create_engine::crafter::Shaped::parse(
+                &pattern,
+                |c| ingredient(host, &json["key"][c.to_string()]),
+                json["accept_mirrored"].as_bool().unwrap_or(true),
+                (item_name(host, out.item()), out.count().min(64) as u8),
+            )
+            .ok()?;
+            Some(MechanicalRecipe { shape, result: out })
         })
         .collect()
 }
@@ -1030,17 +1026,25 @@ pub fn craft(lv: &ServerLevel<'_>, grid: &[Option<String>], size: usize) -> Opti
         .iter()
         .map(|c| c.as_ref().and_then(|i| super::stacks::stack(host, i, 1)))
         .collect();
+    let made = craft_stacks(lv, slots, size)?;
+    Some((super::stacks::id(host, &made), made.count().min(64) as u8))
+}
+
+/// [`craft`] on the grid's own stacks (`CraftingInput` of the real items, components and all):
+/// the stack the recipe assembles, whole.
+pub fn craft_stacks(
+    lv: &ServerLevel<'_>,
+    slots: Vec<Option<ItemStack>>,
+    size: usize,
+) -> Option<ItemStack> {
     let input = RecipeInput::Crafting {
         width: size as u32,
         height: size as u32,
         slots,
     };
     let kind = Identifier::parse("minecraft:crafting").ok()?;
-    let made = lv.level.recipe_for(host, &kind, &input).ok()??;
-    Some((
-        super::stacks::id(host, &made.output),
-        made.output.count().min(64) as u8,
-    ))
+    let made = lv.level.recipe_for(&*lv.host, &kind, &input).ok()??;
+    Some(made.output)
 }
 
 #[cfg(test)]

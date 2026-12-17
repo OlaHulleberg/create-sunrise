@@ -37,6 +37,7 @@ mod crafter;
 mod crusher;
 mod deployer;
 mod fan;
+mod grid_stacks;
 #[cfg(test)]
 mod journal_tests;
 pub(crate) use fan::flow_limit_from;
@@ -662,6 +663,10 @@ impl Subsystem for Processing {
 
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         persist::saved_keys(block)
+    }
+
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        persist::steady(block, fields);
     }
 
     fn live_fields(

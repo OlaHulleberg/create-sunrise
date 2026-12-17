@@ -338,6 +338,12 @@ impl Subsystem for Fluids {
         saved::saved_keys(block)
     }
 
+    fn steady(&self, block: create_engine::Block, fields: &mut Compound) {
+        if !saved::saved_keys(block).is_empty() {
+            saved::steady(fields);
+        }
+    }
+
     fn live_fields(
         &self,
         dim: usize,

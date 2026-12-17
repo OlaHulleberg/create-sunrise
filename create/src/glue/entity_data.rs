@@ -9,6 +9,9 @@
 //! changed entity is marked for its chunk's next save (`setChanged`). Saved data an entity loads
 //! is given to every subsystem ([`Subsystem::load_entity`]) once its column's legacy data is in,
 //! as Create's `read` runs before the block entity first ticks.
+//!
+//! `/clone` asks no `saveAdditional`: it copies the data the game itself holds. So the fields are
+//! also kept there, as a copy has them ([`Subsystem::copied`]), when they change.
 
 use super::SUBSYSTEMS;
 use super::server::ServerLevel;
@@ -16,12 +19,13 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
 use crate::platform::{
-    BlockEntityLoadAdditionalEvent, BlockEntityPart, BlockEntitySaveAdditionalEvent,
-    BlockEntityTypeKey, BlockPart, Compound, LevelHost, LevelRef, Registrar, Tag,
+    BlockEntityLoadAdditionalEvent, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
+    BlockEntitySaveAdditionalEvent, BlockEntityTypeKey, BlockPart, Compound, LevelHost, LevelRef,
+    Registrar, Tag,
 };
 use create_engine::Block;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the subsystems write for the block entities of one column, by position.
 pub type Entities = BTreeMap<[i32; 3], Compound>;
@@ -50,9 +54,14 @@ thread_local! {
     /// Data block entities loaded that the subsystems have not read yet, and whether it is
     /// known to be the fields (saved with the marker, or loaded into an entity that has some).
     static PENDING: RefCell<Vec<Loaded>> = const { RefCell::new(Vec::new()) };
+    /// Those of them that were placed: the mark of it ([`moved`]) is gone once they join the level.
+    static PLACED: RefCell<HashSet<(LevelRef, [i32; 3])>> = RefCell::new(HashSet::new());
     /// Block entities that loaded data and show a filter the world holds: data copied from
     /// another (`/clone`, a structure, pick-block) shows that one's, so it is shown again once read.
     static HELD: RefCell<Vec<(LevelRef, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+    /// The block entity the engine's block at each place belongs to.
+    static ENTITIES: RefCell<HashMap<(LevelRef, [i32; 3]), BlockEntityRef>> =
+        RefCell::new(HashMap::new());
 }
 
 /// Adds the saved-fields part to block entity type `kind`: every type of Create's has it.
@@ -60,6 +69,7 @@ pub fn attach(r: &mut dyn Registrar, kind: &BlockEntityTypeKey) {
     if let Err(e) = r.block_entity_part(kind, SavedFields) {
         crate::create_log!("[create] the saved-fields part was refused: {e:?}");
     }
+    super::told::attach(r, kind);
 }
 
 fn keys<'a>(
@@ -96,10 +106,19 @@ impl BlockEntityPart for SavedFields {
         write_record(SUBSYSTEMS, event.level, event.pos, block, event.tag);
     }
 
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        if let Some((entity, host)) = super::loaded_entity(&mut event.subject)
+            && let Some(level) = entity.level(&*host)
+            && let Some(pos) = entity.position(&*host)
+        {
+            ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+        }
+    }
+
     fn block_entity_load_additional(&self, event: &mut BlockEntityLoadAdditionalEvent<'_>) {
-        let Some((at, pos, state)) = event
+        let Some((at, pos, state, entity)) = event
             .subject
-            .with_view(|v| (v.level(), v.position(), v.state()))
+            .with_view(|v| (v.level(), v.position(), v.state(), v.handle()))
         else {
             return;
         };
@@ -107,6 +126,7 @@ impl BlockEntityPart for SavedFields {
         let Some(block) = states::level_block(level, state) else {
             return;
         };
+        attached(at, pos, states::id_or_none(state), entity);
         loaded_held(at, pos, block);
         if matches!(block, Block::Chute | Block::SmartChute)
             && let Some(dim) = super::world::level_of(at)
@@ -114,14 +134,63 @@ impl BlockEntityPart for SavedFields {
             super::logistics::chute::forget_at(dim, pos);
         }
         let known = RECORDS.with_borrow(|r| r.contains_key(&(at, pos)));
-        let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) else {
-            return;
-        };
-        PENDING.with_borrow_mut(|p| {
-            p.retain(|(l, q, _, _)| (*l, *q) != (at, pos));
-            p.push((at, pos, Record { block, fields }, sure));
-        });
+        if let Some((fields, sure)) = loaded(SUBSYSTEMS, block, event.tag, known) {
+            came(at, pos, Record { block, fields }, sure, event.tag);
+        }
     }
+}
+
+/// `record`, of the data `tag`, came to the block entity at `pos`: it is read at the next tick.
+fn came(level: LevelRef, pos: [i32; 3], mut record: Record, sure: bool, tag: &Compound) {
+    if moved(level, pos) {
+        if let Some((dim, source)) = super::world::level_of(level).zip(source(tag)) {
+            with_world(|w| w.copy_came(dim, pos, source));
+        }
+        record.fields = copied(SUBSYSTEMS, record.block, &record.fields);
+        PLACED.with_borrow_mut(|p| p.insert((level, pos)));
+    }
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, _, _)| (*l, *q) != (level, pos));
+        p.push((level, pos, record, sure));
+    });
+}
+
+/// `entity` is the one at `pos` of `level` now, with the block `state` there. Where the engine
+/// still has the block of another, or decor a placard's item, which no change told of (a copy put
+/// over the same block), that one is gone with what it kept.
+fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) {
+    let before = ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+    if before.is_none_or(|before| before == entity) {
+        return;
+    }
+    let Some(dim) = super::world::level_of(level) else {
+        return;
+    };
+    let engine_has = || with_world(|w| w.block_at(dim, pos)).flatten().is_some();
+    if !super::decor::holds_placard(dim, pos) && (moved(level, pos) || !engine_has()) {
+        return;
+    }
+    RECORDS.with_borrow_mut(|r| r.remove(&(level, pos)));
+    forget_loaded(level, pos);
+    super::entity_replaced(dim, pos, state);
+}
+
+/// Where the block entity whose data `tag` is stood, if it held a belt's items or a curve's end.
+fn source(tag: &Compound) -> Option<[i32; 3]> {
+    if let Some(Tag::Compound(belt)) = tag.get(&super::kinetics::BELT_STATE.into()) {
+        let segment = super::kinetics::belt_segment_from_nbt(belt)?;
+        return (segment.index == 0).then_some(segment.controller);
+    }
+    let curves = super::trains::saved::curves_of(tag.get(&"Connections".into()));
+    curves.first().map(|c| c.from)
+}
+
+/// Whether the block entity at `pos` of `level` was placed and not loaded since: data given to it
+/// is another's (`wasMoved`).
+fn moved(level: LevelRef, pos: [i32; 3]) -> bool {
+    super::world::level_of(level)
+        .and_then(|dim| with_world(|w| w.was_moved(dim, pos)))
+        .unwrap_or(false)
 }
 
 /// The `block` at `pos` of `level` loaded data: what filter it shows is set again from the world
@@ -262,29 +331,59 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
 
 /// Data the mod merges itself, which comes with no `loadAdditional`: the `block` at `pos`
 /// reads its fields in `data` as one placed with them does, once the engine has the block.
+/// A schematic is printed block by block: a curve's other end may only come later.
 pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let fields = own_fields(SUBSYSTEMS, block, data);
-    PENDING.with_borrow_mut(|p| {
-        p.retain(|(l, q, _, _)| (*l, *q) != (lv.level, pos));
-        p.push((lv.level, pos, Record { block, fields }, true));
-    });
+    forget_loaded(lv.level, pos);
+    PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
 }
 
 /// The `block` at `pos` of level `dim` is gone: what its block entity loaded and nothing read yet,
 /// and what it saved, are not the next one's there. The notice of a write of the mod's own comes
 /// after data its new block was given ([`merged`]), which another block's going leaves.
 pub fn gone(dim: usize, pos: [i32; 3], block: Block) {
-    let its = |l: LevelRef, q: [i32; 3], r: &Record| {
-        q == pos && r.block == block && super::world::level_of(l) == Some(dim)
+    emptied(dim, pos, block);
+    saved_gone(dim, pos, block);
+}
+
+/// The `block` at `pos` of level `dim` went by a write that drops nothing: what its block entity
+/// loaded and nothing read yet is gone with it.
+pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
+    forget(|l, q, r| q == pos && r.block == block && super::world::level_of(l) == Some(dim));
+}
+
+/// The `block` at `pos` of level `dim` is gone: one placed there since saves none of its fields.
+pub fn saved_gone(dim: usize, pos: [i32; 3], block: Block) {
+    let Some(level) = super::world::level_handle(dim) else {
+        return;
     };
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, r, _)| !its(*l, *q, r)));
-    RECORDS.with_borrow_mut(|r| r.retain(|(l, q), r| !its(*l, *q, r)));
+    RECORDS.with_borrow_mut(|r| {
+        if r.get(&(level, pos)).is_some_and(|r| r.block == block) {
+            r.remove(&(level, pos));
+        }
+    });
 }
 
 /// Whether `key` is one the subsystems save for `block` or send its clients.
 pub fn owned_key(block: Block, key: &str) -> bool {
     keys(SUBSYSTEMS, block).any(|k| k == key)
         || SUBSYSTEMS.iter().any(|s| s.synced_keys().contains(&key))
+}
+
+/// Takes the fields `keys` names for its block out of the data the one at `pos` loaded, not read
+/// yet: newer ones were found.
+pub fn forget_saved(
+    level: LevelRef,
+    pos: [i32; 3],
+    keys: impl Fn(Block) -> &'static [&'static str],
+) {
+    PENDING.with_borrow_mut(|p| {
+        for (_, _, r, _) in p.iter_mut().filter(|e| (e.0, e.1) == (level, pos)) {
+            for key in keys(r.block) {
+                r.fields.remove(&(*key).into());
+            }
+        }
+    });
 }
 
 /// The columns of `lv` holding loaded data still to be read.
@@ -308,19 +407,24 @@ pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
 /// `legacy`: the column's data is an older version's, so data without the marker is not read.
 pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
     let level = lv.level;
-    let loaded: Vec<([i32; 3], Record)> = PENDING.with_borrow_mut(|p| {
+    let loaded: Vec<([i32; 3], Record, bool)> = PENDING.with_borrow_mut(|p| {
         let (mine, rest) = std::mem::take(p)
             .into_iter()
             .partition(|(l, q, _, _)| *l == level && [q[0] >> 4, q[2] >> 4] == chunk);
         *p = rest;
         mine.into_iter()
+            .map(|(l, q, r, sure)| (q, r, PLACED.with_borrow_mut(|p| p.remove(&(l, q))), sure))
             .filter(|(_, _, _, sure)| read(*sure, legacy))
-            .map(|(_, q, r, _)| (q, r))
+            .map(|(q, r, placed, _)| (q, r, placed))
             .collect()
     });
-    for (pos, record) in loaded {
+    for (pos, record, placed) in loaded {
         for s in SUBSYSTEMS {
-            s.load_entity(lv, pos, record.block, &record.fields);
+            if placed {
+                s.load_placed(lv, pos, record.block, &record.fields);
+            } else {
+                s.load_entity(lv, pos, record.block, &record.fields);
+            }
         }
         super::logistics::show_saved_filter(lv, pos, record.block, &record.fields);
         RECORDS.with_borrow_mut(|r| r.insert((level, pos), record));
@@ -369,18 +473,113 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         if let Some(r) = record {
             super::logistics::show_saved_filter(lv, pos, r.block, &r.fields);
         }
-        let copied = RECORDS.with_borrow(|r| {
-            let record = r.get(&(lv.level, pos))?;
-            let copied = SUBSYSTEMS
-                .iter()
-                .any(|s| s.copied(record.block, &was, &record.fields));
-            copied.then(|| record.fields.clone())
-        });
-        if let Some(fields) = copied
-            && let Some(entity) = lv.host.block_entity(lv.level, pos)
-        {
-            let _ = entity.merge_data_quiet(&mut *lv.host, fields);
+        keep_copy(lv, pos, &was);
+    }
+}
+
+/// What a copy of the `block` that saved `fields` has of them.
+fn copied(systems: &[&dyn Subsystem], block: Block, fields: &Compound) -> Compound {
+    let mut fields = fields.clone();
+    for s in systems {
+        s.copied(block, &mut fields);
+    }
+    fields
+}
+
+/// Whether copies of a block are to have `now` written for them, which had `was`.
+fn worth_writing(systems: &[&dyn Subsystem], was: &Record, now: &Record) -> bool {
+    let changed = |record: &Record, other: &Record| {
+        let mut fields: Compound = record
+            .fields
+            .iter()
+            .filter(|(key, tag)| other.fields.get(key) != Some(*tag))
+            .map(|(key, tag)| (key.clone(), tag.clone()))
+            .collect();
+        for s in systems {
+            s.copied(record.block, &mut fields);
+            s.steady(record.block, &mut fields);
         }
+        fields
+    };
+    was.block != now.block || changed(was, now) != changed(now, was)
+}
+
+/// Takes what is at `path` out of `fields`; `*` is every entry of a compound or list.
+pub fn strip(fields: &mut Compound, path: &[&str]) {
+    let [key, rest @ ..] = path else { return };
+    if rest.is_empty() {
+        fields.remove(&(*key).into());
+    } else if *key == "*" {
+        for key in fields.keys().cloned().collect::<Vec<_>>() {
+            if let Some(tag) = fields.get_mut(&key) {
+                strip_tag(tag, rest);
+            }
+        }
+    } else if let Some(tag) = fields.get_mut(&(*key).into()) {
+        strip_tag(tag, rest);
+    }
+}
+
+fn strip_tag(tag: &mut Tag, path: &[&str]) {
+    match (tag, path) {
+        (Tag::Compound(c), _) => strip(c, path),
+        (Tag::List(l), ["*", rest @ ..]) => l.iter_mut().for_each(|tag| strip_tag(tag, rest)),
+        _ => {}
+    }
+}
+
+/// Puts 0 in the places `at` takes of the numbers at `path` in `fields`.
+pub fn zero(fields: &mut Compound, [outer, inner]: [&str; 2], at: impl Fn(usize) -> bool) {
+    if let Some(Tag::Compound(c)) = fields.get_mut(&outer.into())
+        && let Some(Tag::IntArray(v)) = c.get_mut(&inner.into())
+    {
+        let chosen = v.iter_mut().enumerate().filter(|(i, _)| at(*i));
+        chosen.for_each(|(_, n)| *n = 0);
+    }
+}
+
+/// `data`, a block entity's of the game, with `fields` in place of those `was` and `now` save.
+fn with_fields(
+    systems: &[&dyn Subsystem],
+    [was, now]: [Block; 2],
+    mut data: Compound,
+    fields: Compound,
+) -> Compound {
+    for key in keys(systems, was).chain(keys(systems, now)) {
+        data.remove(&key.into());
+    }
+    data.extend(fields);
+    data
+}
+
+/// Keeps what a copy of the block entity at `pos` has in the game's own data of it, where that
+/// changed since `was`. Replaced whole, as a merge keeps what is gone from a nested compound.
+/// Its clients aren't sent it: what they show goes through [`Subsystem::synced_keys`].
+fn keep_copy(lv: &mut ServerLevel<'_>, pos: [i32; 3], was: &Record) {
+    // Data it loaded and nothing read yet is newer than the record.
+    if PENDING.with_borrow(|p| p.iter().any(|(l, q, _, _)| (*l, *q) == (lv.level, pos))) {
+        return;
+    }
+    let at = lv.info(pos).map(|(block, _)| block);
+    let Some((block, fields)) = RECORDS.with_borrow(|r| {
+        let record = r.get(&(lv.level, pos))?;
+        if at != Some(record.block) {
+            return None;
+        }
+        worth_writing(SUBSYSTEMS, was, record).then(|| {
+            (
+                record.block,
+                copied(SUBSYSTEMS, record.block, &record.fields),
+            )
+        })
+    }) else {
+        return;
+    };
+    if let Some(entity) = lv.host.block_entity(lv.level, pos)
+        && let Some(data) = entity.data(&*lv.host)
+    {
+        let data = with_fields(SUBSYSTEMS, [was.block, block], data, fields);
+        let _ = entity.replace_data_quiet(&mut *lv.host, data);
     }
 }
 
@@ -389,11 +588,11 @@ fn changed(
     level: LevelRef,
     chunk: [i32; 2],
     fresh: Vec<([i32; 3], Record)>,
-) -> Vec<([i32; 3], Compound)> {
+) -> Vec<([i32; 3], Record)> {
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let mut fresh: HashMap<[i32; 3], Record> = fresh.into_iter().collect();
     RECORDS.with_borrow_mut(|r| {
-        let mut changed: Vec<([i32; 3], Compound)> = r
+        let mut changed: Vec<([i32; 3], Record)> = r
             .iter_mut()
             .filter(|((l, p), _)| *l == level && inside(p))
             .filter_map(|((_, p), old)| {
@@ -401,13 +600,17 @@ fn changed(
                     block: old.block,
                     fields: Compound::new(),
                 });
-                (*old != new).then(|| (*p, std::mem::replace(old, new).fields))
+                (*old != new).then(|| (*p, std::mem::replace(old, new)))
             })
             .collect();
         for (p, new) in fresh {
             if !new.fields.is_empty() {
+                let was = Record {
+                    block: new.block,
+                    fields: Compound::new(),
+                };
                 r.insert((level, p), new);
-                changed.push((p, Compound::new()));
+                changed.push((p, was));
             }
         }
         changed.sort_unstable_by_key(|(p, _)| *p);
@@ -472,8 +675,9 @@ pub fn join(tag: &Compound, pos: [i32; 3], pos_key: &str, names: &[(&str, &str)]
 pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     let outside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] != chunk;
     RECORDS.with_borrow_mut(|r| r.retain(|(l, p), _| *l != level || outside(p)));
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| *l != level || outside(q)));
+    forget(|l, q, _| l == level && !outside(&q));
     HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
+    ENTITIES.with_borrow_mut(|e| e.retain(|(l, p), _| *l != level || outside(p)));
 }
 
 #[cfg(test)]
@@ -483,7 +687,20 @@ pub fn record(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
 
 /// The block at `pos` of `level` broke before what it loaded was read.
 pub fn forget_loaded(level: LevelRef, pos: [i32; 3]) {
-    PENDING.with_borrow_mut(|p| p.retain(|(l, q, _, _)| (*l, *q) != (level, pos)));
+    forget(|l, q, _| (l, q) == (level, pos));
+}
+
+/// Data loaded and not read yet is `gone`, and that it was given to one placed.
+fn forget(gone: impl Fn(LevelRef, [i32; 3], &Record) -> bool) {
+    PENDING.with_borrow_mut(|p| {
+        p.retain(|(l, q, r, _)| {
+            let gone = gone(*l, *q, r);
+            if gone {
+                PLACED.with_borrow_mut(|p| p.remove(&(*l, *q)));
+            }
+            !gone
+        });
+    });
 }
 
 #[cfg(test)]
@@ -496,7 +713,9 @@ pub fn clear() {
     CLOCKS.with_borrow_mut(HashMap::clear);
     RECORDS.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
+    PLACED.with_borrow_mut(HashSet::clear);
     HELD.with_borrow_mut(Vec::clear);
+    ENTITIES.with_borrow_mut(HashMap::clear);
 }
 
 #[cfg(test)]
@@ -642,5 +861,818 @@ mod tests {
         );
         write_record(SUBSYSTEMS, level, pos, Some(Block::Shaft), &mut tag);
         assert_eq!(tag.get(&MARKER.into()), Some(&Tag::Byte(1)));
+    }
+
+    const FROM: [i32; 3] = [4, 64, 4];
+    const TO: [i32; 3] = [9, 70, 9];
+
+    /// Runs `set` on a placed `name`, then gives the game's own data of it to one placed at
+    /// [`TO`], as `/clone` does, and runs `check`.
+    fn cloned(
+        test: &str,
+        name: &'static str,
+        set: impl FnOnce(&mut ServerLevel<'_>),
+        check: impl FnOnce(&mut ServerLevel<'_>),
+    ) {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(&format!("glue::entity_data::tests::{test}"), || {
+            let (mut s, world) =
+                TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+            crate::glue::world::with_test_world(world, || {
+                for pos in [FROM, TO] {
+                    s.place(pos, name);
+                    s.set_entity_kind(pos, kind().unwrap());
+                    s.entity_data.insert(pos, Compound::new());
+                }
+                set(&mut s.level());
+                save(&mut s.level(), [0, 0]);
+                let data = s.entity_data[&FROM].clone();
+                let mut lv = s.level();
+                let block = lv.info(FROM).unwrap().0;
+                let fields = copied(SUBSYSTEMS, block, &own_fields(SUBSYSTEMS, block, &data));
+                for s in SUBSYSTEMS {
+                    s.load_entity(&mut lv, TO, block, &fields);
+                }
+                check(&mut lv);
+            });
+        });
+    }
+
+    #[test]
+    fn contraption_controls_are_copied_with_their_settings() {
+        use create_engine::actors::Controls;
+        let set = Controls {
+            filter: Some("minecraft:diamond".into()),
+            disabled: true,
+            powered: false,
+        };
+        let want = set.clone();
+        cloned(
+            "contraption_controls_are_copied_with_their_settings",
+            "create:contraption_controls[facing=north,open=false,waterlogged=false]",
+            |lv| {
+                with_world(|w| w.dims[lv.dim].controls.insert(FROM, set));
+            },
+            |lv| {
+                let got = with_world(|w| w.dims[lv.dim].controls.get(&TO).cloned()).unwrap();
+                assert_eq!(got, Some(want));
+            },
+        );
+    }
+
+    #[test]
+    fn a_roller_is_copied_with_its_filter_and_mode() {
+        let mode = create_engine::actors::RollingMode::ALL[1];
+        cloned(
+            "a_roller_is_copied_with_its_filter_and_mode",
+            "create:mechanical_roller[facing=north,waterlogged=false]",
+            |lv| {
+                let settings = (Some("minecraft:stone".into()), mode);
+                with_world(|w| w.dims[lv.dim].rollers.insert(FROM, settings));
+            },
+            |lv| {
+                let got = with_world(|w| w.dims[lv.dim].rollers.get(&TO).cloned()).unwrap();
+                assert_eq!(got, Some((Some("minecraft:stone".into()), mode)));
+            },
+        );
+    }
+
+    #[test]
+    fn a_cart_assembler_is_copied_with_its_mode() {
+        use crate::glue::trains::carts::{assembler_mode, set_assembler_mode};
+        cloned(
+            "a_cart_assembler_is_copied_with_its_mode",
+            "create:cart_assembler[backwards=false,powered=false,rail_shape=north_south,rail_type=regular,waterlogged=false]",
+            |lv| set_assembler_mode(lv.dim, FROM, 1),
+            |lv| {
+                assert_eq!(assembler_mode(lv.dim, TO), 1);
+                // No one else keeps the option it loaded.
+                assert_eq!(with_world(|w| w.dims[lv.dim].scroll_options.len()), Some(0));
+            },
+        );
+    }
+
+    /// The mode an older version kept in the world's file alone is copied once the column loads.
+    #[test]
+    fn an_older_cart_assembler_s_column_is_saved_again() {
+        use crate::glue::trains::carts::{Carts, set_assembler_mode};
+        cloned(
+            "an_older_cart_assembler_s_column_is_saved_again",
+            "create:cart_assembler[backwards=false,powered=false,rail_shape=north_south,rail_type=regular,waterlogged=false]",
+            |_| {},
+            |lv| {
+                let load = |lv: &mut ServerLevel<'_>| {
+                    crate::glue::persist::clear();
+                    Carts.chunk_load(lv, [0, 0], &Compound::new());
+                    crate::glue::persist::marked(lv.dim, FROM)
+                };
+                assert!(!load(lv));
+                set_assembler_mode(lv.dim, FROM, 1);
+                assert!(load(lv));
+            },
+        );
+    }
+
+    #[test]
+    fn a_copy_has_no_structure_of_its_original() {
+        let structure = Tag::Compound(Compound::new());
+        for (block, gone) in [
+            (Block::MechanicalBearing, "Bearing"),
+            (Block::MechanicalPiston, "Piston"),
+            (Block::RopePulley, "Lift"),
+        ] {
+            let fields = Compound::from([
+                (gone.into(), structure.clone()),
+                ("AssembleNextTick".into(), Tag::Byte(1)),
+                (MARKER.into(), Tag::Byte(1)),
+            ]);
+            let kept = copied(SUBSYSTEMS, block, &fields);
+            assert_eq!(kept.len(), 1, "{block:?}");
+        }
+    }
+
+    /// What changes every tick as a machine works costs no write; its items and settings do.
+    #[test]
+    fn progress_alone_is_not_written_for_copies() {
+        let nested = |entries: &[(&str, Tag)]| -> Tag {
+            Tag::Compound(
+                entries
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), v.clone()))
+                    .collect(),
+            )
+        };
+        let belt = |at: i32, count: i32| {
+            let items = ("items", Tag::IntArray(vec![at, at, at, count, 0]));
+            [("Inventory", nested(&[items]))]
+        };
+        let pipe = |progress: i32, fluid: i32| {
+            let flow = nested(&[("Progress", Tag::Int(progress)), ("Fluid", Tag::Int(fluid))]);
+            [(
+                "Connections",
+                nested(&[("south", nested(&[("Flow", flow)]))]),
+            )]
+        };
+        let conveyor = |at: i32, item: i32| {
+            let package = nested(&[("Position", Tag::Int(at)), ("Item", Tag::Int(item))]);
+            let looping = nested(&[("LoopingPackages", Tag::List(vec![package]))]);
+            [("ChainConveyor", Tag::List(vec![looping]))]
+        };
+        let burner = |left: i32| [("burnTimeRemaining", Tag::Int(left))];
+        let timer = |left: i32| [("Timer", Tag::Int(left))];
+        for (block, was, now, writes) in [
+            (Block::Belt, belt(1, 3), belt(2, 3), false),
+            (Block::Belt, belt(1, 3), belt(1, 2), true),
+            (Block::FluidPipe, pipe(1, 4), pipe(2, 4), false),
+            (Block::FluidPipe, pipe(1, 4), pipe(1, 5), true),
+            (Block::ChainConveyor, conveyor(1, 4), conveyor(2, 4), false),
+            (Block::ChainConveyor, conveyor(1, 4), conveyor(1, 5), true),
+            (Block::BlazeBurner, burner(300), burner(299), false),
+            (Block::BlazeBurner, burner(201), burner(200), true),
+            (Block::Millstone, timer(9), timer(8), false),
+        ] {
+            let [was, now] = [was, now].map(|entries| Record {
+                block,
+                fields: entries.map(|(k, v)| (k.into(), v)).into_iter().collect(),
+            });
+            assert_eq!(worth_writing(SUBSYSTEMS, &was, &now), writes, "{block:?}");
+        }
+    }
+
+    #[test]
+    fn fields_gone_from_the_record_go_from_the_game_s_data() {
+        let nested = |keys: &[&str]| -> Tag {
+            Tag::Compound(keys.iter().map(|k| ((*k).into(), Tag::Int(1))).collect())
+        };
+        let deployer = Block::Deployer;
+        let data = Compound::from([
+            ("DeployerState".into(), nested(&["Held", "Mode"])),
+            ("Items".into(), Tag::Int(3)),
+        ]);
+        let now = Compound::from([("DeployerState".into(), nested(&["Mode"]))]);
+        let got = with_fields(SUBSYSTEMS, [deployer; 2], data.clone(), now);
+        assert_eq!(got.get(&"DeployerState".into()), Some(&nested(&["Mode"])));
+        assert_eq!(got.get(&"Items".into()), Some(&Tag::Int(3)));
+        let got = with_fields(SUBSYSTEMS, [deployer; 2], data, Compound::new());
+        assert_eq!(
+            got.len(),
+            1,
+            "a record gone empty leaves what isn't the port's"
+        );
+    }
+
+    /// Settings an older version put in the column after this one saved the block entity win.
+    #[test]
+    fn an_older_column_s_settings_win_over_the_block_entity_s() {
+        use crate::glue::contraptions::Contraptions;
+        use create_engine::actors::RollingMode;
+        for (name, set, mode) in [("set", "minecraft:dirt", 2), ("untouched", "", 0)] {
+            cloned(
+                "an_older_column_s_settings_win_over_the_block_entity_s",
+                "create:mechanical_roller[facing=north,waterlogged=false]",
+                |_| {},
+                |lv| {
+                    let fields = Compound::from([
+                        (MARKER.into(), Tag::Byte(1)),
+                        ("Filter".into(), Tag::String("minecraft:stone".into())),
+                        ("ScrollValue".into(), Tag::Int(1)),
+                    ]);
+                    let block = Block::MechanicalRoller;
+                    PENDING.with_borrow_mut(|p| {
+                        p.push((lv.level, FROM, Record { block, fields }, true));
+                    });
+                    let rollers = Compound::from([
+                        ("nums".into(), Tag::IntArray([&FROM[..], &[mode]].concat())),
+                        ("filters".into(), Tag::List(vec![Tag::String(set.into())])),
+                    ]);
+                    let glue = Compound::from([("rollers".into(), Tag::Compound(rollers))]);
+                    let column = Compound::from([("create_glue".into(), Tag::Compound(glue))]);
+                    Contraptions.chunk_load(lv, [0, 0], &column);
+                    load(lv, [0, 0], false);
+                    let got = with_world(|w| w.dims[lv.dim].rollers[&FROM].clone()).unwrap();
+                    let want = if set.is_empty() {
+                        ("minecraft:stone", 1)
+                    } else {
+                        (set, 2)
+                    };
+                    assert_eq!(
+                        got,
+                        (Some(want.0.into()), RollingMode::ALL[want.1]),
+                        "{name}"
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn the_data_of_a_belt_s_controller_and_of_a_track_names_where_it_was() {
+        use crate::glue::trains::saved::curves_to_nbt;
+        let belt = |index| {
+            let state = Compound::from([
+                ("Controller".into(), Tag::IntArray(vec![1, 2, 3])),
+                ("Index".into(), Tag::Int(index)),
+                ("Length".into(), Tag::Int(3)),
+            ]);
+            let key = crate::glue::kinetics::BELT_STATE;
+            Compound::from([(key.into(), Tag::Compound(state))])
+        };
+        assert_eq!(source(&belt(0)), Some([1, 2, 3]));
+        assert_eq!(source(&belt(1)), None);
+        let curve = create_engine::track_curves::Saved::from_numbers([1, 2, 3, 9, 2, 8], [0.; 18]);
+        let track = Compound::from([("Connections".into(), curves_to_nbt(&[curve]))]);
+        assert_eq!(source(&track), Some([1, 2, 3]));
+        assert_eq!(source(&Compound::new()), None);
+    }
+
+    /// `/clone` of one segment over one of another belt: that belt breaks and its item drops. With
+    /// the controller copied over too the item is gone, whichever comes first.
+    #[test]
+    fn a_segment_copied_over_a_belt_breaks_it() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{
+            BELT_EAST, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::entity_data::tests::a_segment_copied_over_a_belt_breaks_it",
+            || {
+                let names = [BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST];
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    for (out, taken, dropped, broken) in [
+                        (None, vec![1], 1, vec![2, 0]),
+                        (None, vec![2], 1, vec![1]),
+                        (None, vec![0], 0, vec![1]),
+                        (None, vec![0, 1, 2], 0, vec![]),
+                        (None, vec![2, 1, 0], 0, vec![]),
+                        (None, vec![1, 0], 0, vec![2]),
+                        // Its end went by another command, which dropped the item.
+                        (Some(2), vec![1, 0], 1, vec![]),
+                    ] {
+                        let at = |x: i32| [x, 64, 0];
+                        let states: Vec<u32> = (0..)
+                            .zip(names)
+                            .map(|(x, name)| {
+                                s.place(at(x), name);
+                                s.set_entity_kind(at(x), kind().unwrap());
+                                states::id(s.level().block_state(at(x)).unwrap()).unwrap()
+                            })
+                            .collect();
+                        let item = create_engine::belt::Item::new("minecraft:stick", 3, 0, false);
+                        with_world(|w| {
+                            w.dims[0] = Default::default();
+                            for (x, state) in (0..).zip(&states) {
+                                w.apply_block_change(0, at(x), 0, *state, false);
+                            }
+                            let mut turns = w.block_entity_ticks(0, 0);
+                            while turns.next(w).is_some() {}
+                            let belt = w.dims[0].belts.get_mut(&at(0)).unwrap();
+                            belt.items.items.push(item);
+                        });
+                        if let Some(x) = out {
+                            let old = states[x as usize];
+                            with_world(|w| w.apply_block_change(0, at(x), old, 0, false));
+                        }
+                        for &x in &taken {
+                            crate::glue::entity_replaced(0, at(x), states[x as usize]);
+                        }
+                        with_world(|w| {
+                            let d = &w.dims[0];
+                            assert_eq!(d.belt_drops.len(), dropped, "{taken:?}");
+                            assert_eq!(
+                                d.belt_breaks,
+                                broken.iter().map(|x| at(*x)).collect::<Vec<_>>()
+                            );
+                        });
+                    }
+                });
+            },
+        );
+    }
+
+    /// `/clone` over the same block: the host tells no change, only data of a new block entity.
+    #[test]
+    fn a_block_copied_over_the_same_block_starts_afresh() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::entity_data::tests::a_block_copied_over_the_same_block_starts_afresh",
+            || {
+                let name = "create:deployer[axis_along_first=false,facing=south]";
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(name, 0)], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    // The fake level names every entity at a place alike: one of another place
+                    // stands for the old one.
+                    let [(level, state, old), (_, _, new)] = [TO, FROM].map(|pos| {
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, kind().unwrap());
+                        let lv = s.level();
+                        let state = states::id(lv.block_state(pos).unwrap()).unwrap();
+                        (
+                            lv.level,
+                            state,
+                            lv.host.block_entity(lv.level, pos).unwrap(),
+                        )
+                    });
+                    crate::glue::world::note_level(level, 0);
+                    let held = || with_world(|w| w.dims[0].deployers[&FROM].held.clone()).unwrap();
+                    let sword = Some(("minecraft:iron_sword".to_owned(), 1));
+                    let update = crate::glue::server::update_all();
+                    crate::glue::block_changed(0, FROM, 0, state, update);
+                    with_world(|w| {
+                        w.take_moved(0, FROM);
+                        w.dims[0].deployers.get_mut(&FROM).unwrap().held = sword.clone();
+                    });
+                    attached(level, FROM, state, old);
+                    attached(level, FROM, state, old);
+                    assert_eq!(held(), sword, "data merged into it");
+                    attached(level, FROM, state, new);
+                    assert_eq!(held(), None);
+                    assert!(moved(level, FROM), "the data is another's");
+                });
+            },
+        );
+    }
+
+    /// A curve's data at the place it names: in the chunk it was saved with the curve is there,
+    /// its other end loaded or not. A copy needs a track there, whichever level it came from.
+    #[test]
+    fn a_copied_curve_needs_its_other_end_in_every_level() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::saved::curves_to_nbt;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::platform::BlockUpdateFlags as Flags;
+        const TRACK: &str = "create:track[shape=xo,turn=true,waterlogged=false]";
+        const NETHER: &str = "minecraft:the_nether";
+        const ENDS: [[i32; 3]; 2] = [[1, 64, 1], [9, 64, 9]];
+        const UP: [[i32; 3]; 2] = [[1, 67, 1], [9, 67, 9]];
+        enum Step {
+            /// A track written, with the data of the first end or without.
+            Placed([i32; 3], bool),
+            /// The source of `/clone … move`.
+            Moved([i32; 3]),
+            /// Data loaded again, after the track joined the level.
+            Again([i32; 3]),
+        }
+        use Step::*;
+        let [[a, b], [a2, b2]] = [ENDS, UP];
+        // What is there before, the commands of one tick, then the curves kept and dropped.
+        let cases: &[(bool, &[Step], usize, usize)] = &[
+            // From another level.
+            (false, &[Placed(a, true)], 0, 0),
+            (false, &[Placed(a, true), Again(a)], 0, 0),
+            (false, &[Placed(a, true), Placed(b, false)], 1, 0),
+            (false, &[Placed(a2, true)], 0, 0),
+            // Within the level.
+            (
+                true,
+                &[
+                    Moved(a),
+                    Moved(b),
+                    Placed(a2, true),
+                    Placed(b2, false),
+                    Moved(a2),
+                    Placed(a, true),
+                ],
+                0,
+                1,
+            ),
+            (
+                true,
+                &[
+                    Moved(a),
+                    Moved(b),
+                    Placed(a2, true),
+                    Placed(b2, false),
+                    Moved(a2),
+                    Moved(b2),
+                    Placed(a, true),
+                    Placed(b, false),
+                ],
+                1,
+                0,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::a_copied_curve_needs_its_other_end_in_every_level",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    let curve =
+                        create_engine::track_curves::Saved::from_numbers([1, 64, 1, 9, 64, 9], {
+                            let mut f = [0.; 18];
+                            f[..12].copy_from_slice(&[
+                                1.5, 64., 1.5, 9.5, 64., 9.5, 1., 0., 0., 0., 0., -1.,
+                            ]);
+                            (f[13], f[16]) = (1., 1.);
+                            f
+                        });
+                    let data = Compound::from([("Connections".into(), curves_to_nbt(&[curve]))]);
+                    for (dim, name) in [(0, "minecraft:overworld"), (1, NETHER)] {
+                        let level = s.level().level;
+                        crate::glue::world::note_level(level, dim);
+                        let write = |s: &mut TestServer, pos, is: &str, flags| {
+                            let old = s.level_as(dim, name).block(pos);
+                            s.place(pos, is);
+                            let new = s.level_as(dim, name).block(pos);
+                            crate::glue::block_changed(dim, pos, old, new, flags);
+                        };
+                        let arrives = |pos| {
+                            let fields = own_fields(SUBSYSTEMS, Block::Track, &data);
+                            let block = Block::Track;
+                            came(level, pos, Record { block, fields }, true, &data);
+                            with_world(|w| w.take_moved(dim, pos));
+                        };
+                        let curves = |s: &mut TestServer| {
+                            // The overworld ticks first, and settles every level.
+                            with_world(|w| w.settle_moves());
+                            load(&mut s.level_as(dim, name), [0, 0], false);
+                            with_world(|w| {
+                                let c = &mut w.dims[dim].track_curves;
+                                let dropped = std::mem::take(&mut c.dropped).len();
+                                (c.column(0, 0).len(), dropped)
+                            })
+                            .unwrap()
+                        };
+                        let update = crate::glue::server::update_all();
+                        for (n, (there, steps, kept, dropped)) in cases.iter().enumerate() {
+                            with_world(|w| {
+                                w.ensure_dimension(1);
+                                w.dims[dim] = Default::default();
+                            });
+                            for pos in ENDS.into_iter().chain(UP) {
+                                s.place(pos, AIR);
+                            }
+                            if *there {
+                                for pos in ENDS {
+                                    write(&mut s, pos, TRACK, update);
+                                    s.set_entity_kind(pos, kind().unwrap());
+                                }
+                                arrives(a);
+                                assert_eq!(curves(&mut s), (1, 0), "{name} {n}: before");
+                            }
+                            for step in *steps {
+                                match *step {
+                                    Placed(pos, with) => {
+                                        write(&mut s, pos, TRACK, update);
+                                        s.set_entity_kind(pos, kind().unwrap());
+                                        if with {
+                                            arrives(pos);
+                                        }
+                                    }
+                                    Moved(pos) => {
+                                        let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                                        write(&mut s, pos, AIR, set | Flags::SUPPRESS_DROPS);
+                                    }
+                                    Again(pos) => arrives(pos),
+                                }
+                            }
+                            assert_eq!(curves(&mut s), (*kept, *dropped), "{name} {n}");
+                        }
+                        // A copy whose data isn't read leaves no mark either.
+                        with_world(|w| w.dims[dim] = Default::default());
+                        for pos in ENDS {
+                            s.place(pos, AIR);
+                        }
+                        write(&mut s, a, TRACK, update);
+                        let fields = own_fields(SUBSYSTEMS, Block::Track, &data);
+                        let block = Block::Track;
+                        came(level, a, Record { block, fields }, false, &data);
+                        load(&mut s.level_as(dim, name), [0, 0], true);
+                        // A chunk coming in: its blocks are not placed.
+                        with_world(|w| w.dims[dim] = Default::default());
+                        for pos in ENDS {
+                            s.place(pos, AIR);
+                        }
+                        s.place(a, TRACK);
+                        arrives(a);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: loaded with its chunk");
+                        with_world(|w| w.dims[dim] = Default::default());
+                        s.place(a, AIR);
+                        // A copy that came and went just before leaves no mark on it.
+                        write(&mut s, a, TRACK, update);
+                        arrives(a);
+                        let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                        write(&mut s, a, AIR, set | Flags::SUPPRESS_DROPS);
+                        write(&mut s, a, TRACK, update);
+                        s.set_entity_kind(a, kind().unwrap());
+                        merged(&s.level_as(dim, name), a, Block::Track, &data);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: printed first");
+                    }
+                });
+            },
+        );
+    }
+
+    /// `/clone … move` by the data the game has of `from`, and the writes of other commands.
+    struct Commands<'a> {
+        s: &'a mut crate::glue::trains::test_server::TestServer,
+        name: &'static str,
+        block: Block,
+        data: HashMap<[i32; 3], Compound>,
+    }
+
+    impl Commands<'_> {
+        fn write(&mut self, pos: [i32; 3], is: &str, flags: crate::platform::BlockUpdateFlags) {
+            let old = self.s.level().block(pos);
+            self.s.place(pos, is);
+            let new = self.s.level().block(pos);
+            crate::glue::block_changed(0, pos, old, new, flags);
+            self.data.remove(&pos);
+        }
+
+        fn place(&mut self, pos: [i32; 3], data: Compound) {
+            self.write(pos, self.name, crate::glue::server::update_all());
+            self.s
+                .set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+            let level = self.s.level().level;
+            let fields = own_fields(SUBSYSTEMS, self.block, &data);
+            note_loaded(level, pos, self.block, fields);
+            self.data.insert(pos, data);
+        }
+
+        fn copy(&mut self, from: [i32; 3], to: [i32; 3], moved: bool) {
+            let level = self.s.level().level;
+            let mut data = self.data.get(&from).cloned().unwrap_or_default();
+            write_record(SUBSYSTEMS, level, from, Some(self.block), &mut data);
+            if moved {
+                self.clear(from, true);
+            }
+            self.place(to, data);
+        }
+
+        fn clear(&mut self, pos: [i32; 3], moved: bool) {
+            use crate::platform::BlockUpdateFlags as Flags;
+            let air = crate::glue::trains::test_server::AIR;
+            let set = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+            let flags = if moved {
+                set | Flags::SUPPRESS_DROPS
+            } else {
+                set
+            };
+            self.write(pos, air, flags);
+        }
+
+        fn destroy(&mut self, pos: [i32; 3]) {
+            let air = crate::glue::trains::test_server::AIR;
+            self.write(pos, air, crate::glue::server::update_all());
+        }
+
+        /// The next tick, and what dropped in it.
+        fn dropped(&mut self) -> usize {
+            let lv = &mut self.s.level();
+            crate::glue::load_entities(lv);
+            crate::glue::packages::Packages.level_tick(lv);
+            crate::glue::decor::tick::settle(lv);
+            crate::glue::copycat::Copycats.level_tick(lv);
+            crate::glue::contraptions::controller::Controller.level_tick(lv);
+            save(lv, [0, 0]);
+            std::mem::take(&mut self.s.dropped).len()
+        }
+    }
+
+    /// Every step is a command of the same tick: what a block holds is never there twice after it,
+    /// nor gone with a block broken before its data was read.
+    #[test]
+    fn what_several_commands_move_in_one_tick_is_there_once() {
+        use crate::glue::kinetics::register_kinetics;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const STONE: &str = "minecraft:stone";
+        const FILTER: &str = "create:filter";
+        const BOX: &str = "create:cardboard_package_12x12";
+        const COPYCAT: &str = "create:copycat_panel[facing=up,waterlogged=false]";
+        const A: [i32; 3] = [4, 64, 4];
+        const B: [i32; 3] = [4, 64, 8];
+        const C: [i32; 3] = [4, 64, 12];
+        let blocks = [
+            (
+                "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+                Block::Placard,
+            ),
+            (
+                "create:item_hatch[facing=north,open=false,waterlogged=false]",
+                Block::ItemHatch,
+            ),
+            (
+                "create:clipboard[face=wall,facing=north,written=true]",
+                Block::Clipboard,
+            ),
+            ("create:shaft[axis=x,waterlogged=false]", Block::Shaft),
+            (
+                "create:packager[facing=north,linked=false,powered=false]",
+                Block::Packager,
+            ),
+            (COPYCAT, Block::CopycatPanel),
+            (
+                "create:lectern_controller[facing=north,has_book=true,powered=false]",
+                Block::LecternController,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::what_several_commands_move_in_one_tick_is_there_once",
+            || {
+                let names = blocks.map(|(name, _)| (name, 0));
+                let items = [
+                    STONE,
+                    FILTER,
+                    BOX,
+                    "create:clipboard",
+                    "create:wooden_bracket",
+                    "create:linked_controller",
+                ];
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&names, &items, register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    crate::glue::load_entities(&mut s.level());
+                    for (name, block) in blocks {
+                        let stack = |s: &TestServer, id| {
+                            Tag::Compound(s.stack_of(id, 1).to_nbt(s).unwrap())
+                        };
+                        let data = match block {
+                            Block::Placard => {
+                                Compound::from([("PlacardItem".into(), stack(&s, STONE))])
+                            }
+                            Block::ItemHatch => {
+                                Compound::from([("HatchFilter".into(), stack(&s, FILTER))])
+                            }
+                            Block::Clipboard => {
+                                let item = stack(&s, "create:clipboard");
+                                Compound::from([("ClipboardItem".into(), item)])
+                            }
+                            Block::Shaft => {
+                                let bracket = Compound::from([
+                                    ("Wooden".into(), Tag::Byte(1)),
+                                    ("Kind".into(), Tag::Int(2)),
+                                ]);
+                                Compound::from([("BracketState".into(), Tag::Compound(bracket))])
+                            }
+                            Block::Packager => {
+                                let held = Tag::compound([("Item", stack(&s, BOX))]);
+                                let own = Tag::compound([("HeldBox", held)]);
+                                Compound::from([("Packager".into(), Tag::List(vec![own]))])
+                            }
+                            Block::LecternController => {
+                                let items = vec![Tag::String("".into()); 12];
+                                Compound::from([("ControllerData".into(), Tag::List(items))])
+                            }
+                            _ => Compound::from([("CopycatItem".into(), stack(&s, STONE))]),
+                        };
+                        let mut c = Commands {
+                            s: &mut s,
+                            name,
+                            block,
+                            data: HashMap::new(),
+                        };
+                        type Step = fn(&mut Commands);
+                        // A placard's item and a bracket drop whatever sets the block.
+                        let set = usize::from(matches!(block, Block::Placard | Block::Shaft));
+                        let cases: [(Step, usize, usize); 9] = [
+                            (|c| c.copy(A, B, true), 0, 1),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.copy(B, A, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.copy(B, C, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, false);
+                                    c.copy(B, C, true);
+                                },
+                                0,
+                                2,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.destroy(B);
+                                },
+                                1,
+                                0,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, false);
+                                    c.destroy(A);
+                                    c.copy(B, A, true);
+                                },
+                                1,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.write(A, c.name, crate::glue::server::update_all());
+                                    c.copy(A, C, true);
+                                },
+                                0,
+                                1,
+                            ),
+                            (
+                                |c| {
+                                    c.copy(A, B, true);
+                                    c.clear(B, false);
+                                },
+                                set,
+                                0,
+                            ),
+                            (|c| c.clear(A, false), set, 0),
+                        ];
+                        for (n, (steps, drops, left)) in cases.iter().enumerate() {
+                            // A copycat's material is the game's to look up. A lectern's controller
+                            // drops wherever it is cleared, as in Create.
+                            match block {
+                                Block::CopycatPanel if n != 4 => continue,
+                                Block::LecternController if n != 5 => continue,
+                                _ => {}
+                            }
+                            c.place(A, data.clone());
+                            if block != Block::CopycatPanel {
+                                assert_eq!(c.dropped(), 0, "{name} {n}: before");
+                            }
+                            steps(&mut c);
+                            assert_eq!(c.dropped(), *drops, "{name} {n}: dropped");
+                            for pos in [A, B, C] {
+                                if c.s.level().block(pos) != 0 {
+                                    c.destroy(pos);
+                                }
+                            }
+                            assert_eq!(c.dropped(), *left, "{name} {n}: left");
+                        }
+                        if block == Block::Placard {
+                            // A copy put over it: the game tells no change.
+                            c.place(B, data.clone());
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            let lv = c.s.level();
+                            let copy = lv.host.block_entity(lv.level, B).unwrap();
+                            let (level, state) = (lv.level, lv.block(A));
+                            let known = lv.host.block_entity(level, A).unwrap();
+                            ENTITIES.with_borrow_mut(|e| e.insert((level, A), known));
+                            attached(level, A, state, known);
+                            assert_eq!(c.dropped(), 0, "its own data again");
+                            attached(level, A, state, copy);
+                            assert_eq!(c.dropped(), 1, "the old one's item");
+                            c.destroy(A);
+                            c.destroy(B);
+                            assert_eq!(c.dropped(), 1);
+                        }
+                    }
+                });
+            },
+        );
     }
 }

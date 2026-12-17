@@ -800,6 +800,8 @@ fn filter_tag(filter: &Option<String>) -> Tag {
 fn filter_text(t: &Tag) -> Option<String> {
     match t {
         Tag::String(s) => Some(s.to_string_lossy()).filter(|s| !s.is_empty()),
+        // A stack, in a schematic of Create's.
+        Tag::Compound(c) => filter_text(c.get(&"id".into())?),
         _ => None,
     }
 }
@@ -862,110 +864,142 @@ fn glue_from_nbt(corners: &[i32]) -> Option<Vec<Glue>> {
     })
 }
 
-/// The glue areas, contraption controls, rollers and track observers' filters of a column,
-/// saved with it under `create_glue`.
-pub(super) fn glue_chunk_save(
+/// The keys contraption controls, rollers and track observers save
+/// (`ContraptionControlsBlockEntity.write`, the `FilteringBehaviour`'s `Filter` and a roller's
+/// `ScrollValue`).
+pub(super) fn settings_keys(block: Block) -> &'static [&'static str] {
+    match block {
+        Block::ContraptionControls => &[FILTER, DISABLED, POWERED],
+        Block::MechanicalRoller => &[FILTER, ROLLING_MODE],
+        Block::TrackObserver => &[FILTER],
+        _ => &[],
+    }
+}
+
+const FILTER: &str = "Filter";
+const DISABLED: &str = "Disabled";
+const POWERED: &str = "Powered";
+const ROLLING_MODE: &str = "ScrollValue";
+
+/// What [`settings_keys`] names, of column `chunk`'s block entities.
+pub(super) fn settings_save(
     host: &dyn crate::platform::Host,
     dim: usize,
     chunk: [i32; 2],
-    data: &mut Compound,
+    out: &mut crate::glue::entity_data::Entities,
 ) {
-    let here = |p: &[i32; 3]| (p[0] >> 4, p[2] >> 4) == (chunk[0], chunk[1]);
-    let Some((areas, controls, rollers, observers)) = with_world(|w| {
+    let here = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
+    with_world(|w| {
         let d = &w.dims[dim];
-        let areas: Vec<i32> = d
+        for (p, c) in d.controls.iter().filter(|(p, _)| here(p)) {
+            out.entry(*p).or_default().extend([
+                (FILTER.into(), filter_tag(&c.filter)),
+                (DISABLED.into(), Tag::Byte(i8::from(c.disabled))),
+                (POWERED.into(), Tag::Byte(i8::from(c.powered))),
+            ]);
+        }
+        for (p, (filter, mode)) in d.rollers.iter().filter(|(p, _)| here(p)) {
+            let mode = actors::RollingMode::ALL.iter().position(|m| m == mode);
+            out.entry(*p).or_default().extend([
+                (FILTER.into(), filter_tag(filter)),
+                (ROLLING_MODE.into(), Tag::Int(mode.unwrap_or(0) as i32)),
+            ]);
+        }
+        for (p, f) in d.observer_filters.iter().filter(|(p, _)| here(p)) {
+            if let Some(filter) = filters::filter_to_nbt(host, f) {
+                out.entry(*p).or_default().insert(FILTER.into(), filter);
+            }
+        }
+    });
+}
+
+/// The `read`s of the fields [`settings_save`] writes.
+pub(super) fn settings_load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+    let dim = lv.dim;
+    let filter = tag.get(&FILTER.into());
+    let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
+    match block {
+        Block::ContraptionControls if tag.contains_key(&DISABLED.into()) => {
+            let controls = actors::Controls {
+                filter: filter.and_then(filter_text),
+                disabled: flag(DISABLED),
+                powered: flag(POWERED),
+            };
+            with_world(|w| w.dims[dim].controls.insert(pos, controls));
+            super::actor_draw::sync_controls(lv, pos);
+        }
+        Block::MechanicalRoller => {
+            if let Some(Tag::Int(mode)) = tag.get(&ROLLING_MODE.into()) {
+                let mode = actors::RollingMode::ALL[(*mode).clamp(0, 2) as usize];
+                let settings = (filter.and_then(filter_text), mode);
+                with_world(|w| w.dims[dim].rollers.insert(pos, settings));
+            }
+        }
+        Block::TrackObserver => {
+            if let Some(f) = filter.and_then(|t| filters::filter_from_nbt(&*lv.host, t)) {
+                with_world(|w| {
+                    let at = create_engine::network::Place { dim, pos };
+                    w.railway.set_observer_filtered(at, true);
+                    w.dims[dim].observer_filters.insert(pos, f);
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The glue areas of a column, saved with it under `create_glue`.
+pub(super) fn glue_chunk_save(dim: usize, chunk: [i32; 2], data: &mut Compound) {
+    let Some(areas) = with_world(|w| {
+        w.dims[dim]
             .glue
             .iter()
             .filter(|g| g.column() == (chunk[0], chunk[1]))
             .flat_map(|g| g.min.into_iter().chain(g.max))
-            .collect();
-        let mut controls: Vec<([i32; 3], actors::Controls)> = d
-            .controls
-            .iter()
-            .filter(|(p, _)| here(p))
-            .map(|(p, c)| (*p, c.clone()))
-            .collect();
-        controls.sort_by_key(|e| e.0);
-        let mut rollers: Vec<([i32; 3], RollerSettings)> = d
-            .rollers
-            .iter()
-            .filter(|(p, _)| here(p))
-            .map(|(p, v)| (*p, v.clone()))
-            .collect();
-        rollers.sort_by_key(|e| e.0);
-        let mut observers: Vec<_> = d
-            .observer_filters
-            .iter()
-            .filter(|(p, _)| here(p))
-            .map(|(p, f)| (*p, f.clone()))
-            .collect();
-        observers.sort_by_key(|e| e.0);
-        (areas, controls, rollers, observers)
+            .collect::<Vec<i32>>()
     }) else {
         return;
     };
-    let nothing =
-        areas.is_empty() && controls.is_empty() && rollers.is_empty() && observers.is_empty();
-    if nothing && !matches!(data.get(&"create_glue".into()), Some(Tag::Compound(_))) {
-        return;
-    }
-    // Others' entries stay beside these; a section with nothing now drops its stale record.
+    // Others' entries stay beside these.
     let mut own = match data.remove(&"create_glue".into()) {
         Some(Tag::Compound(c)) => c,
         _ => Compound::new(),
     };
+    for key in OLD_SETTINGS {
+        own.remove(&key.into());
+    }
     crate::glue::put_or_remove(
         &mut own,
         "areas",
         (!areas.is_empty()).then(|| Tag::IntArray(areas)),
-    );
-    // Contraption controls (`Filter`, `Disabled`, `Powered`): x, y, z and the two flags.
-    crate::glue::put_or_remove(
-        &mut own,
-        "controls",
-        (!controls.is_empty()).then(|| {
-            let (nums, filters) = controls_to_nbt(&controls);
-            Tag::Compound(Compound::from([
-                ("nums".into(), Tag::IntArray(nums)),
-                ("filters".into(), Tag::List(filters)),
-            ]))
-        }),
-    );
-    // Rollers (`Filter`, `ScrollValue`): x, y, z and the mode.
-    crate::glue::put_or_remove(
-        &mut own,
-        "rollers",
-        (!rollers.is_empty()).then(|| Tag::Compound(rollers_to_nbt(&rollers))),
-    );
-    // Track observers' filters: the filter stacks.
-    crate::glue::put_or_remove(
-        &mut own,
-        "observers",
-        (!observers.is_empty()).then(|| {
-            let pos = observers.iter().flat_map(|(p, _)| *p).collect();
-            let items = observers
-                .iter()
-                .map(|(_, f)| {
-                    filters::filter_to_nbt(host, f).unwrap_or_else(|| Tag::String("".into()))
-                })
-                .collect();
-            Tag::Compound(Compound::from([
-                ("pos".into(), Tag::IntArray(pos)),
-                ("items".into(), Tag::List(items)),
-            ]))
-        }),
     );
     if !own.is_empty() {
         data.insert("create_glue".into(), Tag::Compound(own));
     }
 }
 
-/// A column's glue, contraption controls, rollers and track observers' filters back as it
-/// loads. A damaged section (a partial record, or a different count of records and filters)
-/// loads as nothing.
-pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data: &Compound) {
+/// What an older version kept with the column, and the block entities do now.
+const OLD_SETTINGS: [&str; 3] = ["controls", "rollers", "observers"];
+
+/// Whether column data holds [`OLD_SETTINGS`], which are to be saved again.
+pub(super) fn holds_old_settings(data: &Compound) -> bool {
+    match data.get(&"create_glue".into()) {
+        Some(Tag::Compound(c)) => OLD_SETTINGS.iter().any(|k| c.contains_key(&(*k).into())),
+        _ => false,
+    }
+}
+
+/// A column's glue back as it loads, and the contraption controls, rollers and track observers'
+/// filters an older version kept with it. A damaged section (a partial record, or a different
+/// count of records and filters) loads as nothing. The blocks with such settings of their own:
+/// this version takes them out of the column, so they were set after it last saved.
+pub(super) fn glue_chunk_load(
+    host: &dyn crate::platform::Host,
+    dim: usize,
+    data: &Compound,
+) -> Vec<[i32; 3]> {
     let Some(Tag::Compound(saved)) = data.get(&"create_glue".into()) else {
-        return;
+        return Vec::new();
     };
     let section = |key: &str| match saved.get(&key.into()) {
         Some(Tag::Compound(c)) => Some(c),
@@ -988,6 +1022,19 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
                 .collect()
         })
         .unwrap_or_default();
+    // An untouched block's record holds only its default, or what powers it.
+    let set_controls = controls
+        .iter()
+        .filter(|(_, c)| c.filter.is_some() || c.disabled)
+        .map(|(p, _)| *p);
+    let set_rollers = rollers
+        .iter()
+        .filter(|(_, r)| *r != Default::default())
+        .map(|(p, _)| *p);
+    let set = set_controls
+        .chain(set_rollers)
+        .chain(observers.iter().map(|(p, _)| *p))
+        .collect();
     with_world(|w| {
         let d = &mut w.dims[dim];
         d.controls.extend(controls);
@@ -1004,6 +1051,7 @@ pub(super) fn glue_chunk_load(host: &dyn crate::platform::Host, dim: usize, data
             }
         }
     });
+    set
 }
 
 /// Rollers' settings (`Filter`, `ScrollValue`) as saves keep them: `nums` (x, y, z and the mode's
@@ -6970,8 +7018,7 @@ mod tests {
     }
 
     fn save_column(data: &mut Compound) {
-        let host = crate::platform::testing::FakeHost::new();
-        glue_chunk_save(&host, 0, [0, 0], data);
+        glue_chunk_save(0, [0, 0], data);
     }
 
     fn glue_of(data: &Compound) -> Option<&Compound> {
@@ -7031,18 +7078,15 @@ mod tests {
             let mut data = stale_save(true);
             save_column(&mut data);
             let glue = glue_of(&data).expect("the column still has glue");
-            assert!(!glue.contains_key(&"rollers".into()));
-            assert!(!glue.contains_key(&"observers".into()));
+            for key in OLD_SETTINGS {
+                assert!(
+                    !glue.contains_key(&key.into()),
+                    "{key} is the block entities'"
+                );
+            }
             assert!(matches!(
                 glue.get(&"areas".into()),
                 Some(Tag::IntArray(v)) if v == &[1, 64, 1, 2, 65, 2]
-            ));
-            let Some(Tag::Compound(controls)) = glue.get(&"controls".into()) else {
-                panic!("the controls are saved");
-            };
-            assert!(matches!(
-                controls.get(&"nums".into()),
-                Some(Tag::IntArray(v)) if v == &[3, 64, 3, 1]
             ));
             assert!(matches!(glue.get(&"other".into()), Some(Tag::Int(7))));
         });

@@ -7,7 +7,7 @@ use crate::glue::entity_data::Entities;
 use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::{
-    Block, basin, basin_operator, burner, crafter_input, crusher, deployer, press, tank,
+    Block, basin, basin_operator, burner, crafter, crafter_input, crusher, deployer, press, tank,
 };
 
 /// What an older version saved with the column, handed to the engine before the column's blocks
@@ -44,6 +44,21 @@ const OLD_BURNER: &str = "BurnerState";
 const BASIN: &str = "BasinTanks";
 const INPUT: &str = "ConnectedInput";
 const COVER: &str = "Cover";
+/// `MechanicalCrafterBlockEntity.write`: `GroupedItems` (its `Grid` of cells, each stack
+/// whole), `Phase` (its name) and `CountDown`, written while it works or holds a grid.
+const GROUPED: &str = "GroupedItems";
+const PHASE: &str = "Phase";
+const COUNT_DOWN: &str = "CountDown";
+/// `MechanicalCrafterBlockEntity.Phase`'s names, in its order.
+const PHASES: [(&str, crafter::Phase); 7] = [
+    ("IDLE", crafter::Phase::Idle),
+    ("ACCEPTING", crafter::Phase::Accepting),
+    ("ASSEMBLING", crafter::Phase::Assembling),
+    ("EXPORTING", crafter::Phase::Exporting),
+    ("WAITING", crafter::Phase::Waiting),
+    ("CRAFTING", crafter::Phase::Crafting),
+    ("INSERTING", crafter::Phase::Inserting),
+];
 const TIMER: &str = "Timer";
 const PRESS_RUNNING: &str = "Running";
 const PRESS_MODE: &str = "Mode";
@@ -116,13 +131,42 @@ fn write_press(pr: &press::Press, out: &mut Compound) {
     write_checker(&pr.operator, out);
 }
 
+/// How far each machine is in what it processes. A burner's time left counts in steps of 100
+/// ticks, as a copy must not burn much longer than it.
+pub(super) fn steady(block: Block, fields: &mut Compound) {
+    use super::saw;
+    use crate::glue::entity_data::{strip, zero};
+    match block {
+        Block::Deployer => zero(fields, [DEPLOYER, "Values"], |i| i == 1),
+        Block::CrushingWheelController => strip(fields, &[CRUSHER, "Remaining"]),
+        Block::BlazeBurner => {
+            if let Some(Tag::Int(left)) = fields.get_mut(&BURN_TIME.into()) {
+                *left = *left / 100 + i32::from(*left % 100 > 0);
+            }
+        }
+        Block::MechanicalDrill => {
+            strip(fields, &[saw::PROGRESS]);
+            strip(fields, &[saw::NEXT_TICK]);
+        }
+        Block::MechanicalSaw => {
+            strip(fields, &[saw::INVENTORY, "ProcessingTime"]);
+            strip(fields, &[saw::PROGRESS]);
+            strip(fields, &[saw::NEXT_TICK]);
+        }
+        Block::Millstone => strip(fields, &[TIMER]),
+        Block::MechanicalPress => strip(fields, &[PRESS_TICKS]),
+        Block::MechanicalMixer => strip(fields, &[MIXER_TICKS]),
+        _ => {}
+    }
+}
+
 pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
     match block {
         Block::Deployer => &[DEPLOYER],
         Block::CrushingWheelController => &[CRUSHER],
         Block::BlazeBurner => &[FUEL_LEVEL, BURN_TIME, IS_CREATIVE, OLD_BURNER],
         Block::Basin => &[BASIN],
-        Block::MechanicalCrafter => &[INPUT, COVER],
+        Block::MechanicalCrafter => &[INPUT, COVER, GROUPED, PHASE, COUNT_DOWN],
         Block::MechanicalDrill => &[
             super::saw::PROGRESS,
             super::saw::NEXT_TICK,
@@ -234,6 +278,15 @@ pub fn live_fields(dim: usize, pos: [i32; 3], block: Block, fields: &mut Compoun
                     write_mixer(m, fields);
                 }
             }
+            // Its phase and grid are saved again as they change; its countdown runs on between,
+            // and is written as it is now.
+            Block::MechanicalCrafter => {
+                if fields.contains_key(&PHASE.into())
+                    && let Some(c) = d.crafters.get(&pos)
+                {
+                    fields.insert(COUNT_DOWN.into(), Tag::Int(c.count_down));
+                }
+            }
             _ => {}
         }
     });
@@ -306,6 +359,9 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
                 .or_default()
                 .insert(COVER.into(), Tag::Byte(1));
         }
+        for (p, c) in d.crafters.iter().filter(|(p, _)| mine(p)) {
+            write_crafter(c, out.entry(*p).or_default());
+        }
         for (p, m) in d.millstones.iter().filter(|(p, _)| mine(p)) {
             out.entry(*p)
                 .or_default()
@@ -318,6 +374,56 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
             write_mixer(m, out.entry(*p).or_default());
         }
     });
+}
+
+/// A crafter's work as `MechanicalCrafterBlockEntity.write` saves it; nothing for one idle and
+/// empty.
+fn write_crafter(c: &crafter::Crafter, out: &mut Compound) {
+    if c.phase == crafter::Phase::Idle && c.grid.is_empty() {
+        return;
+    }
+    let name = PHASES
+        .iter()
+        .find(|(_, p)| *p == c.phase)
+        .map_or("IDLE", |(n, _)| n);
+    let grouped = Compound::from([("Grid".into(), super::grid_stacks::grid_tag(&c.grid))]);
+    out.insert(GROUPED.into(), Tag::Compound(grouped));
+    out.insert(PHASE.into(), Tag::String(name.into()));
+    out.insert(COUNT_DOWN.into(), Tag::Int(c.count_down));
+}
+
+/// [`write_crafter`], for tests elsewhere in processing.
+#[cfg(test)]
+pub(super) fn write_crafter_for_test(c: &crafter::Crafter, out: &mut Compound) {
+    write_crafter(c, out);
+}
+
+/// `MechanicalCrafterBlockEntity.read`'s work: its grid (each cell's whole stack), its phase
+/// (an unknown name is `IDLE`) and countdown; None when it saved none.
+fn read_crafter(tag: &Compound) -> Option<crafter::Crafter> {
+    let phase = match tag.get(&PHASE.into()) {
+        Some(Tag::String(s)) => {
+            let s = s.to_string_lossy();
+            PHASES
+                .iter()
+                .find(|(n, _)| *n == s)
+                .map_or(crafter::Phase::Idle, |(_, p)| *p)
+        }
+        _ => crafter::Phase::Idle,
+    };
+    let grid = match tag.get(&GROUPED.into()) {
+        Some(Tag::Compound(g)) => super::grid_stacks::grid_from_tag(g.get(&"Grid".into())),
+        _ => Vec::new(),
+    };
+    if phase == crafter::Phase::Idle && grid.is_empty() {
+        return None;
+    }
+    Some(crafter::Crafter {
+        phase,
+        count_down: int(tag, COUNT_DOWN).max(0),
+        grid,
+        ..crafter::Crafter::default()
+    })
 }
 
 /// The `read`s of the fields [`save_entities`] writes.
@@ -416,6 +522,31 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
                 d.crafter_covers.insert(pos);
             } else {
                 d.crafter_covers.remove(&pos);
+            }
+            // At work again where it stopped (`tick` runs on from its phase).
+            d.crafting.retain(|p| *p != pos);
+            match read_crafter(tag) {
+                Some(mut c) => {
+                    if c.phase != crafter::Phase::Idle {
+                        d.crafting.push(pos);
+                    } else {
+                        // A grid with no work to go on with (a phase this version doesn't
+                        // know) drops where it stands, rather than be lost to the next start.
+                        d.crafter_drops.extend(
+                            std::mem::take(&mut c.grid)
+                                .into_iter()
+                                .map(|(_, s)| (pos, s)),
+                        );
+                    }
+                    d.crafters.insert(pos, c);
+                }
+                None => {
+                    if let Some(c) = d.crafters.get_mut(&pos) {
+                        c.phase = crafter::Phase::Idle;
+                        c.grid.clear();
+                        c.count_down = 0;
+                    }
+                }
             }
         }
         Block::Millstone => {
@@ -1074,6 +1205,94 @@ mod tests {
         write_press(&press::Press::default(), &mut ended);
         assert_eq!(read_press(&ended), press::Press::default());
         assert_eq!(read_press(&Compound::new()), press::Press::default());
+    }
+
+    #[test]
+    fn a_crafters_work_reads_back_and_an_old_save_has_none() {
+        let named = super::super::grid_stacks::cell_from_tag(&Tag::Compound(Compound::from([
+            ("x".into(), Tag::Int(0)),
+            ("y".into(), Tag::Int(0)),
+            (
+                "item".into(),
+                Tag::Compound(Compound::from([
+                    ("id".into(), Tag::String("minecraft:diamond_sword".into())),
+                    ("count".into(), Tag::Int(1)),
+                    (
+                        "components".into(),
+                        Tag::Compound(Compound::from([(
+                            "minecraft:custom_name".into(),
+                            Tag::String("Tank".into()),
+                        )])),
+                    ),
+                ])),
+            ),
+        ])))
+        .unwrap();
+        let c = crafter::Crafter {
+            phase: crafter::Phase::Inserting,
+            count_down: 3,
+            grid: vec![named.clone()],
+            ..crafter::Crafter::default()
+        };
+        let mut out = Compound::new();
+        write_crafter(&c, &mut out);
+        let back = read_crafter(&out).unwrap();
+        assert_eq!(
+            (back.phase, back.count_down, back.grid),
+            (c.phase, 3, vec![named])
+        );
+        // Idle and empty: nothing written, nothing read.
+        let mut idle = Compound::new();
+        write_crafter(&crafter::Crafter::default(), &mut idle);
+        assert!(idle.is_empty());
+        // Saved before crafters saved their work (only `ConnectedInput` and `Cover`).
+        let old = Compound::from([(COVER.into(), Tag::Byte(1))]);
+        assert!(read_crafter(&old).is_none());
+        // An unknown phase name reads as idle; with a grid, the grid is still read.
+        let mut odd = out.clone();
+        odd.insert(PHASE.into(), Tag::String("DANCING".into()));
+        assert_eq!(read_crafter(&odd).unwrap().phase, crafter::Phase::Idle);
+    }
+
+    /// The record of a crafter is made as its phase begins; saved later, it has the countdown as
+    /// it is then, so a reload goes on with the phase rather than start it over.
+    #[test]
+    fn a_crafter_saves_its_countdown_as_it_runs() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        let pos = [3, 64, 5];
+        isolated_assembly(
+            "glue::processing::persist::tests::a_crafter_saves_its_countdown_as_it_runs",
+            || {
+                let (_s, world) = TestServer::with_extra_states(&[], &[], |_| {});
+                with_test_world(world, || {
+                    let c = crafter::Crafter {
+                        phase: crafter::Phase::Crafting,
+                        count_down: 2000,
+                        grid: vec![((0, 0), crafter::Stack::plain("minecraft:bread", 1))],
+                        ..crafter::Crafter::default()
+                    };
+                    let mut record = Compound::new();
+                    write_crafter(&c, &mut record);
+                    with_world(|w| {
+                        let d = &mut w.dims[0];
+                        d.crafters.insert(pos, c);
+                        d.crafters.get_mut(&pos).unwrap().count_down = 1234;
+                    });
+                    live_fields(0, pos, Block::MechanicalCrafter, &mut record);
+                    assert_eq!(record.get(&COUNT_DOWN.into()), Some(&Tag::Int(1234)));
+                    let back = read_crafter(&record).unwrap();
+                    assert_eq!(
+                        (back.phase, back.count_down),
+                        (crafter::Phase::Crafting, 1234)
+                    );
+                    // A crafter whose record has no work gains no countdown.
+                    let mut idle = Compound::new();
+                    live_fields(0, pos, Block::MechanicalCrafter, &mut idle);
+                    assert!(idle.is_empty());
+                });
+            },
+        );
     }
 
     #[test]

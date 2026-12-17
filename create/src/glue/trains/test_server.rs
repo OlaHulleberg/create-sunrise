@@ -350,6 +350,8 @@ pub(in crate::glue) struct TestServer {
     /// Each item spawned in the level, and the loot of each block broken with its drops: where,
     /// and the item's id.
     pub(in crate::glue) dropped_items: Vec<([f64; 3], String)>,
+    /// Each stack spawned as an item entity, whole (components and all).
+    pub(in crate::glue) dropped_stacks: Vec<ItemStack>,
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
@@ -509,6 +511,7 @@ impl TestServer {
             glue_at_write: Vec::new(),
             dropped: Vec::new(),
             dropped_items: Vec::new(),
+            dropped_stacks: Vec::new(),
             item_entities: None,
             carts: Vec::new(),
             mobs: Vec::new(),
@@ -1189,7 +1192,11 @@ impl TestServer {
     /// The fake level as level `dim` of the engine, named `dimension`: the writes the mod is
     /// told of are that level's, for tests of a link between two levels the one fake stands in
     /// for (their positions must not meet).
-    pub(super) fn level_as<'a>(&'a mut self, dim: usize, dimension: &'a str) -> ServerLevel<'a> {
+    pub(in crate::glue) fn level_as<'a>(
+        &'a mut self,
+        dim: usize,
+        dimension: &'a str,
+    ) -> ServerLevel<'a> {
         self.dim = dim;
         let level = self.fake.level.level();
         ServerLevel {
@@ -1274,6 +1281,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_blocks,
         level_effects,
         level_entities,
+        level_light,
         level_spawning,
         living,
         payloads,
@@ -2121,6 +2129,10 @@ impl BlockEntitiesBackend for TestServer {
             .or_else(|| self.fake.block_entity_kind(entity))
     }
 
+    fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
+        Some(entity.fields().level)
+    }
+
     fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
         Some(entity.fields().position)
     }
@@ -2798,6 +2810,16 @@ impl EntityDamageBackendMut for TestServer {
 }
 
 impl LevelEntitiesBackendMut for TestServer {
+    fn level_pop_resource(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: ItemStack,
+    ) -> Result<Option<EntityRef>, StackWriteError> {
+        let [x, y, z] = pos.map(|v| f64::from(v) + 0.5);
+        self.level_spawn_item(level, x, y, z, stack, 10)
+    }
+
     fn level_spawn_item(
         &mut self,
         level: LevelRef,
@@ -2822,6 +2844,7 @@ impl LevelEntitiesBackendMut for TestServer {
     ) -> Result<Option<EntityRef>, StackWriteError> {
         self.in_stack_size(&stack)?;
         self.dropped.push(([x, y, z], stack.count()));
+        self.dropped_stacks.push(stack.clone());
         let id = self
             .fake
             .item_key_id(stack.item())
@@ -2836,6 +2859,12 @@ impl LevelEntitiesBackendMut for TestServer {
         let entity = self.fake.entity(id);
         spawned.extend(entity);
         Ok(entity)
+    }
+}
+
+impl LevelLightBackendMut for TestServer {
+    fn level_check_light(&mut self, _: LevelRef, _: [i32; 3]) -> bool {
+        true
     }
 }
 
