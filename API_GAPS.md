@@ -278,7 +278,7 @@ API, and remove it once the API has it and the port uses it.
   (`stack == mc.player.getMainHandItem()`) compare identity. Nothing tells a draw in a screen that its stack is the
   off hand's: the special model renderer gets `display` `Gui`, no `holder` (a debug log in game) and the stack's
   item and components, so the off hand's slot stays plain. Create uses: an identity test in `ItemDisplayContext.GUI`
-  ([`LinkedControllerItemRenderer.java:116-121`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/link/controller/LinkedControllerItemRenderer.java#L116-L121)).
+  ([`LinkedControllerItemRenderer.java:116-121`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/link/controller/LinkedControllerItemRenderer.java#L116-L121)). sunrise-org/sunrise#8357 (`selected` by identity), sunrise-org/sunrise#8358 (the off hand's slot).
 
 ## Blocks and world
 
