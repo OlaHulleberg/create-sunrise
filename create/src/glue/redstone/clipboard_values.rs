@@ -848,30 +848,36 @@ pub(super) fn client_message(
     if !near || stack.item().name(&*host) != "create:clipboard" {
         return true;
     }
-    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-        return true;
-    };
-    let Some((block, _)) = block_at(&lv, pos) else {
-        if super::addon_links::has_slots_at(lv.dim, pos)
-            && let Some(tag) = clipboard::copied_values(&stack)
-            && read(&mut lv, player, pos, side, &tag)
-        {
-            tell(&mut lv, player, pos, true);
-        }
-        return true;
-    };
-    if block == Block::Clipboard {
-        copy_placed(&mut lv, player, Hand::Main, pos, &stack);
+    if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+        paste(&mut lv, player, pos, side, &stack);
+    }
+    true
+}
+
+/// `leftClickToPaste` on the server: `player`'s click on the side `side` of the block at `pos`
+/// with the clipboard `stack`. Whether the click is taken, so breaks nothing: on a placed
+/// clipboard, and on a block with settings when some are copied, pasted or not.
+pub(crate) fn paste(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    pos: [i32; 3],
+    side: Dir,
+    stack: &ItemStack,
+) -> bool {
+    let block = block_at(lv, pos).map(|b| b.0);
+    if block == Some(Block::Clipboard) {
+        copy_placed(lv, player, Hand::Main, pos, stack);
         return true;
     }
-    let Some(tag) = clipboard::copied_values(&stack) else {
-        return true;
+    let takes = match block {
+        Some(b) => cloneable(b),
+        None => super::addon_links::has_slots_at(lv.dim, pos),
     };
-    if !cloneable(block) {
-        return true;
-    }
-    if read(&mut lv, player, pos, side, &tag) {
-        tell(&mut lv, player, pos, true);
+    let Some(tag) = clipboard::copied_values(stack).filter(|_| takes) else {
+        return false;
+    };
+    if read(lv, player, pos, side, &tag) {
+        tell(lv, player, pos, true);
     }
     true
 }

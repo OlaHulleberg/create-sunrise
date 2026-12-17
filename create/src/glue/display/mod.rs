@@ -1502,7 +1502,7 @@ fn tick_boards(lv: &mut ServerLevel<'_>, checks: Vec<[i32; 3]>) {
 /// After a level's tick: links whose neighbours changed follow their signal, boards join, links
 /// due or told by their source refresh, and clients hear of tubes and boards that changed.
 /// Nothing runs when nothing is due.
-fn tick_displays(lv: &mut ServerLevel<'_>) {
+pub(in crate::glue) fn tick_displays(lv: &mut ServerLevel<'_>) {
     link_item::take_placed(lv);
     summary::tick(lv);
     let dim = lv.dim;
@@ -2005,7 +2005,7 @@ impl BlockPart for DisplayBlock {
         if block != Block::DisplayLink {
             return None;
         }
-        let player = host.player(event.click.player)?;
+        let player = crate::glue::clicker(&*host, event.click)?;
         if super::items::sneaking(&*host, player) {
             return None;
         }

@@ -19,7 +19,7 @@ impl ItemPart for Nugget {
 }
 
 fn throw(host: &mut dyn ServerHost, event: &UseItemEvent<'_>) -> Option<()> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     let entity = player.entity();
     let eye = entity.eye_position(&*host)?;
     let look = entity.view_vector(&*host)?;

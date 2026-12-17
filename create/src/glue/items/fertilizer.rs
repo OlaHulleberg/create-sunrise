@@ -36,7 +36,7 @@ fn sapling(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<BlockState
 }
 
 fn grow(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<InteractionResult> {
-    let player = host.player(event.player)?;
+    let player = crate::glue::player_of(&*host, event.player)?;
     let dimension = player.dimension(&*host)?.to_string();
     let mut lv = ServerLevel::new(host, &dimension)?;
     let pos = event.pos;

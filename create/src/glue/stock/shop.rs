@@ -1601,7 +1601,7 @@ impl crate::platform::ItemPart for ShoppingListPart {
     ) -> Option<InteractionResult> {
         match host {
             crate::platform::HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 discard_list(host, player, event.hand).then_some(InteractionResult::Success)
             }
             crate::platform::HostSide::Client(host) => {
@@ -1619,7 +1619,7 @@ impl crate::platform::ItemPart for ShoppingListPart {
     ) -> Option<InteractionResult> {
         match host {
             crate::platform::HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 discard_list(host, player, event.hand).then_some(InteractionResult::Success)
             }
             crate::platform::HostSide::Client(host) => {

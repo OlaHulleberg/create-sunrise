@@ -52,7 +52,7 @@ fn used(host: HostSide, player: u128, hand: Hand) -> Option<InteractionResult> {
     }
     match host {
         HostSide::Server(host) => {
-            let player = host.player(player)?;
+            let player = crate::glue::player_of(&*host, player)?;
             if super::super::items::sneaking(&*host, player) {
                 return None;
             }

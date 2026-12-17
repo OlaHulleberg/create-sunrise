@@ -154,7 +154,7 @@ impl ItemPart for Honeycomb {
         let HostSide::Server(host) = host else {
             return None;
         };
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player_dimension(&*host, player)?;
         let mut lv = ServerLevel::new(host, &dimension)?;
         let pos = event.pos;

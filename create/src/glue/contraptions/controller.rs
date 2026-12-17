@@ -811,7 +811,7 @@ impl ItemPart for ControllerItem {
                 Some(answer(ct::use_item(user)))
             }
             HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 let does = ct::use_item(user(&*host, player, event.hand));
                 Some(own_use(host, player, event.stack, does))
             }
@@ -844,7 +844,7 @@ impl ItemPart for ControllerItem {
             }
             HostSide::Server(host) => host,
         };
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(&*host, click)?;
         let user = user(&*host, player, hand);
         let stack = event.stack;
         in_click_level(host, click, |lv| {
@@ -1234,20 +1234,21 @@ impl BlockPart for LecternPart {
     /// `LecternControllerBlock.useItemOn`: sneaking takes the controller off
     /// (`replaceWithLectern`), else a player in range uses it. Out of range the lectern with a
     /// book answers (`LecternBlock.useWithoutItem`), which opens nothing here: the click is
-    /// taken every time.
+    /// taken every time. A fake player's use ends at the block entity's next tick (`getEntity`
+    /// finds no player of its UUID), so it never starts.
     fn use_item_on(
         &self,
         host: HostSide<'_>,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
         if let HostSide::Server(host) = host {
-            let me = host.player(event.click.player)?;
+            let me = crate::glue::clicker(&*host, event.click)?;
             let back = sneaking(&*host, Some(me));
             let pos = event.click.pos;
             in_click_level(host, event.click, |lv| {
                 if back {
                     replace_with_lectern(lv, pos);
-                } else {
+                } else if !crate::glue::is_fake(&*lv.host, me) {
                     start_using(lv, me, pos);
                 }
             })?;

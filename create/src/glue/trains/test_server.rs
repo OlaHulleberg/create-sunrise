@@ -1282,6 +1282,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_spawning,
         living,
         payloads,
+        player_cooldowns,
         player_fakes,
         player_inventory,
         player_messages,
@@ -3126,6 +3127,12 @@ impl LivingBackendMut for TestServer {
             None => slots.remove(&slot),
         };
         Ok(true)
+    }
+}
+
+impl PlayerCooldownsBackendMut for TestServer {
+    fn player_set_item_cooldown(&mut self, _: PlayerRef, _: &str, _: i32) -> bool {
+        true
     }
 }
 

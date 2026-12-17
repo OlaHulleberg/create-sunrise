@@ -1520,7 +1520,7 @@ impl ItemPart for AssemblerItem {
         let HostSide::Server(host) = host else {
             return None;
         };
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
             .level(&*host)?
             .dimension()
@@ -2702,7 +2702,7 @@ impl ItemPart for ContraptionItem {
         let HostSide::Server(host) = host else {
             return None;
         };
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
             .level(&*host)?
             .dimension()

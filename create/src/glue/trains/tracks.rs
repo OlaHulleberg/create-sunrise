@@ -132,7 +132,7 @@ impl ItemPart for TrackItem {
                 return (picked || on_track).then_some(InteractionResult::Success);
             }
         };
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
             .level(&*host)?
             .dimension()
@@ -158,7 +158,7 @@ impl ItemPart for TrackItem {
                 Some(InteractionResult::Success)
             }
             HostSide::Server(host) => {
-                let player = host.player(event.player)?;
+                let player = crate::glue::player_of(&*host, event.player)?;
                 if !items::sneaking(&*host, player) {
                     return None;
                 }
@@ -2027,7 +2027,7 @@ impl ItemPart for TargetingItem {
             }
         };
         PLACING.with_borrow_mut(|m| m.remove(&event.player));
-        let player = host.player(event.player)?;
+        let player = crate::glue::player_of(&*host, event.player)?;
         let dimension = player
             .level(&*host)?
             .dimension()

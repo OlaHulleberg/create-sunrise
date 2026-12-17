@@ -15,6 +15,8 @@ pub mod debug_info;
 pub mod decor;
 #[cfg(test)]
 mod deployer_clicks;
+#[cfg(test)]
+mod deployer_items;
 pub mod display;
 pub(crate) mod drawn;
 pub mod entity_data;

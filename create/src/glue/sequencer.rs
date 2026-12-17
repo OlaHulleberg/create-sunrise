@@ -212,7 +212,7 @@ impl crate::platform::BlockPart for Gearshift {
             }
         };
         let held = click.stack.map(|s| s.item().name(&*host));
-        let player = host.player(click.player)?;
+        let player = crate::glue::clicker(&*host, click)?;
         let dim = level_index(click.dimension.key().id())?;
         let shaft = with_world(|w| w.has_shaft_towards(dim, click.pos, face)) == Some(true);
         block_use::sequencer(held.as_deref(), kinetic(&held), shaft)?;
