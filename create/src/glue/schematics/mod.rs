@@ -1072,8 +1072,8 @@ impl CannonWorld for World<'_, '_> {
         let n = casings.len().max(1) as i32 - 1;
         for (i, c) in casings.iter().enumerate() {
             let kind = match c {
-                1 => "andesite",
-                2 => "brass",
+                1 => create_engine::belt::ANDESITE_CASING,
+                2 => create_engine::belt::BRASS_CASING,
                 _ => continue,
             };
             // `to` is the belt's other end, `n` steps along it, and the schematic's casings

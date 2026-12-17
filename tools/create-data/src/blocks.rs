@@ -129,7 +129,8 @@ pub fn read_blocks(generated: &Path, java: &BTreeMap<String, JavaFacts>) -> Vec<
         .collect()
 }
 
-/// The vanilla block whose sounds a Create sound type or base block has.
+/// The vanilla block whose sounds a Create sound type, base block or `BuilderTransformers`
+/// helper gives a block.
 fn sound_block(b: &CreateBlock) -> Option<&'static str> {
     let by_sound = |s: &str| -> Option<&'static str> {
         Some(match s {
@@ -150,14 +151,45 @@ fn sound_block(b: &CreateBlock) -> Option<&'static str> {
     if let Some(s) = b.java.sound.as_deref().and_then(by_sound) {
         return Some(s);
     }
-    Some(match b.java.base.as_deref()? {
-        "stone" => "minecraft:andesite",
-        "softMetal" => "minecraft:gold_block",
-        "wooden" => "minecraft:stripped_spruce_wood",
-        "copperMetal" => "minecraft:copper_block",
-        "netheriteMetal" => "minecraft:netherite_block",
-        _ => return None,
-    })
+    // `SharedProperties::x` and a `BuilderTransformers` helper's `initialProperties`, else a
+    // vanilla block's properties (`initialProperties(() -> Blocks.X)`), whose sounds it copies.
+    let shared = |base: &str| -> Option<&'static str> {
+        Some(match base {
+            "stone" => "minecraft:andesite",
+            "softMetal" => "minecraft:gold_block",
+            "wooden" => "minecraft:stripped_spruce_wood",
+            "copperMetal" => "minecraft:copper_block",
+            "netheriteMetal" => "minecraft:netherite_block",
+            "iron_door" => "minecraft:iron_door",
+            _ => return None,
+        })
+    };
+    let vanilla = |block: &str| -> Option<&'static str> {
+        Some(match block {
+            "dispenser" => "minecraft:dispenser",
+            "lectern" => "minecraft:lectern",
+            "piston_head" => "minecraft:piston_head",
+            "powered_rail" => "minecraft:powered_rail",
+            "redstone_lamp" => "minecraft:redstone_lamp",
+            "lever" => "minecraft:lever",
+            "repeater" => "minecraft:repeater",
+            "gold_ore" => "minecraft:gold_ore",
+            "deepslate_gold_ore" => "minecraft:deepslate_gold_ore",
+            "raw_gold_block" => "minecraft:raw_gold_block",
+            "iron_block" => "minecraft:iron_block",
+            "andesite" => "minecraft:andesite",
+            "mushroom_stem" => "minecraft:mushroom_stem",
+            "amethyst_block" => "minecraft:amethyst_block",
+            "deepslate" => "minecraft:deepslate",
+            "glass" => "minecraft:glass",
+            _ => return None,
+        })
+    };
+    let from_base = |base: &str| shared(base).or_else(|| vanilla(base));
+    if let Some(s) = b.java.base.as_deref().and_then(from_base) {
+        return Some(s);
+    }
+    b.java.transformer_base.as_deref().and_then(from_base)
 }
 
 /// Whether the block needs the right tool for drops: set in its chain, or by the base
@@ -257,6 +289,9 @@ fn sound_override(n: &str) -> Option<&'static str> {
     }
     if n.ends_with("_seat") {
         return Some("minecraft:stripped_spruce_wood");
+    }
+    if n.ends_with("_sail") {
+        return Some("minecraft:scaffolding");
     }
     let stone = |t: &str| {
         n == t
@@ -4560,6 +4595,55 @@ mod tests {
         );
         assert_eq!(find("north", "right", "true")["y"], json!(180));
         assert_eq!(find("south", "right", "true").get("y"), None);
+    }
+
+    #[test]
+    fn sounds_follow_the_base_block_and_transformer() {
+        let sound = |base: Option<&str>, transformer: Option<&str>, sound: Option<&str>| {
+            let block = CreateBlock {
+                name: "test".into(),
+                props: Props::new(),
+                hardness: 1.5,
+                blast_resistance: 6.0,
+                stack: 64,
+                java: JavaFacts {
+                    base: base.map(str::to_string),
+                    transformer_base: transformer.map(str::to_string),
+                    sound: sound.map(str::to_string),
+                    ..JavaFacts::default()
+                },
+            };
+            sound_block(&block)
+        };
+        // A chain's own sound, or the one a `BuilderTransformers` helper sets.
+        assert_eq!(
+            sound(None, None, Some("wood")),
+            Some("minecraft:oak_planks")
+        );
+        assert_eq!(
+            sound(None, Some("softMetal"), Some("netherite_block")),
+            Some("minecraft:netherite_block")
+        );
+        // The base a helper starts from where it sets no sound of its own.
+        assert_eq!(sound(None, Some("stone"), None), Some("minecraft:andesite"));
+        assert_eq!(
+            sound(None, Some("softMetal"), None),
+            Some("minecraft:gold_block")
+        );
+        // A vanilla block's properties (`initialProperties(() -> Blocks.X)`) keep its sounds.
+        assert_eq!(
+            sound(Some("iron_block"), None, None),
+            Some("minecraft:iron_block")
+        );
+        assert_eq!(
+            sound(Some("deepslate"), None, None),
+            Some("minecraft:deepslate")
+        );
+        assert_eq!(
+            sound(Some("dispenser"), None, None),
+            Some("minecraft:dispenser")
+        );
+        assert_eq!(sound(None, None, None), None);
     }
 
     fn pending_properties(doc: &Value, defaults: &Map<String, Value>) -> Vec<String> {

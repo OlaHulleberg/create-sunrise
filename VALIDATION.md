@@ -66,6 +66,200 @@ Not played: the sounds and particles, a deployer pasting a shop's price, nixie t
 on a train or minecart, an addon's blocks, and a running Java client beside it. A punching
 deployer still doesn't reach vanilla's or other mods' left clicks (API_GAPS.md).
 
+## Casing sounds from a `BuilderTransformers` helper or a base block (branch `fix/casing-sounds`, #1115), in game on Dev `814d486`
+
+`tools/create-data` took a block's sound only from the chain's own `.sound(SoundType...)`. A helper that sets one
+(`casing` gives wood, `bogey` and `packager` give netherite) was not read, and neither was the base a helper or a
+vanilla `initialProperties` block gives (`sound_block` only read `java.base`), so the vanilla `template`'s sound
+was used. Andesite and brass casing (template andesite) therefore sounded stone. The tool now reads each
+`BuilderTransformers` method's sound, applies it where its `.transform` sits (Registrate applies `.properties`
+callbacks in chain order), and takes the sounds of the helper's base and of a vanilla `initialProperties` block.
+Dyed sails, a loop the reader does not see, get their scaffolding sound like seats and ladders do.
+
+This changes the sound of 33 declarations: five casings (wood; copper casing's earlier `.properties(sound(COPPER))`
+is replaced by `casing`, as Create issue #8683 reports), two bogeys (netherite), two palettes' iron blocks
+(netherite), three bearings (stone), brass tunnel (stone), brass and zinc block (metal), two rose quartz tile
+blocks (deepslate), the schematicannon (stone) and 15 dyed sails (scaffolding). Railway casing keeps its netherite
+sound (written after `layeredCasing`), and the sliding doors and trapdoors keep the sound of their `BlockSetType`.
+40 more declarations now name the sound they already had (windows glass, cuckoo clocks wood, encased shafts,
+cogwheels, tunnels and pistons stone, ...); their sound type did not change. `create:copper_casing` left
+`copper_sounds.json`, and `registry` regenerated the 32 copper-roof connected rules that carry that list.
+
+The generated diff is only `properties.sounds` (and that list in the connected rules); hardness, tools, map
+colour, shapes and states are unchanged.
+
+The two new `tools/create-data` tests fail with the old implementation (checked by restoring it):
+`reads_a_sound_from_a_transformer` (`None` where `Some("wood")` is expected) and
+`sounds_follow_the_base_block_and_transformer` (`None` where `Some("minecraft:andesite")` is expected).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1074 tests |
+| `create/src/engine` | fmt, clippy, `test --locked -p create-engine` | Pass, 1736 tests |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass, 76 tests (2 new) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+| `tools/create-data/` | `compile --create /root/orch/create-java --out ../..` and `registry --out ../../create --check` | Pass, no uncommitted change; registry says 3674 overlays |
+
+In game, a survival player (creative for the block sweep), single player and on a dedicated server with a joined
+client, before (main `b2c04946`) and after. There is no audio device, so a copied probe addon logged
+`play_level_sound_at_position` (place sounds) and answered a `/probe sound <pos>` query with the block state's
+`BlockStates::sound`: its break, step, place, hit and fall event keys, the sounds the game uses for each action.
+Every listed block was set, queried, broken and had a 1.2-block walk on a floor of it (18 of them), and the five
+casings were also placed, hit and broken by hand. The values below were the same in single player and on the
+server; only the changed ones and the controls are shown.
+
+| Block | Java | main | fix |
+|---|---|---|---|
+| andesite, brass, copper, shadow steel casing | wood | stone, stone, copper, stone | wood |
+| small bogey | netherite block | iron | netherite block |
+| windmill bearing | stone | iron | stone |
+| industrial iron block | netherite block | stone | netherite block |
+| brass tunnel | stone | metal | stone |
+| brass block, zinc block | metal (iron's events) | stone | iron's events |
+| rose quartz tiles | deepslate | stone | deepslate |
+| schematicannon | stone | wood | stone |
+| red sail (15 dyed sails) | scaffolding | wood | scaffolding |
+| railway casing; white sail; andesite door; train trapdoor; encased shaft and cogwheel; mechanical piston; creative crate; cuckoo clock; copper valve handle; peculiar bell; packager; copycat step; mechanical piston head; schematic table; rose quartz lamp; acacia window; analog lever; pulse repeater; cardboard and rose quartz block; red seat; stone | unchanged | as Java | as Java |
+
+Place events seen by the probe were `block.wood.place` for andesite, brass, copper and shadow steel casing,
+`block.netherite_block.place` for railway casing, and the same types as above for the other placed kinds. The
+hit/break/step playback went through the client's local sound path, which logs nothing without an audio device;
+their event keys are the queried ones and were read from the placed block.
+
+Not played: every one of the 40 declarations that only gained an explicit sound of the type it already had; the
+large bogey, mechanical and clockwork bearing, weathered iron block, small rose quartz tiles and the other 14
+dyed sails were read from the same generated declaration and helper as the representative in the table; no
+contraption, train or block entity was built around them.
+
+## Addon API: addon belt casings on Create's belt (branch `addon-api-belt-casing`)
+
+`create::api::blocks::{register_belt_casing, BeltCasing, BeltCasingError}` lets another mod add
+its own casings to Create's belt (`com.simibubi.create.content.kinetics.belt`, as Alloyed does for
+bronze and steel). `register_belt_casing(r, block, BeltCasing::new(item, sprite, cover_x, cover_z))`
+takes static identifiers only and is called from `Hooks::register` on both sides; it refuses
+malformed ids (`BeltCasingError::InvalidId`), `create:`/`minecraft:` block or item ids
+(`ReservedNamespace`, a limit of this API) and a duplicate block or item (`Duplicate`), while
+sprite and cover ids may name Create's assets. `BeltCasing` registers the item that cases a belt,
+the sprite shifted onto Create's casing models and the standalone X/Z cover models; it is
+`#[non_exhaustive]` and built with `BeltCasing::new`. `BeltCasingError` is `#[non_exhaustive]` with
+only the variants this PR returns; `api::VERSION` stays 1.
+
+The engine (`create/src/engine/src/belt.rs`) gains `CasingMaterial`, `ANDESITE_CASING`,
+`BRASS_CASING`, `SavedCasing`, `saved_casing`, `saved_name`, `casing_block`, `casing_for_item`,
+`casing_draw` and `casing_draw_saved`. Glue (`create/src/glue/logistics/casing.rs`) keeps the
+registry, logs a warning with `log::warn!` when a casing's block or item is missing as a world
+opens, and feeds the client's standalone cover list. `belt.rs::set_casing` takes
+`Option<CasingMaterial>`, stores `andesite`/`brass` for Create's casings and the casing block id
+for an addon's, emits the old casing block's break effect on a change, and picks the sound from
+the casing block's sound type at `(volume + 1) / 2` and `pitch * 0.8`. Unknown saved ids are kept
+exactly, drawn as Create's brass casing model without a cover, and replaced/removed normally;
+`Covered` remains its own key. Client `draw_casing` uses `casing_draw_saved`: a known casing draws
+the shifted casing sprite and the material's cover along the belt axis when covered and
+horizontal; no saved casing name and unknown ids draw Create's brass model unchanged without a
+cover, as Java's `BeltModel` does. `TestServer` gains an opt-in `keep_entities_of_same_block`
+flag (same-block state writes keep the block entity and its data, as `LevelChunk.setBlockState`
+does) and records `break_effects`. Section 4 of `docs/addon-api.md` documents the API and the
+requirement that a face of the addon's block model uses the sprite for the atlas.
+
+Checked against Create's source at the pin, `b62e837`, and Alloyed `3.0.12+1.21.1` bytecode/source:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltBlock.useItemOn`: brass or andesite casing item cases the belt via `setCasingType`, calls `updateCoverProperty`, plays the casing block's place sound at `(volume + 1) / 2`, pitch × 0.8, consumes nothing | All stock and addon casings follow the same path; a casing item cases any slope, consumes nothing, plays the block's place sound at the same volume and pitch and updates `Covered` |
+| `BeltBlock.onWrenched`: a cased belt loses its casing via `setCasingType(NONE)`, with no refund; side or bottom clicks only | The wrench removes any casing from a side or bottom with one break effect from the old casing's block and gives nothing back; same-casing re-apply does nothing |
+| `BeltBlockEntity.setCasingType`, `write`/`read`: `Casing` and `Covered` separate; particles use the old casing block; `Casing` is saved by enum name | `Casing` is `andesite`/`brass` for stock casings and the casing block id for addons; old saves read in any case and `none`/empty too; `Covered` is never written by a casing change; changing casing emits the old block's break effect once; unknown ids stay as saved |
+| `BeltModel.getQuads`: brass/andesite cover X/Z on covered horizontal belts, and andesite shifts `brass_belt_casing` | `casing_draw` picks the material's cover only for covered horizontal segments along their axis and shifts the sprite (none for brass); covers load standalone on the client; no saved name or an unknown id draws brass without a cover |
+| Alloyed `BeltBlockMixin`/`BeltBlockEntityMixin`/`BeltModelMixin`: extra bronze/steel casing, separate `AlloyedCasing` persistence/property, `STEEL`/`BRONZE` sprite shifts and X/Z covers | One descriptor path serves stock and addon casings. Alloyed's silent mixin is extended to Create's place sound; switching stock↔addon or between addon metals shows the old casing's particles where Alloyed only shows its own; addon ids are kept through saves/reloads and restored when registered again (Java/Alloyed loses its separate casing when the mod is absent); schematicannon still writes stock ordinals so addon casings print uncased, as with Alloyed in Java |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1077 tests; 4 doc tests passed, 2 ignored) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 test --locked` | Pass (1742 + 1; 6 new casing tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+New tests: engine `belt::casing_tests` (6: old `andesite`/`brass` saves and enum-case names; addon
+ids round-trip; unknown ids stay unknown including a wrong-block lookup; item→casing order; all 5
+slopes × 4 parts × 4 facings × 4 materials × covered/not give the same model, the material's
+sprite (none for brass) and a cover only on covered horizontal segments along the right axis, with
+Create's covers unchanged; no saved name and unknown ids draw brass with no sprite swap and no
+cover even when covered, while known casings keep their sprite and cover). Glue/TestServer, each
+in its own process: `belt_casing_registrations_are_refused_with_their_reason` (every refusal and
+id, nothing refused kept, reused Create sprite/cover accepted),
+`stock_and_addon_casings_case_belts_and_come_off_without_refunds` (andesite/brass/steel/bronze on
+all five slopes, saved names, same casing no particles, each change one old-block particle effect,
+`Covered` survives, reload reads bronze sprite/X cover, wrench removes with one effect, missing
+block/item cases nothing, no item carried/dropped), and
+`an_unknown_saved_casing_is_kept_and_drawn_as_brass_without_a_cover` (unknown saved id survives
+cover update, client reading of unknown and no-name draws brass without sprite or cover, steel
+keeps its sprite and cover, wrench removes, steel replaces, no particles for a block the game
+lacks); mutation check: reading unknown ids as brass fails one engine and one glue test.
+
+In game on Dev `814d486`, single player with the throwaway `belt-casing` probe (registering
+`casingprobe:steel_casing` and `casingprobe:bronze_casing` with local cover models and vanilla block
+sprites, plus an undeclared `casingprobe:ghost_casing`):
+
+- Registration log: `steel=Ok(()) bronze=Ok(()) ghost=Ok(())`, `invalid_block=Err(InvalidId { id: "Steel" })`,
+  `reserved_block=Err(ReservedNamespace { id: "create:steel_casing" })`,
+  `reserved_item=Err(ReservedNamespace { id: "minecraft:stone" })`,
+  `invalid_sprite=Err(InvalidId { id: "bad sprite" })`,
+  `duplicate_block=Err(Duplicate { id: "casingprobe:steel_casing" })`,
+  `duplicate_item=Err(Duplicate { id: "casingprobe:bronze_casing" })`.
+- On horizontal, upward, downward, vertical and sideways 3-segment belts, right-clicking the middle
+  segment with andesite, brass, steel and bronze gave `casing=true` and `Casing` `andesite`,
+  `brass`, `casingprobe:steel_casing`, `casingprobe:bronze_casing` each time; inventory counts
+  stayed equal before/after (nothing consumed, refunded or dropped; no item entities). Reapplying
+  the same casing left NBT unchanged.
+- Covered horizontal belts (facing east along x and facing south along z) with a stone block above
+  got `Covered: 1b`; changing casing kept `Covered: 1b`; removing the stone set `Covered: 0b`.
+  Screenshots showed the probe's `cover_x` model drawn on the south face of the x belt and its
+  `cover_z` model on the east face of the z belt, and the shifted block sprites on the casing
+  models; stock and addon casings rendered.
+- A wrench click on the side removed the casing (`casing=false`, `Casing: ""`), with no inventory
+  change and no item dropped.
+- Save/quit/reopen with the probe registered: all six saved casings (`andesite`, `brass`, and the
+  addon block ids on horizontal x/z and slopes) and both `Covered: 1b` bytes persisted; screenshots
+  showed the addon casings and covers drawn again.
+- Reopened the same world with `CASING_PROBE_UNREGISTERED=1` (probe skipped
+  `register_belt_casing`, simulating the mod's registration gone): the saved casing ids and
+  `Covered` bytes stayed as they were. Applying stock brass replaced an unknown saved id
+  (`Casing: "brass"`); wrenching it removed it (`casing=false`, `Casing: ""`) with no drop.
+  Reopened once more with registration active: the untouched x/z saved steel/bronze casings and
+  covers were drawn again.
+- Review pass on the final head (probe rebuilt against it with `BeltCasing::new`, fresh world):
+  rigged an x belt set with `/setblock ... casing=true` and no `Casing` key, and a z belt with
+  `data merge block ... {Casing:"gone:casing"}`, both with stone above (`Covered: 1b`). `data get`
+  showed no `Casing` on x and `Casing: "gone:casing"` on z; screenshots of both showed Create's
+  brass casing model drawn with no probe `cover_x`/`cover_z` bar. Removing the stone updated both
+  to `Covered: 0b`; x still had no `Casing` key and z still had `Casing: "gone:casing"`. The game
+  log, without `CREATE_DEBUG_LOG`, had
+  ``[Server thread/WARN]: [create::glue::logistics::casing] create: belt casing block `casingprobe:ghost_casing` isn't in this game: belts keep the casing but can't be cased in it``
+  and the matching `has no item` line. Registration log still showed the same refusal variants.
+- Dedicated server (built with `cargo sunrise-mod` for `814d486`) with two clients, `CasingA` and
+  `CasingB`, on the same world and probe: rigged an x belt and a z belt with stone above their
+  middle segments. `CasingA` right-clicked the x middle with steel: server NBT showed
+  `Casing: "casingprobe:steel_casing"`, `Covered: 1b`, `casing=true`; `CasingB`'s screenshot showed
+  the steel casing and its `cover_x` model. `CasingB` right-clicked the z middle with bronze:
+  server NBT showed `Casing: "casingprobe:bronze_casing"`, `Covered: 1b`; `CasingA`'s screenshot
+  showed the bronze casing and its `cover_z` model. `CasingB` then applied stock brass over it:
+  `Casing: "brass"`, `Covered` stayed `1b`, no inventory change. `CasingA` wrenched the x belt:
+  `casing=false`, `Casing: ""`, `Covered` stayed, no inventory change or drop. Stopping and
+  restarting the dedicated server kept z at `Casing: "brass"`, `Covered: 1b` and x uncased with
+  `Covered: 1b`; both clients reconnected and the z belt drew the brass casing again. Neither
+  client's hotbar changed across apply/replace/wrench.
+- The gate's "exactly one refund" has no Java/Alloyed counterpart: neither consumes nor refunds a
+  casing. The tests and game checks confirm zero inventory-count changes and no dropped items
+  across apply, change, wrench and missing casings.
+- Not heard/seen in game: the client on this headless box has no audio device (`Sunrise: no sound:
+  no audio output device opened`), so the place sound could not be heard; particle bursts were not
+  counted visually in game (the tests record one break effect per change and none for
+  same/unknown-without-block). The in-game covers above were the probe's simple stand-in models,
+  not Create's or Alloyed's actual art. `./run.sh fuzz check` wasn't run. The Alloyed port still has
+  to call `register_belt_casing` for its two casings and name its sprites.
+
 ## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
 
 Cause, from a debug log on main in single player and on a server: `CrushingWheelBlock.updateControllers` writes the
