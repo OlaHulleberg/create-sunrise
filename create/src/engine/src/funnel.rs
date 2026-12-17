@@ -26,7 +26,12 @@ pub fn flap_sound(tunnel: bool) -> Vec<Played> {
 /// (`activateExtractor`), one that takes them in only when it has a flap (`hasFlap`: facing
 /// sideways).
 pub fn flaps(facing: Dir, inward: bool) -> bool {
-    !inward || facing.axis() != crate::kinetics::Axis::Y
+    !inward || has_flap(facing)
+}
+
+/// `FunnelBlockEntity.hasFlap`: one facing up or down has none to swing.
+pub fn has_flap(facing: Dir) -> bool {
+    facing.axis() != crate::kinetics::Axis::Y
 }
 
 /// Whether a client that last heard of a funnel's flap at game time `seen` hears of a new one with

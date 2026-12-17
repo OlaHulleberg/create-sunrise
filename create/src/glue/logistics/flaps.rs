@@ -2,7 +2,8 @@
 //! `BeltTunnelBlockEntity.flap`) and writes them to its block entity after the tick (as
 //! `FunnelFlapPacket`, `TunnelFlapPacket` bring them); clients swing them back to rest
 //! (`LerpedFloat` chasing 0) and draw them
-//! (`FlapStuffs.renderFlaps`).
+//! (`FlapStuffs.renderFlaps`). A funnel facing up or down has no flap to swing: its sound is
+//! played from here, as each change of its data would have clients draw it anew.
 
 use super::super::server::ServerLevel;
 use super::info_at;
@@ -55,6 +56,12 @@ pub fn tunnel(lv: &ServerLevel<'_>, segment: [i32; 3], side: Dir, inward: bool) 
     FLAPS.with_borrow_mut(|f| f.push((dim, pos, side as u8, inward)));
 }
 
+fn swings(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    info_at(lv, pos)
+        .and_then(|(_, info)| info.facing)
+        .is_some_and(create_engine::funnel::has_flap)
+}
+
 /// This tick's flaps of this level go to their block entities (`FunnelFlapPacket`,
 /// `TunnelFlapPacket`), for their clients to swing them.
 pub fn send(lv: &mut ServerLevel<'_>) {
@@ -76,6 +83,15 @@ pub fn send(lv: &mut ServerLevel<'_>) {
     let now = lv.game_time() as i32;
     for group in mine.chunk_by(|a, b| a.0 == b.0) {
         let pos = group[0].0;
+        if group[0].1 == FUNNEL && !swings(lv, pos) {
+            crate::glue::processing::play_sounds(
+                lv,
+                pos,
+                crate::platform::SoundSource::Blocks,
+                create_engine::funnel::flap_sound(false),
+            );
+            continue;
+        }
         let Some(e) = lv.host.block_entity(lv.level, pos) else {
             continue;
         };
@@ -138,6 +154,38 @@ mod tests {
         assert_eq!(read(&data, [3, 65, -5]), None);
         let saved_by_0_2_3 = Compound::from([(KEY.into(), Tag::IntArray(vec![3, 12]))]);
         assert_eq!(read(&saved_by_0_2_3, [3, 64, -5]), None);
+    }
+
+    #[test]
+    fn a_funnel_without_a_flap_is_heard_and_its_data_left_alone() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        const DOWN: &str =
+            "create:andesite_funnel[extracting=true,facing=down,powered=false,waterlogged=false]";
+        const SOUTH: &str =
+            "create:andesite_funnel[extracting=true,facing=south,powered=false,waterlogged=false]";
+        isolated_assembly(
+            "glue::logistics::flaps::tests::a_funnel_without_a_flap_is_heard_and_its_data_left_alone",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(DOWN, 0), (SOUTH, 1)], &[]);
+                with_test_world(world, || {
+                    for (x, state, sounds) in [(0, SOUTH, 0), (2, DOWN, 2)] {
+                        let at = [x, 64, 0];
+                        let id = crate::glue::contraptions::num(s.state(state));
+                        s.container(at, state, 1);
+                        s.entity_data.insert(at, Compound::default());
+                        s.set_entity_kind(at, crate::glue::kinetics::kind().unwrap());
+                        with_world(|w| w.apply_block_change(0, at, 0, id, false));
+                        let mut lv = s.level();
+                        funnel(&lv, at, false);
+                        send(&mut lv);
+                        let told = s.entity_data[&at].contains_key(&KEY.into());
+                        assert_eq!(told, sounds == 0, "{state}");
+                        assert_eq!(s.sounds.len(), sounds, "{state}");
+                    }
+                });
+            },
+        );
     }
 
     #[test]
