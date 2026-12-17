@@ -903,13 +903,14 @@ impl Subsystem for Processing {
             }
             HostSide::Client(host) => {
                 let click = event.click;
-                let block = host
+                let shown = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, click.pos))
-                    .and_then(|state| super::client_state(&*host, state))
-                    .map(|(block, _)| block);
-                if let Some(block) = block
-                    && client::filter_slot_click(&*host, block, click)
+                    .and_then(|state| super::client_state(&*host, state));
+                let block = shown.map(|(block, _)| block);
+                if let Some((block, info)) = shown
+                    && (client::filter_slot_click(&*host, block, click)
+                        || predict_machine(&*host, block, &info, click).is_some())
                 {
                     *event.cancellation_result = crate::platform::InteractionResult::Success;
                     return crate::platform::Flow::Cancel;
@@ -923,6 +924,50 @@ impl Subsystem for Processing {
             }
         }
     }
+}
+
+/// `useItemOn` of the deployer and the blaze burners on the client: a click on a deployer's front
+/// half is its own, a burner answers from what it shows.
+fn predict_machine(
+    host: &dyn ClientHost,
+    block: Block,
+    info: &StateInfo,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<create_engine::block_use::Answer> {
+    let player = host.player(click.player)?;
+    if passes_sneaking(host, player) || player.entity().spectator(host) == Some(true) {
+        return None;
+    }
+    let pos = click.pos;
+    match block {
+        Block::Deployer => {
+            let wrench = click
+                .stack
+                .is_some_and(|s| stacks::id(host, s) == "create:wrench");
+            let point = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]) - 0.5);
+            create_engine::block_use::deployer(wrench, info.facing?, point)
+        }
+        Block::BlazeBurner | Block::LitBlazeBurner => basin::predict_burner(
+            host,
+            host.level(host.dimension())?,
+            (
+                pos,
+                block,
+                info.heat.unwrap_or(create_engine::fan::Heat::None),
+            ),
+            click.stack,
+        ),
+        _ => None,
+    }
+}
+
+/// `ServerPlayerGameMode.useItemOn`: whether the game skips a block's use for `player`, who
+/// sneaks with something in hand.
+fn passes_sneaking(host: &dyn crate::platform::Host, player: crate::platform::PlayerRef) -> bool {
+    let hands_empty = [crate::platform::Hand::Main, crate::platform::Hand::Off]
+        .into_iter()
+        .all(|h| crate::glue::items::held(host, player, h).is_none());
+    create_engine::block_use::skipped(crate::glue::items::sneaking(host, player), hands_empty)
 }
 
 /// A toolbox placed from its item takes the contents the item keeps.
@@ -1280,11 +1325,10 @@ pub(super) fn clicked(
         }
     }
     // The hook runs before the game skips a block's use for a sneaking player with a full hand.
-    let hands_empty = [crate::platform::Hand::Main, crate::platform::Hand::Off]
-        .into_iter()
-        .all(|h| crate::glue::items::held(&*lv.host, player, h).is_none());
-    if matches!(block, Block::BlazeBurner | Block::LitBlazeBurner)
-        && create_engine::block_use::skipped(sneaking, hands_empty)
+    if matches!(
+        block,
+        Block::BlazeBurner | Block::LitBlazeBurner | Block::Deployer
+    ) && passes_sneaking(&*lv.host, player)
     {
         return Some((block, false));
     }
@@ -1886,6 +1930,78 @@ mod over_basin_tests {
                         assert!(fits_over(&view, [8, 65, 0]), "{block} on air");
                     }
                 });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod click_prediction_tests {
+    use super::*;
+    use crate::glue::interaction::TestClient;
+    use crate::glue::trains::test_server::{DEPLOYER, TestServer, isolated_assembly};
+    use crate::platform::{BlockHit, Hand, InteractionResult, LevelDimension, LogicalSide};
+
+    const BURNER: &str = "create:blaze_burner[blaze=smouldering,facing=north]";
+    const SEETHING: &str = "create:blaze_burner[blaze=seething,facing=north]";
+    const CRATE: &str = "create:creative_crate[facing=north]";
+
+    /// A click of `held` at `at` in `block` is the block's on the client too, so neither the
+    /// stack nor the other hand is used.
+    #[test]
+    fn the_client_takes_clicks_on_burners_deployers_and_crates() {
+        isolated_assembly(
+            "glue::processing::click_prediction_tests::the_client_takes_clicks_on_burners_deployers_and_crates",
+            || {
+                let (coal, stone) = ("minecraft:coal", "minecraft:stone");
+                let (mut server, _) = TestServer::with_create(
+                    &[(BURNER, 0), (SEETHING, 1), (CRATE, 0)],
+                    &[coal, stone, "create:wrench"],
+                );
+                server.fake.join(1, 1);
+                let player = crate::glue::player_of(&server, 1).unwrap();
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                };
+                let pos = [1, 64, 1];
+                let front = [0.5, 0.0, 0.5];
+                let top = [0.5, 13.5 / 16.0, 0.5];
+                for (block, held, at, want) in [
+                    (BURNER, coal, top, true),
+                    (BURNER, stone, top, false),
+                    (SEETHING, coal, top, false),
+                    (DEPLOYER, stone, front, true),
+                    (DEPLOYER, "create:wrench", front, false),
+                    (DEPLOYER, stone, top, false),
+                    (CRATE, stone, top, true),
+                    (CRATE, "create:wrench", top, false),
+                    (CRATE, stone, front, false),
+                ] {
+                    client.server.place(pos, block);
+                    let stack = client.server.stack_of(held, 2);
+                    let click = crate::platform::__private::parts_installation::block_click(
+                        LogicalSide::Client,
+                        LevelDimension::Overworld,
+                        pos,
+                        BlockHit::new([1.0 + at[0], 64.0 + at[1], 1.0 + at[2]], [0, 1, 0], false),
+                        Hand::Main,
+                        Some(&stack),
+                        (1, 0),
+                    );
+                    let state = client.server.state(block);
+                    let taken = if block == CRATE {
+                        crate::glue::decor::predict_item_on(&mut client, state, &click)
+                            == Some(InteractionResult::Success)
+                    } else {
+                        let (block, info) = crate::glue::client_state(&client, state).unwrap();
+                        predict_machine(&client, block, &info, &click).is_some()
+                    };
+                    assert_eq!(taken, want, "{block} {held} {at:?}");
+                }
             },
         );
     }

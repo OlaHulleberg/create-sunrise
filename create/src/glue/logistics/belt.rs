@@ -19,6 +19,7 @@ use crate::platform::{
     BlockFace, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType,
 };
 use create_engine::belt;
+use create_engine::block_use::{Answer, BeltUse};
 use create_engine::kinetics::{Axis, Dir};
 
 /// The belt segment `state` is, from the engine's table.
@@ -60,12 +61,8 @@ pub fn belt_segment(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<([i32; 3], i3
     Some((c, index, seg))
 }
 
-/// `BeltBlock.useItemOn` for a player who may build and is not sneaking, clicked on `hit` (the
-/// face and the point): a wrench or a belt connector slices the belt (`slicer`), a dye or water
-/// (a bucket or a bottle, `held` naming a potion with its contents) colours or washes it, an
-/// empty main hand takes the segment's items (`use_belt`), a shaft makes a middle segment a
-/// pulley (used up outside creative), a casing cases the segment (`setCasingType`, nothing used
-/// up). True when the click was the belt's.
+/// `BeltBlock.useItemOn` (`block_use::belt`) with the stack `held` (`items::key_of`), clicked on
+/// `hit` (the face and the point). None where the click passes.
 pub fn use_belt_with(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -73,83 +70,124 @@ pub fn use_belt_with(
     hand: crate::platform::Hand,
     held: Option<&str>,
     hit: (Dir, [f64; 3]),
-) -> bool {
-    let Some(p) = crate::glue::player_of(&*lv.host, player) else {
-        return false;
-    };
-    if crate::glue::items::sneaking(&*lv.host, p) || p.may_build(&*lv.host) != Some(true) {
-        return false;
-    }
-    // `BeltSlicer`: from the clicked point, measured from the block's centre.
-    let local = [0, 1, 2].map(|i| hit.1[i] - f64::from(pos[i]) - 0.5);
-    match held {
-        Some("create:wrench") => {
-            return super::slicer::use_wrench(lv, pos, p, hit.0, local).is_some();
+) -> Option<Answer> {
+    let p = crate::glue::player_of(&*lv.host, player)?;
+    let part = segment_at(lv, pos)?.part;
+    let used = belt_use(&*lv.host, p, hand, held, part)?;
+    let done = match used {
+        BeltUse::Wrench => {
+            return super::slicer::use_wrench(lv, pos, p, hit.0, centred(pos, hit.1));
         }
-        Some("create:belt_connector") => {
-            return super::slicer::use_connector(lv, pos, p, local).is_some();
+        BeltUse::Connector => {
+            return super::slicer::use_connector(lv, pos, p, centred(pos, hit.1));
         }
-        _ => {}
-    }
-    // A dye colours the whole belt, water washes it (`applyColor`); neither is used up.
-    if let Some(h) = held {
-        let dye = create_engine::dye::DyeColor::of_item(h);
-        if dye.is_some() || crate::glue::fluids::empties_water(h) {
-            return apply_color(lv, pos, dye.map(|d| d.name()));
-        }
-    }
-    // A casing, Create's or an addon's (`register_belt_casing`), cases the segment.
-    if let Some(casing) = held.and_then(|h| belt::casing_for_item(h, &super::casing::usable())) {
-        set_casing(lv, pos, Some(casing));
-        update_cover(lv, pos);
-        // The casing block's place sound, at 0.8 of its pitch, whether or not it changed.
-        casing_sound(lv, pos, casing.block);
-        return true;
-    }
-    match held {
-        None => hand == crate::platform::Hand::Main && use_belt(lv, pos, player),
-        Some("create:shaft") => {
-            let Some((_, _, seg)) = belt_segment(lv, pos) else {
-                return false;
-            };
-            if seg.part != belt::Part::Middle {
-                return false;
-            }
-            crate::glue::items::wrench::switch_property(lv, pos, "part", "pulley")
+        // A dye colours the whole belt, water washes it (`applyColor`); neither is used up.
+        BeltUse::Color(dye) => apply_color(lv, pos, dye.map(|d| d.name())),
+        BeltUse::Package => use_belt_package(lv, pos, p, hand, held?),
+        BeltUse::Take => use_belt(lv, pos, player),
+        BeltUse::Shaft => {
+            belt_segment(lv, pos).is_some()
+                && crate::glue::items::wrench::switch_property(lv, pos, "part", "pulley")
                 && crate::glue::items::use_one(&mut *lv.host, p, hand)
         }
-        _ => false,
-    }
+        BeltUse::Case(casing) => {
+            set_casing(lv, pos, Some(casing));
+            update_cover(lv, pos);
+            // The casing block's place sound, at 0.8 of its pitch, whether or not it changed.
+            casing_sound(lv, pos, casing.block);
+            true
+        }
+    };
+    done.then_some(Answer::Success)
+}
+
+/// `BeltBlock.useItemOn`'s answer on the client, where nothing changes yet: what a belt carries
+/// is the server's, so an empty hand always takes the click and a package never does.
+pub(super) fn predict_belt(
+    host: &dyn crate::platform::ClientHost,
+    segment: belt::Segment,
+    click: &crate::platform::BlockClick<'_>,
+) -> Option<Answer> {
+    let player = host.player(click.player)?;
+    let level = host.level(host.dimension())?;
+    let held = click.stack.map(|s| items::key_of(host, s));
+    let pos = click.pos;
+    let shown = super::slicer::ShownBelt {
+        host,
+        level,
+        pos,
+        segment,
+    };
+    let taken = match belt_use(host, player, click.hand, held.as_deref(), segment.part)? {
+        BeltUse::Wrench => {
+            let face = Dir::from_offset(click.hit.face)?;
+            return shown.wrench(player, face, centred(pos, click.hit.point));
+        }
+        BeltUse::Connector => return shown.connector(centred(pos, click.hit.point)),
+        BeltUse::Color(dye) => {
+            let data = host.block_entity(level, pos)?.data(host)?;
+            color_in(&data).as_deref() != dye.map(|d| d.name())
+        }
+        BeltUse::Package => false,
+        BeltUse::Take => !shown.chain(pos).is_empty(),
+        BeltUse::Shaft | BeltUse::Case(_) => true,
+    };
+    taken.then_some(Answer::Success)
+}
+
+/// `block_use::belt` for `player`'s click with `held` (`items::key_of`) on a segment that is
+/// `part` of its belt.
+fn belt_use(
+    host: &dyn crate::platform::Host,
+    player: PlayerRef,
+    hand: crate::platform::Hand,
+    held: Option<&str>,
+    part: belt::Part,
+) -> Option<BeltUse> {
+    let held = held.map(create_engine::arm::item_id);
+    create_engine::block_use::belt(
+        player.may_build(host) == Some(true),
+        crate::glue::items::sneaking(host, player),
+        held,
+        held.is_some_and(crate::glue::fluids::empties_water),
+        hand == crate::platform::Hand::Main,
+        part,
+        &super::casing::usable(),
+    )
+}
+
+/// `point` from the centre of the block at `pos`.
+fn centred(pos: [i32; 3], point: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5)
 }
 
 /// `BeltBlock.useItemOn` with a package: it goes onto the belt's segment from above
 /// (`ItemHandlerBeltSegment.insertItem`), one of the stack used. False where the click passes:
 /// a belt that carries no items, or no room at that segment.
-pub fn use_belt_package(
+fn use_belt_package(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
-    player: u128,
+    player: PlayerRef,
     hand: crate::platform::Hand,
     key: &str,
 ) -> bool {
-    let Some(p) = crate::glue::player_of(&*lv.host, player) else {
-        return false;
-    };
-    if crate::glue::items::sneaking(&*lv.host, p) || p.may_build(&*lv.host) != Some(true) {
-        return false;
-    }
     if put_on_from_above(lv, pos, key, 1, None, false) != Some(0) {
         return false;
     }
     // `stack.shrink(1)`, creative included.
-    let _ = crate::glue::items::shrink_held(&mut *lv.host, p, hand, 1);
+    let _ = crate::glue::items::shrink_held(&mut *lv.host, player, hand, 1);
     true
 }
 
 /// The dye of the belt segment at `pos` (`BeltBlockEntity.color`), None when undyed.
 pub fn belt_color(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<String> {
     let e = lv.host.block_entity(lv.level, pos)?;
-    match e.data(&*lv.host)?.get(&super::BELT_COLOR.into()) {
+    color_in(&e.data(&*lv.host)?)
+}
+
+/// `BeltBlockEntity.color` in a segment's block entity data.
+pub(super) fn color_in(data: &crate::platform::Compound) -> Option<String> {
+    match data.get(&super::BELT_COLOR.into()) {
         Some(crate::platform::Tag::String(c)) => {
             Some(c.to_string_lossy().to_string()).filter(|c| !c.is_empty())
         }
@@ -2446,6 +2484,7 @@ mod tests {
                             Some(item),
                             (Dir::Up, at),
                         )
+                        .is_some()
                     };
                     let saved = |s: &mut TestServer, pos| saved_casing(&s.level(), pos).unwrap();
                     let cased = |s: &mut TestServer, pos| {
@@ -2631,7 +2670,7 @@ mod tests {
                     let at = [2.5, 65.0, 0.5];
                     let hit = (Dir::Up, at);
                     let hand = crate::platform::Hand::Main;
-                    assert!(use_belt_with(&mut s.level(), b, 1, hand, Some(STEEL), hit));
+                    assert!(use_belt_with(&mut s.level(), b, 1, hand, Some(STEEL), hit).is_some());
                     assert_eq!(saved(&mut s, b), STEEL);
                     assert!(
                         s.break_effects.is_empty(),

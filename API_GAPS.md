@@ -342,5 +342,13 @@ API, and remove it once the API has it and the port uses it.
   the graphics mode option, `Runtime`'s memory and `SystemReport`'s processor entries
   ([`DebugInformation.java:71-109`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L71-L109),
   [`DebugInformation.java:96-103`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/infrastructure/debugInfo/DebugInformation.java#L96-L103)). sunrise-org/sunrise#8332.
+- **Sending a player's inventory slot again when the server's stack did not change**: a client that used up an item the
+  server kept goes on showing the smaller count until that slot changes on the server.
+  `PlayerRef::set_inventory_slot` is sent with the tick's sync, which sends a slot only when the server's stack differs
+  from the one it last sent: writing the same stack again leaves the client's count as it is, another count corrects it
+  (tried with `/item replace` on Dev `814d486`, 14 shown for 16). A click refused by `spawn-protection` leaves it wrong
+  for the game's own blocks too (stone on stone: 15 shown, 16 held), and no hook tells the port of that refusal. The
+  port's clients answer Create's clicks themselves, so only a block the client places and the server refuses is left.
+  sunrise-org/sunrise#8356.
 
 More general mod-API gaps from a parity audit are tracked in sunrise-org/sunrise#3938.
