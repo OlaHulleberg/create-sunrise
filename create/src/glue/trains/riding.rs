@@ -446,6 +446,26 @@ fn seat_crossing(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// Whether `e` was taken across a portal from a seat of train `train` and waits here, on the track,
+/// to sit down on it again: no carriage of that train runs them over. In Create a mob crosses as
+/// saved data, and to the client of a player who has just come every carriage is new, which hurts
+/// nobody at first (`nonDamageTicks`). Who finds their seat taken is no rider any more.
+pub fn crosses(lv: &ServerLevel<'_>, train: u32, e: EntityRef) -> bool {
+    let riders: Vec<u128> = SEATS.with_borrow(|s| {
+        s.iter()
+            .filter(|w| w.at.train == train && matches!(w.state, State::Crossing { .. }))
+            .filter(|w| {
+                !s.iter()
+                    .any(|s| s.at == w.at && matches!(s.state, State::Seated { .. }))
+            })
+            .map(|w| w.rider)
+            .collect()
+    });
+    riders
+        .into_iter()
+        .any(|r| lv.level.entity_by_uuid(&*lv.host, EntityUuid(r)) == Some(e))
+}
+
 /// `Carriage.DimensionalCarriageEntity.dismountPlayer` (capturing), and the same for a mob, which
 /// Create saves as the seat's passenger data (`updatePassengerLoadout`): the rider gets off their
 /// seat and is taken to where the carriage is in the other level, `to`, keeping the way they look
@@ -1211,6 +1231,11 @@ pub(super) mod tests {
     pub(in crate::glue::trains) fn seated(rider: u128, at: Target, stand: EntityRef) {
         let state = State::Seated { stand: stand.id() };
         SEATS.with_borrow_mut(|s| s.push(waiting(state, at, rider)));
+    }
+
+    /// `rider` was let off the seat `at` to cross a portal and waits to sit down on it.
+    pub(in crate::glue::trains) fn crossing(rider: u128, at: Target, player: bool) {
+        SEATS.with_borrow_mut(|s| s.push(waiting(State::Crossing { player }, at, rider)));
     }
 
     /// [`one_car_train`] in level `dim`.
