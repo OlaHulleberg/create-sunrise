@@ -3,7 +3,7 @@
 use super::{recipes, stacks};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
-use crate::platform::{ItemStack, PlayerRef};
+use crate::platform::{Compound, ItemStack, PlayerRef, Tag};
 use create_engine::processing;
 
 /// `MillstoneBlockEntity.tick` on its slots at the millstone's turn in the level's block-entity
@@ -21,8 +21,12 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(slots) = lv.slots(pos, 10) else {
         return;
     };
+    let input = {
+        let host = &*lv.host;
+        slots[0].as_ref().map(|s| stacks::id(host, s))
+    };
+    tell_heard(lv, pos, input.is_some());
     let host = &*lv.host;
-    let input = slots[0].as_ref().map(|s| stacks::id(host, s));
     let outputs: Vec<processing::Slot> = slots[1..10]
         .iter()
         .map(|s| stacks::slot_of(host, s))
@@ -77,6 +81,41 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     }
     crate::glue::advancements::award_placer(lv, pos, "millstone");
+}
+
+/// A millstone's block entity key its clients hear its grinding from: `M`, whether its input
+/// holds an item (`MillstoneBlockEntity.tickAudio`).
+pub const HEARD_KEY: &str = "Mill";
+
+thread_local! {
+    /// What each millstone's clients were last told, by dimension and millstone.
+    static HEARD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Forgets the millstones' told state (the world closed).
+pub fn clear_heard() {
+    HEARD.with_borrow_mut(std::collections::HashMap::clear);
+}
+
+/// Tells the millstone at `pos`'s clients whether its input holds an item, when that changed.
+fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3], has_input: bool) {
+    let dim = lv.dim;
+    if HEARD.with_borrow(|h| h.get(&(dim, pos)).copied()) == Some(has_input) {
+        return;
+    }
+    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+        return;
+    };
+    let data = Compound::from([(HEARD_KEY.into(), Tag::Byte(i8::from(has_input)))]);
+    if entity.merge_data(&mut *lv.host, data).is_ok() {
+        HEARD.with_borrow_mut(|h| h.insert((dim, pos), has_input));
+    }
+}
+
+/// A removed millstone's clients stop hearing it.
+pub fn heard_gone(dim: usize, pos: [i32; 3]) {
+    HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
 }
 
 /// `MillstoneBlockEntity.canProcess`: a milling recipe takes `item`.

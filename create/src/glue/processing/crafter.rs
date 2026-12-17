@@ -140,6 +140,13 @@ pub fn crafter_handler_insert(
                 continue;
             }
             with_world(|w| w.dims[dim].crafter_checks.push(p));
+            // `Inventory.insertItem`.
+            super::play_sounds(
+                lv,
+                p,
+                crate::platform::SoundSource::Blocks,
+                vec![crafter::INSERT],
+            );
         }
         left -= 1;
     }
@@ -238,7 +245,10 @@ impl ResourceHandler<ItemResource> for CrafterItems {
             return Ok(0);
         };
         match e.set_item_slot(host, tx, 0, Some(one)) {
-            Ok(_) => Ok(1),
+            Ok(_) => {
+                super::play_when_kept(host, tx, self.level, p, vec![crafter::INSERT])?;
+                Ok(1)
+            }
             Err(BlockEntityItemError::InvalidContext) => Err(TransactionError::InvalidContext),
             Err(_) => Ok(0),
         }
@@ -772,7 +782,17 @@ fn crafter_work(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let mut cd = c.count_down;
     match c.phase {
         Phase::Assembling | Phase::Exporting | Phase::Crafting => {
+            let prev = cd;
             cd -= speed;
+            // `tick` halfway through a craft: the click at pitch 2 and the craft's own sound.
+            if crafter::craft_sound_due(c.phase, prev, cd) {
+                super::play_sounds(
+                    lv,
+                    pos,
+                    crate::platform::SoundSource::Blocks,
+                    crafter::craft_sound(),
+                );
+            }
             with_world(|w| {
                 if let Some(x) = w.dims[dim].crafters.get_mut(&pos) {
                     x.count_down = cd.max(0);
@@ -842,21 +862,36 @@ fn crafter_work(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 return;
             };
             let (ox, oy) = pointing.merge_offset();
-            with_world(|w| {
+            // `tick`: `CRAFTER_CLICK` at the size the target holds then, when the grid had an
+            // item (`onlyEmptyItems`).
+            let empty = c.grid.is_empty();
+            let target_size = with_world(|w| {
                 let d = &mut w.dims[dim];
                 let grid = d.crafters.get_mut(&pos).map(|x| {
                     x.phase = Phase::Waiting;
                     x.count_down = 0;
                     std::mem::take(&mut x.grid)
                 });
+                let mut size = 0;
                 if let Some(tc) = d.crafters.get_mut(&t) {
                     tc.grid.extend(
                         grid.unwrap_or_default()
                             .into_iter()
                             .map(|((x, y), i)| ((x + ox, y + oy), i)),
                     );
+                    size = tc.grid.len();
                 }
-            });
+                size
+            })
+            .unwrap_or(0);
+            if !empty {
+                super::play_sounds(
+                    lv,
+                    pos,
+                    crate::platform::SoundSource::Blocks,
+                    crafter::export_sound(target_size),
+                );
+            }
             // `continueIfAllPrecedingFinished` on the target.
             let preceding = crafters_preceding(lv, t);
             let all = with_world(|w| {

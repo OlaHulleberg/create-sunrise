@@ -12,8 +12,9 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockEntityRenderBoundingBoxEvent, BlockPart,
-    ClientHost, Compound, Host, ItemDisplayContext, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
+    BlockEntityRenderBoundingBoxEvent, BlockPart, ClientHost, Compound, Host, ItemDisplayContext,
+    SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::arm;
@@ -88,7 +89,7 @@ struct Client {
     /// Flaps swinging back to rest, by block and side (`flaps::FUNNEL` for a funnel's): where
     /// they were a tick ago and are now (`LerpedFloat` chasing 0 at 0.05, exponentially).
     flaps: HashMap<([i32; 3], u8), (f32, f32)>,
-    /// The count of flaps each funnel and tunnel drawn has had (`flaps::KEY`).
+    /// When each funnel and tunnel last flapped, as it was last told (`flaps::KEY`).
     flapped: HashMap<[i32; 3], i32>,
 }
 
@@ -594,24 +595,6 @@ pub fn tick_client_flaps() {
             *now -= *now * 0.05;
             true
         });
-    });
-}
-
-/// The flaps the server noted on the block entity at `pos` since it was last drawn start to
-/// swing (`flap`: out 1, in -1); those of a block first seen are past.
-fn new_flaps(pos: [i32; 3], data: &Compound) {
-    let Some((serial, flaps)) = super::flaps::read(data) else {
-        return;
-    };
-    CLIENT.with_borrow_mut(|c| {
-        let seen = c.flapped.insert(pos, serial);
-        if seen.is_none_or(|s| s == serial) {
-            return;
-        }
-        for (side, inward) in flaps {
-            let e = c.flaps.entry((pos, side)).or_insert((0.0, 0.0));
-            e.1 = if inward { -1.0 } else { 1.0 };
-        }
     });
 }
 
@@ -1260,6 +1243,40 @@ impl BlockPart for LogisticsEntity {}
 
 #[crate::platform::sunrise_part]
 impl BlockEntityPart for LogisticsEntity {
+    /// `FunnelFlapPacket`, `TunnelFlapPacket`: the flaps the server noted start to swing (`flap`:
+    /// out 1, in -1), a funnel's with its sound.
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        let Some(pos) = event.subject.with_view(|v| v.position()) else {
+            return;
+        };
+        let Some((at, flaps)) = super::flaps::read(event.tag, pos) else {
+            return;
+        };
+        let with_chunk = matches!(event.source, BlockEntityDataSource::Chunk);
+        let new = CLIENT.with_borrow_mut(|c| {
+            let seen = c.flapped.insert(pos, at);
+            let new = create_engine::funnel::new_flap(seen, at, with_chunk);
+            if new {
+                for (side, inward) in &flaps {
+                    let e = c.flaps.entry((pos, *side)).or_insert((0.0, 0.0));
+                    e.1 = if *inward { -1.0 } else { 1.0 };
+                }
+            }
+            new
+        });
+        if !new {
+            return;
+        }
+        for (side, _) in flaps {
+            crate::glue::processing::play_locally(
+                event.subject.host(),
+                pos.map(|v| f64::from(v) + 0.5),
+                SoundSource::Blocks,
+                &create_engine::funnel::flap_sound(side != super::flaps::FUNNEL),
+            );
+        }
+    }
+
     fn block_entity_submit(
         &self,
         host: &dyn crate::platform::ClientHost,
@@ -1307,7 +1324,6 @@ impl LogisticsEntity {
         let Some((block, info)) = crate::glue::client_state(host, event.state) else {
             return;
         };
-        new_flaps(event.pos, event.entity.nbt());
         if matches!(block, Block::Chute | Block::SmartChute) {
             let smart = block == Block::SmartChute;
             draw_chute_item(&mut *event.draw, host, event.entity.nbt(), smart);
@@ -1482,40 +1498,39 @@ fn scrolled(
 }
 
 /// A cased segment's casing, its block model drawn by its block entity (`BeltModel`): the brass
-/// casing's model, its texture swapped for the andesite casing's on an andesite one, and the
-/// cover over a horizontal one a block stands on.
+/// casing's model with its sprite swapped for its material's (`belt::casing_draw`: none for
+/// brass, the andesite casing's or an addon's), and the material's cover over a horizontal one a
+/// block stands on. No casing name, or one no registration names here (an addon's that is gone),
+/// draws the brass casing's model as it is, without a cover (`belt::casing_draw_saved`).
 fn draw_casing(draw: &mut dyn BlockEntityDrawContext, seg: &belt::Segment, nbt: &Compound) {
-    let andesite = matches!(
-        nbt.get(&super::BELT_CASING.into()),
-        Some(Tag::String(k)) if k.to_string_lossy() == "andesite"
-    );
-    let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
-    let shift = crate::platform::TerrainUvShift::new(
-        "create:block/belt/brass_belt_casing",
-        "create:block/belt/andesite_belt_casing",
-        [1.0, 1.0],
-        [0.0, 0.0],
-    );
-    let options = if andesite {
-        crate::platform::TerrainModelOptions::default().with_uv_shift(shift)
-    } else {
-        crate::platform::TerrainModelOptions::default()
+    let saved = match nbt.get(&super::BELT_CASING.into()) {
+        Some(Tag::String(k)) => k.to_string_lossy(),
+        _ => "".into(),
     };
-    let (file, x, y) = belt::casing_model(seg);
+    // No casing name or one no registration has (its mod is gone) draws Create's brass casing
+    // model without a cover, as `BeltModel.getQuads` does for `casing=true`.
+    let casing = super::casing::saved_on_client(&saved);
+    let covered = matches!(nbt.get(&super::BELT_COVERED.into()), Some(Tag::Byte(1)));
+    let d = belt::casing_draw_saved(seg, &casing, covered);
+    let options = match d.sprite {
+        Some(sprite) => crate::platform::TerrainModelOptions::default().with_uv_shift(
+            crate::platform::TerrainUvShift::new(
+                belt::CASING_SPRITE,
+                sprite,
+                [1.0, 1.0],
+                [0.0, 0.0],
+            ),
+        ),
+        None => crate::platform::TerrainModelOptions::default(),
+    };
+    let (file, x, y) = d.model;
     draw.push();
     // A block state variant's turns: x first, then y, both clockwise.
     draw.rotate_about([0.0, 1.0, 0.0], -(y as f32), [0.5; 3]);
     draw.rotate_about([1.0, 0.0, 0.0], -(x as f32), [0.5; 3]);
     terrain(draw, file, options);
     draw.pop();
-    if covered && seg.slope == belt::Slope::Horizontal {
-        let along_x = seg.facing.axis() == Axis::X;
-        let cover = match (andesite, along_x) {
-            (true, true) => belt::COVER_MODELS[0],
-            (true, false) => belt::COVER_MODELS[1],
-            (false, true) => belt::COVER_MODELS[2],
-            (false, false) => belt::COVER_MODELS[3],
-        };
+    if let Some(cover) = d.cover {
         terrain(draw, cover, crate::platform::TerrainModelOptions::default());
     }
 }
@@ -1541,6 +1556,7 @@ pub(super) fn models_baked(host: &dyn ClientHost) {
         .chain(FLAP_MODELS.iter())
         .chain(ARM_BODY.iter())
         .copied()
+        .chain(super::casing::cover_models())
         .filter_map(|file| {
             let id = crate::platform::Identifier::parse(file).ok()?;
             Some((file, host.render_assets().model(&id).ok()?))

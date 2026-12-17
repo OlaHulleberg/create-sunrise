@@ -191,7 +191,8 @@ pub(super) fn deployer_punches(dim: usize, key: [i32; 3], local: [i32; 3]) -> bo
 /// Keys of a Create block entity's data that are not carried: its speeds and stress as the
 /// network gives them, its source and network (a moved `KineticBlockEntity` reads no kinetic
 /// information, `wasMoved`), what it generates, its bracket's look, a structure it draws and its
-/// value box's looks, all written again where it goes back; a powered shaft's engine, which
+/// value box's looks, all written again where it goes back; the last flap of a funnel or tunnel,
+/// which Create sends and never saves (`FunnelFlapPacket`); a powered shaft's engine, which
 /// `PoweredShaftBlockEntity.read` keeps and the port leaves out on purpose (the engine in front
 /// drives the shaft again); a belt segment's chain, which a moved
 /// segment does not read (`BeltBlockEntity.read` skips `Controller`, `Index` and `Length` when
@@ -209,6 +210,7 @@ fn derived_key(block: Option<Block>, k: &str, items_as_slots: bool) -> bool {
             super::draw::KEY,
             super::super::interaction::values::LOOKS,
             crate::glue::kinetics::BELT_STATE,
+            crate::glue::logistics::flaps::KEY,
         ]
         .contains(&k)
 }
@@ -7669,7 +7671,8 @@ mod tests {
                 s.place(pos, SHAFT_X);
                 s.set_entity_kind(pos, *ALIAS_BE_KIND.get().unwrap());
                 let mut data = Compound::from([("Custom".into(), Tag::Int(42))]);
-                for key in [kinetics::SAVED_KINETICS, kinetics::SOURCE_FACE] {
+                let flaps = crate::glue::logistics::flaps::KEY;
+                for key in [kinetics::SAVED_KINETICS, kinetics::SOURCE_FACE, flaps] {
                     data.insert(key.into(), Tag::Int(1));
                 }
                 s.entity_data.insert(pos, data);

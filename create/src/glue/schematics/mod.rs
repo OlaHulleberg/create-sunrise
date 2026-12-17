@@ -1079,8 +1079,8 @@ impl CannonWorld for World<'_, '_> {
         let n = casings.len().max(1) as i32 - 1;
         for (i, c) in casings.iter().enumerate() {
             let kind = match c {
-                1 => "andesite",
-                2 => "brass",
+                1 => create_engine::belt::ANDESITE_CASING,
+                2 => create_engine::belt::BRASS_CASING,
                 _ => continue,
             };
             // `to` is the belt's other end, `n` steps along it, and the schematic's casings
@@ -1879,8 +1879,7 @@ impl BlockEntityPart for SchematicEntity {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        let aim = event.entity.nbt().get(&AIM.into())?.clone();
-        Some(Compound::from([(AIM.into(), aim)]))
+        crate::glue::told::update_tag(event.pos, event.entity.nbt(), [AIM].into_iter())
     }
 
     fn block_entity_submit(

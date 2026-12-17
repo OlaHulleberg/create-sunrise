@@ -19,8 +19,9 @@ use crate::glue::kept::Kept;
 use crate::glue::kinetics::{self, dir_name};
 use crate::glue::states;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockKey, BlockPart, ClientHost, Compound,
-    ItemDisplayContext, Registrar, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
+    BlockKey, BlockPart, BlockSoundTypeIdentity, ClientHost, Compound, Identifier,
+    ItemDisplayContext, Registrar, SoundSource, Tag,
 };
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
@@ -362,6 +363,8 @@ pub fn reset() {
     PRESSES.with_borrow_mut(Kept::clear);
     DEPLOYERS.with_borrow_mut(Kept::clear);
     SPINS.with_borrow_mut(HashMap::clear);
+    SAW_APPLIED.with_borrow_mut(HashMap::clear);
+    MIXING.with_borrow_mut(HashMap::clear);
 }
 
 fn presses_from_server(data: &[u8]) {
@@ -397,6 +400,7 @@ fn client_press_step(p: &press::Press, speed: f32, waiting: bool) -> i32 {
 pub fn tick(host: &mut dyn ClientHost) {
     TICKS.set(TICKS.get() + 1);
     super::burner_draw::tick(&*host);
+    mixing_noises(&*host);
     let running: Vec<([i32; 3], press::Press, bool)> =
         PRESSES.with_borrow(|c| c.iter().map(|(k, v)| (*k, v.0, v.1)).collect());
     for (pos, mut p, waiting) in running {
@@ -447,6 +451,21 @@ impl BlockEntityPart for MachineDraw {
     ) {
         if let Some(mut event) = crate::glue::Submit::of(event) {
             self.submit(host, &mut event);
+        }
+    }
+
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        told_sounds(event);
+    }
+
+    fn on_chunk_unloaded(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::OnChunkUnloadedEvent<'_>,
+    ) {
+        if let crate::platform::HostSide::Client(_) = host {
+            SAW_APPLIED.with_borrow_mut(|m| m.remove(&event.pos));
+            MIXING.with_borrow_mut(|m| m.remove(&event.pos));
         }
     }
 }
@@ -1163,6 +1182,139 @@ pub(super) fn draw_carried(
     ) {
         MachineDraw.submit(host, event);
     }
+}
+
+/// A running mixer as the server last told it: its cycle's tick, when, and its speed.
+#[derive(Clone, Copy)]
+struct Mixing {
+    ticks: i32,
+    at: i64,
+    speed: f32,
+}
+
+thread_local! {
+    /// Whether each saw has cut what it holds, as last told: told anew, it is heard cutting.
+    static SAW_APPLIED: RefCell<HashMap<[i32; 3], bool>> = RefCell::new(HashMap::new());
+    /// The mixers running now, the only ones that make noises (`MIXER_KEY`).
+    static MIXING: RefCell<HashMap<[i32; 3], Mixing>> = RefCell::new(HashMap::new());
+}
+
+/// The machines' sounds the client runs itself (`tickAudio`), from what the server told its block
+/// entities: a running mixer's mixing noises at the bottom, a saw's cut as it applies its recipe.
+/// Played locally, so the server sends nothing for them.
+///
+/// Every kinetic block has the machines' part, and an idle one must cost nothing: no client tick
+/// and no part of its own. The mixers that run are noted as they are told, and [`tick`] goes over
+/// those.
+fn told_sounds(event: &mut BlockEntityDataReceivedEvent<'_>) {
+    let told = |key: &str| event.tag.get(&key.into()).is_some();
+    if told(basin_glue::MIXER_KEY) || told(kinetics::SPEEDS) {
+        let mixing = event
+            .subject
+            .with_view(|v| (v.position(), mixing_of(v.nbt())));
+        match mixing {
+            Some((pos, Some(m))) => {
+                MIXING.with_borrow_mut(|c| c.insert(pos, m));
+            }
+            Some((pos, None)) => {
+                MIXING.with_borrow_mut(|c| c.remove(&pos));
+            }
+            None => {}
+        }
+    }
+    if !told(super::saw::SAW_KEY) {
+        return;
+    }
+    let Some((pos, speed, applied, cut)) = event.subject.with_view(|v| {
+        let shown = match kinetics::synced(v.nbt(), super::saw::SAW_KEY) {
+            Some(Tag::Compound(c)) => Some(c),
+            _ => None,
+        };
+        let applied =
+            shown.is_some_and(|c| matches!(c.get(&"A".into()), Some(Tag::Byte(a)) if *a != 0));
+        let cut = shown.and_then(|c| super::saw::cut_at(c, v.position()));
+        (v.position(), kinetics::speeds_of(v.nbt())[0], applied, cut)
+    }) else {
+        return;
+    };
+    let seen = SAW_APPLIED
+        .with_borrow_mut(|m| m.insert(pos, applied))
+        .unwrap_or(false);
+    // What comes with its chunk was cut before.
+    if let Some(item) = cut
+        && matches!(event.source, BlockEntityDataSource::UpdatePacket)
+        && create_engine::saw::cut_started(applied, seen, speed)
+    {
+        let host = event.subject.host();
+        let wood = wood_item(host, &item);
+        play_at(host, pos, create_engine::saw::cut_sound(wood));
+    }
+}
+
+/// The cycle a block entity's data tells of, when it is a running mixer's.
+fn mixing_of(nbt: &Compound) -> Option<Mixing> {
+    let Some(Tag::Compound(c)) = kinetics::synced(nbt, basin_glue::MIXER_KEY) else {
+        return None;
+    };
+    match (c.get(&"T".into()), c.get(&"S".into())) {
+        (Some(Tag::Int(ticks)), Some(Tag::Long(at))) => Some(Mixing {
+            ticks: *ticks,
+            at: *at,
+            speed: kinetics::displayed_speeds(nbt, false)[0],
+        }),
+        _ => None,
+    }
+}
+
+/// `MechanicalMixerBlockEntity.tickAudio` of each running mixer.
+fn mixing_noises(host: &dyn ClientHost) {
+    if !kinetics::client_entities_tick() || MIXING.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let Some((level, now)) = host
+        .level(host.dimension())
+        .and_then(|l| Some((l, l.game_time(host)?)))
+    else {
+        return;
+    };
+    let running: Vec<_> = MIXING.with_borrow(|m| m.iter().map(|(p, m)| (*p, *m)).collect());
+    for (pos, m) in running {
+        let mixer = level
+            .block_state(host, pos)
+            .and_then(|state| crate::glue::client_state(host, state))
+            .is_some_and(|(b, _)| b == Block::MechanicalMixer);
+        if !mixer {
+            MIXING.with_borrow_mut(|c| c.remove(&pos));
+            continue;
+        }
+        let ticks = create_engine::basin::shown_ticks(m.ticks, now - m.at);
+        let sounds = create_engine::basin::mixing_sound(ticks, m.speed, now as u64);
+        play_at(host, pos, sounds);
+    }
+}
+
+/// Whether `item`'s block has `SoundType.WOOD` (`SawBlockEntity.tickAudio`); anything else,
+/// no block item too, sounds as stone.
+fn wood_item(host: &dyn ClientHost, item: &str) -> bool {
+    use crate::platform::HostBlockStates as _;
+    let Some(key) = Identifier::parse(item)
+        .ok()
+        .and_then(|id| host.item_key(&id))
+    else {
+        return false;
+    };
+    let identity = (|| {
+        let block = host.item_block(key)?;
+        let state = host.block_state_default(block)?;
+        Some(host.block_states().sound(state)?.identity)
+    })();
+    identity == Some(BlockSoundTypeIdentity::Wood)
+}
+
+/// Plays `sounds` at the centre of `pos` on this client.
+fn play_at(host: &dyn ClientHost, pos: [i32; 3], sounds: Vec<create_engine::sound::Played>) {
+    let at = pos.map(|v| f64::from(v) + 0.5);
+    super::play_locally(host, at, SoundSource::Blocks, &sounds);
 }
 
 #[cfg(test)]

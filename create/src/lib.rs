@@ -203,6 +203,7 @@ impl Hooks for Create {
             glue::entity_data::column_unloaded(level, event.chunk);
         }
         glue::forget_column(dim, event.chunk);
+        glue::told::column_unloaded(event.chunk);
         for s in SUBSYSTEMS {
             s.chunk_unload(dim, event.chunk);
         }
@@ -313,6 +314,7 @@ impl Hooks for Create {
             }
         }
         persist::publish(&mut lv);
+        glue::told::level_tick(&mut lv);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
@@ -381,6 +383,9 @@ impl Hooks for Create {
         glue::lang::install(host);
         glue::decor::ladders::client_tick(host);
         glue::kinetics::set_client_frozen(host.tick_rate().is_some_and(|t| t.frozen));
+        // The level's time still moves once after the game paused.
+        let level = (!host.is_paused()).then(|| host.level(host.dimension()));
+        glue::kinetics::set_client_time(level.flatten().and_then(|l| l.game_time(&*host)));
         for s in SUBSYSTEMS {
             s.client_tick(host);
         }

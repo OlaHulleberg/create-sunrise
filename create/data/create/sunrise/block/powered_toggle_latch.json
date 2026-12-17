@@ -2,7 +2,8 @@
   "template": "minecraft:repeater",
   "properties": {
     "hardness": 0.0,
-    "explosion_resistance": 0.0
+    "explosion_resistance": 0.0,
+    "sounds": "minecraft:repeater"
   },
   "item": true,
   "state_properties": {

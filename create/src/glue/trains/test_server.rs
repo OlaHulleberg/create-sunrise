@@ -396,6 +396,11 @@ pub(in crate::glue) struct TestServer {
     /// A transaction is handed this server instead of the SDK fake, and puts back the fake's
     /// players, level and attachments and [`Self::entity_data`] when it aborts.
     pub(in crate::glue) whole_transactions: bool,
+    /// A write of another state of the same block keeps its block entity and data, as the game
+    /// does (`LevelChunk.setBlockState`); off, every write gives the new state a fresh one.
+    pub(in crate::glue) keep_entities_of_same_block: bool,
+    /// The states whose break particles the level showed, where (`levelEvent(2001)`).
+    pub(in crate::glue) break_effects: Vec<([i32; 3], BlockState)>,
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
@@ -447,6 +452,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) sounds: Vec<String>,
     /// Where each of `sounds` played.
     pub(in crate::glue) sounds_at: Vec<[f64; 3]>,
+    /// The volume and pitch each of `sounds` played at.
+    pub(in crate::glue) sounds_volume: Vec<(f32, f32)>,
     /// The particles sent to the level: the position of each burst and its count.
     pub(in crate::glue) particles: Vec<([f64; 3], i32)>,
 }
@@ -527,6 +534,8 @@ impl TestServer {
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
             whole_transactions: false,
+            keep_entities_of_same_block: false,
+            break_effects: Vec::new(),
             held_notices: None,
             held_shapes: Vec::new(),
             reshaped: 0,
@@ -552,6 +561,7 @@ impl TestServer {
             action_bars: Vec::new(),
             sounds: Vec::new(),
             sounds_at: Vec::new(),
+            sounds_volume: Vec::new(),
             particles: Vec::new(),
         }
     }
@@ -1418,6 +1428,15 @@ impl ServerHost for TestServer {
     fn transaction_matches(&self, tx: Option<&TransactionContext>) -> bool {
         self.fake.transaction_matches(tx)
     }
+
+    fn enlist_snapshot_journal(
+        &mut self,
+        tx: &TransactionContext,
+        id: crate::platform::__private::SnapshotJournalId,
+        capture: &mut dyn FnMut() -> crate::platform::__private::SnapshotEntry,
+    ) -> Result<(), crate::platform::InvalidTransactionContext> {
+        self.fake.enlist_snapshot_journal(tx, id, capture)
+    }
 }
 
 impl crate::platform::Backend for TestServer {}
@@ -1634,16 +1653,18 @@ impl LevelEffectsBackendMut for TestServer {
         sound: &str,
         at: [f64; 3],
         _: crate::platform::SoundSource,
-        _: f32,
-        _: f32,
+        volume: f32,
+        pitch: f32,
         _: Option<PlayerRef>,
     ) -> bool {
         self.sounds.push(sound.to_owned());
         self.sounds_at.push(at);
+        self.sounds_volume.push((volume, pitch));
         true
     }
 
-    fn level_block_break_effect(&mut self, _: LevelRef, _: [i32; 3], _: BlockState) -> bool {
+    fn level_block_break_effect(&mut self, _: LevelRef, pos: [i32; 3], state: BlockState) -> bool {
+        self.break_effects.push((pos, state));
         true
     }
 
@@ -2604,23 +2625,28 @@ impl LevelBlocksBackendMut for TestServer {
         for (pos, state) in landed {
             let old = self.level_block_state(level, pos);
             self.blocks.insert(pos, state);
-            if let Some(name) = self.block_state_string(state) {
-                self.fake.level.set_block(pos, states::split(&name).0);
-            }
-            self.fake.level.remove_block_entity(pos);
-            self.entity_data.remove(&pos);
-            if let Some(&kind) = self.entity_blocks.get(&state.block()) {
-                self.set_entity_kind(pos, kind);
-                self.entity_data.insert(pos, Compound::new());
-            }
-            if let Some(id) = states::id(state)
-                && with_world(|w| w.table.belt_segment(id).is_some()) == Some(true)
-            {
-                self.fake
-                    .level
-                    .block_entity(pos)
-                    .of_type(crate::glue::kinetics::TYPE);
-                self.entity_data.insert(pos, Compound::new());
+            let kept = self.keep_entities_of_same_block
+                && old.is_some_and(|o| o.block() == state.block())
+                && self.entity_data.contains_key(&pos);
+            if !kept {
+                if let Some(name) = self.block_state_string(state) {
+                    self.fake.level.set_block(pos, states::split(&name).0);
+                }
+                self.fake.level.remove_block_entity(pos);
+                self.entity_data.remove(&pos);
+                if let Some(&kind) = self.entity_blocks.get(&state.block()) {
+                    self.set_entity_kind(pos, kind);
+                    self.entity_data.insert(pos, Compound::new());
+                }
+                if let Some(id) = states::id(state)
+                    && with_world(|w| w.table.belt_segment(id).is_some()) == Some(true)
+                {
+                    self.fake
+                        .level
+                        .block_entity(pos)
+                        .of_type(crate::glue::kinetics::TYPE);
+                    self.entity_data.insert(pos, Compound::new());
+                }
             }
             self.notify(
                 pos,

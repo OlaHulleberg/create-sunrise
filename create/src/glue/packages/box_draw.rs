@@ -13,8 +13,8 @@ use super::super::states;
 use super::{body, with};
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, ItemDisplayContext,
-    SoundSource, Tag,
+    BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
+    BlockPart, ClientHost, Compound, ItemDisplayContext, SoundSource, Tag,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
@@ -67,6 +67,11 @@ thread_local! {
     static UNWRAPPED: RefCell<HashMap<(usize, [i32; 3]), String>> = RefCell::new(HashMap::new());
     /// Client: the animations drawn to their end, by position (their start tick or flag tick).
     static ENDED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
+    /// Client: the start of each packager's tray as last told.
+    static STARTED: RefCell<HashMap<[i32; 3], i64>> = RefCell::new(HashMap::new());
+    /// Client: the packagers animating now: the tick to hear next
+    /// (`PackagerBlockEntity.animationTicks`) and whether the tray goes in.
+    static SLIDING: RefCell<HashMap<[i32; 3], (u32, bool)>> = RefCell::new(HashMap::new());
 }
 
 /// The block at `pos` came or went: its clients are told afresh.
@@ -83,6 +88,8 @@ pub(super) fn reset() {
 
 pub(super) fn client_reset() {
     ENDED.with_borrow_mut(HashMap::clear);
+    STARTED.with_borrow_mut(HashMap::clear);
+    SLIDING.with_borrow_mut(HashMap::clear);
 }
 
 /// The boxes drawn at `positions` (a structure's carried blocks) are no longer drawn.
@@ -328,6 +335,83 @@ impl BlockEntityPart for BoxDraw {
         if let Some(mut event) = crate::glue::Submit::of(event) {
             self.submit(host, &mut event);
         }
+    }
+
+    /// A tray told to start: heard from here on by [`client_tick`]. Every kinetic block has this
+    /// part, so it has no client tick of its own.
+    fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        if event.tag.get(&TRAY.into()).is_none() {
+            return;
+        }
+        let Some((pos, level, tray)) = event
+            .subject
+            .with_view(|v| (v.position(), v.level(), tray_of(v.nbt())))
+        else {
+            return;
+        };
+        let Some(tray) = tray else {
+            return;
+        };
+        if STARTED.with_borrow_mut(|s| s.insert(pos, tray.start)) == Some(tray.start) {
+            return;
+        }
+        let Some(now) = level.game_time(event.subject.host()) else {
+            return;
+        };
+        let with_chunk = matches!(event.source, BlockEntityDataSource::Chunk);
+        let ticks = create_engine::packager::told_ticks(now - tray.start, with_chunk);
+        SLIDING.with_borrow_mut(|s| match ticks {
+            Some(ticks) => {
+                s.insert(pos, (ticks, tray.inward));
+            }
+            None => {
+                s.remove(&pos);
+            }
+        });
+    }
+
+    fn on_chunk_unloaded(
+        &self,
+        host: crate::platform::HostSide,
+        event: &mut crate::platform::OnChunkUnloadedEvent<'_>,
+    ) {
+        if let crate::platform::HostSide::Client(_) = host {
+            STARTED.with_borrow_mut(|s| s.remove(&event.pos));
+            SLIDING.with_borrow_mut(|s| s.remove(&event.pos));
+        }
+    }
+}
+
+/// `PackagerBlockEntity.tick`'s client audio: the tray's sound as it starts sliding and the
+/// hatch's as it shuts.
+pub(super) fn client_tick(host: &dyn ClientHost) {
+    if !super::super::kinetics::client_entities_tick() || SLIDING.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else {
+        return;
+    };
+    let sliding: Vec<_> = SLIDING.with_borrow(|s| s.iter().map(|(p, t)| (*p, *t)).collect());
+    for (pos, (ticks, inward)) in sliding {
+        let packager = level
+            .block_state(host, pos)
+            .and_then(|state| super::super::client_state(host, state))
+            .is_some_and(|(b, _)| matches!(b, Block::Packager | Block::Repackager));
+        if packager {
+            crate::glue::processing::play_locally(
+                host,
+                pos.map(|v| f64::from(v) + 0.5),
+                SoundSource::Blocks,
+                &create_engine::packager::audio(ticks, inward),
+            );
+        }
+        SLIDING.with_borrow_mut(|s| {
+            if packager && ticks > 1 {
+                s.insert(pos, (ticks - 1, inward));
+            } else {
+                s.remove(&pos);
+            }
+        });
     }
 }
 

@@ -48,6 +48,7 @@ pub mod arms;
 mod belt;
 mod belt_collision;
 pub(crate) mod carried;
+mod casing;
 pub(crate) mod chute;
 pub(crate) mod client;
 pub(crate) mod depot;
@@ -68,6 +69,7 @@ pub(crate) use belt::{
     belt_name, belt_segment, belt_stack, direct_input_accepts, direct_input_at, insert_into_from,
     put_on_from_above, set_casing, skipped_segment_loot,
 };
+pub(crate) use casing::{Taken as CasingTaken, add as add_casing};
 // `BeltBlock.getDrops`, wherever a segment drops.
 pub(crate) use belt::{pulley_drop, register_drops as register_belt_drops};
 pub(crate) use funnel::{export_up, funnel_at, funnel_passes};
@@ -250,6 +252,7 @@ impl Subsystem for Logistics {
 
     fn world_opened(&self, host: &mut dyn ServerHost) {
         belt_collision::ready(&*host);
+        casing::world_opened(&*host);
     }
 
     /// What an older version kept in the column: `vaults`, `chute_filters`, `tunnel_filters`,
@@ -577,6 +580,8 @@ impl Subsystem for Logistics {
                 .iter()
                 .map(|m| (*m).to_owned()),
         );
+        // Addons' casings' covers (`register_belt_casing`), by the ids they gave.
+        models.extend(casing::cover_models().into_iter().map(str::to_owned));
         models.push("create:block/belt_scroll_sprites".to_owned());
         models.extend(client::FLAP_MODELS.iter().map(|m| (*m).to_owned()));
         models.extend(client::ARM_BODY.iter().map(|m| (*m).to_owned()));
@@ -628,8 +633,9 @@ pub(crate) const FILTER_SHOWN: &str = "FilterShown";
 /// an empty string or none for an undyed belt), synced for its clients to draw.
 pub(crate) const BELT_COLOR: &str = "Dye";
 
-/// Block entity keys of a cased belt segment: its casing (`andesite` or `brass`), and 1 while a
-/// block covers it (`BeltBlockEntity.casing`, `covered`), synced for its clients to draw.
+/// Block entity keys of a cased belt segment: its casing (`andesite` or `brass`, or an addon's
+/// casing block id, `casing::saved_on_server`), and 1 while a block covers it
+/// (`BeltBlockEntity.casing`, `covered`), synced for its clients to draw.
 pub(crate) const BELT_CASING: &str = "Casing";
 pub(crate) const BELT_COVERED: &str = "Covered";
 
@@ -1303,6 +1309,7 @@ pub(crate) fn item_landed(
                 items::upright(&*lv.host, &id),
             );
             with_world(|w| w.depot_put(dim, spot, Some(held)));
+            depot::arrival_sound(lv, spot, &held);
         }
         _ => {
             // A belt carries the stack by its name, components and all (a sequenced

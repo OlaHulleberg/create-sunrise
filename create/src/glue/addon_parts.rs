@@ -445,6 +445,7 @@ impl BlockEntityPart for AddonKinetics {
         let Some((entity, host)) = super::loaded_entity(&mut event.subject) else {
             return;
         };
+        super::told::loaded(&*host, entity);
         let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
             return;
         };
@@ -489,7 +490,11 @@ impl BlockEntityPart for AddonKinetics {
         &self,
         event: &mut BlockEntityUpdateTagEvent<'_>,
     ) -> Option<Compound> {
-        Some(super::kinetics::synced_speeds(event.entity.nbt()))
+        super::told::update_tag(
+            event.pos,
+            event.entity.nbt(),
+            super::kinetics::SPEED_KEYS.into_iter(),
+        )
     }
 
     /// `KineticBlockEntity.write`: Create's keys as they are now, whatever the block entity's

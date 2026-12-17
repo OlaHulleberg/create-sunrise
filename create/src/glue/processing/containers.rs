@@ -75,7 +75,7 @@ impl crate::platform::BlockEntityPart for ToolboxDraw {
         &self,
         event: &mut crate::platform::BlockEntityUpdateTagEvent<'_>,
     ) -> Option<crate::platform::Compound> {
-        toolbox_lid::update_tag(event.entity.nbt())
+        toolbox_lid::update_tag(event.pos, event.entity.nbt())
     }
 
     fn block_entity_client_tick(

@@ -259,7 +259,10 @@ impl DepotItems {
         else {
             return Ok(());
         };
-        hold_journaled(host, tx, self.0.dim, self.0.pos, Some(motion))
+        hold_journaled(host, tx, self.0.dim, self.0.pos, Some(motion))?;
+        let sound = create_engine::depot::arrival_sound(motion.from.is_some());
+        crate::glue::processing::play_when_kept(host, tx, self.0.level, self.0.pos, sound)?;
+        Ok(())
     }
 }
 
@@ -1354,6 +1357,111 @@ mod vault_tests {
                     assert_eq!(went, Ok(0));
                     assert!(with_world(|w| w.dims[0].analog_checks.is_empty()).unwrap());
                 });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::HostTransaction as _;
+
+    const AT: [i32; 3] = [0, 64, 0];
+
+    const DEPOT: &str = "create:depot";
+    const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=up]";
+    const IRON: &str = "minecraft:iron_ingot";
+
+    fn machine(block: &'static str, slots: usize, test: &'static str, run: fn(&mut TestServer)) {
+        isolated_assembly(test, move || {
+            let (mut s, world) = TestServer::with_create(&[(block, 0)], &[IRON]);
+            with_test_world(world, || {
+                let id = crate::glue::contraptions::num(s.state(block));
+                s.whole_transactions = true;
+                s.container(AT, block, slots);
+                s.set_entity_kind(AT, crate::glue::kinetics::kind().unwrap());
+                with_world(|w| w.apply_block_change(0, AT, 0, id, false));
+                crate::glue::world::note_level(s.level().level, 0);
+                run(&mut s);
+            });
+        });
+    }
+
+    /// An insert through `ITEMS` that is given up makes no sound; the same one kept makes one.
+    fn through_the_handler(s: &mut TestServer, sound: (&str, f32, f32)) {
+        let iron = ItemResource::of(&s.stack(IRON, 1));
+        for keep in [false, true] {
+            let mut lv = s.level();
+            let handler = super::super::items::items_at(&mut lv, AT, None).unwrap();
+            let went =
+                lv.host
+                    .transaction(|host, tx| match handler.insert_at(host, tx, 0, &iron, 1) {
+                        Ok(1) if !keep => Err(TransactionError::Unavailable),
+                        went => went,
+                    });
+            assert_eq!(went.is_ok(), keep, "{went:?}");
+            assert_eq!(s.sounds.len(), usize::from(keep), "{:?}", s.sounds);
+        }
+        assert_eq!(s.sounds, [sound.0]);
+        assert_eq!(s.sounds_volume, [(sound.1, sound.2)]);
+        assert_eq!(s.sounds_at, [[0.5, 64.5, 0.5]]);
+    }
+
+    #[test]
+    fn a_depot_is_heard_taking_an_item_from_its_handler_once_it_is_kept() {
+        machine(
+            DEPOT,
+            create_engine::depot::SLOTS,
+            "glue::logistics::handlers::arrival_tests::a_depot_is_heard_taking_an_item_from_its_handler_once_it_is_kept",
+            |s| through_the_handler(s, create_engine::depot::PLOP),
+        );
+    }
+
+    #[test]
+    fn a_crafter_is_heard_taking_an_item_from_its_handler_once_it_is_kept() {
+        machine(
+            CRAFTER,
+            1,
+            "glue::logistics::handlers::arrival_tests::a_crafter_is_heard_taking_an_item_from_its_handler_once_it_is_kept",
+            |s| through_the_handler(s, create_engine::crafter::INSERT),
+        );
+    }
+
+    #[test]
+    fn a_crafter_is_heard_taking_an_item_by_hand() {
+        machine(
+            CRAFTER,
+            1,
+            "glue::logistics::handlers::arrival_tests::a_crafter_is_heard_taking_an_item_by_hand",
+            |s| {
+                for (simulate, heard) in [(true, 0), (false, 1), (false, 1)] {
+                    let iron = s.stack(IRON, 1);
+                    let mut lv = s.level();
+                    crate::glue::processing::crafter_handler_insert(&mut lv, AT, iron, simulate);
+                    assert_eq!(s.sounds.len(), heard);
+                }
+            },
+        );
+    }
+
+    /// `DepotBehaviour.insert`: an arm lets go from above.
+    #[test]
+    fn a_depot_is_heard_as_an_arm_puts_an_item_on_it() {
+        machine(
+            DEPOT,
+            create_engine::depot::SLOTS,
+            "glue::logistics::handlers::arrival_tests::a_depot_is_heard_as_an_arm_puts_an_item_on_it",
+            |s| {
+                let above = create_engine::depot::Held::new(0, false);
+                for (simulate, heard) in [(true, 0), (false, 1), (false, 1)] {
+                    let mut lv = s.level();
+                    super::super::arms::depot_insert(&mut lv, AT, IRON, 1, above, simulate);
+                    assert_eq!(s.sounds.len(), heard);
+                }
+                assert_eq!(s.sounds, ["minecraft:entity.item_frame.add_item"]);
             },
         );
     }

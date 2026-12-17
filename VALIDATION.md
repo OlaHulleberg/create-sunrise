@@ -156,8 +156,358 @@ doesn't name where it came from.
 
 Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
 
-Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1091 + 4), the engine (1742 + 1), `tools/create-data`
-(74) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1105 + 4), the engine (1774 + 1), `tools/create-data`
+(76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+
+## Machine sounds (branch `fix/machine-sounds`, #885), in game on Dev `814d486`
+
+The port played no sound for its machines: pressing, mixing, spouting, crafting, sawing, the crushing wheels' and
+millstone's grinding, items landing on a depot, funnel flaps, packaging and feeding a blaze burner had no
+`play_sound`/`play_local_sound` call at all (the issue's list, read against the pinned Java). Each now asks for the
+sound Create's Java does, at the right moment of its cycle, with the entry's own volume and pitch times the play's
+(`AllSoundEvents`' wrapped events), once per cycle or per item, from the side Java uses: the server for the press,
+spout, crafter, depot, funnel's flap note and burner; the client, from the block entity's data, for the mixer, saw,
+packager and the `SoundScapes` ambience. Nothing is predicted on the client and sent by the server, so nothing is
+heard twice. The ambience's groups now include crushing wheels and millstones (`Crush`/`Mill` keys in the block
+entity's data tell the client at what speed a controller turns and whether it holds an entity or its input, and whether a
+millstone's input is not empty). The new synced keys change only when one of these does.
+
+An idle kinetic block has no client tick and no part for this: the client notes the mixers, saws and packagers that run
+as their data arrives and ticks only those.
+
+A funnel facing up or down has no flap to swing, so the server plays its sound and leaves its data alone; a client draws a block
+anew for each change of its data. A flap is stored with its time and its block, and a saw's cut with its block: a used
+funnel landed by a structure or copied by `/clone` is silent and doesn't swing, as is a copy of a saw that has just cut, and
+a funnel put where another stood is heard from its first flap on.
+
+Played on 902f4ede (with `perf/synced-keys` and main b2c04946 merged in) with log lines added at every play call in a build of
+their own, in single player and on a dedicated server with a joined client, both in creative. The harness has no audio device: these are the sounds asked for, nothing was
+heard by ear, and looping sounds always read as stopped, so their restarts could not be judged.
+
+| Scene | Expected from Java | Single player | Dedicated server |
+|---|---|---|---|
+| Press over a depot, 10 ingots | 10 clang pairs, 1 plop | 10, 1 | 10, 1 |
+| Press over a basin, 10 cycles | 10 pairs | 10 | 10 |
+| Press over a moving belt, 10 ingots | 10 bonk pairs | 10 | 10 |
+| Saw at 256 rpm, oak x10 and stone x10 | 10 wood, 10 stone | 10, 10 | 10, 10 |
+| Spout over a depot, 10 bottles | 10, 1 plop | 10, 1 | 10, 1 |
+| Spout over a moving belt, 10 bottles | 10 | 10 | 10 |
+| Millstone, 10 wheat | one netherrack a tick while it mills | 200 | 200 |
+| Millstone idle, stopped with wheat in, broken | 0 | 0 | 0 |
+| Crushing wheels, 10 cobblestone | 15 ticks each, about 150 netherrack | 148 | 150 |
+| Crusher whose result cannot leave, 12 s, then 5 s more | 15 ticks once, then silence | 16, 0 | 14, 0 |
+| Mixer with water, 4 cycles | 4 whirlpools | 4 | 4 |
+| Mixer, dry, 10 cycles | 0 whirlpools, about 23.5 mixing pairs a cycle | 0, 237 | 0, 236 |
+| Mixer, chocolate x4 (fluid only in the output tank from the second on) | 3 whirlpools | 3 | 3 |
+| Two crafters, 10 crafts | 20 clicks, 10 crafts | 20, 10 | 20, 10 |
+| Crafter filled by a hopper x10, by hand x10 | 10, 10 | 10, 10 | 10, 10 |
+| Hopper over a full crafter or an occupied depot | 0 | 0 | 0 |
+| Sideways funnel, 10 thrown out | 10 flap pairs | 10 | 10 |
+| Vertical funnel, 10 thrown down | 10 flap pairs | 10 | 10 |
+| Belt funnel onto a depot x10 | 10 flap pairs, 10 slides | 10, 10 | 10, 10 |
+| Andesite tunnel, 10 items | 0 | 0 | 0 |
+| Hopper, dropped item, arm, ejector onto a depot x10 each | 10 plops each | 10 each | 10 each |
+| Stack put on a depot by hand x10 | 10 slides | 10 | 10 |
+| Ejector, 10 launches at 64 rpm | 10 launch pairs, 4 or 5 clicks each winding up | 10, 40 | 10, 43 |
+| Packager sending x10 | 10 openings, 10 hatches | 10, 10 | 10, 10 |
+| Egg on a burner: kindled x10, smouldering, empty, blaze cake, creative cake x2, lit burner block | 10, 1, 0, 1, 2, 0 | the same | the same |
+| Millstone and mixer under `/tick freeze` | 0 | 0 | 0 |
+| Mixer while the game is paused | 0 | 0 in 60 pauses (before the last change 52 of 60 had one mixing pair, up to 1.1 s in) | cannot pause |
+| 5 idle funnels after a walk of 300 blocks, the Nether and back | 0 | 0 | 0 |
+| A funnel put six times where one had stood, throwing 1, 1, 3, 3, 1, 1 | as many | the same | the same |
+| `/clone` of a used funnel; one landed by a piston; back at its first place, then throwing 1 | 0; 0; 0, then 1 | the same | the same |
+| `/clone` of a saw that has just cut; landed by a piston; replaced, then cutting 1 | 0; 0; 1 | the same | the same |
+| Spout over five addon blocks that take a fluid (`create::api::spouting`), and a cauldron | 0 | 0 | 0 |
+| Funnel throwing 5, the camera 70 and 63 blocks off | 5, delayed by half as many ticks | 5 at 35 | 5 at 31 |
+
+The late pair came from the level's time, which moves once more after the game paused; it is no longer taken for a tick of the
+block entities. Millstones and crushing wheels go on grinding in a pause, as in Java (`SoundScapes.tick` runs there too). On 58840d63, with the client joined through a proxy, each sound the server sent was on the
+wire once, the client asked for none of those itself, idle funnels were silent after a rejoin, and the first real flap after it sounded; that was not
+played again.
+
+Frame rate, joined client, optimised builds, 15 s windows. The machine was shared
+and busy, so both builds ran at the same time and swapped game folders every round; the ratio is the mean of the pairs, with
+their range:
+
+| Scene | Commit | Against | Frame rate | Ratio |
+|---|---|---|---|---|
+| 8,000 idle `create:shaft` in view, 4 pairs | 79490cb1 | main f4dee8bd | 51.9 → 62.8 fps | 1.21 (1.19 to 1.22) |
+| 16,000, 4 pairs | 79490cb1 | main f4dee8bd | 14.8 → 24.0 fps | 1.63 (1.58 to 1.69) |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, 9 pairs | 52b8985e | main b2c04946 | 129.5 → 140.7 fps | 1.09 (0.97 to 1.17) |
+| The same, 12 pairs | 52b8985e | `perf/synced-keys` cc87e62f | 151.1 → 149.5 fps | 0.99 (0.94 to 1.05) |
+
+79490cb1 is the same code without main b2c04946. The gain over main is that of `perf/synced-keys`; on top of it the sounds cost
+about 1 %, within the spread. All 20 crushers ran in the last two rows and told their clients 44 changes a second.
+
+Two things made the branch slower before. The two keys `Crush` and `Mill` were told to every kinetic block (4 % at 8,000 shafts,
+9 % at 16,000; the 2 % first given here without a cause). And each throw of a vertical funnel changed its data: those were the
+110 more block entity updates a second of the 50-press scene, which ran at 0.95 (0.90 to 0.99, 12 pairs) of `perf/synced-keys`.
+The 75 sounds a second were not it: with them all silent that build was no faster (0.99, 12 pairs). In those earlier runs the
+crushers stood still in every build, placed under `/tick freeze` (#1099).
+
+Not played: a saw recipe whose input and result differ between wood and stone (an engine test covers which one is told), an
+aborted insert into a depot or a crafter (glue tests), water wheels, and machines on moving structures.
+
+The earlier note here that the crushing wheels could not be run because two creative motors "still generated +64" was wrong
+test data, not a fault: a creative motor's sign follows its facing.
+
+`check.sh` on the same code: the SDK check, `cargo fmt`, clippy and the tests pass: the mod 1085 + 4 (1 ignored), the engine
+1762 + 1, `tools/create-data` 74, `tools/create-fuzz/rust` 173 + 1. The engine tests for the blocked crusher, the tunnel and the
+vertical funnel, the output tanks' whirlpool, the saw's input and the ejector's launch and wind-up, and the glue test for a
+vertical funnel's data, were each run against the old rule too, and fail there.
+
+
+## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
+
+A client merges each update tag into its copy, so a key taken away has to be told once as `absent()`. Every kinetic block was
+told it for every key of every part, about 50 of them, though a shaft never had any; its data was that much bigger on the
+client, and two more keys cost 4 % of the frame rate at 8,000 idle shafts.
+
+The server now remembers, by position, which keys it told with a value (`told.rs` in the engine and the glue), and tells
+`absent()` for those only. Crates, placards, addon links and parts, shops, tracks and the other block entities that had the same
+pattern go through it too. It is forgotten when the column is unloaded in every level and when the world closes. A position has
+one memory for all dimensions: at worst a block is told once more that a key is gone. A chunk still being loaded is told only what
+it holds. `create::api::kinetics::synced_keys` for addons is as it was.
+
+`/clone` over a block of the same kind replaces the block entity without a block change or an update tag, so clients kept
+showing the one that was there (lava in an empty basin); this was so on main too. A kinetic block, an addon's part or an
+addon's link that loads where clients were told something is now told anew. Creative crates, placards, hatches, table cloths and
+shops, and toolbox lids are not yet: after `/clone` of an idle one over a used one of the same kind, clients go on showing the
+used one's item, filter, goods or open lid, as on main.
+
+Joined client against main f4dee8bd, both at the same time on a busy machine, game folders swapped every round, 15 s windows.
+The ratio is the mean of the pairs, with their range:
+
+| Scene, commit | Frame rate | Ratio | Client tick | Client memory | Server tick |
+|---|---|---|---|---|---|
+| 8,000 idle shafts, 9b5e3c3d, 8 pairs | 43.8 → 51.9 fps | 1.19 (1.16 to 1.23) | 18.6 → 13.6 ms | 1149 → 1120 MB | 7.58 → 7.61 ms |
+| 16,000 idle shafts, 9b5e3c3d, 8 pairs | 10.9 → 18.8 fps | 1.77 (1.62 to 2.11) | 35.7 → 26.6 ms | 1268 → 1193 MB | 11.84 → 12.04 ms |
+| A base-like mix, 29805de1, 6 pairs | 143.4 → 150.8 fps | 1.05 (1.04 to 1.08) | 7.4 → 5.6 ms | 1079 → 1064 MB | 8.58 → 8.80 ms |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, 29805de1, 6 pairs | 154.4 → 168.6 fps | 1.09 (1.07 to 1.10) | - | - | - |
+
+In the last scene the client gets 122 kB/s instead of 414; its crushers stood still in both builds, placed under `/tick freeze`
+(#1099). Joining beside 16,000 shafts takes 3.2 MB instead of 3.4. The server
+tick is 1 to 3 % longer. 29805de1 is the same without the `/clone` part.
+
+Played on 9b5e3c3d, in single player and on a dedicated server with a joined client, with log lines added in a build of its own:
+after each step every block entity's data on the client was compared with the server's, key by key. The first four rows were played
+again on c1c1a6ab, where main b2c04946 is merged in, with the same result, but for the
+display board's text and a filter cloned over, which did not take there; it was not measured again.
+
+| Set once and taken away, or worked and run empty | Single player | Dedicated server |
+|---|---|---|
+| Gauges, speed controller, basin items and fluids, crafter covers, saw, mixer, depot, belt, funnel filter and flap, chute, deployer, packager, display board, sequenced gearshift, copycat, placard, `/tick freeze` | the same data | the same data |
+| `/data merge`; `/clone` of an idle block over a used basin, depot, gauge, crafter, copycat and saw | nothing left over | nothing left over |
+| Taken by a piston and landed, another put in its place | the same data | the same data |
+| Taken away while the player is in the Nether; chunk unloaded and loaded | the same data | the same data |
+| World closed and opened, server restarted, then set and taken away | the same data | the same data |
+| The client leaves, the key is taken away, it joins again; a second player watching | - | the same data on both |
+| Filters and a motor's value set and cleared by hand, goggles on a gauge; looked at in pictures | nothing left over | nothing left over |
+
+Not played: a creative crate's supply (setting it by hand or by command did not take in the test), and the arm's own keys on the
+server (it moved its item; it is drawn from its own message); nor toolbox lids, hatches, table cloth shops,
+schematicannons, curved tracks and addon parts and links, which go through the same function. Seen and not touched, the same on main: a display board line
+taken back with an empty hand goes on showing its old text, though neither side's data has it any more.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1076 + 4 tests, 1 ignored) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1738 + 1) |
+| `tools/create-data/`, `tools/create-fuzz/rust` | tests; fmt, clippy and tests | Pass (74; 173 + 1) |
+
+## Casing sounds from a `BuilderTransformers` helper or a base block (branch `fix/casing-sounds`, #1115), in game on Dev `814d486`
+
+`tools/create-data` took a block's sound only from the chain's own `.sound(SoundType...)`. A helper that sets one
+(`casing` gives wood, `bogey` and `packager` give netherite) was not read, and neither was the base a helper or a
+vanilla `initialProperties` block gives (`sound_block` only read `java.base`), so the vanilla `template`'s sound
+was used. Andesite and brass casing (template andesite) therefore sounded stone. The tool now reads each
+`BuilderTransformers` method's sound, applies it where its `.transform` sits (Registrate applies `.properties`
+callbacks in chain order), and takes the sounds of the helper's base and of a vanilla `initialProperties` block.
+Dyed sails, a loop the reader does not see, get their scaffolding sound like seats and ladders do.
+
+This changes the sound of 33 declarations: five casings (wood; copper casing's earlier `.properties(sound(COPPER))`
+is replaced by `casing`, as Create issue #8683 reports), two bogeys (netherite), two palettes' iron blocks
+(netherite), three bearings (stone), brass tunnel (stone), brass and zinc block (metal), two rose quartz tile
+blocks (deepslate), the schematicannon (stone) and 15 dyed sails (scaffolding). Railway casing keeps its netherite
+sound (written after `layeredCasing`), and the sliding doors and trapdoors keep the sound of their `BlockSetType`.
+40 more declarations now name the sound they already had (windows glass, cuckoo clocks wood, encased shafts,
+cogwheels, tunnels and pistons stone, ...); their sound type did not change. `create:copper_casing` left
+`copper_sounds.json`, and `registry` regenerated the 32 copper-roof connected rules that carry that list.
+
+The generated diff is only `properties.sounds` (and that list in the connected rules); hardness, tools, map
+colour, shapes and states are unchanged.
+
+The two new `tools/create-data` tests fail with the old implementation (checked by restoring it):
+`reads_a_sound_from_a_transformer` (`None` where `Some("wood")` is expected) and
+`sounds_follow_the_base_block_and_transformer` (`None` where `Some("minecraft:andesite")` is expected).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1074 tests |
+| `create/src/engine` | fmt, clippy, `test --locked -p create-engine` | Pass, 1736 tests |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass, 76 tests (2 new) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+| `tools/create-data/` | `compile --create /root/orch/create-java --out ../..` and `registry --out ../../create --check` | Pass, no uncommitted change; registry says 3674 overlays |
+
+In game, a survival player (creative for the block sweep), single player and on a dedicated server with a joined
+client, before (main `b2c04946`) and after. There is no audio device, so a copied probe addon logged
+`play_level_sound_at_position` (place sounds) and answered a `/probe sound <pos>` query with the block state's
+`BlockStates::sound`: its break, step, place, hit and fall event keys, the sounds the game uses for each action.
+Every listed block was set, queried, broken and had a 1.2-block walk on a floor of it (18 of them), and the five
+casings were also placed, hit and broken by hand. The values below were the same in single player and on the
+server; only the changed ones and the controls are shown.
+
+| Block | Java | main | fix |
+|---|---|---|---|
+| andesite, brass, copper, shadow steel casing | wood | stone, stone, copper, stone | wood |
+| small bogey | netherite block | iron | netherite block |
+| windmill bearing | stone | iron | stone |
+| industrial iron block | netherite block | stone | netherite block |
+| brass tunnel | stone | metal | stone |
+| brass block, zinc block | metal (iron's events) | stone | iron's events |
+| rose quartz tiles | deepslate | stone | deepslate |
+| schematicannon | stone | wood | stone |
+| red sail (15 dyed sails) | scaffolding | wood | scaffolding |
+| railway casing; white sail; andesite door; train trapdoor; encased shaft and cogwheel; mechanical piston; creative crate; cuckoo clock; copper valve handle; peculiar bell; packager; copycat step; mechanical piston head; schematic table; rose quartz lamp; acacia window; analog lever; pulse repeater; cardboard and rose quartz block; red seat; stone | unchanged | as Java | as Java |
+
+Place events seen by the probe were `block.wood.place` for andesite, brass, copper and shadow steel casing,
+`block.netherite_block.place` for railway casing, and the same types as above for the other placed kinds. The
+hit/break/step playback went through the client's local sound path, which logs nothing without an audio device;
+their event keys are the queried ones and were read from the placed block.
+
+Not played: every one of the 40 declarations that only gained an explicit sound of the type it already had; the
+large bogey, mechanical and clockwork bearing, weathered iron block, small rose quartz tiles and the other 14
+dyed sails were read from the same generated declaration and helper as the representative in the table; no
+contraption, train or block entity was built around them.
+
+## Addon API: addon belt casings on Create's belt (branch `addon-api-belt-casing`)
+
+`create::api::blocks::{register_belt_casing, BeltCasing, BeltCasingError}` lets another mod add
+its own casings to Create's belt (`com.simibubi.create.content.kinetics.belt`, as Alloyed does for
+bronze and steel). `register_belt_casing(r, block, BeltCasing::new(item, sprite, cover_x, cover_z))`
+takes static identifiers only and is called from `Hooks::register` on both sides; it refuses
+malformed ids (`BeltCasingError::InvalidId`), `create:`/`minecraft:` block or item ids
+(`ReservedNamespace`, a limit of this API) and a duplicate block or item (`Duplicate`), while
+sprite and cover ids may name Create's assets. `BeltCasing` registers the item that cases a belt,
+the sprite shifted onto Create's casing models and the standalone X/Z cover models; it is
+`#[non_exhaustive]` and built with `BeltCasing::new`. `BeltCasingError` is `#[non_exhaustive]` with
+only the variants this PR returns; `api::VERSION` stays 1.
+
+The engine (`create/src/engine/src/belt.rs`) gains `CasingMaterial`, `ANDESITE_CASING`,
+`BRASS_CASING`, `SavedCasing`, `saved_casing`, `saved_name`, `casing_block`, `casing_for_item`,
+`casing_draw` and `casing_draw_saved`. Glue (`create/src/glue/logistics/casing.rs`) keeps the
+registry, logs a warning with `log::warn!` when a casing's block or item is missing as a world
+opens, and feeds the client's standalone cover list. `belt.rs::set_casing` takes
+`Option<CasingMaterial>`, stores `andesite`/`brass` for Create's casings and the casing block id
+for an addon's, emits the old casing block's break effect on a change, and picks the sound from
+the casing block's sound type at `(volume + 1) / 2` and `pitch * 0.8`. Unknown saved ids are kept
+exactly, drawn as Create's brass casing model without a cover, and replaced/removed normally;
+`Covered` remains its own key. Client `draw_casing` uses `casing_draw_saved`: a known casing draws
+the shifted casing sprite and the material's cover along the belt axis when covered and
+horizontal; no saved casing name and unknown ids draw Create's brass model unchanged without a
+cover, as Java's `BeltModel` does. `TestServer` gains an opt-in `keep_entities_of_same_block`
+flag (same-block state writes keep the block entity and its data, as `LevelChunk.setBlockState`
+does) and records `break_effects`. Section 4 of `docs/addon-api.md` documents the API and the
+requirement that a face of the addon's block model uses the sprite for the atlas.
+
+Checked against Create's source at the pin, `b62e837`, and Alloyed `3.0.12+1.21.1` bytecode/source:
+
+| Upstream (at `b62e837`) | Here |
+|---|---|
+| `BeltBlock.useItemOn`: brass or andesite casing item cases the belt via `setCasingType`, calls `updateCoverProperty`, plays the casing block's place sound at `(volume + 1) / 2`, pitch × 0.8, consumes nothing | All stock and addon casings follow the same path; a casing item cases any slope, consumes nothing, plays the block's place sound at the same volume and pitch and updates `Covered` |
+| `BeltBlock.onWrenched`: a cased belt loses its casing via `setCasingType(NONE)`, with no refund; side or bottom clicks only | The wrench removes any casing from a side or bottom with one break effect from the old casing's block and gives nothing back; same-casing re-apply does nothing |
+| `BeltBlockEntity.setCasingType`, `write`/`read`: `Casing` and `Covered` separate; particles use the old casing block; `Casing` is saved by enum name | `Casing` is `andesite`/`brass` for stock casings and the casing block id for addons; old saves read in any case and `none`/empty too; `Covered` is never written by a casing change; changing casing emits the old block's break effect once; unknown ids stay as saved |
+| `BeltModel.getQuads`: brass/andesite cover X/Z on covered horizontal belts, and andesite shifts `brass_belt_casing` | `casing_draw` picks the material's cover only for covered horizontal segments along their axis and shifts the sprite (none for brass); covers load standalone on the client; no saved name or an unknown id draws brass without a cover |
+| Alloyed `BeltBlockMixin`/`BeltBlockEntityMixin`/`BeltModelMixin`: extra bronze/steel casing, separate `AlloyedCasing` persistence/property, `STEEL`/`BRONZE` sprite shifts and X/Z covers | One descriptor path serves stock and addon casings. Alloyed's silent mixin is extended to Create's place sound; switching stock↔addon or between addon metals shows the old casing's particles where Alloyed only shows its own; addon ids are kept through saves/reloads and restored when registered again (Java/Alloyed loses its separate casing when the mod is absent); schematicannon still writes stock ordinals so addon casings print uncased, as with Alloyed in Java |
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass (1077 tests; 4 doc tests passed, 2 ignored) |
+| `create/src/engine/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings` | Pass |
+| `create/src/engine/` | `cargo +1.99.1 test --locked` | Pass (1742 + 1; 6 new casing tests) |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass (173 + 1) |
+| `create/` | `cargo sunrise-mod check` | Pass |
+
+New tests: engine `belt::casing_tests` (6: old `andesite`/`brass` saves and enum-case names; addon
+ids round-trip; unknown ids stay unknown including a wrong-block lookup; item→casing order; all 5
+slopes × 4 parts × 4 facings × 4 materials × covered/not give the same model, the material's
+sprite (none for brass) and a cover only on covered horizontal segments along the right axis, with
+Create's covers unchanged; no saved name and unknown ids draw brass with no sprite swap and no
+cover even when covered, while known casings keep their sprite and cover). Glue/TestServer, each
+in its own process: `belt_casing_registrations_are_refused_with_their_reason` (every refusal and
+id, nothing refused kept, reused Create sprite/cover accepted),
+`stock_and_addon_casings_case_belts_and_come_off_without_refunds` (andesite/brass/steel/bronze on
+all five slopes, saved names, same casing no particles, each change one old-block particle effect,
+`Covered` survives, reload reads bronze sprite/X cover, wrench removes with one effect, missing
+block/item cases nothing, no item carried/dropped), and
+`an_unknown_saved_casing_is_kept_and_drawn_as_brass_without_a_cover` (unknown saved id survives
+cover update, client reading of unknown and no-name draws brass without sprite or cover, steel
+keeps its sprite and cover, wrench removes, steel replaces, no particles for a block the game
+lacks); mutation check: reading unknown ids as brass fails one engine and one glue test.
+
+In game on Dev `814d486`, single player with the throwaway `belt-casing` probe (registering
+`casingprobe:steel_casing` and `casingprobe:bronze_casing` with local cover models and vanilla block
+sprites, plus an undeclared `casingprobe:ghost_casing`):
+
+- Registration log: `steel=Ok(()) bronze=Ok(()) ghost=Ok(())`, `invalid_block=Err(InvalidId { id: "Steel" })`,
+  `reserved_block=Err(ReservedNamespace { id: "create:steel_casing" })`,
+  `reserved_item=Err(ReservedNamespace { id: "minecraft:stone" })`,
+  `invalid_sprite=Err(InvalidId { id: "bad sprite" })`,
+  `duplicate_block=Err(Duplicate { id: "casingprobe:steel_casing" })`,
+  `duplicate_item=Err(Duplicate { id: "casingprobe:bronze_casing" })`.
+- On horizontal, upward, downward, vertical and sideways 3-segment belts, right-clicking the middle
+  segment with andesite, brass, steel and bronze gave `casing=true` and `Casing` `andesite`,
+  `brass`, `casingprobe:steel_casing`, `casingprobe:bronze_casing` each time; inventory counts
+  stayed equal before/after (nothing consumed, refunded or dropped; no item entities). Reapplying
+  the same casing left NBT unchanged.
+- Covered horizontal belts (facing east along x and facing south along z) with a stone block above
+  got `Covered: 1b`; changing casing kept `Covered: 1b`; removing the stone set `Covered: 0b`.
+  Screenshots showed the probe's `cover_x` model drawn on the south face of the x belt and its
+  `cover_z` model on the east face of the z belt, and the shifted block sprites on the casing
+  models; stock and addon casings rendered.
+- A wrench click on the side removed the casing (`casing=false`, `Casing: ""`), with no inventory
+  change and no item dropped.
+- Save/quit/reopen with the probe registered: all six saved casings (`andesite`, `brass`, and the
+  addon block ids on horizontal x/z and slopes) and both `Covered: 1b` bytes persisted; screenshots
+  showed the addon casings and covers drawn again.
+- Reopened the same world with `CASING_PROBE_UNREGISTERED=1` (probe skipped
+  `register_belt_casing`, simulating the mod's registration gone): the saved casing ids and
+  `Covered` bytes stayed as they were. Applying stock brass replaced an unknown saved id
+  (`Casing: "brass"`); wrenching it removed it (`casing=false`, `Casing: ""`) with no drop.
+  Reopened once more with registration active: the untouched x/z saved steel/bronze casings and
+  covers were drawn again.
+- Review pass on the final head (probe rebuilt against it with `BeltCasing::new`, fresh world):
+  rigged an x belt set with `/setblock ... casing=true` and no `Casing` key, and a z belt with
+  `data merge block ... {Casing:"gone:casing"}`, both with stone above (`Covered: 1b`). `data get`
+  showed no `Casing` on x and `Casing: "gone:casing"` on z; screenshots of both showed Create's
+  brass casing model drawn with no probe `cover_x`/`cover_z` bar. Removing the stone updated both
+  to `Covered: 0b`; x still had no `Casing` key and z still had `Casing: "gone:casing"`. The game
+  log, without `CREATE_DEBUG_LOG`, had
+  ``[Server thread/WARN]: [create::glue::logistics::casing] create: belt casing block `casingprobe:ghost_casing` isn't in this game: belts keep the casing but can't be cased in it``
+  and the matching `has no item` line. Registration log still showed the same refusal variants.
+- Dedicated server (built with `cargo sunrise-mod` for `814d486`) with two clients, `CasingA` and
+  `CasingB`, on the same world and probe: rigged an x belt and a z belt with stone above their
+  middle segments. `CasingA` right-clicked the x middle with steel: server NBT showed
+  `Casing: "casingprobe:steel_casing"`, `Covered: 1b`, `casing=true`; `CasingB`'s screenshot showed
+  the steel casing and its `cover_x` model. `CasingB` right-clicked the z middle with bronze:
+  server NBT showed `Casing: "casingprobe:bronze_casing"`, `Covered: 1b`; `CasingA`'s screenshot
+  showed the bronze casing and its `cover_z` model. `CasingB` then applied stock brass over it:
+  `Casing: "brass"`, `Covered` stayed `1b`, no inventory change. `CasingA` wrenched the x belt:
+  `casing=false`, `Casing: ""`, `Covered` stayed, no inventory change or drop. Stopping and
+  restarting the dedicated server kept z at `Casing: "brass"`, `Covered: 1b` and x uncased with
+  `Covered: 1b`; both clients reconnected and the z belt drew the brass casing again. Neither
+  client's hotbar changed across apply/replace/wrench.
+- The gate's "exactly one refund" has no Java/Alloyed counterpart: neither consumes nor refunds a
+  casing. The tests and game checks confirm zero inventory-count changes and no dropped items
+  across apply, change, wrench and missing casings.
+- Not heard/seen in game: the client on this headless box has no audio device (`Sunrise: no sound:
+  no audio output device opened`), so the place sound could not be heard; particle bursts were not
+  counted visually in game (the tests record one break effect per change and none for
+  same/unknown-without-block). The in-game covers above were the probe's simple stand-in models,
+  not Create's or Alloyed's actual art. `./run.sh fuzz check` wasn't run. The Alloyed port still has
+  to call `register_belt_casing` for its two casings and name its sprites.
 
 ## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
 
