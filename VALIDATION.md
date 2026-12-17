@@ -9,6 +9,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
+
+Cause, from a debug log on main in single player and on a server: `CrushingWheelBlock.updateControllers` writes the
+controller block, and the port then sets the crushing speed in the engine. The host tells the mod of its own block
+writes after the level's block-entity walk, so at that moment the engine had no controller yet and
+`set_crusher_speed` did nothing. The notice later created the controller with speed 0 and no later speed change set it
+again: the block says `valid=true` and items rest on it. The same log shows it for a wheel taken and put back, for a pair
+placed while ticks are frozen, and for wheels put on motors that already run (#960's first box); all entries read
+`speed=0` and `running=false` after the fix's state write. A pair placed wheels-first and driven afterwards only worked
+because the wheels' later speed change healed it; breaking and replacing a wheel does not.
+
+The state write now goes through `glue::kinetics::write_now`, the idiom for a write of the mod's own that what follows
+reads at once, so the engine has the controller before `set_crusher_speed`, as Create's Java has its block entity.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1073 tests (3 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1736 tests |
+| `tools/create-data/` | `test --locked` | Pass, 74 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The new tests use the fake server the trains' tests share, which holds the mod's `block_changed` notices until after the
+walk as the game does: a wheel taken and put back (north and south, each its own test) and a pair placed while frozen.
+All three fail on main and pass with the change.
+
+In game, a survival player, by picking and placing with a pickaxe and the item, and by `/setblock`, single player and a
+dedicated server with a joined client, 10 cobblestone in each case (10 gravel out on a fresh pair at 16 rpm):
+
+| Case | main, single player | main, server | fixed, single player | fixed, server |
+|---|---|---|---|---|
+| Fresh pair, wheels first, motors after (usual build order) | 10 gravel | 10 gravel | — | 10 gravel |
+| Fresh pair, motors placed first, wheels by command | 10 cobble rest | — | 10 gravel | — |
+| Motors already running, wheels by command (#960) | 10 cobble rest | 10 cobble rest | 10 gravel | 10 gravel |
+| Motors already running, wheels by hand (#960) | 10 cobble rest | — | 10 gravel | 10 gravel |
+| Break north wheel by hand, place by hand | 10 gravel before, 10 cobble rest after | 10 gravel before, 10 cobble rest after | 10 gravel | 10 gravel |
+| Break south wheel by hand, place by command | — | — | 10 gravel | 10 gravel |
+| Break and place a wheel by command | 10 cobble rest | — | 10 gravel | — |
+| Break a wheel while crushing, put it back | — | — | 10 cobble spill, kept; then 10 in → 10 gravel | 10 cobble spill, kept; then 10 in → 10 gravel |
+| Put back turning the wrong way, then right | — | — | rests at `valid=false`, then 10 gravel | — |
+| Stop the drive (cut a shaft), then put it back | — | — | rests, then 10 gravel | — |
+| Freeze, place the pair, unfreeze | 10 cobble rest | 10 cobble rest | 10 gravel | 10 gravel |
+| Leave the chunk, come back | — | — | 10 gravel | — |
+| Restart | — | — | 10 gravel | 10 gravel |
+| Three pairs in a row sharing wheels | — | — | 3 × 10 gravel (up-facing ones fed from below) | — |
+| Axis z pair | — | — | 10 gravel | — |
+| Axis y pair, wheels side by side | — | — | state `south,valid=true`, 10 gravel | — |
+
+Not played: moving a wheel away and back with a piston. In this build a piston refuses Create's shaft and crushing wheel
+(a stone in the same place is pushed; neither kinetic block is), which is the host's piston rule, not this change; a
+wheel leaving and returning is otherwise covered by the break-and-replace cases. Also not played: the fixed build's
+axis y and z pairs on the server, and the three-pair row on the server.
+
 ## A rider run over by their own train at a portal (branch `fix/portal-riders`, #1104), in game on Dev `814d486`
 
 At a portal the rider is let off their seat and taken to the track at the exit, where they sit down again once the carriage shows their
