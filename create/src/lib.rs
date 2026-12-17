@@ -314,6 +314,7 @@ impl Hooks for Create {
             }
         }
         persist::publish(&mut lv);
+        glue::told::level_tick(&mut lv);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

@@ -34,6 +34,12 @@ impl Told {
             .collect()
     }
 
+    /// Whether clients were told a value of the block at `pos`, or of one that stood there.
+    pub fn knows(&self, pos: [i32; 3]) -> bool {
+        let column = self.columns.get(&[pos[0] >> 4, pos[2] >> 4]);
+        column.is_some_and(|c| c.get(&pos).is_some_and(|told| !told.is_empty()))
+    }
+
     /// No client watches column `column` any more: the next one gets it whole.
     pub fn column_unloaded(&mut self, column: [i32; 2]) {
         self.columns.remove(&column);
@@ -73,10 +79,14 @@ mod tests {
     #[test]
     fn a_column_sent_anew_takes_nothing_back() {
         let mut told = Told::default();
+        update(&mut told, AT, &[]);
+        assert!(!told.knows(AT));
         update(&mut told, AT, &["Filter"]);
+        assert!(told.knows(AT));
         told.column_unloaded([0, 1]);
         assert_eq!(update(&mut told, AT, &[]), [("Filter", None)]);
         told.column_unloaded([-1, 1]);
+        assert!(!told.knows(AT));
         assert_eq!(update(&mut told, AT, &[]), []);
     }
 }

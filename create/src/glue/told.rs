@@ -2,7 +2,8 @@
 //! (`getUpdateTag`), and what they were told and is gone (`create_engine::told`).
 
 use super::kinetics::{absent, synced};
-use crate::platform::Compound;
+use super::server::ServerLevel;
+use crate::platform::{BlockEntityRef, Compound, ServerHost};
 use create_engine::told::Told;
 use std::cell::RefCell;
 
@@ -11,6 +12,8 @@ thread_local! {
     /// update tag, so two levels' blocks at one position share theirs: at worst one is told that a
     /// key it never had is gone.
     static TOLD: RefCell<Told> = RefCell::default();
+    /// Where another block entity came since the level's last tick, of those clients were told of.
+    static REPLACED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What the clients of the block entity at `pos` are sent of `keys` in its data `nbt`: those it
@@ -33,6 +36,38 @@ pub(crate) fn update_tag(
     (!tag.is_empty()).then_some(tag)
 }
 
+/// A block entity came (`block_entity_on_load`). Where its clients were told of another, it is sent
+/// to them: a like state put in its place (`/clone`) is no change to the game, which sends nothing.
+pub(crate) fn loaded(host: &dyn ServerHost, entity: BlockEntityRef) {
+    let (Some(level), Some(pos)) = (entity.level(host), entity.position(host)) else {
+        return;
+    };
+    if !TOLD.with_borrow(|t| t.knows(pos)) {
+        return;
+    }
+    if let Some(dim) = level
+        .dimension()
+        .id(host)
+        .and_then(super::world::level_index)
+    {
+        REPLACED.with_borrow_mut(|r| r.push((dim, pos)));
+    }
+}
+
+/// Sends the block entities that came where clients were told of another, with what the tick gave
+/// them.
+pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
+    let here: Vec<_> = REPLACED.with_borrow_mut(|r| {
+        let of_level = r.extract_if(.., |(dim, _)| *dim == lv.dim);
+        of_level.map(|(_, pos)| pos).collect()
+    });
+    for pos in here {
+        if let Some(entity) = lv.host.block_entity(lv.level, pos) {
+            let _ = entity.sync(&mut *lv.host);
+        }
+    }
+}
+
 /// Column `chunk` left a level: its clients let go of it, unless another level has it loaded.
 pub(crate) fn column_unloaded(chunk: [i32; 2]) {
     if !super::column_loaded(chunk) {
@@ -43,6 +78,7 @@ pub(crate) fn column_unloaded(chunk: [i32; 2]) {
 /// The world closed.
 pub(super) fn forget() {
     TOLD.take();
+    REPLACED.take();
 }
 
 #[cfg(test)]

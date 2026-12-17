@@ -445,6 +445,7 @@ impl BlockEntityPart for AddonKinetics {
         let Some((entity, host)) = super::loaded_entity(&mut event.subject) else {
             return;
         };
+        super::told::loaded(&*host, entity);
         let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
             return;
         };

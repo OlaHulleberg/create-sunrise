@@ -1556,6 +1556,7 @@ impl BlockEntityPart for AddonLink {
         let Some((entity, host)) = crate::glue::loaded_entity(&mut event.subject) else {
             return;
         };
+        crate::glue::told::loaded(&*host, entity);
         let (Some(level), Some(pos)) = (entity.level(&*host), entity.position(&*host)) else {
             return;
         };
