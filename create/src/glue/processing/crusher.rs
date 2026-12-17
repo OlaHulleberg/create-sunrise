@@ -100,9 +100,10 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-/// A removed controller's clients stop hearing it.
+/// A removed controller's clients stop hearing it, and who moved into it is forgotten.
 pub fn heard_gone(dim: usize, pos: [i32; 3]) {
     HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
+    TOUCHING.with_borrow_mut(|t| t.remove(&(dim, pos)));
 }
 
 /// `BypassCrushingWheel` in an item's persistent data: the controller that let it out, which
@@ -969,8 +970,10 @@ mod tests {
                 touched(0, pos, 1);
                 touched(0, pos, 2);
             }
-            let noted = TOUCHING.with_borrow_mut(std::mem::take);
+            let noted = TOUCHING.with_borrow(Clone::clone);
             assert_eq!(noted, HashMap::from([((0, free), vec![1, 2])]));
+            heard_gone(0, free);
+            assert!(TOUCHING.with_borrow(HashMap::is_empty));
         });
     }
 

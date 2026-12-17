@@ -20,8 +20,8 @@ wheel calls `fixControllers` every 21 ticks now.
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1102 tests (3 new) |
-| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1773 tests (3 new) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1137 tests after merging main (3 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1785 tests after merging main (3 new) |
 | `tools/create-data/` | `test --locked` | Pass, 76 tests |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
 
