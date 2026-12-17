@@ -9,6 +9,59 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Clients are told a key is gone only when they were told it before (branch `perf/synced-keys`), in game on Dev `814d486`
+
+A client merges each update tag into its copy, so a key taken away has to be told once as `absent()`. Every kinetic block was
+told it for every key of every part, about 50 of them, though a shaft never had any; its data was that much bigger on the
+client, and two more keys cost 4 % of the frame rate at 8,000 idle shafts.
+
+The server now remembers, by position, which keys it told with a value (`told.rs` in the engine and the glue), and tells
+`absent()` for those only. Crates, placards, addon links and parts, shops, tracks and the other block entities that had the same
+pattern go through it too. It is forgotten when the column is unloaded in every level and when the world closes. A position has
+one memory for all dimensions: at worst a block is told once more that a key is gone. A chunk still being loaded is told only what
+it holds. `create::api::kinetics::synced_keys` for addons is as it was.
+
+`/clone` over a block of the same kind replaces the block entity without a block change or an update tag, so clients kept
+showing the one that was there (lava in an empty basin); this was so on main too. A block entity that loads where clients were
+told something is now told anew.
+
+Joined client against main f4dee8bd, both at the same time on a busy machine, game folders swapped every round, 15 s windows.
+The ratio is the mean of the pairs, with their range:
+
+| Scene, commit | Frame rate | Ratio | Client tick | Client memory | Server tick |
+|---|---|---|---|---|---|
+| 8,000 idle shafts, 9b5e3c3d, 8 pairs | 43.8 → 51.9 fps | 1.19 (1.16 to 1.23) | 18.6 → 13.6 ms | 1149 → 1120 MB | 7.58 → 7.61 ms |
+| 16,000 idle shafts, 9b5e3c3d, 8 pairs | 10.9 → 18.8 fps | 1.77 (1.62 to 2.11) | 35.7 → 26.6 ms | 1268 → 1193 MB | 11.84 → 12.04 ms |
+| A base-like mix, 29805de1, 6 pairs | 143.4 → 150.8 fps | 1.05 (1.04 to 1.08) | 7.4 → 5.6 ms | 1079 → 1064 MB | 8.58 → 8.80 ms |
+| 50 presses, 50 belt-fed depots, 20 crushing pairs, 29805de1, 6 pairs | 154.4 → 168.6 fps | 1.09 (1.07 to 1.10) | - | - | - |
+
+In the last scene the client gets 122 kB/s instead of 414. Joining beside 16,000 shafts takes 3.2 MB instead of 3.4. The server
+tick is 1 to 3 % longer. 29805de1 is the same without the `/clone` part.
+
+Played on 9b5e3c3d, in single player and on a dedicated server with a joined client, with log lines added in a build of its own:
+after each step every block entity's data on the client was compared with the server's, key by key.
+
+| Set once and taken away, or worked and run empty | Single player | Dedicated server |
+|---|---|---|
+| Gauges, speed controller, basin items and fluids, crafter covers, saw, mixer, depot, belt, funnel filter and flap, chute, deployer, packager, display board, sequenced gearshift, copycat, placard, `/tick freeze` | the same data | the same data |
+| `/data merge`; `/clone` of an idle block over a used basin, depot, gauge, crafter, placard, copycat and saw | nothing left over | nothing left over |
+| Taken by a piston and landed, another put in its place | the same data | the same data |
+| Taken away while the player is in the Nether; chunk unloaded and loaded | the same data | the same data |
+| World closed and opened, server restarted, then set and taken away | the same data | the same data |
+| The client leaves, the key is taken away, it joins again; a second player watching | - | the same data on both |
+| Filters and a motor's value set and cleared by hand, goggles on a gauge; looked at in pictures | nothing left over | nothing left over |
+
+Not played: a creative crate's supply (setting it by hand or by command did not take in the test), and the arm's own keys on the
+server (it moved its item; it is drawn from its own message); nor toolbox lids, hatches, table cloth shops,
+schematicannons, curved tracks and addon parts and links, which go through the same function. Seen and not touched, the same on main: a display board line
+taken back with an empty hand goes on showing its old text, though neither side's data has it any more.
+
+| Package | Command | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, fmt, clippy, `cargo +1.99.1 test --locked` | Pass (1072 + 4 tests, 1 ignored) |
+| `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1738 + 1) |
+| `tools/create-data/`, `tools/create-fuzz/rust` | tests; fmt, clippy and tests | Pass (74; 173 + 1) |
+
 ## Riders on a moving train: standing up, sitting, going down a slope (branch `fix/riders-seats`, #1086, #956, #1081), in game on Dev `814d486`
 
 Causes, from logs in single player and on a server:
