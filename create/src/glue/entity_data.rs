@@ -406,18 +406,18 @@ pub fn pending_columns(lv: &ServerLevel<'_>) -> Vec<[i32; 2]> {
 /// `legacy`: the column's data is an older version's, so data without the marker is not read.
 pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
     let level = lv.level;
-    let loaded: Vec<([i32; 3], Record)> = PENDING.with_borrow_mut(|p| {
+    let loaded: Vec<([i32; 3], Record, bool)> = PENDING.with_borrow_mut(|p| {
         let (mine, rest) = std::mem::take(p)
             .into_iter()
             .partition(|(l, q, _, _)| *l == level && [q[0] >> 4, q[2] >> 4] == chunk);
         *p = rest;
         mine.into_iter()
+            .map(|(l, q, r, sure)| (q, r, PLACED.with_borrow_mut(|p| p.remove(&(l, q))), sure))
             .filter(|(_, _, _, sure)| read(*sure, legacy))
-            .map(|(_, q, r, _)| (q, r))
+            .map(|(q, r, placed, _)| (q, r, placed))
             .collect()
     });
-    for (pos, record) in loaded {
-        let placed = PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
+    for (pos, record, placed) in loaded {
         for s in SUBSYSTEMS {
             if placed {
                 s.load_placed(lv, pos, record.block, &record.fields);
@@ -1370,6 +1370,16 @@ mod tests {
                             }
                             assert_eq!(curves(&mut s), (*kept, *dropped), "{name} {n}");
                         }
+                        // A copy whose data isn't read leaves no mark either.
+                        with_world(|w| w.dims[dim] = Default::default());
+                        for pos in ENDS {
+                            s.place(pos, AIR);
+                        }
+                        write(&mut s, a, TRACK, update);
+                        let fields = own_fields(SUBSYSTEMS, Block::Track, &data);
+                        let block = Block::Track;
+                        came(level, a, Record { block, fields }, false, &data);
+                        load(&mut s.level_as(dim, name), [0, 0], true);
                         // A chunk coming in: its blocks are not placed.
                         with_world(|w| w.dims[dim] = Default::default());
                         for pos in ENDS {
