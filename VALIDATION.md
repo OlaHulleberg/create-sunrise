@@ -9,6 +9,72 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Casing sounds from a `BuilderTransformers` helper or a base block (branch `fix/casing-sounds`, #1115), in game on Dev `814d486`
+
+`tools/create-data` took a block's sound only from the chain's own `.sound(SoundType...)`. A helper that sets one
+(`casing` gives wood, `bogey` and `packager` give netherite) was not read, and neither was the base a helper or a
+vanilla `initialProperties` block gives (`sound_block` only read `java.base`), so the vanilla `template`'s sound
+was used. Andesite and brass casing (template andesite) therefore sounded stone. The tool now reads each
+`BuilderTransformers` method's sound, applies it where its `.transform` sits (Registrate applies `.properties`
+callbacks in chain order), and takes the sounds of the helper's base and of a vanilla `initialProperties` block.
+Dyed sails, a loop the reader does not see, get their scaffolding sound like seats and ladders do.
+
+This changes the sound of 33 declarations: five casings (wood; copper casing's earlier `.properties(sound(COPPER))`
+is replaced by `casing`, as Create issue #8683 reports), two bogeys (netherite), two palettes' iron blocks
+(netherite), three bearings (stone), brass tunnel (stone), brass and zinc block (metal), two rose quartz tile
+blocks (deepslate), the schematicannon (stone) and 15 dyed sails (scaffolding). Railway casing keeps its netherite
+sound (written after `layeredCasing`), and the sliding doors and trapdoors keep the sound of their `BlockSetType`.
+40 more declarations now name the sound they already had (windows glass, cuckoo clocks wood, encased shafts,
+cogwheels, tunnels and pistons stone, ...); their sound type did not change. `create:copper_casing` left
+`copper_sounds.json`, and `registry` regenerated the 32 copper-roof connected rules that carry that list.
+
+The generated diff is only `properties.sounds` (and that list in the connected rules); hardness, tools, map
+colour, shapes and states are unchanged.
+
+The two new `tools/create-data` tests fail with the old implementation (checked by restoring it):
+`reads_a_sound_from_a_transformer` (`None` where `Some("wood")` is expected) and
+`sounds_follow_the_base_block_and_transformer` (`None` where `Some("minecraft:andesite")` is expected).
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo sunrise-mod check`, `cargo +1.99.1 fmt --check`, clippy `--all-targets --locked -- -D warnings` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1074 tests |
+| `create/src/engine` | fmt, clippy, `test --locked -p create-engine` | Pass, 1736 tests |
+| `tools/create-data/` | fmt, clippy `--all-targets --locked -- -D warnings`, `test --locked` | Pass, 76 tests (2 new) |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+| `tools/create-data/` | `compile --create /root/orch/create-java --out ../..` and `registry --out ../../create --check` | Pass, no uncommitted change; registry says 3674 overlays |
+
+In game, a survival player (creative for the block sweep), single player and on a dedicated server with a joined
+client, before (main `b2c04946`) and after. There is no audio device, so a copied probe addon logged
+`play_level_sound_at_position` (place sounds) and answered a `/probe sound <pos>` query with the block state's
+`BlockStates::sound`: its break, step, place, hit and fall event keys, the sounds the game uses for each action.
+Every listed block was set, queried, broken and had a 1.2-block walk on a floor of it (18 of them), and the five
+casings were also placed, hit and broken by hand. The values below were the same in single player and on the
+server; only the changed ones and the controls are shown.
+
+| Block | Java | main | fix |
+|---|---|---|---|
+| andesite, brass, copper, shadow steel casing | wood | stone, stone, copper, stone | wood |
+| small bogey | netherite block | iron | netherite block |
+| windmill bearing | stone | iron | stone |
+| industrial iron block | netherite block | stone | netherite block |
+| brass tunnel | stone | metal | stone |
+| brass block, zinc block | metal (iron's events) | stone | iron's events |
+| rose quartz tiles | deepslate | stone | deepslate |
+| schematicannon | stone | wood | stone |
+| red sail (15 dyed sails) | scaffolding | wood | scaffolding |
+| railway casing; white sail; andesite door; train trapdoor; encased shaft and cogwheel; mechanical piston; creative crate; cuckoo clock; copper valve handle; peculiar bell; packager; copycat step; mechanical piston head; schematic table; rose quartz lamp; acacia window; analog lever; pulse repeater; cardboard and rose quartz block; red seat; stone | unchanged | as Java | as Java |
+
+Place events seen by the probe were `block.wood.place` for andesite, brass, copper and shadow steel casing,
+`block.netherite_block.place` for railway casing, and the same types as above for the other placed kinds. The
+hit/break/step playback went through the client's local sound path, which logs nothing without an audio device;
+their event keys are the queried ones and were read from the placed block.
+
+Not played: every one of the 40 declarations that only gained an explicit sound of the type it already had; the
+large bogey, mechanical and clockwork bearing, weathered iron block, small rose quartz tiles and the other 14
+dyed sails were read from the same generated declaration and helper as the representative in the table; no
+contraption, train or block entity was built around them.
+
 ## Crushing wheels: a pair put back, or placed on running motors, crushes again (branch `fix/crusher-replaced`, #1099, #960), in game on Dev `814d486`
 
 Cause, from a debug log on main in single player and on a server: `CrushingWheelBlock.updateControllers` writes the
