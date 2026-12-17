@@ -11,10 +11,11 @@ running server was not. Earlier in-game results below are historical, from the b
 
 ## Linked controller: a button bound again, and a controller on a lectern (branch `fix/controller-rebind`, #1088), in game on Dev `814d486`
 
-Binding a button again kept `Client.pressed` as it was (`create/src/engine/src/controller.rs`,
-`toggle_bind`), so a key already down when the server's bind-mode message arrived counted as held
-and its press was missed; Java starts bind mode on the client at the click. Bind mode now starts
-with no button held. `put_on` and `replace_with_lectern` (`create/src/glue/contraptions/controller.rs`)
+A click on a link made the server tell the client to start bind mode, so a key pressed between the
+click and that message counted as held since before, and was missed. The client now starts bind mode
+at the click, as `LinkedControllerItem.onItemUseFirst` does, and the message is gone. A key held
+through the click still has to be let go first, as in Java.
+`put_on` and `replace_with_lectern` (`create/src/glue/contraptions/controller.rs`)
 write the block first: a refused write leaves the controller in the hand and the lectern as it
 was, or keeps it on the lectern.
 
@@ -36,8 +37,8 @@ server's refused writes.
 | `create/src/engine/` | fmt, clippy, `cargo +1.99.1 test --locked -p create-engine` | Pass (1731 + 1) |
 | `tools/create-data/` | `test --locked` | Pass (74) |
 
-The two new glue tests fail without the write-first order; the engine test fails without the
-cleared `pressed`.
+The two new glue tests fail without the write-first order; the click test fails
+when the client doesn't start bind mode itself.
 Not tried: a refused write in game (there is no way to make the level refuse one), an off-hand
 controller put on a lectern, or several clients at one lectern.
 

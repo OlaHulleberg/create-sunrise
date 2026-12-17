@@ -166,7 +166,6 @@ pub enum ToServer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToClient {
     Toggle,
-    BindMode([i32; 3]),
     LecternOn([i32; 3]),
     LecternOff([i32; 3]),
 }
@@ -240,9 +239,8 @@ impl ToClient {
     pub fn encode(&self) -> Vec<u8> {
         let (kind, pos) = match *self {
             ToClient::Toggle => return vec![0],
-            ToClient::BindMode(p) => (1, p),
-            ToClient::LecternOn(p) => (2, p),
-            ToClient::LecternOff(p) => (3, p),
+            ToClient::LecternOn(p) => (1, p),
+            ToClient::LecternOff(p) => (2, p),
         };
         let mut out = vec![kind];
         put_pos(&mut out, pos);
@@ -252,9 +250,8 @@ impl ToClient {
     pub fn decode(d: &[u8]) -> Option<ToClient> {
         match *d.first()? {
             0 => Some(ToClient::Toggle),
-            1 => Some(ToClient::BindMode(pos_at(d, 1)?)),
-            2 => Some(ToClient::LecternOn(pos_at(d, 1)?)),
-            3 => Some(ToClient::LecternOff(pos_at(d, 1)?)),
+            1 => Some(ToClient::LecternOn(pos_at(d, 1)?)),
+            2 => Some(ToClient::LecternOff(pos_at(d, 1)?)),
             _ => None,
         }
     }
@@ -303,9 +300,6 @@ impl Client {
     pub fn toggle_bind(&mut self, link: [i32; 3]) -> Vec<ToServer> {
         if self.mode == Mode::Idle {
             self.mode = Mode::Bind(link);
-            // Bind mode starts when the server's message arrives, after the click: a key still
-            // down from the last mode is the one to bind, not one already seen.
-            self.pressed = 0;
             Vec::new()
         } else {
             self.mode = Mode::Idle;
@@ -633,7 +627,6 @@ mod tests {
         assert_eq!(ToServer::decode(&[0, 1]), None);
         for m in [
             ToClient::Toggle,
-            ToClient::BindMode([1, 2, 3]),
             ToClient::LecternOn([-1, 0, 1]),
             ToClient::LecternOff([5, 5, 5]),
         ] {
@@ -719,24 +712,17 @@ mod tests {
         );
     }
 
-    /// Binding the same button again right after the first bind: the key is still down, but the
-    /// new mode must take it as its first press.
     #[test]
-    fn a_button_bound_again_binds_on_its_first_press() {
+    fn a_bound_button_binds_again_once_let_go_after_the_click() {
         let mut c = Client::default();
         c.toggle_bind([1, 2, 3]);
-        assert_eq!(
-            c.tick(1 << 3).0,
-            [ToServer::Bind {
-                button: 3,
-                link: [1, 2, 3]
-            }]
-        );
+        assert_eq!(c.tick(1 << 3).0.len(), 1);
         assert_eq!((c.mode, c.pressed), (Mode::Idle, 1 << 3));
-        // Idle ticks leave the keys as they were, held or released.
+        // Held through the next click, or let go and held again before it: not a new press.
         c.tick(0);
-        assert_eq!(c.pressed, 1 << 3);
         c.toggle_bind([4, 5, 6]);
+        assert_eq!(c.tick(1 << 3).0, []);
+        assert_eq!(c.tick(0).0, []);
         assert_eq!(
             c.tick(1 << 3).0,
             [ToServer::Bind {

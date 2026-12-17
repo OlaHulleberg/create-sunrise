@@ -409,8 +409,8 @@ impl Subsystem for Controller {
         true
     }
 
-    /// The server's word: the controller's use toggles it, a click on a link binds, a lectern
-    /// started or stopped being used by this player.
+    /// The server's word: the controller's use toggles it, a lectern started or stopped being
+    /// used by this player.
     fn server_message(&self, host: &mut dyn ClientHost, channel: &str, data: &[u8]) -> bool {
         if channel != ct::CHANNEL {
             return false;
@@ -420,7 +420,6 @@ impl Subsystem for Controller {
         };
         apply(host, |c| match m {
             ToClient::Toggle => c.toggle(),
-            ToClient::BindMode(at) => c.toggle_bind(at),
             ToClient::LecternOn(at) => {
                 c.activate_in_lectern(at);
                 Vec::new()
@@ -831,7 +830,13 @@ impl ItemPart for ControllerItem {
                 let state = state_at(&*host, pos)?;
                 let block = crate::glue::client_state(&*host, state).map(|(b, _)| b);
                 let target = target(&*host, is_link(&*host, pos), block, state);
-                return Some(answer(ct::use_first(target, user)));
+                let does = ct::use_first(target, user);
+                // At the click, not at an answer of the server's: the keys down now are held, and
+                // the next one is the button.
+                if does == ct::Use::Bind {
+                    apply(host, |c| c.toggle_bind(pos));
+                }
+                return Some(answer(does));
             }
             HostSide::Server(host) => host,
         };
@@ -846,7 +851,6 @@ impl ItemPart for ControllerItem {
             let does = ct::use_first(target(&*lv.host, link, block, state), user);
             match does {
                 ct::Use::Bind => {
-                    send_client(lv.host, player, ToClient::BindMode(pos));
                     player.set_item_cooldown(lv.host, ITEM, COOLDOWN);
                 }
                 ct::Use::PutOn => put_on(lv, player, pos, stack, hand),
@@ -1678,6 +1682,10 @@ mod tests {
                         &mut answer,
                     );
                     assert_eq!(answer, Some(want), "{block} sneaking {sneaking} {hand:?}");
+                    let binds = block == LINK && !sneaking;
+                    let mode = CLIENT.take().mode;
+                    assert_eq!(mode == ct::Mode::Bind(pos), binds, "{block} {sneaking}");
+                    ACTIVE.set(false);
                 }
             },
         );
