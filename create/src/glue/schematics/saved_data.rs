@@ -70,7 +70,8 @@ pub(super) fn prepare_block(
     kind: &str,
     data: Compound,
 ) -> Option<Compound> {
-    let data = if block_in_tag(host.tags(), block, "create:safe_nbt") == Some(true) {
+    let tagged = block_in_tag(host.tags(), block, "create:safe_nbt") == Some(true);
+    let data = if tagged || partly_safe(block) {
         data
     } else {
         copycat::schematic_safe_data(block, data)?
@@ -81,6 +82,14 @@ pub(super) fn prepare_block(
         Ok(None) => false,
         Err(_) => true,
     })
+}
+
+/// Blocks not tagged whose settings print all the same (`SmartBlockEntity.writeSafe`): what else
+/// their data holds [`keep_printed`] takes out.
+pub(super) fn partly_safe(block: BlockKey) -> bool {
+    [Block::MechanicalRoller, Block::TrackObserver]
+        .into_iter()
+        .any(|b| crate::glue::states::key(b) == block)
 }
 
 const OWNER: &str = "Owner";
@@ -110,6 +119,8 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
         Block::BrassFunnel | Block::BrassBeltFunnel => {
             &["TransferCooldown", FILTER, "FilterAmount", "UpTo"]
         }
+        Block::MechanicalRoller => &[FILTER, "ScrollValue"],
+        Block::TrackObserver => &[FILTER],
         Block::RedstoneLink => &["FrequencyFirst", "FrequencyLast"],
         Block::AnalogLever => &["State", "ChangeTimer"],
         Block::PulseRepeater | Block::PulseExtender | Block::PulseTimer => {
@@ -254,7 +265,7 @@ pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Option<Hel
             item.remove(&"components".into());
             (ItemStack::from_nbt(host, &item)?, Like::Item)
         }
-        Block::BrassFunnel | Block::BrassBeltFunnel => {
+        Block::BrassFunnel | Block::BrassBeltFunnel | Block::TrackObserver => {
             let f = filters::filter_from_nbt(host, data.get(&FILTER.into())?)
                 .filter(|f| f.is_filter_item())?;
             let s = filters::filter_stack(host, &f)?;
@@ -476,6 +487,23 @@ mod tests {
             assert!(saved(&OWNER) && (gearshift || printed_keys(block).iter().all(saved)));
         }
         assert!(!has_settings(Block::Depot) && !has_settings(Block::ItemVault));
+    }
+
+    #[test]
+    fn a_roller_and_a_track_observer_print_their_settings_alone() {
+        use crate::glue::states::key;
+        for (block, kept) in [
+            (Block::MechanicalRoller, &["Filter", "ScrollValue"][..]),
+            (Block::TrackObserver, &["Filter"]),
+        ] {
+            assert!(partly_safe(key(block)));
+            let keys = ["Filter", "ScrollValue", "Speed", "TargetTrack"];
+            let mut data = Compound::from(keys.map(|k| (k.into(), Tag::Int(1))));
+            keep_printed(block, false, &mut data, |_| false);
+            assert_eq!(data.len(), kept.len(), "{block:?}");
+            assert!(kept.iter().all(|k| data.contains_key(&(*k).into())));
+        }
+        assert!(!partly_safe(key(Block::ItemVault)));
     }
 
     fn entity(id: &str, children: Vec<Tag>) -> Compound {

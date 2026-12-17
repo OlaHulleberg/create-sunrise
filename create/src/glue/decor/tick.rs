@@ -11,17 +11,22 @@ use super::{
     with,
 };
 use crate::glue::names::Named as _;
-use crate::platform::{Compound, HostBlockStates, Tag};
+use crate::platform::{Compound, HostBlockStates, ItemStack, Tag};
 use create_engine::Block;
-use create_engine::decor;
+use create_engine::decor::{self, Bracket};
+use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
+
+/// The blocks placed, changed and removed since.
+pub(in crate::glue) fn settle(lv: &mut ServerLevel<'_>) {
+    for (pos, old, new, held) in with(lv.dim, |d| std::mem::take(&mut d.changes)) {
+        changed(lv, pos, old, new, held);
+    }
+}
 
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let changes = with(dim, |d| std::mem::take(&mut d.changes));
-    for (pos, old, new) in changes {
-        changed(lv, pos, old, new);
-    }
+    settle(lv);
     large_wheels(lv);
     let now = lv.game_time();
     let due: Vec<([i32; 3], Timer)> = DECOR.with_borrow_mut(|d| {
@@ -165,61 +170,81 @@ fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
         .all(|(k, v)| *k == "waterlogged" || pb.iter().any(|(k2, v2)| k2 == k && v2 == v))
 }
 
-/// A block of ours placed, changed or removed.
-pub(super) fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u32) {
-    let dim = lv.dim;
-    let (was, is) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
-    // `AbstractSimpleShaftBlock.onRemove`: any other state but a waterlogging change drops its
-    // bracket.
-    if was.is_some_and(bracketed)
-        && !only_water(lv, old, new)
-        && let Some(b) = with(dim, |d| d.brackets.remove(&pos))
-    {
-        super::brackets::removed_effect(lv, pos, b);
-        with(dim, |d| d.shown.push(pos));
+/// What the block entity of a block gone held.
+#[derive(Default)]
+pub(super) struct Held {
+    bracket: Option<Bracket>,
+    /// A placard's item or a clipboard.
+    stack: Option<ItemStack>,
+    filter: Option<Filter>,
+}
+
+/// Takes what the block entity of the `was` at `pos` holds.
+pub(super) fn take(dim: usize, pos: [i32; 3], was: Block) -> Held {
+    let mut held = Held::default();
+    let supply = with(dim, |d| {
+        match was {
+            Block::Placard => {
+                held.stack = d.placards.remove(&pos);
+                d.timers.retain(|t| t.0 != pos);
+            }
+            Block::Clipboard => held.stack = d.clipboards.remove(&pos),
+            Block::CreativeCrate => return d.supplies.remove(&pos).is_some(),
+            Block::ItemHatch => held.filter = d.hatch_filters.remove(&pos),
+            b if bracketed(b) => {
+                held.bracket = d.brackets.remove(&pos);
+                if held.bracket.is_some() {
+                    d.shown.push(pos);
+                }
+            }
+            _ => {}
+        }
+        false
+    });
+    if held.bracket.is_some() {
         girders::around(dim, pos);
+    }
+    if supply || held.bracket.is_some() || held.stack.is_some() || held.filter.is_some() {
         persist::mark_pos_unsaved(dim, pos);
+    }
+    held
+}
+
+/// `PlacardBlock.onRemove`, `BracketedBlockEntityBehaviour.removeBracket` and
+/// `FilteringBehaviour.destroy` (a filter item drops); a clipboard, with no loot, drops with its
+/// pages.
+pub(super) fn drop_held(lv: &mut ServerLevel<'_>, pos: [i32; 3], held: Held) {
+    if let Some(b) = held.bracket {
+        brackets::removed_effect(lv, pos, b);
         if let Some(stack) = stack_of(&*lv.host, b.block(), 1) {
             lv.drop_at(pos, stack);
         }
     }
-    if was == is {
-        return;
+    if let Some(stack) = held.stack {
+        lv.drop_at(pos, stack);
     }
-    match was {
-        // `PlacardBlock.onRemove`: its item drops.
-        Some(Block::Placard) => {
-            if let Some(s) = with(dim, |d| d.placards.remove(&pos)) {
-                lv.drop_at(pos, s);
-                persist::mark_pos_unsaved(dim, pos);
-            }
-            with(dim, |d| d.timers.retain(|t| t.0 != pos));
+    if let Some(f) = held.filter.filter(Filter::is_filter_item)
+        && let Some(stack) = crate::glue::items::filters::filter_stack(&*lv.host, &f)
+    {
+        lv.drop_at(pos, stack);
+    }
+}
+
+/// A block of ours placed, changed or removed, which `held` this.
+pub(super) fn changed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32, new: u32, held: Held) {
+    let dim = lv.dim;
+    let (was, is) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
+    drop_held(lv, pos, held);
+    if was == is {
+        // `AbstractSimpleShaftBlock.onRemove`: any other state but a waterlogging change drops its
+        // bracket.
+        if let Some(b) = was.filter(|b| bracketed(*b))
+            && !only_water(lv, old, new)
+        {
+            let held = take(dim, pos, b);
+            drop_held(lv, pos, held);
         }
-        // ClipboardBlock: no loot; the clipboard drops with its pages.
-        Some(Block::Clipboard) => {
-            if let Some(s) = with(dim, |d| d.clipboards.remove(&pos)) {
-                lv.drop_at(pos, s);
-                persist::mark_pos_unsaved(dim, pos);
-            }
-        }
-        // A crate's supply.
-        Some(Block::CreativeCrate) => {
-            if with(dim, |d| d.supplies.remove(&pos).is_some()) {
-                persist::mark_pos_unsaved(dim, pos);
-            }
-        }
-        // A hatch's filter: a filter item drops (`FilteringBehaviour.destroy`).
-        Some(Block::ItemHatch) => {
-            if let Some(f) = with(dim, |d| d.hatch_filters.remove(&pos)) {
-                persist::mark_pos_unsaved(dim, pos);
-                if f.is_filter_item()
-                    && let Some(s) = crate::glue::items::filters::filter_stack(&*lv.host, &f)
-                {
-                    lv.drop_at(pos, s);
-                }
-            }
-        }
-        _ => {}
+        return;
     }
     // A girder joins what is beside it when it is placed by other means than an item.
     if matches!(

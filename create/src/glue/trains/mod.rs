@@ -84,7 +84,7 @@ pub(super) mod railway;
 pub(super) mod railway_data;
 mod relocate;
 pub(crate) mod riding;
-mod saved;
+pub(crate) mod saved;
 mod schedule_screen;
 mod signal;
 mod station_draw;

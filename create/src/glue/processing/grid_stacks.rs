@@ -114,6 +114,28 @@ pub fn grid_from_tag(tag: Option<&Tag>) -> Vec<((i32, i32), Stack)> {
     }
 }
 
+/// `copy_from`: what `source` itself holds laid over `result` (`result.applyComponents(source
+/// .getComponents())` in Jetpack's `CopyComponentsMechanicalCraftingRecipe`): each component
+/// value of the source's own replaces the result's of the same key, whole (a compound is not
+/// merged into the other), and its damage, if it has its own; what only the result holds
+/// stays, and so do its item and count. What the source removed from its item's defaults
+/// leaves the result's alone, as an absent component does. The item's own defaults of the
+/// source are not laid over: no API lists an item's default components (`API_GAPS.md`).
+pub fn overlay(result: &ItemStack, source: &ItemStack) -> Result<ItemStack, ()> {
+    let mut out = result.clone();
+    if let Some(c) = source.components() {
+        let mut patch = c.as_nbt().clone();
+        patch.retain(|k, _| !k.to_string_lossy().starts_with('!'));
+        if !patch.is_empty() {
+            out.apply_components(&patch).map_err(|_| ())?;
+        }
+    }
+    if let Some(d) = source.damage_component() {
+        out.set_damage(d);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +265,116 @@ mod tests {
         assert_eq!(
             grid_from_tag(Some(&Tag::List(vec![old.clone(), bad, old]))).len(),
             2
+        );
+    }
+
+    #[test]
+    fn an_overlay_replaces_same_keys_whole_and_keeps_the_results_own() {
+        let h = host();
+        let mut target = with(
+            stack(&h, "minecraft:diamond_sword", 1),
+            &[
+                ("minecraft:rarity", Tag::String("epic".into())),
+                (
+                    "minecraft:custom_data",
+                    Tag::Compound(Compound::from([("kept".into(), Tag::Int(1))])),
+                ),
+                (
+                    "minecraft:enchantments",
+                    Tag::Compound(Compound::from([(
+                        "levels".into(),
+                        Tag::Compound(Compound::from([
+                            ("minecraft:unbreaking".into(), Tag::Int(1)),
+                            ("create:capacity".into(), Tag::Int(1)),
+                        ])),
+                    )])),
+                ),
+                ("minecraft:lore", Tag::String("Keep my lore".into())),
+            ],
+        );
+        target.set_damage(7);
+        let mut source = with(
+            stack(&h, "minecraft:stick", 1),
+            &[
+                ("minecraft:custom_name", Tag::String("Tank".into())),
+                (
+                    "minecraft:custom_data",
+                    Tag::Compound(Compound::from([
+                        ("air".into(), Tag::Int(900)),
+                        ("unrelated".into(), Tag::String("kept from source".into())),
+                    ])),
+                ),
+                (
+                    "minecraft:enchantments",
+                    Tag::Compound(Compound::from([(
+                        "levels".into(),
+                        Tag::Compound(Compound::from([("create:capacity".into(), Tag::Int(3))])),
+                    )])),
+                ),
+                ("!minecraft:lore", Tag::Compound(Compound::new())),
+            ],
+        );
+        source.set_damage(5);
+        let out = overlay(&target, &source).unwrap();
+        assert!(out.same_item(&target));
+        assert_eq!(out.count(), 1);
+        assert_eq!(out.damage_component(), Some(5));
+        let c = out.components().unwrap().as_nbt();
+        assert_eq!(
+            c.get(&"minecraft:custom_data".into()),
+            Some(&Tag::Compound(Compound::from([
+                ("air".into(), Tag::Int(900)),
+                ("unrelated".into(), Tag::String("kept from source".into())),
+            ])))
+        );
+        assert_eq!(
+            c.get(&"minecraft:custom_name".into()),
+            Some(&Tag::String("Tank".into()))
+        );
+        assert_eq!(
+            c.get(&"minecraft:rarity".into()),
+            Some(&Tag::String("epic".into()))
+        );
+        // A compound key is replaced whole, not merged; the result's lore stays despite the
+        // source's removal marker.
+        assert_eq!(
+            c.get(&"minecraft:enchantments".into()),
+            Some(&Tag::Compound(Compound::from([(
+                "levels".into(),
+                Tag::Compound(Compound::from([("create:capacity".into(), Tag::Int(3))]))
+            )])))
+        );
+        assert_eq!(
+            c.get(&"minecraft:lore".into()),
+            Some(&Tag::String("Keep my lore".into()))
+        );
+        assert!(c.get(&"!minecraft:lore".into()).is_none());
+        // A plain, undamaged source changes neither the result's components nor its damage.
+        let same = overlay(&target, &stack(&h, "minecraft:stick", 1)).unwrap();
+        assert!(same.same_components(&target));
+        assert_eq!(same.damage_component(), Some(7));
+    }
+    #[test]
+    fn an_overlay_leaves_source_defaults_and_target_defaults_alone() {
+        let mut h = host();
+        h.registries.item_component(
+            "minecraft:stick",
+            "minecraft:rarity",
+            Tag::String("common".into()),
+        );
+        h.registries.item_component(
+            "minecraft:diamond_sword",
+            "minecraft:rarity",
+            Tag::String("rare".into()),
+        );
+        let target = stack(&h, "minecraft:diamond_sword", 1);
+        let source = stack(&h, "minecraft:stick", 1);
+        let out = overlay(&target, &source).unwrap();
+        // The source's own default (rarity common) is not part of its patch and is not copied.
+        assert!(out.components().is_none());
+        assert_eq!(
+            h.item_default_component(out.item(), "minecraft:rarity"),
+            Some(Tag::String("rare".into()))
         );
     }
 }

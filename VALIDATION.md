@@ -60,6 +60,297 @@ folders swapped each round: the frame rate was 1.5% above main's in single playe
 Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
 has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
 
+## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
+
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's
+stack's own components are laid over the recipe's result, as Create: Jetpack's
+`CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
+(`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
+pattern trimming; `PatternError` names each refusal (not one non-space symbol, missing from key,
+not in pattern once, result count not 1); `Shaped.fits` answers whether the pattern fits direct and
+mirrored; `source_cell(mirror)` maps the source across the mirror; `find` returns
+`Found::Recipe { index, source }`, `Found::None` or `Found::Ambiguous(index)`. A grid that fits both
+ways with two different source stacks (`Stack::same_kind` ignores counts) makes nothing, with no
+fallback to another cell or recipe. Glue (`create/src/glue/processing/recipes.rs`):
+`mechanical_recipe` reads `copy_from` from the JSON before resolving the key's items or result,
+checks its rules even when the result item is missing from this game, and is tested without a host;
+`read_mechanical_crafting` logs a refused recipe (`[create] mechanical crafting
+recipe <id>: ...`) and leaves it out, while a key naming items this game lacks still omits the
+recipe quietly after the recipe's own rules pass. `grid_stacks::overlay` lays the source's own
+component patch over a fresh clone of the result (each key replaced whole, compounds not merged;
+its own damage set via `damage_component`/`set_damage`; `!key` removals ignored; result item, count
+and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
+overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
+ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
+fake. `docs/addon-api.md` §13 documents the field and says its item's defaults are deliberately not
+copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
+jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
+Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own
+patch is the intended behaviour.
+
+Checked against Create `b62e837` and Create: Jetpack `466baa6d`:
+
+| Upstream | Here |
+|---|---|
+| Create's `MechanicalCraftingRecipe.matches` accepts mirrored patterns through `ShapedRecipe`; Jetpack's `CopyComponentsMechanicalCraftingRecipe` picks the first `BacktankItem` in the grid (`findUpgradable`), assembles normally, then applies `source.getComponents()` | One optional `copy_from` symbol, resolved through trimming and the winning direct or mirrored orientation; same-key compounds replace whole; ambiguities make nothing rather than picking a cell |
+| Jetpack's `assemble` applies the source's effective component map (defaults included); it reads `minecraft:custom_data.create:backtank_air` and `minecraft:enchantments.create:capacity` | The source's own patch is copied, including those two components; the source item's defaults are deliberately not copied (a backtank's include `item_model`, `item_name` and `equippable`, which would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour); port recipes are unchanged in this PR |
+
+Parity limits:
+
+- Only the source stack's own components are laid over the result. Its item's defaults are
+  deliberately not copied: a backtank's include `item_model`, `item_name` and `equippable`, which
+  would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the
+  Jetpack port's two read components are the tank's own and are copied.
+- `scratch_stack` is the host's write check; the fake refuses an unknown item or a zero stack size
+  while the game's other refusals (a durable item stacking past one) are trusted to the host and
+  were exercised only by the fake-host test, not in game.
+- The Jetpack port recipes still lack `copy_from`; adding it there is a separate change after this
+  API lands.
+
+Checks on this worktree off `origin/main` `31a880e8` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`; `CARGO_BUILD_JOBS=6`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1147 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | fmt, clippy `-D warnings`, tests | Pass; 1786 + 1 doctest passed |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release -D warnings`, tests | Pass; 173 + 1 passed |
+| `tools/create-data/` | fmt, clippy `-D warnings`, tests | Pass; 76 passed |
+
+Focused tests: engine `crafter::tests::a_pattern_is_cut_to_its_symbols_and_keeps_its_copy_cell`,
+`a_copy_symbol_must_be_one_keyed_symbol_once_with_one_result`,
+`an_asymmetric_recipe_copies_from_the_cell_of_the_way_it_fits`,
+`a_grid_fitting_both_ways_copies_only_when_both_cells_agree`; `recipes::tests`
+`copy_from_is_read_from_the_file_before_its_key`, `copy_from_is_read_for_both_jetpack_tiers`,
+`a_bad_copy_from_is_an_error_of_the_recipe`, `a_bad_copy_from_is_checked_without_its_result_item`;
+`grid_stacks::tests`
+`an_overlay_replaces_same_keys_whole_and_keeps_the_results_own` (name, damage, custom data
+replaced whole with an unrelated source key kept, target rarity kept, removal marker ignored, plain
+source unchanged), `an_overlay_leaves_source_defaults_and_target_defaults_alone`; `crafter::tests`
+`copy_from_lays_the_sources_own_components_over_the_result` (on the assembled result and dropped
+whole), `copy_from_copies_enchantments_whole_and_keeps_the_results_own`,
+`a_mirrored_grid_copies_from_its_own_source_cell`, `without_copy_from_the_result_is_the_files`,
+`a_grid_reading_two_ways_with_two_sources_throws_out_its_stacks_as_they_were`,
+`a_result_the_game_would_refuse_leaves_the_ingredients_as_they_were` (a zero stack size: both
+originals ejected exact), `a_blocked_result_waits_whole_through_a_save`.
+
+In game on Dev `814d486`, single player creative world `CopyJetpackSP`, with the `belt-casing`
+probe rebuilt against this branch and a temporary copy of Create: Jetpack built against the branch
+with `"copy_from": "X"` added to its `jetpack.json` and `netherite_jetpack.json` only for this test
+(the port's recipes in the repository were not changed). A 5 × 4 mechanical crafter rig (20
+crafters facing south, five empty pattern cells covered, tree pointing at the top-middle crafter,
+output barrel above it, driven at 16 rpm by creative motor → shaft → cogwheel) crafted:
+
+- **Copper tier:** source `create:copper_backtank[minecraft:custom_name="Charge Tank",
+  minecraft:custom_data={"create:backtank_air":1234, unrelated:"keep me"},
+  minecraft:enchantments={"create:capacity":3}]` and a named/damaged elytra
+  (`custom_name:"Wing Source"`, `custom_data:{elytra_marker:99}`, damage 17), the other 13 cells
+  plain ingredients. Output: 1 × `create_jetpack:jetpack` with the source's exact
+  `custom_name`, `custom_data` (both `create:backtank_air:1234` and `unrelated:"keep me"`) and
+  `minecraft:enchantments` (`create:capacity:3`), and no elytra components or damage; inputs
+  consumed. After save/quit/reopen the item still carried all components; equipped in the chest
+  slot, the jetpack HUD showed `Air 20:34` with the bar filled to 1234/1800 (the Capacity 3
+  maximum); the item's hotbar icon and tooltip showed `Charge Tank`.
+- **Netherite tier:** source `create:netherite_backtank[minecraft:custom_name="Steel Tank",
+  minecraft:custom_data={"create:backtank_air":777, unrelated:4321},
+  minecraft:enchantments={"create:capacity":2}]` and the named/damaged elytra. Output: 1 ×
+  `create_jetpack:netherite_jetpack` with the source's exact `custom_name`, `custom_data`
+  (`create:backtank_air:777`, `unrelated:4321`) and `create:capacity:2`, no elytra data; after
+  reconnect the HUD showed `Air 12:57` with the bar at 777/1500.
+- **Empty control:** plain `create:copper_backtank` and plain elytra produced a
+  `create_jetpack:jetpack` with no components at all; after reconnect the HUD showed `Air 00:00`
+  and an empty bar.
+- **Asymmetric mirror:** world datapack recipe `copyprobe:mirror` (pattern `" DPS "` / `"PPPPP"` /
+  `"PPPPP"` / `" P P "`, `accept_mirrored: true`, `copy_from: "D"`, result stick with
+  `custom_name:"MirrorResult"`, `rarity:"epic"`, `custom_data:{result_only:1}`). A grid of stone
+  with component dirt (`custom_name:"MirrorSource"`, `custom_data:{air:55,
+  unrelated:"from source"}`) only at the mirrored source cell fitted only mirrored; output stick
+  had `custom_name:"MirrorSource"`, `rarity:"epic"` kept from the result, and `custom_data:{air:55,
+  unrelated:"from source"}` replacing `result_only` whole.
+- **No-field control:** world datapack recipe `copyprobe:no_copy` (15 stone cells, result stick
+  `custom_name:"NoCopyFile"`, `custom_data:{file_only:1}`). Feeding 14 plain stones and one named
+  component stone produced the exact file result stick; the ingredient's components were not copied.
+- **Ambiguous:** world datapack recipe `copyprobe:ambiguous` (`copy_from:"X"`, pattern and key
+  mapping all cells to `create:copper_backtank`). The grid fitted both ways with different
+  components at the two source cells (`LeftTank` `{air:1}`, `RightTank` `{air:2}`, 13 plain). No
+  result was made (barrel empty, root idle); all 15 original backtank stacks were dropped (and
+  picked up by the nearby player) and accounted for intact (13 plain + `LeftTank` `{air:1}` +
+  `RightTank` `{air:2}`).
+- **No match:** copper-tier grid with one dirt in place of a brass sheet ejected all 15 stacks
+  intact at the root crafter's front drop point (2.5, 200, 1.25): dirt 1, shaft 1, brass sheet 5,
+  precision mechanism 2, chute 4, `FailTank` (`custom_data:{"create:backtank_air":5}`,
+  `enchantments:{"create:capacity":1}`) and `FailWing` (`custom_data`-free named elytra, damage 9);
+  barrel empty and crafters idle.
+- **Reload log:** world datapack files `copyprobe:bad_copy_from` (`copy_from:"A A"`) and
+  `copyprobe:bad_copy_twice` (`copy_from:"A"` in a pattern with A fifteen times). With
+  `CREATE_DEBUG_LOG=copy-debug.log` set, the game's debug log contained at startup and again after
+  `/reload`: `[create] mechanical crafting recipe copyprobe:bad_copy_from: copy_from must be one
+  symbol other than a space, not "A A"` and `[create] mechanical crafting recipe
+  copyprobe:bad_copy_twice: copy_from symbol 'A' must be in the pattern once, not 15 times`; the
+  valid datapack recipes were still usable after reload.
+
+Not tried in game: a dedicated server run (the same server-side recipe path ran in the integrated
+server), a host-refused overlaid result (zero stack size covered by fake-host test), a bad
+`copy_from` with a missing result item (covered by unit test), source item defaults (deliberately
+not copied), and port recipe changes (deliberately left for a follow-up). No mutation test run for
+this slice; `./run.sh fuzz check` against a running server was not run.
+
+## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
+
+`/clone` copies the data the game holds for a block entity and never asks for what the mod saves with it. Only arms and
+stock blocks kept theirs there, merged in, so what is gone from a nested compound would stay. Now every block's fields go
+there when they change, in place of the old ones; the rest of the data is left as it is. Main's merge itself showed
+nothing in play: an arm's goggles come off with `/data` alone, which writes the game's data too, and a gauge's panels are
+a list, which a merge replaces. A unit test shows it.
+
+In game, with debug logs: `replace_data_quiet` runs neither `load_additional` nor `on_load`, and `/clone` over the same
+block state gives no block change, only a new block entity. Contents and settings were put in by clicks, clipboards
+and hoppers, not with `/setblock` data. Played in single player and on a dedicated server with a joined client. Main is
+`3e175fb4`.
+
+| Case | Main | This branch |
+|---|---|---|
+| 62 blocks set up and cloned once | Filters, frequencies, speeds, modes, chassis ranges, fluids, items, placard, copycat, bracket and burner fuel lost, 9 (single player) and 13 (server) copies alike | All settings and contents kept. 47 alike; the rest differ in their own position, a timer or an empty value written out, or weren't set up: toolbox, clipboard, ticker, gauge and millstone, set up again below |
+| Arm whose goggles were taken off with `/data` | Copy without them | The same |
+| Gauge with one of two panels broken off, cloned over a copy that has both | One panel, but its clients are still sent both, and so is its outline (server) | One panel, alike |
+| Controls with an actor's item, roller, track observer | Copy empty | Kept; `/clone … move` drops nothing |
+| An emptied or untouched block over one that holds something | Nothing left, as copies are empty anyway | The old contents are gone |
+| `/clone … move` with items counted: 14 containers, a 3-long belt, a 3-long vault, a 2x2x2 tank, a deployer, a packager holding a box | Belt: copy empty, its item dropped or gone. Tank: copy empty | Same count in the copy, nothing dropped |
+| Blocks with a Create filter item in them, moved, and replaced by `/setblock` | Copies empty | Kept, and no filter dropped |
+| Curve: both ends copied, over a curve, moved; one end alone | No curve in any copy (server) | Curve kept, no track dropped; one end alone has none |
+| Assembled bearing | The same (server) | The copy has no structure, the original keeps its own |
+| Chain conveyors joined by hand, display link, clipboard | Copies empty (server) | Kept |
+| Stock ticker, millstone, postbox and frogport with a package | Kept | Kept |
+| Copies after closing and opening the world; a structure block's save and load | A smart observer's Create filter isn't shown | Kept |
+| Eight blocks and their copies saved to a schematic (`create_debug schematic save … instant`), single player | The file lacks a motor's speed, a chassis' range and more; the copies' file has a vault's items and one filter | Both files hold all settings and items, alike |
+| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel, cart assembler, and since the second round roller and track observer have their settings (`SmartBlockEntity.writeSafe`) |
+| A world of main's with controls, roller, track observer and cart assembler set, opened and cloned (server) | - | Kept |
+| Toolbox and vault with a name, a lock and, in the vault, data of no one's, then filled; creative crate with a name (server) | Not run | All still there, in the copy too |
+
+No run logged a panic. In two screenshots the single player copies look like their originals.
+
+Tick cost on a dedicated server, CPU ms per tick over `tick sprint 600`, builds in turn on a shared, busy machine. 54 rows
+of a belt, depots, burner, millstone and turning arm: main 6.1 to 9.9 (median 6.9), this branch 6.3 to 8.6 (7.9). Timed
+inside, keeping the copies took 0.53 ms of that tick: 0.37 to see that nothing but progress changed, 0.16 for about 7
+writes. Six trains: main 2.0 to 2.5, this branch 1.9 to 3.8; no column was saved while they ran or stood, so the
+difference isn't the copies'.
+
+Checked that the new tests fail with their part of the fix taken out: copies not kept, the data merged and not
+replaced, a structure or progress copied, a new block entity not noticed, the older assembler's column not saved again,
+a port's target or a curve not moved along, and drops not held back.
+
+### Second round: what a command drops
+
+A command that replaces a block takes only what the block entity there held (`Clearable.tryClear`). A belt's items are its
+controller's and a curve is neither end's, so they drop when another part goes. `/clone move` gives the copy all of it, so
+nothing drops. Every item was counted, with ticks frozen while counting, in single player and on a dedicated server with
+a joined client; both gave the same numbers, but for what an opened pipe lets out (some 230 to 500 mB on either build).
+Main is `4916f87d`.
+
+| Case | Main | This branch |
+|---|---|---|
+| Belt with an ingot: middle, end, or three of five replaced by `/setblock` or `/fill`, or the middle moved | 1 drops | 1 drops |
+| Its first segment by `/setblock`; all of an east belt by `/fill` | 1 drops | Gone: the controller goes first and is cleared, as in Create |
+| All of a west belt by `/fill` | 1 drops | 1 drops: its far end goes first |
+| Whole belt, or a part with its controller first, `/clone … move` | 1 drops, copy empty | In the copy, nothing dropped |
+| One segment cloned over one of another loaded belt | The other belt stays | It breaks; its item drops, unless its controller was replaced |
+| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own, the old one's are gone |
+| Curve of 18 tracks: either end by `/setblock`, `/fill`, or moved alone | 18 drop | 18 drop |
+| Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
+| Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
+| Stone, air or chests cloned, or chests loaded by a structure block, over a belt or both ends of a curve | Drops | Drops; only a chest structure over an east belt takes its item, with the controller first |
+| Whole west belt or both ends of a curve by `/fill … strict`, or `/clone … strict` of stone over them | 1 and 18 drop | 1 and 18 drop |
+| Two chain conveyors with 3 boxes: one end by `/setblock` / both by `/fill` / both moved | 9 / 9 / 9 gold drop | 9 / 0 / 0 |
+| Packager with a box held, or two queued: moved / by `/setblock` | Drops and is in the copy too / drops | In the copy / gone, as its `clearContent` in Create |
+| Placard's item, shaft's bracket: by `/setblock` or `/fill` / the same `strict` | Drops / drops | Drops, as `PlacardBlock.onRemove` and `removeBracket` / gone |
+| A filled placard, or bracketed shaft, cloned over another / moved over another | One of the two items lost | Both there, and the copy has one / both there |
+| Copycat's block, hatch's filter, clipboard: by `/setblock` or `/fill` | Drops | Gone, as in Create: the first two have a `clearContent`, a clipboard drops only when broken |
+| Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
+| Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
+| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it, nothing dropped |
+| World set on 0.2.3, opened here, changed on 0.2.3, opened here again | - | What was changed on 0.2.3 wins for controls, roller, track observer and cart assembler. A filter only taken out there comes back, as 0.2.3 saves that like one never set. On 0.2.3 itself the controls, roller and track observer are empty until then |
+| Schematic with roller and track observer, saved and printed by hand | - | Both print their settings |
+
+A structure over a loaded belt still breaks the new belt, as on main.
+
+### Several commands in one tick
+
+A function, or two command blocks, can move the parts of a build one after the other before the mod reads what the copies
+were given. The flags of a write don't tell a move from `/fill … strict`, so what tells it is the copy: its data names
+the belt segment or track it came from. When the tick begins, a belt's items and a curve are taken back from the drops if
+a copy has them (a curve needs a track at its other end, as `validateConnections`). What a block between two moves was
+given is forgotten as the second takes it; what one broken before that was read was given drops, but for a copied curve or
+belt, whose own tracks or items are then lost, as on main. Each row was run as one
+function and with its commands 0.25 s apart, on a server and in single player. Main is the review's build of `c3aa58b3`,
+on the server, or `4916f87d` for the last five rows.
+
+| In one tick | Main | This branch |
+|---|---|---|
+| Belt with a diamond, east and west: middle or end out, then the rest moved; moved in two parts; there and back; moved, then an end of the copy out or all of it broken by `/fill … destroy` | 1 | 1 |
+| Curve, 18 + 2 tracks: an end moved and then the other, in either order; there and back; broken as a copy | 20 | 20; with the two ends moved apart in time it drops, 20 |
+| The running factory area moved in 4 slices that cut through its belts | 262 gold, 9 filters, no lava | 262 gold, 9 filters, 12000 mB |
+| Belt cut and moved by two command blocks | 1 | 1 |
+| Placard with a diamond, hatch with a filter: there and back / on to a third place / copied, the copy moved on (2 expected) | 0 / 1 / 1 | 1 / 1 / 2 |
+| Two conveyors with 27 gold in boxes: there and back / moved and broken / one end and then the other | 36 / 9, no chain / 36 | 27 / 27 and 4 chains / 27 |
+| The same, an end by `/setblock` and the other moved / both moved, then an end of the copy by `/setblock`: the boxes on that end go with it, as its `clearContent` in Create | 18 / 27 | 9 / 9 |
+| Packager with a box of 9 gold, the first three as for the placard, and moved and broken | 18 / 18 / 18 / 9 | 9 / 9 / 18 / 9 |
+| Clipboard, the same four | 2 / 3 / 3 / 2 | 1 / 1 / 2 / 1 |
+| Copycat with a block, the same four | 2 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Shaft with a bracket, the same four | 1 / 2 / 2 / 1 | 1 / 1 / 2 / 1 |
+| Frogport with a package, the same four | 9 / 9 / 18 / 9 | The same |
+
+### A curve between levels
+
+A curve's data names its own place, which is the same place in every level. Only a track that came with its chunk or a
+schematic is now believed without a look at the other end; one that was placed needs a track there, in its level. Curve
+of 18 tracks + 2, each end counted as it lies after breaking what is left in both levels, the Nether to the overworld and
+the overworld to the Nether, in single player and on a server. "Before" is this branch at `4545d8c0`, from the review, on
+the server from the Nether only.
+
+| Case | Before | Now |
+|---|---|---|
+| First end moved / cloned to the same place in the other level (cloned: one more track) | 38 / 39 | 20 / 21 |
+| First end moved, then the other, in one tick / 1 s apart | not run / 38 | 20 / 20 |
+| First end cloned twice, the second onto the first copy, in one tick / apart | not run | 21 / 21 |
+| Both moved, then only the first back, in one tick / apart | 38 / 38 | 20 / 20 |
+| Other end moved; both moved; both cloned; both there and back | 20 / 20 / 40 / 20 | The same |
+| Within the Nether, both moved up and only the first back, in one tick / apart | 38 / 20 | 20 / 20 |
+| The same within the overworld | 20 / 20 | 20 / 20 |
+| Curve from chunk 0 to chunk 2, world opened again; again with only the first end's chunk loaded, twice | not run | Curve still there, 20 |
+| Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
+| 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
+
+A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+
+### A running factory over another one
+
+The same factory moved (6 times) and cloned (6 times) onto a running one that held emeralds in place of gold, half in
+single player and half on a server. Before, each run left 10 emeralds, 9 of them on the new belts: where a copy of a
+belt's far end came first, the old belt broke and dropped its items, though its controller was copied over next. Those go
+with the controller now, whichever end comes first. An item is still dropped where the controller stays, or where another
+command had taken the end.
+
+| Case | Before (server, 4 runs) | Now (12 runs) |
+|---|---|---|
+| Moved onto it / cloned onto it | 262 gold and 10 emeralds in the copy | 262 gold, 9 filters, no emerald, nothing lying |
+
+A track's other end in another column is saved again when its curve goes: the copy of that end had the curve still.
+A lectern's controller drops wherever the lectern is taken and is in the copy too, also in a single `/clone … move`: so
+on main and, by its source, in Create (`LecternControllerBlock.onRemove`).
+A placard or bracket written over with `strict` drops nothing: that write looks like a move's source, and their data
+doesn't name where it came from.
+
+With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
+have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
+working chain leaves the rest waiting.
+
+A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
+
+Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1134 + 4), the engine (1782 + 1), `tools/create-data`
+(76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+
 ## Mechanical crafters keep each stack whole (branch `fix-crafter-stacks`, #1075)
 
 Mechanical crafters kept their grid as item ids and refused any slot with components or damage

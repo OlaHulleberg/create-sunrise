@@ -333,7 +333,7 @@ impl Subsystem for Copycats {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         if is_copycat_id(old) || is_copycat_id(new) {
             let block = |id: u32| states::state(id).and_then(|s| copycat_block(s.block()));
@@ -341,7 +341,8 @@ impl Subsystem for Copycats {
             with(dim, |d| {
                 let gone = (was.is_some() && was != block(new))
                     .then(|| d.copycats.remove(&pos)?.item)
-                    .flatten();
+                    .flatten()
+                    .filter(|_| !crate::glue::keeps_contents(old, new, flags));
                 d.changes.push((pos, new, gone));
             });
         }
@@ -366,7 +367,7 @@ impl Subsystem for Copycats {
 
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
-            load_entity(lv, pos, tag);
+            load_entity(lv, pos, block, tag);
         }
     }
 
@@ -654,7 +655,7 @@ fn save_entities(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut super::entity_
 }
 
 /// `CopycatBlockEntity.read`.
-fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) {
+fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let material = match tag.get(&CARRIED_MATERIAL.into()) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
@@ -663,6 +664,14 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) {
         Some(Tag::Compound(c)) if !c.is_empty() => ItemStack::from_nbt(&*lv.host, c),
         _ => None,
     };
+    let here = lv.block_state(pos).map(|s| copycat_block(s.block()));
+    if here.is_some_and(|b| b != Some(block)) {
+        // A copy broken before its data was read.
+        if let Some(item) = item {
+            drop_item(lv, pos, item);
+        }
+        return;
+    }
     restore(lv, pos, &material, item);
 }
 
