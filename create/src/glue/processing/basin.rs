@@ -542,16 +542,22 @@ pub(crate) fn mixer_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     .flatten(),
             ) {
                 let fluids_before = basin_tanks(dim, basin_pos);
-                // `acceptOutputs(.., true)`: a basin spouting to a side needs a taker there.
-                if can_accept_outputs(lv, basin_pos, &before, &fluids_before, &recipe) {
-                    // `wasEmpty = basin.canContinueProcessing()`, before the recipe applies.
-                    let was_empty = super::spoutput::can_continue(lv, basin_pos);
-                    let mut slots = before.clone();
-                    let mut tanks = fluids_before;
-                    let made = with_context(lv, basin_pos, |cx| {
-                        let made =
-                            basin::apply(&mut slots, &mut tanks, &recipe, cx, &mut rng, false)?;
-                        let again = basin::apply(
+                // `wasEmpty = basin.canContinueProcessing()`, before the recipe applies.
+                let was_empty = super::spoutput::can_continue(lv, basin_pos);
+                // One roll: the pass that is written is the one `acceptOutputs` checks
+                // (`BasinRecipe.apply` rolls once and reuses the results).
+                let mut slots = before.clone();
+                let mut tanks = fluids_before;
+                let made = with_context(lv, basin_pos, |cx| {
+                    basin::apply(&mut slots, &mut tanks, &recipe, cx, &mut rng, false)
+                });
+                // A real result with nowhere to go refuses the recipe: nothing is taken.
+                let refused = made
+                    .as_ref()
+                    .is_some_and(|made| !super::spoutput::accepts(lv, basin_pos, made));
+                if !refused {
+                    let again = with_context(lv, basin_pos, |cx| {
+                        basin::apply(
                             &mut slots.clone(),
                             &mut tanks.clone(),
                             &recipe,
@@ -559,17 +565,15 @@ pub(crate) fn mixer_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                             &mut rng,
                             true,
                         )
-                        .is_some();
-                        Some((made, again))
+                        .is_some()
                     });
-                    let again = made.as_ref().is_some_and(|(_, again)| *again);
                     let post = (slots.clone(), tanks);
                     let applied = Applied {
                         before,
                         slots,
                         fluids_before,
                         tanks,
-                        made: made.map(|m| m.0),
+                        made,
                     };
                     let applied_one = applied.made.is_some();
                     let written =
@@ -613,7 +617,8 @@ fn with_context<R>(
 }
 
 /// Whether `recipe` fits and can route its outputs. Item results only need a target to be present
-/// when facing sideways, even if they have to wait in the spout buffer.
+/// when facing sideways, even if they have to wait in the spout buffer. A look (`match`), so it
+/// rolls chances of its own; a pass that is written checks its own roll instead.
 fn can_accept_outputs(
     lv: &mut ServerLevel<'_>,
     basin_pos: [i32; 3],
@@ -682,8 +687,9 @@ fn update_mixer_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &mut basin::Mi
 }
 
 /// `MechanicalPressBlockEntity` as a basin operator (`updateBasin`): a turning press with a
-/// basin two below starts a cycle over it (`Mode.BASIN`) for the compacting recipe (including
-/// registered addon press basin recipe types) with the most ingredients the basin can do.
+/// basin two below starts a cycle over it (`Mode.BASIN`) for the recipe with the most
+/// ingredients the basin can do, among the compacting ones (including registered addon press
+/// basin recipe types) and the square crafting ones (`canCompress`).
 pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some(p) = with_world(|w| w.dims[dim].presses.get(&pos).copied()).flatten() else {
@@ -744,7 +750,9 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             m.remove(&(dim, pos));
         }
     });
-    let found = found.map(|f| f.0).or(crafted.as_ref().map(|_| CRAFTED));
+    // The square recipe wins when it has more ingredients (`getMatchingRecipes`' sort); a tie
+    // keeps the compacting one, as the sort keeps the trie's order there.
+    let found = crafted.as_ref().map(|_| CRAFTED).or(found.map(|f| f.0));
     if let Some(i) = found {
         with_world(|w| {
             let d = &mut w.dims[dim];
@@ -830,29 +838,23 @@ fn apply_loaded_recipe(
     let before = basin_slots(lv, basin_pos)?;
     let dim = lv.dim;
     let fluids_before = basin_tanks(dim, basin_pos);
-    // The items a pass would emit (results and the remainders of what it takes), not every
-    // item sitting in the basin: only those need somewhere to go when spouting to a side.
-    let simulated = with_context(lv, basin_pos, |cx| {
-        basin::apply(
-            &mut before.clone(),
-            &mut fluids_before.clone(),
-            recipe,
-            cx,
-            &mut Rng::new(1),
-            true,
-        )
-    });
-    if let Some(made) = &simulated
-        && !super::spoutput::accepts(lv, basin_pos, made)
-    {
-        return Some(false);
-    }
+    // One roll: the pass that is written is the one `acceptOutputs` checks (`BasinRecipe.apply`
+    // rolls once and reuses the results). The items a pass emits are its item results and the
+    // remainders of what it takes; a sideways spout needs somewhere for those to go.
     let mut slots = before.clone();
     let mut tanks = fluids_before;
     let mut rng = Rng::new(lv.seed_at(machine_pos));
     let made = with_context(lv, basin_pos, |cx| {
         basin::apply(&mut slots, &mut tanks, recipe, cx, &mut rng, false)
     });
+    // A real result with nowhere to go refuses the recipe: nothing is taken. An empty roll
+    // still uses up the ingredients, as in Java.
+    if made
+        .as_ref()
+        .is_some_and(|made| !super::spoutput::accepts(lv, basin_pos, made))
+    {
+        return Some(false);
+    }
     let ok = made.is_some();
     let applied = Applied {
         before,
@@ -1571,6 +1573,7 @@ mod addon_basin_tests {
     }
 
     fn install_recipes(
+        mixing: Vec<basin::Recipe>,
         compacting: Vec<basin::Recipe>,
         basin_types: HashMap<String, Vec<basin::Recipe>>,
     ) {
@@ -1579,7 +1582,7 @@ mod addon_basin_tests {
             pressing: Book::default(),
             crushing: Book::default(),
             cutting: Book::default(),
-            mixing: Vec::new(),
+            mixing,
             compacting,
             basin_types,
             splashing: Book::default(),
@@ -1795,6 +1798,7 @@ mod addon_basin_tests {
                     s.put_slot(target, 0, Some(s.stack(IRON, 64)));
                     s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 2)));
                     install_recipes(
+                        Vec::new(),
                         vec![basin::Recipe {
                             id: "create:compacting/iron_block".into(),
                             ingredients: vec![vec![IRON.into()]],
@@ -1892,6 +1896,7 @@ mod addon_basin_tests {
                         fluid_results: vec![(Fluid::Water, 250)],
                     };
                     install_recipes(
+                        Vec::new(),
                         vec![
                             heated_molding.clone(),
                             compacting_iron.clone(),
@@ -2037,6 +2042,7 @@ mod addon_basin_tests {
                         fluid_results: Vec::new(),
                     };
                     install_recipes(
+                        Vec::new(),
                         Vec::new(),
                         HashMap::from([(
                             "mymod:fermenting".into(),
@@ -2315,6 +2321,7 @@ mod addon_basin_tests {
                     });
                     install_recipes(
                         Vec::new(),
+                        Vec::new(),
                         HashMap::from([(
                             "mymod:fermenting".into(),
                             vec![basin::Recipe {
@@ -2355,6 +2362,211 @@ mod addon_basin_tests {
                     assert!(
                         !with_world(|w| w.dims[0].basin_contents.contains(&BASIN_POS)).unwrap()
                     );
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_square_crafting_recipe_with_more_ingredients_wins_over_compacting() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_square_crafting_recipe_with_more_ingredients_wins_over_compacting",
+            || {
+                const COPPER: &str = "minecraft:copper_ingot";
+                const COPPER_BLOCK: &str = "minecraft:copper_block";
+                const DIAMOND: &str = "minecraft:diamond";
+                let extra = [(PRESS, 0), (BASIN_DOWN, 0)];
+                let (mut s, world) =
+                    TestServer::with_create(&extra, &[COPPER, COPPER_BLOCK, DIAMOND]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    setup_press(&mut s);
+                    seed_compressed(&[COPPER]);
+                    install_recipes(
+                        Vec::new(),
+                        vec![basin::Recipe {
+                            id: "pack:compacting/copper".into(),
+                            ingredients: vec![vec![COPPER.into()]],
+                            results: vec![Output {
+                                item: DIAMOND.into(),
+                                count: 1,
+                                chance: 1.0,
+                            }],
+                            time: 0,
+                            heat: basin::HeatReq::None,
+                            fluids: Vec::new(),
+                            fluid_results: Vec::new(),
+                        }],
+                        HashMap::new(),
+                    );
+                    // The press's `canCompress` answer for nine of one item: the 3×3 crafting
+                    // recipe the fake level cannot look up.
+                    let square = basin::Recipe {
+                        id: "crafting:copper_ingot:3".into(),
+                        ingredients: vec![vec![COPPER.into()]; 9],
+                        results: vec![Output {
+                            item: COPPER_BLOCK.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    COMPRESSED.with_borrow_mut(|c| c.insert(COPPER.into(), vec![square]));
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(COPPER, 9)));
+
+                    press_on_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].presses[&PRESS_POS].operator.recipe).flatten(),
+                        Some(CRAFTED),
+                        "the nine-ingredient square recipe beats the one-ingredient compacting one"
+                    );
+                    compact_in_basin(&mut s.level(), PRESS_POS);
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
+                    let out = s.level().slot(BASIN_POS, 9).unwrap();
+                    assert_eq!(stacks::id(&s, &out), COPPER_BLOCK);
+                    assert_eq!(out.count(), 1);
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    /// `BasinRecipe.apply` rolls once: a real result with nowhere to put it refuses the recipe,
+    /// while an empty roll still uses up the ingredients.
+    #[test]
+    fn a_low_chance_result_with_no_taker_is_refused_and_an_empty_roll_uses_the_inputs() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_low_chance_result_with_no_taker_is_refused_and_an_empty_roll_uses_the_inputs",
+            || {
+                let extra = [(BASIN_EAST, 0)];
+                let (mut s, world) = TestServer::with_create(&extra, &[SUGAR, IRON]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_EAST);
+                    install_recipes(Vec::new(), Vec::new(), HashMap::new());
+                    let recipe = basin::Recipe {
+                        id: "mymod:mixing/rare".into(),
+                        ingredients: vec![vec![SUGAR.into()]],
+                        results: vec![Output {
+                            item: IRON.into(),
+                            count: 1,
+                            chance: 0.27,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    // `seed_at`'s first roll at tick 2 is 0.486: no result, so the ingredient is
+                    // used up all the same.
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(SUGAR, 1)));
+                    s.game_time = 2;
+                    assert!(
+                        apply_loaded_recipe(&mut s.level(), PRESS_POS, BASIN_POS, None, &recipe)
+                            .unwrap()
+                    );
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
+                    // At tick 8 the first roll is 0.132: a real iron ingot, and nothing below the
+                    // spout to take it, so the recipe is refused and the sugar stays.
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(SUGAR, 1)));
+                    s.game_time = 8;
+                    assert!(
+                        !apply_loaded_recipe(&mut s.level(), PRESS_POS, BASIN_POS, None, &recipe)
+                            .unwrap()
+                    );
+                    assert_eq!(s.level().slot(BASIN_POS, 0).map(|x| x.count()), Some(1));
+                    assert!(super::super::spoutput::can_continue(&s.level(), BASIN_POS));
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    /// The mixer checks the roll it applies too: with a real result and nothing below the side
+    /// spout, the sugar stays; an empty roll uses it up.
+    #[test]
+    fn a_mixer_refuses_a_real_result_with_no_taker_and_an_empty_roll_uses_the_inputs() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_mixer_refuses_a_real_result_with_no_taker_and_an_empty_roll_uses_the_inputs",
+            || {
+                const MIXER: &str = "create:mechanical_mixer";
+                const MIXER_POS: [i32; 3] = [2, 66, 1];
+                let extra = [(MIXER, 0), (BASIN_EAST, 1)];
+                let (mut s, world) = TestServer::with_create(&extra, &[SUGAR, IRON]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_EAST);
+                    let state = s.state(MIXER);
+                    assert!(s.level().set_state(MIXER_POS, state, update_all()));
+                    // A mixer needs the medium speed: let its own cog generate 32 rpm.
+                    with_world(|w| {
+                        w.dims[0].kinetics.set(
+                            MIXER_POS,
+                            create_engine::kinetics::Part {
+                                generated: 32.0,
+                                ..create_engine::kinetics::Part::cog(
+                                    create_engine::kinetics::Axis::Y,
+                                    false,
+                                )
+                            },
+                        );
+                        w.dims[0].kinetics.solve(&mut Vec::new());
+                    });
+                    assert!(s.level().speed(MIXER_POS).abs() >= create_engine::gauge::MEDIUM_SPEED);
+                    install_recipes(
+                        vec![basin::Recipe {
+                            id: "mymod:mixing/rare".into(),
+                            ingredients: vec![vec![SUGAR.into()]],
+                            results: vec![Output {
+                                item: IRON.into(),
+                                count: 1,
+                                chance: 0.27,
+                            }],
+                            time: 0,
+                            heat: basin::HeatReq::None,
+                            fluids: Vec::new(),
+                            fluid_results: Vec::new(),
+                        }],
+                        Vec::new(),
+                        HashMap::new(),
+                    );
+                    let at_the_bottom = || {
+                        with_world(|w| {
+                            w.dims[0].mixers.insert(
+                                MIXER_POS,
+                                basin::Mixer {
+                                    operator: create_engine::basin_operator::Operator {
+                                        recipe: Some(0),
+                                        ..Default::default()
+                                    },
+                                    running: true,
+                                    running_ticks: 20,
+                                    processing_ticks: 1,
+                                },
+                            )
+                        });
+                    };
+                    // Tick 8's first roll is 0.132: a real iron ingot with nowhere to go, so
+                    // nothing is taken.
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(SUGAR, 1)));
+                    s.game_time = 8;
+                    at_the_bottom();
+                    mixer_turn(&mut s.level(), MIXER_POS);
+                    assert_eq!(s.level().slot(BASIN_POS, 0).map(|x| x.count()), Some(1));
+                    assert!(super::super::spoutput::can_continue(&s.level(), BASIN_POS));
+                    // Tick 2's first roll is 0.486: no result, the sugar is used up.
+                    s.game_time = 2;
+                    at_the_bottom();
+                    mixer_turn(&mut s.level(), MIXER_POS);
+                    assert_eq!(s.level().slot(BASIN_POS, 0), None);
                     recipes::clear();
                 });
             },
