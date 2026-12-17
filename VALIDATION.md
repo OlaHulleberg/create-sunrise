@@ -37,7 +37,7 @@ and hoppers, not with `/setblock` data. Played in single player and on a dedicat
 | Stock ticker, millstone, postbox and frogport with a package | Kept | Kept |
 | Copies after closing and opening the world; a structure block's save and load | A smart observer's Create filter isn't shown | Kept |
 | Eight blocks and their copies saved to a schematic (`create_debug schematic save … instant`), single player | The file lacks a motor's speed, a chassis' range and more; the copies' file has a vault's items and one filter | Both files hold all settings and items, alike |
-| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel and cart assembler have their settings; roller and track observer none, as in Create (no `safe_nbt`) |
+| That file printed by a cannon, single player | Nothing but the blocks | Motor, chassis, funnel, cart assembler, and since the second round roller and track observer have their settings (`SmartBlockEntity.writeSafe`) |
 | A world of main's with controls, roller, track observer and cart assembler set, opened and cloned (server) | - | Kept |
 | Toolbox and vault with a name, a lock and, in the vault, data of no one's, then filled; creative crate with a name (server) | Not run | All still there, in the copy too |
 
@@ -53,11 +53,38 @@ Checked that the new tests fail with their part of the fix taken out: copies not
 replaced, a structure or progress copied, a new block entity not noticed, the older assembler's column not saved again,
 a port's target or a curve not moved along, and drops not held back.
 
-Not tried: a clone into another dimension, schematics on a server, a frogport aimed at a conveyor (unit test only), and
-blocks of addons.
+### Second round: what a command drops
 
-Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1050), the engine (1731 + 1) and
-`tools/create-data` (74) pass.
+A command that replaces a block takes only what the block entity there held (`Clearable.tryClear`). A belt's items are its
+controller's and a curve is neither end's, so they drop when another part goes. `/clone move` gives the copy all of it, so
+nothing drops. Every item was counted, with ticks frozen while counting, in single player and on a dedicated server with
+a joined client; both gave the same numbers, but for a few mB an opened pipe lets out. Main is `4916f87d`.
+
+| Case | Main | This branch |
+|---|---|---|
+| Belt with an ingot: middle, end, or three of five replaced by `/setblock` or `/fill`, or the middle moved | 1 drops | 1 drops |
+| Its first segment by `/setblock`; all of an east belt by `/fill` | 1 drops | Gone: the controller goes first and is cleared, as in Create |
+| All of a west belt by `/fill` | 1 drops | 1 drops: its far end goes first |
+| Whole belt, or a part with its controller first, `/clone … move` | 1 drops, copy empty | In the copy, nothing dropped |
+| One segment cloned over one of another loaded belt | The other belt stays | It breaks; its item drops, unless its controller was replaced |
+| Whole belt cloned over a loaded one, east / west | Both belts' items lost in the copy | Copy has its own; the old one's gone / drops |
+| Curve of 18 tracks: either end by `/setblock`, `/fill`, or moved alone | 18 drop | 18 drop |
+| Curve, both ends moved | 18 drop, no curve | Curve in the copy, nothing dropped |
+| Curve cloned over another curve | No new curve, nothing dropped | Curve in the copy, the old one's 18 drop |
+| Stone, air or chests cloned, or chests loaded by a structure block, over a belt or both ends of a curve | Drops | Drops; only a chest structure over an east belt takes its item, with the controller first |
+| Two chain conveyors with 3 boxes: one end by `/setblock` / both by `/fill` / both moved | 9 / 9 / 9 gold drop | 9 / 0 / 0 |
+| Vaults, chutes, crafters, gantry shafts, tanks: a part by `/setblock`, `/fill`, `/clone move`, a piston, a hand | Nothing lost but a part's own | The same |
+| Tank of 2x2x2, or a pump line, moved whole | 0 of 4000 mB | 4000 mB |
+| Running area with belts, arms, pumps, conveyors and 10 containers (262 gold, 9 filters, 12000 mB), cloned, the copy moved, cloned over again | Copy ends with 237 gold, no filter, no lava, 21 dropped | Original and copy have all of it; the old copy's belts drop 10, 9 of which land on the new belts |
+| World set on 0.2.3, opened here, changed on 0.2.3, opened here again | - | What was changed on 0.2.3 wins for controls, roller, track observer and cart assembler. A filter only taken out there comes back, as 0.2.3 saves that like one never set. On 0.2.3 itself the controls, roller and track observer are empty until then |
+| Schematic with roller and track observer, saved and printed by hand | - | Both print their settings |
+
+A structure over a loaded belt still breaks the new belt, as on main.
+
+Not tried: a clone into another dimension, a frogport aimed at a conveyor (unit test only), and blocks of addons.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1075 + 4), the engine (1736 + 1) and
+`tools/create-data` (74) pass. The second round's tests fail with their part of the fix taken out.
 
 ## Addon API: spout targets for addons (branch `addon-api-spouting`)
 
