@@ -92,6 +92,17 @@ impl Frame {
         }
     }
 
+    /// The anchor it was found by ([`Frame::at_anchor`]), a block over the track.
+    pub fn anchor(&self) -> Vec3 {
+        self.to_world([0.5, 0.0, 0.5])
+    }
+
+    /// Its side, up and the way it runs, as units in the world.
+    pub fn axes(&self) -> [Vec3; 3] {
+        let [x, z] = self.heading.map(f64::from);
+        [[-z, 0.0, x], [0.0, 1.0, 0.0], [x, 0.0, z]].map(|v| self.turn(self.tilt(v, 1.0), 1.0))
+    }
+
     /// Turned about up by the yaw (as `contraption::rotate` turns quarters).
     fn turn(&self, v: Vec3, sign: f64) -> Vec3 {
         let (s, c) = (sign * self.yaw).to_radians().sin_cos();

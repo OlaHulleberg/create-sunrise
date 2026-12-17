@@ -141,6 +141,11 @@ pub fn level_of(level: crate::platform::LevelRef) -> Option<usize> {
     HANDLES.with_borrow(|h| h.iter().find(|(l, _)| *l == level).map(|(_, d)| *d))
 }
 
+/// The level of index `dim`, once a host has named it.
+pub fn level_handle(dim: usize) -> Option<crate::platform::LevelRef> {
+    HANDLES.with_borrow(|h| h.iter().find(|(_, d)| *d == dim).map(|(l, _)| *l))
+}
+
 /// Whether Create's world is open on this thread.
 pub fn is_open() -> bool {
     WORLD.with_borrow(Option::is_some)

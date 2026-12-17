@@ -51,7 +51,7 @@ mod saved;
 mod scaffolding;
 mod souls;
 mod sounds;
-mod tick;
+pub(in crate::glue) mod tick;
 
 /// The decor helpers' target for the placement indicator (cloths, sails, girders, metal
 /// ladders): where `item` clicked at `point` on the block at `pos` would go.
@@ -111,8 +111,9 @@ struct Dim {
     hatch_filters: HashMap<[i32; 3], create_engine::filter::Filter>,
     clipboards: HashMap<[i32; 3], ItemStack>,
     timers: Vec<([i32; 3], i64, Timer)>,
-    /// Blocks of ours placed, changed or removed: position, old and new engine state.
-    changes: Vec<([i32; 3], u32, u32)>,
+    /// Blocks of ours placed, changed or removed: position, old and new engine state, what one
+    /// removed held and drops.
+    changes: Vec<([i32; 3], u32, u32, tick::Held)>,
     /// Girders and encased shafts whose neighbour changed (`updateShape`), peculiar bells to
     /// look under.
     girder_checks: Vec<[i32; 3]>,
@@ -184,6 +185,16 @@ fn bracketed(b: Block) -> bool {
         b,
         Block::Shaft | Block::Cogwheel | Block::LargeCogwheel | Block::FluidPipe
     )
+}
+
+/// Whether the placard at `pos` holds an item.
+pub(in crate::glue) fn holds_placard(dim: usize, pos: [i32; 3]) -> bool {
+    DECOR.with_borrow(|d| d.get(&dim).is_some_and(|d| d.placards.contains_key(&pos)))
+}
+
+/// Whether what `b` holds drops whatever takes it, as no `clearContent` empties it first.
+pub(in crate::glue) fn drops_by_itself(b: Block) -> bool {
+    b == Block::Placard || bracketed(b)
 }
 
 /// The blocks whose changes this module looks at (besides bracketed ones holding a bracket).
@@ -483,7 +494,8 @@ impl Subsystem for Decor {
     }
 
     fn broken_for_landing(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], old: u32) -> bool {
-        tick::changed(lv, pos, old, 0);
+        let held = block_of(old).map(|(b, _)| tick::take(lv.dim, pos, b));
+        tick::changed(lv, pos, old, 0, held.unwrap_or_default());
         true
     }
 
@@ -495,14 +507,19 @@ impl Subsystem for Decor {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         let (o, n) = (block_of(old).map(|x| x.0), block_of(new).map(|x| x.0));
         let mine = |b: Option<Block>| b.is_some_and(ours);
         let bracket = o.is_some_and(bracketed)
             && DECOR.with_borrow(|d| d.get(&dim).is_some_and(|d| d.brackets.contains_key(&pos)));
         if mine(o) || mine(n) || bracket {
-            with(dim, |d| d.changes.push((pos, old, new)));
+            let kept = o.is_some_and(|b| crate::glue::empties(b, old, new, flags));
+            let held = (o.filter(|_| o != n || kept))
+                .map(|b| tick::take(dim, pos, b))
+                .filter(|_| !kept)
+                .unwrap_or_default();
+            with(dim, |d| d.changes.push((pos, old, new, held)));
         }
         if o.is_some_and(create_engine::pillar::is_pillar)
             || n.is_some_and(create_engine::pillar::is_pillar)
@@ -551,6 +568,14 @@ impl Subsystem for Decor {
 
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         saved::load_entity(lv, pos, block, tag);
+        // A copy broken before its data was read.
+        let here = lv.block_state(pos).is_some().then(|| lv.block(pos));
+        let here = here.map(|id| block_of(id).map(|x| x.0));
+        if here.is_some_and(|b| b != Some(block) && !(bracketed(block) && b.is_some_and(bracketed)))
+        {
+            let held = tick::take(lv.dim, pos, block);
+            tick::drop_held(lv, pos, held);
+        }
     }
 
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {

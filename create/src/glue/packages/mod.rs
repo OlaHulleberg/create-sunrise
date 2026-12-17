@@ -71,7 +71,7 @@ pub type Pk = Packaging<ItemStack>;
 /// A block of ours placed or removed: level, position, was, is, what drops of it.
 type Change = (usize, [i32; 3], Option<Block>, Option<Block>, Spill);
 
-/// What a chain conveyor drops as it goes.
+/// What a packager or a chain conveyor drops as it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spill {
     All,
@@ -628,17 +628,53 @@ impl Subsystem for Packages {
         chunk: [i32; 2],
         out: &mut super::entity_data::Entities,
     ) {
-        if let Some(own) = own_data(lv, &|p| [p[0] >> 4, p[2] >> 4] == chunk) {
+        if let Some(mut own) = own_data(lv, &|p| [p[0] >> 4, p[2] >> 4] == chunk) {
+            carried::note_places(&mut own);
             super::entity_data::split(&own, "Pos", &SAVED, out);
         }
     }
 
-    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], _block: Block, tag: &Compound) {
-        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+    fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
+        let mut own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {
+            carried::from_places(&mut own, pos);
             // What stood there goes before the new block's data is read.
-            carried::settle(lv, Some(pos));
-            chunk_load(lv, &own);
+            carried::settle_placed(lv, pos);
+            // The slots of a port gone already dropped what it held.
+            if !is_port(block) || lv.create_block(pos) == Some(block) {
+                chunk_load(lv, &own);
+            }
+        }
+    }
+
+    /// Where a conveyor's packages are and how far a packager's animation is.
+    fn steady(&self, block: Block, fields: &mut Compound) {
+        use super::entity_data::strip;
+        if !ours(block) {
+            return;
+        }
+        let conveyor = SAVED[2].1;
+        strip(fields, &[conveyor, "*", "LoopingPackages", "*", "Position"]);
+        strip(
+            fields,
+            &[
+                conveyor,
+                "*",
+                "TravellingPackages",
+                "*",
+                "Packages",
+                "*",
+                "Position",
+            ],
+        );
+        if let Some(Tag::List(l)) = fields.get_mut(&SAVED[0].1.into()) {
+            for tag in l {
+                if let Tag::Compound(c) = tag
+                    && let Some(Tag::IntArray(v)) = c.get_mut(&"State".into())
+                {
+                    v.iter_mut().skip(1).step_by(2).for_each(|ticks| *ticks = 0);
+                }
+            }
         }
     }
 
@@ -1196,7 +1232,9 @@ fn block_moved(
     match was {
         // `PackagerBlockEntity.destroy`: its box and queued boxes drop.
         Some(Block::Packager | Block::Repackager) => with(dim, |pk| {
-            if let Some(p) = pk.remove_packager(pos) {
+            if let Some(p) = pk.remove_packager(pos)
+                && spill != Spill::Nothing
+            {
                 for b in p.held.into_iter().chain(p.sliding) {
                     drops.push((center(pos), b.stack));
                 }
@@ -1221,9 +1259,6 @@ fn block_moved(
             with(dim, |pk| {
                 if spill == Spill::All {
                     chains = pk.chains.chain_drops(pos);
-                }
-                if spill == Spill::Nothing {
-                    pk.chains.clear_packages(pos);
                 }
                 let mut ev = Vec::new();
                 pk.chains.remove(pos, &mut ev);

@@ -423,3 +423,31 @@ fn a_postbox_read_without_its_station_leaves_it() {
         assert_eq!(with(0, |pk| pk.ports[&A].station), None);
     });
 }
+
+/// `/clone` gives a port's data to another place: what it aims at goes along, and data without
+/// the place (an older version's) stays as it is.
+#[test]
+fn a_copied_port_aims_as_far_from_itself() {
+    let port = || {
+        Compound::from([(
+            "ports".into(),
+            Tag::List(vec![Tag::Compound(Compound::from([
+                ("Pos".into(), Tag::IntArray(A.to_vec())),
+                ("Target".into(), Tag::IntArray(vec![8, 66, 5, 7])),
+            ]))]),
+        )])
+    };
+    let target = |own: &mut Compound| {
+        let mut got = None;
+        carried::each(own, "ports", |c| got = c.get(&"Target".into()).cloned());
+        got
+    };
+    let mut own = port();
+    carried::note_places(&mut own);
+    carried::from_places(&mut own, B);
+    let moved = [8 + B[0] - A[0], 66, 5, 7];
+    assert_eq!(target(&mut own), Some(Tag::IntArray(moved.to_vec())));
+    let mut old = port();
+    carried::from_places(&mut old, B);
+    assert_eq!(target(&mut old), Some(Tag::IntArray(vec![8, 66, 5, 7])));
+}

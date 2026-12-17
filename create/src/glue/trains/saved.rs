@@ -12,7 +12,7 @@ use create_engine::schedule::{
 use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
 use create_engine::trains::{
-    BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion, SavedStation, Train,
+    Announce, BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion, SavedStation, Train,
     TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
@@ -115,6 +115,10 @@ pub fn trains_to_nbt(
                     throttle: t.train.throttle,
                 };
                 c.insert("motion".into(), Tag::IntArray(motion.encode()));
+                // `AnnounceArrival`.
+                if t.train.announce != Announce::No {
+                    c.insert("announce".into(), Tag::Byte(1));
+                }
                 c.insert("dimensions".into(), palette.names());
                 c.insert("dims".into(), Tag::IntArray(dims));
                 // `Derailed`.
@@ -736,6 +740,10 @@ pub fn trains_from_nbt(
                     double_ended: m.double_ended,
                     speed: m.speed,
                     nav,
+                    announce: match c.get(&"announce".into()) {
+                        Some(Tag::Byte(1)) => Announce::Loaded,
+                        _ => Announce::No,
+                    },
                     at_station: m.at_station.map(|pos| Place {
                         dim: station_dim(0),
                         pos,
@@ -1179,7 +1187,7 @@ mod tests {
     use create_engine::schedule::{Condition, Entry, Instruction, Schedule, TimeUnit};
     use create_engine::track_curves::Saved;
     use create_engine::trains::{
-        BogeySize, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
+        Announce, BogeySize, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
     };
 
     /// A one-bogey train whose two placed points are in levels `at[0]` and `at[1]`.
@@ -1212,6 +1220,7 @@ mod tests {
                 double_ended: false,
                 speed: 0.0,
                 nav: None,
+                announce: Default::default(),
                 at_station: station,
                 manual: None,
                 throttle: 1.0,
@@ -1249,6 +1258,29 @@ mod tests {
             &|_| None,
         );
         Compound::from([("trains".into(), list)])
+    }
+
+    #[test]
+    fn a_train_still_to_announce_itself_does_when_it_is_read_back() {
+        isolated_assembly(
+            "glue::trains::saved::tests::a_train_still_to_announce_itself_does_when_it_is_read_back",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let lv = s.level();
+                    for (was, now) in [
+                        (Announce::No, Announce::No),
+                        (Announce::Yes, Announce::Loaded),
+                        (Announce::Loaded, Announce::Loaded),
+                    ] {
+                        let mut t = train([0, 0], None);
+                        t.train.announce = was;
+                        let read = trains_from_nbt(&*lv.host, 0, &saved(&t, &*lv.host));
+                        assert_eq!(read[0].0.train.announce, now);
+                    }
+                });
+            },
+        );
     }
 
     #[test]

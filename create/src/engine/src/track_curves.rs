@@ -34,6 +34,21 @@ impl Saved {
         Curve::new(self.starts, self.axes, self.normals)
     }
 
+    /// The curve as a track at `pos` reads it: `TrackBlockEntity` saves it from its own place.
+    pub fn read_at(mut self, pos: [i32; 3]) -> Self {
+        let by: [i32; 3] = std::array::from_fn(|i| pos[i].wrapping_sub(self.from[i]));
+        self.from = pos;
+        for (v, d) in self.to.iter_mut().zip(by) {
+            *v = v.wrapping_add(d);
+        }
+        for start in &mut self.starts {
+            for (v, d) in start.iter_mut().zip(by) {
+                *v += f64::from(d);
+            }
+        }
+        self
+    }
+
     /// The numbers in a row: 6 ints, then 18 floats.
     pub fn numbers(&self) -> ([i32; 6], [f64; 18]) {
         let mut f = [0.0; 18];
@@ -374,6 +389,15 @@ mod tests {
             normals: [UP, UP],
             girder: false,
         }
+    }
+
+    #[test]
+    fn a_curve_read_at_another_track_goes_as_far_from_there() {
+        assert_eq!(turn().read_at([0, 0, 0]), turn());
+        let there = turn().read_at([100, 5, -7]);
+        assert_eq!((there.from, there.to), ([100, 5, -7], [108, 5, 1]));
+        assert_eq!(there.starts, [[100.5, 5.0, -6.5], [108.5, 5.0, 1.5]]);
+        assert_eq!((there.axes, there.normals), (turn().axes, turn().normals));
     }
 
     #[test]

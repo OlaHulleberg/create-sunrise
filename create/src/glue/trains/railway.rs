@@ -85,6 +85,7 @@ impl Subsystem for Trains {
         super::conductor::register(r);
         super::structure_renderer::register(r);
         super::bogey::register(r);
+        super::aloud::register(r);
         states::block_part(r, Block::TrackStation, assembly::Station);
         states::block_part(r, Block::Track, assembly::TrackClick);
         states::block_part(r, Block::TrackObserver, Observer);
@@ -137,6 +138,7 @@ impl Subsystem for Trains {
         super::tracking::forget();
         super::structure_renderer::forget();
         super::actors::forget();
+        super::arrival::forget();
         riding::forget();
         SENT.with_borrow_mut(std::collections::HashMap::clear);
         CHANGES.take();
@@ -273,36 +275,17 @@ impl Subsystem for Trains {
         block: create_engine::Block,
         tag: &Compound,
     ) {
-        if block != create_engine::Block::Track {
-            return;
-        }
-        let curves = saved::curves_of(tag.get(&CONNECTIONS.into()));
-        let dim = lv.dim;
-        let bound = match (
-            tag.get(&BOUND_LOCATION.into()),
-            tag.get(&BOUND_DIMENSION.into()),
-        ) {
-            (Some(Tag::IntArray(at)), Some(Tag::String(id))) => at
-                .as_chunks::<3>()
-                .0
-                .first()
-                .and_then(|at_pos| Some((*at_pos, level_index(&id.to_string_lossy())?))),
-            _ => None,
-        };
-        with_world(|w| {
-            for c in curves {
-                w.dims[dim].track_curves.add(c);
-            }
-            if let Some((to_pos, to)) = bound {
-                w.railway.set_portal(
-                    Place { dim, pos },
-                    Some(Place {
-                        dim: to,
-                        pos: to_pos,
-                    }),
-                );
-            }
-        });
+        load_track(lv, pos, block, tag, false);
+    }
+
+    fn load_placed(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        load_track(lv, pos, block, tag, true);
     }
 
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
@@ -336,6 +319,7 @@ impl Subsystem for Trains {
         run_trains(lv);
         apply_changes(lv);
         super::actors::tick(lv);
+        super::arrival::tick(lv);
         super::cargo::tick_interfaces(lv);
         if lv.game_time() % 4 == 0 {
             super::doors::tick(lv);
@@ -707,7 +691,12 @@ fn send_trains_to(
             if tracking.is_empty() && !full {
                 continue;
             }
-            let m = t.motion(&r.net, tick, full, dim);
+            let mut m = t.motion(&r.net, tick, full, dim);
+            for (c, car) in m.cars.iter_mut().enumerate() {
+                if let Some(car) = car {
+                    car.stalled = super::actors::stalled(dim, t.id, c);
+                }
+            }
             if to_all {
                 t.sent(tick, &m);
             }
@@ -1298,6 +1287,57 @@ pub(in crate::glue) fn use_observer(
     persist::mark_pos_unsaved(dim, pos);
     filters::return_filter(&mut lv, player, pos, old);
     Some(InteractionResult::Success)
+}
+
+/// `TrackBlockEntity.read`, then `validateConnections` for a track that was `placed`: its curves
+/// need a track at their other end. That of a track loaded with its chunk may not be loaded yet.
+fn load_track(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: create_engine::Block,
+    tag: &Compound,
+    placed: bool,
+) {
+    if block != create_engine::Block::Track {
+        return;
+    }
+    let dim = lv.dim;
+    let curves: Vec<_> = saved::curves_of(tag.get(&CONNECTIONS.into()))
+        .into_iter()
+        .filter_map(|c| {
+            let here = c.read_at(pos);
+            let track = |p| {
+                lv.info(p)
+                    .is_some_and(|(b, _)| b == create_engine::Block::Track)
+            };
+            (!placed && c.from == pos || track(here.to)).then_some(here)
+        })
+        .collect();
+    let bound = match (
+        tag.get(&BOUND_LOCATION.into()),
+        tag.get(&BOUND_DIMENSION.into()),
+    ) {
+        (Some(Tag::IntArray(at)), Some(Tag::String(id))) => at
+            .as_chunks::<3>()
+            .0
+            .first()
+            .and_then(|at_pos| Some((*at_pos, level_index(&id.to_string_lossy())?))),
+        _ => None,
+    };
+    with_world(|w| {
+        for c in curves {
+            w.dims[dim].track_curves.add(c);
+        }
+        if let Some((to_pos, to)) = bound {
+            w.railway.set_portal(
+                Place { dim, pos },
+                Some(Place {
+                    dim: to,
+                    pos: to_pos,
+                }),
+            );
+        }
+    });
 }
 
 #[cfg(test)]

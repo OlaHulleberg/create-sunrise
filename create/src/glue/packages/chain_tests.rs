@@ -238,6 +238,76 @@ fn a_command_clears_a_conveyor_with_what_it_holds() {
 }
 
 #[test]
+fn conveyors_a_command_clears_together_drop_nothing_of_each_other() {
+    each_kind(
+        "conveyors_a_command_clears_together_drop_nothing_of_each_other",
+        |s, name| {
+            joined(s, name);
+            for pos in [A, B] {
+                write(s, pos, AIR, CLEARED);
+            }
+            tick(s);
+            assert_eq!(dropped(s), (0, 0), "{name}");
+            assert!(connections(0, C).is_empty());
+        },
+    );
+}
+
+#[test]
+fn conveyors_moved_in_one_tick_have_everything_once() {
+    each_kind(
+        "conveyors_moved_in_one_tick_have_everything_once",
+        |s, name| {
+            let up = |pos: [i32; 3]| [pos[0], pos[1] + 9, pos[2]];
+            for (back, broken, want) in [
+                (false, false, (0, 0)),
+                (true, false, (0, 0)),
+                (false, true, (8, 3)),
+            ] {
+                joined(s, name);
+                write(s, C, AIR, BROKEN);
+                tick(s);
+                dropped(s);
+                let data = [A, B].map(|pos| {
+                    let mut fields = crate::glue::entity_data::Entities::new();
+                    let own = own_data(&s.level(), &|p| *p == pos).unwrap();
+                    crate::glue::entity_data::split(&own, "Pos", &SAVED, &mut fields);
+                    fields.remove(&pos).unwrap()
+                });
+                for pos in [A, B] {
+                    write(s, pos, AIR, CLEARED);
+                    write(s, up(pos), name, BROKEN);
+                }
+                let mut copies = [A, B].map(up);
+                if back {
+                    for pos in [A, B] {
+                        write(s, up(pos), AIR, CLEARED);
+                        write(s, pos, name, BROKEN);
+                    }
+                    copies = [A, B];
+                }
+                if broken {
+                    for pos in copies {
+                        write(s, pos, AIR, BROKEN);
+                    }
+                }
+                for (pos, data) in copies.into_iter().zip(&data) {
+                    Packages.load_entity(&mut s.level(), pos, Block::ChainConveyor, data);
+                }
+                tick(s);
+                assert_eq!(dropped(s), want, "{name} {back} {broken}");
+                for pos in copies {
+                    write(s, pos, AIR, BROKEN);
+                }
+                tick(s);
+                let left = (8 - want.0, 3 - want.1);
+                assert_eq!(dropped(s), left, "{name} {back} {broken}: left");
+            }
+        },
+    );
+}
+
+#[test]
 fn another_mod_s_conveyor_put_in_place_of_create_s_is_a_new_one() {
     each_kind(
         "another_mod_s_conveyor_put_in_place_of_create_s_is_a_new_one",
