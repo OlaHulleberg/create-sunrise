@@ -9,6 +9,141 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
+
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's
+stack's own components are laid over the recipe's result, as Create: Jetpack's
+`CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
+(`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
+pattern trimming; `PatternError` names each refusal (not one non-space symbol, missing from key,
+not in pattern once, result count not 1); `Shaped.fits` answers whether the pattern fits direct and
+mirrored; `source_cell(mirror)` maps the source across the mirror; `find` returns
+`Found::Recipe { index, source }`, `Found::None` or `Found::Ambiguous(index)`. A grid that fits both
+ways with two different source stacks (`Stack::same_kind` ignores counts) makes nothing, with no
+fallback to another cell or recipe. Glue (`create/src/glue/processing/recipes.rs`):
+`mechanical_recipe` reads `copy_from` from the JSON before resolving the key's items or result,
+checks its rules even when the result item is missing from this game, and is tested without a host;
+`read_mechanical_crafting` logs a refused recipe (`[create] mechanical crafting
+recipe <id>: ...`) and leaves it out, while a key naming items this game lacks still omits the
+recipe quietly after the recipe's own rules pass. `grid_stacks::overlay` lays the source's own
+component patch over a fresh clone of the result (each key replaced whole, compounds not merged;
+its own damage set via `damage_component`/`set_damage`; `!key` removals ignored; result item, count
+and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
+overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
+ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
+fake. `docs/addon-api.md` §13 documents the field and says its item's defaults are deliberately not
+copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
+jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
+Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own
+patch is the intended behaviour.
+
+Checked against Create `b62e837` and Create: Jetpack `466baa6d`:
+
+| Upstream | Here |
+|---|---|
+| Create's `MechanicalCraftingRecipe.matches` accepts mirrored patterns through `ShapedRecipe`; Jetpack's `CopyComponentsMechanicalCraftingRecipe` picks the first `BacktankItem` in the grid (`findUpgradable`), assembles normally, then applies `source.getComponents()` | One optional `copy_from` symbol, resolved through trimming and the winning direct or mirrored orientation; same-key compounds replace whole; ambiguities make nothing rather than picking a cell |
+| Jetpack's `assemble` applies the source's effective component map (defaults included); it reads `minecraft:custom_data.create:backtank_air` and `minecraft:enchantments.create:capacity` | The source's own patch is copied, including those two components; the source item's defaults are deliberately not copied (a backtank's include `item_model`, `item_name` and `equippable`, which would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour); port recipes are unchanged in this PR |
+
+Parity limits:
+
+- Only the source stack's own components are laid over the result. Its item's defaults are
+  deliberately not copied: a backtank's include `item_model`, `item_name` and `equippable`, which
+  would draw the jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the
+  Jetpack port's two read components are the tank's own and are copied.
+- `scratch_stack` is the host's write check; the fake refuses an unknown item or a zero stack size
+  while the game's other refusals (a durable item stacking past one) are trusted to the host and
+  were exercised only by the fake-host test, not in game.
+- The Jetpack port recipes still lack `copy_from`; adding it there is a separate change after this
+  API lands.
+
+Checks on this worktree off `origin/main` `31a880e8` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`; `CARGO_BUILD_JOBS=6`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1147 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | fmt, clippy `-D warnings`, tests | Pass; 1786 + 1 doctest passed |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release -D warnings`, tests | Pass; 173 + 1 passed |
+| `tools/create-data/` | fmt, clippy `-D warnings`, tests | Pass; 76 passed |
+
+Focused tests: engine `crafter::tests::a_pattern_is_cut_to_its_symbols_and_keeps_its_copy_cell`,
+`a_copy_symbol_must_be_one_keyed_symbol_once_with_one_result`,
+`an_asymmetric_recipe_copies_from_the_cell_of_the_way_it_fits`,
+`a_grid_fitting_both_ways_copies_only_when_both_cells_agree`; `recipes::tests`
+`copy_from_is_read_from_the_file_before_its_key`, `copy_from_is_read_for_both_jetpack_tiers`,
+`a_bad_copy_from_is_an_error_of_the_recipe`, `a_bad_copy_from_is_checked_without_its_result_item`;
+`grid_stacks::tests`
+`an_overlay_replaces_same_keys_whole_and_keeps_the_results_own` (name, damage, custom data
+replaced whole with an unrelated source key kept, target rarity kept, removal marker ignored, plain
+source unchanged), `an_overlay_leaves_source_defaults_and_target_defaults_alone`; `crafter::tests`
+`copy_from_lays_the_sources_own_components_over_the_result` (on the assembled result and dropped
+whole), `copy_from_copies_enchantments_whole_and_keeps_the_results_own`,
+`a_mirrored_grid_copies_from_its_own_source_cell`, `without_copy_from_the_result_is_the_files`,
+`a_grid_reading_two_ways_with_two_sources_throws_out_its_stacks_as_they_were`,
+`a_result_the_game_would_refuse_leaves_the_ingredients_as_they_were` (a zero stack size: both
+originals ejected exact), `a_blocked_result_waits_whole_through_a_save`.
+
+In game on Dev `814d486`, single player creative world `CopyJetpackSP`, with the `belt-casing`
+probe rebuilt against this branch and a temporary copy of Create: Jetpack built against the branch
+with `"copy_from": "X"` added to its `jetpack.json` and `netherite_jetpack.json` only for this test
+(the port's recipes in the repository were not changed). A 5 × 4 mechanical crafter rig (20
+crafters facing south, five empty pattern cells covered, tree pointing at the top-middle crafter,
+output barrel above it, driven at 16 rpm by creative motor → shaft → cogwheel) crafted:
+
+- **Copper tier:** source `create:copper_backtank[minecraft:custom_name="Charge Tank",
+  minecraft:custom_data={"create:backtank_air":1234, unrelated:"keep me"},
+  minecraft:enchantments={"create:capacity":3}]` and a named/damaged elytra
+  (`custom_name:"Wing Source"`, `custom_data:{elytra_marker:99}`, damage 17), the other 13 cells
+  plain ingredients. Output: 1 × `create_jetpack:jetpack` with the source's exact
+  `custom_name`, `custom_data` (both `create:backtank_air:1234` and `unrelated:"keep me"`) and
+  `minecraft:enchantments` (`create:capacity:3`), and no elytra components or damage; inputs
+  consumed. After save/quit/reopen the item still carried all components; equipped in the chest
+  slot, the jetpack HUD showed `Air 20:34` with the bar filled to 1234/1800 (the Capacity 3
+  maximum); the item's hotbar icon and tooltip showed `Charge Tank`.
+- **Netherite tier:** source `create:netherite_backtank[minecraft:custom_name="Steel Tank",
+  minecraft:custom_data={"create:backtank_air":777, unrelated:4321},
+  minecraft:enchantments={"create:capacity":2}]` and the named/damaged elytra. Output: 1 ×
+  `create_jetpack:netherite_jetpack` with the source's exact `custom_name`, `custom_data`
+  (`create:backtank_air:777`, `unrelated:4321`) and `create:capacity:2`, no elytra data; after
+  reconnect the HUD showed `Air 12:57` with the bar at 777/1500.
+- **Empty control:** plain `create:copper_backtank` and plain elytra produced a
+  `create_jetpack:jetpack` with no components at all; after reconnect the HUD showed `Air 00:00`
+  and an empty bar.
+- **Asymmetric mirror:** world datapack recipe `copyprobe:mirror` (pattern `" DPS "` / `"PPPPP"` /
+  `"PPPPP"` / `" P P "`, `accept_mirrored: true`, `copy_from: "D"`, result stick with
+  `custom_name:"MirrorResult"`, `rarity:"epic"`, `custom_data:{result_only:1}`). A grid of stone
+  with component dirt (`custom_name:"MirrorSource"`, `custom_data:{air:55,
+  unrelated:"from source"}`) only at the mirrored source cell fitted only mirrored; output stick
+  had `custom_name:"MirrorSource"`, `rarity:"epic"` kept from the result, and `custom_data:{air:55,
+  unrelated:"from source"}` replacing `result_only` whole.
+- **No-field control:** world datapack recipe `copyprobe:no_copy` (15 stone cells, result stick
+  `custom_name:"NoCopyFile"`, `custom_data:{file_only:1}`). Feeding 14 plain stones and one named
+  component stone produced the exact file result stick; the ingredient's components were not copied.
+- **Ambiguous:** world datapack recipe `copyprobe:ambiguous` (`copy_from:"X"`, pattern and key
+  mapping all cells to `create:copper_backtank`). The grid fitted both ways with different
+  components at the two source cells (`LeftTank` `{air:1}`, `RightTank` `{air:2}`, 13 plain). No
+  result was made (barrel empty, root idle); all 15 original backtank stacks were dropped (and
+  picked up by the nearby player) and accounted for intact (13 plain + `LeftTank` `{air:1}` +
+  `RightTank` `{air:2}`).
+- **No match:** copper-tier grid with one dirt in place of a brass sheet ejected all 15 stacks
+  intact at the root crafter's front drop point (2.5, 200, 1.25): dirt 1, shaft 1, brass sheet 5,
+  precision mechanism 2, chute 4, `FailTank` (`custom_data:{"create:backtank_air":5}`,
+  `enchantments:{"create:capacity":1}`) and `FailWing` (`custom_data`-free named elytra, damage 9);
+  barrel empty and crafters idle.
+- **Reload log:** world datapack files `copyprobe:bad_copy_from` (`copy_from:"A A"`) and
+  `copyprobe:bad_copy_twice` (`copy_from:"A"` in a pattern with A fifteen times). With
+  `CREATE_DEBUG_LOG=copy-debug.log` set, the game's debug log contained at startup and again after
+  `/reload`: `[create] mechanical crafting recipe copyprobe:bad_copy_from: copy_from must be one
+  symbol other than a space, not "A A"` and `[create] mechanical crafting recipe
+  copyprobe:bad_copy_twice: copy_from symbol 'A' must be in the pattern once, not 15 times`; the
+  valid datapack recipes were still usable after reload.
+
+Not tried in game: a dedicated server run (the same server-side recipe path ran in the integrated
+server), a host-refused overlaid result (zero stack size covered by fake-host test), a bad
+`copy_from` with a missing result item (covered by unit test), source item defaults (deliberately
+not copied), and port recipe changes (deliberately left for a follow-up). No mutation test run for
+this slice; `./run.sh fuzz check` against a running server was not run.
+
 ## Copies made with `/clone` (branch `fix/clone-settings`, #862), in game on Dev `814d486`
 
 `/clone` copies the data the game holds for a block entity and never asks for what the mod saves with it. Only arms and

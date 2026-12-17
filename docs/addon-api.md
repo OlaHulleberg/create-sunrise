@@ -748,3 +748,39 @@ addon needs, one area at a time.
 - **Items:** Create's funnels, chutes and belts already interact with other mods through Sunrise's
   `ITEMS` capability; mechanical arms reach addon blocks through `register_point` (§8).
 - **Fluids:** Create's pumps and pipes already reach other mods' `FLUIDS` handlers.
+
+---
+
+## 13. Mechanical crafting that keeps a source's data (`copy_from`)
+
+From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
+in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
+`CopyComponentsMechanicalCraftingRecipe` does for a backtank's air and enchantments.
+
+```json
+{
+  "type": "create:mechanical_crafting",
+  "accept_mirrored": true,
+  "pattern": [" PSP ", "PYXYP", "PCECP", " C C "],
+  "key": { "X": "create:copper_backtank", "E": "minecraft:elytra", "...": "..." },
+  "result": { "id": "create_jetpack:jetpack", "count": 1 },
+  "copy_from": "X"
+}
+```
+
+- **The field:** one symbol other than a space, in `key`, in `pattern` exactly once, and a result of one item.
+  Anything else is logged at load and reload (`[create] mechanical crafting recipe <id>: ...`, in Create's debug log
+  when `CREATE_DEBUG_LOG` is set) and the recipe is left out; without the field the recipe is as before.
+- **Which cell:** the symbol's own cell, through the way round the grid fits (as written, or mirrored when
+  `accept_mirrored`). When the grid fits both ways round and the two cells hold different stacks, it makes nothing
+  and the crafters throw their items out: no other cell is taken in its place.
+- **What is copied:** each component the source stack holds of its own (its patch: a name, enchantments, custom data,
+  damage...) replaces the result's of the same key, whole: two `minecraft:custom_data` compounds are not merged. The
+  result keeps its item, its count and every component only it has. What the source removed from its item's
+  defaults leaves the result's alone. The source item's defaults are deliberately not copied: a backtank's include
+  `item_model`, `item_name` and `equippable`, which would draw the jetpack as a backtank, name it "Copper Backtank"
+  and equip it as armour, while the air and Capacity Jetpack reads are the tank's own.
+- **A result the game refuses** (a durable item made to stack, a bad stack size...) is not made: the crafters throw
+  their items out as they were.
+- **Ordinary crafting first:** as Create does, a grid of up to 3 × 3 that a crafting recipe takes makes that recipe's
+  result; `copy_from` applies only to the mechanical crafting recipe.
