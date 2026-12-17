@@ -22,6 +22,7 @@ use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 pub(super) const MIN_Y: i32 = -64;
 pub(super) const HEIGHT: i32 = 384;
@@ -310,12 +311,16 @@ pub(in crate::glue) struct TestServer {
     /// The world's folder; `None`: no world is open.
     pub(in crate::glue) world: Option<TempDir>,
     pub(in crate::glue) fake: FakeHost,
+    item_keys: Vec<ItemKey>,
+    recipes: HashMap<String, Arc<[crate::platform::Recipe]>>,
     states: Vec<(&'static str, BlockState)>,
     /// What a position nothing was placed at reads as; `None`: no block there to read.
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(in crate::glue) unloaded: HashSet<[i32; 2]>,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
+    /// The block entities whose item slots refuse writes, so a transaction on them aborts.
+    pub(in crate::glue) refuse_slots: HashSet<[i32; 3]>,
     /// Writes here answer `Unavailable`, as a level that is not ticking does.
     pub(in crate::glue) unavailable: HashSet<[i32; 3]>,
     /// A write that lands at the first position also replaces the block at the second with the
@@ -476,11 +481,14 @@ impl TestServer {
         Self {
             world: Some(TempDir::new("create-world")),
             fake,
+            item_keys: Vec::new(),
+            recipes: HashMap::new(),
             states,
             fill: None,
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
             refuse: HashSet::new(),
+            refuse_slots: HashSet::new(),
             unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
@@ -616,15 +624,20 @@ impl TestServer {
         extra: &[(&'static str, u16)],
         items: &[&str],
     ) -> (Self, CreateWorld) {
-        Self::with_mods(
-            &[],
-            extra,
-            items,
-            vec![
-                ModEntry::new("create", Box::new(crate::Create)),
-                ModEntry::new("blocks", Box::new(PlainBlocks)),
-            ],
-        )
+        Self::with_create_and_addon(extra, items, None)
+    }
+
+    pub(in crate::glue) fn with_create_and_addon(
+        extra: &[(&'static str, u16)],
+        items: &[&str],
+        addon: Option<ModEntry>,
+    ) -> (Self, CreateWorld) {
+        let mut mods = vec![
+            ModEntry::new("create", Box::new(crate::Create)),
+            ModEntry::new("blocks", Box::new(PlainBlocks)),
+        ];
+        mods.extend(addon);
+        Self::with_mods(&[], extra, items, mods)
     }
 
     fn with_mods(
@@ -689,8 +702,13 @@ impl TestServer {
                     .into_iter()
                     .map(|e| Identifier::parse(&e.id).unwrap()),
             );
-            server.fake.registries.resolve_items(items).unwrap();
+            server
+                .fake
+                .registries
+                .resolve_items(items.iter().cloned())
+                .unwrap();
         }
+        server.item_keys = items.iter().filter_map(|id| server.item_key(id)).collect();
         for (i, &pos) in cart_positions.iter().enumerate() {
             let id = (i + 1) as u32;
             server.fake.level.entity(id, MINECART);
@@ -743,6 +761,18 @@ impl TestServer {
 
     pub(in crate::glue) fn state(&self, name: &str) -> BlockState {
         self.block_state_id(name).unwrap()
+    }
+
+    pub(in crate::glue) fn set_recipes(
+        &mut self,
+        kind: &str,
+        entries: &[(&str, crate::platform::serde_json::Value)],
+    ) {
+        let recipes = entries
+            .iter()
+            .map(|(id, json)| crate::platform::Recipe::new(*id, kind, json.clone().into()))
+            .collect();
+        self.recipes.insert(kind.to_owned(), recipes);
     }
 
     /// Puts the block of state `name` in the block tag `tag`.
@@ -1168,6 +1198,7 @@ crate::platform::__mod_api_impl_host_areas!(
         mobs,
         mod_state,
         players,
+        recipes,
         tags
     )
 );
@@ -1192,6 +1223,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_blocks,
         level_chunks,
         level_collision,
+        level_datapacks,
         level_dimension,
         level_entities,
         level_signals,
@@ -1238,6 +1270,41 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
 impl Host for TestServer {
     fn backend(&self) -> Option<BackendRef<'_>> {
         Some(BackendRef::of(self))
+    }
+}
+
+impl crate::platform::ReloadContext for TestServer {
+    fn item_key_id(&self, item: ItemKey) -> Option<&str> {
+        KeysBackend::item_key_id(self, item)
+    }
+}
+
+impl RecipesHost for TestServer {
+    fn recipes_of_type(&self, kind: &str) -> Arc<[crate::platform::Recipe]> {
+        self.recipes.get(kind).cloned().unwrap_or_default()
+    }
+
+    fn recipe_ingredient(
+        &self,
+        json: &str,
+    ) -> Result<Option<crate::platform::Ingredient>, crate::platform::RecipeJsonError> {
+        let json: crate::platform::serde_json::Value =
+            crate::platform::serde_json::from_str(json).unwrap();
+        Ok(Some(crate::platform::Ingredient::of(vec![
+            json["item"].as_str().unwrap().to_owned(),
+        ])))
+    }
+
+    fn recipe_result(
+        &self,
+        json: &str,
+    ) -> Result<Option<ItemStack>, crate::platform::RecipeJsonError> {
+        let json: crate::platform::serde_json::Value =
+            crate::platform::serde_json::from_str(json).unwrap();
+        Ok(Some(self.stack(
+            json["id"].as_str().unwrap(),
+            json["count"].as_u64().unwrap_or(1) as u32,
+        )))
     }
 }
 
@@ -1970,6 +2037,10 @@ impl ItemsHost for TestServer {
 
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
+    fn item_keys(&self) -> Vec<ItemKey> {
+        self.item_keys.clone()
+    }
+
     fn entity_type_keys(&self) -> Vec<EntityTypeKey> {
         Vec::new()
     }
@@ -2063,6 +2134,71 @@ impl BlockEntitiesBackend for TestServer {
     }
 }
 
+impl LevelDatapacksBackend for TestServer {
+    fn level_visit_datapack_entries(
+        &self,
+        _: LevelRef,
+        _: &str,
+        _: &mut dyn FnMut(&str) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, crate::platform::DatapackReadError> {
+        Err(crate::platform::DatapackReadError::Unavailable)
+    }
+
+    fn level_datapack_read(
+        &self,
+        _: LevelRef,
+        _: &str,
+        _: &str,
+        _: &mut dyn FnMut(&crate::platform::DatapackEntry),
+    ) -> Result<(), crate::platform::DatapackReadError> {
+        Err(crate::platform::DatapackReadError::Unavailable)
+    }
+
+    fn datapack_int_provider_sample(
+        &self,
+        _: crate::platform::IntProviderValue,
+        _: &mut dyn crate::platform::RandomSource,
+    ) -> Result<i32, crate::platform::DatapackValueError> {
+        Err(crate::platform::DatapackValueError::Unavailable)
+    }
+
+    fn datapack_block_state_provider_state(
+        &self,
+        _: crate::platform::BlockStateProviderValue,
+        _: LevelRef,
+        _: &mut dyn crate::platform::RandomSource,
+        _: [i32; 3],
+    ) -> Result<BlockState, crate::platform::DatapackValueError> {
+        Err(crate::platform::DatapackValueError::Unavailable)
+    }
+
+    fn datapack_block_predicate_test(
+        &self,
+        _: crate::platform::BlockPredicateValue,
+        _: LevelRef,
+        _: [i32; 3],
+    ) -> Result<bool, crate::platform::DatapackValueError> {
+        Err(crate::platform::DatapackValueError::Unavailable)
+    }
+
+    fn datapack_holder_set_contains(
+        &self,
+        _: crate::platform::HolderSetValue,
+        _: BlockKey,
+    ) -> Result<bool, crate::platform::DatapackValueError> {
+        Err(crate::platform::DatapackValueError::Unavailable)
+    }
+
+    fn level_recipe_for(
+        &self,
+        _: LevelRef,
+        _: &Identifier,
+        _: &crate::platform::RecipeInput,
+    ) -> Result<Option<crate::platform::RecipeMatch>, crate::platform::RecipeLookupError> {
+        Ok(None)
+    }
+}
+
 impl LevelDatapacksBackendMut for TestServer {
     /// A block's loot table drops that block's item, the belt's its connector.
     fn level_roll_loot(
@@ -2095,6 +2231,9 @@ impl BlockEntitiesBackendMut for TestServer {
         if let Some(stack) = &stack {
             self.in_stack_size(stack)
                 .map_err(crate::platform::BlockEntityItemError::StackRejected)?;
+        }
+        if self.refuse_slots.contains(&entity.fields().position) {
+            return Err(crate::platform::BlockEntityItemError::Unavailable);
         }
         let changed = self.block_entity_item_slot(entity, slot)? != stack;
         self.put_slot(entity.fields().position, slot as usize, stack);

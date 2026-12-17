@@ -310,6 +310,7 @@ API, and remove it once the API has it and the port uses it.
   are on a belt, a chute or a chain conveyor, a machine's timer, a burner's fuel to 100 ticks. sunrise-org/sunrise#8339.
 - **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
   (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
+  sunrise-org/sunrise#8354.
 - **Whether a mod block's face is sturdy** (`BlockState.isFaceSturdy`): on Dev `814d486` `block_face_sturdy` answers for
   the vanilla block a mod's block is declared from, whatever its `shapes` and `collision_shapes`: the top of a track,
   depot, drill or sail is sturdy, even of a ramp with no shape at all. Track placement asks the block's collision
