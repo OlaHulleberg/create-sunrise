@@ -2723,6 +2723,7 @@ impl LevelEntitiesBackend for TestServer {
                     .find(|m| m.uuid == uuid.0 && !m.gone)
                     .map(|m| m.entity)
             })
+            .or_else(|| PlayersHost::player(self, uuid.0).map(|p| p.entity()))
     }
 
     fn level_visit_entities_in(
