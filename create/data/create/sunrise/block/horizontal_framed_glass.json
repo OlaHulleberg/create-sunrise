@@ -3,6 +3,7 @@
   "properties": {
     "hardness": 0.3,
     "explosion_resistance": 0.3,
+    "sounds": "minecraft:glass",
     "skip_rendering": [
       {
         "neighbor": "#create:connected_glass"

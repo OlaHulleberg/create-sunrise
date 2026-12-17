@@ -254,8 +254,8 @@ impl crate::platform::ItemPart for TunnelItem {
         };
         let pos = event.pos;
         let kind = match info_at(&lv, pos) {
-            Some((Block::BrassTunnel, _)) => "brass",
-            Some((Block::AndesiteTunnel, _)) => "andesite",
+            Some((Block::BrassTunnel, _)) => create_engine::belt::BRASS_CASING,
+            Some((Block::AndesiteTunnel, _)) => create_engine::belt::ANDESITE_CASING,
             _ => return,
         };
         let below = [pos[0], pos[1] - 1, pos[2]];

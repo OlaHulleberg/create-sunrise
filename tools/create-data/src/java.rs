@@ -14,7 +14,8 @@ pub struct JavaFacts {
     /// `stone`, `softMetal`, `wooden`, `copperMetal`, `netheriteMetal` (`SharedProperties::x`),
     /// or a vanilla block (`Blocks.GLASS` gives `glass`).
     pub base: Option<String>,
-    /// `SoundType.X`, lowercased: `metal`, `wood`, `netherite_block`...
+    /// The `SoundType` the chain ends with, lowercased (`metal`, `wood`, `netherite_block`...):
+    /// its own `.sound(...)`, else a `BuilderTransformers` helper's, the last one written.
     pub sound: Option<String>,
     pub no_occlusion: bool,
     /// `.requiresCorrectToolForDrops()` set in the chain itself.
@@ -129,14 +130,15 @@ pub fn read_all(java_root: &Path) -> BTreeMap<String, JavaFacts> {
         .filter_map(|f| fs::read_to_string(f).ok())
         .collect();
     let classes = Classes::read(&texts);
+    let helpers = builder_transformer_sounds(&texts);
     let mut out = BTreeMap::new();
     for text in &texts {
         for (head, name, body) in split_chains(text, ".block(\"") {
-            let facts = with_push_reaction(facts(body), entry_class(head), &classes);
+            let facts = with_push_reaction(facts_with(body, &helpers), entry_class(head), &classes);
             out.entry(name.to_owned()).or_insert(facts);
         }
     }
-    for (name, facts) in window_gen_blocks(&texts, &classes) {
+    for (name, facts) in window_gen_blocks(&texts, &classes, &helpers) {
         out.entry(name).or_insert(facts);
     }
     out
@@ -173,7 +175,11 @@ const WINDOW_GEN_CALLS: [(&str, &str, &str); 8] = [
 /// the caller gives, so no `.block("literal"` names them. Each takes the facts of its helper's
 /// chain and, as its class, the `BlockEntry<Class>` its `AllPaletteBlocks` declaration states
 /// (`WindowGen.glassPane`'s factory is a parameter).
-fn window_gen_blocks(texts: &[String], classes: &Classes) -> Vec<(String, JavaFacts)> {
+fn window_gen_blocks(
+    texts: &[String],
+    classes: &Classes,
+    helpers: &BTreeMap<String, String>,
+) -> Vec<(String, JavaFacts)> {
     let Some(window_gen) = texts.iter().find(|t| t.contains("public class WindowGen")) else {
         return Vec::new();
     };
@@ -206,7 +212,7 @@ fn window_gen_blocks(texts: &[String], classes: &Classes) -> Vec<(String, JavaFa
                 };
                 let block = JavaFacts {
                     class: Some(class.clone()),
-                    ..facts(chain)
+                    ..facts_with(chain, helpers)
                 };
                 out.push((
                     format!("{stem}{suffix}"),
@@ -395,13 +401,21 @@ pub fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// Every `.block("literal", ...)` chain in one file.
 pub fn chains(text: &str, marker: &str) -> Vec<(String, JavaFacts)> {
+    chains_with(text, marker, &BTreeMap::new())
+}
+
+fn chains_with(
+    text: &str,
+    marker: &str,
+    helpers: &BTreeMap<String, String>,
+) -> Vec<(String, JavaFacts)> {
     split_chains(text, marker)
         .into_iter()
         .filter(|(_, name, _)| {
             name.chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         })
-        .map(|(_, name, body)| (name.to_owned(), facts(body)))
+        .map(|(_, name, body)| (name.to_owned(), facts_with(body, helpers)))
         .collect()
 }
 
@@ -436,7 +450,12 @@ fn ident_after<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     (n > 0).then(|| &t[..n])
 }
 
+#[cfg(test)]
 fn facts(body: &str) -> JavaFacts {
+    facts_with(body, &BTreeMap::new())
+}
+
+fn facts_with(body: &str, helpers: &BTreeMap<String, String>) -> JavaFacts {
     // The constructor is the second argument of `.block(name, X::new)` or a lambda `new X(`.
     let head = &body[..body
         .find(')')
@@ -461,7 +480,7 @@ fn facts(body: &str) -> JavaFacts {
         .iter()
         .find(|(t, _)| body.contains(t))
         .map(|(_, b)| (*b).to_string());
-    let sound = ident_after(body, "SoundType.").map(|s| s.to_ascii_lowercase());
+    let sound = chain_sound(body, helpers);
     JavaFacts {
         class,
         base,
@@ -502,6 +521,94 @@ fn facts(body: &str) -> JavaFacts {
     }
 }
 
+/// The `SoundType` each `BuilderTransformers` method gives its chain (`BuilderTransformers.java`):
+/// `casing`'s `SoundType.WOOD`, `bogey`'s `NETHERITE_BLOCK`... A method that sets none has no
+/// entry; its chain keeps its base properties' sound.
+fn builder_transformer_sounds(texts: &[String]) -> BTreeMap<String, String> {
+    let Some(text) = texts
+        .iter()
+        .find(|t| t.contains("public class BuilderTransformers"))
+    else {
+        return BTreeMap::new();
+    };
+    let bodies: BTreeMap<&str, &str> = text
+        .split("\n\t}\n")
+        .filter(|method| method.contains(" static "))
+        .filter_map(|method| {
+            let head = &method[..method.find('(')?];
+            let name = head
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .next()?;
+            (!name.is_empty()).then_some((name, method))
+        })
+        .collect();
+    bodies
+        .keys()
+        .filter_map(|name| {
+            helper_sound(name, &bodies, &mut Vec::new()).map(|sound| ((*name).to_owned(), sound))
+        })
+        .collect()
+}
+
+fn helper_sound(
+    name: &str,
+    bodies: &BTreeMap<&str, &str>,
+    seen: &mut Vec<String>,
+) -> Option<String> {
+    if seen.iter().any(|s| s == name) {
+        return None;
+    }
+    let body = bodies.get(name)?;
+    seen.push(name.to_owned());
+    let mut last: Option<(usize, String)> = None;
+    for (at, sound) in sound_events(body) {
+        if last.as_ref().is_none_or(|(p, _)| at >= *p) {
+            last = Some((at, sound));
+        }
+    }
+    for (at, call) in helper_calls(body) {
+        if let Some(sound) = helper_sound(call, bodies, seen)
+            && last.as_ref().is_none_or(|(p, _)| at >= *p)
+        {
+            last = Some((at, sound));
+        }
+    }
+    seen.pop();
+    last.map(|(_, sound)| sound)
+}
+
+/// The sound a chain ends with. Its own `.sound(SoundType.X)` and the `BuilderTransformers`
+/// helpers it calls set it as the chain is built, each later one over it: `casing` gives
+/// `copper_casing` wood after the chain's copper, while `railway_casing`'s netherite comes after
+/// `layeredCasing`.
+fn chain_sound(body: &str, helpers: &BTreeMap<String, String>) -> Option<String> {
+    let mut last: Option<(usize, String)> = None;
+    for (at, sound) in sound_events(body) {
+        if last.as_ref().is_none_or(|(p, _)| at >= *p) {
+            last = Some((at, sound));
+        }
+    }
+    for (at, call) in helper_calls(body) {
+        if let Some(sound) = helpers.get(call)
+            && last.as_ref().is_none_or(|(p, _)| at >= *p)
+        {
+            last = Some((at, sound.clone()));
+        }
+    }
+    last.map(|(_, sound)| sound)
+}
+
+fn sound_events(body: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+    body.match_indices("SoundType.")
+        .map(|(at, m)| (at, ident_start(&body[at + m.len()..]).to_ascii_lowercase()))
+        .filter(|(_, sound)| !sound.is_empty())
+}
+
+fn helper_calls(body: &str) -> impl Iterator<Item = (usize, &str)> + '_ {
+    body.match_indices("BuilderTransformers.")
+        .filter_map(|(at, m)| ident_after(&body[at + m.len()..], "").map(|name| (at, name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,6 +638,56 @@ mod tests {
         assert_eq!(c[0].1.base.as_deref(), Some("stone"));
         assert_eq!(c[0].1.sound.as_deref(), Some("wood"));
         assert_eq!(c[2].1.class.as_deref(), Some("EncasedShaftBlock"));
+    }
+
+    /// A sound a `BuilderTransformers` method sets is read at its call: `casing` gives every
+    /// casing wood, after a sound written before it (`copper_casing`); a later `.sound` wins
+    /// (`railway_casing`'s netherite after `layeredCasing`), and `bogey`'s own sound is read.
+    #[test]
+    fn reads_a_sound_from_a_transformer() {
+        let helpers_java = "\
+public class BuilderTransformers {
+\tpublic static <B extends Block, P> NonNullUnaryOperator<BlockBuilder<B, P>> casing(Supplier<X> ct) {
+\t\treturn b -> b.initialProperties(SharedProperties::stone)
+\t\t\t.properties(p -> p.sound(SoundType.WOOD))
+\t\t\t.build();
+\t}
+\tpublic static <B extends Block, P> NonNullUnaryOperator<BlockBuilder<B, P>> layeredCasing(Supplier<X> ct) {
+\t\treturn b -> b.initialProperties(SharedProperties::stone)
+\t\t\t.build();
+\t}
+\tpublic static <B extends Block, P> NonNullUnaryOperator<BlockBuilder<B, P>> bogey() {
+\t\treturn b -> b.initialProperties(SharedProperties::softMetal)
+\t\t\t.properties(p -> p.sound(SoundType.NETHERITE_BLOCK))
+\t\t\t.build();
+\t}
+}
+";
+        let helpers = builder_transformer_sounds(&[helpers_java.to_owned()]);
+        let java = r#"
+	public static final BlockEntry<CasingBlock> BRASS_CASING = REGISTRATE.block("brass_casing", CasingBlock::new)
+		.transform(BuilderTransformers.casing(() -> AllSpriteShifts.BRASS_CASING))
+		.register();
+	public static final BlockEntry<CasingBlock> COPPER_CASING = REGISTRATE.block("copper_casing", CasingBlock::new)
+		.properties(p -> p.mapColor(MapColor.TERRACOTTA_LIGHT_GRAY)
+			.sound(SoundType.COPPER))
+		.transform(BuilderTransformers.casing(() -> AllSpriteShifts.COPPER_CASING))
+		.register();
+	public static final BlockEntry<CasingBlock> RAILWAY_CASING = REGISTRATE.block("railway_casing", CasingBlock::new)
+		.transform(BuilderTransformers.layeredCasing(() -> AllSpriteShifts.RAILWAY_CASING_SIDE))
+		.properties(p -> p.sound(SoundType.NETHERITE_BLOCK))
+		.register();
+	public static final BlockEntry<StandardBogeyBlock> SMALL_BOGEY = REGISTRATE.block("small_bogey", StandardBogeyBlock::new)
+		.transform(BuilderTransformers.bogey())
+		.register();
+"#;
+        let c = chains_with(java, ".block(\"", &helpers);
+        assert_eq!(c[0].1.sound.as_deref(), Some("wood"));
+        assert_eq!(c[1].1.sound.as_deref(), Some("wood"));
+        assert_eq!(c[2].1.sound.as_deref(), Some("netherite_block"));
+        assert_eq!(c[3].1.sound.as_deref(), Some("netherite_block"));
+        assert_eq!(c[0].1.transformer_base.as_deref(), Some("stone"));
+        assert_eq!(c[3].1.transformer_base.as_deref(), Some("softMetal"));
     }
 
     /// `noOcclusion` set by a `BuilderTransformers` method rather than in the chain itself:
@@ -644,7 +801,11 @@ public class AllPaletteBlocks {
 }
 "#;
         let texts = vec![palette.to_owned(), window_gen.to_owned()];
-        let all = window_gen_blocks(&texts, &Classes::read(&texts));
+        let all = window_gen_blocks(
+            &texts,
+            &Classes::read(&texts),
+            &builder_transformer_sounds(&texts),
+        );
         let class = |name: &str| {
             all.iter()
                 .find(|(n, _)| n == name)
