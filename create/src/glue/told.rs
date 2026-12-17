@@ -3,7 +3,10 @@
 
 use super::kinetics::{absent, synced};
 use super::server::ServerLevel;
-use crate::platform::{BlockEntityRef, Compound, ServerHost};
+use crate::platform::{
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTypeKey, BlockPart,
+    Compound, Registrar, ServerHost,
+};
 use create_engine::told::Told;
 use std::cell::RefCell;
 
@@ -12,8 +15,30 @@ thread_local! {
     /// update tag, so two levels' blocks at one position share theirs: at worst one is told that a
     /// key it never had is gone.
     static TOLD: RefCell<Told> = RefCell::default();
-    /// Where another block entity came since the level's last tick, of those clients were told of.
+    /// Where another block entity came since the level's last tick, of those clients were sent.
     static REPLACED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The part every block entity type of Create's has: one that comes is told of ([`loaded`]).
+struct Came;
+
+#[crate::platform::sunrise_part]
+impl BlockPart for Came {}
+
+#[crate::platform::sunrise_part]
+impl BlockEntityPart for Came {
+    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
+        if let Some((entity, host)) = super::loaded_entity(&mut event.subject) {
+            loaded(&*host, entity);
+        }
+    }
+}
+
+/// Has the block entities of type `kind` told of as they come.
+pub(super) fn attach(r: &mut dyn Registrar, kind: &BlockEntityTypeKey) {
+    if let Err(e) = r.block_entity_part(kind, Came) {
+        crate::create_log!("[create] the part that tells clients anew was refused: {e:?}");
+    }
 }
 
 /// What the clients of the block entity at `pos` are sent of `keys` in its data `nbt`: those it
@@ -36,8 +61,8 @@ pub(crate) fn update_tag(
     (!tag.is_empty()).then_some(tag)
 }
 
-/// A block entity came (`block_entity_on_load`). Where its clients were told of another, it is sent
-/// to them: a like state put in its place (`/clone`) is no change to the game, which sends nothing.
+/// A block entity came (`block_entity_on_load`). Where clients were sent another, it is sent to
+/// them: a like state put in its place (`/clone`) is no change to the game, which sends nothing.
 pub(crate) fn loaded(host: &dyn ServerHost, entity: BlockEntityRef) {
     let (Some(level), Some(pos)) = (entity.level(host), entity.position(host)) else {
         return;
@@ -54,7 +79,7 @@ pub(crate) fn loaded(host: &dyn ServerHost, entity: BlockEntityRef) {
     }
 }
 
-/// Sends the block entities that came where clients were told of another, with what the tick gave
+/// Sends the block entities that came where clients were sent another, with what the tick gave
 /// them.
 pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
     let here: Vec<_> = REPLACED.with_borrow_mut(|r| {
@@ -84,8 +109,15 @@ pub(super) fn forget() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
-    use crate::platform::Tag;
+    use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+    use crate::platform::calls::BlockEntityOnLoadCall;
+    use crate::platform::{
+        BlockEntityAccess, BlockEntityItemError, BlockEntityScope, BlockEntitySideScope,
+        BlockEntityView, BlockState, DetachedBlockEntityData, ItemStack, JavaString, LevelHost,
+        ResidentBlockEntity, Tag, dispatch_block_entity_on_load, dispatch_block_entity_update_tag,
+    };
     use create_engine::world::{CreateWorld, StateTable};
 
     const AT: [i32; 3] = [20, 64, -3];
@@ -133,5 +165,108 @@ mod tests {
             sent(&["Mixer"]);
             assert_eq!(update_tag(AT, &gone, ["Mixer"].into_iter()), Some(gone));
         });
+    }
+
+    /// The block entity of `TestServer` at `AT`, as the game hands it to `block_entity_on_load`.
+    struct Coming(TestServer, BlockState);
+
+    impl BlockEntityAccess for Coming {
+        fn with_view(&mut self, f: &mut dyn FnMut(BlockEntityView<'_>)) {
+            let at = self.0.level_view().block_entity(AT).unwrap();
+            f(BlockEntityView::new(at, self.1, &mut Bare));
+        }
+
+        fn host(&mut self) -> &mut dyn ServerHost {
+            &mut self.0
+        }
+    }
+
+    /// The data of a block entity with none.
+    struct Bare;
+
+    impl ResidentBlockEntity for Bare {
+        fn id(&self) -> &str {
+            ""
+        }
+        fn data_slots(&self) -> &[i32] {
+            &[]
+        }
+        fn set_data_slot(&mut self, _: u32, _: i32) -> bool {
+            false
+        }
+        fn set_data_slots(&mut self, _: &[i32]) -> bool {
+            false
+        }
+        fn nbt(&self) -> &Compound {
+            static NONE: std::sync::LazyLock<Compound> = std::sync::LazyLock::new(Compound::new);
+            &NONE
+        }
+        fn set_nbt(&mut self, _: JavaString, _: Option<Tag>) -> bool {
+            false
+        }
+        fn item_slots(&self) -> usize {
+            0
+        }
+        fn item_slot(&self, _: u32) -> Option<(&str, u32)> {
+            None
+        }
+        fn copy_item_slot(&self, _: u32) -> Option<ItemStack> {
+            None
+        }
+        fn set_item_slot(
+            &mut self,
+            _: u32,
+            _: Option<ItemStack>,
+        ) -> Result<bool, BlockEntityItemError> {
+            Err(BlockEntityItemError::Unavailable)
+        }
+        fn set_client_update_fields(&mut self, _: Compound) {}
+    }
+
+    #[test]
+    fn a_block_entity_put_over_one_clients_were_sent_is_sent_to_them() {
+        isolated_assembly(
+            "glue::told::tests::a_block_entity_put_over_one_clients_were_sent_is_sent_to_them",
+            || {
+                let (mut server, world) = TestServer::with_create(&[], &[]);
+                let kinds = [
+                    (crate::glue::kinetics::TYPE, "Speeds"),
+                    ("create:creative_crate", "FilterShown"),
+                    ("create:placard", "Item"),
+                    ("create:item_hatch", "Filter"),
+                    ("create:table_cloth", "TableCloth"),
+                    ("create:toolbox", "OpenCount"),
+                    ("create:copycat", "Material"),
+                    ("create:schematicannon", "Aim"),
+                ];
+                resolve_block_entity_types(kinds.map(|(kind, _)| kind), |_| Some(())).unwrap();
+                with_test_world(world, || {
+                    server.place(AT, "minecraft:stone");
+                    let state = server.state("minecraft:stone");
+                    let mut coming = Coming(server, state);
+                    for (kind, key) in kinds {
+                        forget();
+                        let id = block_entity_type_key(kind).unwrap();
+                        coming.0.set_entity_kind(AT, id);
+                        let mut came = || {
+                            let scope = BlockEntityScope::new(&mut coming);
+                            let subject = BlockEntitySideScope::Server(scope);
+                            dispatch_block_entity_on_load(BlockEntityOnLoadCall { id, subject });
+                            REPLACED.with_borrow_mut(std::mem::take)
+                        };
+                        assert_eq!(came(), [], "{kind}: none was sent");
+                        let used = Compound::from([(key.into(), Tag::Int(1))]);
+                        for (nbt, sent) in [(&Compound::new(), None), (&used, Some(&used))] {
+                            forget();
+                            let was = DetachedBlockEntityData::new(kind, nbt);
+                            let mut tag = None;
+                            dispatch_block_entity_update_tag(AT, was.view(), &mut tag);
+                            assert_eq!(tag.as_ref(), sent, "{kind}");
+                            assert_eq!(came(), [(0, AT)], "{kind}: one over it");
+                        }
+                    }
+                });
+            },
+        );
     }
 }

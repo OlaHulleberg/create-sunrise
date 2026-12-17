@@ -76,6 +76,8 @@ pub struct StateInfo {
     pub power: u8,
     /// A cart assembler's `rail_type`.
     pub rail_type: Option<crate::cart::RailType>,
+    /// A mechanical crafter's `pointing`.
+    pub pointing: Option<crate::crafter::Pointing>,
 }
 
 impl StateInfo {
@@ -125,6 +127,7 @@ impl StateInfo {
                 }
                 "backwards" => s.backwards = v == "true",
                 "rail_type" => s.rail_type = crate::cart::RailType::read(v),
+                "pointing" => s.pointing = crate::crafter::Pointing::read(v),
                 "power" => s.power = v.parse().unwrap_or(0),
                 "enabled" => s.enabled = v == "true",
                 "wall" => s.wall = v == "true",
@@ -584,6 +587,7 @@ pub fn is_kinetic(block: Block) -> bool {
         backwards: false,
         power: 0,
         rail_type: None,
+        pointing: None,
     };
     parts(block, &probe, &Settings::default()).is_some()
 }
