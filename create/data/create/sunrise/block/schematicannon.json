@@ -2,7 +2,8 @@
   "template": "minecraft:barrel",
   "properties": {
     "hardness": 3.5,
-    "explosion_resistance": 3.5
+    "explosion_resistance": 3.5,
+    "sounds": "minecraft:dispenser"
   },
   "item": true,
   "shapes": {
