@@ -92,7 +92,7 @@ API, and remove it once the API has it and the port uses it.
   `left_click_block` are never told of it, so a protection mod can't refuse the click either. Create uses:
   `CommonHooks.onLeftClickBlock` and `BlockState.attack` with its fake player
   ([`DeployerHandler.java:250-256`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/deployer/DeployerHandler.java#L250-L256)).
-  Not yet asked upstream.
+  sunrise-org/sunrise#8355
 - **An entity type's custom-data permission** (`EntityType.onlyOpCanSetNbt`): schematics apply vanilla's built-in
   policy to each entity and passenger. Unprivileged printing omits modded entity data until the SDK
   exposes its type's permission. Game-master actions may use registered modded types. sunrise-org/sunrise#6234
