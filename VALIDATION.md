@@ -37,8 +37,8 @@ heard, so the rest goes as the level's turn begins, or at once where the mod its
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1237 tests (7 new) |
-| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1877 tests (15 new) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1240 tests (7 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1889 tests (15 new) |
 | `tools/create-data/` | `test --locked` | Pass, 76 tests |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
 
@@ -92,8 +92,8 @@ review measured 22.8 for 48 ropes before this fix):
 | 48 | 0.14 to 0.15 | 0.15 to 0.16 | 0.21 to 0.33 | 0.22 to 0.24 |
 
 The `/clone` rule was played last, on this branch with main `d0048486` merged, against the branch without the rule: 42
-clones wound up, let down and reloaded in each mode, and the mining, loading, landing and two-pulley checks above again.
-48 ropes of 300 took the same with and without it (medians of 0.16 on the server, 0.39 and 0.37 in single player). So did eight
+clones wound up, let down and reloaded in each mode, and the mining, loading, landing and two-pulley checks above again;
+the clones once more with main `545046fd`. 48 ropes of 300 took the same with and without it (medians of 0.16 on the server, 0.39 and 0.37 in single player). So did eight
 fills of 32768 blocks with no rope near, as far as launches agree: 3.7 to 4.5 without and with it in five launches each on
 the server; 3.7 to 5.8 without and 2.0 to 5.1 with it in three each in single player.
 
