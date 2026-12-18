@@ -78,13 +78,13 @@ like Create's own; that broader behavior is deliberate. The rotation menu is not
 `register_wrench` does not yet act as a wrench on blocks (a gap on `main` too). Both are documented in
 `docs/addon-wrench.md`, and `docs/addon-api.md` links the new page.
 
-Checks on this worktree off `origin/main` `d0048486` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+Checks on this worktree off `origin/main` `459ad3ae` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`):
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1232 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
-| `create/src/engine` | `test --locked` | Pass; 1862 + 1 passed |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1233 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1874 + 1 passed |
 | `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `test --locked` | Pass; 76 passed |
 
