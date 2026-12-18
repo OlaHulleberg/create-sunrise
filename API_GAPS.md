@@ -304,10 +304,12 @@ API, and remove it once the API has it and the port uses it.
   but right. Create uses: vanilla `Level.setBlock`, which runs `updateNeighbourShapes` before it returns, into
   `ChainDriveBlock.updateShape` ([`ChainDriveBlock.java:84`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/kinetics/chainDrive/ChainDriveBlock.java#L84)). sunrise#8350.
 - **Breaking other blocks as one is removed**: the hooks of a removal (`BlockPart::affect_neighbors_after_removal`,
-  `pre_remove_side_effects`, `block_changed`) read the level and can't write it, so the rest of a broken rope goes when the level's turn begins. A function that takes a
-  pulley or a rope away and puts pulley and rope back in the same tick loses the ropes it wrote over themselves: such a
-  write changes nothing, so nobody hears of it. In Create they went at once and are put back by those writes. Create
-  uses: `Level.destroyBlock` from `onRemove` ([`PulleyBlock.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyBlock.java#L52)).
+  `pre_remove_side_effects`, `block_changed`) read the level and can't write it, so the rest of a broken rope goes
+  when the level's turn begins. A function that takes a pulley or a rope away and puts pulley and rope back in the
+  same tick loses the ropes it wrote over themselves: such a write changes nothing, so nobody hears of it. In Create
+  they went at once and are put back by those writes. Create uses: `Level.destroyBlock` from `onRemove`
+  ([`PulleyBlock.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyBlock.java#L52)).
+  sunrise#5286.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
   `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading
