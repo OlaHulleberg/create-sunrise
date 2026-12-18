@@ -318,6 +318,17 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
     });
 }
 
+/// A smart pipe's saved filter as a print gives it: the item, and the fluid it holds here.
+pub(crate) fn printed_pipe(saved: &Compound) -> Compound {
+    let Some(Tag::String(item)) = saved.get(&"Item".into()) else {
+        return Compound::new();
+    };
+    let mut c = Compound::from([("Item".into(), Tag::String(item.clone()))]);
+    let held = super::clicks::emptying(&item.to_string_lossy());
+    put_fluid(&mut c, held.map(|e| e.fluid));
+    c
+}
+
 /// The `read`s of the fields [`save`] writes.
 pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let dim = lv.dim;

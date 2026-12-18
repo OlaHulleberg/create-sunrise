@@ -573,6 +573,15 @@ fn deployer_to_tag(d: &deployer::Deployer) -> Compound {
     c
 }
 
+/// `DeployerBlockEntity.writeSafe` of a saved deployer: its mode alone.
+pub(crate) fn printed_deployer(saved: &Compound) -> Compound {
+    let mode = deployer_of(saved).map(|d| d.mode).unwrap_or_default();
+    deployer_to_tag(&deployer::Deployer {
+        mode,
+        ..Default::default()
+    })
+}
+
 fn deployer_of(c: &Compound) -> Option<deployer::Deployer> {
     let mut c = c.clone();
     if let Some(Tag::IntArray(mut v)) = c.remove(&"Values".into()) {

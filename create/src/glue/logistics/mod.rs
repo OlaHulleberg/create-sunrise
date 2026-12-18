@@ -1503,6 +1503,16 @@ fn save_entities(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut super::entity_
     }
 }
 
+/// `BrassTunnelBlockEntity.writeSafe` of a saved tunnel: its mode (`ScrollValue`) alone.
+pub(crate) fn printed_tunnel(saved: &Compound) -> Compound {
+    let mode = saved.get(&SELECTION_MODE.into());
+    mode.map(|m| (SELECTION_MODE.into(), m.clone()))
+        .into_iter()
+        .collect()
+}
+
+const SELECTION_MODE: &str = "SelectionMode";
+
 /// The `read`s of the fields [`save_entities`] writes.
 fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let dim = lv.dim;
@@ -1567,7 +1577,10 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
                 if let Some(b) = saved {
                     w.read_brass(dim, pos, b);
                 }
+                // Printed data holds no connections: it looks for them (`initialize`).
+                w.dims[dim].brass_initialize.push(pos);
             });
+            tunnel::show_tunnel_filters(lv, pos);
         }
         Block::Chute | Block::SmartChute => {
             if let Some(Tag::Float(bits)) = tag.get(&ITEM_POSITION.into()) {
