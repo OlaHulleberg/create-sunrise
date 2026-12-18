@@ -142,8 +142,8 @@ pub enum RegisterProcessingError {
     /// The block acts as one of Create's ([`acts_as`](super::blocks::acts_as)), whose own
     /// processing (a press's) is the one it has.
     ActsAsCreate { block: String },
-    /// The block is already registered for another addon role (as a Redstone Link participant,
-    /// for instance).
+    /// The block is already registered for another addon role (as a Redstone Link participant
+    /// or a rope or magnet of an addon rope pulley family, for instance).
     ConflictingRole { block: String },
 }
 
@@ -214,7 +214,9 @@ fn register(
             block: block.to_owned(),
         });
     }
-    if crate::glue::redstone::addon_links::is_registered_id(block) {
+    if crate::glue::redstone::addon_links::is_registered_id(block)
+        || crate::glue::contraptions::ropes::is_rope_part(block)
+    {
         return Err(RegisterProcessingError::ConflictingRole {
             block: block.to_owned(),
         });

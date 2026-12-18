@@ -248,6 +248,8 @@ pub fn acts_as_with(
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::redstone::addon_links::has_type(kind)
         || crate::glue::fluids::spouting::is_registered_id(block)
+        || crate::glue::contraptions::ropes::is_rope_part(block)
+        || crate::glue::contraptions::ropes::is_pulley_kind(kind)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -408,7 +410,8 @@ pub fn register_belt_casing(
     .map_err(|crate::glue::logistics::CasingTaken(id)| BeltCasingError::Duplicate { id })
 }
 
-/// Why a family registration ([`register_girder`], [`register_bracket`]) was refused.
+/// Why a family registration ([`register_girder`], [`register_bracket`],
+/// [`register_rope_pulley`]) was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FamilyError {
@@ -418,15 +421,18 @@ pub enum FamilyError {
     /// A block or item id is in a namespace whose blocks Create or the game already decide
     /// (`create:`, `minecraft:`).
     ReservedNamespace { id: String },
-    /// A bracket is registered already, or one call names one block as both a girder and its
-    /// encased shaft.
+    /// A bracket or rope pulley block is registered already, or one call names one block as both
+    /// a girder and its encased shaft.
     Duplicate { id: String },
     /// The block already has another role: it acts as one of Create's blocks
-    /// ([`acts_as`]), is a kinetic part of its own
+    /// ([`acts_as`]), is a kinetic part of its own or a forwarder
     /// ([`register_part`](super::kinetics::register_part)), a belt processing machine
     /// ([`register_belt_processing`](super::processing::register_belt_processing)), an addon
-    /// redstone link or spout target, or a girder family or bracket of another registration; or
-    /// the block entity type is Create's own, a kinetic part's or a redstone link's.
+    /// redstone link or spout target, or a girder family, bracket or rope pulley family of
+    /// another registration; two roles of one rope pulley registration name the same block; or
+    /// the block entity type is Create's own, a kinetic part's, a redstone link's or a rope
+    /// pulley family's (for a girder), or one a block acting as one of Create's already uses
+    /// (for a rope pulley).
     ConflictingRole { id: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -442,7 +448,7 @@ impl std::fmt::Display for FamilyError {
             Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
             Self::ConflictingRole { id } => write!(
                 f,
-                "`{id}` already acts as one of Create's blocks, is a kinetic part, a belt processing machine, an addon redstone link or spout target, a girder family or bracket, or has Create's, a kinetic part's or a redstone link's block entity type"
+                "`{id}` already acts as one of Create's blocks, is a kinetic part, a forwarder, a belt processing machine, an addon redstone link or spout target, or a girder family, bracket or rope pulley family, or its block entity type is Create's, a kinetic part's, a redstone link's, a rope pulley family's (for a girder), or one a block acting as one of Create's already uses (for a rope pulley)"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
         }
@@ -470,6 +476,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::fluids::spouting::is_registered_id(block)
         || crate::glue::decor::is_registered_bracket(block)
+        || crate::glue::contraptions::ropes::is_rope_part(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft
@@ -531,6 +538,7 @@ pub fn register_girder(
         return Err(FamilyError::NoCreate);
     };
     if *shaft == own
+        || crate::glue::contraptions::ropes::is_pulley_kind(shaft)
         || crate::glue::addon_parts::has_type(shaft)
         || crate::glue::redstone::addon_links::has_type(shaft)
     {
@@ -599,4 +607,97 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
             id: bracket.to_owned(),
         }
     })
+}
+
+/// The rope and magnet blocks a rope pulley of another mod hangs instead of Create's
+/// `create:rope` and `create:pulley_magnet` (`ChainPulleyBlockEntity`): ids of that mod's
+/// blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RopeParts {
+    pub rope: &'static str,
+    pub magnet: &'static str,
+}
+
+/// Makes `pulley` (`mymod:chain_pulley`), whose block entity type is `kind`, a rope pulley that
+/// hangs `parts` where Create's hangs its rope and magnet, as a `PulleyBlock` subclass whose
+/// `PulleyBlockEntity` subclass scans and puts back its own pair (Bits n' Bobs'
+/// `ChainPulleyBlockEntity`). Call it at registration, on both sides, after declaring the three
+/// blocks and `kind`; `kind` must list `pulley`.
+///
+/// The pulley acts as Create's `create:rope_pulley` ([`acts_as`]: it turns, takes stress, and
+/// `kind` gets what Create gives its kinetic block entity type) at Create's speed and range. Its
+/// rope is the run of `parts.rope` and `parts.magnet` under it, wet or dry; the first other
+/// block ends it, Create's rope or another pulley's included, and is where the structure starts,
+/// moved or refused by the movement rules as any block. Where it stops it puts back
+/// `parts.magnet` at the end and `parts.rope` above it, waterlogged in water, breaking what is
+/// there as Create's does. A running pulley's save names `pulley`, so the pair it puts back is
+/// its own; where no registration names it any more (its mod is gone), it puts back no rope,
+/// never Create's. While it runs, clients draw `parts`' block models down to the structure.
+///
+/// All three roles are claimed together or not at all. The three blocks are checked when a world
+/// opens: `pulley` must have `axis` of `x` and `z`, as [`acts_as`] checks; `parts.rope` and
+/// `parts.magnet` must be blocks of the game whose `waterlogged` takes `true` and `false`.
+/// A pulley whose pair fails lifts nothing, and the game's log says why.
+///
+/// `kind` may not be Create's kinetic block entity type, a type already used by a block acting
+/// as one of Create's (an [`acts_as`] block, a girder family's encased shaft or another rope
+/// pulley family), a kinetic part's, or an addon Redstone Link's.
+///
+/// ```ignore
+/// let kind = r.block_entity_type("mymod:chain_pulley").blocks(&["mymod:chain_pulley"]).build();
+/// create::api::blocks::register_rope_pulley(r, "mymod:chain_pulley", &kind, RopeParts {
+///     rope: "mymod:chain_rope",
+///     magnet: "mymod:chain_pulley_magnet",
+/// })?;
+/// ```
+pub fn register_rope_pulley(
+    r: &mut dyn Registrar,
+    pulley: &str,
+    kind: &BlockEntityTypeKey,
+    parts: RopeParts,
+) -> Result<(), FamilyError> {
+    use crate::glue::contraptions::ropes::{self, Refusal};
+    for id in [pulley, parts.rope, parts.magnet] {
+        owned(id)?;
+    }
+    let refused = |r: Refusal| match r {
+        Refusal::Duplicate(id) => FamilyError::Duplicate { id },
+        Refusal::Conflict(id) => FamilyError::ConflictingRole { id },
+    };
+    ropes::check(pulley, parts.rope, parts.magnet).map_err(refused)?;
+    // No block of the family may already have another role.
+    for id in [pulley, parts.rope, parts.magnet] {
+        if has_role(id) {
+            return Err(FamilyError::ConflictingRole { id: id.to_owned() });
+        }
+    }
+    let Some(own) = crate::glue::kinetics::kind() else {
+        return Err(FamilyError::NoCreate);
+    };
+    if *kind == own
+        || crate::glue::kinetics::is_kind(Some(*kind))
+        || crate::glue::addon_parts::has_type(kind)
+        || crate::glue::redstone::addon_links::has_type(kind)
+    {
+        return Err(FamilyError::ConflictingRole {
+            id: pulley.to_owned(),
+        });
+    }
+    crate::glue::states::add_alias_with_options(
+        r,
+        pulley,
+        Block::RopePulley,
+        Some(*kind),
+        crate::glue::states::AliasConfig::default(),
+    )
+    .map_err(|e| match e {
+        crate::glue::states::AliasRefusal::NoCreate => FamilyError::NoCreate,
+        crate::glue::states::AliasRefusal::Already(_) => FamilyError::ConflictingRole {
+            id: pulley.to_owned(),
+        },
+    })?;
+    // Checked above, with nothing registered between: the family can't be refused now.
+    ropes::add(pulley, *kind, parts.rope, parts.magnet).map_err(refused)?;
+    crate::glue::kinetics::attach_to_alias(r, kind);
+    Ok(())
 }

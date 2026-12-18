@@ -229,20 +229,22 @@ impl Orientation {
 }
 
 /// `OrientedContraptionEntity.updateOrientation` for a contraption on one cart (not on a
-/// coupling, not stalled): unless its rotation is locked, it turns toward the cart's motion
+/// coupling): one its actors held still last tick (`wasStalled`) keeps the way it faces;
+/// otherwise, unless its rotation is locked, it turns toward the cart's motion
 /// (`deltaMovement`, along the rail it is on), at most `12 × |motion| / max(1, xSize / 6)`
 /// degrees a tick, a half turn going the way the cart moved (`moved`). Whether it is still
 /// turning.
 pub fn orient(
     o: &mut Orientation,
     mode: Mode,
+    was_stalled: bool,
     motion: [f64; 3],
     moved: [f64; 3],
     rail: Option<RailShape>,
     x_size: f64,
 ) -> bool {
     o.prev_yaw = o.yaw;
-    if mode == Mode::RotationLocked {
+    if was_stalled || mode == Mode::RotationLocked {
         return false;
     }
     let mut m = normalize(motion);
@@ -522,6 +524,7 @@ mod tests {
         assert!(orient(
             &mut o,
             Mode::Rotate,
+            false,
             [0.4, 0.0, 0.0],
             [0.4, 0.0, 0.0],
             rail,
@@ -536,6 +539,7 @@ mod tests {
         while orient(
             &mut o,
             Mode::Rotate,
+            false,
             [0.4, 0.0, 0.0],
             [0.4, 0.0, 0.0],
             rail,
@@ -551,6 +555,7 @@ mod tests {
         assert!(!orient(
             &mut locked,
             Mode::RotationLocked,
+            false,
             [0.4, 0.0, 0.0],
             [0.4, 0.0, 0.0],
             rail,
@@ -562,12 +567,25 @@ mod tests {
         assert!(!orient(
             &mut still,
             Mode::Rotate,
+            false,
             [0.0; 3],
             [0.0; 3],
             rail,
             3.0
         ));
         assert_eq!(still.yaw, 90.0);
+        // Held still by its actors last tick, it keeps the way it faces whatever the cart does.
+        let mut held = Orientation::at(90.0);
+        assert!(!orient(
+            &mut held,
+            Mode::Rotate,
+            true,
+            [0.4, 0.0, 0.0],
+            [0.4, 0.0, 0.0],
+            rail,
+            3.0
+        ));
+        assert_eq!((held.yaw, held.prev_yaw), (90.0, 90.0));
     }
 
     #[test]

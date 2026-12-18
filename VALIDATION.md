@@ -81,6 +81,80 @@ after the change, and a resource reload with a large stack in view.
 `check.sh data` passed (SDK check, fmt, clippy for the mod, the engine and the fuzzer, and all tests). The new crafter
 tests fail without the change (whole stacks shown; an unchanged crafter not written again).
 
+## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
+
+Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer
+punched the block it reached, then went on punching that block from wherever the cart had got to; a drill did the same. A
+placard was emptied in passing and the next one was skipped. Now the cart keeps the motion it had and stands while its
+actors stall it, as Create's `MinecartController` does (`setStalledExternally`, `StallData`). Its motion is zeroed and its
+yaw and pitch kept once before its level's entities tick (`level_tick_pre`, as `StallData.tick`), and its own move is
+refused while it is held and its level ticks (`entity_move`). Create holds the cart right before its own tick (`EntityTickEvent.Pre`); here a
+cart that ticks earlier, a mob or a player's movement report can push it after the level's hold and before its tick
+(logged: a furnace cart behind it set its motion to 2.54 in its own tick; a player's movement report, applied after
+`level_tick_pre`, moved it 0.0375 a tick), so its move is refused instead. When the actors are done it goes on
+at that motion, unless a coupling still holds it. Like Create's: the contraption doesn't turn while stalled, furnace carts
+get no fuel from it, a coupled cart waits for its partner, and stalled carts add no motion in the coupling step
+(`canAddMotion`). The saved motion is kept with the cart's rider over a save, not in a picked-up item.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1160 tests (3 new, 3 extended) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1805 tests (2 new, 1 extended) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The two new glue tests fail with the fix taken out (the actors' stall ignored; a coupled partner's stall ignored). The
+third, a level whose carts are all gone holds none still, fails when a level that goes idle keeps its held carts.
+
+Cost: the hold adds no hook to main's; `entity_move` and `level_tick_pre` were already heard. An earlier shape of this
+branch held each cart from `entity_tick_pre`, which costs a dispatch for every entity tick. Dedicated server, a forceloaded
+area with 1,997 full stacks of diamonds and 300 cows (2,365 entities), one spectator parked far away, release builds,
+the world restored before each run, five runs each in mixed order, the server thread's CPU time per tick over 60 s
+(`schedstat`; the machine was shared, so wall time per tick varied by 3 ms between runs of one build):
+
+| Build | Median ms a tick | Runs |
+|---|---|---|
+| main (`5c173449`) | 29.00 | 29.65, 28.91, 29.84, 29.00, 27.87 |
+| this branch | 28.59 | 28.59, 31.27, 28.19, 27.94, 29.94 |
+| the `entity_tick_pre` shape (`a57fc4ab`) | 31.14 | 33.52, 31.14, 29.39, 31.25, 29.66 |
+
+Played in single player (sp) and on a dedicated server with a joined client (srv), main and the fix, a survival player
+at full health with no effects. Stone, iron ore, obsidian and stone beside the track, a diamond pickaxe in a punching
+deployer. Blocks dug of 4, and items in the contraption's chest afterwards:
+
+| Lane | Main sp | Main srv | Fix sp | Fix srv |
+|---|---|---|---|---|
+| Deployer, powered rails | 2, 2 items (obsidian dug from the far end of the track) | 2, 2 | 4, 4 | 4, 4 |
+| Deployer on a furnace cart | 3, 3 (obsidian skipped) | 3, 3 | 4, 4 | 4, 4 |
+| Deployer cart pushed by a furnace cart | 1, 1 | 1, 1 | 4, 4 | 4, 4 |
+| Drill, powered rails | 3, 3 | 3, 3 | 4, 4 | 4, 4 |
+| Deployer holding a diamond, two floor placards with a diamond each | first emptied in passing, broken 100 s later from afar; second kept its diamond | the same | both emptied in order, each dug out while the cart stood (98 s each), then on | the same |
+| Harvester over 24 ripe wheat | 24 harvested and replanted | 24 | 24 | 24 |
+
+With the fix the cart stood at each block for as long as it took (obsidian 60 s) and then went on. Its motion on the first
+tick after a stall was the motion it had when it stopped, less one tick of rail friction (logged: 1.4947 at the stall, 1.4902 after),
+which is Create's rule; no running Create was compared. Speeds over the second before and after each stop: 0.29 to 0.41 and
+0.29 to 0.39 blocks a tick.
+
+| Check | Main | Fix |
+|---|---|---|
+| A survival player walks into a stalled cart for 3 s, from each end | (not stalled) shoved 18 blocks | it doesn't move, sp and srv (with the hold in `level_tick_pre` only, sp: shoved 1 block each way) |
+| Four cows put against a stalled cart, 10 s | - | it doesn't move, sp and srv (`level_tick_pre` only: 0.11 block) |
+| Deployer cart pushed by a furnace cart, after these changes | - | 4 of 4, obsidian held 60 s, sp and srv (`level_tick_pre` only: 2 of 4, pushed past the obsidian) |
+| Stalled on a slope going up, and going down | never stalls | stands where it is, sp and srv. Create's hold zeroes the motion only before the cart's tick, so gravity moves it inside the tick: the `entity_tick_pre` shape slid downhill at about 0.12 block a second; refusing the move keeps it still |
+| Save and reload while stalled on obsidian (sp: quit and open; srv: server restarted) | not stalled | rolls 0.4 block, stalls on the obsidian again, digs it from the start, goes on and stops for the next stone |
+
+Replayed after these changes, sp and srv: deployer, deployer on a furnace cart and drill through stone, iron ore, obsidian
+and stone (4 of 4 each), the harvester (24 of 24),
+the placards (each emptied and dug out while the cart stood, about 98 s each), the push, the slopes, save and reload,
+breaking a held cart (it dies, one minecart item; a new cart on the same track rolls on), and a riding player's minecart
+on powered rails (8.0 blocks a second, as main).
+
+Not done: carts coupled to a contraption cart in game (unit-tested only); a cart stalled on top of an assembler. On a reload the
+port's actors start afresh, while Create saves their progress: a deployer's dig is lost in both (its fake player is not
+saved) and Create would leave that block, while the port digs it again; a drill's dig goes on in Create and restarts here.
+
 ## Mechanical crafters skip recipes for hands only (branch `fix/crafter-manual-only`, #1128), in game on Dev `814d486`
 
 A crafting recipe the grid matches is used only if `RecipeGridHandler.isRecipeAllowed` lets it: not one whose id ends in
@@ -355,6 +429,151 @@ Not done or limited:
 - `./run.sh fuzz check` was not run; only the Rust checks above ran.
 - Timings for neighbouring girder updates in a large mixed lattice were not measured.
 - Bits' connected textures, baked girder model and schematic item requirements were not ported or checked.
+
+## Addon API: rope pulley families (branch `feat/api-rope-pulley`), in game on Dev `814d486`
+
+`create::api::blocks::register_rope_pulley` lets another mod's rope pulley hang and restore its own rope and magnet
+blocks instead of Create's `create:rope` and `create:pulley_magnet`, as Bits n' Bobs' `ChainPulleyBlockEntity`
+subclasses Create's `PulleyBlockEntity`. `api::VERSION` stays `1`; the API uses the existing five-variant
+`FamilyError` (`InvalidId`, `ReservedNamespace`, `Duplicate`, `ConflictingRole`, `NoCreate`).
+
+- **API (`create/src/api/blocks.rs`):** `register_rope_pulley(r, pulley, &kind, RopeParts { rope, magnet })` claims
+  the three ids atomically and makes `pulley` act as `create:rope_pulley` through `acts_as`'s property check at world
+  open, giving `kind` Create's kinetic parts. Refusals: malformed ids, `create:`/`minecraft:` ids, duplicate or
+  conflicting roles across pulley families, `acts_as`, kinetic parts/forwarders, belt processing, addon redstone
+  links, spout targets, girders, brackets and rope parts; `kind` may not be Create's kinetic type, a type already used
+  by a block acting as one of Create's (`acts_as`, a girder family's encased shaft or another rope pulley family), a
+  kinetic part's or an addon redstone link's; `acts_as` and `register_girder` refuse a rope pulley family's type,
+  while two girder families may still share one shaft type as before. `FamilyError` docs/Display updated. Role checks
+  extended symmetrically in `api/kinetics.rs`, `api/processing.rs`, `api/spouting.rs` and
+  `glue/redstone/addon_links.rs`.
+- **Engine (`create/src/engine/src/pulley.rs`):** `rope_length` (the contiguous own rope/magnet scan) and
+  `Pulley.family: Option<String>` (persisted as `rope_family`, never silently Create's).
+- **Glue (`create/src/glue/contraptions/ropes.rs` new; `lifts.rs`, `mod.rs`, `draw.rs`,
+  `glue/redstone/detectors.rs`):** family table, pair resolution and world-open checks (both rope and magnet must
+  exist and declare `waterlogged` true/false; stock keeps wet states optional for minimal fixtures). `assemble`
+  scans only the pulley's own pair; a foreign rope or magnet (Create's or another addon's) ends the scan and is
+  evaluated as the structure anchor under normal movement rules. On stop it restores its own magnet and rope,
+  waterlogged in water, breaking blocks in the column as Create's does, and puts back nothing (never Create's) when
+  the saved family is no longer registered. A running pulley saves its family; clients draw the addon rope and
+  magnet models down to the structure while running and at rest, without Create's stock half-rope/half-magnet
+  partials, and addon pulleys use the 256-block anchor view distance. Threshold switches read a stopped addon
+  pulley's own hanging rope via `hanging_rope`. `found` routes aliased rope pulleys through `create:rope_pulley` via
+  `class_name` so a running addon pulley is immovable and a stopped one movable. Resolved pairs are cached per host
+  object and family until the world closes (running pulleys and threshold switches don't look them up every tick),
+  the missing-family warning checks before allocating, and `draw_resting` skips Create's other blocks before taking
+  the family lock.
+- **Tests and docs:** 2 engine tests (`rope_length`, foreign segment anchor) and glue tests (dry/wet lift and
+  retraction, water restoration, foreign boundary both ways, obstruction/drops, restart mid-lift and missing family,
+  registration/role/kind conflicts including two girder families sharing a shaft type and `acts_as` refusing a rope
+  pulley type, missing `waterlogged` idle, addon pair drawing without stock partials); `docs/addon-api.md` has a
+  "Rope pulleys (`register_rope_pulley`)" section and lists the refused `kind` types.
+
+Compared with Bits n' Bobs `2.3.5` and Create's `PulleyBlockEntity`/`AbstractPulleyRenderer`:
+
+- The pulley uses Create's speed, stress and extension range; its own rope/magnet may be wet or dry, and only its own
+  pair is scanned or restored.
+- Not included: custom pulley speed, arbitrary placement callbacks, wrench conversions between pulley types, or
+  hose-pulley fluid mechanics.
+
+Checks on this worktree off `origin/main` `59f3f1db` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1182 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1818 + 1 passed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
+
+In game on Dev `814d486`, single player creative world `RopeSP`, native image
+`native-814d486-45352f6a110e` built with this worktree's `create/` and a temporary copy of the Bits n' Bobs port
+calling `register_rope_pulley` and declaring `waterlogged` on `chain_pulley_magnet` (the repository port is
+unchanged). The temporary copy also re-qualified the jar's `chain` texture reference to `bits_n_bobs:block/chain`
+for the test only: the pinned base game has `iron_chain` and no `minecraft:block/chain`, so the unmodified jar's
+chain model renders the missing texture (and its quads draw nothing in the block-entity batch while running); the
+repository port still lacks that asset fix and the `waterlogged` declaration. A temporary no-family variant
+(`native-814d486-3ade5c75fc56`) was used only while editing the saved `rope_family` for the missing-family run.
+
+- **Dry lift and retract:** at `[50,130,10]` over a stone floor at `[50,120,10]` (`chain_rope` at 129, magnet at
+  128, stone at 127, creative motor east at `[49,130,10]`): running data had `Lift[0].rope_family:
+  "bits_n_bobs:chain_pulley"`, the world column was air, and the client drew the chain, magnet and stone
+  (`rope-sp-running-day.png`). It stopped at floor: stone at 121, `bits_n_bobs:chain_pulley_magnet` at 122,
+  `bits_n_bobs:chain_rope` at 123..129, `PulleyRest: 8`, no `create:rope` or `create:pulley_magnet`
+  (`rope-sp-rest-day.png`). Reversed (motor west at `[51,130,10]`) it retracted to `PulleyRest: 0`, stone at 129,
+  no rope or magnet.
+- **Threshold switch:** a `create:stockpile_switch[facing=north,target=floor]` on top of the pulley at
+  `[50,131,10]` read `level 103 of -64..130`, state false, powered false (`level=4`) when extended and `level 130`,
+  state true, powered true (`level=5`) when retracted.
+- **Wet lift and retract:** with water sources at 123..126 and floor 120, stopping made the magnet at 122 and
+  `chain_rope` at 123..126 `waterlogged=true`, while 127..129 stayed dry. Retracting restored `minecraft:water`
+  (`level=0` at 122..126, flowing `level=8` at 121), left stone at 129, and removed the rope and magnet.
+- **Foreign boundary:** an addon pulley over its own `chain_rope` at 129 followed by `create:rope` at 128,
+  `create:pulley_magnet` at 127 and stone at 126 refused with `LastException { Key: "unmovableBlock", Block:
+  "create:rope" }` at `[50,128,10]`; nothing moved or converted. A stock `create:rope_pulley` over `chain_rope` at
+  129 and stone at 126 (gap) stopped at `PulleyRest: 2` with `create:rope` at 129, `create:pulley_magnet` at 128,
+  `chain_rope` at 127 and stone at 126: it treated the chain as its anchor, moved it, and never converted it.
+- **Obstruction and drops:** while the addon pulley ran toward floor 120, placing stone at 129, poppy at 128 and
+  bedrock at 127 above the descending contraption made the stop break the stone without a drop, drop a
+  `minecraft:poppy` item, leave bedrock at 127 untouched, and place its own magnet at 122 and chain rope at
+  123..126, 128 and 129.
+- **Restart mid-lift and reload:** saved while running (`Lift` with `rope_family`), reopened: the pulley resumed and
+  landed at floor 120 with its own magnet at 122 and chain rope at 123..129 (`PulleyRest: 8`); retracting after the
+  reload returned to `PulleyRest: 0` and stone at 129. A mid-lift screenshot after reload (`rope-sp-midlift-after-reload.png`)
+  shows the chain still drawn.
+- **Missing family:** after editing the saved `Lift[0].rope_family` to `gone:chain_pulley`, reopening the same world
+  with the normal image made the structure land (stone at 121, floor 120) with no rope or magnet at 122..129 and no
+  `create:rope`/`create:pulley_magnet`, `PulleyRest: 8`.
+- **Client drawing:** the temporary Bits chain and magnet models drew while running and at rest, and from 40 and 80
+  blocks away (`rope-sp-running-far-40.png`, `rope-sp-running-far-80.png`); 80 is beyond the usual anchor view
+  distance, confirming the extended `VIEW_DISTANCE`.
+
+Dedicated server with a joined client (Dev `814d486`, `sunrise-launcher native-build --server-output` with this
+worktree's `create/` and the same temporary Bits n' Bobs copy; offline server `127.0.0.1:25596`, survival, operator
+and whitelist `RopeDS`, world `ropeds`; client native image `native-814d486-45352f6a110e` joined on Xvfb `:78` with
+control socket `/work/.tmp/opencode/rope-ds-client.sock`; server log `rope-ds-final-server.log`, client output
+`rope-ds-final-client.log`):
+
+- **Dry lift and retract:** the rig at `[50,130,10]` over floor 120 landed with its own magnet at 122 and chain rope
+  at 123..129 (`PulleyRest: 8`, `rope-ds-rest.png`), the client drew the chain and magnet while running
+  (`rope-ds-running.png`), and reversing to `[51,130,10]` retracted to `PulleyRest: 0`, stone at 129, no rope or
+  magnet.
+- **Wet lift and retract:** stopping made magnet 122 and chain 123..126 `waterlogged=true` with 127..129 dry;
+  retracting restored water (`level=0` at 122..126, flowing `level=8` at 121), stone at 129, no rope or magnet.
+- **Foreign boundary and obstruction:** the addon pulley over `create:rope` at 128 refused with the same
+  `LastException unmovableBlock` and left the column unchanged; the stock pulley over `chain_rope` at 129 and stone
+  at 126 stopped at `PulleyRest: 2` with Create's rope at 129 and magnet at 128 above the chain at 127. Placing
+  stone, poppy and bedrock at 129/128/127 while running broke the stone without a drop, dropped the poppy
+  (`itemdrop` in the server log), kept bedrock at 127 and placed its own chain and magnet.
+- **Server restart, reconnect and retract after reload:** saved mid-lift, stopped and restarted the server; the
+  client did not auto-reconnect and joined again with `sunrise-ctl connect 127.0.0.1:25596`. The pulley resumed,
+  landed with its own magnet at 122 and chain rope at 123..129 (`PulleyRest: 8`, `rope-ds-after-restart.png`), and
+  retracted after the reload to `PulleyRest: 0`, stone at 129.
+
+After the review fixes, all local gates above were rerun and a short dedicated-server run was done with the addon
+pulley (image `native-814d486-bfbb514a32b0`, exported server rebuilt, fresh world `ropeds` on `127.0.0.1:25597`,
+control socket `/work/.tmp/opencode/rope-ds-client-fix.sock`, logs `rope-ds-fix-final-server.log` and
+`rope-ds-fix-final-client.log`):
+
+- **Lower and raise:** the same rig at `[50,130,10]` over floor 120 landed with its own magnet at 122 and chain rope
+  at 123..129 (`PulleyRest: 8`, `rope-ds-fix-rest.png`), the client drew the chain and magnet while running
+  (`rope-ds-fix-running.png`), and reversing to `[51,130,10]` retracted to `PulleyRest: 0`, stone at 129, no rope
+  or magnet.
+- **Break while extended:** extending again to floor 120 and replacing the pulley block with air left its own
+  magnet at 122, chain rope at 123..129 and stone at 121..122 in place; a stock `create:rope_pulley` at
+  `[55,130,10]` extended the same way and broken left Create's rope, magnet and stone in place identically.
+- **Reload while extended and retract:** saved extended, stopped and restarted the server, reconnected with
+  `sunrise-ctl connect 127.0.0.1:25597`: the client drew the own chain and magnet (`rope-ds-fix-after-reload.png`),
+  the column and `PulleyRest: 8` were intact, and retracting after the reload returned `PulleyRest: 0`, stone at
+  129, no rope or magnet.
+
+Not done or limited:
+
+- `./run.sh fuzz check` was not run; only the Rust checks above ran.
+- A second simultaneous client was not tried; reconnect after a server restart was.
+- The Bits n' Bobs repository port was not edited: its `chain_pulley_magnet.json` still lacks `waterlogged`, its
+  models still reference `block/chain` (missing in the pinned base game), and it does not yet call
+  `register_rope_pulley`. A temporary copy was used for all in-game runs.
 
 ## A held linked controller (branch `fix/held-controller`, #1083), in game on Dev `814d486`
 

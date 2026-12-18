@@ -9,6 +9,15 @@ use std::collections::HashSet;
 /// `kinetics.maxRopeLength`.
 pub const MAX_ROPE_LENGTH: i32 = 384;
 
+/// `PulleyBlockEntity.assemble`'s scan: how many cells under the pulley, from the one right
+/// below it, are its own rope or magnet (`own(i)`, `i` blocks down), up to [`MAX_ROPE_LENGTH`].
+/// The first cell that isn't ends it, another pulley's rope or magnet too: that cell is the
+/// structure's anchor, taken or refused by the movement rules as any other block
+/// (`ChainPulleyBlockEntity.assemble` scans only its own pair, as Create's only Create's).
+pub fn rope_length(own: impl Fn(i32) -> bool) -> i32 {
+    (1..=MAX_ROPE_LENGTH).take_while(|&i| own(i)).count() as i32
+}
+
 /// `PulleyBlockEntity.getExtensionRange`: the rope reaches no lower than the build limit.
 pub fn extension_range(y: i32, min_y: i32) -> i32 {
     MAX_ROPE_LENGTH.min((y - 1) - min_y).max(0)
@@ -87,6 +96,11 @@ pub struct Pulley {
     /// `sequencedOffsetLimit`: how far a sequenced gearshift's turn by distance still lets it
     /// move (none for no limit), saved with it.
     pub limit: Option<f32>,
+    /// Whose rope and magnet it hangs and puts back where it stops: none for Create's own, else
+    /// the id of the other mod's pulley block that registered its pair (a subclass of
+    /// `PulleyBlockEntity` restoring its own, as `ChainPulleyBlockEntity`). Saved with it, so a
+    /// pair whose mod is gone is never put back as Create's rope.
+    pub family: Option<String>,
 }
 
 /// What a tick of a running pulley does.
@@ -115,6 +129,7 @@ impl Pulley {
             waiting: false,
             stalled: false,
             limit: None,
+            family: None,
         }
     }
 
@@ -349,5 +364,52 @@ mod tests {
             }
         };
         assert_eq!(at, 2);
+    }
+
+    #[test]
+    fn its_rope_is_its_own_pair_wet_or_dry_up_to_the_first_other_cell() {
+        // Own rope, wet rope, own magnet under a pulley: three long whatever water they hold.
+        let column = ["rope", "wet_rope", "magnet", "stone"];
+        let own = |i: i32| {
+            matches!(
+                column.get(i as usize - 1),
+                Some(&("rope" | "wet_rope" | "magnet"))
+            )
+        };
+        assert_eq!(rope_length(own), 3);
+        // Another pulley's rope ends it where it hangs, even with own rope below it.
+        let mixed = ["rope", "foreign_rope", "rope", "magnet"];
+        let own = |i: i32| matches!(mixed.get(i as usize - 1), Some(&("rope" | "magnet")));
+        assert_eq!(rope_length(own), 1);
+        // Nothing of its own: no rope; all of it: the longest rope Create allows.
+        assert_eq!(rope_length(|_| false), 0);
+        assert_eq!(rope_length(|_| true), MAX_ROPE_LENGTH);
+    }
+
+    #[test]
+    fn a_foreign_segment_is_its_anchor_taken_or_refused_as_any_block() {
+        // A pulley at y 10, one of its own ropes at y 9, another pulley's magnet at y 8: the
+        // structure starts at y 8 under a rope one long.
+        let initial = rope_length(|i| i == 1);
+        let anchor = [0, 10 - initial - 1, 0];
+        assert_eq!((initial, anchor), (1, [0, 8, 0]));
+        // The movement rules move it (with what holds on to it) ...
+        let movable = |p: [i32; 3]| match p {
+            [0, 8, 0] => stone(5),
+            _ => None,
+        };
+        assert_eq!(gather(anchor, initial, movable), Ok(vec![([0, 0, 0], 5)]));
+        // ... or refuse it, as Create's rope and magnet (`PushReaction.BLOCK`): nothing moves.
+        let fixed = |p: [i32; 3]| match p {
+            [0, 8, 0] => Some(Found {
+                movable: false,
+                ..stone(5).unwrap()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            gather(anchor, initial, fixed),
+            Err(Refused::Unmovable([0, 8, 0]))
+        );
     }
 }

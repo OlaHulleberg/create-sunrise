@@ -281,6 +281,7 @@ impl Hooks for Create {
             return;
         };
         glue::load_entities(&mut lv);
+        glue::trains::hold_stalled(lv.host, lv.dim);
         if !world::running() {
             return;
         }
@@ -675,6 +676,9 @@ impl Hooks for Create {
         context: &dyn crate::platform::LoopContext,
         event: &mut crate::platform::EntityMoveEvent<'_>,
     ) -> Flow {
+        if glue::trains::held_move(context.side(), event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         glue::contraptions::contacts::moved(context.side(), event);
         Flow::Continue
     }
