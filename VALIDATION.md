@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Printed tracks keep their curves (branch `fix/printed-curves`, #1132), in game on Dev `814d486`
+
+A debug log on main (`5c173449`) showed every printed track's data empty: tracks weren't `partly_safe`, so a print
+dropped their `Connections`. A Schematic and Quill file had no `Connections` either, since a primary track's client
+copy has none. Now a track's curves are safe data: saved at the end that draws them, turned and mirrored with the print
+(`TrackBlockEntity.transform`), and copied to the other end as `writeTurns` writes it. Each end reads them as a placed
+track does (`validateConnections`), so whichever end comes first holds the curve once the other is there. The drawing
+end costs `TrackBlock.getRequiredItems`: one track plus `(segments + 1) / 2` for each curve, and twice that in girders
+when it has them. The cannon takes it whole.
+
+Played in single player and on a dedicated server with a joined survival client, main beside this branch. A turn, an
+S-bend and a slope curve were laid by hand (18 track blocks, 22 fake tracks), saved with the Schematic and Quill, uploaded
+at a table and printed by a cannon fed from a chest. No panics.
+
+| Case | Main | This branch |
+|---|---|---|
+| Quill file | No `Connections` | `Connections` at the three drawing ends |
+| Printed as saved, turned 90/180/270, mirrored both ways (with a turn) | 18 tracks taken, no curve, no fake track | 43 taken (18 + 12 + 9 + 4 for 23, 18 and 8 segments), all 3 curves, 22 fake tracks |
+| Turned 180: the S-bend's far end printed first | No curve | That end waits; the curve joins when the drawing end comes |
+| Chest one track short (42) | Finishes, no curve | Pauses on a missing track, 17 of 18 tracks and all 3 curves in |
+| World closed with 10 of 19 placed, opened again | No curve | The first curve kept; the print goes on to all 3 |
+| Train from a station before the printed turn to one after it | Can't leave | Runs over the curve and stops at the far station |
+
+A file saved with the Schematic and Quill before this has no `Connections`: it prints without curves until saved again.
+Not tried: girders under a printed curve (unit test only), a creative print, a file made by Java Create (its
+`Connections` are in Java's format, which the port doesn't read). The build played had debug logs that are now gone.
+
+Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1159 + 4), the engine (1807 + 1), `tools/create-data`
+(76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
+
 ## Riding deployers turn their look with the contraption (branch `fix/riding-deployer-look`, #1129), in game on Dev `814d486`
 
 A debug log on main (`a80b326f`) showed a down-facing deployer's yaw at 0 at every bearing angle, on every cart and through
@@ -527,7 +557,7 @@ the server from the Nether only.
 | Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
 | 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
 
-A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
+A curve laid by a schematic: see "Printed tracks keep their curves" above.
 
 ### A running factory over another one
 
@@ -550,8 +580,6 @@ doesn't name where it came from.
 With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
 have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
 working chain leaves the rest waiting.
-
-A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
 
 Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
 

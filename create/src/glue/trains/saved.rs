@@ -851,33 +851,53 @@ pub fn stations_of(tag: Option<&Tag>) -> Vec<SavedStation> {
 
 /// Curves as saved (`TrackBlockEntity.write`'s `Connections`): ends and numbers.
 pub fn curves_to_nbt(list: &[Saved]) -> Tag {
-    Tag::List(
-        list.iter()
-            .map(|s| {
-                let (i, f) = s.numbers();
-                let mut c = Compound::new();
-                c.insert("ends".into(), Tag::IntArray(i.to_vec()));
-                c.insert(
-                    "curve".into(),
-                    Tag::List(f.iter().map(|v| Tag::Double(v.to_bits())).collect()),
-                );
-                if s.girder {
-                    c.insert("Girder".into(), Tag::Byte(1));
-                }
-                Tag::Compound(c)
-            })
-            .collect(),
-    )
+    Tag::List(list.iter().map(|s| Tag::Compound(curve_tag(s))).collect())
+}
+
+fn curve_tag(s: &Saved) -> Compound {
+    let (i, f) = s.numbers();
+    let mut c = Compound::new();
+    c.insert("ends".into(), Tag::IntArray(i.to_vec()));
+    c.insert(
+        "curve".into(),
+        Tag::List(f.iter().map(|v| Tag::Double(v.to_bits())).collect()),
+    );
+    if s.girder {
+        c.insert("Girder".into(), Tag::Byte(1));
+    }
+    c
 }
 
 /// Curves in `tag` (`curves_to_nbt`'s list).
 pub fn curves_of(tag: Option<&Tag>) -> Vec<Saved> {
+    listed(tag, true)
+}
+
+const PRIMARY: &str = "Primary";
+
+/// The entry for curve `s` that a schematic's print gives the track at its other end: Java's `writeSafe`
+/// writes every curve a track holds (`writeTurns`), this copy with `Primary` false.
+pub fn secondary_to_nbt(s: &Saved) -> Tag {
+    let mut c = curve_tag(&s.secondary());
+    c.insert(PRIMARY.into(), Tag::Byte(0));
+    Tag::Compound(c)
+}
+
+/// The copies in `tag` of curves drawn from another track ([`secondary_to_nbt`]).
+pub fn secondaries_of(tag: Option<&Tag>) -> Vec<Saved> {
+    listed(tag, false)
+}
+
+fn listed(tag: Option<&Tag>, primary: bool) -> Vec<Saved> {
     let Some(Tag::List(list)) = tag else {
         return Vec::new();
     };
     list.iter()
         .filter_map(|t| {
             let Tag::Compound(c) = t else { return None };
+            if matches!(c.get(&PRIMARY.into()), Some(Tag::Byte(0))) == primary {
+                return None;
+            }
             let i: [i32; 6] = ints(c, "ends")?.as_slice().try_into().ok()?;
             let Some(Tag::List(f)) = c.get(&"curve".into()) else {
                 return None;
@@ -1179,6 +1199,21 @@ mod tests {
     use super::super::test_server::{TestServer, isolated_assembly};
     use super::{curves_of, curves_to_nbt, schedule_from_nbt, schedule_to_nbt};
     use super::{trains_from_nbt, trains_to_nbt};
+
+    #[test]
+    fn a_printed_curve_s_copy_at_its_other_end_is_read_as_that_end_s_alone() {
+        use super::{secondaries_of, secondary_to_nbt};
+        use crate::platform::Tag;
+        use create_engine::track_curves::Saved;
+        let s = Saved::from_numbers([1, 2, 3, 9, 2, 8], std::array::from_fn(|i| i as f64));
+        let Tag::List(mut list) = curves_to_nbt(&[s]) else {
+            panic!("a list")
+        };
+        list.push(secondary_to_nbt(&s));
+        let tag = Some(Tag::List(list));
+        assert_eq!(curves_of(tag.as_ref()), vec![s]);
+        assert_eq!(secondaries_of(tag.as_ref()), vec![s.secondary()]);
+    }
     use crate::glue::world::with_test_world;
     use crate::platform::{Compound, Tag};
     use create_engine::graph::NodeAt;

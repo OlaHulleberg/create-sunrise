@@ -307,6 +307,9 @@ pub struct Printer {
     pub data: std::collections::HashMap<[i32; 3], Packed>,
     /// What the printed blocks hold, by where they are placed.
     pub held: std::collections::HashMap<[i32; 3], Held>,
+    /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`:
+    /// a track's curves), by where it is placed.
+    pub required: std::collections::HashMap<[i32; 3], Requirement>,
 }
 
 /// An item the data of a printed block or entity puts in it, which the print takes besides its own.
@@ -452,6 +455,11 @@ pub fn casing_of(nbt: Option<&crate::schematic::Nbt>) -> u8 {
 impl Printer {
     /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
     /// keeps it (`Entry::safe_nbt`).
+    /// What the block at `rel` costs (`getCurrentRequirement`).
+    pub fn requirement<'a>(&'a self, rel: [i32; 3], entry: &'a Entry) -> &'a Requirement {
+        self.required.get(&rel).unwrap_or(&entry.requirement)
+    }
+
     pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
         entry
             .safe_nbt
@@ -479,6 +487,7 @@ impl Printer {
             casings: Default::default(),
             data: Default::default(),
             held: Default::default(),
+            required: Default::default(),
         };
         // The anchor is supplied separately from the parsed template. A box that overflows
         // world coordinates cannot be placed; use the same empty path as a refused file.
@@ -1291,8 +1300,9 @@ impl Cannon {
                 if !self.should_place_at(w, pos, e) {
                     continue;
                 }
-                if matches!(e.requirement, Requirement::Items(_)) {
-                    c.require(&e.requirement);
+                let requirement = l.printer.requirement(rel, e);
+                if matches!(requirement, Requirement::Items(_)) {
+                    c.require(requirement);
                     if let Some(h) = l.printer.held.get(&rel) {
                         c.require(&Requirement::Items(vec![(h.item.clone(), h.count)]));
                     }
@@ -1427,7 +1437,7 @@ impl Cannon {
         } else {
             None
         };
-        let requirement = entity.map_or(&entry.requirement, |e| &e.0);
+        let requirement = entity.map_or_else(|| l.printer.requirement(rel, entry), |e| &e.0);
         if *requirement == Requirement::Invalid
             || (entity.is_none() && !self.should_place_at(w, target, entry))
         {
@@ -2426,6 +2436,36 @@ mod tests {
         c.tick(land_at, &mut f);
         assert_eq!(f.landed_stack, Some(first));
         assert_eq!(f.blocks.get(&[10, 0, 0]), Some(&5));
+    }
+
+    /// `getCurrentRequirement` from the block entity: a track and its curve's tracks, all or none.
+    #[test]
+    fn a_block_whose_data_sets_its_cost_is_paid_whole() {
+        let shoot = |have: u32| {
+            let mut f = fake(1);
+            f.items = HashMap::from([("item5".to_owned(), have)]);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            let cost = Requirement::Items(vec![("item5".to_owned(), 13)]);
+            c.loaded
+                .as_mut()
+                .unwrap()
+                .printer
+                .required
+                .insert([0; 3], cost);
+            c.update_checklist(&mut f);
+            c.configure(2, Configure::Play);
+            c.tick(2, &mut f);
+            (c, f)
+        };
+        let (c, f) = shoot(13);
+        assert_eq!(c.checklist.required["item5"], 13);
+        assert_eq!(f.items["item5"], 0);
+        assert_eq!(c.flying[0].stack, Some(("item5".to_owned(), 13)));
+        let (c, f) = shoot(12);
+        assert_eq!(c.missing.as_deref(), Some("item5"));
+        assert_eq!(f.items["item5"], 12);
+        assert!(c.flying.is_empty());
     }
 
     #[test]
