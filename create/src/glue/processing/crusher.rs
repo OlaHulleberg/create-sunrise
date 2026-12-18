@@ -51,11 +51,12 @@ pub(crate) fn crusher_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// A controller's block entity key its clients hear its grinding from: `S`, its crushing
-/// speed, and `O`, whether it holds an entity or its input (`tickAudio`).
+/// speed, and `O`, whether it holds an entity or its input (`tickAudio`); and `I`, the input it
+/// crushes with no entity in it, which they throw crumbs of (`spawnParticles`).
 pub const HEARD_KEY: &str = "Crush";
 
-/// A controller's told speed bits and whether it is heard.
-type Told = (u32, bool);
+/// A controller's told speed bits, whether it is heard and what it crushes.
+type Told = (u32, bool, Option<String>);
 
 thread_local! {
     /// What each controller's clients were last told, by dimension and controller.
@@ -71,33 +72,36 @@ pub fn clear_heard() {
 /// background sound of `SoundScapes` needs both.
 fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((audible, speed)) = with_world(|w| {
-        w.dims[dim]
-            .crushers
-            .get(&pos)
-            .map(|(c, speed)| (c.audible(), *speed))
+    let Some((audible, speed, input)) = with_world(|w| {
+        w.dims[dim].crushers.get(&pos).map(|(c, speed)| {
+            let input = c
+                .entity
+                .is_none()
+                .then(|| c.slots.first().map(|s| s.0.clone()));
+            (c.audible(), *speed, input.flatten())
+        })
     })
     .flatten() else {
         HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
         return;
     };
-    let value = (speed.to_bits(), audible);
-    if HEARD.with_borrow(|h| h.get(&(dim, pos)).copied()) == Some(value) {
+    let value = (speed.to_bits(), audible, input);
+    if HEARD.with_borrow(|h| h.get(&(dim, pos)) == Some(&value)) {
         return;
     }
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+    if lv.host.block_entity(lv.level, pos).is_none() {
         return;
-    };
-    let data = Compound::from([(
-        HEARD_KEY.into(),
-        Tag::Compound(Compound::from([
-            ("S".into(), Tag::Float(speed.to_bits())),
-            ("O".into(), Tag::Byte(i8::from(audible))),
-        ])),
-    )]);
-    if entity.merge_data(&mut *lv.host, data).is_ok() {
-        HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
     }
+    let mut told = Compound::from([
+        ("S".into(), Tag::Float(speed.to_bits())),
+        ("O".into(), Tag::Byte(i8::from(audible))),
+    ]);
+    if let Some(i) = &value.2 {
+        told.insert("I".into(), Tag::String(i.as_str().into()));
+    }
+    // Not merged, which would leave an old `I` in it.
+    super::basin::set_shown(lv, pos, &[(HEARD_KEY, Some(Tag::Compound(told)))]);
+    HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
 }
 
 /// A removed controller's clients stop hearing it, and who moved into it is forgotten.
@@ -855,6 +859,45 @@ mod tests {
                     );
                     s.release_notices();
                     assert_eq!(s.blocks.get(&C), Some(&s.state(CONTROLLER_VALID)));
+                });
+            },
+        );
+    }
+
+    /// `CrushingWheelControllerBlockEntity.spawnParticles`: its clients are told the input it
+    /// crushes, and none while it holds an entity or nothing.
+    #[test]
+    fn a_controller_tells_its_clients_what_it_crushes() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_controller_tells_its_clients_what_it_crushes",
+            || {
+                let (mut s, mut world) = pair();
+                place_pair(&mut s, &mut world, Some([16.0, -16.0]));
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(C, CONTROLLER_VALID, kind, Compound::new());
+                    let mut told = |slots: Vec<(String, u8)>, entity| {
+                        let c = crusher::Crusher {
+                            slots,
+                            entity,
+                            ..Default::default()
+                        };
+                        with_world(|w| w.dims[0].crushers.insert(C, (c, 16.0)));
+                        tell_heard(&mut s.level(), C);
+                        match &s.entity_data[&C][&HEARD_KEY.into()] {
+                            Tag::Compound(c) => c.get(&"I".into()).cloned(),
+                            _ => None,
+                        }
+                    };
+                    let gravel = || vec![("minecraft:gravel".to_owned(), 3)];
+                    assert_eq!(told(vec![], None), None);
+                    assert_eq!(
+                        told(gravel(), None),
+                        Some(Tag::String("minecraft:gravel".into()))
+                    );
+                    assert_eq!(told(gravel(), Some(7)), None);
+                    assert!(told(gravel(), None).is_some());
+                    assert_eq!(told(vec![], None), None);
                 });
             },
         );

@@ -750,6 +750,26 @@ pub(crate) fn show_held_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     show_changed_filter(lv, pos, &id.flatten().unwrap_or_default());
 }
 
+/// Shows the filter the world holds in the filter slot of the `block` at `pos` (a brass funnel's,
+/// a smart chute's, a deployer's...) once its data is read: data printed from a schematic holds
+/// the filter but not what its clients draw.
+pub(crate) fn show_slot_filter(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    block: create_engine::Block,
+) {
+    if !filter_slot(block) {
+        return;
+    }
+    let dim = lv.dim;
+    let id = with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned())
+        .flatten()
+        .and_then(|f| filters::filter_stack(&*lv.host, &f))
+        .map(|s| items::id_of(&*lv.host, &s))
+        .unwrap_or_default();
+    show_changed_filter(lv, pos, &id);
+}
+
 fn show_changed_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], id: &str) {
     let shown = lv
         .host

@@ -106,14 +106,21 @@ fn beside_ticker(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
 
 /// The lazy tick (rate 10) of every burner drawn, which finds a stock ticker beside it
 /// (`lazyTick`), then `tickAnimation` for each: the head turns to the local player while idle, to
-/// its front while it heats something; it sinks under a basin.
-pub fn tick(host: &dyn ClientHost) {
+/// its front while it heats something; it sinks under a basin. Each burns with its particles
+/// (`spawnParticles`). All of it is the block entity's tick: nothing while the game is paused or
+/// frozen.
+pub fn tick(client: &mut dyn ClientHost) {
+    if !crate::glue::kinetics::client_entities_tick() {
+        return;
+    }
     let positions: Vec<[i32; 3]> = HEADS.with_borrow(|h| h.keys().copied().collect());
     if positions.is_empty() {
         return;
     }
+    let host: &dyn ClientHost = &*client;
     let level = host.level(host.dimension());
     let player = watched(host);
+    let mut burning = Vec::new();
     for pos in positions {
         let info = level
             .and_then(|l| l.block_state(host, pos))
@@ -146,6 +153,10 @@ pub fn tick(host: &dyn ClientHost) {
             let to = if active { 1.0 } else { 0.0 };
             head.sink += ((to - head.sink) * 0.25).clamp(-0.25, 0.25);
         });
+        burning.push((pos, heat));
+    }
+    for (pos, heat) in burning {
+        super::fx::burner(client, pos, heat);
     }
 }
 
@@ -326,5 +337,55 @@ fn shared(
             let _ = draw.terrain_model(flame, options);
             draw.pop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::kinetics::set_client_time;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    /// The client still ticks while the game is paused or frozen; the level's time stands, and
+    /// with it the burner's block entity.
+    #[test]
+    fn a_burner_throws_nothing_while_the_level_stands() {
+        isolated_assembly(
+            "glue::processing::burner_draw::tests::a_burner_throws_nothing_while_the_level_stands",
+            || {
+                const BURNER: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+                let (mut s, world) = TestServer::with_create(&[(BURNER, 0)], &[]);
+                with_test_world(world, || {
+                    let pos = [2, 64, 1];
+                    s.place(pos, BURNER);
+                    let head = Head {
+                        burner: Burner::default(),
+                        angle: 90.0,
+                        last_angle: 90.0,
+                        sink: 0.0,
+                        last_sink: 0.0,
+                    };
+                    HEADS.with_borrow_mut(|h| h.insert(pos, head));
+                    let angle = || HEADS.with_borrow(|h| h[&pos].angle);
+                    // Frozen: its time is the last one's. Paused: it has none.
+                    set_client_time(Some(5));
+                    for time in [Some(5), None] {
+                        for _ in 0..200 {
+                            set_client_time(time);
+                            tick(&mut s);
+                        }
+                        assert!(s.thrown.is_empty(), "{time:?}");
+                        assert_eq!(angle(), 90.0);
+                    }
+                    for t in 6..206 {
+                        set_client_time(Some(t));
+                        tick(&mut s);
+                    }
+                    assert!(!s.thrown.is_empty());
+                    assert_ne!(angle(), 90.0);
+                });
+            },
+        );
     }
 }

@@ -54,6 +54,91 @@ Left:
 | `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1825 tests (2 new, both fail on main) |
 | `tools/create-data`, `tools/create-fuzz/rust` | `cargo +1.99.1 test` | Pass |
 
+## Gauges by clicking the floor, printed filters on show (branch `fix/gauge-quarters-funnel-filter`, #1097), in game on Dev `814d486`
+
+Causes. A gauge used on the floor beside a gauge is placed in that gauge's block, which the game refuses: the port had no
+`FactoryPanelBlock.canBeReplaced`. The API has no hook for it, so the gauge item's own `use_on` now adds the panel, as
+`getStateForPlacement` does. A print merges its data into the block entity, which sends no load notice: brass funnels,
+mechanical rollers and track observers got their filter back, but not `FilterShown`, what clients draw. The filter is
+now shown when the data is read.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1191 tests (2 new), on `836a7c3a` |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1826 tests (1 new), on `836a7c3a` |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The two glue tests fail with the fix taken out (the gauge's use; the funnel's and the roller's filter, each on its own).
+
+Played in single player and on a dedicated server with a joined client, main (`999c2315`) and the fix, the same on both:
+
+| Check | Main | Fix |
+|---|---|---|
+| Survival: a tuned gauge clicked on each quarter of a floor, a wall and a ceiling | 1 panel each, 1 gauge used | 4 panels each, 4 gauges used; the client's count is the server's after each block |
+| Clicking the gauge's side instead | adds one | adds one |
+| Sneaking, a free quarter of the floor | nothing | adds one |
+| An untuned gauge, a free quarter | no panel, "Tune to a stock link before placing" | the same |
+| Adventure mode, a free quarter | no panel; the click goes on to the item's use, which clears its network | the same |
+| Sneaking, an untuned gauge on a bare floor | placed, on a new network; Create refuses it | the same, not changed here |
+| One of four panels mined | - | 3 left, 1 gauge on the ground; a floor click fills the quarter again |
+| A brass funnel (diamond), roller (stone) and track observer (coal) saved to a schematic and printed by a cannon | filter kept, no `FilterShown`; the funnel's slot is drawn empty | `FilterShown` as on the ones set by hand; screenshots of both look alike |
+| A funnel with no filter, printed | none | none |
+
+The schematic was saved, deployed and its cannon started with `/create_debug`. The funnel's filter was set by hand; the
+roller's and the observer's came from a clipboard.
+
+The review played both builds again: a deployer holding a tuned gauge and pressing the floor fills a free quarter too. On
+snow of two or more layers a gauge still takes one panel, as on main (#1156).
+
+Not played: printing with the creative print tool, another mod's block acting as a gauge. Create also prints the filters
+of smart chutes, deployers, saws, basins and other filtered blocks; the port prints none of those four's yet, with or
+without this change (played), nor the others' (read in both sources). That is #1156 too.
+
+## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
+
+Main (`ad5ad301`) spawned no particles for any machine in #860. The rules now live in `create_engine::machine_fx`, ported
+from Create's Java: mixer spill (`renderParticles` at running tick 20), millstone, crushing wheels, saw (while it holds an
+item, and the ten crumbs of a finished cut), press (world, belt and basin), blaze burner smoke and flames and its burst
+when fuel goes in, a flint-lit burner's smoke, crackle and lava embers, or souls from a soul flame (`animateTick`), crafter
+crits and the burst at half time, spout drips and splash, and the belt connector's dust line (green or red, as
+`BeltConnectorHandler`). Clients learn the millstone's and crusher's input from synced keys; presses and spout fills are
+told once over `create:machine_fx` to the players who have the machine's chunk in view (`ChunkRef::visit_watchers`), a
+burner's burst to the player who fuelled it. Data received on a client comes with a read-only host, so a saw cut and a
+crafter hand-over spawn on the next client tick.
+
+First played on a flat room (press, mixer, millstone, crushing wheels, saw, an open kindled burner, a seething burner
+under a basin, spout over a depot, crafter, belt connector held between two shafts), in single player and on a dedicated
+server with a joined survival client, main then branch. Main: no particles on any of them. Branch: all of them, on both.
+
+A review then found faults, fixed and played again in survival, in single player and on a dedicated server with two
+joined clients (the branch with one debug log line added; the first two faults' numbers are from the review's run):
+
+- Burners went on throwing while the game was paused or frozen: 137 flames in 30 s paused. Now nothing in 90 s paused in
+  single player, and no pile on resuming; nothing from any machine, lit burner or vanilla torch under `/tick freeze`.
+- A crafter whose power was cut in the second half of a craft threw 20 crits a second. Now none in 10 s; cut in the
+  first half it goes on throwing them, as Create's does. With power back it finishes the craft from where it stood.
+- A saw stopped midway lost its crumbs for the rest of the cut (found reading, not played before the fix). Now it throws
+  them again once it turns.
+- Crushing wheels that ran out kept their last input in their data (found by a test), which would have gone on throwing
+  crumbs. Now it goes with the input.
+- Press and spout messages went to the whole level. With one player by the machines and one about 1,200 blocks away: 14 and 4
+  in 12 s to the near one, none to the far one; once the far one had come near and walked up, 14 and 4 to both.
+- Flint-lit burners throw embers and soul ones souls, beside their smoke.
+- The belt connector at Particles: Decreased draws its green and red lines.
+
+Cost, from that review: a dedicated server and one joined client, 26 machines placed and 24 at work, main and branch
+alternated three times: client tick work 1.34 ms a game tick on main, 1.71 ms on the branch. No difference seen in the
+uncapped frame time or the server's tick. Other programs were running, so this is rough. Not measured again after the fixes.
+
+Checks: the SDK check, fmt, clippy and all tests (mod, engine, create-data, create-fuzz) pass. The tests for the paused
+burner, the stopped crafter and saw, the crusher's input and who is told of a press, a spout and a burner's fuel were
+each seen to fail with its fix undone.
+
+Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Minimal, the
+basin's own fluid particles and the hose pulley splash (not in #860). An item's crumbs are of the plain item (#1155).
+
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 
 Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer

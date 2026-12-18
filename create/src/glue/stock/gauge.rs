@@ -38,6 +38,7 @@ use super::{
 };
 use crate::glue::interaction::values::may_use_value_box;
 use crate::glue::names::Named as _;
+use crate::platform::HostBlockStates as _;
 use crate::platform::{
     Compound, Hand, InteractionResult, ItemStack, PlayerRef, ServerHost, SoundSource, Tag, Text,
 };
@@ -648,6 +649,56 @@ pub(super) fn placed(
     let dim = lv.dim;
     let net = network.unwrap_or_else(|| super::new_network(lv));
     with(dim, |n| add_panel(n, (pos, slot), net));
+}
+
+/// `FactoryPanelBlock.canBeReplaced` and `getStateForPlacement`: a gauge used on `pos` against
+/// `face` (a floor in a free quarter beside a gauge) adds a panel to the gauge it would be placed
+/// in. A tuned one adds it there and is used, an untuned one is refused (`place`); either way the
+/// placement fails, as the block stays. None when it would be placed in no gauge's free quarter.
+pub(super) fn placed_beside(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    hand: Hand,
+    stack: &ItemStack,
+    pos: [i32; 3],
+    face: [i32; 3],
+    point: [f64; 3],
+) -> Option<InteractionResult> {
+    let dimension = player.dimension(&*host)?.to_string();
+    let mut lv = ServerLevel::new(host, &dimension)?;
+    let dim = lv.dim;
+    let replaceable = lv
+        .block_state(pos)
+        .is_some_and(|s| lv.host.block_states().replaceable(s) == Some(true));
+    let pp = fx::panel_placed_beside(
+        pos,
+        face,
+        point,
+        replaceable,
+        |at| orientation(&lv, at),
+        |at, s| with(dim, |n| n.gauges.contains_key(&(at, s))),
+    )?;
+    let Some(net) = super::tuned(stack) else {
+        deny(&mut lv, pp.0);
+        say(lv.host, player, "create.factory_panel.tune_before_placing");
+        return Some(InteractionResult::Fail);
+    };
+    if !with(dim, |n| add_panel(n, pp, net)) {
+        return Some(InteractionResult::Fail);
+    }
+    say(lv.host, player, "create.logistically_linked.connected");
+    let _ = items::use_one(lv.host, player, hand);
+    // `addPanel`: the place sound of a second panel.
+    let _ = lv.level.play_sound(
+        &mut *lv.host,
+        "minecraft:block.copper.place",
+        pp.0.map(|v| f64::from(v) + 0.5),
+        SoundSource::Blocks,
+        1.0,
+        0.8,
+        None,
+    );
+    Some(InteractionResult::Fail)
 }
 
 /// `FactoryPanelBlock.useItemOn`: a gauge clicked with a gauge outside its panels' value boxes.

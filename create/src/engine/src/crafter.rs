@@ -244,6 +244,12 @@ pub fn count_down_speed(rpm: f32) -> i32 {
     }
 }
 
+/// The crafter's `countDown` a client works out `elapsed` ticks after it was told `told`, as the
+/// client's own `tick` runs it on by `step` ([`count_down_speed`]) each tick; a still one stands.
+pub fn shown_count_down(told: i32, step: i32, elapsed: i64) -> i32 {
+    (i64::from(told) - i64::from(step) * elapsed.max(0)).max(0) as i32
+}
+
 /// `MechanicalCraftingInput.of`: the grid cut to its items, row by row from the top, as the
 /// index in `grid` of the cell in each place.
 pub fn layout<T>(grid: &[((i32, i32), T)]) -> (usize, usize, Vec<Option<usize>>) {
@@ -604,6 +610,13 @@ mod tests {
         let mut lazy = Crafter::default().lazy;
         let fired: Vec<i32> = (1..=42).filter(|_| lazy.tick()).collect();
         assert_eq!(fired, [1, 21, 42]);
+    }
+
+    #[test]
+    fn a_still_crafter_s_shown_countdown_stands() {
+        assert_eq!(shown_count_down(2000, 64, 10), 1360);
+        assert_eq!(shown_count_down(900, 0, 10_000), 900);
+        assert_eq!(shown_count_down(2000, 250, 100), 0);
     }
 
     #[test]
