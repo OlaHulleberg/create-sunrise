@@ -399,8 +399,8 @@ fn client_press_step(p: &press::Press, speed: f32, waiting: bool) -> i32 {
 /// `tick` at the speed its block entity shows.
 pub fn tick(host: &mut dyn ClientHost) {
     TICKS.set(TICKS.get() + 1);
-    super::burner_draw::tick(&*host);
-    mixing_noises(&*host);
+    super::burner_draw::tick(host);
+    mixing_noises(host);
     let running: Vec<([i32; 3], press::Press, bool)> =
         PRESSES.with_borrow(|c| c.iter().map(|(k, v)| (*k, v.0, v.1)).collect());
     for (pos, mut p, waiting) in running {
@@ -456,6 +456,7 @@ impl BlockEntityPart for MachineDraw {
 
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
         told_sounds(event);
+        super::fx::told(event);
     }
 
     fn on_chunk_unloaded(
@@ -466,6 +467,7 @@ impl BlockEntityPart for MachineDraw {
         if let crate::platform::HostSide::Client(_) = host {
             SAW_APPLIED.with_borrow_mut(|m| m.remove(&event.pos));
             MIXING.with_borrow_mut(|m| m.remove(&event.pos));
+            super::fx::forget(event.pos);
         }
     }
 }
@@ -822,7 +824,7 @@ fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
 /// `MechanicalCrafterRenderer.renderSafe`/`renderItems` past `IDLE`: the grid's items on the
 /// crafter's face, sliding on to the crafter it points at while exporting, and while crafting
 /// gathering, shrinking away and the result spinning up in their place. Its `countDown` runs on
-/// from the server's word at the phase's start (`S`, `D`) at the crafter's speed.
+/// from the server's last word (`shown_count_down`).
 fn draw_crafter_grid(
     host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
@@ -837,16 +839,8 @@ fn draw_crafter_grid(
     let Some(Tag::Compound(c)) = nbt.get(&super::crafter::CRAFTER_KEY.into()) else {
         return;
     };
-    let began = match c.get(&"S".into()) {
-        Some(Tag::Long(t)) => *t,
-        _ => draw.game_time(),
-    };
-    let start = match c.get(&"D".into()) {
-        Some(Tag::Int(d)) => *d,
-        _ => 0,
-    };
-    let speed = create_engine::crafter::count_down_speed(kinetics::speeds_of(nbt)[0]) as f32;
-    let count_down = (start as f32 - speed * (draw.game_time() - began).max(0) as f32).max(0.0);
+    let (count_down, speed) = super::crafter::shown_count_down(c, draw.game_time());
+    let (count_down, speed) = (count_down as f32, speed as f32);
     let partial = draw.partial();
     let pointing_v = create_engine::crafter::Pointing::read(pointing)
         .unwrap_or(create_engine::crafter::Pointing::Up);
@@ -1248,6 +1242,7 @@ fn told_sounds(event: &mut BlockEntityDataReceivedEvent<'_>) {
         let host = event.subject.host();
         let wood = wood_item(host, &item);
         play_at(host, pos, create_engine::saw::cut_sound(wood));
+        super::fx::saw_cut(pos, &item);
     }
 }
 
@@ -1267,7 +1262,7 @@ fn mixing_of(nbt: &Compound) -> Option<Mixing> {
 }
 
 /// `MechanicalMixerBlockEntity.tickAudio` of each running mixer.
-fn mixing_noises(host: &dyn ClientHost) {
+fn mixing_noises(host: &mut dyn ClientHost) {
     if !kinetics::client_entities_tick() || MIXING.with_borrow(HashMap::is_empty) {
         return;
     }
@@ -1290,7 +1285,26 @@ fn mixing_noises(host: &dyn ClientHost) {
         let ticks = create_engine::basin::shown_ticks(m.ticks, now - m.at);
         let sounds = create_engine::basin::mixing_sound(ticks, m.speed, now as u64);
         play_at(host, pos, sounds);
+        if ticks == 20 {
+            spill(host, level, pos, m.speed);
+        }
     }
+}
+
+/// `MechanicalMixerBlockEntity.renderParticles` at the bottom of its cycle: crumbs of what the
+/// basin two below holds.
+fn spill(host: &mut dyn ClientHost, level: crate::platform::LevelRef, pos: [i32; 3], speed: f32) {
+    let basin = [pos[0], pos[1] - 2, pos[2]];
+    let Some(data) = host.block_entity(level, basin).and_then(|e| e.data(&*host)) else {
+        return;
+    };
+    let items = basin_items(&data);
+    let fluids: Vec<Fluid> = basin_fluids(&data)
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(f, _)| f)
+        .collect();
+    super::fx::mixer(host, pos, speed, &items, &fluids);
 }
 
 /// Whether `item`'s block has `SoundType.WOOD` (`SawBlockEntity.tickAudio`); anything else,

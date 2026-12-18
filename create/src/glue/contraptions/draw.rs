@@ -3073,7 +3073,7 @@ mod carried_draw_tests {
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
 
-    crate::platform::__mod_api_impl_client_host_areas!(TestServer);
+    crate::platform::__mod_api_impl_client_host_areas!(TestServer, except(effects, menus));
     impl ClientHost for TestServer {}
 
     const DOOR: states::tests::Props = &[

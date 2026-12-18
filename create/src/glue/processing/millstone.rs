@@ -35,6 +35,7 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         .iter()
         .flatten()
         .any(|(i, n)| *n >= stacks::limit(host, i));
+    tell_milling(lv, pos, input.as_deref().filter(|_| !outputs_full));
     let seed = lv.seed_at(pos);
     let done = recipes::with(|r| {
         let done = processing::tick_millstone(
@@ -87,15 +88,37 @@ pub(crate) fn millstone_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// holds an item (`MillstoneBlockEntity.tickAudio`).
 pub const HEARD_KEY: &str = "Mill";
 
+/// A millstone's block entity key its clients throw its crumbs from: the input it mills, while
+/// its outputs have room (`MillstoneBlockEntity.spawnParticles`).
+pub const MILL_KEY: &str = "Milling";
+
+/// What each millstone's clients were last told it mills, by dimension and millstone.
+type Told = std::collections::HashMap<(usize, [i32; 3]), Option<String>>;
+
 thread_local! {
     /// What each millstone's clients were last told, by dimension and millstone.
     static HEARD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The input each millstone's clients were last told it mills.
+    static MILLING: std::cell::RefCell<Told> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Forgets the millstones' told state (the world closed).
 pub fn clear_heard() {
     HEARD.with_borrow_mut(std::collections::HashMap::clear);
+    MILLING.with_borrow_mut(std::collections::HashMap::clear);
+}
+
+/// Tells the millstone at `pos`'s clients what it mills, when that changed.
+fn tell_milling(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: Option<&str>) {
+    let key = (lv.dim, pos);
+    if MILLING.with_borrow(|m| m.get(&key).is_some_and(|told| told.as_deref() == item)) {
+        return;
+    }
+    let value = item.map(|i| Tag::String(i.into()));
+    super::basin::set_shown(lv, pos, &[(MILL_KEY, value)]);
+    MILLING.with_borrow_mut(|m| m.insert(key, item.map(str::to_owned)));
 }
 
 /// Tells the millstone at `pos`'s clients whether its input holds an item, when that changed.
@@ -116,6 +139,7 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3], has_input: bool) {
 /// A removed millstone's clients stop hearing it.
 pub fn heard_gone(dim: usize, pos: [i32; 3]) {
     HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
+    MILLING.with_borrow_mut(|m| m.remove(&(dim, pos)));
 }
 
 /// `MillstoneBlockEntity.canProcess`: a milling recipe takes `item`.
