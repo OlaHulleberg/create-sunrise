@@ -451,11 +451,20 @@ pub fn saw_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let dim = lv.dim;
-    // Its clients run its time on at its speed, so they are told again when that changes.
+    // Its clients run its time on at its speed, so they are told again when that changes; an
+    // empty one has nothing to tell.
     let told = SAW_SPEED.with_borrow(|m| m.get(&(dim, pos)).copied());
+    let holds = || {
+        with_world(|w| {
+            w.dims[dim]
+                .saws
+                .get(&pos)
+                .is_some_and(|s| !s.slots.is_empty())
+        })
+    };
     if step != Step::Wait {
         with_world(|w| w.mark_unsaved(dim, pos));
-    } else if told == Some(lv.speed(pos)) {
+    } else if told == Some(lv.speed(pos)) || (told.is_none() && holds() != Some(true)) {
         return;
     }
     show_saw(lv, pos);
