@@ -9,6 +9,125 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
+
+Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall
+speed. Create gives them the carriage's (`entityMotion.y = contraptionMotion.y` in `ContraptionCollider`), so there they fall with it.
+At the top of a slope the end of the carriage behind, still level, moves the rider along the train first. Without that fall they
+were then too high over their own, sloping deck to be found on it, and were stepped up onto the other carriage and thrown.
+Also, the speed a carriage gave them lacked what another had moved them in the same tick, which could send them up. Both
+follow Create now. Moving a rider only by what another carriage left to do (#1050) stays, and is the port's own.
+
+Two more rules since the review:
+- The carriage's fall never replaces a rise, so a rider beside a block can jump, as in Create, where only a push against the motion does.
+- Going down, the carriage that touched the rider last is met after the others. Where the slope levels out, the next one's end otherwise
+  takes over who stands at the rear end. Create visits contraptions in no set order (a `HashMap`), so this is the port's own choice.
+
+Survival, 20 health, no effects; four carriages, the whole track with its slopes and its bends on the flat, this build and main
+at the same time. "Server" is a dedicated one with a joined client. Blocks along the train from start to end of a ride spent standing
+(+ is to the carriage's rear end, 0 is under 0.06), one number a ride. Other games ran on the machine, so some rides had a stuttering client.
+
+| Going down, standing at | Main: single player | Server | Now: single player | Server |
+|---|---|---|---|---|
+| Carriage 2, -1.2 | -2.8, -2.8 | -2.8, -3.0 | +2.5, +2.6 | +2.8, +2.5 |
+| Carriage 2, -1 | -2.6, -2.6 | -2.9, -2.6 | +2.1, -1.3 | +2.3, +2.5 |
+| Carriage 2, -0.6 | -6.8, -2.5 | -2.5, -2.5 | +1.7, +2.1 | +1.9, +1.9 |
+| Carriage 2, -0.4 | -6.5, -2.7 | -4.2, -3.3 | +1.8, +1.6 | +1.6, -2.9 |
+| Carriage 2, 0.3 | -6.2, -0.8 | -0.8, -3.3 | +0.9, +1.0 | +1.0, +0.9 |
+| Carriage 2, 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 6.3 | -0.9, -1.0 | -1.6, -1.6 | 0, 0 | 0, 0 |
+| Carriage 2, 6.4 | -1.6, -1.6 | -2.1, -14.7 | 0, 0 | 0, -2.6 |
+| Carriage 3, -1 | -3.3, -3.5 | -2.2, -3.0 | +1.7, +0.8 | +1.3, +1.3 |
+| Carriage 3, 0.3 | 0, 0 | 0, -5.5 | -0.3, -0.5 | 0, -0.5 |
+| Carriage 3, 6.1 | -1.6, -2.1 | -0.6, -3.2 | 0, 0 | 0, 0 |
+| Carriage 3, 6.4 | -1.2, -1.2 | -1.1, -1.1 | 0, 0 | 0, 0 |
+| Carriage 3, 6.5 | -1.9, -1.9 | -1.9, -1.1 | 0, 0 | +3.9, +3.6 |
+| Carriage 3, 6.6 | -2.2, -2.2 | -2.2, -2.2 | +3.9, +3.8 | +2.9, +2.7 |
+| Carriage 3, 6.8 | -1.2, -1.1 | -1.9, -1.4 | +3.6, +3.4 | +3.8, +3.4 |
+| Carriage 3, 7 | -1.5, -1.8 | -1.8, -2.1 | +2.3, +3.5 | +3.0, +3.2 |
+| Carriage 3, 7.2 | -1.6, -1.6 | -2.3, -2.5 | +3.0, +3.3 | +3.0, +2.1 |
+
+Of those 68 rides a build, 61 ended over half a block back on main and 3 now; 29 were in the air for over 0.1 s on main and none now.
+Nobody fell off or was hurt.
+
+| Going up, standing at | Main: single player | Server | Now: single player | Server |
+|---|---|---|---|---|
+| Carriage 2, -1 (10 rides each) | +2.3 to +2.4 | +2.1 to +2.8 | +2.3 to +2.4 | +1.9 to +2.4; +15.2 |
+| Carriage 2, -0.6 (10 rides each) | -2.1 to +2.0; +10.9, +5.8 | -2.5 to +2.1; +5.8 | -3.1 to +0.7 | -3.0 to +0.2; +9.1, +3.7 |
+| Carriage 2, 0.3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 6.3 | 0, 0 | 0, 0 | -0.7, -0.6 | -0.7, -0.7 |
+| Carriage 3, -1 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 3, 0.3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 3, 6.5 | -0.3, -0.3 | -0.3, off | -0.8, -0.8 | -0.8, off |
+
+- **The long drifts going up** are main's as well. At carriage 2's very edge the carriage behind tosses the rider, and where they come down
+  depends on the tick. With logging, two rides at -0.6 on a server, one by main's rules and one by the first version of this branch,
+  went the same way to 0.01 for 14 ticks, to +5.8. Main's farthest, with logging, was +20.6 in three tosses, the second as the client's
+  clock jumped; this branch's is +15.2. At -0.6 the rider now mostly stays on the end of the carriage behind (-3), where main often tossed
+  them forward.
+- **"Off"**: one ride at carriage 3's rear end, on both builds at the same moment, with the machine overloaded.
+- **Jumping** at a block on the slope, with logging, 6 rides each: by the first version of this branch nobody got off the deck; now and on
+  main all did. Some then walked off the side, as the script held forward too long: 2 of those 6 now and none on main, and without
+  logging 2 of 4 on each.
+- **A ladder** in the middle of a carriage going down, 3 rides in single player and 3 on a server: now all climb it and stay on, one with 3
+  damage. On main all six fell off: their carriage loses them for a tick in front of it, so they fall behind and walk past. With logging the
+  first version climbed it as well, so only the unit test shows the ladder jump it lost.
+- **Walking to and fro** the whole way, always in the world's x, so over the side in some bends: going up 23 of 52 walkers were lost now and
+  11 on main, going down 18 and 13. Nearly all stepped over the side on level track, where the rules are the same for who stands on one
+  carriage only. With the same keys at the same ticks in the replay, from the middle of carriage 2, it is 499 and 492 of 816 going up and 295
+  each going down. So there it is when the keys came, but see "Left".
+- A few steps on the slope, a **jump** on it, stepping off and on at a station, 0.6 to 1.4 s after it sets off and as it arrives: as on main.
+  Who jumps at full speed is left behind on both.
+- **Two players** on a server, 7 rides a build: nobody fell off now; on main one fell off and died going up. One player lost 2 health on each build.
+- **Server warnings**: "moved too quickly" once on each build, "moved wrongly" once now. Nobody was kicked.
+- **Rope pulley** (32 and 128 rpm), **elevator** and **piston** (32 rpm) going down, standing, walking and jumping, in single player and
+  on a server, with items, and pigs on the first two: as on main, also the 3 damage for jumping on the fast pulley.
+
+The review of the first version played it down at carriage 2 (0.3, -1.2, -1.0, -0.6, -0.4, 3, 6.3 and 6.4) and carriage 3 (0.3, -1.0, 6.1 to
+7.2), walks and jumps, the station with two clients, and the lifts in single player only. It found the lost jump, carriage 2's rear end moving
+(+2.0 to +3.4, left out of the table here) and drifts of +6.7 and +15.7 going up, where this file said at most 2.4.
+
+Replay through the engine, starts 0.05 apart:
+
+| | Main | First version | Now |
+|---|---|---|---|
+| 120 rides down at the rear ends: stay where they stood | 37 | 47 | 79 |
+| In the air over 2 ticks | 75 | 13 | 11 |
+| Lost from the train | 0 | 2 | 0 |
+| 152 rides down at the front ends and edges: lost | 1 | 2 | 2 |
+| 960 rides down at the rear ends (starts 0.00625 apart): lost | 0 | 17 | 1 |
+| 1216 rides down at the front ends and edges, the same: lost | 24 | 20 | 20 |
+
+Left:
+- **Riders can still be lost** when the client's clock jumps several ticks at once. Going down at the ends, with clocks recorded at 20, 25 and
+  40 fps and with hitches, 433 of 73,656 replayed rides were lost, 371 on main; main also threw 69% of them into the air, this 11%. Going up
+  at carriage 2's rear end it was 83 of 16,632, none on main. In 128 such rides a build in game nobody was lost. (An earlier replay, with a
+  clock that stands still for 2 to 9 ticks, lost 110 of 7040, main 21; no logged ride had such a clock.)
+- **Who walks near carriage 2's rear end going up** is lost more often: 616 of 816 replayed walks, 569 on main. The new rule for what another
+  carriage already moved does it. Keeping main's rule except while sinking saves about half of the difference over all walks, but loses
+  more who stand at the ends going down (470 of 4650, now 441, main 444), so it was left out.
+- At a crest the next carriage's end still pushes who stands at the very end one to three blocks along, as `collideEntities` pushes by its
+  source. Create itself was not run.
+- Who stands past 6.5 at carriage 3's rear end, over its last block, still comes onto the next carriage's end, without a jump.
+- Going up at the rear ends a rider moves up to 1.0 along (0.3 on main), and at 6.4 to 6.5 on carriage 2 also 0.9 to 1.8 to the side (0.35 at
+  most on main). In 10 rides up from up to 1.2 off the middle nobody was pushed off.
+- The server, and so other players, see a rider going down about 0.35 blocks low in the deck (mostly 0.02 on main), at worst 0.9
+  (0.7 on main).
+- Not played: two players pushing each other, a vehicle the player sits in, gantries and bearings, Create itself.
+
+The second review played it with 100 ms of delay each way on a server, 4 rides at each of 6 spots, down and up, and main beside it: nobody fell
+off; going down 13 of 24 ended over half a block back on main, none now. Jumping onto a block worked in 6 of 6 rides on both, and 5 of 5
+stayed on a ladder going down, where on main all 5 fell off and died. At the very side of carriage 2's rear end (1.2) 1 of 2 fell off and
+died going down, on main 2 of 2.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, SDK check | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1229 tests |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1857 tests (5 new; the jump, the ladder and the rear end fail without their rule) |
+| `tools/create-data`, `tools/create-fuzz/rust` | `cargo +1.99.1 test` | Pass |
+
 ## Blocks that cost the cannon other items than their own (branch `fix/print-belt-funnels`, #1169), in game on Dev `814d486`
 
 Cause. Of the blocks whose `getRequiredItems` asks for other items than the block's own, the cannon knew only the bogeys
