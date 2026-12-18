@@ -56,15 +56,16 @@ The last change sends the track further ahead (110 ticks, before 45) and tells w
 
 - 24 rides with stalls of 1.6 s every 4 s, one of 3 s and one of 5 s on the curve and the first slope, and one of 3 s before the station: 0 off, 4 hurt, lowest 11.
 - A train that waited at a red signal, seen again by a player who had been away, the signal green: before, it braked there and jumped
-  (steps of 1.10 to 1.76 blocks at 1.40). Now its steps are 1.40.
+  (steps of 1.10 to 1.76 blocks at 1.40). Now they are 1.32 to 1.40.
 - One ride each, main against now: stopping at a red signal in a stall of 3 s, off and on. The train given a new schedule at its station in a stall of 6 s,
   off and on. Taken apart there in the stall, off and on its blocks.
 - **Still lost, as on main:** a stall of 5 s that begins before the train is near enough to a red signal to brake for it (as in Create, the server looks no
   further), and the track taken from under a train at speed. Both stop the train over 32 blocks from where the client has it.
 
 Without stalls nobody was off on either: 16 rides, 8 with 100 ms each way and 8 in single player; 16 and 4 more on the last build.
-A train runs as evenly as on main: in 9,680 ticks without a stall the way was not used once, and an engine test holds the two equal. How much a carriage's step changes
-from tick to tick depends on the lead a client's clock starts with: 0.001 to 0.019 blocks in a ride's median, 0.001 to 0.017 on main; 99th percentile 0.10 to 0.14, and 0.11 to 0.17.
+A train runs as evenly as on main `a946bd43`, played in turn with the last build, 24 short sessions at load 0.8 to 2.5. A bogey's step changes from tick to tick by, in the
+mean, 0.0144 blocks going up and 0.0197 down, 0.0143 and 0.0196 on main; with 100 ms each way 0.0143 and 0.0197, 0.0142 and 0.0202 on main. The worst change is 0.34, 0.39 on main.
+The median goes by the lead a client's clock starts with, on both. In 9,680 ticks without a stall the way was not used once.
 Server to client in a ride: 3,238 KB on the way up and 3,041 down, 3,247 and 3,106 on main. In the engine the ways add 0.9 to 1.4 % to what a train's motions take.
 
 Not run: a real network, an old client with a new server, a train that turns round in a stall, the tables again on the last build.
