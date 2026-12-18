@@ -126,6 +126,7 @@ pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
 pub(crate) mod recorded;
 pub(crate) mod ropes;
+mod seated_view;
 pub mod seats;
 pub(crate) mod superglue;
 
@@ -496,11 +497,32 @@ impl Subsystem for Contraptions {
     fn client_tick(&self, host: &mut dyn crate::platform::ClientHost) {
         superglue::client_tick(host);
         chassis::client_tick(host);
+        seated_view::tick(host);
+    }
+
+    fn render_frame(&self, host: &mut dyn crate::platform::ClientHost, partial: f32) {
+        seated_view::frame(host, partial);
+    }
+
+    fn camera_distance(&self, event: &mut crate::platform::CameraDistanceEvent<'_>) {
+        seated_view::camera_distance(event);
+    }
+
+    fn register_client_commands(
+        &self,
+        commands: &mut Vec<crate::platform::ClientCommandRegistration>,
+    ) {
+        seated_view::client_commands(commands);
+    }
+
+    fn client_logging_out(&self) {
+        seated_view::logged_out();
     }
 
     fn client_reset(&self) {
         superglue::client_reset();
         chassis::client_reset();
+        seated_view::client_reset();
     }
 
     fn submit_custom_geometry(

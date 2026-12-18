@@ -34,7 +34,7 @@ use crate::platform::{
     Holder, Registrar, Tag,
 };
 use create_engine::math::{Mat4, Vec3};
-use create_engine::mounted::{self, Orientation, StorageSync};
+use create_engine::mounted::{self, ClientTurn, Orientation, StorageSync};
 use create_engine::trains::{LocalRange, Slice, block_coord};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -153,6 +153,13 @@ fn pose_to_nbt(pose: &Option<CartPose>) -> Result<Option<Compound>, AttachmentEr
 }
 
 impl CartPose {
+    /// This pose, turned as in this client tick.
+    fn turned(self, s: &mut Shared, rider: u32) -> CartPose {
+        let first = ClientTurn::at(self.yaw[1], self.pitch[1]);
+        let ClientTurn { yaw, pitch } = *s.turns.entry(rider).or_insert(first);
+        CartPose { yaw, pitch, ..self }
+    }
+
     fn encode(&self) -> Compound {
         let floats = self
             .offset
@@ -473,12 +480,15 @@ struct Shared {
     entries: BTreeMap<u32, Entry>,
     /// Stand-ins whose blocks changed or came, for the next tick to record.
     queued: BTreeMap<u32, Arc<Shown>>,
+    /// How each cart's structure is turned in this client tick, by its rider.
+    turns: BTreeMap<u32, ClientTurn>,
 }
 
 static SHARED: Mutex<Shared> = Mutex::new(Shared {
     tick: 0,
     entries: BTreeMap::new(),
     queued: BTreeMap::new(),
+    turns: BTreeMap::new(),
 });
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -506,6 +516,41 @@ struct Parsed {
 
 thread_local! {
     static PARSED: RefCell<HashMap<u32, Parsed>> = RefCell::new(HashMap::new());
+}
+
+/// How the structure on the cart's rider `rider` is turned, as its riders' view follows it.
+pub(crate) fn cart_facing(
+    host: &mut dyn ClientHost,
+    rider: u32,
+    partial: f32,
+) -> Option<create_engine::seated_view::Facing> {
+    let pose = cart_pose(host, rider)?.turned(&mut shared(), rider);
+    Some(create_engine::seated_view::Facing::cart(
+        pose.yaw,
+        pose.pitch,
+        pose.initial,
+        partial,
+    ))
+}
+
+fn cart_pose(host: &mut dyn ClientHost, rider: u32) -> Option<CartPose> {
+    issued_pose()?
+        .get_existing(host, Holder::Entity(rider), |p| p.copied().flatten())
+        .ok()
+        .flatten()
+}
+
+/// Each client tick, before anything reads them: the carts' turns go on to what was last heard.
+fn turn_carts(host: &mut dyn ClientHost) {
+    let riders: Vec<u32> = shared().turns.keys().copied().collect();
+    for rider in riders {
+        let pose = cart_pose(host, rider);
+        let mut s = shared();
+        match (pose, s.turns.get_mut(&rider)) {
+            (Some(pose), Some(turn)) => turn.tick(pose.yaw[1], pose.pitch[1]),
+            _ => _ = s.turns.remove(&rider),
+        }
+    }
 }
 
 /// The carts' structures this client drew in the last tick, for a click's ray
@@ -542,12 +587,15 @@ pub fn reset() {
     let mut s = shared();
     s.entries.clear();
     s.queued.clear();
+    s.turns.clear();
     PARSED.with_borrow_mut(HashMap::clear);
 }
 
 /// Each client tick: stand-ins that came or changed have their blocks taken up, and what
 /// moves is recorded again (`renderBlockEntities`, `ActorVisual`s).
-pub fn client_tick(host: &dyn ClientHost) {
+pub fn client_tick(host: &mut dyn ClientHost) {
+    turn_carts(host);
+    let host = &*host;
     let (queued, stale) = {
         let mut s = shared();
         s.tick += 1;
@@ -898,6 +946,7 @@ impl EntityRenderer for Renderer {
             }
         };
         let mut s = shared();
+        let stood = stood.map(|(pivot, pose)| (pivot, pose.turned(&mut s, entity.id)));
         let tick = s.tick;
         let entry = s.entries.entry(entity.id).or_insert(Entry {
             rev: None,

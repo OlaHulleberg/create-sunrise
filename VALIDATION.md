@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
+
+Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.
+Sitting on a carriage, a turning bearing or a cart's structure, the player's own look turns with it; a carriage also tips it on
+slopes: up and down looking along the train, the other way round looking back, not at all looking aside. Only a seat on a carriage
+moves the third-person camera, to 3 times as far. Who stands at the controls gets neither, as in Create. `rotateWhenSeated` and
+`mountedZoomMultiplier` are constants at Create's defaults, like the mod's other client settings.
+
+Played in single player and on a dedicated server with a joined client, main's build and this one, with the look, the structure's
+turn and the camera's distance logged each frame (logs not in the change) and the pictures opened:
+
+| Seated | Main | Now |
+|---|---|---|
+| First person, a 90° bend and a 32° slope | The look stays, so it ends 90° off the train | Off the train by 0.0° from start to end; tips 32° |
+| From behind, the bend the other way | The same; the camera 4 blocks off | Turns along; 12 blocks off |
+| From the front | The same; 4 blocks | Turns along; 12 blocks |
+| Looking 90° aside | Stays | Turns along, does not tip |
+| Moving the mouse on the way | Turns by the mouse | By the mouse and the bend; 20 moves at a standstill turn 45°, as on main |
+| Portal and back (both straight) | 4 blocks | The look stays through it; the camera comes in by up to 1.4 blocks while the player changes seats |
+| A bearing at 16 rpm | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| A cart's structure on a ring of rails with a hump | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| Standing up and sitting down again | 4 blocks | Back to 4 and out to 12; the look does not jump |
+| Leaving and joining again | 4 blocks | Single player: still seated, the look stays and the camera moves out again. Server: stood up, as on main; sits down again |
+| Driving, standing | 4 blocks | 4 blocks |
+
+The command, typed on the server and run in single player: 5 gives 20 blocks, `reset` 4, 0.5 is refused with vanilla's message, and 1000
+stops at 1024, the farthest the API takes. `/create debuginfo` still reaches the server.
+
+Two faults found on the way, both fixed here:
+- Out of first person a click on a structure was aimed from the camera, not the eyes, so nobody could sit down on a train in
+  either third-person view. On main both failed; now both work.
+- A cart's turn came from the server between two frames of one tick, so on a bend the turn the view followed went 18° on
+  and 6° back, over and over; the drawing read the same one. A client tick now takes it up once, for both: no frame went back.
+
+Different from Create:
+- Create turns the player by a bearing's or cart's whole turn each tick and lets the game ease it. The API's `set_local_rotation`
+  moves the last tick's look too, so the turn is taken between the ticks.
+- `/create u` and `/c`, Create's short forms, are not there, as for the mod's other commands.
+
+As in Create, the look jumps by the turn when a structure on two coupled carts goes onto a slope (`getRotationState` has its turn in
+`secondYRotation` there). Only the unit test covers that; it was not played. Also not played: a bend or slope in a portal, clocks and
+other contraptions that hold no turn about up, and the cart's turn on a server with a poor connection. The bearing is drawn by the
+level's clock, which the server set back by half a tick every 60 ticks in single player; the view goes back 2.4° with it.
+
+Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,231 and 1,874), `create-data`'s tests and
+`create-fuzz`'s Rust checks all pass. Each rule was broken once in turn (12), and a test failed each time. The train rides were played before
+the cart's fix, which does not touch them. Main was played on the server only on the bends, through the portal, on the bearing and the
+cart and leaving and joining; the click in all three views was compared in single player.
+
 ## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
 
 Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall
