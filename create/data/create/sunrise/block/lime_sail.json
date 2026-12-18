@@ -6,7 +6,7 @@
     "sounds": "minecraft:scaffolding",
     "occludes": false
   },
-  "item": false,
+  "item": true,
   "shapes": {
     "properties": [
       "facing"
@@ -89,5 +89,8 @@
   },
   "default_state": {
     "facing": "north"
+  },
+  "components": {
+    "!minecraft:cooking_fuel": {}
   }
 }
