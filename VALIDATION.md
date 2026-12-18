@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A clipboard taken down is given once (branch `fix/clipboard-dupe`, #1182), in game on Dev `814d486`
+
+Cause, from a debug log in single player and on a server (not in the change): the block went while its clipboard was still in the
+mod's store. The change of the block took it out as something to drop, and the player was given a copy. Now it leaves the store first
+and the block is destroyed without drops, with its particles and sound, as `ClipboardBlock.breakAndCollect` does.
+
+Single player and a dedicated server with a joined client; clipboards carried and on the ground afterwards, a named and written one:
+
+| | Main | Now |
+|---|---|---|
+| Left click, empty hand or a stick in hand, survival and creative | 2 | 1, in the hand or the inventory |
+| Left click, full inventory, survival | 2 on the ground | 1 on the ground |
+| Left click, full inventory, creative | 1 on the ground, the given one lost | 1 on the ground |
+| Sneaking right click, empty hand, survival and creative | 2 | 1, in the hand |
+| Sneaking right click, something in hand | Stays, as in Create | Stays |
+| In water, both clicks (survival) | 2, the water source gone | 1, the source stays |
+| Two players clicking at once, 10 times (server only) | 2 each time | 1 each time |
+| Its support gone, a piston, TNT | 1 on the ground | The same |
+| Water beside it | Stays | Stays |
+
+A blank clipboard placed by a command was 1 before and after.
+
+The other blocks the mod takes away and hands over were read, and most were played too: toolbox, placard, worn backtank, and under a sneaking
+wrench the backtank, copycat, shaft and pipe with brackets, gauge, chain conveyor, depot, basin, chute, crafter, millstone, vault,
+cart assembler, deployer, table cloth, postbox, belt and others. None gives twice. A toolbox and a placard's item were lost
+in creative with a full inventory, as the game's give deletes what does not fit there; both now lie at the player.
+
+A deployer, before and after: using, or punching with an empty hand, it leaves the clipboard; punching with a stick or a pickaxe it breaks it
+and one drops on the ground.
+
+Not changed, and different from Create:
+- A left click in creative still gives the clipboard, toolbox or placard's item. In Create it only breaks the block.
+- A sneaking wrench drops a clipboard where it was, in creative too. Create puts it in the inventory, and gives none in creative.
+- A deployer that breaks a clipboard drops it on the ground. Create puts it in the deployer.
+- A sneaking wrench on a belt's end gives the connector but not the shaft; by hand both drop. `block_drops` leaves out what the mod adds to a block's drops.
+
+Not played: adventure mode, and breaks another mod refuses (a refused write is in the unit test).
+
+Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
+`create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
+
 ## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
 
 Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.

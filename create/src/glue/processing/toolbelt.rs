@@ -1480,8 +1480,8 @@ pub(crate) fn left_click(host: &mut dyn ServerHost, pos: [i32; 3]) -> Flow {
         return Flow::Cancel;
     }
     lv.destroy_block(pos, false);
-    if !is_toolbox(&lv, pos) {
-        lv.give(player, item);
+    if !is_toolbox(&lv, pos) && !crate::glue::items::place_back(&mut *lv.host, player, item) {
+        crate::create_log!("[create] the toolbox was not given");
     }
     Flow::Cancel
 }
@@ -2320,6 +2320,7 @@ mod tests {
     }
 
     const BOX: [i32; 3] = [4, 64, 4];
+    const TOOLBOX: &str = "create:brown_toolbox[facing=north,waterlogged=false]";
 
     /// A toolbox with `stored` diamonds in its first compartment, from which the players'
     /// hotbar slots 0 are equipped, each near it with the stack given.
@@ -2331,8 +2332,11 @@ mod tests {
     ) {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         isolated_assembly(test, || {
-            const TOOLBOX: &str = "create:brown_toolbox[facing=north,waterlogged=false]";
-            let (mut s, world) = TestServer::with_extra_states(&[], &[(TOOLBOX, 0)], |_| {});
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(TOOLBOX, 0)],
+                &["create:brown_toolbox"],
+                |_| {},
+            );
             crate::glue::world::with_test_world(world, || {
                 crate::glue::world::set_running(true);
                 s.whole_transactions = true;
@@ -2393,6 +2397,35 @@ mod tests {
             }
         }
         inventories_sent(s);
+    }
+
+    /// `ToolboxBlock.attack`: with no room the toolbox lies at the player, in creative too.
+    #[test]
+    fn a_toolbox_taken_by_a_full_player_is_dropped() {
+        use crate::platform::GameMode;
+        equipped_rig(
+            "glue::processing::toolbelt::tests::a_toolbox_taken_by_a_full_player_is_dropped",
+            3,
+            &[(1, 0)],
+            |s, one| {
+                let full = with_count(&one, 64);
+                let toolbox = s.blocks[&BOX];
+                for mode in [GameMode::Survival, GameMode::Creative] {
+                    s.blocks.insert(BOX, toolbox);
+                    s.container(BOX, TOOLBOX, tb::STORED);
+                    s.act(1, None);
+                    s.set_game_mode(1, mode);
+                    let p = crate::glue::player_of(s, 1).unwrap();
+                    for slot in 0..36 {
+                        p.set_inventory_slot(s, slot, full.clone()).unwrap();
+                    }
+                    s.dropped.clear();
+                    assert_eq!(left_click(s, BOX), Flow::Cancel);
+                    let dropped: Vec<u32> = s.dropped.iter().map(|d| d.1).collect();
+                    assert_eq!(dropped, [1], "{mode:?}");
+                }
+            },
+        );
     }
 
     #[test]
