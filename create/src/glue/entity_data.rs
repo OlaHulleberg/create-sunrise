@@ -126,6 +126,13 @@ impl BlockEntityPart for SavedFields {
         let Some(block) = states::level_block(level, state) else {
             return;
         };
+        // `/data` loads what it changed into the entity that is there.
+        let new = ENTITIES.with_borrow(|e| e.get(&(at, pos)) != Some(&entity));
+        if let Some(dim) = super::world::level_of(at)
+            && new
+        {
+            super::contraptions::ropes::loaded(level, dim, pos, event.tag);
+        }
         attached(at, pos, states::id_or_none(state), entity);
         loaded_held(at, pos, block);
         if matches!(block, Block::Chute | Block::SmartChute)

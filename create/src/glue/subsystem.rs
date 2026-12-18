@@ -652,6 +652,20 @@ pub trait Subsystem: Sync {
     /// `Hooks::input_key`, on the client.
     fn input_key(&self, _host: &mut dyn ClientHost, _event: &mut InputKeyEvent<'_>) {}
 
+    /// `Hooks::render_frame_pre`: a frame is about to be drawn, `partial` of the way from the
+    /// world's last tick to its next.
+    fn render_frame(&self, _host: &mut dyn ClientHost, _partial: f32) {}
+
+    /// `Hooks::camera_distance`: how far off the third-person camera stands.
+    fn camera_distance(&self, _event: &mut crate::platform::CameraDistanceEvent<'_>) {}
+
+    /// `Hooks::register_client_commands`: the client's own commands.
+    fn register_client_commands(
+        &self,
+        _commands: &mut Vec<crate::platform::ClientCommandRegistration>,
+    ) {
+    }
+
     /// `Hooks::compute_camera_angles`, on the client: the camera's turn this frame.
     fn compute_camera_angles(
         &self,

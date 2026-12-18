@@ -15,11 +15,78 @@ use super::super::states;
 use super::super::world::with_world;
 use super::{give_back, sneaking};
 use crate::platform::{
-    ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart, ServerHost, UseOnEvent,
+    ClientHost, HostBlockStates, HostSide, InteractionResult, ItemPart, Registrar, ServerHost,
+    UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::kinetics::Dir;
 use std::collections::BTreeMap;
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ADDON_WRENCHES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static ATTACHED_WRENCHES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static ANY_ADDON_WRENCH: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn reset_attached() {
+    ATTACHED_WRENCHES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+pub(crate) fn register_addon(r: &mut dyn Registrar, item: &str) {
+    let mut list = ADDON_WRENCHES.write().unwrap_or_else(|e| e.into_inner());
+    if !list.iter().any(|existing| existing == item) {
+        list.push(item.to_owned());
+        ANY_ADDON_WRENCH.store(true, Ordering::Relaxed);
+    }
+    drop(list);
+    let mut attached = ATTACHED_WRENCHES.write().unwrap_or_else(|e| e.into_inner());
+    if !attached.iter().any(|existing| existing == item) {
+        attached.push(item.to_owned());
+        drop(attached);
+        let key = r.item_key(item);
+        r.item_part(key, Wrench);
+    }
+}
+
+/// Whether `item` is `create:wrench` or a registered addon wrench.
+pub(crate) fn is_wrench_id(item: &str) -> bool {
+    if item == "create:wrench" {
+        return true;
+    }
+    if !ANY_ADDON_WRENCH.load(Ordering::Relaxed) {
+        return false;
+    }
+    ADDON_WRENCHES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|id| id == item)
+}
+
+pub(crate) fn is_wrench_opt(item: Option<&str>) -> bool {
+    item.is_some_and(is_wrench_id)
+}
+
+/// The item id for engine `block_use` checks, where an addon wrench is Create's wrench.
+pub(crate) fn engine_held(item: Option<&str>) -> Option<&str> {
+    item.map(|id| {
+        if is_wrench_id(id) {
+            "create:wrench"
+        } else {
+            id
+        }
+    })
+}
+
+pub(crate) fn is_wrench_stack(
+    host: &dyn crate::platform::Host,
+    stack: Option<&crate::platform::ItemStack>,
+) -> bool {
+    stack.is_some_and(|s| s.item().id(host).is_some_and(is_wrench_id))
+}
 
 pub(super) struct Wrench;
 
@@ -559,6 +626,110 @@ mod tests {
                             assert_eq!(turned, Some(s.state(back)), "{pump} on {clicked:?}");
                         }
                     }
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_wrench_registration_validates_attaches_and_rotates_blocks() {
+        use crate::api::wrench::{WrenchError, is_wrench, is_wrench_stack, register_wrench};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::items::wrench::tests::addon_wrench_registration_validates_attaches_and_rotates_blocks",
+            || {
+                let extra = [
+                    ("create:mechanical_pump[facing=north,waterlogged=false]", 0),
+                    ("create:mechanical_pump[facing=south,waterlogged=false]", 1),
+                ];
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &extra,
+                    &["mymod:brass_wrench", "minecraft:stick"],
+                    |r| {
+                        assert_eq!(
+                            register_wrench(r, "bad"),
+                            Err(WrenchError::InvalidId { id: "bad".into() })
+                        );
+                        assert_eq!(
+                            register_wrench(r, "create:wrench"),
+                            Err(WrenchError::ReservedNamespace {
+                                item: "create:wrench".into()
+                            })
+                        );
+                        assert_eq!(
+                            register_wrench(r, "minecraft:stick"),
+                            Err(WrenchError::ReservedNamespace {
+                                item: "minecraft:stick".into()
+                            })
+                        );
+                        assert_eq!(register_wrench(r, "mymod:brass_wrench"), Ok(()));
+                        // Re-registration in the same pass is a no-op.
+                        assert_eq!(register_wrench(r, "mymod:brass_wrench"), Ok(()));
+                    },
+                );
+                assert!(is_wrench("create:wrench"));
+                assert!(is_wrench("mymod:brass_wrench"));
+                assert!(!is_wrench("mymod:other_tool"));
+                let wrench_stack = s.stack("mymod:brass_wrench", 1);
+                let stick_stack = s.stack("minecraft:stick", 1);
+                assert!(is_wrench_stack(&s, &wrench_stack));
+                assert!(!is_wrench_stack(&s, &stick_stack));
+                assert_eq!(
+                    engine_held(Some("mymod:brass_wrench")),
+                    Some("create:wrench")
+                );
+                assert_eq!(
+                    engine_held(Some("minecraft:stick")),
+                    Some("minecraft:stick")
+                );
+                assert_eq!(engine_held(None), None);
+                with_test_world(world, || {
+                    const PLAYER: u128 = 0x77;
+                    const PUMP: &str = "create:mechanical_pump[facing=north,waterlogged=false]";
+                    const PUMP_TURNED: &str =
+                        "create:mechanical_pump[facing=south,waterlogged=false]";
+                    let pos = [0, 64, 0];
+                    s.join(PLAYER);
+                    s.place(pos, PUMP);
+                    let mut result = None;
+                    s.act(PLAYER, Some(&wrench_stack));
+                    crate::platform::dispatch_use_on(
+                        crate::platform::HostSide::Server(&mut s),
+                        crate::platform::__private::UseOnCall {
+                            stack: &wrench_stack,
+                            pos,
+                            face: [0, 1, 0],
+                            hand: crate::platform::Hand::Main,
+                            hit: crate::platform::BlockHit::new([0.5, 65.0, 0.5], [0, 1, 0], false),
+                            player: PLAYER,
+                            player_entity_id: 0,
+                            result: &mut result,
+                        },
+                    );
+                    assert_eq!(result, Some(crate::platform::InteractionResult::Success));
+                    assert_eq!(s.level().block_state(pos), Some(s.state(PUMP_TURNED)));
+
+                    // A plain item wrapped by a mod that isn't a wrench doesn't turn it.
+                    s.place(pos, PUMP);
+                    let mut result = None;
+                    s.act(PLAYER, Some(&stick_stack));
+                    crate::platform::dispatch_use_on(
+                        crate::platform::HostSide::Server(&mut s),
+                        crate::platform::__private::UseOnCall {
+                            stack: &stick_stack,
+                            pos,
+                            face: [0, 1, 0],
+                            hand: crate::platform::Hand::Main,
+                            hit: crate::platform::BlockHit::new([0.5, 65.0, 0.5], [0, 1, 0], false),
+                            player: PLAYER,
+                            player_entity_id: 0,
+                            result: &mut result,
+                        },
+                    );
+                    assert_eq!(result, None);
+                    assert_eq!(s.level().block_state(pos), Some(s.state(PUMP)));
                 });
             },
         );

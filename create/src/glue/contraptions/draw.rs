@@ -295,6 +295,14 @@ pub(super) fn set_pulley_rest(lv: &mut ServerLevel<'_>, pos: [i32; 3], offset: i
     }
 }
 
+/// How far out the pulley whose data is `nbt` rests ([`set_pulley_rest`]).
+pub(super) fn resting(nbt: &Compound) -> i32 {
+    match super::super::kinetics::synced(nbt, PULLEY_REST) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    }
+}
+
 /// The anchor at `anchor` draws nothing (its structure stopped or came apart).
 pub(super) fn hide(lv: &mut ServerLevel<'_>, anchor: [i32; 3]) {
     write(lv, anchor, None);
@@ -2092,8 +2100,16 @@ pub(crate) fn ray_inputs(
         CrosshairTarget::Entity { point, .. } => Some(point),
         _ => None,
     });
-    let eye = camera.position;
-    let target = create_engine::moving_use::ray_target(eye, (camera.yaw, camera.pitch), reach, hit);
+    // Out of first person the camera is away from the eyes, and from the front it looks back.
+    let (eye, look) = if host.camera_type() == crate::platform::CameraType::FirstPerson {
+        (camera.position, (camera.yaw, camera.pitch))
+    } else {
+        let body = player.entity();
+        let [x, y, z] = body.position_at(host, camera.partial_tick)?;
+        let [yaw, pitch] = body.rotation(host)?;
+        ([x, y + body.eye_height(host)?, z], (yaw, pitch))
+    };
+    let target = create_engine::moving_use::ray_target(eye, look, reach, hit);
     Some((player, eye, target))
 }
 
@@ -2342,7 +2358,9 @@ pub fn use_key(
             .and_then(|me| {
                 crate::glue::owned::OwnedEquipment::hand_item(host.living(me)?, &*host, hand)
             })
-            .is_some_and(|s| crate::glue::processing::stacks::id(&*host, &s) == "create:wrench");
+            .is_some_and(|s| {
+                crate::glue::items::is_wrench_id(&crate::glue::processing::stacks::id(&*host, &s))
+            });
         if create_engine::moving_use::seat_takes(seat, wrench) {
             if me.is_some_and(|me| me.vehicle(&*host).is_none()) {
                 send(host, None);
@@ -2734,10 +2752,7 @@ fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
             None => return,
         },
     };
-    let offset = match super::super::kinetics::synced(event.entity.nbt(), PULLEY_REST) {
-        Some(Tag::Int(v)) => *v as f32,
-        _ => 0.0,
-    };
+    let offset = resting(event.entity.nbt()) as f32;
     let turn = elevator.then(|| facing_turn(host, event.state));
     draw_hanging(host, event.draw, turn, offset, false, own);
 }
@@ -3014,13 +3029,49 @@ mod world_light_tests {
 #[cfg(test)]
 mod click_tests {
     use super::*;
-    use crate::platform::{Camera, CrosshairTarget, PlayerRef, prelude::*};
+    use crate::platform::__private::game::BackendRefOf;
+    use crate::platform::{
+        BackendRef, Camera, CameraType, CrosshairTarget, EntityRef, PlayerRef, prelude::*,
+    };
 
-    struct Client(PlayerRef, Option<CrosshairTarget>);
+    struct Client(PlayerRef, Option<CrosshairTarget>, CameraType);
 
     crate::platform::__mod_api_impl_host_areas!(Client);
     crate::platform::__mod_api_impl_client_host_areas!(Client, except(client_view, menus));
-    impl crate::platform::Host for Client {}
+    crate::platform::__mod_api_impl_backend_areas!(
+        Client,
+        except(entity_position, entity_sight, player_modes)
+    );
+    impl crate::platform::Host for Client {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(BackendRef::of(self))
+        }
+    }
+    impl crate::platform::Backend for Client {}
+    impl EntityPositionBackend for Client {
+        fn entity_position(&self, _: EntityRef) -> Option<[f64; 3]> {
+            Some([0.5, 68.0, 8.5])
+        }
+        fn entity_previous_position(&self, _: EntityRef) -> Option<[f64; 3]> {
+            Some([0.5, 64.0, 8.5])
+        }
+        fn entity_rotation(&self, _: EntityRef) -> Option<[f32; 2]> {
+            Some([180.0, 0.0])
+        }
+    }
+    impl PlayerModesBackend for Client {
+        fn player_is_spectator(&self, _: PlayerRef) -> Option<bool> {
+            Some(false)
+        }
+        fn player_is_creative(&self, _: PlayerRef) -> Option<bool> {
+            Some(false)
+        }
+    }
+    impl EntitySightBackend for Client {
+        fn entity_eye_height(&self, _: EntityRef) -> Option<f64> {
+            Some(1.5)
+        }
+    }
     impl ClientHost for Client {}
     impl MenusClientHost for Client {
         fn local_player(&self) -> Option<PlayerRef> {
@@ -3047,6 +3098,20 @@ mod click_tests {
         fn crosshair_target(&self) -> Option<CrosshairTarget> {
             self.1
         }
+        fn camera_type(&self) -> CameraType {
+            self.2
+        }
+    }
+
+    #[test]
+    fn a_click_comes_from_the_eyes_out_of_first_person() {
+        let mut fake = crate::platform::testing::FakeHost::new();
+        fake.join(1, 1);
+        let player = fake.player(1).unwrap();
+        for view in [CameraType::ThirdPersonBack, CameraType::ThirdPersonFront] {
+            let (_, eye, end) = ray_inputs(&Client(player, None, view)).unwrap();
+            assert_eq!((eye, end[2]), ([0.5, 65.5, 8.5], 4.0));
+        }
     }
 
     /// Issue #956: someone standing behind a chest on a moving structure does not stop the click
@@ -3056,7 +3121,10 @@ mod click_tests {
         let mut fake = crate::platform::testing::FakeHost::new();
         fake.join(1, 1);
         let player = fake.player(1).unwrap();
-        let end = |target| ray_inputs(&Client(player, target)).unwrap().2[2];
+        let end = |target| {
+            let client = Client(player, target, CameraType::FirstPerson);
+            ray_inputs(&client).unwrap().2[2]
+        };
         assert_eq!(end(None), 5.0);
         let behind = CrosshairTarget::Entity {
             entity: player.entity(),

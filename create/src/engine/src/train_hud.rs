@@ -44,6 +44,14 @@ pub struct Lerped {
 }
 
 impl Lerped {
+    /// `startWithValue(value)`.
+    pub fn resting(value: f32) -> Lerped {
+        Lerped {
+            previous: value,
+            value,
+        }
+    }
+
     /// `chase(target, speed, EXP)` then `tickChaser`, which lands on the target once within
     /// `Mth.equal` (1e-5).
     pub fn chase(&mut self, target: f32, speed: f32) {

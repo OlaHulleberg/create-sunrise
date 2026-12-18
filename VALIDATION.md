@@ -104,6 +104,249 @@ With main merged in after #1185 and #1162, all checks of the first table pass: 1
 engine, 76 in `tools/create-data/` and 173 in `tools/create-fuzz/rust/`. Seven parts of the change taken out one at a time
 each fail a test. The load times were taken before those two came in.
 
+## Broken ropes (branch `fix/broken-ropes`, #1153), in game on Dev `814d486`
+
+Cause: nothing answered a rope pulley or a block of its rope being removed, so the rest of the rope stayed. Now the rest
+breaks as in `PulleyBlock.onRemove` and `RopeBlockBase.onRemove`: up to the pulley, then down to the magnet, leaving its
+water, and the pulley starts from its top again (`onRopeBroken`). A block change can't be written into while it is
+heard, so the rest goes as the level's turn begins, or at once where the mod itself breaks the block. Addon pulleys
+(`register_rope_pulley`) do the same. A pulley's pair is now resolved once a world instead of once a host object.
+
+- **Many ropes at once** (`LooseRopes` in the engine): a cell comes loose once, so the work grows with the cells taken
+  away. A rope written since the break stays.
+- **A structure loaded over a hanging pulley** leaves the rope it loads. A debug log of `/place template` showed the ropes
+  written first (one that is there already sends no notice), then the pulley turned into a barrier that no client is
+  told of (flags 820), then the pulley. Mining, `/setblock`, `/fill`, TNT and a drill all tell the clients. So a
+  pulley put back after such a stand-in keeps its rope; one mined, or replaced by any other block, doesn't.
+- **`/clone` over a standing pulley** writes straight over what is there, with `CLIENTS`, and a rope that is the same in
+  the copy sends no notice. A debug log showed the writes from the bottom up, then a new block entity loading the copied
+  pulley's data in the same command, before the ropes break. That data names the rope's length (`PulleyRest`), so a pulley
+  given it keeps that rope, if all of it is there and of its own kind; what else is loose breaks. `/data` loads into the
+  entity that is there and doesn't count; `/setblock` of a pulley with that data does. A pulley whose ropes were set by
+  command, without that data, names none.
+- **Landing** breaks all that is in the rope's way, then places the rope (`PulleyBlockEntity.disassemble`,
+  `destroyPass`). A loose rope right under the pulley sets its length to 0 as it breaks, which ends both passes: no rope
+  is placed, as by Java's source. A waterlogged block in the way now counts as water; flowing water still does too, which
+  Java's `getFluidState` test wouldn't take.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1240 tests (7 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1889 tests (15 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+Three of the first four glue tests fail when nothing breaks, the fourth when pairs are kept from one world to the next;
+one also fails when the pulley isn't told (`onRopeBroken`). The tests for a load and for a landing fail without the
+stand-in rule and with the old order. An engine test counts reads, breaks and held cells for up to 48 ropes of 300 in
+four orders, and fails when each change scans its rope again. Engine tests clone short, long, another kind's and a
+magnetless rope over each other, pulley last and pulley first, and cut the copy in the same turn; a glue test does the
+clones as the game writes them. They fail with each part of the rule switched off. Glue tests run on Create's
+pulley and on an addon's.
+
+Played in single player and on a dedicated server with a joined client, main (`94c71d15`) and the fix, Create's pulley and
+a test addon's whose ropes drop nuggets, with ten ropes and a magnet on a plank. A survival player at full health mined.
+The client's column was read, and on the server the server's too. Both modes and both pulleys gave the same:
+
+| Check | Main | Fix |
+|---|---|---|
+| Resting pulley mined, in air and in water | all 11 stay | none left, water left |
+| Top rope, middle rope or magnet mined, in air and in water | the other 10 stay, pulley at 11 | none left, pulley at 0, water left |
+| An addon's pulley lowered and wound up again after that | works | works |
+| TNT beside the rope; a drill into it | 5 stay; 10 stay | none left |
+| `/setblock` stone into the rope or over the pulley, part of the rope filled with air | the rest stays | none left |
+| `/place template` over itself, over the pulley wound up or halfway, dry and wet | the loaded rope, pulley at 11 | the same; before this fix, none left |
+| The same with a structure block's LOAD button, dry | the loaded rope | the same |
+| `/clone` to a free place, and again over that copy | rope kept | rope kept |
+| `/clone` over a standing pulley with a longer or shorter rope, or of the other kind; also `strict`, `replace move`, and a turned one | the copy's rope | the same, nothing drops; before the last commit it broke, and an addon's ropes dropped |
+| Those copies wound up, let down, reloaded, then mined | not played again | work; none left once mined |
+| A function that clones over a pulley, then cuts the copy's rope, its magnet or the pulley | not played | the copy's rope breaks |
+| `/clone` of the pulley's block alone over the other kind's, with as long a rope | not played | none left; the pulley still says the copy's length |
+| A structure of rope alone loaded over the rope of a pulley let down less far | rope kept | none left |
+| Landing through one or two loose ropes over the magnet | rope and magnet | rope kept, the magnet breaks |
+| Landing through a loose rope further up | rope and magnet | the same |
+| Landing through a loose rope right under the pulley | rope and magnet | the magnet alone, pulley at 0 |
+| Landing through loose ropes from the pulley to the magnet | rope and magnet | none left, pulley at 0 |
+| Landing through a loose wet rope | a dry rope there | a wet one |
+| Reversed in mid-run; halted, dry and in water; halted and running ones reloaded | works | works |
+| Mined after the reload | the rest stays | none left |
+| Pulley turned; ropes wetted; a rope filled over itself | nothing breaks | nothing breaks |
+| Part of the rope filled with magnets | all stay | the first breaks with the rest, the others stay |
+| A function that takes the pulley and places another | rope kept | none left, as in Java |
+| A function that takes the pulley and writes pulley and rope again | rope kept | none left; Java keeps it (`API_GAPS.md`) |
+
+Seconds until `/fill ... air` over ropes of 300 answered, three runs each with nothing else of this branch's running (the
+review measured 22.8 for 48 ropes before this fix):
+
+| Ropes | Server, main | Server, fix | Single player, main | Single player, fix |
+|---|---|---|---|---|
+| 1 | 0.05 | 0.05 | 0.10 to 0.11 | 0.10 to 0.12 |
+| 4 | 0.06 | 0.06 | 0.14 to 0.15 | 0.10 |
+| 16 | 0.08 | 0.09 | 0.16 | 0.14 to 0.16 |
+| 48 | 0.14 to 0.15 | 0.15 to 0.16 | 0.21 to 0.33 | 0.22 to 0.24 |
+
+The `/clone` rule was played last, on this branch with main `d0048486` merged, against the branch without the rule: 42
+clones wound up, let down and reloaded in each mode, and the mining, loading, landing and two-pulley checks above again;
+the clones once more with main `545046fd`. 48 ropes of 300 took the same with and without it (medians of 0.16 on the server, 0.39 and 0.37 in single player). So did eight
+fills of 32768 blocks with no rope near, as far as launches agree: 3.7 to 4.5 without and with it in five launches each on
+the server; 3.7 to 5.8 without and 2.0 to 5.1 with it in three each in single player.
+
+Played on the fix's first commits only: `/tick freeze`, a vanilla piston against a rope, a pulley mined while it lowers,
+the Nether, two players, a schematicannon printing beside and over a rope, an elevator with a rope placed under it.
+
+Java compared by its source, no running Create. Its own loader is vanilla's and wasn't read or run: if it writes in the
+order seen here, `PulleyBlock.onRemove` runs inside the load and Create loses the rope there; keeping it is main's
+behaviour. Left: a queued break isn't saved, so if the server stops between a break and the level's next turn, that
+rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. As on main, a
+structure that takes an extended pulley still leaves its rope standing: `Contraption.movePulley` isn't ported.
+
+## A clipboard taken down is given once (branch `fix/clipboard-dupe`, #1182), in game on Dev `814d486`
+
+Cause, from a debug log in single player and on a server (not in the change): the block went while its clipboard was still in the
+mod's store. The change of the block took it out as something to drop, and the player was given a copy. Now it leaves the store first
+and the block is destroyed without drops, with its particles and sound, as `ClipboardBlock.breakAndCollect` does.
+
+Single player and a dedicated server with a joined client; clipboards carried and on the ground afterwards, a named and written one:
+
+| | Main | Now |
+|---|---|---|
+| Left click, empty hand or a stick in hand, survival and creative | 2 | 1, in the hand or the inventory |
+| Left click, full inventory, survival | 2 on the ground | 1 on the ground |
+| Left click, full inventory, creative | 1 on the ground, the given one lost | 1 on the ground |
+| Sneaking right click, empty hand, survival and creative | 2 | 1, in the hand |
+| Sneaking right click, something in hand | Stays, as in Create | Stays |
+| In water, both clicks (survival) | 2, the water source gone | 1, the source stays |
+| Two players clicking at once, 10 times (server only) | 2 each time | 1 each time |
+| Its support gone, a piston, TNT | 1 on the ground | The same |
+| Water beside it | Stays | Stays |
+
+A blank clipboard placed by a command was 1 before and after.
+
+The other blocks the mod takes away and hands over were read, and most were played too: toolbox, placard, worn backtank, and under a sneaking
+wrench the backtank, copycat, shaft and pipe with brackets, gauge, chain conveyor, depot, basin, chute, crafter, millstone, vault,
+cart assembler, deployer, table cloth, postbox, belt and others. None gives twice. A toolbox and a placard's item were lost
+in creative with a full inventory, as the game's give deletes what does not fit there; both now lie at the player.
+
+A deployer, before and after: using, or punching with an empty hand, it leaves the clipboard; punching with a stick or a pickaxe it breaks it
+and one drops on the ground.
+
+Not changed, and different from Create:
+- A left click in creative still gives the clipboard, toolbox or placard's item. In Create it only breaks the block.
+- A sneaking wrench drops a clipboard where it was, in creative too. Create puts it in the inventory, and gives none in creative.
+- A deployer that breaks a clipboard drops it on the ground. Create puts it in the deployer.
+- A sneaking wrench on a belt's end gives the connector but not the shaft; by hand both drop. `block_drops` leaves out what the mod adds to a block's drops.
+
+Not played: adventure mode, and breaks another mod refuses (a refused write is in the unit test).
+
+Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
+`create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
+
+## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
+
+Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.
+Sitting on a carriage, a turning bearing or a cart's structure, the player's own look turns with it; a carriage also tips it on
+slopes: up and down looking along the train, the other way round looking back, not at all looking aside. Only a seat on a carriage
+moves the third-person camera, to 3 times as far. Who stands at the controls gets neither, as in Create. `rotateWhenSeated` and
+`mountedZoomMultiplier` are constants at Create's defaults, like the mod's other client settings.
+
+Played in single player and on a dedicated server with a joined client, main's build and this one, with the look, the structure's
+turn and the camera's distance logged each frame (logs not in the change) and the pictures opened:
+
+| Seated | Main | Now |
+|---|---|---|
+| First person, a 90° bend and a 32° slope | The look stays, so it ends 90° off the train | Off the train by 0.0° from start to end; tips 32° |
+| From behind, the bend the other way | The same; the camera 4 blocks off | Turns along; 12 blocks off |
+| From the front | The same; 4 blocks | Turns along; 12 blocks |
+| Looking 90° aside | Stays | Turns along, does not tip |
+| Moving the mouse on the way | Turns by the mouse | By the mouse and the bend; 20 moves at a standstill turn 45°, as on main |
+| Portal and back (both straight) | 4 blocks | The look stays through it; the camera comes in by up to 1.4 blocks while the player changes seats |
+| A bearing at 16 rpm | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| A cart's structure on a ring of rails with a hump | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| Standing up and sitting down again | 4 blocks | Back to 4 and out to 12; the look does not jump |
+| Leaving and joining again | 4 blocks | Single player: still seated, the look stays and the camera moves out again. Server: stood up, as on main; sits down again |
+| Driving, standing | 4 blocks | 4 blocks |
+
+The command, typed on the server and run in single player: 5 gives 20 blocks, `reset` 4, 0.5 is refused with vanilla's message, and 1000
+stops at 1024, the farthest the API takes. `/create debuginfo` still reaches the server.
+
+Two faults found on the way, both fixed here:
+- Out of first person a click on a structure was aimed from the camera, not the eyes, so nobody could sit down on a train in
+  either third-person view. On main both failed; now both work.
+- A cart's turn came from the server between two frames of one tick, so on a bend the turn the view followed went 18° on
+  and 6° back, over and over; the drawing read the same one. A client tick now takes it up once, for both: no frame went back.
+
+Different from Create:
+- Create turns the player by a bearing's or cart's whole turn each tick and lets the game ease it. The API's `set_local_rotation`
+  moves the last tick's look too, so the turn is taken between the ticks.
+- `/create u` and `/c`, Create's short forms, are not there, as for the mod's other commands.
+
+As in Create, the look jumps by the turn when a structure on two coupled carts goes onto a slope (`getRotationState` has its turn in
+`secondYRotation` there). Only the unit test covers that; it was not played. Also not played: a bend or slope in a portal, clocks and
+other contraptions that hold no turn about up, and the cart's turn on a server with a poor connection. The bearing is drawn by the
+level's clock, which the server set back by half a tick every 60 ticks in single player; the view goes back 2.4° with it.
+
+Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,231 and 1,874), `create-data`'s tests and
+`create-fuzz`'s Rust checks all pass. Each rule was broken once in turn (12), and a test failed each time. The train rides were played before
+the cart's fix, which does not touch them. Main was played on the server only on the bends, through the portal, on the bearing and the
+cart and leaving and joining; the click in all three views was compared in single player.
+
+## Addon API: addon wrench items (branch `feat/api-wrench`), in game on Dev `814d486`
+
+`create::api::wrench` registers another mod's item as Create's wrench (`WrenchItem`). `register_wrench`
+attaches Create's wrench `ItemPart` on both sides and records the id; `is_wrench(item)` and
+`is_wrench_stack(host, stack)` answer for `create:wrench` and registered addon ids. Malformed ids and
+`create:`/`minecraft:` ids are refused; registering the same id twice in one registration pass is a no-op.
+The glue's held-wrench checks now ask that predicate, including the engine's `block_use`, `board`
+and `item_use_overrides` checks (the glue maps an addon wrench to Create's wrench at those calls), so
+addon wrenches turn Create pump/wrenchable blocks, dismantle and pick up blocks, turn controllers and
+rails, split/case belts, and are recognized by copycats, pipes, brackets, girders, funnels, tunnels,
+hatches, links, value boxes, deployers, crafter edges, stations, packages, contraptions, seats and trains.
+The two chain-conveyor checks (`packages/frog_target.rs` and `packages/riding.rs`) still check Create's
+`c:tools/wrench` item tag, as Java does, so a registered wrench must also be in that tag to ride a chain
+or take one off. Unlike Java, where `AllItems.WRENCH.isIn` leaves an addon `WrenchItem` subclass as
+an ordinary item in filter slots, deployers and station screens, a registered wrench here passes them
+like Create's own; that broader behavior is deliberate. The rotation menu is not in this port yet (#893), including for `create:wrench`;
+`WrenchEventHandler`'s `c:tools/wrench` fallback is also not ported, so a tag-only item without
+`register_wrench` does not yet act as a wrench on blocks (a gap on `main` too). Both are documented in
+`docs/addon-wrench.md`, and `docs/addon-api.md` links the new page.
+
+Checks on this worktree off `origin/main` `459ad3ae` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1233 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1874 + 1 passed |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `test --locked` | Pass; 76 passed |
+
+Single player, world `WrenchSP` opened in creative then switched to survival for the pickup case, on
+native image `native-814d486-b0848a18d1ae` built with this worktree's `create/` and a temporary
+`wrenchprobe` mod (not committed) declaring `wrenchprobe:brass_wrench` and registering it with
+`register_wrench`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) again=Ok(()) invalid=Err(InvalidId { id:
+  "bad" }) reserved=Err(ReservedNamespace { item: "create:wrench" }) minecraft=Err(ReservedNamespace {
+  item: "minecraft:stick" }) is_wrench=true create=true`.
+- **Turning:** in a stone test rig at y=120, holding `wrenchprobe:brass_wrench` and right-clicking
+  `create:mechanical_pump[facing=north,waterlogged=false]` on its west face changed it to
+  `create:mechanical_pump[facing=south,waterlogged=false]`; with `minecraft:stick` held the same click left
+  it `facing=north`.
+- **Dismantling:** in survival, sneak-right-clicking `create:shaft[axis=x,waterlogged=false]` with the addon
+  wrench changed the block to `minecraft:air` and added `create:shaft` x1 to the inventory.
+- **Held-wrench check outside the item hook:** clicking a placed `create:track_station` with the addon wrench
+  left `screen: "playing"` (the click passed to the wrench); with an empty hand the same click opened the
+  station screen (`screen: "mod"`), and `close` returned to `playing`.
+
+Review pass on this head (the reviewer's run, in survival, single player and a dedicated server with a
+joined client): a registered wrench played next to Create's own behaved the same on blocks, belts, pipes,
+filters, value boxes, links, gauges, packagers, deployers, crafters, minecarts, train relocation and moving
+structures; nothing was lost or doubled, and client and server always agreed. Not separately exercised in
+game: the radial rotation menu (absent here, #893), the tag-only-without-registration case (known gap on
+`main`), and `./run.sh fuzz check`. `./run.sh fuzz check` against a running server was not run; only the
+Rust checks above ran.
+
 ## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
 
 Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall

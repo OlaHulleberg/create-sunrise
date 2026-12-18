@@ -8,8 +8,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Types:** `create::api` takes and returns only `mod_api` types and its own value types, never `create_engine`'s.
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
-See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md) and
-[fan processing types](addon-fan.md).
+See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
+[fan processing types](addon-fan.md), [goggles](addon-goggles.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -583,6 +583,13 @@ register_rope_pulley(
   `parts.magnet` (wet or dry); the first other block — including Create's rope or another addon's rope — ends the scan
   and is evaluated as the structure's anchor under normal movement rules. On stop, it restores `parts.magnet` at the
   end and `parts.rope` above it, waterlogged in water, breaking blocks in the column as Create's pulley does.
+- **Breaking:** registering says that your blocks are what Java's `PulleyBlock`, `PulleyBlock.RopeBlock` and
+  `MagnetBlock` subclasses are, so they break as Create's do: where the pulley or any one block of the rope goes, the
+  rest of the rope breaks with its drops, leaving its water, and a resting pulley starts from its top again. Don't do it
+  in your own blocks as well. It goes by the kind of block, as Java's `instanceof` does, so a rope joined to another
+  pulley's breaks with it. Changing only `waterlogged`, or writing with `MOVE_BY_PISTON`, breaks nothing, and a
+  structure loaded over a hanging pulley leaves the rope it loads. There is no way to opt out; blocks that should stay
+  standing aren't a pair for this call.
 - **Persistence:** a running pulley saves its pulley block id with the moving structure. If that family is no longer
   registered when the world reloads (mod removed), the structure still lands and no rope is restored (never Create's).
 - **Rendering:** while running and at rest, clients draw `parts.rope` and `parts.magnet` down to the structure instead

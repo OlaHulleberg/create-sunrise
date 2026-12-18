@@ -528,7 +528,11 @@ pub fn use_tunnel_filter(
     };
     let local = crate::glue::aim(&*lv.host, p, click);
     let slot = tunnel::filter_slot(axis, shape, side);
-    match board::filter_click(slot, local, held.as_deref()) {
+    match board::filter_click(
+        slot,
+        local,
+        crate::glue::items::wrench::engine_held(held.as_deref()),
+    ) {
         FilterClick::Miss => return false,
         FilterClick::Keep => return true,
         FilterClick::Set => {}

@@ -10,7 +10,7 @@
 //! click, a spectator's).
 
 use super::super::blocks;
-use super::super::items::{self, Item};
+use super::super::items;
 use super::super::redstone::detectors;
 use super::super::server::ServerLevel;
 use super::crank;
@@ -38,7 +38,7 @@ pub(super) fn answers(host: &dyn Host, player: PlayerRef, block: Block) -> bool 
             return false;
         }
         let held = items::held(host, player, Hand::Main);
-        return !(items::sneaking(host, player) && items::is(held.as_ref(), Item::Wrench));
+        return !(items::sneaking(host, player) && items::is_wrench_stack(host, held.as_ref()));
     }
     false
 }
@@ -60,7 +60,10 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
     let Some((block, _, state)) = blocks::block_at(&lv, click.pos) else {
         return Flow::Continue;
     };
-    let overridden = item_use_overrides::invokes_use(block, held.as_deref());
+    let overridden = item_use_overrides::invokes_use(
+        block,
+        crate::glue::items::wrench::engine_held(held.as_deref()),
+    );
     // `BlockHelper.invokeUse`: `useItemOn` first, then `useWithoutItem` for the main hand. None
     // of these uses reads the hit, which Java rebuilds at the block's centre anyway
     // (`VecHelper.getCenterOf(pos)`).
@@ -117,7 +120,10 @@ pub(super) fn right_click_client(
         return Flow::Continue;
     };
     let held = click.stack.map(|s| s.item().name(&*host));
-    let overridden = item_use_overrides::invokes_use(block, held.as_deref());
+    let overridden = item_use_overrides::invokes_use(
+        block,
+        crate::glue::items::wrench::engine_held(held.as_deref()),
+    );
     let result = match block {
         Block::HandCrank if overridden => crank::use_client(host, player, click.pos),
         Block::AnalogLever if overridden && click.hand == Hand::Main => {

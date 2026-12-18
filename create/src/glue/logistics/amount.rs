@@ -146,7 +146,7 @@ pub(crate) fn value_settings(
             .map(|s| items::id_of(&*lv.host, &s));
         let bypass = held
             .as_deref()
-            .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"));
+            .is_some_and(|h| h == "create:mechanical_arm" || crate::glue::items::is_wrench_id(h));
         if !bypass {
             if brass_funnel {
                 super::funnel::set_funnel_filter(lv, pos, player, crate::platform::Hand::Main);

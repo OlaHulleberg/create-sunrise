@@ -176,6 +176,23 @@ impl<'a> ServerLevel<'a> {
         breaker: Option<crate::platform::EntityRef>,
         kept: bool,
     ) -> Option<Vec<crate::platform::ItemStack>> {
+        let old = self.block_state(pos);
+        let left = self.destroy_alone(pos, drops, tool, breaker, kept)?;
+        if let Some(old) = old {
+            super::contraptions::ropes::destroyed(self, pos, old);
+        }
+        Some(left)
+    }
+
+    /// [`Self::destroy_block_by`], a rope it was part of or held left standing.
+    pub(super) fn destroy_alone(
+        &mut self,
+        pos: [i32; 3],
+        drops: bool,
+        tool: Option<&crate::platform::ItemStack>,
+        breaker: Option<crate::platform::EntityRef>,
+        kept: bool,
+    ) -> Option<Vec<crate::platform::ItemStack>> {
         let mut left = None;
         super::chain_drives::destroy(self, pos, |lv| {
             left = lv

@@ -427,7 +427,7 @@ fn predict(
     let (block, info) = crate::glue::client_state(&*host, state)?;
     let player = host.player(click.player)?;
     let back = player.is_secondary_use_active(&*host).unwrap_or(false);
-    let wrench = click.stack.map(|s| s.item().name(&*host)).as_deref() == Some("create:wrench");
+    let wrench = crate::glue::items::is_wrench_stack(&*host, click.stack);
     match block {
         Block::AnalogLever if item_hook => Some(InteractionResult::TryWithEmptyHand),
         Block::AnalogLever => super::client::lever_clicked(host, click.pos, &info),
@@ -502,7 +502,7 @@ pub(in crate::glue) fn use_block(
     let dimension = click.dimension.key().id().to_owned();
     let mut lv = ServerLevel::new(host, &dimension)?;
     let pos = click.pos;
-    let wrench = held == Some("create:wrench");
+    let wrench = held.is_some_and(crate::glue::items::is_wrench_id);
     match block {
         Block::AnalogLever => detectors::lever_use_item_on(held).or_else(|| {
             detectors::use_lever(&mut lv, pos, back).then_some(InteractionResult::SuccessServer)
@@ -567,7 +567,7 @@ fn use_link(
     back: bool,
     held: Option<&str>,
 ) -> bool {
-    if held == Some("create:wrench") {
+    if held.is_some_and(crate::glue::items::is_wrench_id) {
         if back {
             return false;
         }
