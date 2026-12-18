@@ -24,6 +24,14 @@ fn register(r: &mut dyn Registrar) {
   deployers, contraptions, logistics and stock gauges) recognize the item alongside `create:wrench`.
 - Calling `register_wrench` twice for the same id in one registration pass is a no-op.
 - Items in `create:` or `minecraft:` and malformed ids are refused.
+- Add your item to the `c:tools/wrench` item tag as well: riding a chain conveyor and taking a
+  chain off it are checked by that tag, not by `register_wrench`.
+- **Goes further than Create Java, on purpose:** most of Java's checks are
+  `AllItems.WRENCH.isIn(stack)`, which only Create's own wrench passes, so a `WrenchItem` subclass
+  there would still be put into a crate filter or a deployer and would open a station's screen.
+  Here a registered wrench behaves as Create's wrench at every one of those checks, so addon
+  wrenches work everywhere a player expects Create's wrench to; only the chain-conveyor checks
+  stay tag-based (above).
 
 ## Queries
 
@@ -36,4 +44,6 @@ fn register(r: &mut dyn Registrar) {
 Create's rotation wheel (`RadialWrenchHandler`/`RadialWrenchMenu`) is missing from the port
 altogether, including for `create:wrench` (issue #893); until it lands, a registered wrench
 cannot open it either. `WrenchEventHandler`'s fallback for vanilla/NeoForge `c:tools/wrench`
-tagged items is also not ported: register an addon item with `register_wrench` instead.
+tagged items is also not ported, so an item with only the tag (without `register_wrench`) does not
+act as a wrench on blocks yet; that gap is on `main` too. Use both `register_wrench` and the tag
+for a full addon wrench.

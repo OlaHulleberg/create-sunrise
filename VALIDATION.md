@@ -64,14 +64,19 @@ cart and leaving and joining; the click in all three views was compared in singl
 attaches Create's wrench `ItemPart` on both sides and records the id; `is_wrench(item)` and
 `is_wrench_stack(host, stack)` answer for `create:wrench` and registered addon ids. Malformed ids and
 `create:`/`minecraft:` ids are refused; registering the same id twice in one registration pass is a no-op.
-Every held-wrench check in the glue now asks that predicate, including the engine's `block_use`, `board`
+The glue's held-wrench checks now ask that predicate, including the engine's `block_use`, `board`
 and `item_use_overrides` checks (the glue maps an addon wrench to Create's wrench at those calls), so
 addon wrenches turn Create pump/wrenchable blocks, dismantle and pick up blocks, turn controllers and
 rails, split/case belts, and are recognized by copycats, pipes, brackets, girders, funnels, tunnels,
 hatches, links, value boxes, deployers, crafter edges, stations, packages, contraptions, seats and trains.
-The rotation menu is not in this port yet (#893), including for `create:wrench`; `WrenchEventHandler`'s
-`c:tools/wrench` fallback is also not ported. Both are documented in `docs/addon-wrench.md`, and
-`docs/addon-api.md` links the new page.
+The two chain-conveyor checks (`packages/frog_target.rs` and `packages/riding.rs`) still check Create's
+`c:tools/wrench` item tag, as Java does, so a registered wrench must also be in that tag to ride a chain
+or take one off. Unlike Java, where `AllItems.WRENCH.isIn` leaves an addon `WrenchItem` subclass as
+an ordinary item in filter slots, deployers and station screens, a registered wrench here passes them
+like Create's own; that broader behavior is deliberate. The rotation menu is not in this port yet (#893), including for `create:wrench`;
+`WrenchEventHandler`'s `c:tools/wrench` fallback is also not ported, so a tag-only item without
+`register_wrench` does not yet act as a wrench on blocks (a gap on `main` too). Both are documented in
+`docs/addon-wrench.md`, and `docs/addon-api.md` links the new page.
 
 Checks on this worktree off `origin/main` `d0048486` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`):
@@ -101,9 +106,13 @@ native image `native-814d486-b0848a18d1ae` built with this worktree's `create/` 
   left `screen: "playing"` (the click passed to the wrench); with an empty hand the same click opened the
   station screen (`screen: "mod"`), and `close` returned to `playing`.
 
-Not tested in game: a dedicated server, client-side prediction for every wrench-clicked block, redstone
-links/value boxes, contraptions and trains, the radial menu, or `./run.sh fuzz check`. Only the Rust checks
-above ran; `./run.sh fuzz check` against a running server was not run.
+Review pass on this head (the reviewer's run, in survival, single player and a dedicated server with a
+joined client): a registered wrench played next to Create's own behaved the same on blocks, belts, pipes,
+filters, value boxes, links, gauges, packagers, deployers, crafters, minecarts, train relocation and moving
+structures; nothing was lost or doubled, and client and server always agreed. Not separately exercised in
+game: the radial rotation menu (absent here, #893), the tag-only-without-registration case (known gap on
+`main`), and `./run.sh fuzz check`. `./run.sh fuzz check` against a running server was not run; only the
+Rust checks above ran.
 
 ## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
 
