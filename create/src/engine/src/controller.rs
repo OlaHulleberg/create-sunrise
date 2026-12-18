@@ -692,6 +692,18 @@ mod tests {
         look.tick(Mode::Active, 0);
         look.tick(Mode::Idle, 0);
         assert!(!look.at_rest(Mode::Idle));
+        // Fully raised, then idle: the hand lands at rest, and the ticks stop.
+        for _ in 0..100 {
+            look.tick(Mode::Active, 0);
+        }
+        let mut idle = 0;
+        while !look.at_rest(Mode::Idle) && idle < 200 {
+            look.tick(Mode::Idle, 0);
+            idle += 1;
+        }
+        assert!(look.at_rest(Mode::Idle), "{idle}");
+        look.tick(Mode::Idle, 0);
+        assert!(look.at_rest(Mode::Idle));
     }
 
     #[test]

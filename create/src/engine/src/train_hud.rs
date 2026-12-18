@@ -44,9 +44,14 @@ pub struct Lerped {
 }
 
 impl Lerped {
-    /// `chase(target, speed, EXP)` then `tickChaser`.
+    /// `chase(target, speed, EXP)` then `tickChaser`, which lands on the target once within
+    /// `Mth.equal` (1e-5).
     pub fn chase(&mut self, target: f32, speed: f32) {
         self.previous = self.value;
+        if (target - self.value).abs() < 1.0e-5 {
+            self.value = target;
+            return;
+        }
         self.value += (target - self.value) * speed;
     }
 
