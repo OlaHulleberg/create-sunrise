@@ -91,8 +91,8 @@ Checks on this worktree off `origin/main` `ad206aa9` merged with `917067c2` (Lin
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1197 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
-| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1831 + 1 passed |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1206 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1847 + 1 passed |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
 
