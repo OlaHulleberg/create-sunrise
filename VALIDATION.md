@@ -70,8 +70,8 @@ DEBUG timers, removed afterwards, gave three causes; decoding each frame was the
   draws no ingredients, as in Create.
 
 The server's two lasting caches (a crafted grid is kept only until it is sent) dropped a crafter only if it was looked
-at again. They now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters to 0 after
-breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
+at again. They now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters
+to 0 after breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
 
 Played in single player and on a dedicated server with a client in survival throughout: the cases above, a healing
 potion swapped for swiftness and back, a click with another potion (kept in hand, not drunk, the slot unchanged) and
