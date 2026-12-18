@@ -235,48 +235,82 @@ fn remove_ropes(
 }
 
 /// `PulleyBlockEntity.disassemble`'s rope: the magnet at the end of the rope at whole offset
-/// `grid` and rope above it (`shouldCreateRopes`), each unless something that can't be broken
-/// is there, waterlogged where it is in water. What is there breaks first, dropping only if it
-/// has no collision shape (`Level.destroyBlock(pos, shape.isEmpty())`). The pair is the
-/// pulley's own (`ChainPulleyBlockEntity.disassemble` puts back its own); with none (`parts`
-/// `None`: its family's mod is gone) nothing is put back, never Create's rope instead.
+/// `grid`, then rope above it (`shouldCreateRopes`), each unless something that can't be broken
+/// is there, waterlogged where it is in water. All that is in the rope's way breaks before the
+/// first rope is placed (`destroyPass`), so a loose rope there takes only the new magnet with it.
+/// One broken right under the pulley leaves it at `offset` 0 (`onRopeBroken`), which ends both
+/// passes: no rope is placed. The pair is the pulley's own (`ChainPulleyBlockEntity.disassemble`
+/// puts back its own); with none (`parts` `None`: its family's mod is gone) nothing is put back,
+/// never Create's rope instead. Returns the `offset` it is left at.
 fn place_ropes(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     grid: i32,
     parts: Option<&super::ropes::Parts>,
-) {
+) -> i32 {
     let Some(parts) = parts else {
-        return;
+        return grid;
     };
-    let (rope_cells, magnet) = create_engine::pulley::rope_cells(pos, grid);
-    for (c, is_magnet) in magnet
-        .map(|m| (m, true))
-        .into_iter()
-        .chain(rope_cells.into_iter().map(|r| (r, false)))
+    let top = below(pos, 1);
+    let loose = super::ropes::is_rope(lv, top);
+    let top_broke = |lv: &ServerLevel<'_>| loose && !super::ropes::is_rope(lv, top);
+    let mut ended = false;
+    let (ropes, magnet) = create_engine::pulley::rope_cells(pos, grid);
+    if let Some(c) = magnet
+        && let Some(wet) = clear_for_rope(lv, c)
     {
-        // `getDestroySpeed != -1`: what is there breaks, unless it can't.
-        if lv
-            .block_state(c)
-            .is_some_and(|s| super::unbreakable(&*lv.host, s))
-        {
-            continue;
+        ended = top_broke(lv);
+        place_rope(lv, c, parts.state(true, wet));
+    }
+    let mut cleared = Vec::with_capacity(ropes.len());
+    for c in ropes {
+        if ended {
+            return 0;
         }
-        let here = lv.block_name(c);
-        let wet = here.as_deref() == Some("minecraft:water");
-        // Air, or nothing loaded, is not broken.
-        if !wet && !here.as_deref().is_none_or(crate::glue::is_air) {
-            let drops = lv
-                .shape(c, crate::platform::BlockShapeKind::Collision)
-                .is_empty();
-            lv.destroy_block(c, drops);
+        cleared.push((c, clear_for_rope(lv, c)));
+        ended = top_broke(lv);
+    }
+    if ended {
+        return 0;
+    }
+    for (c, wet) in cleared {
+        if let Some(wet) = wet {
+            place_rope(lv, c, parts.state(false, wet));
         }
-        if let Some(s) = parts.state(is_magnet, wet)
-            && lv.block_state(c) != Some(s)
-            && !lv.set_state(c, s, rope_flags())
-        {
-            crate::create_log!("[create] refused placing rope part at {c:?} as a pulley stopped");
-        }
+    }
+    grid
+}
+
+/// What is at `c` breaks for a rope, dropping only if it has no collision shape
+/// (`Level.destroyBlock(pos, shape.isEmpty())`): whether water was there, in a block too, none
+/// where it can't break (`getDestroySpeed` -1).
+fn clear_for_rope(lv: &mut ServerLevel<'_>, c: [i32; 3]) -> Option<bool> {
+    if lv
+        .block_state(c)
+        .is_some_and(|s| super::unbreakable(&*lv.host, s))
+    {
+        return None;
+    }
+    let Some((name, props)) = lv.name_props(c) else {
+        return Some(false);
+    };
+    let water = name == "minecraft:water";
+    let wet = water || super::flag(&props, "waterlogged");
+    if !water && !crate::glue::is_air(&name) {
+        let drops = lv
+            .shape(c, crate::platform::BlockShapeKind::Collision)
+            .is_empty();
+        lv.destroy_block(c, drops);
+    }
+    Some(wet)
+}
+
+fn place_rope(lv: &mut ServerLevel<'_>, c: [i32; 3], state: Option<BlockState>) {
+    if let Some(s) = state
+        && lv.block_state(c) != Some(s)
+        && !lv.set_state(c, s, rope_flags())
+    {
+        crate::create_log!("[create] refused placing rope part at {c:?} as a pulley stopped");
     }
 }
 
@@ -890,9 +924,9 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
     };
     // The pair it started with, saved with it: a family whose mod is gone puts back none.
     let parts = super::ropes::parts(&*lv.host, p.family.as_deref());
-    place_ropes(lv, pos, grid, parts.as_ref());
+    let rest = place_ropes(lv, pos, grid, parts.as_ref());
     p.offset = grid as f32;
-    draw::set_pulley_rest(lv, pos, grid);
+    draw::set_pulley_rest(lv, pos, rest);
     let origin = p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range));
     // `AbstractContraptionEntity.disassemble` sounds where the structure's anchor lands; a bare
     // rope has no contraption.
@@ -3730,6 +3764,97 @@ mod family_tests {
                         assert_eq!(s.destroyed, []);
                         for y in 66..=69 {
                             player_puts(&mut s, y, AIR);
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// A structure loaded over a hanging pulley writes the rope as it is, unheard, and the pulley
+    /// after a block no client is told of. Put back, it keeps its rope; mined and placed again
+    /// in the same turn, or with something else in its place, it doesn't.
+    #[test]
+    fn a_pulley_loaded_over_itself_keeps_its_rope_and_one_placed_anew_does_not() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_loaded_over_itself_keeps_its_rope_and_one_placed_anew_does_not",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for (hung, other) in [(HUNG[0], CHAIN_PULLEY), (HUNG[1], ROPE_PULLEY_X)] {
+                        let [pulley, rope, wet, magnet] = hung;
+                        let left = [rope, rope, wet, magnet, STONE];
+                        let load = |s: &mut TestServer, over: &str| {
+                            let cleared =
+                                BlockUpdateFlags::KNOWN_SHAPE | BlockUpdateFlags::INVISIBLE;
+                            let stand_in = s.state(STONE);
+                            assert!(s.level().set_state(at(70), stand_in, cleared));
+                            player_puts(s, 70, over);
+                            game_tick(s);
+                        };
+                        hang(&mut s, hung);
+                        load(&mut s, pulley);
+                        assert_eq!(column(&s, 69, 65), left);
+                        assert_eq!(s.destroyed, []);
+                        for over in [other, AIR, STONE] {
+                            hang(&mut s, hung);
+                            load(&mut s, over);
+                            assert_eq!(column(&s, 69, 65), [AIR, AIR, AIR, AIR, STONE], "{over}");
+                            player_puts(&mut s, 70, AIR);
+                        }
+                        hang(&mut s, hung);
+                        player_puts(&mut s, 70, AIR);
+                        player_puts(&mut s, 70, pulley);
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 65), [AIR, AIR, AIR, AIR, STONE]);
+                        player_puts(&mut s, 70, AIR);
+                    }
+                });
+            },
+        );
+    }
+
+    /// `PulleyBlockEntity.disassemble`: loose ropes in the way break before any rope is placed,
+    /// so the rope put back stands; the magnet, placed first, breaks with one that touched it.
+    /// With one right under the pulley no rope is put back.
+    #[test]
+    fn a_pulley_landing_through_a_loose_rope_puts_back_its_own() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_landing_through_a_loose_rope_puts_back_its_own",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for (family, [_, rope, wet, magnet]) in
+                        [None, Some(PULLEY_ID)].into_iter().zip(HUNG)
+                    {
+                        let wet_magnet = magnet.replace("waterlogged=false", "waterlogged=true");
+                        let parts = ropes::parts(&s, family).expect("its pair");
+                        for (loose, grid, left, rest) in [
+                            (vec![(67, rope)], 4, [rope, rope, rope, AIR], 4),
+                            (vec![(68, rope)], 4, [rope, rope, rope, magnet], 4),
+                            (vec![(67, wet)], 4, [rope, rope, wet, AIR], 4),
+                            (vec![(66, wet)], 4, [rope, rope, rope, &wet_magnet], 4),
+                            (vec![(69, rope)], 4, [AIR, AIR, AIR, magnet], 0),
+                            (vec![(69, rope), (67, rope)], 4, [AIR, AIR, rope, magnet], 0),
+                            (
+                                vec![(69, rope), (68, rope), (67, rope), (66, magnet)],
+                                4,
+                                [AIR, AIR, AIR, magnet],
+                                0,
+                            ),
+                            (vec![(69, rope)], 1, [magnet, AIR, AIR, AIR], 0),
+                        ] {
+                            for (y, block) in
+                                (66..=69).map(|y| (y, AIR)).chain(loose.iter().copied())
+                            {
+                                player_puts(&mut s, y, block);
+                            }
+                            game_tick(&mut s);
+                            let left_at =
+                                super::place_ropes(&mut s.level(), PULLEY, grid, Some(&parts));
+                            game_tick(&mut s);
+                            assert_eq!(column(&s, 69, 66), left, "{grid} through {loose:?}");
+                            assert_eq!(left_at, rest, "{grid} through {loose:?}");
                         }
                     }
                 });

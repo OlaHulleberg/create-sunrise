@@ -14,7 +14,7 @@ use crate::platform::{
     BlockEntityTypeKey, BlockKey, BlockState, BlockUpdateFlags, Host, HostBlockStates as _,
     LevelHost,
 };
-use create_engine::pulley;
+use create_engine::pulley::{self, LooseRopes, RopePart};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,7 +121,7 @@ pub(super) fn clear() {
 
 /// A world closed: a family this game couldn't use is reported again in the next one.
 pub(super) fn forget() {
-    BROKEN.take();
+    LOOSE.take();
     ANSWERED.take();
     for f in FAMILIES.read().unwrap_or_else(|e| e.into_inner()).iter() {
         f.warned.store(false, Ordering::Relaxed);
@@ -256,70 +256,60 @@ fn family_parts(host: &dyn Host, id: &str) -> Option<Parts> {
     }
 }
 
-/// A block whose `onRemove` breaks a rope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Class {
-    /// `RopeBlockBase`: the rope or magnet of any pulley.
-    Rope,
-    /// `PulleyBlock`.
-    Pulley,
-}
-
 /// What the open world's game has of the pulleys and their pairs.
 #[derive(Default)]
 struct Open {
     stock: Option<Option<Parts>>,
     families: HashMap<String, Option<Parts>>,
-    classes: Vec<(BlockKey, Class)>,
-}
-
-/// A rope or pulley that went at `pos`.
-struct Broken {
-    dim: usize,
-    pos: [i32; 3],
-    class: Class,
-    /// The rest of its rope, without the cells written since.
-    hung: Vec<[i32; 3]>,
+    parts: Vec<(BlockKey, RopePart)>,
 }
 
 thread_local! {
     /// The server thread's open world, kept until it closes: a running pulley asks for its pair
-    /// every tick and a threshold switch on every read, and every block change for the classes.
+    /// every tick and a threshold switch on every read, and every block change for the parts.
     static OPEN: RefCell<Open> = RefCell::default();
     /// Pulley blocks saved with a family that no registration names now, already reported.
     static MISSING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// Ropes and pulleys that went in a write the mod may not answer at once.
-    static BROKEN: RefCell<Vec<Broken>> = const { RefCell::new(Vec::new()) };
+    /// Each level's ropes that go with a block that went in a write the mod may not answer at
+    /// once.
+    static LOOSE: RefCell<HashMap<usize, LooseRopes<BlockKey>>> = RefCell::default();
     /// Cells the mod destroyed itself ([`destroyed`]), whose notice is still to come.
     static ANSWERED: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
 }
 
-/// Whether `block` is a rope or a pulley of the open world's game.
-fn class_of(block: BlockKey) -> Option<Class> {
+/// What `block` is of the open world's pulleys.
+fn part_of(block: BlockKey) -> Option<RopePart> {
     OPEN.with_borrow(|open| {
-        let (_, class) = open.classes.iter().find(|(k, _)| *k == block)?;
-        Some(*class)
+        let (_, part) = open.parts.iter().find(|(k, _)| *k == block)?;
+        Some(*part)
     })
 }
 
+/// Whether a rope or magnet of any pulley is at `pos` (`instanceof RopeBlockBase`).
+pub(super) fn is_rope(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    lv.block_state(pos)
+        .and_then(|s| part_of(s.block()))
+        .is_some_and(RopePart::is_rope)
+}
+
 /// The ropes, magnets and pulleys `host`'s game has.
-fn classes(host: &dyn Host) -> Vec<(BlockKey, Class)> {
+fn all_parts(host: &dyn Host) -> Vec<(BlockKey, RopePart)> {
     let all = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
     let own = [
-        (CREATE_ROPE, Class::Rope),
-        (CREATE_MAGNET, Class::Rope),
-        ("create:rope_pulley", Class::Pulley),
+        (CREATE_ROPE, RopePart::Rope),
+        (CREATE_MAGNET, RopePart::Magnet),
+        ("create:rope_pulley", RopePart::Pulley),
     ];
     let families = all.iter().flat_map(|f| {
         [
-            (f.rope, Class::Rope),
-            (f.magnet, Class::Rope),
-            (f.pulley.as_str(), Class::Pulley),
+            (f.rope, RopePart::Rope),
+            (f.magnet, RopePart::Magnet),
+            (f.pulley.as_str(), RopePart::Pulley),
         ]
     });
     own.into_iter()
         .chain(families)
-        .filter_map(|(id, class)| Some((host.block_key(id)?, class)))
+        .filter_map(|(id, part)| Some((host.block_key(id)?, part)))
         .collect()
 }
 
@@ -333,21 +323,17 @@ pub(crate) fn changed(
     new: BlockState,
     flags: BlockUpdateFlags,
 ) {
-    let Some(class) = class_of(old.block()) else {
-        return;
-    };
-    BROKEN.with_borrow_mut(|broken| {
-        for b in broken.iter_mut().filter(|b| b.dim == dim) {
-            b.hung.retain(|p| *p != pos);
-        }
-    });
-    if ANSWERED.with_borrow_mut(|a| a.remove(&(dim, pos))) {
+    let part = part_of(old.block());
+    if part.is_none() && LOOSE.with_borrow(|l| l.get(&dim).is_none_or(LooseRopes::is_empty)) {
         return;
     }
+    let answered = part.is_some() && ANSWERED.with_borrow_mut(|a| a.remove(&(dim, pos)));
     let moving = flags.contains(BlockUpdateFlags::MOVE_BY_PISTON);
-    let breaks = match class {
-        Class::Pulley => pulley::pulley_breaks(moving, old.block() == new.block()),
-        Class::Rope => {
+    let breaks = !answered
+        && part.is_some_and(|part| {
+            if part == RopePart::Pulley {
+                return pulley::pulley_breaks(moving, old.block() == new.block());
+            }
             let wet = |s: BlockState| {
                 let text = level.state_string(s)?;
                 let (_, props) = crate::glue::states::split(&text);
@@ -355,34 +341,35 @@ pub(crate) fn changed(
                 Some(value == "true")
             };
             pulley::rope_breaks(moving, wet(old), wet(new))
-        }
-    };
-    if breaks {
-        let is_rope = |p: [i32; 3]| {
-            let state = if p == pos {
-                Some(new)
-            } else {
-                level.block_state(p)
-            };
-            state.is_some_and(|s| class_of(s.block()) == Some(Class::Rope))
-        };
-        let hung = pulley::hanging(is_rope, pos, class == Class::Pulley);
-        BROKEN.with_borrow_mut(|b| {
-            b.push(Broken {
-                dim,
-                pos,
-                class,
-                hung,
-            });
         });
-    }
+    let write = pulley::Write {
+        pos,
+        old: (old.block(), part),
+        new: new.block(),
+        breaks,
+        stand_in: !flags.contains(BlockUpdateFlags::CLIENTS),
+    };
+    let at = |p: [i32; 3]| {
+        let state = if p == pos {
+            Some(new)
+        } else {
+            level.block_state(p)
+        };
+        part_of(state?.block())
+    };
+    LOOSE.with_borrow_mut(|l| l.entry(dim).or_default().changed(at, write));
 }
 
 /// The mod destroyed `old` at `pos` (`Level.destroyBlock`): what breaks with it goes at once.
 pub(crate) fn destroyed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: BlockState) {
-    if let Some(class) = class_of(old.block()) {
-        ANSWERED.with_borrow_mut(|a| a.insert((lv.dim, pos)));
-        break_from(lv, pos, class, None);
+    let Some(part) = part_of(old.block()) else {
+        return;
+    };
+    ANSWERED.with_borrow_mut(|a| a.insert((lv.dim, pos)));
+    if part.is_rope() {
+        pulley::break_rope(&mut Column(lv), pos);
+    } else {
+        pulley::break_hanging(&mut Column(lv), pos);
     }
 }
 
@@ -391,48 +378,28 @@ pub(crate) fn destroyed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: BlockState
 pub(crate) fn break_due(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     ANSWERED.with_borrow_mut(|a| a.retain(|(d, _)| *d != dim));
-    let due: Vec<_> = BROKEN.with_borrow_mut(|b| b.extract_if(.., |b| b.dim == dim).collect());
-    for b in due {
-        break_from(lv, b.pos, b.class, Some(&b.hung));
+    if let Some(loose) = LOOSE.with_borrow_mut(|l| l.remove(&dim)) {
+        loose.fall(&mut Column(lv));
     }
 }
 
-fn break_from(lv: &mut ServerLevel<'_>, pos: [i32; 3], class: Class, only: Option<&[[i32; 3]]>) {
-    let mut column = Column { lv, only };
-    match class {
-        Class::Rope => pulley::break_rope(&mut column, pos),
-        Class::Pulley => pulley::break_hanging(&mut column, pos),
-    }
-}
-
-struct Column<'a, 'b> {
-    lv: &'a mut ServerLevel<'b>,
-    /// The only cells that may break, if not all.
-    only: Option<&'a [[i32; 3]]>,
-}
+struct Column<'a, 'b>(&'a mut ServerLevel<'b>);
 
 impl pulley::RopeColumn for Column<'_, '_> {
-    fn is_rope(&self, pos: [i32; 3]) -> bool {
-        self.only.is_none_or(|cells| cells.contains(&pos))
-            && self
-                .lv
-                .block_state(pos)
-                .is_some_and(|s| class_of(s.block()) == Some(Class::Rope))
+    fn part(&self, pos: [i32; 3]) -> Option<RopePart> {
+        part_of(self.0.block_state(pos)?.block())
     }
 
     fn destroy(&mut self, pos: [i32; 3]) -> bool {
-        let broke = self
-            .lv
-            .destroy_alone(pos, true, None, None, false)
-            .is_some();
+        let broke = self.0.destroy_alone(pos, true, None, None, false).is_some();
         if broke {
-            ANSWERED.with_borrow_mut(|a| a.insert((self.lv.dim, pos)));
+            ANSWERED.with_borrow_mut(|a| a.insert((self.0.dim, pos)));
         }
         broke
     }
 
     fn rope_broken(&mut self, pos: [i32; 3]) {
-        super::lifts::rope_broken(self.lv, pos);
+        super::lifts::rope_broken(self.0, pos);
     }
 }
 
@@ -453,7 +420,7 @@ fn warn_missing(id: &str) {
 pub(super) fn world_opened(host: &dyn Host) {
     MISSING.with_borrow_mut(HashSet::clear);
     OPEN.set(Open {
-        classes: classes(host),
+        parts: all_parts(host),
         ..Default::default()
     });
     let ids: Vec<String> = FAMILIES

@@ -4,7 +4,7 @@
 //! between it and the pulley.
 
 use crate::contraption::{Found, Reach, Refused, gather_from_loaded};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// `kinetics.maxRopeLength`.
 pub const MAX_ROPE_LENGTH: i32 = 384;
@@ -262,8 +262,12 @@ pub fn pulley_breaks(moving: bool, same_block: bool) -> bool {
 
 /// The level as a breaking rope reads and changes it.
 pub trait RopeColumn {
-    /// Whether a rope or magnet of any pulley is at `pos` (`instanceof RopeBlockBase`).
-    fn is_rope(&self, pos: [i32; 3]) -> bool;
+    /// What of any pulley is at `pos`.
+    fn part(&self, pos: [i32; 3]) -> Option<RopePart>;
+    /// `instanceof RopeBlockBase`.
+    fn is_rope(&self, pos: [i32; 3]) -> bool {
+        self.part(pos).is_some_and(RopePart::is_rope)
+    }
     /// `destroyBlock(pos, true)`; false when nothing broke.
     fn destroy(&mut self, pos: [i32; 3]) -> bool;
     /// `PulleyBlock.onRopeBroken`: the rope under `pos`, a pulley or not, went.
@@ -276,20 +280,6 @@ fn above(p: [i32; 3]) -> [i32; 3] {
 
 fn below(p: [i32; 3]) -> [i32; 3] {
     [p[0], p[1].saturating_sub(1), p[2]]
-}
-
-/// The cells [`break_rope`] (or [`break_hanging`], of a pulley) would break of what hangs at
-/// `gone` now, for one that breaks them later: a rope hung there since isn't its own.
-pub fn hanging(is_rope: impl Fn([i32; 3]) -> bool, gone: [i32; 3], pulley: bool) -> Vec<[i32; 3]> {
-    let run = |step: fn([i32; 3]) -> [i32; 3]| {
-        std::iter::successors(Some(step(gone)), move |p| Some(step(*p))).take_while(|p| is_rope(*p))
-    };
-    let mut cells: Vec<_> = run(below).collect();
-    if !pulley {
-        cells.extend(run(above));
-        cells.extend(is_rope(gone).then_some(gone));
-    }
-    cells
 }
 
 /// `RopeBlockBase.onRemove` of the rope at `gone`: the block above hears of it, then the ropes
@@ -319,9 +309,166 @@ pub fn break_hanging(column: &mut impl RopeColumn, gone: [i32; 3]) {
     }
 }
 
+/// A block whose `onRemove` breaks a rope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RopePart {
+    /// `PulleyBlock`.
+    Pulley,
+    /// `RopeBlock`.
+    Rope,
+    /// `MagnetBlock`, at the end of a rope.
+    Magnet,
+}
+
+impl RopePart {
+    /// `instanceof RopeBlockBase`.
+    pub fn is_rope(self) -> bool {
+        self != Self::Pulley
+    }
+}
+
+/// One write, as [`LooseRopes::changed`] hears of it. `K` tells blocks apart.
+#[derive(Clone, Copy, Debug)]
+pub struct Write<K> {
+    pub pos: [i32; 3],
+    pub old: (K, Option<RopePart>),
+    pub new: K,
+    /// [`rope_breaks`] or [`pulley_breaks`] of it.
+    pub breaks: bool,
+    /// No client is told of it: something else is written there next (a structure's load clears a
+    /// block entity with a barrier before it writes its block).
+    pub stand_in: bool,
+}
+
+/// The ropes that break with blocks that went, where they can't break at once: what Java breaks
+/// inside the write is loose from then on and breaks at [`LooseRopes::fall`]. A loose cell
+/// written meanwhile is whatever was written, as in Java, where it was empty by then. Each cell
+/// comes loose once, so the work grows with the cells written and hanging, however long the ropes.
+#[derive(Debug)]
+pub struct LooseRopes<K> {
+    loose: HashSet<[i32; 3]>,
+    runs: Vec<Run>,
+    /// The blocks over ropes that went, to hear [`RopeColumn::rope_broken`].
+    tops: HashSet<[i32; 3]>,
+    /// What [`Write::stand_in`]s stand in for.
+    aside: BTreeMap<[i32; 3], (K, RopePart)>,
+}
+
+/// Cells that break one after the other, then the block over them that hears of it.
+#[derive(Debug)]
+struct Run {
+    cells: Vec<[i32; 3]>,
+    top: Option<[i32; 3]>,
+}
+
+impl<K> Default for LooseRopes<K> {
+    fn default() -> Self {
+        Self {
+            loose: HashSet::new(),
+            runs: Vec::new(),
+            tops: HashSet::new(),
+            aside: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Copy + PartialEq> LooseRopes<K> {
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty() && self.aside.is_empty()
+    }
+
+    /// A block was written; `at` reads the level after it.
+    pub fn changed(&mut self, at: impl Fn([i32; 3]) -> Option<RopePart>, write: Write<K>) {
+        let Write { pos, old, new, .. } = write;
+        let was_loose = self.loose.remove(&pos);
+        if old.0 != new {
+            self.tops.remove(&pos);
+        }
+        if let Some((block, part)) = self.aside.remove(&pos) {
+            if block != new {
+                self.went(at, pos, part);
+            } else if part == RopePart::Pulley {
+                self.put_back(at, pos);
+            }
+            return;
+        }
+        let Some(part) = old.1.filter(|_| write.breaks && !was_loose) else {
+            return;
+        };
+        if write.stand_in {
+            self.aside.insert(pos, (old.0, part));
+        } else {
+            self.went(at, pos, part);
+        }
+    }
+
+    /// The pulley written again at `pos` by the write that cleared it keeps the rope that write
+    /// left or put under it, down to its magnet.
+    fn put_back(&mut self, at: impl Fn([i32; 3]) -> Option<RopePart>, pos: [i32; 3]) {
+        let mut p = below(pos);
+        while let Some(part) = at(p).filter(|part| part.is_rope()) {
+            self.loose.remove(&p);
+            if part == RopePart::Magnet {
+                return;
+            }
+            p = below(p);
+        }
+    }
+
+    /// `PulleyBlock.onRemove` and `RopeBlockBase.onRemove`: what hangs together with `gone` comes
+    /// loose, up to the pulley and then down. It ends at a loose cell, gone by now in Java.
+    fn went(&mut self, at: impl Fn([i32; 3]) -> Option<RopePart>, gone: [i32; 3], part: RopePart) {
+        let is_rope = |p| at(p).is_some_and(RopePart::is_rope);
+        let mut run = |step: fn([i32; 3]) -> [i32; 3]| {
+            let mut cells = Vec::new();
+            let mut p = step(gone);
+            while is_rope(p) && self.loose.insert(p) {
+                cells.push(p);
+                p = step(p);
+            }
+            (cells, p)
+        };
+        if part.is_rope() {
+            let (cells, end) = run(above);
+            let (under, _) = run(below);
+            // A rope put in the place of another breaks with its neighbours.
+            let own = !(cells.is_empty() && under.is_empty()) && is_rope(gone);
+            let own = (own && self.loose.insert(gone)).then_some(gone);
+            let top = (!self.loose.contains(&end)).then_some(end);
+            self.tops.extend(top);
+            self.runs.push(Run { cells, top });
+            self.runs.push(Run {
+                cells: own.into_iter().chain(under).collect(),
+                top: None,
+            });
+        } else {
+            let (cells, _) = run(below);
+            self.runs.push(Run { cells, top: None });
+        }
+    }
+
+    /// The loose ropes break. One that can't ends its run.
+    pub fn fall(mut self, column: &mut impl RopeColumn) {
+        for (pos, (_, part)) in std::mem::take(&mut self.aside) {
+            self.went(|p| column.part(p), pos, part);
+        }
+        for run in std::mem::take(&mut self.runs) {
+            let broke = run
+                .cells
+                .iter()
+                .all(|&p| !self.loose.remove(&p) || !column.is_rope(p) || column.destroy(p));
+            if let Some(top) = run.top.filter(|top| broke && self.tops.remove(top)) {
+                column.rope_broken(top);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::collections::HashMap;
 
     #[test]
     fn a_sequenced_limit_holds_the_rope() {
@@ -451,8 +598,8 @@ mod tests {
     }
 
     impl RopeColumn for Column {
-        fn is_rope(&self, p: [i32; 3]) -> bool {
-            self.ropes.contains(&p[1])
+        fn part(&self, p: [i32; 3]) -> Option<RopePart> {
+            self.ropes.contains(&p[1]).then_some(RopePart::Rope)
         }
         fn destroy(&mut self, p: [i32; 3]) -> bool {
             if self.stuck == Some(p[1]) {
@@ -501,25 +648,291 @@ mod tests {
         assert_eq!(c.broke, [8, 9, 7, 6, 5, 4]);
     }
 
-    #[test]
-    fn what_hangs_is_what_would_break() {
-        for (gone, pulley) in [(10, true), (9, false), (7, false), (4, false)] {
-            for left in [gone, i32::MIN] {
-                let mut c = column(4..=9, left);
-                let mut cells: Vec<_> = hanging(|p| c.is_rope(p), [0, gone, 0], pulley)
-                    .iter()
-                    .map(|p| p[1])
-                    .collect();
-                if pulley {
-                    break_hanging(&mut c, [0, gone, 0]);
-                } else {
-                    break_rope(&mut c, [0, gone, 0]);
-                }
-                cells.sort_unstable();
-                c.broke.sort_unstable();
-                assert_eq!(cells, c.broke, "{gone} left {left}");
+    const AIR: u8 = 0;
+    const PULLEY: u8 = 1;
+    const ROPE: u8 = 2;
+    const MAGNET: u8 = 3;
+    const OTHER_PULLEY: u8 = 4;
+    const BARRIER: u8 = 5;
+
+    fn part_of(block: u8) -> Option<RopePart> {
+        match block {
+            PULLEY | OTHER_PULLEY => Some(RopePart::Pulley),
+            ROPE => Some(RopePart::Rope),
+            MAGNET => Some(RopePart::Magnet),
+            _ => None,
+        }
+    }
+
+    /// Columns of rope whose blocks others write, the loose ones breaking at [`Self::turn`].
+    #[derive(Default)]
+    struct Yard {
+        blocks: HashMap<[i32; 3], u8>,
+        loose: LooseRopes<u8>,
+        stuck: Option<[i32; 3]>,
+        broke: Vec<[i32; 3]>,
+        told: Vec<[i32; 3]>,
+        /// Every look at the level, and block broken.
+        work: Cell<usize>,
+    }
+
+    impl RopeColumn for Yard {
+        fn part(&self, p: [i32; 3]) -> Option<RopePart> {
+            self.work.set(self.work.get() + 1);
+            part_of(*self.blocks.get(&p)?)
+        }
+        fn destroy(&mut self, p: [i32; 3]) -> bool {
+            self.work.set(self.work.get() + 1);
+            if self.stuck == Some(p) {
+                return false;
+            }
+            self.broke.push(p);
+            self.blocks.remove(&p).is_some()
+        }
+        fn rope_broken(&mut self, p: [i32; 3]) {
+            self.told.push(p);
+        }
+    }
+
+    impl Yard {
+        /// A pulley at y 10 of column `x` with ropes and a magnet, `n` blocks in all.
+        fn hang(&mut self, x: i32, n: i32) {
+            self.blocks.insert([x, 10, 0], PULLEY);
+            for i in 1..=n {
+                let block = if i == n { MAGNET } else { ROPE };
+                self.blocks.insert([x, 10 - i, 0], block);
             }
         }
+
+        fn write(&mut self, pos: [i32; 3], new: u8, stand_in: bool) {
+            let old = self.blocks.insert(pos, new).unwrap_or(AIR);
+            if old == new {
+                return;
+            }
+            let breaks = match part_of(old) {
+                Some(RopePart::Pulley) => pulley_breaks(false, false),
+                _ => rope_breaks(false, Some(false), None),
+            };
+            let write = Write {
+                pos,
+                old: (old, part_of(old)),
+                new,
+                breaks,
+                stand_in,
+            };
+            let Self {
+                blocks,
+                loose,
+                work,
+                ..
+            } = self;
+            loose.changed(
+                |p| {
+                    work.set(work.get() + 1);
+                    part_of(*blocks.get(&p)?)
+                },
+                write,
+            );
+        }
+
+        fn put(&mut self, x: i32, y: i32, new: u8) {
+            self.write([x, y, 0], new, false);
+        }
+
+        /// A structure's load: what has no data from the bottom up, then the pulley, a barrier
+        /// first.
+        fn load(&mut self, x: i32, column: &[(i32, u8)], over: u8) {
+            for &(y, block) in column {
+                self.put(x, y, block);
+            }
+            self.write([x, 10, 0], BARRIER, true);
+            self.put(x, 10, over);
+        }
+
+        fn turn(&mut self) {
+            std::mem::take(&mut self.loose).fall(self);
+        }
+
+        /// Column `x` from y 10 down to 4.
+        fn column(&self, x: i32) -> [u8; 7] {
+            std::array::from_fn(|i| {
+                let at = [x, 10 - i as i32, 0];
+                self.blocks.get(&at).copied().unwrap_or(AIR)
+            })
+        }
+    }
+
+    const HUNG: [u8; 7] = [PULLEY, ROPE, ROPE, ROPE, ROPE, ROPE, MAGNET];
+    const BARE: [u8; 7] = [PULLEY, AIR, AIR, AIR, AIR, AIR, AIR];
+
+    /// A yard with one pulley and six blocks of rope.
+    fn yard() -> Yard {
+        let mut y = Yard::default();
+        y.hang(0, 6);
+        y
+    }
+
+    #[test]
+    fn what_comes_loose_is_what_would_have_broken() {
+        for gone in 4..=10 {
+            for left in [AIR, ROPE] {
+                let mut at_once = column(4..=9, if left == AIR { gone } else { i32::MIN });
+                let mut later = yard();
+                later.put(0, gone, left);
+                // A rope over a rope, with neither block nor water changed, breaks as well.
+                if gone < 10 && left == ROPE && gone != 4 {
+                    later.blocks.insert([0, gone, 0], MAGNET);
+                    later.put(0, gone, ROPE);
+                }
+                later.turn();
+                if gone == 10 {
+                    break_hanging(&mut at_once, [0, gone, 0]);
+                } else {
+                    break_rope(&mut at_once, [0, gone, 0]);
+                }
+                let mut broke: Vec<_> = later.broke.iter().map(|p| p[1]).collect();
+                broke.sort_unstable();
+                at_once.broke.sort_unstable();
+                assert_eq!(broke, at_once.broke, "{gone} left {left}");
+                assert_eq!(later.told.contains(&[0, 10, 0]), gone != 10);
+            }
+        }
+    }
+
+    #[test]
+    fn taking_long_ropes_away_takes_work_for_each_cell_once() {
+        const LONG: i32 = 300;
+        let cells = |x: i32| (1..=LONG).map(move |i| [x, 10 - i, 0]);
+        let work = |columns: i32, order: &dyn Fn(&mut Vec<[i32; 3]>)| {
+            let mut y = Yard::default();
+            (0..columns).for_each(|x| y.hang(x, LONG));
+            let mut all: Vec<_> = (0..columns).flat_map(cells).collect();
+            order(&mut all);
+            let mut held = 0;
+            for p in all {
+                y.write(p, AIR, false);
+                held = held.max(y.loose.runs.iter().map(|r| r.cells.len()).sum());
+            }
+            y.turn();
+            assert!((0..columns).all(|x| cells(x).all(|p| part_of(y.blocks[&p]).is_none())));
+            y.work.get() + held
+        };
+        let up = |_: &mut Vec<_>| {};
+        let down = |v: &mut Vec<_>| v.reverse();
+        let across = |v: &mut Vec<[i32; 3]>| v.sort_by_key(|p| (p[1], p[0]));
+        let apart = |v: &mut Vec<[i32; 3]>| v.sort_by_key(|p| (p[1].rem_euclid(7), p[0], p[1]));
+        for order in [&up as &dyn Fn(&mut Vec<_>), &down, &across, &apart] {
+            for columns in [1, 16, 48] {
+                let cells = (columns * LONG) as usize;
+                let took = work(columns, order);
+                assert!(took <= 5 * cells, "{columns} ropes took {took}");
+            }
+        }
+        // Cut at the top only, each of its cells is looked at and broken once too.
+        let mut y = Yard::default();
+        (0..48).for_each(|x| y.hang(x, LONG));
+        (0..48).for_each(|x| y.put(x, 9, AIR));
+        y.turn();
+        assert_eq!(y.broke.len(), 48 * 299);
+        assert!(y.work.get() <= 5 * 48 * 300, "{}", y.work.get());
+    }
+
+    #[test]
+    fn a_rope_hung_since_the_break_stays() {
+        let mut y = yard();
+        for at in 4..=9 {
+            y.put(0, at, AIR);
+        }
+        for at in 4..=9 {
+            y.put(0, at, if at == 4 { MAGNET } else { ROPE });
+        }
+        y.turn();
+        assert_eq!((y.column(0), y.broke.len()), (HUNG, 0));
+        // Only the cells written again; those break with the next block that goes.
+        y.put(0, 7, AIR);
+        y.put(0, 9, AIR);
+        y.put(0, 9, ROPE);
+        y.turn();
+        assert_eq!(y.column(0), [PULLEY, ROPE, AIR, AIR, AIR, AIR, AIR]);
+        // Magnets over part of it: the first breaks with the rest, those after it stay.
+        let mut y = yard();
+        for at in 6..=8 {
+            y.put(0, at, MAGNET);
+        }
+        y.turn();
+        assert_eq!(y.column(0), [PULLEY, AIR, MAGNET, MAGNET, AIR, AIR, AIR]);
+    }
+
+    #[test]
+    fn a_pulley_loaded_over_itself_keeps_its_rope() {
+        // The rope it has is written again as it is, unheard.
+        let mut y = yard();
+        y.load(0, &[], PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), HUNG);
+        // Loaded shorter, then longer, than it hangs.
+        let short = [
+            (4, AIR),
+            (5, AIR),
+            (6, AIR),
+            (7, MAGNET),
+            (8, ROPE),
+            (9, ROPE),
+        ];
+        y.load(0, &short, PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), [PULLEY, ROPE, ROPE, MAGNET, AIR, AIR, AIR]);
+        let long = [4, 5, 6, 7, 8, 9].map(|at| (at, if at == 4 { MAGNET } else { ROPE }));
+        y.load(0, &long, PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), HUNG);
+        // Only its top written: what hangs under the new magnet breaks.
+        y.load(0, &[(8, MAGNET)], PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), [PULLEY, ROPE, MAGNET, AIR, AIR, AIR, AIR]);
+        assert_eq!(y.told, [[0; 3]; 0], "its length is the loaded one");
+    }
+
+    #[test]
+    fn a_rope_with_data_loaded_over_itself_stays() {
+        let mut y = yard();
+        for at in 4..=9 {
+            let was = y.blocks[&[0, at, 0]];
+            y.write([0, at, 0], BARRIER, true);
+            y.put(0, at, was);
+        }
+        y.load(0, &[], PULLEY);
+        y.turn();
+        assert_eq!((y.column(0), y.broke.len()), (HUNG, 0));
+    }
+
+    #[test]
+    fn a_pulley_replaced_or_mined_and_placed_again_loses_its_rope() {
+        for over in [AIR, MAGNET, OTHER_PULLEY, BARRIER] {
+            let mut y = yard();
+            y.load(0, &[], over);
+            y.turn();
+            assert_eq!(y.column(0)[1..], BARE[1..], "{over} put in its place");
+        }
+        let mut y = yard();
+        y.put(0, 10, AIR);
+        y.put(0, 10, PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), BARE);
+        assert_eq!(y.told, [[0; 3]; 0], "it never had that rope");
+    }
+
+    #[test]
+    fn a_loose_rope_that_stands_ends_its_run() {
+        let mut y = yard();
+        y.stuck = Some([0, 8, 0]);
+        y.put(0, 6, AIR);
+        y.turn();
+        assert_eq!(y.column(0), [PULLEY, ROPE, ROPE, AIR, AIR, AIR, AIR]);
+        assert!(!y.told.contains(&[0, 10, 0]));
+        // Forgotten: the next turn leaves it.
+        y.turn();
+        assert_eq!(y.column(0)[2], ROPE);
     }
 
     #[test]
