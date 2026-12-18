@@ -306,7 +306,7 @@ pub struct Printer {
     /// The template's block entity data (`StructureBlockInfo.nbt`), by where it is placed.
     pub data: std::collections::HashMap<[i32; 3], Packed>,
     /// What the printed blocks hold, by where they are placed.
-    pub held: std::collections::HashMap<[i32; 3], Held>,
+    pub held: std::collections::HashMap<[i32; 3], Vec<Held>>,
     /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`:
     /// a track's curves), by where it is placed.
     pub required: std::collections::HashMap<[i32; 3], Requirement>,
@@ -1303,7 +1303,7 @@ impl Cannon {
                 let requirement = l.printer.requirement(rel, e);
                 if matches!(requirement, Requirement::Items(_)) {
                     c.require(requirement);
-                    if let Some(h) = l.printer.held.get(&rel) {
+                    for h in l.printer.held.get(&rel).into_iter().flatten() {
                         c.require(&Requirement::Items(vec![(h.item.clone(), h.count)]));
                     }
                     n += 1;
@@ -1444,10 +1444,9 @@ impl Cannon {
             self.status = Status::Searching;
             return true;
         }
-        let held = if entity.is_none() {
-            l.printer.held.get(&rel)
-        } else {
-            None
+        let held = match l.printer.held.get(&rel) {
+            Some(held) if entity.is_none() => held.as_slice(),
+            _ => &[],
         };
         // A block whose held item was not taken after all (a placard holding the one placard
         // there was) prints without its data; Create gives it the item.
@@ -1467,7 +1466,7 @@ impl Cannon {
                 Requirement::Empty | Requirement::Invalid => None,
             }
             .map(|item| (item, true))
-            .or_else(|| Some((&held.filter(|h| !w.grab_held(h, true))?.item, false)));
+            .or_else(|| Some((&held.iter().find(|h| !w.grab_held(h, true))?.item, false)));
             if let Some((item, next)) = absent {
                 if self.options.skip_missing {
                     self.status = Status::Skipping;
@@ -1501,7 +1500,7 @@ impl Cannon {
                 }
                 Requirement::Empty | Requirement::Invalid => {}
             }
-            paid = held.is_none_or(|h| w.grab_held(h, false));
+            paid = held.iter().all(|h| w.grab_held(h, false));
         }
         self.state = State::Running;
         self.status = if entry.plain_air && entity.is_none() {
@@ -2483,7 +2482,7 @@ mod tests {
                 like: Like::Item,
             };
             let loaded = c.loaded.as_mut().unwrap();
-            loaded.printer.held.insert([0; 3], held);
+            loaded.printer.held.insert([0; 3], vec![held]);
             c.update_checklist(&mut f);
             c.configure(2, Configure::Play);
             c.tick(2, &mut f);
@@ -2497,6 +2496,38 @@ mod tests {
         assert_eq!(c.missing.as_deref(), Some("gem"));
         assert_eq!((f.items["item5"], f.items["gem"]), (1, 1));
         assert!(c.flying.is_empty());
+    }
+
+    #[test]
+    fn a_print_takes_everything_its_block_holds_or_none_of_it() {
+        let shoot = |coal: u32| {
+            let mut f = fake(1);
+            f.structure.blocks[0].nbt = Some(Nbt::Byte(1));
+            f.entries[0].safe_nbt = true;
+            f.items = HashMap::from([("item5", 1), ("gem", 2), ("coal", coal)])
+                .into_iter()
+                .map(|(id, n)| (id.to_owned(), n))
+                .collect();
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            let held = [("gem", 2), ("coal", 1)].map(|(item, count)| Held {
+                item: item.to_owned(),
+                count,
+                like: Like::Item,
+            });
+            let loaded = c.loaded.as_mut().unwrap();
+            loaded.printer.held.insert([0; 3], held.to_vec());
+            c.update_checklist(&mut f);
+            assert_eq!(
+                (c.checklist.required["gem"], c.checklist.required["coal"]),
+                (2, 1)
+            );
+            c.configure(2, Configure::Play);
+            c.tick(2, &mut f);
+            (c.flying.len(), f.items["gem"], f.items["coal"])
+        };
+        assert_eq!(shoot(1), (1, 0, 0));
+        assert_eq!(shoot(0), (0, 2, 0));
     }
 
     #[test]
@@ -2516,7 +2547,7 @@ mod tests {
                 count: 1,
                 like: Like::Item,
             };
-            printer.held.insert([x, 0, 0], held);
+            printer.held.insert([x, 0, 0], vec![held]);
         }
         c.configure(2, Configure::Play);
         let mut targets = Vec::new();
@@ -2637,7 +2668,7 @@ mod tests {
             like: Like::Item,
         };
         let loaded = c.loaded.as_mut().unwrap();
-        loaded.printer.held.insert([0; 3], held);
+        loaded.printer.held.insert([0; 3], vec![held]);
         c.configure(2, Configure::Play);
         c.tick(2, &mut f);
         assert_eq!(f.items["item5"], 0);

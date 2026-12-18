@@ -83,12 +83,17 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let data = data.unwrap_or_default();
     LOADED.set(true);
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
+    let migrated_keys = saved_trains.iter().any(|(t, _, _)| t.key == 0);
     let levels = saved::structure_levels(&data);
+    let key_salt = super::fresh_train_key_salt();
     let ids = with_world(|w| {
         saved::structure_from_nbt(w, &levels, &data);
-        put_trains(w, saved_trains)
+        put_trains(w, saved_trains, key_salt)
     })
     .unwrap_or_default();
+    if migrated_keys {
+        mark_unsaved();
+    }
     super::station_map::forget_maps();
     super::station_map::from_nbt(&data);
     for (id, c) in ids {
@@ -102,6 +107,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
 pub fn put_trains(
     w: &mut create_engine::world::CreateWorld,
     saved: Vec<(TrainOnTrack, saved::Riders, Option<Tag>)>,
+    salt: u64,
 ) -> Vec<(u32, Option<Tag>)> {
     let mut homes = Vec::with_capacity(saved.len());
     let mut held = Vec::with_capacity(saved.len());
@@ -111,7 +117,7 @@ pub fn put_trains(
         held.push((riders, cargo));
         trains.push(train);
     }
-    let ids = w.load_trains(trains);
+    let ids = w.load_trains(trains, salt);
     let mut cargo = Vec::with_capacity(ids.len());
     for ((id, home), (riders, held)) in ids.into_iter().zip(homes).zip(held) {
         riding::riders_loaded(home, id, riders);
@@ -189,8 +195,10 @@ pub(in crate::glue) mod tests {
                 .expect("on the track");
             train.speed = speed;
             let id = w.railway.next_id();
+            let key = w.railway.next_key(0x1234_5678_9abc_def0);
             w.railway.trains.push(TrainOnTrack {
                 id,
+                key,
                 train,
                 cars: vec![Vec::new()],
                 heading: [1, 0],
@@ -287,6 +295,63 @@ pub(in crate::glue) mod tests {
                         assert!(next > 2, "ids go on after a reload: {next}");
                     })
                     .expect("a world");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn durable_train_keys_migrate_once_persist_on_reload_and_stay_distinct_for_new_trains() {
+        isolated_assembly(
+            "glue::trains::railway_data::tests::durable_train_keys_migrate_once_persist_on_reload_and_stay_distinct_for_new_trains",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    open(&mut lv);
+                    straight(0.0);
+                    // Simulate a legacy save: zero out the train's key before flushing so no
+                    // `"key"` field is written to NBT.
+                    with_world(|w| {
+                        w.railway.trains[0].key = 0;
+                    });
+                    mark_unsaved();
+                    flush(&mut lv);
+
+                    // Reload 1: legacy train receives a non-zero durable key once, and dirty is
+                    // marked so it will be persisted on next save.
+                    with_world(|w| w.railway = Railway::default());
+                    forget();
+                    open(&mut lv);
+                    let (id1, key1) = with_world(|w| {
+                        let t = &w.railway.trains[0];
+                        (t.id, t.key)
+                    })
+                    .unwrap();
+                    assert_ne!(key1, 0, "legacy train must receive a durable key");
+                    assert!(
+                        super::take_unsaved(),
+                        "legacy key migration must mark railway dirty"
+                    );
+                    mark_unsaved();
+                    flush(&mut lv);
+
+                    // Reload 2: exact same durable key, fresh live u32 id.
+                    with_world(|w| w.railway = Railway::default());
+                    forget();
+                    open(&mut lv);
+                    let (id2, key2) = with_world(|w| {
+                        let t = &w.railway.trains[0];
+                        (t.id, t.key)
+                    })
+                    .unwrap();
+                    assert_eq!(key2, key1, "durable key must persist across reload");
+                    assert_ne!(id2, id1, "live u32 id still advances on reload");
+
+                    // A newly assembled train gets a distinct durable key.
+                    let key3 = with_world(|w| w.railway.next_key(0x1234_5678_9abc_def0)).unwrap();
+                    assert_ne!(key3, 0);
+                    assert_ne!(key3, key1);
                 });
             },
         );

@@ -6,6 +6,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A ride refused because a dedicated server would kick the rider.
 pub(crate) const NEEDS_FLIGHT: &str = "create.chain_riding.needs_flight";
+/// A schedule instruction or condition with no known definition.
+pub(crate) const SCHEDULE_UNKNOWN_PART: &str = "create.schedule.unknown_part";
+/// Why an unknown schedule part cannot be edited.
+pub(crate) const SCHEDULE_UNKNOWN_PART_REASON: &str = "create.schedule.unknown_part_reason";
+/// Removing an entry that holds unknown data.
+pub(crate) const SCHEDULE_REMOVE_UNKNOWN_ENTRY: &str = "create.schedule.remove_unknown_entry";
+/// Removing a condition that holds unknown data.
+pub(crate) const SCHEDULE_REMOVE_UNKNOWN_CONDITION: &str =
+    "create.schedule.remove_unknown_condition";
+/// Refusing to duplicate an entry that holds unknown data.
+pub(crate) const SCHEDULE_DUPLICATE_UNKNOWN: &str = "create.schedule.duplicate_unknown";
+/// A paused schedule whose current entry cannot run.
+pub(crate) const SCHEDULE_CANNOT_RUN: &str = "create.schedule.cannot_run";
 
 static SET: AtomicBool = AtomicBool::new(false);
 
@@ -16,10 +29,33 @@ pub(crate) fn install(host: &dyn ClientHost) {
     }
     let _ = host.set_translations(
         "en_us",
-        vec![(
-            NEEDS_FLIGHT.to_owned(),
-            "Chain riding needs flight on a dedicated server".to_owned(),
-        )],
+        vec![
+            (
+                NEEDS_FLIGHT.to_owned(),
+                "Chain riding needs flight on a dedicated server".to_owned(),
+            ),
+            (SCHEDULE_UNKNOWN_PART.to_owned(), "(unknown)".to_owned()),
+            (
+                SCHEDULE_UNKNOWN_PART_REASON.to_owned(),
+                "Unknown or missing definition (read-only)".to_owned(),
+            ),
+            (
+                SCHEDULE_REMOVE_UNKNOWN_ENTRY.to_owned(),
+                "Remove Action (discards unknown data)".to_owned(),
+            ),
+            (
+                SCHEDULE_REMOVE_UNKNOWN_CONDITION.to_owned(),
+                "Remove Condition (discards unknown data)".to_owned(),
+            ),
+            (
+                SCHEDULE_DUPLICATE_UNKNOWN.to_owned(),
+                "Contains unknown schedule data (cannot duplicate)".to_owned(),
+            ),
+            (
+                SCHEDULE_CANNOT_RUN.to_owned(),
+                "Schedule cannot run: unknown schedule data".to_owned(),
+            ),
+        ],
     );
 }
 
@@ -30,7 +66,17 @@ pub(crate) fn needs_flight() -> Text {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_refusal_key_is_namespaced() {
-        assert!(super::NEEDS_FLIGHT.starts_with("create."));
+    fn the_port_keys_are_namespaced() {
+        for key in [
+            super::NEEDS_FLIGHT,
+            super::SCHEDULE_UNKNOWN_PART,
+            super::SCHEDULE_UNKNOWN_PART_REASON,
+            super::SCHEDULE_REMOVE_UNKNOWN_ENTRY,
+            super::SCHEDULE_REMOVE_UNKNOWN_CONDITION,
+            super::SCHEDULE_DUPLICATE_UNKNOWN,
+            super::SCHEDULE_CANNOT_RUN,
+        ] {
+            assert!(key.starts_with("create."), "{key}");
+        }
     }
 }

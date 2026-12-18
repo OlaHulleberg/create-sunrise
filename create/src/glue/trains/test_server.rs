@@ -440,6 +440,8 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// The blocks an adventure player's item can be placed on (`can_place_on`).
+    pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
     pub(in crate::glue) sneaking: bool,
     /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
@@ -573,6 +575,7 @@ impl TestServer {
             signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
+            places_on: Vec::new(),
             sneaking: false,
             clip: None,
             acted: Vec::new(),
@@ -1338,6 +1341,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         living,
         minecarts,
         player_fakes,
+        player_interaction,
         player_inventory,
         player_modes,
         player_session,
@@ -3336,6 +3340,29 @@ impl PlayerModesBackend for TestServer {
 
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
         Some(self.sneaking)
+    }
+}
+
+impl crate::platform::prelude::PlayerInteractionBackend for TestServer {
+    /// An adventure player's item goes on the blocks `places_on` has.
+    fn player_may_use_item_at(
+        &self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        face: crate::platform::BlockFace,
+        _: &ItemStack,
+    ) -> Option<bool> {
+        let back = match face {
+            crate::platform::BlockFace::Down => [0, 1, 0],
+            crate::platform::BlockFace::Up => [0, -1, 0],
+            crate::platform::BlockFace::North => [0, 0, 1],
+            crate::platform::BlockFace::South => [0, 0, -1],
+            crate::platform::BlockFace::West => [1, 0, 0],
+            crate::platform::BlockFace::East => [-1, 0, 0],
+            _ => return None,
+        };
+        let on = [0, 1, 2].map(|i| pos[i] + back[i]);
+        Some(PlayerModesBackend::player_may_build(self, player)? || self.places_on.contains(&on))
     }
 }
 

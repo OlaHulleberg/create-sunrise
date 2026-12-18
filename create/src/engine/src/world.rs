@@ -6438,9 +6438,9 @@ impl CreateWorld {
         out
     }
 
-    /// Trains saved: each gets a fresh id.
-    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
-        self.railway.load_trains(saved)
+    /// Trains saved: each gets a fresh id, and legacy trains without a key get one using `salt`.
+    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>, salt: u64) -> Vec<u32> {
+        self.railway.load_trains(saved, salt)
     }
 
     /// FluidTankBlockEntity.read state staged until each column member is found.

@@ -210,8 +210,9 @@ impl Subsystem for Trains {
         if trains.is_empty() && names.is_empty() && curves.is_empty() {
             return;
         }
+        let key_salt = super::fresh_train_key_salt();
         let held = with_world(|w| {
-            let held = railway_data::put_trains(w, trains);
+            let held = railway_data::put_trains(w, trains, key_salt);
             w.railway.load_stations(dim, names);
             for c in curves {
                 w.dims[dim].track_curves.add(c);

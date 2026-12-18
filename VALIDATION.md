@@ -86,6 +86,60 @@ behaviour. Left: a queued break isn't saved, so if the server stops between a br
 rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. As on main, a
 structure that takes an extended pulley still leaves its rope standing: `Contraption.movePulley` isn't ported.
 
+## Every printed filter, and three gauge differences (branch `fix/printed-filters`, #1156), in game on Dev `814d486`
+
+Causes. The cannon only kept the block entity data of blocks on a short list, and most filtered blocks were not on it. A
+print now keeps the filter of every block that saves one, by the key it is saved under (`FilteringBehaviour.isSafeNBT`),
+and trims what else lies in the same data, so no contents are printed. Factory gauges print their panels and cost one
+gauge for each. A gauge used while sneaking skipped Create's refusal; adventure mode asked only whether the player may
+build; layered snow always counted as replaceable.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1218 tests |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1846 tests |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The tests for it fail with their part taken out: the filters kept, the trimming, the sides of a tunnel, the gauges'
+cost, a tunnel's filters on show, the controls without `Disabled`, the gauge item's use, the snow rule and the reading
+of Create's keys.
+
+Played in single player and on a dedicated server with a joined client, main (`56311813`, the same code as `7608b1d6`)
+and the fix, with the same result on both; the fix once more on top of #1149, the same again. One schematic file in Create's own layout was used for all runs: 15 kinds of
+filtered block, each with a plain item, with no filter, and (13 of them) with a filter item with settings. The basin,
+saw, chute, deployer and tunnel in it also had items, fluids or progress saved. A cannon printed it in survival from
+barrels, with no creative crate.
+
+| Check | Main | Fix |
+|---|---|---|
+| Filter on smart chute, deployer, saw, basin, smart pipe, content observer, threshold switch, contraption controls, item hatch, creative crate, brass tunnel (both sides), factory gauge | none | as in the file, with its amount, "exactly" and filter settings; after a reload too |
+| Brass funnel, roller, track observer | as in the file | the same |
+| Blocks with no filter in the file | none | none |
+| Items, fluids and progress in the file | not printed | not printed |
+| Filter items used for 12 blocks and a tunnel's two sides | 2 (funnel and track observer) | 14 |
+| Gauges used for a gauge of two panels, one of one, one of none | 3; all gone once printed | 3: two, one and none, and the one with no panels goes |
+| Printed smart chute (diamond, exactly 7) between barrels of 20 stone and 20 diamonds | passes all | 14 diamonds |
+| Printed deployer (diamond, punching) under a hopper of stone and diamonds | takes stone; its mode is lost | takes diamonds only; still punching |
+| Printed saw (stone bricks), five stones | a different recipe each time | 5 stone bricks |
+| Printed basin (snow block) under a press, snowballs and clay balls | makes both blocks | makes the snow block only |
+| The same four with a filter denying stone, snow blocks, stone bricks, cobblestone and its slab | as with no filter (a shorter list) | none of those passed, held or made |
+| The print saved with a quill and printed again | - | all 45 blocks the same as the first |
+| Survival, sneaking, an untuned gauge on a bare floor | placed | refused, "Tune to a stock link before placing" |
+| Adventure, `can_place_on` naming the floor, a free quarter beside a gauge | nothing | adds a panel |
+| The same naming the gauge, another block, or nothing | nothing | nothing |
+| Two quarters clicked on snow of 2, 4 and 8 layers | 1 panel | 2 panels, on the snow |
+| Two quarters clicked on snow of 1 layer | 2 panels, the snow replaced | the same |
+
+Screenshots of the prints show the filters on main missing and on the fix in place, but for the item hatch: none is seen
+on it from outside, nor on one whose filter was set through its data; its data has the filter. The cannon was started
+with `/create_debug`. On the fix all of it ran in survival; on main the machines at work ran in creative.
+
+Not played: the creative print tool, a print turned or mirrored, belt funnels, andesite funnels and table cloths (which
+print no filter), the other printed filters at work, and taking a printed filter out by hand. The set of blocks that
+print a filter is pinned by a test over all blocks.
+
 ## Crafters draw whole stacks (branch `fix/crafter-stacks`, #1127), in game on Dev `814d486`
 
 Clients were told only the item id of a crafter's slot and grid. Now the `Crafter` tag carries the item NBT of a stack
@@ -212,7 +266,7 @@ Played in single player and on a dedicated server with a joined client, main (`9
 | Sneaking, a free quarter of the floor | nothing | adds one |
 | An untuned gauge, a free quarter | no panel, "Tune to a stock link before placing" | the same |
 | Adventure mode, a free quarter | no panel; the click goes on to the item's use, which clears its network | the same |
-| Sneaking, an untuned gauge on a bare floor | placed, on a new network; Create refuses it | the same, not changed here |
+| Sneaking, an untuned gauge on a bare floor | placed, on a new network; Create refuses it | the same; done in #1156 |
 | One of four panels mined | - | 3 left, 1 gauge on the ground; a floor click fills the quarter again |
 | A brass funnel (diamond), roller (stone) and track observer (coal) saved to a schematic and printed by a cannon | filter kept, no `FilterShown`; the funnel's slot is drawn empty | `FilterShown` as on the ones set by hand; screenshots of both look alike |
 | A funnel with no filter, printed | none | none |
@@ -223,9 +277,8 @@ roller's and the observer's came from a clipboard.
 The review played both builds again: a deployer holding a tuned gauge and pressing the floor fills a free quarter too. On
 snow of two or more layers a gauge still takes one panel, as on main (#1156).
 
-Not played: printing with the creative print tool, another mod's block acting as a gauge. Create also prints the filters
-of smart chutes, deployers, saws, basins and other filtered blocks; the port prints none of those four's yet, with or
-without this change (played), nor the others' (read in both sources). That is #1156 too.
+Not played: printing with the creative print tool, another mod's block acting as a gauge. The filters of the other
+blocks, and the gauges on snow, came with #1156.
 
 ## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
 
@@ -269,6 +322,119 @@ each seen to fail with its fix undone.
 
 Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Minimal, the
 basin's own fluid particles and the hose pulley splash (not in #860). An item's crumbs are of the plain item (#1155).
+
+## Addon API: safe schedules, durable TrainKey and detailed schedule reads (branch `feat/api-safe-schedules`), in game on Dev `814d486`
+
+Schedule instructions and wait conditions that Create's built-in rules do not run (an addon's, a newer version's, or a
+malformed saved part) are kept losslessly through items, station auto-schedules, the railway save, NBT and the schedule
+screen instead of being coerced or dropped. Each opaque part keeps its original saved compound verbatim (including any
+`Version` sibling, extra fields, malformed `Data`/`Id`, non-list condition columns and malformed entries); no `Version`
+is written for parts built in code. A train pauses before executing or evaluating any entry whose instruction, or whose
+condition when the instruction takes conditions, holds an unavailable part, keeping condition progress and never
+resuming by itself. `create::api::trains` gains a durable `TrainKey` (separate from the live `u32` `Train::id`, with
+one-time migration for legacy saves), `Instruction::Addon { id }`, and owned detailed reads
+`schedule::entries(train_id)` (`EntryView`/`PartView` with `id`, `data`, `available`). The schedule screen renders
+unknown parts read-only with localized reason/removal tooltips, keeps saved condition columns visible even on marker
+entries, allows deliberate removal of unknown entries/conditions, validates proposed edits against the schedule currently
+in the slot with compound-based unknown-part checks (no server edit session or revision), and clamps saved progress to
+the last entry server-side.
+
+- **Engine (`create/src/engine/src/schedule.rs`, `display.rs`, `trains/{conductor,railway,saved,train,world}.rs`):**
+  opaque `Part`/`RawKind`, `Instruction::Addon`/`Condition::Addon`, `Entry::runnable` (conditions only when the
+  instruction takes them), `Entry::shows_conditions` (any saved columns), `Entry::addon_parts`/`Schedule::addon_parts`,
+  pause before unrunnable entries, saturating timers, `stay_duration`/`stayed`/`predict` refusing to invent ETAs past
+  unrunnable entries, `OnTrain::blocked`/`ConductorClick::Unrunnable`, and `TrainOnTrack::key`/`Railway::next_key(salt)`
+  with persisted salt and sequence (salt passed in by the glue's level random, not engine randomness).
+- **Glue/API (`create/src/api/trains.rs`, `glue/trains/{saved,railway_data,railway,assembly,schedule_screen,conductor}.rs`,
+  `glue/lang.rs`):** lossless schedule NBT codec preserving built-in bytes and raw unknown/malformed parts, columns and
+  entries; railway keys and legacy migration; `TrainKey`/`schedule::entries`; localized port translation entries for
+  unknown-part tooltips and the paused-conductor message; conductor hands back a schedule paused on an unrunnable entry
+  and says why; server edit validation against the current item with explicit deliberate removals; saved progress
+  clamped to the last entry. `docs/addon-api.md` documents the API and slice-1 limits/parity, including new keys after a
+  world round-trip through an older build.
+- **Deliberately unlike Java:** Create Java coerces an unknown instruction to a blank destination and drops or nulls
+  unknown conditions; this port preserves them and pauses. Durable addon identity uses `TrainKey` instead of Java's
+  persisted `UUID`; `Train::id` stays the existing live `u32` handle. Slice 1 excludes executable addon waits and
+  registration, navigation/waypoint routing, timed effects, dynamic editor controls and metadata entries.
+
+Checks on this worktree off `origin/main` `ad206aa9` merged with `917067c2` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1209 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1847 + 1 passed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
+
+Single player creative world `SafeSP`, first on native image `native-814d486-07199a807249` and then on
+`native-814d486-564152d3d925` built with this worktree's `create/` and a temporary `apiprobe` mod (not committed)
+logging `trains()` and `schedule::entries()` changes; probe output is in `schedules-sp-final.log` and
+`schedules-sp-review-final.log`:
+
+- **Schedule item/editor:** gave a `create:schedule` with unknown instruction `railways:waypoint_destination` (`Version:
+  3`, `Data: {route:"north"}`, `VendorFlag: 1b`) and unknown condition `railways:loaded` (`Version: 2`, `Data:
+  {radius:3}`, `VendorFlag: 1b`) plus built-in destination Alpha and delay 5 s. The screen drew both unknown parts as
+  placeholders; clicking either showed the localized `Unknown or missing definition (read-only)` reason and did not open
+  an editor (`schedules-sp-unknown-cond.png`, `schedules-sp-unknown-inst.png`). Editing the built-in destination Alpha
+  to Beta and closing kept every unknown field (`Version`, `VendorFlag`, `Data`, column layout) and changed only `Text`
+  to `Beta`; closing without changes left the item NBT unchanged (`schedules-sp-edit-dest*.png`).
+- **Review fixes on `native-814d486-564152d3d925`:** changing the held destination to Gamma in the editor and closing
+  with Esc (not the tick button) kept `Gamma` plus every unknown field in the item. A schedule with a
+  `create:destination` `Version: 70000` and an unversioned `railways:loaded` condition opened as read-only placeholders
+  and, after opening and closing with Esc, kept `Version: 70000` and added no `Version` to the addon condition
+  (`review-sp-malformed.png`, `review-sp-tooltip.png`). Right-clicking the unknown condition removed it deliberately
+  while the unknown instruction stayed; clicking remove X on an entry holding an unknown condition removed that entry.
+  Changing a destination carrying an unknown condition into Rename kept the condition visible on the entry
+  (`review-sp-rename-after.png`) and preserved it in the NBT.
+- **Second review fixes:** marker entries in Java's format (Rename/Throttle with no `Conditions` list) load, run and
+  round-trip without adding the list; built-in conditions on marker entries stay hidden while an unknown condition keeps
+  them visible; train key salt comes from OS-randomized `RandomState` rather than the world seed; and
+  `give_schedule` uses `items::place_back` so a blocked conductor in creative with a full inventory throws the
+  schedule at the player instead of deleting it. Covered by unit tests (`marker_entries_without_a_conditions_list_run_and_round_trip`,
+  `marker_entries_ignore_saved_conditions_but_still_show_them`,
+  `a_blocked_schedule_is_thrown_at_a_creative_player_with_a_full_inventory`, `train_key_salts_are_fresh_and_nonzero`).
+- **Station auto-schedule, pause and detailed reads:** dropped a schedule item with the same unknown parts on Alpha
+  station; the standing train (`id=1`, `key=95f43717-7b47-313a-cf78-2d0464baffcc`) took it as an auto-schedule and paused
+  at `PreTransit` (`paused=true`) without moving. The probe's `schedule::entries` read showed built-ins with
+  `available=true` (`create:destination`, `create:delay`) and addon parts with `available=false` and their owned `Data`
+  (`railways:loaded`, `railways:waypoint_destination`).
+- **Reload and TrainKey:** quit and reopened SafeSP; live id changed `1 -> 2` while the key stayed
+  `95f43717-7b47-313a-cf78-2d0464baffcc`; the unknown schedule parts, `schedule::entries` views and paused state came back
+  (paused by the first tick, no movement over 100 ticks), and the held item still had `Beta` plus the intact unknown
+  parts. A second train assembled at Gamma got `id=3` with distinct key
+  `37adbddc-fa99-b505-0e90-e4b34197d107`.
+
+Dedicated server + remote client (world `safeds`, offline `127.0.0.1:25598`, survival, operator/whitelist `SchedDS`,
+exported with `sunrise-launcher native-build --server-output` with this worktree's `create/` and the temporary probe;
+client on Xvfb `:78`, socket `/work/.tmp/opencode/schedules-ds-review.sock`; logs
+`schedules-ds-review-before-restart.log`, `schedules-ds-review-final-server.log`,
+`schedules-ds-review-final-client.log`):
+
+- **Schedule screen:** the same unknown parts drew as placeholders with read-only/reason tooltips and the remove X was
+  blocked on the pre-review build (`schedules-ds-screen1.png`, `schedules-ds-unknown-cond.png`,
+  `schedules-ds-unknown-remove.png`). Editing the built-in destination Alpha to Beta and closing produced `Beta` with
+  `Version`, `VendorFlag`, `Data` and both unknown parts intact in `SchedDS`'s held item.
+- **Review fixes on the rebuilt server/client:** changed the held destination to Gamma in the editor and closed with Esc;
+  the server's held item had `Gamma` and all unknown fields intact. Right-clicking the unknown condition removed it
+  deliberately while the unknown instruction stayed (`review-ds-remove-cond.png`). A summoned schedule with a
+  `create:destination` `Version: 70000` and an unversioned `railways:loaded` condition, opened and closed with Esc, kept
+  `Version: 70000` and no added `Version` in the server's held-item data.
+- **Station auto-schedule and keys:** the train at Alpha took the dropped auto-schedule (`id=1`,
+  `key=573551ce-1bf0-6f5f-047d-97f74aacf4fa`) and paused at `PreTransit`; the probe logged the same detailed built-in
+  and addon `PartView`s. A second train at Gamma got distinct key `f56cdb05-9a2e-eb60-c595-5e406f81da31`.
+- **Server restart and reconnect:** stopped and restarted the server; the client rejoined with `sunrise-ctl connect
+  127.0.0.1:25598`. Live ids advanced (`5 -> 7`, `6 -> 8` on the review restart; `1 -> 3`, `2 -> 4` earlier) while both
+  keys stayed identical; the scheduled train kept its unknown parts, detailed views and paused state by the first tick
+  with no movement over 200 ticks, and the held malformed item kept `Version: 70000` and all unknown fields.
+
+Not done or limited:
+
+- `./run.sh fuzz check` was not run; only the Rust checks above ran.
+- Progress preservation at an unrunnable entry, legacy `TrainKey` migration, the paused-conductor message/hand-back and
+  the lagging double-use behavior were checked by unit tests (saved runtime progress/reload, zero-key migration,
+  conductor click, menu-removed-before-edit), not all in game: in slice 1 addon parts are always unavailable, so the
+  train paused before accumulating condition progress. A second simultaneous client was not tried.
 
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 
