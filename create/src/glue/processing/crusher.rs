@@ -89,9 +89,9 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if HEARD.with_borrow(|h| h.get(&(dim, pos)) == Some(&value)) {
         return;
     }
-    let Some(entity) = lv.host.block_entity(lv.level, pos) else {
+    if lv.host.block_entity(lv.level, pos).is_none() {
         return;
-    };
+    }
     let mut told = Compound::from([
         ("S".into(), Tag::Float(speed.to_bits())),
         ("O".into(), Tag::Byte(i8::from(audible))),
@@ -99,10 +99,9 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     if let Some(i) = &value.2 {
         told.insert("I".into(), Tag::String(i.as_str().into()));
     }
-    let data = Compound::from([(HEARD_KEY.into(), Tag::Compound(told))]);
-    if entity.merge_data(&mut *lv.host, data).is_ok() {
-        HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
-    }
+    // Not merged, which would leave an old `I` in it.
+    super::basin::set_shown(lv, pos, &[(HEARD_KEY, Some(Tag::Compound(told)))]);
+    HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
 }
 
 /// A removed controller's clients stop hearing it, and who moved into it is forgotten.
@@ -860,6 +859,45 @@ mod tests {
                     );
                     s.release_notices();
                     assert_eq!(s.blocks.get(&C), Some(&s.state(CONTROLLER_VALID)));
+                });
+            },
+        );
+    }
+
+    /// `CrushingWheelControllerBlockEntity.spawnParticles`: its clients are told the input it
+    /// crushes, and none while it holds an entity or nothing.
+    #[test]
+    fn a_controller_tells_its_clients_what_it_crushes() {
+        isolated_assembly(
+            "glue::processing::crusher::tests::a_controller_tells_its_clients_what_it_crushes",
+            || {
+                let (mut s, mut world) = pair();
+                place_pair(&mut s, &mut world, Some([16.0, -16.0]));
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(C, CONTROLLER_VALID, kind, Compound::new());
+                    let mut told = |slots: Vec<(String, u8)>, entity| {
+                        let c = crusher::Crusher {
+                            slots,
+                            entity,
+                            ..Default::default()
+                        };
+                        with_world(|w| w.dims[0].crushers.insert(C, (c, 16.0)));
+                        tell_heard(&mut s.level(), C);
+                        match &s.entity_data[&C][&HEARD_KEY.into()] {
+                            Tag::Compound(c) => c.get(&"I".into()).cloned(),
+                            _ => None,
+                        }
+                    };
+                    let gravel = || vec![("minecraft:gravel".to_owned(), 3)];
+                    assert_eq!(told(vec![], None), None);
+                    assert_eq!(
+                        told(gravel(), None),
+                        Some(Tag::String("minecraft:gravel".into()))
+                    );
+                    assert_eq!(told(gravel(), Some(7)), None);
+                    assert!(told(gravel(), None).is_some());
+                    assert_eq!(told(vec![], None), None);
                 });
             },
         );

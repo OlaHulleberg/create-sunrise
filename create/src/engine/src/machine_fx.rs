@@ -225,8 +225,14 @@ pub enum BurnerFx {
 
 /// `BlazeBurnerBlockEntity.spawnParticles` each client tick: a burner that burns at all smokes
 /// one tick in four, over a block with a collision shape only one in eight of those; fading to
-/// kindled flames lick round it, seething soul flames. `open`: nothing solid above it.
-pub fn burner(pos: [i32; 3], heat: Heat, open: bool, r: Rand<'_>) -> Vec<(BurnerFx, Spawn)> {
+/// kindled flames lick round it, seething soul flames. `open`: nothing solid above it, asked only
+/// on the ticks that throw something.
+pub fn burner(
+    pos: [i32; 3],
+    heat: Heat,
+    open: impl FnOnce() -> bool,
+    r: Rand<'_>,
+) -> Vec<(BurnerFx, Spawn)> {
     if heat == Heat::None {
         return Vec::new();
     }
@@ -235,6 +241,7 @@ pub fn burner(pos: [i32; 3], heat: Heat, open: bool, r: Rand<'_>) -> Vec<(Burner
     if next_int(r, 4) != 0 {
         return Vec::new();
     }
+    let open = open();
     let mut out = Vec::new();
     if open || next_int(r, 8) == 0 {
         out.push((
@@ -290,6 +297,28 @@ pub fn lit_burner_smoke(pos: [i32; 3], x: (f64, bool), y: (f64, f64), z: (f64, b
 /// The same tick's crackle, one time in ten: its volume and pitch from two `nextFloat`s.
 pub fn lit_burner_crackle(volume: f32, pitch: f32) -> (f32, f32) {
     (0.25 + volume * 0.25, pitch * 0.7 + 0.6)
+}
+
+/// The same tick's soul over a soul flame, one time in eight: `nextDouble`, `nextBoolean` across,
+/// `nextDouble` up, `nextDouble`, `nextBoolean` along, `nextDouble` for how fast it rises.
+pub fn lit_burner_soul(pos: [i32; 3], x: (f64, bool), y: f64, z: (f64, bool), rise: f64) -> Spawn {
+    let side = |(d, b): (f64, bool)| d / 4.0 * if b { 1.0 } else { -1.0 };
+    Spawn {
+        at: [
+            f64::from(pos[0] as f32 + 0.5) + side(x),
+            f64::from(pos[1] as f32 + 0.3) + y / 2.0,
+            f64::from(pos[2] as f32 + 0.5) + side(z),
+        ],
+        motion: [0.0, rise * 0.04 + 0.04, 0.0],
+    }
+}
+
+/// The same tick's lava ember from a regular flame, one time in five, from two `nextFloat`s.
+pub fn lit_burner_ember(pos: [i32; 3], x: f32, z: f32) -> Spawn {
+    Spawn {
+        at: pos.map(|c| f64::from(c as f32 + 0.5)),
+        motion: [f64::from(x / 2.0), 5.0e-5, f64::from(z / 2.0)],
+    }
 }
 
 /// `BlazeBurnerBlockEntity.spawnParticleBurst`: twenty flames (soul flames for blaze cake or a
@@ -545,6 +574,8 @@ pub fn decode(mut data: &[u8]) -> Option<Told> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_lit_burner_smokes_within_a_third_across_and_two_blocks_up() {
         let s = lit_burner_smoke([4, 10, -2], (0.9, true), (0.5, 0.75), (0.3, false));
@@ -553,7 +584,15 @@ mod tests {
         assert_eq!(lit_burner_crackle(1.0, 0.0), (0.5, 0.6));
     }
 
-    use super::*;
+    #[test]
+    fn a_lit_burner_throws_embers_and_a_soul_one_souls() {
+        let s = lit_burner_soul([4, 10, -2], (0.8, true), 0.5, (0.4, false), 0.5);
+        assert!(close(s.at, [4.7, 10.55, -1.6]), "{:?}", s.at);
+        assert!(close(s.motion, [0.0, 0.06, 0.0]));
+        let e = lit_burner_ember([4, 10, -2], 1.0, 0.5);
+        assert_eq!(e.at, [4.5, 10.5, -1.5]);
+        assert_eq!(e.motion, [0.5, 5.0e-5, 0.25]);
+    }
 
     /// Random numbers in turn, then 0.5 for ever.
     fn seq(v: &[f32]) -> impl FnMut() -> f32 + '_ {
@@ -642,8 +681,21 @@ mod tests {
     #[test]
     fn a_burner_smokes_one_tick_in_four_and_flames_by_heat() {
         // Three for the smoke's place, then nextInt(4): 0.3 → 1, nothing.
-        assert!(burner([0; 3], Heat::Kindled, true, &mut seq(&[0.5, 0.5, 0.5, 0.3])).is_empty());
-        let open = burner([0; 3], Heat::Kindled, true, &mut seq(&[0.5, 0.5, 0.5, 0.0]));
+        assert!(
+            burner(
+                [0; 3],
+                Heat::Kindled,
+                || true,
+                &mut seq(&[0.5, 0.5, 0.5, 0.3])
+            )
+            .is_empty()
+        );
+        let open = burner(
+            [0; 3],
+            Heat::Kindled,
+            || true,
+            &mut seq(&[0.5, 0.5, 0.5, 0.0]),
+        );
         assert_eq!(open.len(), 2);
         assert_eq!(open[0].0, BurnerFx::LargeSmoke);
         assert_eq!(open[1].0, BurnerFx::Flame);
@@ -652,7 +704,7 @@ mod tests {
         let under = burner(
             [0; 3],
             Heat::Seething,
-            false,
+            || false,
             &mut seq(&[0.5, 0.5, 0.5, 0.0, 0.5]),
         );
         assert_eq!(under.len(), 1);
@@ -660,14 +712,14 @@ mod tests {
         let smoulder = burner(
             [0; 3],
             Heat::Smouldering,
-            true,
+            || true,
             &mut seq(&[0.5, 0.5, 0.5, 0.0]),
         );
         assert_eq!(
             smoulder.iter().map(|p| p.0).collect::<Vec<_>>(),
             [BurnerFx::LargeSmoke]
         );
-        assert!(burner([0; 3], Heat::None, true, &mut seq(&[])).is_empty());
+        assert!(burner([0; 3], Heat::None, || true, &mut seq(&[])).is_empty());
     }
 
     #[test]

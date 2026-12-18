@@ -824,7 +824,7 @@ fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
 /// `MechanicalCrafterRenderer.renderSafe`/`renderItems` past `IDLE`: the grid's items on the
 /// crafter's face, sliding on to the crafter it points at while exporting, and while crafting
 /// gathering, shrinking away and the result spinning up in their place. Its `countDown` runs on
-/// from the server's word at the phase's start (`S`, `D`) at the crafter's speed.
+/// from the server's last word (`shown_count_down`).
 fn draw_crafter_grid(
     host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
@@ -839,16 +839,8 @@ fn draw_crafter_grid(
     let Some(Tag::Compound(c)) = nbt.get(&super::crafter::CRAFTER_KEY.into()) else {
         return;
     };
-    let began = match c.get(&"S".into()) {
-        Some(Tag::Long(t)) => *t,
-        _ => draw.game_time(),
-    };
-    let start = match c.get(&"D".into()) {
-        Some(Tag::Int(d)) => *d,
-        _ => 0,
-    };
-    let speed = create_engine::crafter::count_down_speed(kinetics::speeds_of(nbt)[0]) as f32;
-    let count_down = (start as f32 - speed * (draw.game_time() - began).max(0) as f32).max(0.0);
+    let (count_down, speed) = super::crafter::shown_count_down(c, draw.game_time());
+    let (count_down, speed) = (count_down as f32, speed as f32);
     let partial = draw.partial();
     let pointing_v = create_engine::crafter::Pointing::read(pointing)
         .unwrap_or(create_engine::crafter::Pointing::Up);

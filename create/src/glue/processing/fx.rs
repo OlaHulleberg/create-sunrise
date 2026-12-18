@@ -1,8 +1,8 @@
 //! The particles Create's machines throw on a client while they work
 //! (`create_engine::machine_fx`): the mixer's crumbs of what is in its basin, the millstone's of
 //! its input, the press's of what it pressed, the crushing wheels' and the saw's, the blaze
-//! burner's smoke and flames (and a flint-lit one's smoke), the mechanical crafter's crits and crumbs, and the spout's drips
-//! and splash.
+//! burner's smoke and flames (and a flint-lit one's smoke, embers and souls), the mechanical
+//! crafter's crits and crumbs, and the spout's drips and splash.
 //!
 //! What the client runs on its own comes in its block entities' data: a millstone's input while
 //! it mills (`MILL_KEY`), a controller's input while it crushes it (`crusher::HEARD_KEY`), a
@@ -34,6 +34,8 @@ struct Keys {
     flame: ParticleKey,
     soul_fire_flame: ParticleKey,
     crit: ParticleKey,
+    lava: ParticleKey,
+    soul: ParticleKey,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
@@ -44,15 +46,18 @@ pub(super) fn register(r: &mut dyn Registrar) {
         flame: r.particle_key("minecraft:flame"),
         soul_fire_flame: r.particle_key("minecraft:soul_fire_flame"),
         crit: r.particle_key("minecraft:crit"),
+        lava: r.particle_key("minecraft:lava"),
+        soul: r.particle_key("minecraft:soul"),
     });
-    crate::glue::states::block_part(r, Block::LitBlazeBurner, LitSmoke);
+    crate::glue::states::block_part(r, Block::LitBlazeBurner, LitFlame);
 }
 
-/// `LitBlazeBurnerBlock.animateTick`: a burner lit with flint and steel smokes and crackles.
-struct LitSmoke;
+/// `LitBlazeBurnerBlock.animateTick`: a burner lit with flint and steel smokes, crackles
+/// and throws embers, or souls from a soul flame.
+struct LitFlame;
 
 #[crate::platform::sunrise_part]
-impl crate::platform::BlockPart for LitSmoke {
+impl crate::platform::BlockPart for LitFlame {
     fn animate_tick(
         &self,
         host: &mut dyn ClientHost,
@@ -83,10 +88,24 @@ impl crate::platform::BlockPart for LitSmoke {
             .with_pitch(pitch);
             host.play_local_sound(&sound, 0);
         }
+        let soul = crate::glue::client_state(&*host, event.state).is_some_and(|(_, i)| i.soul);
+        if soul {
+            if r.next_int_bound(8) == 0 {
+                let x = (r.next_double(), r.next_boolean());
+                let y = r.next_double();
+                let z = (r.next_double(), r.next_boolean());
+                let s = fx::lit_burner_soul(pos, x, y, z, r.next_double());
+                add(host, &ParticleOptions::simple(keys.soul), s);
+            }
+        } else if r.next_int_bound(5) == 0 {
+            let s = fx::lit_burner_ember(pos, r.next_float(), r.next_float());
+            add(host, &ParticleOptions::simple(keys.lava), s);
+        }
     }
 }
 
-/// A crafter at work as its data told: the phase, and whether its crumbs flew this craft.
+/// A crafter handing its grid on or crafting, as its data told: the phase, whether it holds items
+/// and whether its crumbs flew this craft.
 #[derive(Clone, Copy)]
 struct Crafting {
     phase: i32,
@@ -98,13 +117,15 @@ thread_local! {
     static RNG: RefCell<Rng> = RefCell::new(Rng::new(0x860F_A11E));
     /// Each item's crumb (`ItemParticleOption`), resolved once after each resource load.
     static CRUMBS: RefCell<HashMap<String, Option<ParticleOptions>>> = RefCell::new(HashMap::new());
+    /// The block each item is, if any (`block_or_item`), asked once after each resource load.
+    static BLOCKS: RefCell<HashMap<String, Option<BlockState>>> = RefCell::new(HashMap::new());
     /// Millstones milling, and their input.
     static MILLS: RefCell<HashMap<[i32; 3], String>> = RefCell::new(HashMap::new());
     /// Crushing wheel controllers crushing their input: what, and their crushing speed.
     static CRUSHERS: RefCell<HashMap<[i32; 3], (String, f32)>> = RefCell::new(HashMap::new());
     /// Saws holding items.
     static SAWS: RefCell<HashMap<[i32; 3], ()>> = RefCell::new(HashMap::new());
-    /// Crafters as last told.
+    /// Crafters handing their grid on or crafting.
     static CRAFTERS: RefCell<HashMap<[i32; 3], Crafting>> = RefCell::new(HashMap::new());
     /// What block entity data told to spawn once, for the next client tick: the data comes
     /// with a host that only reads.
@@ -125,7 +146,7 @@ fn random() -> f32 {
 
 /// The client left its world.
 pub fn reset() {
-    CRUMBS.with_borrow_mut(HashMap::clear);
+    models_baked();
     MILLS.with_borrow_mut(HashMap::clear);
     CRUSHERS.with_borrow_mut(HashMap::clear);
     SAWS.with_borrow_mut(HashMap::clear);
@@ -136,6 +157,7 @@ pub fn reset() {
 /// The resources were loaded again: the items' sprites may have changed.
 pub fn models_baked() {
     CRUMBS.with_borrow_mut(HashMap::clear);
+    BLOCKS.with_borrow_mut(HashMap::clear);
 }
 
 /// A chunk went from the client.
@@ -164,9 +186,14 @@ enum Crumb {
 }
 
 fn block_or_item(host: &dyn ClientHost, item: &str) -> Option<Crumb> {
-    let block = stacks::key(host, item)
-        .and_then(|k| host.item_block(k))
-        .and_then(|b| host.block_state_default(b));
+    let known = BLOCKS.with_borrow(|b| b.get(item).copied());
+    let block = known.unwrap_or_else(|| {
+        let block = stacks::key(host, item)
+            .and_then(|k| host.item_block(k))
+            .and_then(|b| host.block_state_default(b));
+        BLOCKS.with_borrow_mut(|b| b.insert(item.to_owned(), block));
+        block
+    });
     match block {
         Some(state) => Some(Crumb::Block(state)),
         None => item_crumb(host, item).map(|o| Crumb::Item(Box::new(o))),
@@ -294,14 +321,18 @@ fn crafter_told(event: &mut BlockEntityDataReceivedEvent<'_>) {
     };
     let burst = before.is_some_and(|b| b.phase == CRAFTING && b.burst) && phase == CRAFTING;
     CRAFTERS.with_borrow_mut(|m| {
-        m.insert(
-            pos,
-            Crafting {
-                phase,
-                filled,
-                burst,
-            },
-        )
+        if phase == EXPORTING || phase == CRAFTING {
+            m.insert(
+                pos,
+                Crafting {
+                    phase,
+                    filled,
+                    burst,
+                },
+            );
+        } else {
+            m.remove(&pos);
+        }
     });
     let Some(before) = before else {
         return;
@@ -480,29 +511,20 @@ fn crafters(host: &mut dyn ClientHost, level: LevelRef) {
         CRAFTERS.with_borrow(|m| m.iter().map(|(p, c)| (*p, *c)).collect());
     let now = level.game_time(&*host).unwrap_or(0);
     for (pos, crafting) in all {
-        if crafting.phase != CRAFTING {
-            continue;
-        }
         let Some((Block::MechanicalCrafter, info)) = block_at(&*host, level, pos) else {
             CRAFTERS.with_borrow_mut(|m| m.remove(&pos));
             continue;
         };
-        let (Some(facing), Some((speed, data))) = (info.facing, shown(&*host, level, pos)) else {
+        if crafting.phase != CRAFTING {
+            continue;
+        }
+        let (Some(facing), Some((_, data))) = (info.facing, shown(&*host, level, pos)) else {
             continue;
         };
         let Some(Tag::Compound(c)) = kinetics::synced(&data, super::crafter::CRAFTER_KEY) else {
             continue;
         };
-        let began = match c.get(&"S".into()) {
-            Some(Tag::Long(t)) => *t,
-            _ => now,
-        };
-        let start = match c.get(&"D".into()) {
-            Some(Tag::Int(d)) => *d,
-            _ => 0,
-        };
-        let step = create_engine::crafter::count_down_speed(speed) as f32;
-        let count_down = start as f32 - step * (now - began).max(0) as f32;
+        let count_down = super::crafter::shown_count_down(c, now).0 as f32;
         let Some(keys) = KEYS.get() else {
             return;
         };
@@ -573,21 +595,24 @@ pub(super) fn burner(host: &mut dyn ClientHost, pos: [i32; 3], heat: create_engi
     let Some(level) = level(host) else {
         return;
     };
-    let above = [pos[0], pos[1] + 1, pos[2]];
-    let open = level.block_state(&*host, above).is_none_or(|state| {
-        crate::glue::block_shape(
-            level,
-            &*host,
-            state,
-            above,
-            crate::platform::BlockShapeKind::Collision,
-        )
-        .is_none_or(|b| b.is_empty())
-    });
     let Some(keys) = KEYS.get() else {
         return;
     };
-    for (kind, s) in fx::burner(pos, heat, open, &mut random) {
+    let above = [pos[0], pos[1] + 1, pos[2]];
+    let open = || {
+        level.block_state(&*host, above).is_none_or(|state| {
+            crate::glue::block_shape(
+                level,
+                &*host,
+                state,
+                above,
+                crate::platform::BlockShapeKind::Collision,
+            )
+            .is_none_or(|b| b.is_empty())
+        })
+    };
+    let thrown = fx::burner(pos, heat, open, &mut random);
+    for (kind, s) in thrown {
         let key = match kind {
             fx::BurnerFx::LargeSmoke => keys.large_smoke,
             fx::BurnerFx::Flame => keys.flame,
@@ -648,5 +673,54 @@ pub fn spout_drip(
     }
     if let Some(o) = crate::glue::fluids::fluid_crumb(fluid) {
         add(host, &o, fx::spout_drip(pos));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=up]";
+
+    /// A crafter that lost its power halfway: told a countdown that stands, its client throws
+    /// crits only if it stands in the first half, however long it stood.
+    #[test]
+    fn a_still_crafter_crits_only_in_its_first_half() {
+        isolated_assembly(
+            "glue::processing::fx::tests::a_still_crafter_crits_only_in_its_first_half",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(CRAFTER, 0)], &[]);
+                with_test_world(world, || {
+                    let pos = [2, 64, 1];
+                    s.container(pos, CRAFTER, 1);
+                    let craft = Crafting {
+                        phase: CRAFTING,
+                        filled: true,
+                        burst: true,
+                    };
+                    for (count_down, crits) in [(900, 0), (1500, 20)] {
+                        let c = Compound::from([
+                            ("P".into(), Tag::Int(CRAFTING)),
+                            ("S".into(), Tag::Long(0)),
+                            ("D".into(), Tag::Int(count_down)),
+                            ("V".into(), Tag::Int(0)),
+                        ]);
+                        let key = super::super::crafter::CRAFTER_KEY;
+                        s.entity_data
+                            .insert(pos, Compound::from([(key.into(), Tag::Compound(c))]));
+                        CRAFTERS.with_borrow_mut(|m| m.insert(pos, craft));
+                        s.thrown.clear();
+                        for t in 100..120 {
+                            s.game_time = t;
+                            kinetics::set_client_time(Some(t + i64::from(count_down)));
+                            tick(&mut s);
+                        }
+                        assert_eq!(s.thrown.len(), crits, "{count_down}");
+                    }
+                });
+            },
+        );
     }
 }

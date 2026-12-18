@@ -187,7 +187,7 @@ pub(super) fn tell_splash(
     let Some(fluid) = fluid else {
         return;
     };
-    let players = lv.players();
+    let players = lv.watchers(pos);
     let m = encode(&Told::Splash {
         pos,
         fluid: fluid.key(),

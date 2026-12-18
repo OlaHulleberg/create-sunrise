@@ -14,27 +14,43 @@ running server was not. Earlier in-game results below are historical, from the b
 Main (`ad5ad301`) spawned no particles for any machine in #860. The rules now live in `create_engine::machine_fx`, ported
 from Create's Java: mixer spill (`renderParticles` at running tick 20), millstone, crushing wheels, saw (while it holds an
 item, and the ten crumbs of a finished cut), press (world, belt and basin), blaze burner smoke and flames and its burst
-when fuel goes in, a flint-lit burner's smoke and crackle (`animateTick`), crafter crits and the burst at half time, spout drips and splash, and the belt connector's dust line
-(green or red, as `BeltConnectorHandler`). Clients learn the millstone's and crusher's input from synced keys; presses,
-spout fills and burner fuel are told once over `create:machine_fx`. Data received on a client comes with a read-only
-host, so a saw cut and a crafter hand-over spawn on the next client tick.
+when fuel goes in, a flint-lit burner's smoke, crackle and lava embers, or souls from a soul flame (`animateTick`), crafter
+crits and the burst at half time, spout drips and splash, and the belt connector's dust line (green or red, as
+`BeltConnectorHandler`). Clients learn the millstone's and crusher's input from synced keys; presses and spout fills are
+told once over `create:machine_fx` to the players who have the machine's chunk in view (`ChunkRef::visit_watchers`), a
+burner's burst to the player who fuelled it. Data received on a client comes with a read-only host, so a saw cut and a
+crafter hand-over spawn on the next client tick.
 
-Played on a flat room (press, mixer, millstone, crushing wheels, saw, an open kindled burner, a seething burner under a
-basin, spout over a depot, crafter, belt connector held between two shafts), Particles: All, screenshots a few ticks
-apart, in single player and on a dedicated server with a joined survival client, main then branch. Main: no particles on
-any of them. Branch: each throws its particles as Create's code says, on both. Spout drips show in single-player
-screenshots; on the server, spout drips and splashes were confirmed by a debug log (removed) only.
+First played on a flat room (press, mixer, millstone, crushing wheels, saw, an open kindled burner, a seething burner
+under a basin, spout over a depot, crafter, belt connector held between two shafts), in single player and on a dedicated
+server with a joined survival client, main then branch. Main: no particles on any of them. Branch: all of them, on both.
 
-Cost, dedicated server with joined client, two copies of the room working (about 16 machines), three 10 s samples per
-run, two runs per build alternating main and branch: the client's tick phase is about 0.05 to 0.1 ms higher on the
-branch (0.59 to 0.63 ms against 0.68 to 0.71 ms in the steadier run pair), the particles' own cost. Client frame time
-(4.39 and 3.85 ms) and server mspt (4.41 and 3.56) moved within the shared machine's noise. The frame rate sat at the
-cap on both (39.3 and 39.5 fps), so it shows no cost either way. The flint-lit burner's smoke was added after these
-runs: in single player, a regular and a soul flint-lit burner smoke on the branch and not on main.
+A review then found faults, fixed and played again in survival, in single player and on a dedicated server with two
+joined clients (the branch with one debug log line added; the first two faults' numbers are from the review's run):
 
-Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Decreased or
-Minimal, the basin's own fluid particles and the hose pulley splash (not in #860). One-shots go to every player in the
-level, not only those tracking the machine.
+- Burners went on throwing while the game was paused or frozen: 137 flames in 30 s paused. Now nothing in 90 s paused in
+  single player, and no pile on resuming; nothing from any machine, lit burner or vanilla torch under `/tick freeze`.
+- A crafter whose power was cut in the second half of a craft threw 20 crits a second. Now none in 10 s; cut in the
+  first half it goes on throwing them, as Create's does. With power back it finishes the craft from where it stood.
+- A saw stopped midway lost its crumbs for the rest of the cut (found reading, not played before the fix). Now it throws
+  them again once it turns.
+- Crushing wheels that ran out kept their last input in their data (found by a test), which would have gone on throwing
+  crumbs. Now it goes with the input.
+- Press and spout messages went to the whole level. With one player by the machines and one about 1,200 blocks away: 14 and 4
+  in 12 s to the near one, none to the far one; once the far one had come near and walked up, 14 and 4 to both.
+- Flint-lit burners throw embers and soul ones souls, beside their smoke.
+- The belt connector at Particles: Decreased draws its green and red lines.
+
+Cost, from that review: a dedicated server and one joined client, 26 machines placed and 24 at work, main and branch
+alternated three times: client tick work 1.34 ms a game tick on main, 1.71 ms on the branch. No difference seen in the
+uncapped frame time or the server's tick. Other programs were running, so this is rough. Not measured again after the fixes.
+
+Checks: the SDK check, fmt, clippy and all tests (mod, engine, create-data, create-fuzz) pass. The tests for the paused
+burner, the stopped crafter and saw, the crusher's input and who is told of a press, a spout and a burner's fuel were
+each seen to fail with its fix undone.
+
+Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Minimal, the
+basin's own fluid particles and the hose pulley splash (not in #860). An item's crumbs are of the plain item (#1155).
 
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 

@@ -309,11 +309,11 @@ mod tests {
     }
 
     /// `SpoutBlockEntity.tick` on a client sees the fill done and splashes; the server tells
-    /// the level's players once per fill.
+    /// the players who see it once per fill.
     #[test]
-    fn a_fill_tells_the_players_to_splash() {
+    fn a_fill_tells_who_sees_it_to_splash() {
         isolated_assembly(
-            "glue::fluids::spouting::tests::a_fill_tells_the_players_to_splash",
+            "glue::fluids::spouting::tests::a_fill_tells_who_sees_it_to_splash",
             || {
                 use create_engine::machine_fx::{CHANNEL, Told, decode};
                 let states = [("create:spout", 0), ("test:plain", 0)];
@@ -328,6 +328,10 @@ mod tests {
                 server.game_entity(target, "test:plain", "test:casting", Compound::new());
                 server.join(1);
                 server.online.push(1);
+                // Another in the level, the spout out of their view.
+                server.join(2);
+                server.online.push(2);
+                server.views.insert(2, vec![[9, 9]]);
                 world.dims[0].spouts.entry(pos).or_default().fluid = Some((Fluid::Water, 500));
                 register_block_entity("test:casting", Behaviour::new(|_, _, _| 250)).unwrap();
                 with_test_world(world, || {
@@ -337,16 +341,14 @@ mod tests {
                     let told: Vec<_> = server
                         .sent
                         .iter()
-                        .filter(|(to, ch, _)| *to == 1 && ch == CHANNEL)
-                        .map(|(_, _, data)| decode(data))
+                        .filter(|(_, ch, _)| ch == CHANNEL)
+                        .map(|(to, _, data)| (*to, decode(data)))
                         .collect();
-                    assert_eq!(
-                        told,
-                        [Some(Told::Splash {
-                            pos,
-                            fluid: "minecraft:water".into()
-                        })]
-                    );
+                    let splash = Told::Splash {
+                        pos,
+                        fluid: "minecraft:water".into(),
+                    };
+                    assert_eq!(told, [(1, Some(splash))]);
                 });
             },
         );

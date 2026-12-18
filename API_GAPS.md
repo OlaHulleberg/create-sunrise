@@ -277,7 +277,7 @@ API, and remove it once the API has it and the port uses it.
   [`SpoutBlockEntity.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/spout/SpoutBlockEntity.java#L243),
   [`:257`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/spout/SpoutBlockEntity.java#L257),
   [`FluidFX.java:73`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/FluidFX.java#L73),
-  [`LitBlazeBurnerBlock.java:94`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/LitBlazeBurnerBlock.java#L94).
+  [`LitBlazeBurnerBlock.java:94`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/LitBlazeBurnerBlock.java#L94). sunrise-org/sunrise#8364.
 
 - **`minecraft:selected` by identity, and the off hand's slot in a screen**: while a linked controller is on, Create
   draws it lit in the hotbar slot of the stack in hand, and in the off hand's slot when the main hand holds no

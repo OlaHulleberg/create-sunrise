@@ -315,14 +315,14 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
     }
 }
 
-/// Tells the clients what the press at `at` pressed (`ParticleItems`, sent with its data), for
-/// their crumbs.
+/// Tells the clients that see the press at `at` what it pressed (`ParticleItems`, sent with its
+/// data), for their crumbs.
 fn tell_pressed(lv: &mut ServerLevel<'_>, at: [i32; 3], mode: press::Mode, items: Vec<String>) {
     use create_engine::machine_fx::{CHANNEL, Told, encode};
     if items.is_empty() {
         return;
     }
-    let players = lv.players();
+    let players = lv.watchers(at);
     let m = encode(&Told::Press {
         pos: at,
         mode,
