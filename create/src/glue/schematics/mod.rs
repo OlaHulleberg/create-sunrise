@@ -1389,13 +1389,28 @@ fn resolve_state(
     Some(s)
 }
 
-/// The item a palette state costs: the state's own (`ItemRequirement.defaultOf` special cases),
-/// else the item a schematicannon requires for a block Create gives no item (`ItemRequirement`'s
-/// special block requirement), else the block's item.
-fn requirement_item(host: &dyn Host, name: &str, item: Option<&str>) -> Option<String> {
-    item.map(str::to_owned)
-        .or_else(|| create_engine::block_item::schematic_requirement(name).map(str::to_owned))
-        .or_else(|| body::item_for_block(host, name))
+/// What the block `state`, named `name`, costs (`ItemRequirement.of`): what Create's own block
+/// asks for, read from the state the game resolved, as a file may leave properties out or name
+/// values there aren't; else `need`.
+fn requirement(host: &dyn Host, name: &str, state: Option<BlockState>, need: &Need) -> Requirement {
+    let Need::Item { count, item } = need else {
+        return Requirement::Empty;
+    };
+    let (_, props) = state
+        .filter(|_| name.starts_with("create:"))
+        .and_then(|s| super::contraptions::state_name_props(host, s))
+        .unwrap_or_default();
+    let prop = |k: &str| props.iter().find(|(p, _)| p == k).map(|(_, v)| v.as_str());
+    if let Some(items) = create_engine::block_item::schematic_requirement(name, prop) {
+        return match items {
+            [] => Requirement::Empty,
+            _ => Requirement::Items(items.iter().map(|i| ((*i).to_owned(), 1)).collect()),
+        };
+    }
+    match item.map_or_else(|| body::item_for_block(host, name), |i| Some(i.to_owned())) {
+        Some(item) => Requirement::Items(vec![(item, *count)]),
+        None => Requirement::Invalid,
+    }
 }
 
 /// A palette entry turned and resolved once per load: what it prints, places and costs.
@@ -1411,29 +1426,7 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
     sch::printed_state(&mut name, &mut props);
     let state = resolve_state(host, &name, &props);
     let is_belt = name == "create:belt";
-    let requirement = match &need {
-        Need::Nothing => Requirement::Empty,
-        // `BeltBlock.getRequiredItems`: a shaft at each end, and the connector at the start.
-        Need::Item { .. } if is_belt => {
-            let part = props.get("part").map(String::as_str);
-            let mut items = Vec::new();
-            if part != Some("middle") {
-                items.push(("create:shaft".to_owned(), 1));
-            }
-            if part == Some("start") {
-                items.push(("create:belt_connector".to_owned(), 1));
-            }
-            if items.is_empty() {
-                Requirement::Empty
-            } else {
-                Requirement::Items(items)
-            }
-        }
-        Need::Item { count, item } => match requirement_item(host, &name, *item) {
-            Some(i) => Requirement::Items(vec![(i, *count)]),
-            None => Requirement::Invalid,
-        },
-    };
+    let requirement = requirement(host, &name, state, &need);
     let valid = requirement != Requirement::Invalid;
     let ignore = sch::ignored(&name, &props, valid.then_some(&need));
     let defer = sch::deferred(&name, &props, || {
@@ -4126,6 +4119,59 @@ mod hardening_tests {
         );
     }
 
+    /// `ItemRequirement.of`, read from the state a print places.
+    #[test]
+    fn a_print_costs_what_the_block_s_own_requirement_asks_for() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const BELT_FUNNEL: &str =
+            "create:brass_belt_funnel[facing=south,powered=false,shape=extended,waterlogged=false]";
+        const ASSEMBLER: &str = "create:cart_assembler[backwards=false,powered=false,rail_shape=north_south,rail_type=controller_rail,waterlogged=false]";
+        const SHAFT: &str = "create:andesite_encased_shaft[axis=x]";
+        const LECTERN: &str = "create:lectern_controller[facing=north,has_book=true,powered=false]";
+        const EMPTY: &str = "create:blaze_burner[blaze=none,facing=north]";
+        const LIT: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+        const POWERED: &str = "create:powered_shaft[axis=x]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_print_costs_what_the_block_s_own_requirement_asks_for",
+            || {
+                let states = [BELT_FUNNEL, ASSEMBLER, SHAFT, LECTERN, EMPTY, LIT, POWERED];
+                let (mut s, _world) = TestServer::with_extra_states(
+                    &[],
+                    &states.map(|state| (state, u16::from(state == LIT))),
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let burner = crate::platform::Identifier::parse("minecraft:coal").unwrap();
+                let burner = crate::platform::prelude::ItemsHost::item_key(&s, &burner).unwrap();
+                // The burner's own item, which this game has none for.
+                s.block_items.push((s.state(LIT).block(), burner));
+                let cost = |state: &str| {
+                    let name = states::split(state).0;
+                    let need = Need::Item {
+                        count: 1,
+                        item: None,
+                    };
+                    requirement(&s, name, Some(s.state(state)), &need)
+                };
+                let items = |ids: &[&str]| {
+                    Requirement::Items(ids.iter().map(|i| ((*i).to_owned(), 1)).collect())
+                };
+                assert_eq!(cost(BELT_FUNNEL), items(&["create:brass_funnel"]));
+                assert_eq!(
+                    cost(ASSEMBLER),
+                    items(&["create:controller_rail", "create:cart_assembler"])
+                );
+                assert_eq!(cost(SHAFT), items(&["create:shaft"]));
+                assert_eq!(
+                    cost(LECTERN),
+                    items(&["minecraft:lectern", "create:linked_controller"])
+                );
+                assert_eq!(cost(EMPTY), items(&["create:empty_blaze_burner"]));
+                assert_eq!(cost(LIT), items(&["minecraft:coal"]));
+                assert_eq!(cost(POWERED), Requirement::Invalid);
+            },
+        );
+    }
+
     /// `SidedFilteringBehaviour.read` and `getRequiredItems`: a tunnel takes the filters of its
     /// open sides, and costs each of them.
     #[test]
@@ -4911,12 +4957,13 @@ mod hardening_tests {
             || {
                 let (s, _world) =
                     TestServer::with_carts(&[], crate::glue::kinetics::register_kinetics);
+                let need = Need::Item {
+                    count: 1,
+                    item: None,
+                };
+                let casing = Requirement::Items(vec![("create:railway_casing".to_owned(), 1)]);
                 for name in ["create:small_bogey", "create:large_bogey"] {
-                    assert_eq!(
-                        requirement_item(&s, name, None),
-                        Some("create:railway_casing".to_owned()),
-                        "{name}"
-                    );
+                    assert_eq!(requirement(&s, name, None, &need), casing, "{name}");
                 }
             },
         );
