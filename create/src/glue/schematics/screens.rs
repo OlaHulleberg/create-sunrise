@@ -4,7 +4,9 @@
 //! comes in the block entity's menu data slots (`data`), set by the server after each of the
 //! cannon's ticks; its buttons are menu buttons (`ConfigureSchematicannonPacket`).
 
-use crate::platform::{ClientHost, DrawContext, MenuScreenLayout, Text, text::TextStyle};
+use crate::platform::{
+    ClientHost, DrawContext, ItemStack, MenuScreenLayout, Text, text::TextStyle,
+};
 use create_engine::schematicannon::{Cannon, Configure, SHOTS_PER_GUNPOWDER, State, Status};
 use std::cell::Cell;
 
@@ -175,6 +177,7 @@ pub(super) fn draw_cannon(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     data: &[i32],
+    missing: Option<&(ItemStack, Status)>,
     origin: [f32; 2],
 ) {
     let [x, y] = origin;
@@ -239,13 +242,20 @@ pub(super) fn draw_cannon(
         false,
     );
     // The status line.
-    let status = Status::ALL
-        .get(get(data, 6).max(0) as usize)
-        .copied()
-        .unwrap_or_default();
+    let status = match missing {
+        Some((_, status)) => *status,
+        None => Status::ALL
+            .get(get(data, 6).max(0) as usize)
+            .copied()
+            .unwrap_or_default(),
+    };
     let key = format!("create.schematicannon.status.{}", status.name());
     let msg = host.translate(&key).unwrap_or(key);
-    let mw = draw.text_width(&msg);
+    let mut mw = draw.text_width(&msg);
+    if let Some((missing, _)) = missing {
+        mw += 16.0;
+        draw.item_stack(missing, [x + MISSING_AT[0], y + MISSING_AT[1]], 16.0);
+    }
     draw.text(
         &msg,
         [x + 103.0 - (mw / 2.0).floor(), y + 53.0],
@@ -322,6 +332,13 @@ pub(super) fn click_cannon(host: &dyn ClientHost, data: &[i32], at: [f32; 2]) ->
         };
     }
     None
+}
+
+/// Where the missing item is drawn.
+const MISSING_AT: [f32; 2] = [128.0, 49.0];
+
+pub(super) fn over_missing(at: [f32; 2]) -> bool {
+    inside(at, [MISSING_AT[0], MISSING_AT[1], 16.0, 16.0])
 }
 
 /// The tooltips of the buttons, the fuel bar and the empty slots.

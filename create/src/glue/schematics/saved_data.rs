@@ -7,7 +7,9 @@ use crate::glue::trains::saved::{curves_of, curves_to_nbt};
 use crate::glue::{
     block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer, states,
 };
-use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
+use crate::platform::{
+    BlockKey, BlockState, Compound, Host, Identifier, ItemStack, NbtDataType, Tag, Text,
+};
 use create_engine::Block;
 use create_engine::schematic::{Mirror, Nbt, Packed, PaletteState, Rotation};
 use create_engine::schematicannon::{Held, Like};
@@ -412,7 +414,7 @@ pub(super) fn held(host: &dyn Host, block: Block, data: &Compound) -> Vec<Held> 
             all.push(Held {
                 item: name,
                 count: stack.count(),
-                like: Like::Filter(Packed::new(&super::body::to_engine(&Tag::Compound(saved)))),
+                like: Like::Partial(Packed::new(&super::body::to_engine(&Tag::Compound(saved)))),
             });
         }
     }
@@ -447,13 +449,122 @@ fn held_item(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
     })
 }
 
+/// A banner's or clipboard's `data` from a file of `version` as its block has it here, so it costs
+/// what is printed: brought up to this game's, without components this game doesn't know.
+pub(super) fn own_data(
+    host: &dyn Host,
+    clipboard: bool,
+    version: Option<i32>,
+    data: &Nbt,
+) -> Option<Nbt> {
+    let Tag::Compound(mut data) = super::body::to_game(data) else {
+        return None;
+    };
+    if clipboard {
+        let own = data.get_mut(&CLIPBOARD.into())?;
+        let Tag::Compound(stack) = own else {
+            return None;
+        };
+        stack.insert("id".into(), Tag::String("create:clipboard".into()));
+        let name = |c: &Compound| {
+            compound(c.get(&"components".into()))?
+                .get(&NAME.into())
+                .cloned()
+        };
+        let old = name(stack);
+        *stack = upgraded(host, NbtDataType::ItemStack, version, stack);
+        let new = name(stack);
+        if let Some(Tag::Compound(all)) = stack.get_mut(&"components".into()) {
+            all.retain(|key, _| known(host, &key.to_string_lossy()));
+            if let Some(text) = text(host, new, old) {
+                all.insert(NAME.into(), text);
+            }
+        }
+        return Some(super::body::to_engine(&Tag::Compound(data)));
+    }
+    data.insert("id".into(), Tag::String("minecraft:banner".into()));
+    let hidden = compound(data.get(&"components".into()))
+        .is_some_and(|c| c.contains_key(&"minecraft:hide_additional_tooltip".into()));
+    let old = data.get(&"CustomName".into()).cloned();
+    data = upgraded(host, NbtDataType::BlockEntity, version, &data);
+    if let Some(Tag::Compound(all)) = data.get_mut(&"components".into()) {
+        all.retain(|key, _| known(host, &key.to_string_lossy()));
+        // The upgrade hides only what is among the components, which the patterns here aren't.
+        if hidden {
+            let patterns = Tag::List(vec![Tag::String("minecraft:banner_patterns".into())]);
+            all.entry("minecraft:tooltip_display".into())
+                .or_insert_with(|| Tag::compound([("hidden_components", patterns)]));
+        }
+    }
+    // The game's banner keeps no name but a string.
+    let new = data.remove(&"CustomName".into());
+    if let Some(text @ Tag::String(_)) = text(host, new, old) {
+        data.insert("CustomName".into(), text);
+    }
+    Some(super::body::to_engine(&Tag::Compound(data)))
+}
+
+const NAME: &str = "minecraft:custom_name";
+
+fn known(host: &dyn Host, component: &str) -> bool {
+    let component = component.trim_start_matches('!');
+    (host.registry_entry("minecraft:data_component_type", component)).is_some()
+}
+
+fn upgraded(host: &dyn Host, kind: NbtDataType, version: Option<i32>, old: &Compound) -> Compound {
+    version
+        .and_then(|version| host.upgrade_nbt(kind, version, old.clone()).ok())
+        .unwrap_or_else(|| old.clone())
+}
+
+/// A name as the game writes it: `new`, or `old` when its upgrade is no text. A file captured here
+/// says it is Create's game's, whose names were JSON, and has `123` as it is.
+fn text(host: &dyn Host, new: Option<Tag>, old: Option<Tag>) -> Option<Tag> {
+    [new, old].into_iter().flatten().find_map(|tag| {
+        let text = host.text_from_nbt(&tag).ok().flatten()?;
+        host.text_to_nbt(&text).ok()
+    })
+}
+
+/// What the printed banner or clipboard `item` with `data` costs, as it is when it goes
+/// (`ItemRequirement.defaultOf`, `ClipboardBlock.getRequiredItems`). None for components the game
+/// doesn't read.
+pub(super) fn own_stack(
+    host: &dyn Host,
+    item: &str,
+    clipboard: bool,
+    data: Option<&Nbt>,
+) -> Option<Held> {
+    let stack = if clipboard {
+        let data = data.map(super::body::to_game);
+        let data = data.as_ref().and_then(|d| compound(Some(d)));
+        let mut own = clipboard::printed(data.and_then(|d| d.get(&CLIPBOARD.into())));
+        if let Tag::Compound(own) = &mut own {
+            own.insert("id".into(), Tag::String(item.into()));
+        }
+        super::body::to_engine(&own)
+    } else {
+        create_engine::schematicannon::banner_stack(item, data)
+    };
+    let stack = Packed::new(&read_stack(host, &stack)?.nbt);
+    Some(Held {
+        item: item.to_owned(),
+        count: 1,
+        like: if clipboard {
+            Like::Partial(stack)
+        } else {
+            Like::Exact(stack)
+        },
+    })
+}
+
 /// Whether a stack of the held item pays for it.
 pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool + use<> {
     enum Wanted {
         Any,
         None,
         Exact(ItemStack),
-        Filter((Option<u32>, Compound)),
+        Partial(&'static [&'static str], (Option<u32>, Compound)),
     }
     let stack = |s: &Packed| match super::body::to_game(&s.unpack()) {
         Tag::Compound(s) => ItemStack::from_nbt(host, &s),
@@ -462,7 +573,13 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
     let wanted = match like {
         Like::Item => Wanted::Any,
         Like::Exact(s) => stack(s).map_or(Wanted::None, Wanted::Exact),
-        Like::Filter(s) => stack(s).map_or(Wanted::None, |s| Wanted::Filter(without_settings(&s))),
+        Like::Partial(s) => stack(s).map_or(Wanted::None, |s| {
+            let ignored: &[&str] = match s.item().name(host).as_str() {
+                "create:clipboard" => &[clipboard::CONTENT_KEY],
+                _ => &filters::SETTINGS,
+            };
+            Wanted::Partial(ignored, without(&s, ignored))
+        }),
     };
     move |stack| match &wanted {
         Wanted::Any => true,
@@ -470,7 +587,7 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
         Wanted::Exact(wanted) => {
             wanted.damage_component() == stack.damage_component() && patch(wanted) == patch(stack)
         }
-        Wanted::Filter(wanted) => *wanted == without_settings(stack),
+        Wanted::Partial(ignored, wanted) => *wanted == without(stack, ignored),
     }
 }
 
@@ -479,12 +596,12 @@ fn patch(stack: &ItemStack) -> Option<&Compound> {
     (!patch.is_empty()).then_some(patch)
 }
 
-/// A filter's damage and its other components, without how it is set.
-fn without_settings(stack: &ItemStack) -> (Option<u32>, Compound) {
+/// A stack's damage and its other components, without the custom data `ignored`.
+fn without(stack: &ItemStack, ignored: &[&str]) -> (Option<u32>, Compound) {
     let mut all = patch(stack).cloned().unwrap_or_default();
     let custom = "minecraft:custom_data".into();
     if let Some(Tag::Compound(c)) = all.get_mut(&custom) {
-        c.retain(|key, _| !filters::SETTINGS.contains(&&*key.to_string_lossy()));
+        c.retain(|key, _| !ignored.contains(&&*key.to_string_lossy()));
         if c.is_empty() {
             all.remove(&custom);
         }

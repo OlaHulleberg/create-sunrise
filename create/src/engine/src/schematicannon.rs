@@ -166,7 +166,7 @@ pub enum Requirement {
     Invalid,
     /// Items consumed.
     Items(Vec<(String, u32)>),
-    /// Stacks consumed, for an entity.
+    /// Stacks consumed, each [`Like`] it: an entity's, or a block's own item with its components.
     Stacks(Vec<Held>),
     /// One use of a damageable item (`ItemUseType.DAMAGE`): the item loses one point of durability.
     Damage(String),
@@ -177,7 +177,8 @@ impl Requirement {
     pub fn first_stack(&self) -> Option<(&str, u32)> {
         match self {
             Self::Items(items) => items.first().map(|(item, count)| (item.as_str(), *count)),
-            Self::Empty | Self::Invalid | Self::Stacks(_) | Self::Damage(_) => None,
+            Self::Stacks(stacks) => stacks.first().map(|h| (h.item.as_str(), h.count)),
+            Self::Empty | Self::Invalid | Self::Damage(_) => None,
         }
     }
 }
@@ -320,6 +321,25 @@ pub struct Held {
     pub like: Like,
 }
 
+impl Held {
+    /// `count` of `item`, whatever its components.
+    pub fn any(item: &str, count: u32) -> Self {
+        Self {
+            item: item.to_owned(),
+            count,
+            like: Like::Item,
+        }
+    }
+
+    /// The stack wanted, where more than its item matters.
+    pub fn stack(&self) -> Option<&Packed> {
+        match &self.like {
+            Like::Item => None,
+            Like::Exact(stack) | Like::Partial(stack) => Some(stack),
+        }
+    }
+}
+
 /// The stacks that pay for a [`Held`] item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Like {
@@ -327,8 +347,9 @@ pub enum Like {
     Item,
     /// `StrictNbtStackRequirement`: the same components as this stack.
     Exact(Packed),
-    /// `PartialStrictNbtStackRequirement` of a filter: as `Exact`, however the filter is set.
-    Filter(Packed),
+    /// `PartialStrictNbtStackRequirement`: as `Exact`, however a filter is set or whatever a
+    /// clipboard says.
+    Partial(Packed),
 }
 
 /// A stack as the game reads it.
@@ -348,11 +369,7 @@ pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack
         return Requirement::Invalid;
     };
     let kind = c.get("id").and_then(Nbt::text).unwrap_or_default();
-    let mut stacks = vec![Held {
-        item: kind.to_owned(),
-        count: 1,
-        like: Like::Item,
-    }];
+    let mut stacks = vec![Held::any(kind, 1)];
     let mut charge = |saved: Nbt, most: u32| {
         let stack = read_safe(saved, most, &read)?;
         // Create's own lookup would let one pay for two; only plain stacks follow it there.
@@ -406,6 +423,40 @@ pub fn entity_requirement(nbt: &mut Nbt, read: impl Fn(&Nbt) -> Option<ReadStack
         _ => return Requirement::Invalid,
     }
     Requirement::Stacks(stacks)
+}
+
+/// `BannerBlockEntity.getItem`: `item` with the components a printed banner of `data` has.
+pub fn banner_stack(item: &str, data: Option<&Nbt>) -> Nbt {
+    let key = |k: &str| match k.contains(':') {
+        true => k.to_owned(),
+        false => format!("minecraft:{k}"),
+    };
+    let mut components: BTreeMap<String, Nbt> = match data.and_then(|d| d.get("components")) {
+        Some(Nbt::Compound(c)) => (c.iter())
+            .filter(|(k, _)| !k.starts_with('!'))
+            .map(|(k, v)| (key(k), v.clone()))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
+    // `collectImplicitComponents`: these two are the block entity's own, or none.
+    for (own, component) in [
+        ("patterns", "minecraft:banner_patterns"),
+        ("CustomName", "minecraft:custom_name"),
+    ] {
+        components.remove(component);
+        match data.and_then(|d| d.get(own)) {
+            Some(Nbt::List(none)) if none.is_empty() => {}
+            Some(value) => {
+                components.insert(component.to_owned(), value.clone());
+            }
+            None => {}
+        }
+    }
+    let mut stack = vec![("id", Nbt::String(item.to_owned())), ("count", Nbt::Int(1))];
+    if !components.is_empty() {
+        stack.push(("components", Nbt::Compound(components)));
+    }
+    Nbt::compound(stack)
 }
 
 /// `ArmorStand.getAllSlots`.
@@ -955,7 +1006,8 @@ pub struct Cannon {
     pub options: Options,
     pub blocks_placed: i32,
     pub blocks_to_place: i32,
-    pub missing: Option<String>,
+    /// `missingItem`.
+    pub missing: Option<Held>,
     pub position_not_loaded: bool,
     pub creative: bool,
     /// `printerCooldown`.
@@ -1301,7 +1353,7 @@ impl Cannon {
                     continue;
                 }
                 let requirement = l.printer.requirement(rel, e);
-                if matches!(requirement, Requirement::Items(_)) {
+                if matches!(requirement, Requirement::Items(_) | Requirement::Stacks(_)) {
                     c.require(requirement);
                     for h in l.printer.held.get(&rel).into_iter().flatten() {
                         c.require(&Requirement::Items(vec![(h.item.clone(), h.count)]));
@@ -1457,17 +1509,18 @@ impl Cannon {
                 Requirement::Items(items) => items
                     .iter()
                     .find(|(item, count)| !self.present(w, item, *count))
-                    .map(|(item, _)| item),
-                Requirement::Stacks(stacks) => stacks
-                    .iter()
-                    .find(|h| !w.grab_held(h, true))
-                    .map(|h| &h.item),
-                Requirement::Damage(item) => (!w.grab_damage(item, true)).then_some(item),
+                    .map(|(item, count)| Held::any(item, *count)),
+                Requirement::Stacks(stacks) => {
+                    stacks.iter().find(|h| !w.grab_held(h, true)).cloned()
+                }
+                Requirement::Damage(item) => {
+                    (!w.grab_damage(item, true)).then(|| Held::any(item, 1))
+                }
                 Requirement::Empty | Requirement::Invalid => None,
             }
-            .map(|item| (item, true))
-            .or_else(|| Some((&held.iter().find(|h| !w.grab_held(h, true))?.item, false)));
-            if let Some((item, next)) = absent {
+            .map(|missing| (missing, true))
+            .or_else(|| Some((held.iter().find(|h| !w.grab_held(h, true))?.clone(), false)));
+            if let Some((missing, next)) = absent {
                 if self.options.skip_missing {
                     self.status = Status::Skipping;
                     if self.missing.is_some() {
@@ -1478,7 +1531,7 @@ impl Cannon {
                     // entity waits for the next tick.
                     return next && !matches!(requirement, Requirement::Stacks(_));
                 }
-                self.missing = Some(item.clone());
+                self.missing = Some(missing);
                 self.state = State::Paused;
                 self.status = Status::MissingBlock;
                 return false;
@@ -1737,6 +1790,10 @@ pub fn decode(mut d: &[u8]) -> Vec<Aim> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn missing(c: &Cannon) -> Option<&str> {
+        c.missing.as_ref().map(|h| h.item.as_str())
+    }
 
     #[test]
     fn a_checklist_lists_what_is_missing_then_what_is_done() {
@@ -2462,9 +2519,72 @@ mod tests {
         assert_eq!(f.items["item5"], 0);
         assert_eq!(c.flying[0].stack, Some(("item5".to_owned(), 13)));
         let (c, f) = shoot(12);
-        assert_eq!(c.missing.as_deref(), Some("item5"));
+        assert_eq!(missing(&c), Some("item5"));
         assert_eq!(f.items["item5"], 12);
         assert!(c.flying.is_empty());
+    }
+
+    #[test]
+    fn a_banner_costs_the_components_its_block_entity_has() {
+        let text = |s: &str| Nbt::String(s.into());
+        let creeper = Nbt::List(vec![Nbt::compound([("pattern", text("creeper"))])]);
+        let data = Nbt::compound([
+            ("patterns", creeper.clone()),
+            ("CustomName", text("Flag")),
+            (
+                "components",
+                Nbt::compound([
+                    ("rarity", text("rare")),
+                    ("banner_patterns", text("not its own")),
+                    ("!minecraft:lore", Nbt::compound(Vec::<(&str, Nbt)>::new())),
+                ]),
+            ),
+        ]);
+        let flag = [
+            ("minecraft:banner_patterns", creeper),
+            ("minecraft:custom_name", text("Flag")),
+            ("minecraft:rarity", text("rare")),
+        ];
+        let white = "minecraft:white_banner";
+        assert_eq!(banner_stack(white, Some(&data)), saved(white, 1, &flag));
+        let plain = saved(white, 1, &[]);
+        assert_eq!(banner_stack(white, None), plain);
+        let empty = Nbt::compound([
+            ("patterns", Nbt::List(Vec::new())),
+            (
+                "components",
+                Nbt::compound([("custom_name", text("not its own"))]),
+            ),
+        ]);
+        assert_eq!(banner_stack(white, Some(&empty)), plain);
+    }
+
+    #[test]
+    fn a_block_costing_a_stack_is_counted_named_and_launched_with_it() {
+        let shoot = |have: u32| {
+            let mut f = fake(1);
+            f.items = HashMap::from([("item5".to_owned(), have)]);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.tick(1, &mut f);
+            let cost = Held {
+                like: Like::Exact(Packed::new(&saved("item5", 1, &[]))),
+                ..Held::any("item5", 1)
+            };
+            let loaded = c.loaded.as_mut().unwrap();
+            let cost = Requirement::Stacks(vec![cost]);
+            loaded.printer.required.insert([0; 3], cost);
+            c.update_checklist(&mut f);
+            assert_eq!((c.blocks_to_place, c.checklist.required["item5"]), (1, 1));
+            c.configure(2, Configure::Play);
+            c.tick(2, &mut f);
+            (c, f)
+        };
+        let (c, f) = shoot(1);
+        assert_eq!(f.items["item5"], 0);
+        assert_eq!(c.flying[0].stack, Some(("item5".to_owned(), 1)));
+        let (c, _) = shoot(0);
+        assert!(c.flying.is_empty());
+        assert!(c.missing.unwrap().stack().is_some());
     }
 
     #[test]
@@ -2493,7 +2613,7 @@ mod tests {
         assert_eq!((f.items["item5"], f.items["gem"]), (0, 0));
         assert!(c.flying[0].data.is_some());
         let (c, f) = shoot(1, "gem");
-        assert_eq!(c.missing.as_deref(), Some("gem"));
+        assert_eq!(missing(&c), Some("gem"));
         assert_eq!((f.items["item5"], f.items["gem"]), (1, 1));
         assert!(c.flying.is_empty());
     }
@@ -2763,7 +2883,7 @@ mod tests {
         c.configure(2, Configure::Play);
         run(&mut c, &mut f, 2, 200);
         assert_eq!(
-            (c.state, c.status, c.missing.as_deref()),
+            (c.state, c.status, missing(&c)),
             (
                 State::Paused,
                 Status::MissingBlock,
@@ -2947,7 +3067,7 @@ mod tests {
         f.items.insert("item5".into(), 0);
         run(&mut c, &mut f, 13, 40);
         assert_eq!((c.state, c.status), (State::Paused, Status::MissingBlock));
-        assert_eq!(c.missing.as_deref(), Some("item5"));
+        assert_eq!(missing(&c), Some("item5"));
         assert_eq!(c.target(), Some([12, 0, 0]));
         assert_eq!(c.next_wake(40), Some(40 + u64::from(DELAY) + 1));
         // Items again: printed on the next try.
