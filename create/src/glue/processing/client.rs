@@ -78,9 +78,10 @@ struct CrafterItem {
 impl CrafterItem {
     fn new(host: &dyn ClientHost, stack: ItemStack) -> Self {
         let large = stack.components().is_some_and(|c| {
-            Tag::Compound(c.as_nbt().clone())
-                .to_network_bytes()
-                .map_or(true, |b| b.len() > PREPARED_PAST)
+            !c.as_nbt().contains_key(&"minecraft:profile".into())
+                && Tag::Compound(c.as_nbt().clone())
+                    .to_network_bytes()
+                    .map_or(true, |b| b.len() > PREPARED_PAST)
         });
         let prepared = large
             .then(|| host.prepare_item(&stack, ItemDisplayContext::Fixed, 0).ok())
@@ -110,6 +111,12 @@ impl CrafterStacks {
     }
 }
 
+/// New resources are in use: the prepared items are gone, so each crafter's stacks are decoded
+/// and prepared again when next drawn.
+pub fn resources_reloaded() {
+    CRAFTER_STACKS.with_borrow_mut(HashMap::clear);
+}
+
 /// Forgets the stacks of the crafter at `pos`.
 fn forget_crafter_stacks(host: &dyn ClientHost, pos: [i32; 3]) {
     if let Some(stacks) = CRAFTER_STACKS.with_borrow_mut(|m| m.remove(&pos)) {
@@ -126,7 +133,7 @@ fn sweep_crafter_stacks(host: &dyn ClientHost) {
     for gone in CRAFTER_STACKS_GONE.take() {
         gone.retire(host);
     }
-    if now % 20 == 0 {
+    if now.is_multiple_of(20) {
         let mut gone = Vec::new();
         CRAFTER_STACKS.with_borrow_mut(|m| {
             m.retain(|_, e| {
