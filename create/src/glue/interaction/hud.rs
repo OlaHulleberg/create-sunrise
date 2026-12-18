@@ -857,8 +857,10 @@ pub(super) mod tests {
             block_states,
             config,
             entities,
+            items,
             living,
-            players
+            players,
+            tags
         )
     );
     crate::platform::__mod_api_impl_client_host_areas!(
@@ -929,6 +931,19 @@ pub(super) mod tests {
         }
         fn item_block(&self, item: ItemKey) -> Option<BlockKey> {
             BlockStatesHost::item_block(&self.server, item)
+        }
+    }
+    impl TagsHost for TestClient {
+        fn tags(&self) -> &dyn crate::platform::Tags {
+            TagsHost::tags(&self.server)
+        }
+    }
+    impl ItemsHost for TestClient {
+        fn item_key(&self, id: &Identifier) -> Option<ItemKey> {
+            ItemsHost::item_key(&self.server, id)
+        }
+        fn item_burn_time(&self, item: ItemKey) -> Option<i32> {
+            ItemsHost::item_burn_time(&self.server, item)
         }
     }
     impl BlockEntitiesHost for TestClient {

@@ -945,60 +945,63 @@ pub(super) fn use_block(
                 || main && tunnel::grab_stacks(&mut lv, pos, click.player)
         }
         Block::Belt => {
-            // `BeltBlock.useItemOn`: a package goes onto the belt's segment from above
-            // (`ItemHandlerBeltSegment.insertItem`).
-            let package = click
-                .stack
-                .map(|s| items::key_of(&*lv.host, s))
-                .filter(|k| create_engine::package::is_package(create_engine::arm::item_id(k)));
-            if let Some(key) = package {
-                belt::use_belt_package(&mut lv, pos, click.player, click.hand, &key)
-            } else {
-                // A potion named with its contents: a water bottle washes the belt as water does.
-                let potion = click
-                    .stack
-                    .map(|s| items::key_of(&*lv.host, s))
-                    .filter(|k| create_engine::tank::split_potion_item(k).is_some());
-                belt::use_belt_with(
-                    &mut lv,
-                    pos,
-                    click.player,
-                    click.hand,
-                    potion.or(held).as_deref(),
-                    (Dir::ALL[face as usize], click.hit.point),
-                )
-            }
+            let key = click.stack.map(|s| items::key_of(&*lv.host, s));
+            let hit = (Dir::ALL[face as usize], click.hit.point);
+            let (player, hand) = (click.player, click.hand);
+            return belt::use_belt_with(&mut lv, pos, player, hand, key.as_deref(), hit)
+                .map(crate::glue::click_result);
         }
         _ => false,
     };
     used.then_some(InteractionResult::Success)
 }
 
-/// The client's answer to a click on a depot, ejector or chute, where Create's use does not wait
+/// The client's answer to a click on a depot, ejector, chute or belt, where Create's use does not wait
 /// for the server (`item_hook` for `useItemOn`, else `useWithoutItem`, which they have none of):
 /// - a depot's or ejector's top is `SUCCESS`, its sides pass (`SharedDepotBlockMethods.onUse`; an
 ///   ejector's wrench passes too, `EjectorBlock.useItemOn`);
 /// - an industrial iron block on a chute not yet encased or at an intersection encases it
 ///   (`ChuteBlock.useItemOn`); else an empty hand is `SUCCESS` and a held item passes
-///   (`AbstractChuteBlock.useItemOn`), a smart chute's too.
+///   (`AbstractChuteBlock.useItemOn`), a smart chute's too;
+/// - an arm holding something gives it (`ArmBlock.useItemOn`);
+/// - a belt answers from its blocks, its colour and the held item (`belt::predict_belt`).
 ///
-/// A belt's, an arm's, a funnel's and a brass tunnel's depend on their block entity's contents,
-/// which a client does not have, and are left to the template.
+/// A funnel's and a brass tunnel's depend on their block entity's contents, which a
+/// client does not have, and are left to the template.
 fn predict_use(
     host: &mut dyn ClientHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,
     item_hook: bool,
 ) -> Option<InteractionResult> {
-    let (block, _) = crate::glue::client_state(&*host, state)?;
+    let (block, info) = crate::glue::client_state(&*host, state)?;
     if !matches!(
         block,
-        Block::Depot | Block::WeightedEjector | Block::Chute | Block::SmartChute
+        Block::Depot
+            | Block::WeightedEjector
+            | Block::Chute
+            | Block::SmartChute
+            | Block::Belt
+            | Block::MechanicalArm
     ) {
         return None;
     }
     if !item_hook {
         return Some(InteractionResult::Pass);
+    }
+    if block == Block::MechanicalArm {
+        return Some(if client::arm_holds(click.pos) {
+            InteractionResult::Success
+        } else {
+            InteractionResult::TryWithEmptyHand
+        });
+    }
+    if block == Block::Belt {
+        let answer = info.belt.and_then(|b| belt::predict_belt(&*host, b, click));
+        return Some(answer.map_or(
+            InteractionResult::TryWithEmptyHand,
+            crate::glue::click_result,
+        ));
     }
     let held = click.stack.map(|s| items::id_of(&*host, s));
     let held = held.as_deref();
@@ -2327,6 +2330,122 @@ mod package_click_tests {
                             Some(1),
                             "one package is used"
                         );
+                    }
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod click_prediction_tests {
+    use super::*;
+    use crate::glue::interaction::TestClient;
+    use crate::glue::trains::test_server::{
+        BELT, BELT_END, BELT_MIDDLE, TestServer, isolated_assembly,
+    };
+    use crate::glue::world::with_test_world;
+    use crate::platform::{BlockHit, Hand, InteractionResult, LevelDimension, LogicalSide};
+
+    const PLAYER: u128 = 0xA11CE;
+    const STEEL: &str = "addon:steel_casing";
+    const PULLEY: &str = "create:belt[facing=south,part=pulley,slope=horizontal]";
+
+    /// The client's answer to a click on a belt, then the server's: the same for every item, so
+    /// the client uses neither the stack nor the other hand where the belt takes the click.
+    #[test]
+    fn the_client_answers_a_belt_click_as_the_server_does() {
+        isolated_assembly(
+            "glue::logistics::click_prediction_tests::the_client_answers_a_belt_click_as_the_server_does",
+            || {
+                casing::add(STEEL, STEEL, "addon:block/steel", ["addon:x", "addon:z"])
+                    .ok()
+                    .unwrap();
+                let items = [
+                    "create:andesite_casing",
+                    "create:brass_casing",
+                    "create:copper_casing",
+                    "create:belt_connector",
+                    "create:shaft",
+                    "create:wrench",
+                    "minecraft:red_dye",
+                    "minecraft:water_bucket",
+                    "minecraft:stone",
+                    STEEL,
+                ];
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(STEEL, 0), (PULLEY, 8)],
+                    &items,
+                    |r| {
+                        r.block_key(STEEL);
+                    },
+                );
+                with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.standing = vec![(PLAYER, [0.5, 64.0, 1.5])];
+                    for (z, name) in [BELT, BELT_MIDDLE, BELT_MIDDLE, BELT_MIDDLE, BELT_END]
+                        .iter()
+                        .enumerate()
+                    {
+                        let state = s.state(name);
+                        let pos = [0, 64, z as i32];
+                        assert!(
+                            s.level()
+                                .set_state(pos, state, crate::glue::server::update_all())
+                        );
+                    }
+                    Logistics.level_tick(&mut s.level());
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let mut client = TestClient {
+                        server: s,
+                        player,
+                        head: None,
+                        main_hand: None,
+                        target: None,
+                    };
+                    let taken = Some(InteractionResult::Success);
+                    let passed = None;
+                    let end = ([0, 64, 4], 4.8);
+                    let middle = ([0, 64, 2], 2.5);
+                    for (held, (pos, z), want) in [
+                        (Some("create:andesite_casing"), middle, taken),
+                        (Some("create:brass_casing"), middle, taken),
+                        (Some(STEEL), middle, taken),
+                        (Some("create:copper_casing"), middle, passed),
+                        (Some("minecraft:water_bucket"), middle, passed),
+                        (Some("minecraft:red_dye"), middle, taken),
+                        (Some("minecraft:red_dye"), middle, passed),
+                        (Some("minecraft:water_bucket"), middle, taken),
+                        (Some("minecraft:stone"), middle, passed),
+                        (Some("create:shaft"), end, passed),
+                        (Some("create:shaft"), middle, taken),
+                        (Some("create:belt_connector"), middle, passed),
+                    ] {
+                        let stack = held.map(|h| client.server.stack_of(h, 4));
+                        let click = |side| {
+                            crate::platform::__private::parts_installation::block_click(
+                                side,
+                                LevelDimension::Overworld,
+                                pos,
+                                BlockHit::new([0.5, 64.8, z], [0, 1, 0], false),
+                                Hand::Main,
+                                stack.as_ref(),
+                                (PLAYER, 0),
+                            )
+                        };
+                        client.main_hand = stack.clone();
+                        client.server.act(PLAYER, stack.as_ref());
+                        let state = client.server.level().block_state(pos).unwrap();
+                        let answer =
+                            predict_use(&mut client, state, &click(LogicalSide::Client), true);
+                        assert_eq!(
+                            answer,
+                            want.or(Some(InteractionResult::TryWithEmptyHand)),
+                            "client {held:?}"
+                        );
+                        let server = &mut client.server;
+                        let used = use_block(server, state, &click(LogicalSide::Server));
+                        assert_eq!(used, want, "server {held:?}");
                     }
                 });
             },

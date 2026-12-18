@@ -10,6 +10,7 @@ use crate::glue::world::{try_with_world_mut, with_world};
 use crate::platform::{Compound, Host, ItemStack, LevelRef, PlayerRef, ServerHost, Tag};
 use create_engine::basin::{self, MixStep};
 use create_engine::basin_operator::CRAFTED;
+use create_engine::block_use::{Answer, BurnerItem, LitBurnerUse, lit_burner};
 use create_engine::fan::Heat;
 use create_engine::kinetics::Dir;
 use create_engine::processing::{Output, Rng, Slot};
@@ -128,6 +129,9 @@ pub const ITEMS_KEY: &str = "BasinItems";
 pub const MIXER_KEY: &str = "Mixer";
 /// A blaze burner's blaze wears goggles (`BlazeBurnerBlockEntity.goggles`).
 pub const GOGGLES_KEY: &str = "Goggles";
+/// A blaze burner is creative (`BlazeBurnerBlockEntity.isCreative`), for its clients: the saved
+/// `isCreative` is not sent to them.
+pub const CREATIVE_KEY: &str = "BurnerCreative";
 
 /// A running mixer's running ticks as its clients were last told, and the game time then.
 type Told = (i32, i64);
@@ -1127,6 +1131,16 @@ pub(crate) fn api_apply_recipe(
 pub fn tick_burners(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut shown = Vec::new();
+    // Their clients are told whether they are creative (`set_shown`).
+    let told = with_world(|w| std::mem::take(&mut w.dims[dim].burners_told)).unwrap_or_default();
+    for pos in told {
+        let Some(creative) =
+            with_world(|w| w.dims[dim].burners.get(&pos).map(|b| b.creative.is_some())).flatten()
+        else {
+            continue;
+        };
+        set_shown(lv, pos, &[(CREATIVE_KEY, creative.then_some(Tag::Byte(1)))]);
+    }
     // A burner whose block changed (set by a command, turned by a structure) or that read new
     // data: one without fuel calls `updateBlockState` in its next tick, so it smoulders. A
     // creative one (`if (isCreative) return;`) keeps what its block shows, and so does one with
@@ -1186,8 +1200,11 @@ pub fn use_lit_burner(
     let Some(stack) = stack else {
         return false;
     };
-    let held = stacks::id(&*lv.host, stack);
-    if held.ends_with("_shovel") {
+    let regular = lv
+        .block_state(pos)
+        .is_some_and(|s| lv.state_property(s, "flame_type").as_deref() == Some("regular"));
+    let used = lit_burner(&stacks::id(&*lv.host, stack), regular);
+    if used == Some(LitBurnerUse::Extinguish) {
         lv.play_block_sound("minecraft:block.fire.extinguish", pos, 0.5, 2.0);
         if let Some(living) = lv.host.living(player.entity()) {
             living.hurt_and_break(lv.host, slot_of(hand), 1);
@@ -1197,10 +1214,7 @@ pub fn use_lit_burner(
         }
         return true;
     }
-    let regular = lv
-        .block_state(pos)
-        .is_some_and(|s| lv.state_property(s, "flame_type").as_deref() == Some("regular"));
-    if regular && matches!(held.as_str(), "minecraft:soul_sand" | "minecraft:soul_soil") {
+    if used == Some(LitBurnerUse::Soul) {
         let pitch = Rng::new(lv.seed_at(pos)).next_float() * 0.4 + 0.8;
         lv.play_block_sound("minecraft:block.soul_sand.place", pos, 1.0, pitch);
         if let Some(soul) = lv
@@ -1300,7 +1314,6 @@ pub fn feed_burner(
     overflow: bool,
     simulate: bool,
 ) -> Option<Option<ItemStack>> {
-    use burner::Fuel;
     let dim = lv.dim;
     let (_, info) = lv.info(pos)?;
     if info.heat == Some(Heat::None) || info.heat.is_none() {
@@ -1312,15 +1325,8 @@ pub fn feed_burner(
         if simulate {
             return Some(None);
         }
-        let heat = with_world(|w| {
-            let next = w.dims[dim]
-                .burners
-                .get_mut(&pos)?
-                .creative_fuel(info.heat.unwrap_or(Heat::Smouldering));
-            w.mark_unsaved(dim, pos);
-            Some(next)
-        })
-        .flatten()?;
+        let shown = info.heat.unwrap_or(Heat::Smouldering);
+        let heat = with_world(|w| w.creative_burner_fuel(dim, pos, shown)).flatten()?;
         lv.set_property(
             pos,
             "blaze",
@@ -1337,25 +1343,8 @@ pub fn feed_burner(
         );
         return Some(None);
     }
-    if stack.components().is_some() {
-        return None;
-    }
-    // A data map's superheating fuel (the blaze cake), the special tag; else a furnace fuel's
-    // burn time, the regular tag (as coal).
     let host = &*lv.host;
-    let (fuel, time) = if held == "create:blaze_cake"
-        || stacks::item_tagged(host, &held, "create:blaze_burner_fuel/special")
-    {
-        (Fuel::Special, 3200)
-    } else {
-        match host.item_burn_time(stack.item()) {
-            Some(t) if t > 0 => (Fuel::Normal, t),
-            _ if stacks::item_tagged(host, &held, "create:blaze_burner_fuel/regular") => {
-                (Fuel::Normal, 1600)
-            }
-            _ => return None,
-        }
-    };
+    let (fuel, time) = fuel_of(host, stack)?;
     let remainder = host.item_crafting_remainder(stack);
     if simulate {
         let takes = with_world(|w| {
@@ -1378,6 +1367,66 @@ pub fn feed_burner(
         crate::glue::server::update_all(),
     );
     Some(remainder)
+}
+
+/// What `stack` burns as in a blaze burner, and for how long: a data map's superheating fuel (the
+/// blaze cake) or the special tag; else a furnace fuel's burn time, or the regular tag (as coal).
+fn fuel_of(host: &dyn Host, stack: &ItemStack) -> Option<(burner::Fuel, i32)> {
+    use burner::Fuel;
+    if stack.components().is_some() {
+        return None;
+    }
+    let held = stacks::id(host, stack);
+    if held == "create:blaze_cake"
+        || stacks::item_tagged(host, &held, "create:blaze_burner_fuel/special")
+    {
+        return Some((Fuel::Special, 3200));
+    }
+    match host.item_burn_time(stack.item()) {
+        Some(t) if t > 0 => Some((Fuel::Normal, t)),
+        _ => stacks::item_tagged(host, &held, "create:blaze_burner_fuel/regular")
+            .then_some((Fuel::Normal, 1600)),
+    }
+}
+
+/// `BlazeBurnerBlock.useItemOn` and `LitBlazeBurnerBlock.useItemOn` on the client, for the burner
+/// `block` at `pos`.
+pub(super) fn predict_burner(
+    host: &dyn crate::platform::ClientHost,
+    level: LevelRef,
+    (pos, block, heat): ([i32; 3], Block, Heat),
+    stack: Option<&ItemStack>,
+) -> Option<Answer> {
+    let held = stack.map(|s| stacks::id(host, s));
+    if block == Block::LitBlazeBurner {
+        let flame = level.block_property(host, pos, "flame_type");
+        return lit_burner(&held?, flame == Some("regular")).map(|_| Answer::Success);
+    }
+    let item = match held.as_deref() {
+        None => BurnerItem::Empty,
+        Some("create:goggles") => BurnerItem::Goggles,
+        Some("minecraft:flint_and_steel") => BurnerItem::FlintAndSteel,
+        Some("create:creative_blaze_cake") => BurnerItem::CreativeFuel,
+        Some(_) => stack
+            .and_then(|s| fuel_of(host, s))
+            .map_or(BurnerItem::Other, |(fuel, _)| BurnerItem::Fuel(fuel)),
+    };
+    let data = host.block_entity(level, pos).and_then(|e| e.data(host));
+    let goggles = data
+        .as_ref()
+        .is_some_and(|d| d.get(&GOGGLES_KEY.into()) == Some(&Tag::Byte(1)));
+    let creative = data
+        .as_ref()
+        .is_some_and(|d| d.get(&CREATIVE_KEY.into()) == Some(&Tag::Byte(1)));
+    let keeper = Dir::ALL
+        .into_iter()
+        .filter(|d| d.axis() != create_engine::kinetics::Axis::Y)
+        .map(|d| create_engine::pos::saturating_add(pos, d.offset()))
+        .any(|p| {
+            crate::glue::cracks::block_at(host, level, p)
+                .is_some_and(|(b, _)| b == Block::StockTicker)
+        });
+    create_engine::block_use::blaze_burner(heat, goggles, creative, keeper, item)
 }
 
 #[cfg(test)]
@@ -1523,6 +1572,52 @@ mod shown_tests {
                     crate::glue::processing::Processing.entity_gone(0, POS);
                     show_mixer(&mut s.level(), POS, &resting);
                     assert!(!shown(&s));
+                });
+            },
+        );
+    }
+
+    /// A burner's clients are told whether it is creative, which its saved `isCreative` doesn't
+    /// tell them: once it reads data (a saved world, a command) or takes a creative blaze cake.
+    #[test]
+    fn a_creative_burner_tells_its_clients() {
+        isolated_assembly(
+            "glue::processing::basin::shown_tests::a_creative_burner_tells_its_clients",
+            || {
+                const POS: [i32; 3] = [4, 64, 4];
+                const BURNER: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+                let cake = "create:creative_blaze_cake";
+                let (mut s, world) = TestServer::with_create(&[(BURNER, 0)], &[cake]);
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(POS, BURNER, kind, Compound::new());
+                    let state = crate::glue::states::id(s.state(BURNER)).unwrap();
+                    with_world(|w| w.apply_block_change(0, POS, 0, state, false));
+                    let shown =
+                        |s: &TestServer| s.entity_data[&POS].get(&CREATIVE_KEY.into()).cloned();
+                    let load = |s: &mut TestServer, creative: i8| {
+                        let tag = Compound::from([("isCreative".into(), Tag::Byte(creative))]);
+                        let lv = &mut s.level();
+                        crate::glue::processing::Processing.load_entity(
+                            lv,
+                            POS,
+                            Block::BlazeBurner,
+                            &tag,
+                        );
+                        tick_burners(lv);
+                    };
+                    tick_burners(&mut s.level());
+                    assert_eq!(shown(&s), None);
+                    load(&mut s, 1);
+                    assert_eq!(shown(&s), Some(Tag::Byte(1)));
+                    load(&mut s, 0);
+                    assert_eq!(shown(&s), None);
+
+                    let stack = s.stack(cake, 1);
+                    let lv = &mut s.level();
+                    assert_eq!(feed_burner(lv, POS, &stack, true, false), Some(None));
+                    tick_burners(lv);
+                    assert_eq!(shown(&s), Some(Tag::Byte(1)));
                 });
             },
         );

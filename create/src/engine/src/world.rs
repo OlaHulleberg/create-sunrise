@@ -366,6 +366,10 @@ pub struct Dimension {
     /// Burners whose block changed or that read data: one without fuel smoulders in the next tick
     /// (`BlazeBurnerBlockEntity.tick`'s `updateBlockState`, which a burner set by a command meets).
     pub burner_checks: Vec<[i32; 3]>,
+    /// Burners whose clients are to be told whether they are creative (`isCreative`, which
+    /// Create's update tag carries): one placed or loaded, that read data or that took a
+    /// creative blaze cake. Taken by the glue.
+    pub burners_told: Vec<[i32; 3]>,
     /// Straight tracks that were placed: they look for a portal beside them in the next tick
     /// (`TrackBlock.onPlace` schedules `tick`, whose `connectToPortal` does).
     pub portal_checks: Vec<[i32; 3]>,
@@ -1875,6 +1879,7 @@ impl CreateWorld {
                 d.burning.push(pos);
             }
             d.burners.insert(pos, b);
+            d.burners_told.push(pos);
         }
         if block == Block::CrushingWheelController && !d.crushers.contains_key(&pos) {
             let c = d.crusher_saved.remove(&pos).unwrap_or_default();
@@ -5552,6 +5557,22 @@ impl CreateWorld {
             d.burning.push(pos);
         }
         d.burner_checks.push(pos);
+        d.burners_told.push(pos);
+    }
+
+    /// `BlazeBurnerBlockEntity.applyCreativeFuel` on the burner at `pos`, whose block shows
+    /// `shown`: the heat it holds now.
+    pub fn creative_burner_fuel(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        shown: crate::fan::Heat,
+    ) -> Option<crate::fan::Heat> {
+        let d = &mut self.dims[dim];
+        let next = d.burners.get_mut(&pos)?.creative_fuel(shown);
+        d.burners_told.push(pos);
+        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        Some(next)
     }
 
     /// Items saved with belts in a column (`chunk_data_save`), for when their chains form.
@@ -18087,6 +18108,40 @@ mod tests {
         w.block_changed(0, pending, 0, CARRIED_BURNER);
         assert_eq!(w.dims[0].burners[&pending].remaining, 400);
         assert!(w.dims[0].burning.contains(&pending));
+    }
+
+    /// A burner's clients are told whether it is creative when it reads data, also data read
+    /// before its block (a loaded chunk), and when it takes a creative blaze cake.
+    #[test]
+    fn a_burner_that_reads_data_or_a_creative_cake_is_told() {
+        use crate::fan::Heat;
+        let mut w = carried_world();
+        let creative = crate::burner::Burner {
+            creative: Some(Heat::Kindled),
+            ..crate::burner::Burner::default()
+        };
+        let (placed, pending) = ([1, 8, 1], [5, 8, 1]);
+        w.block_changed(0, placed, 0, CARRIED_BURNER);
+        w.dims[0].burners_told.clear();
+        w.read_burner(0, placed, creative);
+        assert_eq!(std::mem::take(&mut w.dims[0].burners_told), [placed]);
+        w.read_burner(0, pending, creative);
+        assert!(w.dims[0].burners_told.is_empty());
+        w.block_changed(0, pending, 0, CARRIED_BURNER);
+        assert_eq!(std::mem::take(&mut w.dims[0].burners_told), [pending]);
+        assert_eq!(w.dims[0].burners[&pending].creative, Some(Heat::Kindled));
+        w.read_burner(0, placed, crate::burner::Burner::default());
+        w.dims[0].burners_told.clear();
+        assert_eq!(
+            w.creative_burner_fuel(0, placed, Heat::Smouldering),
+            Some(Heat::Kindled)
+        );
+        assert_eq!(w.dims[0].burners_told, [placed]);
+        assert_eq!(w.dims[0].burners[&placed].creative, Some(Heat::Kindled));
+        assert_eq!(
+            w.creative_burner_fuel(0, [9, 8, 9], Heat::Smouldering),
+            None
+        );
     }
 
     #[test]

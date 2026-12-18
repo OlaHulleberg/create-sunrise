@@ -34,6 +34,8 @@ mod brackets;
 mod carried;
 pub(crate) mod clicks;
 pub(crate) use clicks::picked_clipboard;
+#[cfg(test)]
+pub(crate) use clicks::predict_item_on;
 pub(crate) mod cloth;
 mod copper;
 mod crates;
