@@ -281,6 +281,7 @@ impl Hooks for Create {
             return;
         };
         glue::load_entities(&mut lv);
+        glue::trains::hold_stalled(lv.host, lv.dim);
         if !world::running() {
             return;
         }
@@ -659,17 +660,6 @@ impl Hooks for Create {
         glue::equipment::can_start_swimming(host, event)
     }
 
-    fn entity_tick_pre(
-        &self,
-        host: HostSide,
-        event: &mut crate::platform::EntityTickPreEvent<'_>,
-    ) -> Flow {
-        if let HostSide::Server(host) = host {
-            glue::trains::hold_stalled(host, event.dimension, event.entity);
-        }
-        Flow::Continue
-    }
-
     fn entity_tick_post(
         &self,
         host: HostSide,
@@ -686,6 +676,9 @@ impl Hooks for Create {
         context: &dyn crate::platform::LoopContext,
         event: &mut crate::platform::EntityMoveEvent<'_>,
     ) -> Flow {
+        if glue::trains::held_move(context.side(), event) == Flow::Cancel {
+            return Flow::Cancel;
+        }
         glue::contraptions::contacts::moved(context.side(), event);
         Flow::Continue
     }

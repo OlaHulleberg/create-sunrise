@@ -37,11 +37,12 @@ use crate::glue::owned::LevelLists as _;
 use crate::platform::{
     AttachmentCodec, AttachmentDescriptor, AttachmentHolder, AttachmentKey, AttachmentQueries,
     BlockPart, BlockState, CanFitInsideContainerItemsEvent, ClientHost, CodecContext, Compound,
-    EntityInteractEvent, EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, EntityUuid,
-    Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder, Host, HostSide,
-    HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext,
-    MinecartPassEvent, Registrar, RegistrationContext, RemovalReason, ServerHost, SoundSource,
-    SpawnBody, SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent, UseOnEvent,
+    EntityInteractEvent, EntityJoinLevelEvent, EntityMoveEvent, EntityPart, EntityRef, EntitySpawn,
+    EntityUuid, Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Holder,
+    Host, HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack, LoopContext,
+    LoopSide, MinecartPassEvent, MoveCause, Registrar, RegistrationContext, RemovalReason,
+    ServerHost, SoundSource, SpawnBody, SubmitCustomGeometryEvent, Tag, Text, UseItemOnEvent,
+    UseOnEvent,
 };
 use create_engine::Block;
 use create_engine::cart::{self, Assembler, RailType};
@@ -3176,7 +3177,6 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         visuals = tick_mounted(lv, &carts);
         lend_to_interfaces(lv, &visuals);
         tick_couplings(lv, &carts, &visuals);
-        pin_stalled(lv, &carts, &visuals);
         // Only a resident rider, its paired cart, or an ordinary coupling needs an index entry.
         let held: HashSet<u128> = visuals
             .iter()
@@ -3188,6 +3188,8 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             });
         });
     }
+    // Idle too, so that no cart stays held once the level's carts are gone.
+    pin_stalled(lv, &carts, &visuals);
     if lv.game_time() % 20 == 0 {
         deliver_drops(lv);
     }
@@ -3675,7 +3677,7 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
 }
 
 /// The carts of this level a coupling or their contraption's actors hold still, for
-/// [`hold_stalled`] before each of their ticks, turned as they were when it began.
+/// [`hold_stalled`] and [`holds`], turned as they were when it began.
 fn pin_stalled(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[Arc<OnCart>]) {
     let mut held: Vec<u128> = CARTS.with_borrow(|c| c.stalled.keys().copied().collect());
     held.extend(
@@ -3702,25 +3704,41 @@ fn pin_stalled(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[
     }
 }
 
-/// `StallData.tick` (`CapabilityMinecartController.entityTick`, before the cart's tick): a cart
-/// held still stands, turned as it was, whatever pushed it since.
-pub(crate) fn hold_stalled(host: &mut dyn ServerHost, dimension: &str, id: u32) {
-    let pin = CARTS.with_borrow(|c| {
-        if c.pinned.is_empty() {
-            return None;
-        }
-        c.pinned.get(&level_index(dimension)?)?.get(&id).copied()
+/// `StallData.tick` (`CapabilityMinecartController.entityTick`, before the cart's tick), once
+/// before the level `dim`'s entities tick: the carts it holds still stand, turned as they were.
+pub(crate) fn hold_stalled(host: &mut dyn ServerHost, dim: usize) {
+    let pins: Vec<(u32, Option<[f32; 2]>)> = CARTS.with_borrow(|c| {
+        c.pinned
+            .get(&dim)
+            .map(|p| p.iter().map(|(id, turn)| (*id, *turn)).collect())
+            .unwrap_or_default()
     });
-    let Some(turn) = pin else {
-        return;
-    };
-    let Some(entity) = host.entity(id) else {
-        return;
-    };
-    let _ = entity.set_delta_movement(host, [0.0; 3]);
-    if let Some([yaw, pitch]) = turn {
-        entity.set_rotation(host, yaw, pitch);
+    for (id, turn) in pins {
+        let Some(entity) = host.entity(id) else {
+            continue;
+        };
+        let _ = entity.set_delta_movement(host, [0.0; 3]);
+        if let Some([yaw, pitch]) = turn {
+            entity.set_rotation(host, yaw, pitch);
+        }
     }
+}
+
+/// A held cart's own move is refused on the server. A cart, a mob or a player's movement can
+/// push it after [`hold_stalled`] and before its tick, where `StallData.tick` would have taken
+/// that motion away again.
+pub(crate) fn held_move(side: LoopSide, event: &mut EntityMoveEvent<'_>) -> Flow {
+    if side != LoopSide::Server || event.cause != MoveCause::SelfMovement || !holds(event.entity) {
+        return Flow::Continue;
+    }
+    event.cancelled = true;
+    Flow::Cancel
+}
+
+/// Whether the cart `entity` is held still.
+fn holds(entity: u32) -> bool {
+    CARTS
+        .with_borrow(|c| !c.pinned.is_empty() && c.pinned.values().any(|p| p.contains_key(&entity)))
 }
 
 /// The level as `coupling::hard_step` moves two coupled carts.
@@ -4992,9 +5010,10 @@ mod tests {
             assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.0; 3]));
             // Pushed since, it stands again before its own tick.
             pin_stalled(&mut s.level(), &here, &[]);
+            assert!(holds(near.entity.id()) && !holds(far.entity.id()));
             s.motions.clear();
-            hold_stalled(&mut s, "minecraft:overworld", near.entity.id());
-            hold_stalled(&mut s, "minecraft:overworld", far.entity.id());
+            let dim = s.level().dim;
+            hold_stalled(&mut s, dim);
             assert_eq!(s.motions, [(near.entity, [0.0; 3])]);
             // The coupling goes: it rolls on at the motion it had.
             CARTS.with_borrow_mut(|c| {
@@ -5006,8 +5025,33 @@ mod tests {
             assert!(CARTS.with_borrow(|c| c.stalled.is_empty()));
             pin_stalled(&mut s.level(), &here, &[]);
             s.motions.clear();
-            hold_stalled(&mut s, "minecraft:overworld", near.entity.id());
+            hold_stalled(&mut s, dim);
             assert!(s.motions.is_empty(), "free again");
+            assert!(!holds(near.entity.id()));
+        });
+    }
+
+    #[test]
+    fn a_level_whose_carts_are_all_gone_holds_none_still() {
+        let positions = [[1.5, 64.0, 0.5], [21.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let near = Cart {
+            velocity: [0.3, 0.0, 0.0],
+            ..cart(&s, 0)
+        };
+        let far = cart(&s, 1);
+        with_test_world(world, || {
+            couple(&near, &far, 19.0);
+            let here = HashMap::from([(near.uuid, near.clone())]);
+            tick_couplings(&mut s.level(), &here, &[]);
+            pin_stalled(&mut s.level(), &here, &[]);
+            assert!(holds(near.entity.id()));
+            killed_cart(&mut s.level(), far.uuid, far.pos);
+            killed_cart(&mut s.level(), near.uuid, near.pos);
+            assert!(CARTS.with_borrow(State::idle));
+            level_tick(&mut s.level());
+            assert!(!holds(near.entity.id()));
+            assert!(CARTS.with_borrow(|c| c.pinned.is_empty()));
         });
     }
 
