@@ -64,10 +64,12 @@ DEBUG timers, removed afterwards, gave three causes; decoding each frame was the
   overlay, about 2.5 ms here (API_GAPS.md).
 - Each `draw.item` of the large stack took about 4 ms. A stack with over 4 KiB of components is now resolved once
   (`prepare_item`), except one with a player profile.
-- The grid before crafting was sent beside the result. As in Create, the client now keeps the grid it had. One that loads
-  the crafter in mid-craft draws no ingredients, only the result.
+- The grid before crafting was always sent beside the result. As in Create, the client now keeps the grid it had. When
+  that isn't the grid that was crafted (the last crafter ticked after the one that fed it, or it crafts alone), the
+  server sends that grid once, with the update that says it crafts. Only a client that loads the crafter in mid-craft
+  draws no ingredients, as in Create.
 
-The server's two caches (the third is gone with the sent grid) dropped a crafter only if it was looked at again. They
+The server's two lasting caches (a crafted grid is kept only until it is sent) dropped a crafter only if it was looked at again. They
 now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters to 0 after
 breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
 
