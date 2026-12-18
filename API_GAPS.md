@@ -14,6 +14,11 @@ API, and remove it once the API has it and the port uses it.
   as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's. Nothing asked
   upstream: the difference is those few ticks.
 
+- **Reading one key of a block entity's data**: `BlockEntityRef::data` copies all of it. The overlay of the block under
+  the crosshair reads its speed each frame, so looking at a mechanical crafter that holds a shulker box of 27 long
+  books (0.8 MB) costs about 2.5 ms a frame, and 3 to 6 ms as it crafts. A borrowed view, as the draw and data-received
+  events lend, or a read by key would do. Asked in [sunrise#8369](https://github.com/sunrise-org/sunrise/issues/8369).
+
 ## Entities and movement
 
 - **Reading and removing a mob in a level the game doesn't tick**: in a level nobody is in, `EntityRef::nbt` and

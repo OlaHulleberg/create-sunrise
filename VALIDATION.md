@@ -53,6 +53,105 @@ rope (read only: the printer's writes break a rope they replace, as Java's do, a
 by its source, no running Create. As on main, a structure that takes an extended pulley still leaves its rope
 standing: `Contraption.movePulley` isn't ported (played: 11 blocks stay, main and fix).
 
+## Crafters draw whole stacks (branch `fix/crafter-stacks`, #1127), in game on Dev `814d486`
+
+Clients were told only the item id of a crafter's slot and grid. Now the `Crafter` tag carries the item NBT of a stack
+with components, beside its id: `N` for the slot and `item` on a grid cell, as Create sends its `Inventory` and
+`GroupedItems`. A plain stack is sent as before. The server keeps what each crafter was last shown, with its block
+entity (`BlockEntityRef`, which a replacement or a chunk reload changes). For a crafter shown again unchanged it builds
+no tag and reads no block entity data. A crafter that shows a stack with a player profile is drawn each frame, as
+Create's renderer draws: its head takes its skin once the game has fetched it. The click prediction compares the slot
+by item and components, as the server does.
+
+Played in single player and on a dedicated server with a joined survival client, main (`5c173449`) beside this
+branch. Both builds had a DEBUG counter in `show_crafters`, removed afterwards. The final build, without the
+counter, was played again in both modes (held and grids). The last build, with heads drawn each frame, was played
+with the named head in both modes and the wrench clicks on the server. The server results matched single player. No panics.
+
+| Case | Main | This branch |
+|---|---|---|
+| Held: healing potion, red leather tunic, head of profile id `[1,2,3,4]`, banner with three patterns, apple | Water bottle, undyed tunic, Steve, blank banner, apple | Each as in hand; apple the same |
+| Held: head of profile name "Notch" | Steve | The unresolved face, then Notch's once the skin loaded, as in hand and placed |
+| Grid exporting and crafting: tunic + dye, patterned + blank banner, head + gunpowder + dye, 2 planks, 8 arrows round a lingering healing potion | The same plain look; tipped arrows blue | Each as in hand; star and tipped arrows in their colours; planks the same |
+| Chests after crafting | Dyed tunic, patterned banner, creeper star, 4 sticks, 8 healing arrows | The same |
+| Server, a named wrench in the slot: a plain wrench, then the named one | The crafter turns, the slot keeps it; then it is taken back | The same |
+
+The 5x5 wall (each column points down, the bottom row on to the last crafter, at 4 rpm, started by a redstone pulse),
+single player, two rounds each. These are all 100-tick windows except the one the wall was built in. Both builds
+looked at and wrote the same number of crafters.
+
+| Wall | Main (µs per 100 ticks) | This branch |
+|---|---|---|
+| Idle, apples / potions, tunics, banners | 2,096 to 5,943 / 3,588 to 4,999 | 693 to 968 / 1,630 to 2,089 |
+| Working, apples / potions, tunics, banners | 25,074 to 31,203 / 32,827 to 51,656 | 3,793 to 6,695 / 3,989 to 6,452 |
+
+Before the cache, the branch took 57,520 to 74,305 µs for the working wall of stacks. Looking at the working wall of
+stacks, the client's CPU per frame (`bench`, 2 x 8 s, frame rate capped at 30) was 3.5 to 5.1 ms on main and 2.8 to
+3.2 ms on this branch; the noise between rounds is as large. A review measured walls of 25
+idle crafters on `6d86334f`: heads cost about 0.45 ms more CPU a frame than apples (3.0 to 3.1 against 2.6 ms), with the
+GPU the same.
+
+**Large stacks and forgotten crafters.** Two crafters at 4 rpm dye a shulker box of 27 written books (0.8 MB of item
+NBT). Client CPU per frame in single player, `bench` in 4 s windows, frame rate capped at 30 to 40:
+
+| | Main (`2f383da9`) | Before these changes | This branch |
+|---|---|---|---|
+| Plain shulker box, whole craft | 2.4 to 3.1 ms | 2.5 to 2.9 ms | 2.8 to 4.2 ms (4.7 before the items went in) |
+| Large one, exporting | 2.9 to 3.4 ms | 10.2 to 11.4 ms (review) | 2.4 to 2.7 ms |
+| Large one, crafting | 2.6 to 3.7 ms | 37 to 46 ms (review) | 4.4 to 6.4 ms |
+| Large one, idle in the slot, crosshair on it / beside it | 3.6 to 3.8 ms / not run | 19 to 23 / 2.6 ms | 5.1 to 5.5 / 2.5 to 2.7 ms |
+
+DEBUG timers, removed afterwards, gave three causes; decoding each frame was the smallest:
+
+- Six reads for the block under the crosshair copied all its data, about 11 times a frame. Those for table cloths,
+  frogports, valve handles and failed assemblies now look at the block first. One copy is left, for the speed in the
+  overlay, about 2.5 ms here (API_GAPS.md).
+- Each `draw.item` of the large stack took about 4 ms. A stack with over 4 KiB of components is now resolved once
+  (`prepare_item`), except one with a player profile.
+- The grid before crafting was always sent beside the result. As in Create, the client now keeps the grid it had. When
+  that isn't the grid that was crafted (the last crafter ticked after the one that fed it, or it crafts alone), the
+  server sends that grid once, with the update that says it crafts. Only a client that loads the crafter in mid-craft
+  draws no ingredients, as in Create.
+
+The server's two lasting caches (a crafted grid is kept only until it is sent) dropped a crafter only if it was looked
+at again. They now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters
+to 0 after breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
+
+Played in single player and on a dedicated server with a client in survival throughout: the cases above, a healing
+potion swapped for swiftness and back, a click with another potion (kept in hand, not drunk, the slot unchanged) and
+with an empty hand (taken out), a chunk reloaded in mid-craft (the right result), and the large shulker exporting,
+crafting and coming out blue (8 pages a book on the server, 30 in single player). Single player only: a bearing's failed
+assembly and a frogport's nameplate still show. No panics. Not played: a shop's overlay and a valve handle's value box
+after the change.
+
+**Every ingredient in both tick orders**, with `fix/machine-particles` merged in. A review found ingredients missing when
+the last crafter ticks after the one that feeds it, and all of them gone when that took over 10 s. The client now keeps
+the stacks of a crafter at work until it is idle, broken or unloaded, and prepares them again after a resource reload.
+Played in survival with full health, single player and a dedicated server with a joined client, the same in both:
+
+- Tunic + dye in four two-crafter chains (up and down, the last crafter placed first or last) at 4 and 32 rpm, planks
+  straight after, and dye again looked at late: both ingredients in all. Main's pictures (before its particles) show the same.
+- A shulker box of 27 books being dyed, in both placement orders: box and dye show, and it comes out blue with its books.
+- Power cut at 1,744 to 1,752 of 2,000: the picture stands for 17 s and throws crits. Cut at 760 to 776: it stands and
+  throws none. With power back each goes on and ends. A whole craft throws its crits in the first half, then ten crumbs once.
+- F3+T in mid-craft with the power cut, tunic and large shulker: the ingredients are still there, and it goes on.
+- The grids with a patterned banner, a head, and arrows round a healing potion, as they craft.
+
+Single player, a build with DEBUG lines (removed): the grid came once a craft to the crafter that ticks last and to one
+crafting alone, and never to the one that ticks first. Of 4 prepared stacks none was left 12 s after the crafters were
+broken in mid-craft, nor after their chunk unloaded or the player left for the Nether; after F3+T there were 4 again.
+
+Client CPU per frame of the large shulker crafting, single player, 30 fps cap: 5.6 to 9.0 ms with the crosshair on the
+crafter against 2.6 to 3.5 ms on main (`917067c2`), two rounds each. In a run of its own under more load, 8.3 and 10.5 ms
+with the crosshair on it, 3.7 and 4.2 ms beside it: the rest is the overlay's copy of its data (API_GAPS.md), which
+holds the box twice when the grid before was sent. Exporting is as on main (2.6 to 2.7 against 2.6 to 3.3 ms).
+
+The tests for both tick orders, a crafter alone, 400 ticks between accepting and crafting and a resource reload
+were seen to fail without the fix.
+
+`check.sh data` passed (SDK check, fmt, clippy for the mod, the engine and the fuzzer, and all tests). The new crafter
+tests fail without the change (whole stacks shown; an unchanged crafter not written again).
+
 ## Gauges by clicking the floor, printed filters on show (branch `fix/gauge-quarters-funnel-filter`, #1097), in game on Dev `814d486`
 
 Causes. A gauge used on the floor beside a gauge is placed in that gauge's block, which the game refuses: the port had no

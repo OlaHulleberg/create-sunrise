@@ -1115,6 +1115,7 @@ impl Hooks for Create {
     ) {
         glue::models::forget();
         glue::stock::shop::resources_reloaded();
+        glue::processing::client::resources_reloaded();
         glue::schematics::forget_models();
         glue::pipelines::bind_steam_jets(cx.render_assets());
     }
