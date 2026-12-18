@@ -295,6 +295,14 @@ pub(super) fn set_pulley_rest(lv: &mut ServerLevel<'_>, pos: [i32; 3], offset: i
     }
 }
 
+/// How far out the pulley whose data is `nbt` rests ([`set_pulley_rest`]).
+pub(super) fn resting(nbt: &Compound) -> i32 {
+    match super::super::kinetics::synced(nbt, PULLEY_REST) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    }
+}
+
 /// The anchor at `anchor` draws nothing (its structure stopped or came apart).
 pub(super) fn hide(lv: &mut ServerLevel<'_>, anchor: [i32; 3]) {
     write(lv, anchor, None);
@@ -2734,10 +2742,7 @@ fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
             None => return,
         },
     };
-    let offset = match super::super::kinetics::synced(event.entity.nbt(), PULLEY_REST) {
-        Some(Tag::Int(v)) => *v as f32,
-        _ => 0.0,
-    };
+    let offset = resting(event.entity.nbt()) as f32;
     let turn = elevator.then(|| facing_turn(host, event.state));
     draw_hanging(host, event.draw, turn, offset, false, own);
 }

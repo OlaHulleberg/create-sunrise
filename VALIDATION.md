@@ -23,6 +23,12 @@ heard, so the rest goes as the level's turn begins, or at once where the mod its
   written first (one that is there already sends no notice), then the pulley turned into a barrier that no client is
   told of (flags 820), then the pulley. Mining, `/setblock`, `/fill`, TNT and a drill all tell the clients. So a
   pulley put back after such a stand-in keeps its rope; one mined, or replaced by any other block, doesn't.
+- **`/clone` over a standing pulley** writes straight over what is there, with `CLIENTS`, and a rope that is the same in
+  the copy sends no notice. A debug log showed the writes from the bottom up, then a new block entity loading the copied
+  pulley's data in the same command, before the ropes break. That data names the rope's length (`PulleyRest`), so a pulley
+  given it keeps that rope, if all of it is there and of its own kind; what else is loose breaks. `/data` loads into the
+  entity that is there and doesn't count; `/setblock` of a pulley with that data does. A pulley whose ropes were set by
+  command, without that data, names none.
 - **Landing** breaks all that is in the rope's way, then places the rope (`PulleyBlockEntity.disassemble`,
   `destroyPass`). A loose rope right under the pulley sets its length to 0 as it breaks, which ends both passes: no rope
   is placed, as by Java's source. A waterlogged block in the way now counts as water; flowing water still does too, which
@@ -31,15 +37,18 @@ heard, so the rest goes as the level's turn begins, or at once where the mod its
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1218 tests (6 new) |
-| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1854 tests (12 new) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1237 tests (7 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1877 tests (15 new) |
 | `tools/create-data/` | `test --locked` | Pass, 76 tests |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
 
 Three of the first four glue tests fail when nothing breaks, the fourth when pairs are kept from one world to the next;
 one also fails when the pulley isn't told (`onRopeBroken`). The tests for a load and for a landing fail without the
 stand-in rule and with the old order. An engine test counts reads, breaks and held cells for up to 48 ropes of 300 in
-four orders, and fails when each change scans its rope again. Glue tests run on Create's pulley and on an addon's.
+four orders, and fails when each change scans its rope again. Engine tests clone short, long, another kind's and a
+magnetless rope over each other, pulley last and pulley first, and cut the copy in the same turn; a glue test does the
+clones as the game writes them. They fail with each part of the rule switched off. Glue tests run on Create's
+pulley and on an addon's.
 
 Played in single player and on a dedicated server with a joined client, main (`94c71d15`) and the fix, Create's pulley and
 a test addon's whose ropes drop nuggets, with ten ropes and a magnet on a plank. A survival player at full health mined.
@@ -55,6 +64,11 @@ The client's column was read, and on the server the server's too. Both modes and
 | `/place template` over itself, over the pulley wound up or halfway, dry and wet | the loaded rope, pulley at 11 | the same; before this fix, none left |
 | The same with a structure block's LOAD button, dry | the loaded rope | the same |
 | `/clone` to a free place, and again over that copy | rope kept | rope kept |
+| `/clone` over a standing pulley with a longer or shorter rope, or of the other kind; also `strict`, `replace move`, and a turned one | the copy's rope | the same, nothing drops; before the last commit it broke, and an addon's ropes dropped |
+| Those copies wound up, let down, reloaded, then mined | not played again | work; none left once mined |
+| A function that clones over a pulley, then cuts the copy's rope, its magnet or the pulley | not played | the copy's rope breaks |
+| `/clone` of the pulley's block alone over the other kind's, with as long a rope | not played | none left; the pulley still says the copy's length |
+| A structure of rope alone loaded over the rope of a pulley let down less far | rope kept | none left |
 | Landing through one or two loose ropes over the magnet | rope and magnet | rope kept, the magnet breaks |
 | Landing through a loose rope further up | rope and magnet | the same |
 | Landing through a loose rope right under the pulley | rope and magnet | the magnet alone, pulley at 0 |
@@ -76,6 +90,12 @@ review measured 22.8 for 48 ropes before this fix):
 | 4 | 0.06 | 0.06 | 0.14 to 0.15 | 0.10 |
 | 16 | 0.08 | 0.09 | 0.16 | 0.14 to 0.16 |
 | 48 | 0.14 to 0.15 | 0.15 to 0.16 | 0.21 to 0.33 | 0.22 to 0.24 |
+
+The `/clone` rule was played last, on this branch with main `d0048486` merged, against the branch without the rule: 42
+clones wound up, let down and reloaded in each mode, and the mining, loading, landing and two-pulley checks above again.
+48 ropes of 300 took the same with and without it (medians of 0.16 on the server, 0.39 and 0.37 in single player). So did eight
+fills of 32768 blocks with no rope near, as far as launches agree: 3.7 to 4.5 without and with it in five launches each on
+the server; 3.7 to 5.8 without and 2.0 to 5.1 with it in three each in single player.
 
 Played on the fix's first commits only: `/tick freeze`, a vanilla piston against a rope, a pulley mined while it lowers,
 the Nether, two players, a schematicannon printing beside and over a rope, an elevator with a rope placed under it.

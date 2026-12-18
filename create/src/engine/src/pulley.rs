@@ -260,14 +260,20 @@ pub fn pulley_breaks(moving: bool, same_block: bool) -> bool {
     !moving && !same_block
 }
 
-/// The level as a breaking rope reads and changes it.
-pub trait RopeColumn {
+/// The level as ropes read it.
+pub trait RopeCells {
     /// What of any pulley is at `pos`.
     fn part(&self, pos: [i32; 3]) -> Option<RopePart>;
     /// `instanceof RopeBlockBase`.
     fn is_rope(&self, pos: [i32; 3]) -> bool {
         self.part(pos).is_some_and(RopePart::is_rope)
     }
+    /// Whether the rope or magnet at `rope` is of the pair the pulley block at `pulley` hangs.
+    fn own(&self, pulley: [i32; 3], rope: [i32; 3]) -> bool;
+}
+
+/// The level as a breaking rope changes it.
+pub trait RopeColumn: RopeCells {
     /// `destroyBlock(pos, true)`; false when nothing broke.
     fn destroy(&mut self, pos: [i32; 3]) -> bool;
     /// `PulleyBlock.onRopeBroken`: the rope under `pos`, a pulley or not, went.
@@ -344,6 +350,9 @@ pub struct Write<K> {
 /// inside the write is loose from then on and breaks at [`LooseRopes::fall`]. A loose cell
 /// written meanwhile is whatever was written, as in Java, where it was empty by then. Each cell
 /// comes loose once, so the work grows with the cells written and hanging, however long the ropes.
+///
+/// A copy (`/clone`) writes straight over what is there, and the ropes it finds in place send no
+/// notice. Its pulley's data does come ([`LooseRopes::loaded`]), and vouches for the rope it names.
 #[derive(Debug)]
 pub struct LooseRopes<K> {
     loose: HashSet<[i32; 3]>,
@@ -352,6 +361,8 @@ pub struct LooseRopes<K> {
     tops: HashSet<[i32; 3]>,
     /// What [`Write::stand_in`]s stand in for.
     aside: BTreeMap<[i32; 3], (K, RopePart)>,
+    /// Pulleys whose data names a rope that isn't all there yet, and its length.
+    named: BTreeMap<[i32; 3], i32>,
 }
 
 /// Cells that break one after the other, then the block over them that hears of it.
@@ -368,6 +379,7 @@ impl<K> Default for LooseRopes<K> {
             runs: Vec::new(),
             tops: HashSet::new(),
             aside: BTreeMap::new(),
+            named: BTreeMap::new(),
         }
     }
 }
@@ -375,6 +387,31 @@ impl<K> Default for LooseRopes<K> {
 impl<K: Copy + PartialEq> LooseRopes<K> {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty() && self.aside.is_empty()
+    }
+
+    /// The pulley at `pos` was given data that names a rope `length` long. It keeps that rope once
+    /// all of it is there: now, or where the rest of the copy is still to be written, at [`Self::fall`].
+    pub fn loaded(&mut self, cells: &impl RopeCells, pos: [i32; 3], length: i32) {
+        self.named.remove(&pos);
+        if length > 0 && !self.keep_named(cells, pos, length) {
+            self.named.insert(pos, length);
+        }
+    }
+
+    /// The loaded `pulley` keeps the rope its data names, if all of it is there. Only the magnet
+    /// may be missing: one that broke as the rope was put back leaves the length as it was.
+    fn keep_named(&mut self, cells: &impl RopeCells, pulley: [i32; 3], length: i32) -> bool {
+        let cell = |i| [pulley[0], pulley[1].saturating_sub(i), pulley[2]];
+        let own = |i, part| cells.part(cell(i)) == Some(part) && cells.own(pulley, cell(i));
+        let ends = own(length, RopePart::Magnet) || length > 1 && !cells.is_rope(cell(length));
+        let whole = ends && (1..length).all(|i| own(i, RopePart::Rope));
+        if whole {
+            for i in 1..=length {
+                self.loose.remove(&cell(i));
+            }
+            self.tops.remove(&pulley);
+        }
+        whole
     }
 
     /// A block was written; `at` reads the level after it.
@@ -451,6 +488,9 @@ impl<K: Copy + PartialEq> LooseRopes<K> {
     pub fn fall(mut self, column: &mut impl RopeColumn) {
         for (pos, (_, part)) in std::mem::take(&mut self.aside) {
             self.went(|p| column.part(p), pos, part);
+        }
+        for (pulley, length) in std::mem::take(&mut self.named) {
+            self.keep_named(column, pulley, length);
         }
         for run in std::mem::take(&mut self.runs) {
             let broke = run
@@ -597,10 +637,16 @@ mod tests {
         told: Vec<i32>,
     }
 
-    impl RopeColumn for Column {
+    impl RopeCells for Column {
         fn part(&self, p: [i32; 3]) -> Option<RopePart> {
             self.ropes.contains(&p[1]).then_some(RopePart::Rope)
         }
+        fn own(&self, _: [i32; 3], _: [i32; 3]) -> bool {
+            true
+        }
+    }
+
+    impl RopeColumn for Column {
         fn destroy(&mut self, p: [i32; 3]) -> bool {
             if self.stuck == Some(p[1]) {
                 return false;
@@ -654,12 +700,14 @@ mod tests {
     const MAGNET: u8 = 3;
     const OTHER_PULLEY: u8 = 4;
     const BARRIER: u8 = 5;
+    const OTHER_ROPE: u8 = 6;
+    const OTHER_MAGNET: u8 = 7;
 
     fn part_of(block: u8) -> Option<RopePart> {
         match block {
             PULLEY | OTHER_PULLEY => Some(RopePart::Pulley),
-            ROPE => Some(RopePart::Rope),
-            MAGNET => Some(RopePart::Magnet),
+            ROPE | OTHER_ROPE => Some(RopePart::Rope),
+            MAGNET | OTHER_MAGNET => Some(RopePart::Magnet),
             _ => None,
         }
     }
@@ -676,11 +724,24 @@ mod tests {
         work: Cell<usize>,
     }
 
-    impl RopeColumn for Yard {
+    impl RopeCells for Yard {
         fn part(&self, p: [i32; 3]) -> Option<RopePart> {
             self.work.set(self.work.get() + 1);
             part_of(*self.blocks.get(&p)?)
         }
+        fn own(&self, pulley: [i32; 3], rope: [i32; 3]) -> bool {
+            self.work.set(self.work.get() + 1);
+            match self.blocks.get(&pulley) {
+                Some(&PULLEY) => matches!(self.blocks.get(&rope), Some(&(ROPE | MAGNET))),
+                Some(&OTHER_PULLEY) => {
+                    matches!(self.blocks.get(&rope), Some(&(OTHER_ROPE | OTHER_MAGNET)))
+                }
+                _ => false,
+            }
+        }
+    }
+
+    impl RopeColumn for Yard {
         fn destroy(&mut self, p: [i32; 3]) -> bool {
             self.work.set(self.work.get() + 1);
             if self.stuck == Some(p) {
@@ -747,6 +808,28 @@ mod tests {
             }
             self.write([x, 10, 0], BARRIER, true);
             self.put(x, 10, over);
+        }
+
+        fn load_data(&mut self, length: i32) {
+            let mut loose = std::mem::take(&mut self.loose);
+            loose.loaded(self, [0, 10, 0], length);
+            self.loose = loose;
+        }
+
+        /// `/clone` of `column` (y 10 down to 4) whose pulley names `length`: each block straight
+        /// over what is there, from the bottom `up` or from the top down, the pulley's data as
+        /// its block is written.
+        fn clone_over(&mut self, column: [u8; 7], length: i32, up: bool) {
+            let mut order: Vec<_> = (0..7).collect();
+            if up {
+                order.reverse();
+            }
+            for i in order {
+                self.put(0, 10 - i as i32, column[i]);
+                if i == 0 {
+                    self.load_data(length);
+                }
+            }
         }
 
         fn turn(&mut self) {
@@ -891,6 +974,119 @@ mod tests {
         y.turn();
         assert_eq!(y.column(0), [PULLEY, ROPE, MAGNET, AIR, AIR, AIR, AIR]);
         assert_eq!(y.told, [[0; 3]; 0], "its length is the loaded one");
+    }
+
+    /// Short, long, the other family's, and one whose magnet broke, each with its length.
+    const ROPES: [([u8; 7], i32); 4] = [
+        ([PULLEY, ROPE, ROPE, MAGNET, AIR, AIR, AIR], 3),
+        (HUNG, 6),
+        (
+            [
+                OTHER_PULLEY,
+                OTHER_ROPE,
+                OTHER_ROPE,
+                OTHER_ROPE,
+                OTHER_ROPE,
+                OTHER_MAGNET,
+                AIR,
+            ],
+            5,
+        ),
+        ([PULLEY, ROPE, ROPE, AIR, AIR, AIR, AIR], 3),
+    ];
+
+    #[test]
+    fn a_pulley_cloned_over_another_has_the_rope_it_was_cloned_with() {
+        for (was, _) in ROPES {
+            for (copy, length) in ROPES {
+                // The last has no magnet. One that goes after the pulley's data came is cut.
+                let orders = if copy == ROPES[3].0 { 1 } else { 2 };
+                for up in [true, false].into_iter().take(orders) {
+                    let mut y = Yard::default();
+                    for (i, block) in was.into_iter().enumerate() {
+                        y.blocks.insert([0, 10 - i as i32, 0], block);
+                    }
+                    y.clone_over(copy, length, up);
+                    y.turn();
+                    assert_eq!(y.column(0), copy, "over {was:?}, up {up}");
+                    assert_eq!((&y.broke[..], &y.told[..]), (&[][..], &[][..]));
+                    y.turn();
+                    assert_eq!(y.column(0), copy);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pulley_keeps_no_rope_its_data_does_not_name_or_that_is_not_all_there() {
+        // A bare pulley over a hung one, and data over a pulley whose rope went.
+        let mut y = yard();
+        y.clone_over(BARE, 0, true);
+        y.turn();
+        assert_eq!((y.column(0), y.broke.len()), (BARE, 0));
+        for length in [0, 6] {
+            let mut y = yard();
+            y.put(0, 8, AIR);
+            y.load_data(length);
+            y.turn();
+            assert_eq!(y.column(0), BARE, "{length} named");
+        }
+        // Shorter or longer than what hangs there.
+        for length in [0, 3, 5, 7, 300] {
+            let mut y = yard();
+            y.put(0, 10, AIR);
+            y.put(0, 10, PULLEY);
+            y.load_data(length);
+            y.turn();
+            assert_eq!(y.column(0), BARE, "{length} named");
+        }
+        // The pulley alone, over one that hangs another rope just as long.
+        let mut y = yard();
+        y.put(0, 10, OTHER_PULLEY);
+        y.load_data(6);
+        y.turn();
+        assert_eq!(y.column(0)[1..], BARE[1..]);
+        // Only the rope it names: what hung under it goes.
+        let mut y = yard();
+        y.put(0, 7, MAGNET);
+        y.load_data(3);
+        y.turn();
+        assert_eq!(y.column(0), ROPES[0].0);
+        assert_eq!(y.broke.len(), 3);
+    }
+
+    #[test]
+    fn a_cloned_rope_cut_in_the_same_turn_breaks() {
+        let (short, length) = ROPES[0];
+        for (was, named, copy, length, low) in [(HUNG, 6, short, length, 7), (short, 3, HUNG, 6, 4)]
+        {
+            for cut in low..=10 {
+                for mended in [false, true] {
+                    let mut y = yard();
+                    y.clone_over(was, named, true);
+                    y.turn();
+                    y.clone_over(copy, length, true);
+                    let at_cut = y.blocks[&[0, cut, 0]];
+                    y.put(0, cut, AIR);
+                    if mended {
+                        y.put(0, cut, at_cut);
+                    }
+                    y.turn();
+                    let mut left = if cut == 10 { [AIR; 7] } else { BARE };
+                    left[10 - cut as usize] = if mended { at_cut } else { AIR };
+                    assert_eq!(y.column(0), left, "cut at {cut}, mended {mended}");
+                    assert_eq!(y.told.contains(&[0, 10, 0]), cut != 10);
+                }
+            }
+        }
+        // What was loaded one turn says nothing in the next.
+        let mut y = yard();
+        y.clone_over(HUNG, 6, true);
+        y.turn();
+        y.put(0, 10, AIR);
+        y.put(0, 10, PULLEY);
+        y.turn();
+        assert_eq!(y.column(0), BARE);
     }
 
     #[test]

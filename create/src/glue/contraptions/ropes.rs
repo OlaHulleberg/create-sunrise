@@ -11,10 +11,10 @@
 
 use crate::glue::server::ServerLevel;
 use crate::platform::{
-    BlockEntityTypeKey, BlockKey, BlockState, BlockUpdateFlags, Host, HostBlockStates as _,
-    LevelHost,
+    BlockEntityTypeKey, BlockKey, BlockState, BlockUpdateFlags, Compound, Host,
+    HostBlockStates as _, LevelHost,
 };
-use create_engine::pulley::{self, LooseRopes, RopePart};
+use create_engine::pulley::{self, LooseRopes, RopeCells as _, RopePart};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,7 +261,15 @@ fn family_parts(host: &dyn Host, id: &str) -> Option<Parts> {
 struct Open {
     stock: Option<Option<Parts>>,
     families: HashMap<String, Option<Parts>>,
-    parts: Vec<(BlockKey, RopePart)>,
+    parts: Vec<OpenPart>,
+}
+
+/// A block of the open world's pulleys: what it is, and whose ([`Family`], by its pair's rope).
+#[derive(Clone, Copy)]
+struct OpenPart {
+    block: BlockKey,
+    part: RopePart,
+    rope: &'static str,
 }
 
 thread_local! {
@@ -277,12 +285,13 @@ thread_local! {
     static ANSWERED: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
 }
 
+fn open_part(block: BlockKey) -> Option<OpenPart> {
+    OPEN.with_borrow(|open| open.parts.iter().find(|p| p.block == block).copied())
+}
+
 /// What `block` is of the open world's pulleys.
 fn part_of(block: BlockKey) -> Option<RopePart> {
-    OPEN.with_borrow(|open| {
-        let (_, part) = open.parts.iter().find(|(k, _)| *k == block)?;
-        Some(*part)
-    })
+    open_part(block).map(|p| p.part)
 }
 
 /// Whether a rope or magnet of any pulley is at `pos` (`instanceof RopeBlockBase`).
@@ -293,23 +302,24 @@ pub(super) fn is_rope(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
 }
 
 /// The ropes, magnets and pulleys `host`'s game has.
-fn all_parts(host: &dyn Host) -> Vec<(BlockKey, RopePart)> {
+fn all_parts(host: &dyn Host) -> Vec<OpenPart> {
     let all = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
-    let own = [
-        (CREATE_ROPE, RopePart::Rope),
-        (CREATE_MAGNET, RopePart::Magnet),
-        ("create:rope_pulley", RopePart::Pulley),
-    ];
-    let families = all.iter().flat_map(|f| {
-        [
-            (f.rope, RopePart::Rope),
-            (f.magnet, RopePart::Magnet),
-            (f.pulley.as_str(), RopePart::Pulley),
-        ]
-    });
-    own.into_iter()
+    let own = ("create:rope_pulley", CREATE_ROPE, CREATE_MAGNET);
+    let families = all.iter().map(|f| (f.pulley.as_str(), f.rope, f.magnet));
+    std::iter::once(own)
         .chain(families)
-        .filter_map(|(id, part)| Some((host.block_key(id)?, part)))
+        .flat_map(|(pulley, rope, magnet)| {
+            [
+                (rope, RopePart::Rope),
+                (magnet, RopePart::Magnet),
+                (pulley, RopePart::Pulley),
+            ]
+            .map(|(id, part)| (id, part, rope))
+        })
+        .filter_map(|(id, part, rope)| {
+            let block = host.block_key(id)?;
+            Some(OpenPart { block, part, rope })
+        })
         .collect()
 }
 
@@ -360,6 +370,16 @@ pub(crate) fn changed(
     LOOSE.with_borrow_mut(|l| l.entry(dim).or_default().changed(at, write));
 }
 
+/// The new block entity at `pos` was given `data`, as a copy or a loaded structure is: a pulley's
+/// names its rope.
+pub(crate) fn loaded(level: &dyn LevelHost, dim: usize, pos: [i32; 3], data: &Compound) {
+    let cells = Cells(|p| level.block_state(p));
+    if cells.part(pos) == Some(RopePart::Pulley) {
+        let length = super::draw::resting(data);
+        LOOSE.with_borrow_mut(|l| l.entry(dim).or_default().loaded(&cells, pos, length));
+    }
+}
+
 /// The mod destroyed `old` at `pos` (`Level.destroyBlock`): what breaks with it goes at once.
 pub(crate) fn destroyed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: BlockState) {
     let Some(part) = part_of(old.block()) else {
@@ -383,13 +403,36 @@ pub(crate) fn break_due(lv: &mut ServerLevel<'_>) {
     }
 }
 
-struct Column<'a, 'b>(&'a mut ServerLevel<'b>);
+/// The ropes of a level, by its block states.
+struct Cells<F>(F);
 
-impl pulley::RopeColumn for Column<'_, '_> {
+impl<F: Fn([i32; 3]) -> Option<BlockState>> pulley::RopeCells for Cells<F> {
     fn part(&self, pos: [i32; 3]) -> Option<RopePart> {
-        part_of(self.0.block_state(pos)?.block())
+        part_of((self.0)(pos)?.block())
     }
 
+    fn own(&self, pulley: [i32; 3], rope: [i32; 3]) -> bool {
+        let family = |pos, pulley: bool| {
+            let part = open_part((self.0)(pos)?.block())?;
+            (pulley == (part.part == RopePart::Pulley)).then_some(part.rope)
+        };
+        family(pulley, true).is_some_and(|f| family(rope, false) == Some(f))
+    }
+}
+
+struct Column<'a, 'b>(&'a mut ServerLevel<'b>);
+
+impl pulley::RopeCells for Column<'_, '_> {
+    fn part(&self, pos: [i32; 3]) -> Option<RopePart> {
+        Cells(|p| self.0.block_state(p)).part(pos)
+    }
+
+    fn own(&self, pulley: [i32; 3], rope: [i32; 3]) -> bool {
+        Cells(|p| self.0.block_state(p)).own(pulley, rope)
+    }
+}
+
+impl pulley::RopeColumn for Column<'_, '_> {
     fn destroy(&mut self, pos: [i32; 3]) -> bool {
         let broke = self.0.destroy_alone(pos, true, None, None, false).is_some();
         if broke {

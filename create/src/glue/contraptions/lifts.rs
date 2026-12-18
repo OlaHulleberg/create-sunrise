@@ -3814,6 +3814,77 @@ mod family_tests {
         );
     }
 
+    /// `/clone` of a lowered pulley over another writes only the cells that differ, bottom up, and
+    /// gives the pulley its data, as logged in game. It has the copy's rope, none left loose and
+    /// nothing dropped; the pulley's block alone, over the other kind's rope, has none.
+    #[test]
+    fn a_pulley_cloned_over_another_has_the_copys_rope() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_cloned_over_another_has_the_copys_rope",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    let rope = |[pulley, rope, wet, magnet]: [&'static str; 4], long: bool| {
+                        let cells = if long {
+                            [magnet, rope, wet, rope, rope]
+                        } else {
+                            [AIR, AIR, magnet, wet, rope]
+                        };
+                        (pulley, cells, if long { 5 } else { 3 })
+                    };
+                    let load = |s: &mut TestServer, length: i32| {
+                        s.stand_entity(PULLEY);
+                        let data = Compound::from([("PulleyRest".into(), Tag::Int(length))]);
+                        s.entity_data.insert(PULLEY, data);
+                        ropes::loaded(
+                            &crate::glue::trains::test_server::LevelView(s),
+                            0,
+                            PULLEY,
+                            &s.entity_data[&PULLEY],
+                        );
+                    };
+                    let all = HUNG.map(|h| [rope(h, false), rope(h, true)]).concat();
+                    for &(was, cells, rest) in &all {
+                        for &(pulley, copy, length) in &all {
+                            for (over, cells, length) in
+                                [(was, cells, rest), (pulley, copy, length)]
+                            {
+                                for (y, name) in (65..).zip(cells) {
+                                    player_puts(&mut s, y, name);
+                                }
+                                player_puts(&mut s, 70, over);
+                                load(&mut s, length);
+                                game_tick(&mut s);
+                            }
+                            let mut left = column(&s, 69, 65);
+                            left.reverse();
+                            assert_eq!(left, copy, "over {was}");
+                            assert_eq!(s.destroyed, []);
+                            let data = &s.entity_data[&PULLEY][&"PulleyRest".into()];
+                            assert_eq!(*data, Tag::Int(length));
+                        }
+                        let other = if was == ROPE_PULLEY_X {
+                            CHAIN_PULLEY
+                        } else {
+                            ROPE_PULLEY_X
+                        };
+                        for (y, name) in (65..).zip(cells) {
+                            player_puts(&mut s, y, name);
+                        }
+                        player_puts(&mut s, 70, was);
+                        load(&mut s, rest);
+                        game_tick(&mut s);
+                        player_puts(&mut s, 70, other);
+                        load(&mut s, rest);
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 65), [AIR; 5]);
+                        s.destroyed.clear();
+                    }
+                });
+            },
+        );
+    }
+
     /// `PulleyBlockEntity.disassemble`: loose ropes in the way break before any rope is placed,
     /// so the rope put back stands; the magnet, placed first, breaks with one that touched it.
     /// With one right under the pulley no rope is put back.
