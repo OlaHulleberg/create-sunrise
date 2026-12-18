@@ -374,7 +374,7 @@ fn use_smart_pipe(
     let id = held.map(|s| super::machines::item_name(&*lv.host, s));
     if id
         .as_deref()
-        .is_some_and(|i| matches!(i, "create:wrench" | "create:mechanical_arm"))
+        .is_some_and(|i| i == "create:mechanical_arm" || crate::glue::items::is_wrench_id(i))
     {
         return false;
     }
@@ -471,9 +471,9 @@ fn predict(host: &mut dyn ClientHost, click: &BlockClick<'_>) -> Option<Interact
         }
         Block::SmartFluidPipe => {
             on_filter_slot(&state_info, click.pos, click.hit.point)
-                && !id
-                    .as_deref()
-                    .is_some_and(|i| matches!(i, "create:wrench" | "create:mechanical_arm"))
+                && !id.as_deref().is_some_and(|i| {
+                    i == "create:mechanical_arm" || crate::glue::items::is_wrench_id(i)
+                })
                 && super::super::interaction::values::may_use_value_box(&*host, player)
         }
         Block::SteamWhistle | Block::SteamWhistleExtension => {

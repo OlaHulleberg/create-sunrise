@@ -93,10 +93,10 @@ fn link_use_predicted(
         return false;
     }
     let id = click.stack.map(|s| s.item().name(host));
-    if matches!(
-        id.as_deref(),
-        Some("create:wrench" | "create:linked_controller")
-    ) {
+    if id
+        .as_deref()
+        .is_some_and(|id| id == "create:linked_controller" || crate::glue::items::is_wrench_id(id))
+    {
         return false;
     }
     let sneaking = host

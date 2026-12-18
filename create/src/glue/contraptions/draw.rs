@@ -2350,7 +2350,9 @@ pub fn use_key(
             .and_then(|me| {
                 crate::glue::owned::OwnedEquipment::hand_item(host.living(me)?, &*host, hand)
             })
-            .is_some_and(|s| crate::glue::processing::stacks::id(&*host, &s) == "create:wrench");
+            .is_some_and(|s| {
+                crate::glue::items::is_wrench_id(&crate::glue::processing::stacks::id(&*host, &s))
+            });
         if create_engine::moving_use::seat_takes(seat, wrench) {
             if me.is_some_and(|me| me.vehicle(&*host).is_none()) {
                 send(host, None);

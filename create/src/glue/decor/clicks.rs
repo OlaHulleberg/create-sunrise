@@ -235,7 +235,9 @@ pub(crate) fn predict_item_on(
             let player = host.player(click.player)?;
             let held = click.stack.map(|s| s.item().name(&*host));
             (may_use_value_box(&*host, player, click)
-                && held.as_deref() != Some("create:wrench")
+                && !held
+                    .as_deref()
+                    .is_some_and(crate::glue::items::is_wrench_id)
                 && create_engine::board::reaches(Some(decor::CRATE_SLOT), Some(local(click))))
             .then_some(InteractionResult::Success)
         }
@@ -400,7 +402,7 @@ fn may_use_value_box(
 /// `FilteringBehaviour.canShortInteract` refusing what is held: a fake player's click is the
 /// slot's all the same.
 fn keeps_filter(held: Option<&str>) -> bool {
-    matches!(held, Some("create:wrench" | "create:mechanical_arm"))
+    held.is_some_and(|id| id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id))
 }
 
 /// `FilteringBehaviour` on the creative crate's top: an item sets its supply, an empty hand
@@ -420,7 +422,10 @@ fn use_crate(
     if at.is_none() && keeps_filter(held.as_deref()) {
         return Some(InteractionResult::Success);
     }
-    if held.as_deref() == Some("create:wrench") {
+    if held
+        .as_deref()
+        .is_some_and(crate::glue::items::is_wrench_id)
+    {
         return None;
     }
     let pos = click.pos;
@@ -445,7 +450,11 @@ fn use_hatch(
     back: bool,
 ) -> Option<InteractionResult> {
     let held = click.stack.map(|s| s.item().name(&*lv.host));
-    if back && held.as_deref() == Some("create:wrench") {
+    if back
+        && held
+            .as_deref()
+            .is_some_and(crate::glue::items::is_wrench_id)
+    {
         return None;
     }
     let fake = crate::glue::is_fake(&*lv.host, player);
@@ -456,7 +465,9 @@ fn use_hatch(
     let dim = lv.dim;
     if !back
         && (fake || decor::hatch_filter_hit(facing, local(click)))
-        && held.as_deref() != Some("create:wrench")
+        && !held
+            .as_deref()
+            .is_some_and(crate::glue::items::is_wrench_id)
     {
         // The slot takes the main hand's click (`ValueSettingsInputHandler` takes the event);
         // the client, not knowing it, also asks for the off hand, which leaves it as it is.

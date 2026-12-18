@@ -4701,7 +4701,7 @@ fn predict_mounted(
     let roller = block == Block::MechanicalRoller;
     let on_slot = on_mounted_slot(roller, info.facing?, click.pos, click.hit.point);
     block_use::mounted(
-        held.as_deref() == Some("create:wrench"),
+        crate::glue::items::is_wrench_opt(held.as_deref()),
         roller,
         on_slot,
         crate::glue::items::sneaking(&*host, player),
@@ -4750,14 +4750,14 @@ fn use_mounted(
     if c.fake
         && matches!(
             c.held.as_deref(),
-            Some("create:wrench" | "create:mechanical_arm")
+            Some(id) if id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id)
         )
     {
         return Some(InteractionResult::Success);
     }
     let on_slot = c.fake || on_mounted_slot(roller, facing, pos, point);
     block_use::mounted(
-        c.held.as_deref() == Some("create:wrench"),
+        crate::glue::items::is_wrench_opt(c.held.as_deref()),
         roller,
         on_slot,
         c.sneaking,
@@ -4975,8 +4975,9 @@ fn click_moving(
     let (name, _) = states::split(&text);
     let block = create_info(super::num(state)).map(|(b, _)| b);
     let seat = super::moving_seats::is_seat(&*lv.host, state);
-    let wrench = crate::glue::items::held(&*lv.host, player, hand)
-        .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, &s) == "create:wrench");
+    let wrench = crate::glue::items::held(&*lv.host, player, hand).is_some_and(|s| {
+        crate::glue::items::is_wrench_id(&crate::glue::processing::stacks::id(&*lv.host, &s))
+    });
     if mu::seat_takes(seat, wrench) {
         let owner = match clicked {
             Clicked::Anchored { key, .. } => super::moving_seats::owner_at(lv.dim, key, local),
@@ -5198,9 +5199,9 @@ fn click_deployer(
     use create_engine::moving_use::{DeployerClick, deployer_click};
     let hand = crate::platform::Hand::Main;
     let held = crate::glue::items::held(&*lv.host, player, hand);
-    let wrench = held
-        .as_ref()
-        .is_some_and(|s| crate::glue::processing::stacks::id(&*lv.host, s) == "create:wrench");
+    let wrench = held.as_ref().is_some_and(|s| {
+        crate::glue::items::is_wrench_id(&crate::glue::processing::stacks::id(&*lv.host, s))
+    });
     with_clicked_held(lv, clicked, |lv, key| {
         let dim = lv.dim;
         let Some(mut d) = with_held(dim, key, local, |data| data.deployer.take()).flatten() else {

@@ -948,7 +948,7 @@ pub(super) fn use_block(
     let used = match block {
         Block::Depot => depot::use_depot(&mut lv, pos, face, click.player, main),
         // EjectorBlock.useItemOn: as a depot's (a wrench passes on to the wrench).
-        Block::WeightedEjector if held.as_deref() != Some("create:wrench") => {
+        Block::WeightedEjector if !crate::glue::items::is_wrench_opt(held.as_deref()) => {
             depot::use_depot(&mut lv, pos, face, click.player, main)
         }
         Block::MechanicalArm => arms::use_arm(&mut lv, pos, click.player),
@@ -1027,7 +1027,7 @@ fn predict_use(
     let held = held.as_deref();
     Some(match block {
         Block::Depot | Block::WeightedEjector => {
-            let wrench = block == Block::WeightedEjector && held == Some("create:wrench");
+            let wrench = block == Block::WeightedEjector && crate::glue::items::is_wrench_opt(held);
             if click.hit.face == Dir::Up.offset() && !wrench {
                 InteractionResult::Success
             } else {

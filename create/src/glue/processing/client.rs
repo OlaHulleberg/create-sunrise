@@ -1168,10 +1168,9 @@ pub fn filter_slot_click(
         return false;
     }
     if click.stack.is_some_and(|s| {
-        matches!(
-            stacks::id(host, s).as_str(),
-            "create:wrench" | "create:mechanical_arm" | "create:clipboard"
-        )
+        let id = stacks::id(host, s);
+        matches!(id.as_str(), "create:mechanical_arm" | "create:clipboard")
+            || crate::glue::items::is_wrench_id(&id)
     }) {
         return false;
     }

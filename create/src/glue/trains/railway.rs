@@ -1189,7 +1189,11 @@ fn on_filter_slot(
         return FilterClick::Miss;
     }
     let held = click.stack.map(|s| s.item().name(host));
-    match filter_click(Some([0.5, 15.5 / 16.0, 0.5]), at, held.as_deref()) {
+    match filter_click(
+        Some([0.5, 15.5 / 16.0, 0.5]),
+        at,
+        crate::glue::items::wrench::engine_held(held.as_deref()),
+    ) {
         // `canShortInteract`: a player's wrench or mechanical arm is used on the block instead.
         FilterClick::Keep if at.is_some() => FilterClick::Miss,
         taken => taken,

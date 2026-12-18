@@ -963,9 +963,7 @@ fn predict_machine(
     let pos = click.pos;
     match block {
         Block::Deployer => {
-            let wrench = click
-                .stack
-                .is_some_and(|s| stacks::id(host, s) == "create:wrench");
+            let wrench = crate::glue::items::is_wrench_stack(host, click.stack);
             let point = [0, 1, 2].map(|i| click.hit.point[i] - f64::from(pos[i]) - 0.5);
             create_engine::block_use::deployer(wrench, info.facing?, point)
         }
@@ -1229,7 +1227,7 @@ fn predict_crafter(
         _ => (0, false, None),
     };
     let held = click.stack.map(|s| stacks::id(&*host, s));
-    let wrenched = held.as_deref() == Some("create:wrench");
+    let wrenched = crate::glue::items::is_wrench_opt(held.as_deref());
     let is_hand = held.is_none() && click.hand == crate::platform::Hand::Main;
     if held.as_deref() == Some("create:mechanical_arm")
         || Some(Dir::from_offset(click.hit.face)?) != info.facing
@@ -1332,9 +1330,7 @@ pub(super) fn clicked(
     }
     // The wrench (`WrenchItem.useOn`, not sneaking): a deployer's front half changes its mode
     // (`onWrenched`), a crafter's edge joins or parts its input (`EdgeInteractionHandler`).
-    let wrench = click
-        .stack
-        .is_some_and(|s| stacks::id(&*lv.host, s) == "create:wrench");
+    let wrench = crate::glue::items::is_wrench_stack(&*lv.host, click.stack);
     let sneaking = player.entity().is_shift_key_down(&*lv.host) == Some(true);
     if wrench && !sneaking {
         let wrenched = match block {

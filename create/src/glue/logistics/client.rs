@@ -190,7 +190,7 @@ fn wrench_target(host: &dyn ClientHost) -> Option<[i32; 3]> {
 /// straight in line, red when not.
 pub fn tick_ejector_arc(host: &mut dyn ClientHost) {
     let held = main_hand(&*host);
-    let wrench = held.as_deref() == Some("create:wrench");
+    let wrench = crate::glue::items::is_wrench_opt(held.as_deref());
     let selection = match held.as_deref() {
         Some("create:weighted_ejector") => EJECTOR_SEL.get(),
         _ if wrench => wrench_target(&*host),
@@ -272,7 +272,7 @@ fn arc_for(sel: [i32; 3], pos: [i32; 3]) -> Option<((bool, [i32; 3]), Dir, eject
 /// (`chaseAABB("valid", ..)`: a flat square where the ejector would stand).
 fn draw_ejector_target(host: &dyn ClientHost, lines: &mut Vec<crate::platform::WorldLine>) {
     let held = main_hand(host);
-    let wrench = held.as_deref() == Some("create:wrench");
+    let wrench = crate::glue::items::is_wrench_opt(held.as_deref());
     let sel = match held.as_deref() {
         Some("create:weighted_ejector") => EJECTOR_SEL.get(),
         _ if wrench => wrench_target(host),
@@ -332,7 +332,7 @@ pub fn prepare_arm_points(
         .map(|s| s.item().name(host));
     let points = match held.as_deref() {
         Some("create:mechanical_arm") => SELECTED.with_borrow(Clone::clone),
-        Some("create:wrench") => {
+        Some(id) if crate::glue::items::is_wrench_id(id) => {
             let Some(crate::platform::CrosshairTarget::Block { pos, .. }) = host.crosshair_target()
             else {
                 return;

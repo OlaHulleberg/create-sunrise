@@ -342,9 +342,9 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
     })
     .unwrap_or(true);
     let charged = |_: [i32; 3]| charged_here;
-    let wrench = items::is(
+    let wrench = items::is_wrench_stack(
+        &*lv.host,
         items::held(&*lv.host, player, Hand::Main).as_ref(),
-        Item::Wrench,
     );
     let state = lv.block(pos);
     let hit = with_world(|w| {

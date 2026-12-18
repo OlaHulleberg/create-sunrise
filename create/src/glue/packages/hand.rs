@@ -35,10 +35,10 @@ pub(super) fn interaction_key(
     if postbox_on_station(host, name(Hand::Main).as_deref()) {
         return Flow::Continue;
     }
-    if matches!(
-        name(event.hand).as_deref(),
-        Some("create:wrench" | "minecraft:iron_chain" | "create:package_frogport")
-    ) {
+    if name(event.hand).as_deref().is_some_and(|id| {
+        matches!(id, "minecraft:iron_chain" | "create:package_frogport")
+            || crate::glue::items::is_wrench_id(id)
+    }) {
         return Flow::Continue;
     }
     let entity = player.entity();

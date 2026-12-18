@@ -1292,7 +1292,7 @@ pub(crate) fn value_settings(
         let id = held.as_ref().map(|s| s.item().name(&*lv.host));
         if !matches!(
             id.as_deref(),
-            Some("create:wrench" | "create:mechanical_arm")
+            Some(id) if id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id)
         ) {
             if set_price(lv, pos, held) {
                 sound(

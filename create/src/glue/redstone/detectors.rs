@@ -118,12 +118,16 @@ pub(super) fn use_detector(
         }
         _ => None,
     };
-    let on_slot = filter_click(slot, crate::glue::aim(&*lv.host, player, click), held);
+    let on_slot = filter_click(
+        slot,
+        crate::glue::aim(&*lv.host, player, click),
+        crate::glue::items::wrench::engine_held(held),
+    );
     // `canShortInteract`: a deployer's wrench or arm does nothing, its click is still the slot's.
     if on_slot == FilterClick::Keep && fake {
         return true;
     }
-    if held == Some("create:wrench") {
+    if crate::glue::items::is_wrench_opt(held) {
         return false;
     }
     if on_slot == FilterClick::Set {

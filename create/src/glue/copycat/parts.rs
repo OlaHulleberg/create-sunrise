@@ -181,7 +181,7 @@ impl BlockPart for CopycatBlock {
         let dimension = click.dimension.key().id().to_owned();
         let mut lv = ServerLevel::new(host, &dimension)?;
         let pos = click.pos;
-        if stack.item().name(&*lv.host) == "create:wrench" {
+        if super::super::items::is_wrench_stack(&*lv.host, Some(stack)) {
             return None;
         }
         let shape = shape_of(&*lv.host, event.state)?;

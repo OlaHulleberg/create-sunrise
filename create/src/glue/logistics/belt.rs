@@ -145,10 +145,11 @@ fn belt_use(
     part: belt::Part,
 ) -> Option<BeltUse> {
     let held = held.map(create_engine::arm::item_id);
+    let engine_held = crate::glue::items::wrench::engine_held(held);
     create_engine::block_use::belt(
         player.may_build(host) == Some(true),
         crate::glue::items::sneaking(host, player),
-        held,
+        engine_held,
         held.is_some_and(crate::glue::fluids::empties_water),
         hand == crate::platform::Hand::Main,
         part,

@@ -17,6 +17,7 @@ pub mod links;
 pub mod processing;
 pub mod spouting;
 pub mod trains;
+pub mod wrench;
 
 /// The version of this API.
 pub const VERSION: u32 = 1;
