@@ -9,6 +9,34 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Dyed sails keep their item, and the cannon skips them (branch `fix/keep-sail-items`, #1189), in game on Dev `814d486`
+
+0.2.3 declared an item for the 15 dyed sails, which Create's `DYED_SAILS` have not. The change below took it out, and a player from
+a 0.2.3 world who carried a shulker box with such sails was thrown out right after joining: the game can't send an item it
+doesn't know inside another's `container` (sunrise-org/sunrise#8396). The item is declared again, and `block_item::item_is_ours`
+says Create has none, for the cannon's cost and checklist and for the display link's screen. The declared blocks and items of
+0.2.3 and of this branch were compared: none is gone.
+
+Survival, 20 health, single player and a dedicated server with a joined client. The worlds were saved on 0.2.3 by the release
+playtest; "before" is its run on `a50594b2`.
+
+| Check | Before | Fix |
+|---|---|---|
+| Joining with a shulker box of cyan sails in the bag | thrown out each time | joins |
+| Joining with loose red sails in the bag | joins | joins |
+| The same in the ender chest (server only) | joins | joins |
+| Opening a chest with such a box | thrown out (server) | opens |
+| A chest, depot, vault, item frame and dropped stack of dyed sails | stays connected (server) | the same; the chest's counts are kept |
+| A red, cyan and black sail placed from the hand | - | placed, one item used |
+| The cannon printing the 15 dyed sails and a white one | skips the dyed ones | the same, one white sail paid |
+| The cannon's checklist, book and clipboard | leaves the dyed sail out | the same |
+| A display link's screen on a red sail | the barrier | the same |
+| Six sails broken and mined, ground and bag counted; dyeing, shears, pick block | one white sail each; works | the same |
+
+The creative search lists the dyed sails, as on 0.2.3 (#1190).
+
+Checks: formatting, `cargo sunrise-mod check`, `create-data`'s 76 tests and the tests of the schematics and of `block_item` by hand; the rest
+in CI. `compile` was run again: only the 15 `*_sail.json` change, back to 0.2.3's but for their sound.
 ## Banners, clipboards and dyed sails printed by the cannon (branch `fix/cannon-items`, #1171, #1172), in game on Dev `814d486`
 
 Causes. A banner cost its item whatever its components, so a plain one paid for a patterned, named or ominous one
@@ -50,7 +78,7 @@ compare its drop with what was taken.
 | The 15 dyed sails and a white one | waits for an orange sail | prints the white one and finishes |
 | Checklist, book and clipboard | has the dyed sail | leaves it out; a banner is listed by its item, as in Create |
 | Pick block, drop and breaking by hand of a red sail; dyeing a white one | white sail; works | the same |
-| `/give` of a red sail | gives one | "Unknown item" |
+| `/give` of a red sail | gives one | "Unknown item" (gives one again since #1189) |
 
 On the fix alone, in both modes: banners and clipboards from files made by a script in 1.21.1's layout, with JSON names,
 an ominous banner with that version's components, and files captured here with names like `123` and `{x`. Each cost what it broke into.
