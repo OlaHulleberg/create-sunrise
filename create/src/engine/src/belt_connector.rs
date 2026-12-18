@@ -85,6 +85,33 @@ pub fn can_connect(g: &impl Ground, first: [i32; 3], second: [i32; 3]) -> bool {
     true
 }
 
+/// `BeltConnectorHandler.tick` aiming at the block at `pos` through its `face` with a first
+/// shaft remembered: nothing at a block that can be replaced or out of reach; else the shaft
+/// it would go to (the block itself, or the one before the face it is aimed at) and whether
+/// it connects.
+pub fn aimed(
+    g: &impl Ground,
+    first: [i32; 3],
+    pos: [i32; 3],
+    face: [i32; 3],
+) -> Option<([i32; 3], bool)> {
+    if g.replaceable(pos) {
+        return None;
+    }
+    let selected = if g.shaft(pos).is_some() {
+        pos
+    } else {
+        [0, 1, 2].map(|i| pos[i] + face[i])
+    };
+    if !closer_than(selected, first, MAX_LENGTH) {
+        return None;
+    }
+    Some((
+        selected,
+        valid_axis(g, selected) && can_connect(g, first, selected),
+    ))
+}
+
 /// `getSlopeBetween`.
 pub fn slope_between(start: [i32; 3], end: [i32; 3]) -> Slope {
     let d = [0, 1, 2].map(|i| end[i] - start[i]);
@@ -284,6 +311,27 @@ mod tests {
             shafts: shafts.iter().map(|&(p, a)| (p, (a, 0.0))).collect(),
             solid: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_held_connector_aims_at_the_shaft_or_before_the_face() {
+        let x = Axis::X;
+        let mut w = world(&[([0, 0, 0], x), ([0, 0, 5], x)]);
+        assert_eq!(
+            aimed(&w, [0, 0, 0], [0, 0, 5], [0, 1, 0]),
+            Some(([0, 0, 5], true))
+        );
+        // Air under the crosshair: nothing.
+        assert_eq!(aimed(&w, [0, 0, 0], [0, 0, 3], [0, 1, 0]), None);
+        // A block's face: the place before it, where no shaft is.
+        w.solid.push([0, -1, 4]);
+        assert_eq!(
+            aimed(&w, [0, 0, 0], [0, -1, 4], [0, 1, 0]),
+            Some(([0, 0, 4], false))
+        );
+        // Out of reach.
+        w.solid.push([0, 0, 30]);
+        assert_eq!(aimed(&w, [0, 0, 0], [0, 0, 30], [0, 0, -1]), None);
     }
 
     #[test]

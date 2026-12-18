@@ -294,6 +294,11 @@ fn fluid_particle(keys: &Keys, fluid: Fluid) -> Option<ParticleOptions> {
     Some(ParticleOptions::item(keys.item, vec![sprite.into()]).with_color([r, g, b, 1.0]))
 }
 
+/// [`fluid_particle`] for the machines' particles (a mixer's, a spout's).
+pub(crate) fn fluid_crumb(fluid: Fluid) -> Option<ParticleOptions> {
+    fluid_particle(KEYS.get()?, fluid)
+}
+
 /// The fluid's still sprite (`IClientFluidTypeExtensions.getStillTexture`); none for another
 /// mod's fluid, whose sprite the API doesn't name.
 fn still_sprite(fluid: Fluid) -> Option<&'static str> {

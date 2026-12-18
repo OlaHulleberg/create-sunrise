@@ -207,6 +207,31 @@ fn oriented(host: &dyn ClientHost, state: crate::platform::BlockState) -> Option
     Some((info.face?, info.facing?))
 }
 
+/// Whether a gauge used on `pos` against `face` at `point` would be placed in a gauge's free
+/// quarter on this client (`canBeReplaced`), which the server adds to: the placement fails here.
+pub(super) fn placed_beside(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    face: [i32; 3],
+    point: [f64; 3],
+) -> bool {
+    let Some(level) = host.level(host.dimension()) else {
+        return false;
+    };
+    let replaceable = level
+        .block_state(host, pos)
+        .is_some_and(|s| host.block_states().replaceable(s) == Some(true));
+    fx::panel_placed_beside(
+        pos,
+        face,
+        point,
+        replaceable,
+        |at| orientation(host, at),
+        |at, s| panels(host, at).iter().any(|p| p.slot == s),
+    )
+    .is_some()
+}
+
 /// The active panel whose value box a hit at `point` lands on, and whether it has an item.
 pub(crate) fn hit(host: &dyn ClientHost, pos: [i32; 3], point: [f64; 3]) -> Option<(u8, bool)> {
     let (face, facing) = orientation(host, pos)?;

@@ -588,19 +588,43 @@ fn column(p: [i32; 3]) -> (i32, i32) {
 
 /// A crafter's grid: each cell's place and stack.
 type Grid = Vec<Cell>;
-/// A phase as told: the phase, the game time it began at and its `countDown` then.
-type Told = (Phase, i64, i32);
+/// A crafter's phase as told: the game time it was told at, its `countDown` then and what a tick
+/// takes off it (`getCountDownSpeed`).
+#[derive(Clone, Copy)]
+struct Told {
+    phase: Phase,
+    at: i64,
+    count_down: i32,
+    step: i32,
+}
 
 /// The key of a crafter's block entity data its clients draw it from: `P`, its phase; `C`,
-/// whether it is covered; `I`, the item in its slot.
+/// whether it is covered; `I`, the item in its slot; `S`, `D` and `V`, the game time it was told
+/// at, its `countDown` then and what a tick takes off it.
 pub const CRAFTER_KEY: &str = "Crafter";
+
+/// The `countDown` a client shows at `now`, and what a tick takes off it, from a crafter's
+/// `CRAFTER_KEY` (`S`, `D`, `V`).
+pub(super) fn shown_count_down(c: &crate::platform::Compound, now: i64) -> (i32, i32) {
+    use crate::platform::Tag;
+    let int = |k: &str| match c.get(&k.into()) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let at = match c.get(&"S".into()) {
+        Some(Tag::Long(t)) => *t,
+        _ => now,
+    };
+    let step = int("V");
+    (crafter::shown_count_down(int("D"), step, now - at), step)
+}
 
 thread_local! {
     /// The grid each crafting crafter held before it crafted (`groupedItemsBeforeCraft`).
     static BEFORE_CRAFT: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Grid>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
-    /// Each crafter's phase as its clients were told, with the game time and `countDown` it
-    /// began at, from which they run its countdown on.
+    /// Each crafter's phase as its clients were told, from which they run its countdown on: told
+    /// again when the phase or the speed changes.
     static TOLD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Told>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// Crafters a player clicked, or looked at or at work in their turn, by dimension: what
@@ -639,12 +663,16 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             .unwrap_or_default();
         let phase = crafter.phase;
         let now = lv.game_time();
-        let (_, began, count_down) = TOLD.with_borrow_mut(|t| {
-            let e = t
-                .entry((dim, pos))
-                .or_insert((phase, now, crafter.count_down));
-            if e.0 != phase {
-                *e = (phase, now, crafter.count_down);
+        let new = Told {
+            phase,
+            at: now,
+            count_down: crafter.count_down,
+            step: crafter::count_down_speed(lv.speed(pos)),
+        };
+        let told = TOLD.with_borrow_mut(|t| {
+            let e = t.entry((dim, pos)).or_insert(new);
+            if (e.phase, e.step) != (new.phase, new.step) {
+                *e = new;
             }
             *e
         });
@@ -674,8 +702,9 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
         let mut c = crate::platform::Compound::from([
             ("G".into(), grid_tag(&crafter.grid)),
             ("B".into(), grid_tag(&before)),
-            ("S".into(), crate::platform::Tag::Long(began)),
-            ("D".into(), crate::platform::Tag::Int(count_down)),
+            ("S".into(), crate::platform::Tag::Long(told.at)),
+            ("D".into(), crate::platform::Tag::Int(told.count_down)),
+            ("V".into(), crate::platform::Tag::Int(told.step)),
             ("P".into(), crate::platform::Tag::Int(phase as i32)),
             (
                 "C".into(),
@@ -1462,6 +1491,56 @@ mod tests {
             assert_ne!(s.level().speed(p), 0.0, "{p:?}");
         }
         chain
+    }
+
+    /// Its clients run a craft's countdown on from what they were told: power cut or put back
+    /// midway, they are told again, so a stopped one stands where it is.
+    #[test]
+    fn a_crafter_s_clients_are_told_its_countdown_when_its_speed_changes() {
+        run(
+            "a_crafter_s_clients_are_told_its_countdown_when_its_speed_changes",
+            |s| {
+                turning_chain(s);
+                let kind = crate::glue::kinetics::kind().unwrap();
+                s.with_entity(POS, CRAFTER, kind, Compound::new());
+                with_world(|w| {
+                    let d = &mut w.dims[0];
+                    let c = d.crafters.entry(POS).or_default();
+                    c.phase = Phase::Crafting;
+                    c.count_down = 2000;
+                    d.crafting = vec![POS];
+                });
+                let shown = |s: &mut TestServer| {
+                    show_crafters(&mut s.level());
+                    match &s.entity_data[&POS][&CRAFTER_KEY.into()] {
+                        Tag::Compound(c) => shown_count_down(c, s.game_time).0,
+                        _ => unreachable!(),
+                    }
+                };
+                let turn = |s: &mut TestServer, ticks: i64| {
+                    for _ in 0..ticks {
+                        s.game_time += 1;
+                        crafter_work(&mut s.level(), POS);
+                    }
+                };
+                let kept = || with_world(|w| w.dims[0].crafters[&POS].count_down).unwrap();
+                assert_eq!(shown(s), 2000);
+                turn(s, 70);
+                assert_eq!((kept(), shown(s)), (2000 - 70 * 16, 2000 - 70 * 16));
+                for (rpm, ticks) in [(0, 100), (32, 5)] {
+                    with_world(|w| {
+                        w.read_motor_setting(0, [1, 64, -1], rpm);
+                        w.tick(0, &mut Vec::new());
+                    });
+                    assert_eq!(s.level().speed(POS).abs(), rpm as f32);
+                    for _ in 0..ticks {
+                        turn(s, 1);
+                        assert_eq!(shown(s), kept(), "{rpm} rpm");
+                    }
+                }
+                assert_eq!(kept(), 2000 - 70 * 16 - 5 * 32);
+            },
+        );
     }
 
     /// Three sticks up a column make an iron sword.
