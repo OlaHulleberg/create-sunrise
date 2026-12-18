@@ -3811,6 +3811,46 @@ mod hardening_tests {
         );
     }
 
+    /// A printed brass funnel or roller shows the filter it printed with, as one set by hand does.
+    #[test]
+    fn a_printed_filter_is_shown() {
+        use crate::glue::logistics::FILTER_SHOWN;
+        use crate::glue::trains::test_server::{ROLLER, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_filter_is_shown",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(FUNNEL, 0), (ROLLER, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                s.tag_block("create:safe_nbt", FUNNEL);
+                with_test_world(world, || {
+                    for (x, state) in [(1, FUNNEL), (2, ROLLER)] {
+                        let pos = [x, 64, 0];
+                        s.place(pos, state);
+                        s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                        s.entity_data.insert(pos, Compound::new());
+                        let data = nbt(&[
+                            ("Filter", item("minecraft:diamond", 1)),
+                            ("ScrollValue", Tag::Int(0)),
+                        ]);
+                        let block_state = s.state(state);
+                        let mut lv = s.level();
+                        merge_block_data(&mut lv, pos, block_state, &engine(&data));
+                        crate::glue::entity_data::load(&mut lv, [0, 0], false);
+                        assert_eq!(
+                            s.entity_data[&pos].get(&FILTER_SHOWN.into()),
+                            Some(&Tag::String("minecraft:diamond".into())),
+                            "{state}"
+                        );
+                    }
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_printed_block_without_creates_part_keeps_every_key() {
         printing(

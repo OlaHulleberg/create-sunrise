@@ -2394,7 +2394,10 @@ impl BlockEntitiesBackendMut for TestServer {
         };
         merge_compound(saved, data);
         let saved = saved.clone();
-        self.load_entity(pos, &saved);
+        // A merge sends no load notice: it only brings in a block set down without one.
+        if with_world(|w| w.block_at(0, pos)).flatten().is_none() {
+            self.load_entity(pos, &saved);
+        }
         Ok(true)
     }
 
@@ -3315,8 +3318,9 @@ impl PlayerModesBackend for TestServer {
         PlayerModesBackend::player_is_creative(&self.fake, player)
     }
 
-    fn player_may_build(&self, _: PlayerRef) -> Option<bool> {
-        Some(true)
+    fn player_may_build(&self, player: PlayerRef) -> Option<bool> {
+        let mode = PlayerModesBackend::player_game_mode(&self.fake, player);
+        Some(mode != Some(crate::platform::GameMode::Adventure))
     }
 
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
