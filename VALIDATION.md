@@ -54,6 +54,31 @@ broken with `setblock ... destroy`. The belts' motors and items came from comman
 Not played: the other dyes, the detector and activator rail, the large bogey, belt funnels of
 other mods, and breaking by hand.
 
+## A schedule's throttle (branch `fix/schedule-throttle`, #1168), in game on Dev `814d486`
+
+A schedule's Throttle set the train's throttle, but the train driving itself never read it. Now it does as in
+`Navigation.tick`: after the last ten blocks' approach, which stays on the full top speed, and before the curves' speed.
+The train HUD is also sent the throttle itself, as in `TrainHUDUpdatePacket`, and no longer the nearest 1/18.
+
+Played in single player and on a dedicated server with a joined client, main beside this branch: one schedule over 130
+blocks of straight track, a quarter curve and 56 straight blocks, the world saved and reloaded in the 20% leg. Single
+player and server agreed within a tick's change of speed (blocks a tick, the highest of 200 to 670 readings a leg).
+
+| Case | Main | This branch |
+|---|---|---|
+| 20% leg, straight and curve | 1.12 and 0.75 | 0.28 and 0.28, also right after the reload |
+| 50% leg, back the other way | 1.13 and 0.75 | 0.70 and 0.70 |
+| 100% leg | 1.12 and 0.75 | 1.12 and 0.75 |
+| Where it stops | At the station every time | The same, within 0.02 blocks |
+| By hand at full throttle | 1.05 | 1.05 |
+| By hand after a 20% leg | 0.21, the HUD at 22% | 0.21, the HUD at 20% |
+| Then one notch of the wheel up | 0.292 | 0.268 (20% and 1/18) |
+
+On main's server most of the 20% leg passed while the client was joining again, so its speeds there are from single player.
+The curve was told by the distance left, so its 0.75 is likely the train still braking toward the limit of 0.70. Engine tests cover 20%, 50%, 80% and 100%,
+the curve and the last ten blocks. Not played: several carriages, signals, a slope, and space held to approach a station
+by hand or a schedule run after the wheel set the throttle, which both follow it now too, as in Java.
+
 ## Every printed filter, and three gauge differences (branch `fix/printed-filters`, #1156), in game on Dev `814d486`
 
 Causes. The cannon only kept the block entity data of blocks on a short list, and most filtered blocks were not on it. A

@@ -10,6 +10,7 @@
 use crate::bezier::Vec3;
 use crate::contact::{Seat, Spot};
 use crate::controller::{KEYS, buttons};
+use crate::train_hud::THROTTLE_NOTCH;
 
 /// The mod message channel, both ways.
 pub const CHANNEL: &str = "create:train_controls";
@@ -307,7 +308,7 @@ fn get_target(d: &[u8]) -> Option<Target> {
 }
 
 /// What a client sends its server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToServer {
     /// `ContraptionInteractionPacket`: a use click on a carriage's block, the hand holding a
     /// wrench or not.
@@ -320,9 +321,9 @@ pub enum ToServer {
         press: bool,
         stop: bool,
     },
-    /// `TrainHUDUpdatePacket.Serverbound`: the throttle the driver set with the wheel, in
-    /// 1/18 steps (`train_hud::steps`).
-    Throttle { target: Target, steps: u8 },
+    /// `TrainHUDUpdatePacket.Serverbound`: the throttle the driver set with the wheel, read
+    /// within the wheel's range.
+    Throttle { target: Target, throttle: f32 },
 }
 
 impl ToServer {
@@ -345,10 +346,10 @@ impl ToServer {
                 out.push(*keys);
                 out.push(u8::from(*press) | (u8::from(*stop) << 1));
             }
-            ToServer::Throttle { target, steps } => {
+            ToServer::Throttle { target, throttle } => {
                 out.push(2);
                 put_target(&mut out, target);
-                out.push(*steps);
+                out.extend(throttle.to_le_bytes());
             }
         }
         out
@@ -367,10 +368,13 @@ impl ToServer {
                 press: d[20] & 1 != 0,
                 stop: d[20] & 2 != 0,
             }),
-            (2, 20) => Some(ToServer::Throttle {
-                target,
-                steps: d[19],
-            }),
+            (2, 23) => {
+                let throttle = f32::from_le_bytes(d[19..23].try_into().ok()?);
+                throttle.is_finite().then(|| ToServer::Throttle {
+                    target,
+                    throttle: throttle.clamp(THROTTLE_NOTCH, 1.0),
+                })
+            }
             _ => None,
         }
     }
@@ -379,13 +383,13 @@ impl ToServer {
 /// What a server tells a client: it controls a carriage's controls now
 /// (`ControlsHandler.startControlling`), or no more (`ControlsStopControllingPacket`); its
 /// train's speed, as a share of the top speed by hand (`maxSpeed()` times
-/// `manualTrainSpeedModifier`), and throttle in 1/18 steps (`TrainHUDUpdatePacket.Clientbound`);
+/// `manualTrainSpeedModifier`), and its throttle (`TrainHUDUpdatePacket.Clientbound`);
 /// a prompt for the HUD (`TrainPromptPacket`; an approach's progress is drawn with a shadow).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToClient {
     Start(Target),
     Stop,
-    Hud { speed: f32, throttle: u8 },
+    Hud { speed: f32, throttle: f32 },
     Prompt(Prompt),
 }
 
@@ -401,7 +405,7 @@ impl ToClient {
             ToClient::Hud { speed, throttle } => {
                 let mut out = vec![2];
                 out.extend(speed.to_le_bytes());
-                out.push(*throttle);
+                out.extend(throttle.to_le_bytes());
                 out
             }
             ToClient::Prompt(p) => {
@@ -427,9 +431,9 @@ impl ToClient {
         match (d.first()?, d.len()) {
             (0, 19) => Some(ToClient::Start(get_target(&d[1..])?)),
             (1, 1) => Some(ToClient::Stop),
-            (2, 6) => Some(ToClient::Hud {
+            (2, 9) => Some(ToClient::Hud {
                 speed: f32::from_le_bytes(d[1..5].try_into().ok()?),
-                throttle: d[5],
+                throttle: f32::from_le_bytes(d[5..9].try_into().ok()?),
             }),
             (3, _) => {
                 let name = || String::from_utf8(d.get(2..)?.to_vec()).ok();
@@ -832,7 +836,10 @@ mod tests {
                 press: false,
                 stop: true,
             },
-            ToServer::Throttle { target, steps: 9 },
+            ToServer::Throttle {
+                target,
+                throttle: 0.5,
+            },
         ] {
             assert_eq!(ToServer::decode(&m.encode()), Some(m));
         }
@@ -841,7 +848,7 @@ mod tests {
             ToClient::Stop,
             ToClient::Hud {
                 speed: 0.75,
-                throttle: 18,
+                throttle: 0.2,
             },
             ToClient::Prompt(Prompt::Arrived("Ünder Station".into())),
             ToClient::Prompt(Prompt::Departing("A".into())),
@@ -851,6 +858,13 @@ mod tests {
         ] {
             assert_eq!(ToClient::decode(&m.encode()), Some(m));
         }
+        let sent = |throttle| ToServer::decode(&ToServer::Throttle { target, throttle }.encode());
+        for (from, to) in [(0.0, THROTTLE_NOTCH), (-3.0, THROTTLE_NOTCH), (7.0, 1.0)] {
+            let throttle = to;
+            assert_eq!(sent(from), Some(ToServer::Throttle { target, throttle }));
+        }
+        assert_eq!(sent(f32::NAN), None);
+        assert_eq!(sent(f32::INFINITY), None);
         assert_eq!(ToServer::decode(&[1, 2, 3]), None);
         assert_eq!(control("key.keyboard.space"), Some(JUMP));
         assert_eq!(control("key.keyboard.left.shift"), Some(SNEAK));
