@@ -461,7 +461,15 @@ pub(in crate::glue) struct TestServer {
 }
 
 /// A held `block_changed`: where, the old and new states, and the write's flags.
-type Notice = ([i32; 3], u32, u32, BlockUpdateFlags);
+pub(in crate::glue) struct Notice {
+    pos: [i32; 3],
+    old: u32,
+    new: u32,
+    flags: BlockUpdateFlags,
+    /// The old state for another mod's part hooks; `None` when the cell had no readable state.
+    old_state: Option<BlockState>,
+    new_state: BlockState,
+}
 
 /// Block/attachment registration in the mod is process-wide. Run one exact test per child so
 /// those keys, the engine range, and the thread-local assemblies cannot leak into other tests.
@@ -869,6 +877,16 @@ impl TestServer {
         self.entity_blocks.insert(self.state(name).block(), kind);
     }
 
+    /// Blocks of state `name` written into the level from now on stand with an empty block
+    /// entity of kind `kind`, as [`Self::with_entity`] leaves its block.
+    pub(in crate::glue) fn entity_block(
+        &mut self,
+        name: &str,
+        kind: crate::platform::BlockEntityTypeKey,
+    ) {
+        self.entity_blocks.insert(self.state(name).block(), kind);
+    }
+
     /// The block of state `name` at `pos` with one of the game's block entities, of type `kind`,
     /// saving `data`. The type is one [`game_kinds`] named.
     pub(in crate::glue) fn game_entity(
@@ -1124,12 +1142,31 @@ impl TestServer {
     }
 
     /// The mod's `block_changed` of a committed write, now or once the held notices go out.
-    fn notify(&mut self, pos: [i32; 3], old: u32, new: u32, flags: BlockUpdateFlags) {
+    fn notify(
+        &mut self,
+        pos: [i32; 3],
+        old: u32,
+        new: u32,
+        flags: BlockUpdateFlags,
+        old_state: Option<BlockState>,
+        new_state: BlockState,
+    ) {
         match &mut self.held_notices {
             // One for a cell, from what stood there before the first write to what does now.
-            Some(held) => match held.iter_mut().find(|n| n.0 == pos) {
-                Some(n) => (n.2, n.3) = (new, flags),
-                None => held.push((pos, old, new, flags)),
+            Some(held) => match held.iter_mut().find(|n| n.pos == pos) {
+                Some(n) => {
+                    n.new = new;
+                    n.flags = flags;
+                    n.new_state = new_state;
+                }
+                None => held.push(Notice {
+                    pos,
+                    old,
+                    new,
+                    flags,
+                    old_state,
+                    new_state,
+                }),
             },
             None => {
                 use crate::glue::subsystem::Subsystem as _;
@@ -1138,12 +1175,27 @@ impl TestServer {
         }
     }
 
-    /// The held `block_changed` notices go out, in the order of their writes, and the neighbours
-    /// are asked for their shape after them.
+    /// The held `block_changed` notices go out, in the order of their writes, with another
+    /// mod's part hooks around them, and the neighbours are asked for their shape after them.
     pub(in crate::glue) fn release_notices(&mut self) {
         let held = self.held_notices.take().unwrap_or_default();
-        for (pos, old, new, flags) in held.into_iter().filter(|n| n.1 != n.2) {
-            crate::glue::block_changed(self.dim, pos, old, new, flags);
+        for n in held {
+            let addon = n.old_state.map(|old| (old, n.new_state));
+            if let Some((old_state, new_state)) = addon {
+                let view = LevelView(self);
+                crate::glue::addon_parts::removed(
+                    &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
+            }
+            if n.old != n.new {
+                crate::glue::block_changed(self.dim, n.pos, n.old, n.new, n.flags);
+            }
+            if let Some((old_state, new_state)) = addon {
+                let view = LevelView(self);
+                crate::glue::addon_parts::placed(
+                    &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
+            }
         }
         let level = self.fake.level.level();
         for (pos, written) in std::mem::take(&mut self.held_shapes) {
@@ -1153,9 +1205,24 @@ impl TestServer {
     }
 
     /// The block entity at `pos` loads `data` (`BlockEntity.loadWithComponents`): the engine
-    /// reads it as the mod's `block_entity_on_load` does.
+    /// reads it as the mod's `block_entity_on_load` does. For another mod's part this only
+    /// restores its saved kinetic state (`restore_addon_state`), not the rest of
+    /// `AddonKinetics::block_entity_on_load` (the told state, part placement, propagation and
+    /// generator changes).
     fn load_entity(&mut self, pos: [i32; 3], data: &Compound) {
         let Some(state) = self.blocks.get(&pos).copied().and_then(states::id) else {
+            // Another mod's part reads its save as its `block_entity_on_load` does.
+            if self
+                .entity_kinds
+                .get(&pos)
+                .is_some_and(crate::glue::addon_parts::has_type)
+            {
+                with_world(|w| {
+                    if w.dims[0].kinetics.part(pos).is_some() {
+                        crate::glue::kinetics::restore_addon_state(w, 0, pos, data);
+                    }
+                });
+            }
             return;
         };
         with_world(|w| crate::glue::kinetics::read_entity(w, 0, pos, state, data));
@@ -2582,6 +2649,8 @@ impl LevelBlocksBackendMut for TestServer {
             states::id_or_none(old),
             states::id_or_none(air),
             crate::glue::server::update_all(),
+            Some(old),
+            air,
         );
         let _ = self.ask_neighbours(level, pos, air);
         Ok(Some(Vec::new()))
@@ -2644,7 +2713,9 @@ impl LevelBlocksBackendMut for TestServer {
                 .map(|&(_, victim, state)| (victim, state)),
         );
         for (pos, state) in landed {
-            let old = self.level_block_state(level, pos);
+            let old = self
+                .level_block_state(level, pos)
+                .or_else(|| self.block_state_id(AIR));
             self.blocks.insert(pos, state);
             let kept = self.keep_entities_of_same_block
                 && old.is_some_and(|o| o.block() == state.block())
@@ -2669,12 +2740,25 @@ impl LevelBlocksBackendMut for TestServer {
                     self.entity_data.insert(pos, Compound::new());
                 }
             }
+            // `Create::block_changed`: another mod's part goes before Create's subsystems hear
+            // the change and comes after them.
+            let addon = self.held_notices.is_none().then_some(old).flatten();
+            if let Some(was) = addon {
+                let view = LevelView(self);
+                crate::glue::addon_parts::removed(&view, self.dim, pos, was, state, flags);
+            }
             self.notify(
                 pos,
                 old.map_or(0, states::id_or_none),
                 states::id_or_none(state),
                 flags,
+                old,
+                state,
             );
+            if let Some(was) = addon {
+                let view = LevelView(self);
+                crate::glue::addon_parts::placed(&view, self.dim, pos, was, state, flags);
+            }
             if !flags.contains(BlockUpdateFlags::KNOWN_SHAPE) {
                 self.ask_neighbours(level, pos, state)?;
             }

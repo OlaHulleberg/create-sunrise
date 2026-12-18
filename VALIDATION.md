@@ -168,6 +168,104 @@ folders swapped each round: the frame rate was 1.5% above main's in single playe
 
 Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
 has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
+## Addon API: other mods' kinetic parts carried by a bearing (branch `fix/pr9b-carried-parts`, #814)
+
+Regression tests only: no change to Create's code was needed. A mechanical bearing takes a slime block with three
+blocks glued to it, each with its own block entity data and a network's stale keys (`Speeds`, `KineticState`, the
+source face): a copycat shaft registered with `register_part` keeping its material, a casing's shaft acting as
+`create:shaft` (`acts_as`) and a casing's shaft that is its own part (`register_part`). Tests:
+`glue::contraptions::carried_parts_tests`.
+
+| Case | Result |
+|---|---|
+| Moving, and after four turns: each rides as taken, shows its own data, and is no part where it stood | Pass |
+| Landed a quarter turn round: axis turned, own data back, no network key, no speed until a motor beside it turns it (16 rpm each) | Pass |
+| The same with the bearing's column saved, unloaded, the carried data forgotten and loaded again | Pass |
+| Landing refused at every cell: one own item each, no part and no block entity data left there | Pass |
+
+Test server (`glue/trains/test_server.rs`): a block write calls `addon_parts::removed` before and
+`addon_parts::placed` after the subsystems hear it, as `Create::block_changed` does in `lib.rs`; held notices replay
+the addon hooks in `release_notices`, and a never-set cell falls back to the air state for them when the server knows
+it. An addon block entity loading its data restores its saved kinetic state (`restore_addon_state`); the rest of
+`AddonKinetics::block_entity_on_load` is not replayed (said in `load_entity`'s doc comment). `TestServer::entity_block`
+makes blocks written later stand with an empty block entity of a given kind.
+
+Compared with Create at `b62e837`:
+
+- `Contraption.capture` / `getBlockEntityNBT` saves the whole block entity, speed included.
+  `addBlocksToWorld` loads it back with `loadWithComponents`. `KineticBlockEntity.read` skips `Speed`,
+  `Source` and `Network` when `wasMoved` (`KineticBlockEntity.java:248-252`), so a moved part starts with
+  no network. The port strips the network keys from another mod's data on landing
+  (`ServerHeld::replace_data`) and marks the landed part moved (`addon_parts::placed` → `mark_moved`). An
+  alias's data is carried without derived keys (`derived_key`). The tests confirm both paths.
+- `StructureTransform.apply` turns the `axis` of any block state; the port's `turned_state` does the same
+  for states of other mods.
+- A landing that fails calls `Block.dropResources(state, world, pos, null)`, which drops without the block
+  entity. The port drops the block's own item once, and the carried data is not dropped as well. The
+  fixture's copycat material is not an item stack, so nothing more drops.
+- Current contraptions keep the stale network keys in the shown update tag too: in Java (`b62e837`),
+  `ClientContraption.readBlockEntity` calls `setSpeed(0)` before `handleUpdateTag`, and the captured update tag
+  carries `Speed`, `Source` and `Network`. Only the legacy path ends at 0. The port's shown data for another mod's
+  block is its full saved data, stale `Speeds` included, matching current contraptions; `client::speed` reads the
+  level, not that data, so nothing in `create::api` is known to read the stale speed. The keys are left alone
+  (don't strip them).
+
+Follow-up, not this PR: carried whole-model aliases registered with `keep_own_renderer` (Copycats+ kinetic
+copycats) do not draw while moving on main: their block model is empty and the moving renderer does not call their
+own block entity renderer for `b.create` Some. A first attempt here was withdrawn after review: the nested
+`block_entity` draw does not pass through `Unkept` and gets the bearing's position, so an addon renderer that calls
+`spin`/`still` tears the structure apart. Drawing it needs either an SDK nested draw with its own position and
+isolated pose, or Create's whole-model part for a carried alias plus a recorded custom-model case in `API_GAPS.md`,
+with a test that drives a spinning renderer.
+
+Checks on this worktree off `origin/main` `a80b326f` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1157 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1799 + 1 passed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
+
+Mutations, each reverted afterwards: removing the network-key strip on landing fails 2 new tests,
+disabling the restore of another mod's data fails 2, removing the alias's `merge_own` fails 2, and
+removing the test server's `addon_parts::removed` or `addon_parts::placed` call fails 2 and all 3.
+Removing the test server's load restore or `data_replaced` call alone did not fail a test.
+
+In game on Dev `814d486`, single player creative worlds `CarriedPartsSP` (first build from this branch, native
+image `native-814d486-c5f49632b15c`) and `CarriedPartsSP3` (final tests-only branch off `a80b326f`, native image
+`native-814d486-783875bf0a71`), built from this worktree's `create/` and temporary copies of Copycats+ and Create
+Encased (Create dependency bumped to `=6.0.11-0.2.3`; the repository ports are unchanged), under
+`tools/run-in-client.sh` on Xvfb `:78`. The final build repeated the copycat rig and a Create Encased
+shaft/encased-shaft rig moving, landing and reconnecting; the bearing's `Contraption.Entities` carried `Materials`
+and the landed parts reconnected with `Speeds: [16, 0]`.
+
+- **Copycats+ rig** at `[50, 116, 20]`: mechanical bearing facing up on a creative motor, slime block above it,
+  `copycats:copycat_shaft[axis=x]` and `copycats:copycat_cogwheel[axis=x]` beside the slime, both with
+  `Materials.default = minecraft:redstone_block`. The bearing's `Contraption.Entities` carried `Materials` for
+  both. Quit and reopened while assembled: the bearing still held the three-block `Contraption` with `Materials`.
+  Broke the creative motor: slime landed at `[50, 117, 20]`, copycat shaft `[axis=x]` at `[50, 117, 19]` and
+  cogwheel `[axis=x]` at `[50, 117, 21]`; both kept `Materials`, read `Speeds: [0, 0]`, `KineticState` Speed 0
+  and `create:source_face: -1`. The bearing settled near a full turn in this run, so landing was at the original
+  cells; quarter-turn landing and rejoin are covered by the Rust fixture. A creative motor placed at
+  `[49, 117, 19]` facing east reconnected the landed shaft: `Speeds: [16, 0]`, `KineticState.Source:
+  [49, 117, 19]`, new network id.
+- **Create Encased rig** at `[60, 116, 20]`: bearing, motor and slime as above, with
+  `createcasing:oak_shaft[axis=x]`, `createcasing:andesite_encased_oak_shaft[axis=x]` and
+  `createcasing:andesite_encased_oak_cogwheel[axis=x]` beside the slime. While moving and after quitting and
+  reopening while assembled, the structure stayed together. Broke the motor: the shaft and encased cogwheel
+  landed with axis x, no item entity was within 6 blocks. Motors placed at `[59, 117, 19]` and `[59, 117, 21]`
+  facing east reconnected both landed parts: `Speeds: [16, 0]` with `Source` each motor and
+  `create:source_face: 4` in `createcasing:encased_create_kinetic` and `createcasing:encased_wooden_kinetic`.
+
+Not done or limited:
+
+- Dedicated server with a second client joining while assembled was not tried.
+- `./run.sh fuzz check` was not run; only the Rust checks above ran.
+- An in-game attempt to refuse landing by filling the ring around the bearing with stone was not a refusal: the
+  structure replaced the stone and dropped the stone as an item. Single-item drops on refused landing are covered
+  by the Rust fixture only.
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
