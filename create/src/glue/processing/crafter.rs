@@ -614,6 +614,13 @@ pub fn clear() {
     SHOWN.with_borrow_mut(std::collections::HashMap::clear);
 }
 
+/// Forgets what was kept of the crafter that was at `pos`.
+fn forget(dim: usize, pos: [i32; 3]) {
+    BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
+    TOLD.with_borrow_mut(|t| t.remove(&(dim, pos)));
+    SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+}
+
 /// What a crafter's clients were last shown (`CRAFTER_KEY`), and by which block entity: one
 /// replaced or reloaded is another and is shown anew. A crafter shown again as it was is
 /// neither encoded nor compared with its block entity's data.
@@ -671,7 +678,7 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
     touched.dedup();
     for pos in touched {
         if crafter_at(lv, pos).is_none() {
-            SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+            forget(dim, pos);
             continue;
         }
         let crafter = with_world(|w| w.dims[dim].crafters.get(&pos).cloned())
@@ -781,21 +788,28 @@ pub(crate) fn crafter_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// The ingredients of crafters that went, dropped where they stood, and the grids of the
 /// crafters of their chains (`ejectWholeGrid`), thrown out in front of them (`eject`); those
-/// tell their clients they are idle again.
+/// tell their clients they are idle again. What was kept of those that went is forgotten.
 pub fn drop_removed(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let (drops, ejected) = with_world(|w| {
+    let (drops, ejected, removed) = with_world(|w| {
         let d = &mut w.dims[dim];
-        if d.crafter_drops.is_empty() && d.crafter_ejected.is_empty() {
-            (Vec::new(), Vec::new())
+        if d.crafter_drops.is_empty()
+            && d.crafter_ejected.is_empty()
+            && d.crafter_removed.is_empty()
+        {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
                 std::mem::take(&mut d.crafter_drops),
                 std::mem::take(&mut d.crafter_ejected),
+                std::mem::take(&mut d.crafter_removed),
             )
         }
     })
     .unwrap_or_default();
+    for p in removed {
+        forget(dim, p);
+    }
     SHOW.with_borrow_mut(|s| s.extend(ejected.into_iter().map(|p| (dim, p))));
     for (p, cell) in drops {
         // One still standing throws out in front of it, as `eject` does; one gone, where it was.
@@ -1293,6 +1307,46 @@ mod tests {
                 assert_eq!(show(s), first);
             },
         );
+    }
+
+    /// What was kept of a crafter (shown, told, its grid before it crafted) is forgotten when it
+    /// breaks or is carried away, and when its chunk unloads.
+    #[test]
+    fn what_was_kept_of_a_crafter_that_went_is_forgotten() {
+        run("what_was_kept_of_a_crafter_that_went_is_forgotten", |s| {
+            let kept = || {
+                [
+                    SHOWN.with_borrow(|m| m.contains_key(&(0, POS))),
+                    TOLD.with_borrow(|m| m.contains_key(&(0, POS))),
+                    BEFORE_CRAFT.with_borrow(|m| m.contains_key(&(0, POS))),
+                ]
+            };
+            let crafter_state = crate::glue::states::id(s.state(CRAFTER)).unwrap();
+            let shown = |s: &mut TestServer| {
+                s.entity_data.insert(POS, Compound::new());
+                let t = tank(s, "Tank", 900);
+                s.put_slot(POS, 0, Some(t.clone()));
+                let whole = cell(s, &t);
+                with_world(|w| {
+                    let d = &mut w.dims[0];
+                    d.crafters.entry(POS).or_default().phase = Phase::Crafting;
+                    d.crafting.push(POS);
+                });
+                BEFORE_CRAFT.with_borrow_mut(|b| b.insert((0, POS), vec![((0, 0), whole)]));
+                show_crafters(&mut s.level());
+                assert_eq!(kept(), [true; 3]);
+            };
+            shown(s);
+            s.place(POS, "minecraft:air");
+            with_world(|w| w.apply_block_change(0, POS, crafter_state, 0, false));
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 3]);
+            s.container(POS, CRAFTER, 1);
+            shown(s);
+            with_world(|w| w.column_unloaded(0, POS[0] >> 4, POS[2] >> 4));
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 3]);
+        });
     }
 
     #[test]
