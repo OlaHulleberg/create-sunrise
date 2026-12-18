@@ -706,7 +706,7 @@ fn send_trains_to(
                 t.sent(tick, &m);
             }
             // Who hears of every move is told of the way as it changes.
-            let way = (full || !to_all).then(|| t.way_told(&r.net, dim)).flatten();
+            let way = (full || !to_all).then(|| t.way_told(&r.net, dim));
             out.push((m, way, tracking, others));
         }
         out
@@ -1559,6 +1559,43 @@ mod tests {
                         last = moved;
                     }
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn who_comes_to_a_train_with_no_way_is_told_it_has_none() {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::super::tracking;
+        use super::WAY_CHANNEL;
+        use crate::glue::world::with_test_world;
+        use create_engine::network::Place;
+        use create_engine::track::TrackShape;
+        use create_engine::trains::{Train, TrainOnTrack, Way};
+        isolated_assembly(
+            "glue::trains::railway::tests::who_comes_to_a_train_with_no_way_is_told_it_has_none",
+            || {
+                let (mut s, mut world) = TestServer::with_create(&[], &[]);
+                let at = |x| Place {
+                    dim: 0,
+                    pos: [x, 64, 0],
+                };
+                (0..9).for_each(|x| world.railway.set_track(at(x), TrackShape::Xo));
+                world.ensure_railway();
+                let train = Train::on_bogeys(&world.railway.net, &[at(4)], [1.0, 0.0, 0.0]);
+                (world.railway.trains).push(TrainOnTrack::new(3, train.unwrap()));
+                s.join(1);
+                with_test_world(world, || {
+                    s.online = vec![1];
+                    s.server_tick(true, &[OVERWORLD]);
+                    s.sent.clear();
+                    tracking::came(&mut s, 1, (0, 3), 10);
+                });
+                let ways: Vec<_> = (s.sent.iter().filter(|m| m.1 == WAY_CHANNEL))
+                    .map(|m| Way::decode(&m.2).unwrap())
+                    .collect();
+                assert_eq!(ways.len(), 1);
+                assert!(ways[0].is_none() && ways[0].id == 3);
             },
         );
     }

@@ -19,11 +19,12 @@ use std::sync::Arc;
 /// The channel the way ahead is sent on, server to client.
 pub const WAY_CHANNEL: &str = "create:train_way";
 
-/// How many ticks of the way ahead a client has at least.
-const KNOWN: f64 = 45.0;
+/// How many ticks of the way ahead a client has at least: a train brakes for 93 from its top speed, so
+/// a stop is known before.
+const KNOWN: f64 = 110.0;
 
 /// How many it is sent, for a while to pass until the next.
-const SENT: f64 = 100.0;
+const SENT: f64 = 200.0;
 
 /// How often a train's way is looked at.
 pub const WAY_TICKS: u64 = 5;
@@ -34,8 +35,9 @@ const OFF_TRACK: f64 = 0.02;
 /// How far from its way a bogey may be and still be on it.
 const BESIDE: f64 = 1.5;
 
-/// The most points a way has: a curve takes about one a block, and the fastest train has 180 to go.
-const MAX_POINTS: usize = 4096;
+/// The most points a way has. The sharpest curve takes 1.8 a block, so they reach 284 blocks from the
+/// rear wheel of a train of at most 128: past [`KNOWN`] at its top speed.
+const MAX_POINTS: usize = 512;
 
 /// The ticks in which a bogey comes from its own speed to its train's: along a slope or a curve each has
 /// its own, and a message that is only a little late must not be seen.
@@ -106,23 +108,28 @@ impl Route {
                 line.push(g.position(e, if length > 0.0 { at / length } else { 0.0 }));
             }
         }
-        let mut keep = vec![false; line.len()];
-        (keep[0], keep[line.len() - 1]) = (true, true);
-        let mut parts = vec![(0, line.len() - 1)];
-        while let Some((a, b)) = parts.pop() {
-            let off = |k: usize| beside(line[a], line[b], line[k]).0;
-            let Some(most) = (a + 1..b).max_by(|&i, &k| off(i).total_cmp(&off(k))) else {
-                continue;
-            };
-            if off(most) > OFF_TRACK {
-                keep[most] = true;
-                parts.extend([(a, most), (most, b)]);
-            }
-        }
-        let mut kept = keep.into_iter();
-        line.retain(|_| kept.next().unwrap_or(true));
-        line
+        thinned(line)
     }
+}
+
+/// `line` without the points it is no more than [`OFF_TRACK`] off without.
+fn thinned(mut line: Vec<Vec3>) -> Vec<Vec3> {
+    let mut keep = vec![false; line.len()];
+    (keep[0], keep[line.len() - 1]) = (true, true);
+    let mut parts = vec![(0, line.len() - 1)];
+    while let Some((a, b)) = parts.pop() {
+        let off = |k: usize| beside(line[a], line[b], line[k]).0;
+        let Some(most) = (a + 1..b).max_by(|&i, &k| off(i).total_cmp(&off(k))) else {
+            continue;
+        };
+        if off(most) > OFF_TRACK {
+            keep[most] = true;
+            parts.extend([(a, most), (most, b)]);
+        }
+    }
+    let mut kept = keep.into_iter();
+    line.retain(|_| kept.next().unwrap_or(true));
+    line
 }
 
 /// How far `p` is from the line between `a` and `b`, and how far along that it is nearest.
@@ -246,14 +253,17 @@ impl TrainOnTrack {
             route: self.route(g, SENT),
             any: true,
         };
-        Some((dim, self.way_told(net, dim)?))
+        Some((dim, self.way_told(net, dim)))
     }
 
-    /// The way in level `dim` the clients there were last told of, for one who comes to it.
-    pub fn way_told(&self, net: &Network, dim: usize) -> Option<Way> {
+    /// The way in level `dim` the clients there were last told of, or that there is none: for one who
+    /// comes to it and may have an old one.
+    pub fn way_told(&self, net: &Network, dim: usize) -> Way {
         let g = &net.graph;
-        let route = self.way.route.as_ref().filter(|r| r.dim(g) == dim)?;
-        Some(Way::new(self.id, route.behind, route.end, route.points(g)))
+        match self.way.route.as_ref().filter(|r| r.dim(g) == dim) {
+            Some(r) => Way::new(self.id, r.behind, r.end, r.points(g)),
+            None => Way::none(self.id),
+        }
     }
 }
 
@@ -270,7 +280,11 @@ pub struct Way {
 }
 
 impl Way {
-    fn new(id: u32, behind: bool, end: End, points: Vec<Vec3>) -> Way {
+    fn new(id: u32, behind: bool, mut end: End, mut points: Vec<Vec3>) -> Way {
+        if points.len() > MAX_POINTS {
+            points.truncate(MAX_POINTS);
+            end = End::Unknown;
+        }
         let mut far = 0.0;
         let along = (0..points.len())
             .map(|i| {
@@ -496,6 +510,7 @@ mod tests {
     use crate::trains::test_support::{
         assemble, at, l_curves, l_shape, line, portal_railway, straight,
     };
+    use crate::trains::train::TOP_SPEED;
     use crate::trains::{Motion, Railway};
     use std::collections::HashMap;
 
@@ -621,16 +636,21 @@ mod tests {
         assert!(t.way_due(&r.net).is_none(), "they know");
         t.way.forget();
         assert!(t.way_due(&r.net).is_some(), "they may not");
-        // Nowhere to stop any more, and beyond the turn.
+        // Beyond the turn, with nowhere to stop for long.
         for x in -34..-24 {
             let mut r = l_shape();
             line_south(&mut r);
             r.add_station(at([11, 64, 290]));
             r.ensure(std::iter::once((0, &l_curves())));
             assemble(&mut r, &[[x, 64, 0], [x - 5, 64, 0]], [1.0, 0.0, 0.0]);
-            let told = ways(&mut r, at([11, 64, 290]), 220);
-            assert!(told.last().unwrap().2.is_none(), "{told:?}");
-            assert_eq!(told.iter().filter(|w| w.2.is_none()).count(), 1);
+            let told = ways(&mut r, at([11, 64, 290]), 260);
+            let none = told.iter().position(|w| w.2.is_none());
+            let after = &told[none.expect("taken back") + 1..];
+            // And then told only of the stop, in time to brake for it.
+            assert_eq!(after.len(), 1, "{told:?}");
+            assert_eq!(after[0].2.end, End::Stop);
+            let braking = TOP_SPEED * TOP_SPEED / (2.0 * ACCELERATION);
+            assert!(*after[0].2.along.last().unwrap() > braking, "{told:?}");
         }
     }
 
@@ -666,8 +686,13 @@ mod tests {
         assert_eq!(with(4, &[6]), None);
         assert_eq!(with(5, &f64::NAN.to_le_bytes()), None);
         assert_eq!(with(29, &f32::INFINITY.to_le_bytes()), None);
-        let long = Way::new(7, false, End::Unknown, vec![[0.0; 3]; MAX_POINTS + 1]);
-        assert_eq!(Way::decode(&long.encode()), None);
+        // One too long is cut, and refused from a server that doesn't.
+        let long = Way::new(7, false, End::Stop, vec![[0.0; 3]; MAX_POINTS + 1]);
+        assert_eq!((long.points.len(), long.end), (MAX_POINTS, End::Unknown));
+        let mut sent = long.encode();
+        assert_eq!(Way::decode(&sent), Some(long));
+        sent.extend([0; 12]);
+        assert_eq!(Way::decode(&sent), None);
     }
 
     #[test]
