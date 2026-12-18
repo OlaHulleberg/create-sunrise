@@ -53,6 +53,115 @@ reads data or takes the cake. Played on the head of this change, in survival, in
 | Ordinary (control) | lava, coal, blaze cake, coal block | taken as fuel | the same |
 | Ordinary (control) | creative blaze cake | kept, the burner creative | the same |
 
+## Riding deployers turn their look with the contraption (branch `fix/riding-deployer-look`, #1129), in game on Dev `814d486`
+
+A debug log on main (`a80b326f`) showed a down-facing deployer's yaw at 0 at every bearing angle, on every cart and through
+a train's bend. Now its look is `DeployerMovementBehaviour.activate`'s: the facing turned with the contraption, or, within
+a degree of straight up or down, (0, 0, 1) turned by the cart's initial yaw (a carriage's plus 90) and then with the
+contraption. Played in single player and on a dedicated server with a joined survival client, main beside this branch;
+the server results matched single player line for line on each build. No panics.
+
+| Case | Main | This branch |
+|---|---|---|
+| Bearing, four down deployers (furnace, stairs, track, chest), each quarter turn | Furnace and chest north, stairs south, track `zo`, all round | Furnace and chest face out from the bearing, stairs in, track radial |
+| Bearing, a horizontal deployer (control) | Furnaces face the bearing | The same, block for block |
+| Carts going east, west, south, north (most blocks; the cart turns at its ends) | All as on the bearing at 0 | Furnace east, west, north, south; stairs and track along the cart's yaw |
+| Train, straight run west, round a bend, then north | All as on the bearing at 0 | Furnace and chest west, stairs east, track `xo`; through the bend between; then as main |
+
+What Java gives was reasoned from its code, not run: catnip's `VecHelper.rotate` (as the port's `turn_vec`) and
+`yawFromVector`, transcribed separately in the tests, for every quarter turn and a cart and a carriage between. Only
+the yaw is settled: facings that follow the look (furnace, chest, stairs, a track laid straight down) match Java. Not
+ported: Java hands the replaced (level) look to `DeployerHandler.activate` as its extension vector, so its ray runs
+sideways at the deployer's height and the item is used on the visited block with a side face and a hit point two blocks
+up. By that reading Java's stairs come out top-half (both builds here give bottom), and against a solid visited block
+Java places beside it, not above. Java also sets the pitch from the turned facing. The plays above ran on the build with
+the debug line, before formatting; horizontal deployers were played on the bearing only, with furnaces.
+
+## A held linked controller (branch `fix/held-controller`, #1083), in game on Dev `814d486`
+
+The controller in hand is now drawn as `LinkedControllerItemRenderer` draws it, by a special item model
+(`create:linked_controller`): in the first-person hand that holds it as in use (the main hand, or the off hand when the
+main hand holds none) it rises as it turns on and lowers as it goes idle; while on it is the lit model, each button sinks
+while its key is held, and while a button waits to be bound the buttons pulse. Everywhere else (third person, other
+players, frames, the ground, a lectern not in use) it is the plain model, as in Create. In the hotbar, the selected
+slot is lit while on (`minecraft:selected` in its item definition). Sunrise counts any stack equal to the selected one,
+so an identical controller in another slot lights too. A different controller doesn't, and the off hand's slot stays
+plain (`API_GAPS.md`). The lectern in use draws its buttons from the same state.
+
+A debug log in game showed each draw's context: the hotbar `Gui` with no holder, the first and third person with the
+local player, a frame with the frame; all on the main thread. Played in single player and on a dedicated server with a
+joined client and a second player watching, on main (`31a880e8`) and this branch, with screenshots of each; the
+single player and server passes again on the final build.
+
+| Case | Main | This branch |
+|---|---|---|
+| Held, off; turned on; off again | The plain model, low, throughout | Plain and low; rises lit in about a second; lowers plain |
+| Each of the six keys held, and three at once (the bound one lights the lamp) | No change | That button sinks (each its own, by a pixel diff) |
+| The hotbar while on: the selected controller, a plain one, one identical to it | All plain | Lit, plain, lit |
+| Binding on a link | No change | The buttons pulse darker and lighter; bound, it lowers |
+| Off hand alone; both hands; left-handed | Plain, low | The off hand rises lit; only the main hand rises lit; the left hand rises lit |
+| Third person, back and front; the watcher, from the front and side | Plain | Plain, as Create |
+| In a frame, on the ground, on a lectern, while one is on in hand | Plain | Plain |
+| A lectern in use, a key held | Lit, the button sunk | The same |
+
+No run logged a panic. Frame rate, single player, the controller held and on, uncapped, three rounds alternating the
+builds, 3 × 10 s each: main 1335 to 1407 fps (CPU 0.58 to 0.60 ms a frame), this branch 1290 to 1404 fps (0.62 to
+0.67 ms; the 1290 round was slower for the empty hand too). Held off: main 0.57 to 0.59 ms, this branch 0.61 to 0.69 ms.
+So about 0.02 to 0.05 ms of CPU a frame while it is in hand, and no frame-rate difference beyond the noise.
+
+Checked that the new engine tests fail with the off-hand rule, the button chase, the pulse or the selected test taken out.
+
+## Crushing wheels: all of a crushed mob's drops, and wheels that look for their controller (branch `fix/crusher-drops`, #1113, #1114), in game on Dev `814d486`
+
+Cause of #1113, logged on main: the controller moves a dying mob out below itself, but the game drops half a block above
+the mob's feet, back inside the controller. The next stack was caught there, had no recipe and was destroyed. The drops
+appear at the feet now, as in Create's game. The controller also takes an entity when the game says it moved into it
+(`entityInside`, as Create does), not when it finds one standing there. Cause of #1114: `lazyTick` was missing. Each
+wheel calls `fixControllers` every 21 ticks now.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1137 tests after merging main (3 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1785 tests after merging main (3 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+Each of the six new tests was run with its part of the fix taken out, and fails: the drop's place, the hurt time, who is
+noted, the 21-tick turn (twice), the unloaded chunk.
+
+Played in single player (sp) and on a dedicated server with a client (srv), main and the fix. Mobs that left each kind:
+
+| Crushed over open ground | Main sp | Main srv | Fix sp | Fix srv |
+|---|---|---|---|---|
+| 20 cows: leather / beef | 0 / 16 | 0 / 14 | 19 / 20 | 19 / 20 |
+| 20 sheep: mutton / wool | 0 / 18 | 1 / 17 | 20 / 20 | 20 / 20 |
+| 10 chickens: chicken / feather | 9 / 0 | 9 / 0 | 10 / 9 | 10 / 10 |
+| 5 zombies: helmet / chestplate / sword | 5 / 5 / 4 | 4 / 4 / 5 | 5 / 5 / 5 | 5 / 5 / 5 |
+
+Leather and feathers can roll none.
+
+| Check | Main | Fix |
+|---|---|---|
+| Over a hopper, 10 cows, 6 sheep, 2 zombies each mode | mostly one kind a mob, wool crushed to string | all kinds (one cow, beef only) |
+| Over a belt, 60 sheep: mutton / wool | | sp 60 / 59, srv 60 / 60; Create itself 60 / 58 |
+| Cow hit by the player, then crushed, 24 in sp | 24 gave experience, 4 no items | 24 gave experience, all gave items |
+| A player crushed to death | inventory destroyed | the same; not tried in Create |
+| Block between the wheels dug out by hand, motors or wheels first | never starts | starts at once, 16 of 16 crushed |
+| Controller set to air | gone for good | back after 0.6 to 1.6 s (Create 0.2 to 1.1 s) |
+| Pair across a chunk border holding 64, left and come back to | crushes | 64 crushed, both modes |
+| 4 stacks of 16 dropped at once, or one each half second, 3 runs each | taken one after another | the same as main, run for run |
+| Items thrown into a pair, all six directions | crushed | crushed, as in Create |
+| Items summoned at rest inside a pair | always taken | mostly left lying, as in Create; a south-facing pair took them 6 of 6 times (Create 0 of 3) |
+| 200 idle wheels, srv, tick threads' CPU, medians of two runs (no wheels: 4.1 to 4.4 ms) | at rest 4.0, 3.4; turning 4.7, 3.4 ms a tick | at rest 3.2, 4.1; turning 4.0, 4.3 |
+
+The idle cost is below what this shared machine can show. Wheels broken and put back by hand, and a player walking in,
+work as before. "Create" is Create's own jar on a Java server.
+
+Not done: idle wheels in single player. In an earlier batch, one of 8
+cows hit by the player left neither items nor experience, and it did not come back in the 24 above. A controller
+removed by command while it holds items loses them, on main as well; Create drops them.
+
 ## The sounds and particles of running trains (branch `fix/train-sounds`, #877), in game on Dev `814d486`
 
 Cause: `CarriageSounds`, `CarriageParticles` and `ArrivalSoundQueue` were never ported, so a train rolled, braked and stopped in
@@ -103,6 +212,104 @@ folders swapped each round: the frame rate was 1.5% above main's in single playe
 
 Not checked: nobody has listened to it. Create takes the wheels' sound and the particles from the bogey's style; the port
 has only Create's own styles, which all use these. The camera and the turning view of #877 are not in this change.
+## Addon API: other mods' kinetic parts carried by a bearing (branch `fix/pr9b-carried-parts`, #814)
+
+Regression tests only: no change to Create's code was needed. A mechanical bearing takes a slime block with three
+blocks glued to it, each with its own block entity data and a network's stale keys (`Speeds`, `KineticState`, the
+source face): a copycat shaft registered with `register_part` keeping its material, a casing's shaft acting as
+`create:shaft` (`acts_as`) and a casing's shaft that is its own part (`register_part`). Tests:
+`glue::contraptions::carried_parts_tests`.
+
+| Case | Result |
+|---|---|
+| Moving, and after four turns: each rides as taken, shows its own data, and is no part where it stood | Pass |
+| Landed a quarter turn round: axis turned, own data back, no network key, no speed until a motor beside it turns it (16 rpm each) | Pass |
+| The same with the bearing's column saved, unloaded, the carried data forgotten and loaded again | Pass |
+| Landing refused at every cell: one own item each, no part and no block entity data left there | Pass |
+
+Test server (`glue/trains/test_server.rs`): a block write calls `addon_parts::removed` before and
+`addon_parts::placed` after the subsystems hear it, as `Create::block_changed` does in `lib.rs`; held notices replay
+the addon hooks in `release_notices`, and a never-set cell falls back to the air state for them when the server knows
+it. An addon block entity loading its data restores its saved kinetic state (`restore_addon_state`); the rest of
+`AddonKinetics::block_entity_on_load` is not replayed (said in `load_entity`'s doc comment). `TestServer::entity_block`
+makes blocks written later stand with an empty block entity of a given kind.
+
+Compared with Create at `b62e837`:
+
+- `Contraption.capture` / `getBlockEntityNBT` saves the whole block entity, speed included.
+  `addBlocksToWorld` loads it back with `loadWithComponents`. `KineticBlockEntity.read` skips `Speed`,
+  `Source` and `Network` when `wasMoved` (`KineticBlockEntity.java:248-252`), so a moved part starts with
+  no network. The port strips the network keys from another mod's data on landing
+  (`ServerHeld::replace_data`) and marks the landed part moved (`addon_parts::placed` → `mark_moved`). An
+  alias's data is carried without derived keys (`derived_key`). The tests confirm both paths.
+- `StructureTransform.apply` turns the `axis` of any block state; the port's `turned_state` does the same
+  for states of other mods.
+- A landing that fails calls `Block.dropResources(state, world, pos, null)`, which drops without the block
+  entity. The port drops the block's own item once, and the carried data is not dropped as well. The
+  fixture's copycat material is not an item stack, so nothing more drops.
+- Current contraptions keep the stale network keys in the shown update tag too: in Java (`b62e837`),
+  `ClientContraption.readBlockEntity` calls `setSpeed(0)` before `handleUpdateTag`, and the captured update tag
+  carries `Speed`, `Source` and `Network`. Only the legacy path ends at 0. The port's shown data for another mod's
+  block is its full saved data, stale `Speeds` included, matching current contraptions; `client::speed` reads the
+  level, not that data, so nothing in `create::api` is known to read the stale speed. The keys are left alone
+  (don't strip them).
+
+Follow-up, not this PR: carried whole-model aliases registered with `keep_own_renderer` (Copycats+ kinetic
+copycats) do not draw while moving on main: their block model is empty and the moving renderer does not call their
+own block entity renderer for `b.create` Some. A first attempt here was withdrawn after review: the nested
+`block_entity` draw does not pass through `Unkept` and gets the bearing's position, so an addon renderer that calls
+`spin`/`still` tears the structure apart. Drawing it needs either an SDK nested draw with its own position and
+isolated pose, or Create's whole-model part for a carried alias plus a recorded custom-model case in `API_GAPS.md`,
+with a test that drives a spinning renderer.
+
+Checks on this worktree off `origin/main` `a80b326f` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1157 unit tests + 4 doctests (2 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1799 + 1 passed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
+
+Mutations, each reverted afterwards: removing the network-key strip on landing fails 2 new tests,
+disabling the restore of another mod's data fails 2, removing the alias's `merge_own` fails 2, and
+removing the test server's `addon_parts::removed` or `addon_parts::placed` call fails 2 and all 3.
+Removing the test server's load restore or `data_replaced` call alone did not fail a test.
+
+In game on Dev `814d486`, single player creative worlds `CarriedPartsSP` (first build from this branch, native
+image `native-814d486-c5f49632b15c`) and `CarriedPartsSP3` (final tests-only branch off `a80b326f`, native image
+`native-814d486-783875bf0a71`), built from this worktree's `create/` and temporary copies of Copycats+ and Create
+Encased (Create dependency bumped to `=6.0.11-0.2.3`; the repository ports are unchanged), under
+`tools/run-in-client.sh` on Xvfb `:78`. The final build repeated the copycat rig and a Create Encased
+shaft/encased-shaft rig moving, landing and reconnecting; the bearing's `Contraption.Entities` carried `Materials`
+and the landed parts reconnected with `Speeds: [16, 0]`.
+
+- **Copycats+ rig** at `[50, 116, 20]`: mechanical bearing facing up on a creative motor, slime block above it,
+  `copycats:copycat_shaft[axis=x]` and `copycats:copycat_cogwheel[axis=x]` beside the slime, both with
+  `Materials.default = minecraft:redstone_block`. The bearing's `Contraption.Entities` carried `Materials` for
+  both. Quit and reopened while assembled: the bearing still held the three-block `Contraption` with `Materials`.
+  Broke the creative motor: slime landed at `[50, 117, 20]`, copycat shaft `[axis=x]` at `[50, 117, 19]` and
+  cogwheel `[axis=x]` at `[50, 117, 21]`; both kept `Materials`, read `Speeds: [0, 0]`, `KineticState` Speed 0
+  and `create:source_face: -1`. The bearing settled near a full turn in this run, so landing was at the original
+  cells; quarter-turn landing and rejoin are covered by the Rust fixture. A creative motor placed at
+  `[49, 117, 19]` facing east reconnected the landed shaft: `Speeds: [16, 0]`, `KineticState.Source:
+  [49, 117, 19]`, new network id.
+- **Create Encased rig** at `[60, 116, 20]`: bearing, motor and slime as above, with
+  `createcasing:oak_shaft[axis=x]`, `createcasing:andesite_encased_oak_shaft[axis=x]` and
+  `createcasing:andesite_encased_oak_cogwheel[axis=x]` beside the slime. While moving and after quitting and
+  reopening while assembled, the structure stayed together. Broke the motor: the shaft and encased cogwheel
+  landed with axis x, no item entity was within 6 blocks. Motors placed at `[59, 117, 19]` and `[59, 117, 21]`
+  facing east reconnected both landed parts: `Speeds: [16, 0]` with `Source` each motor and
+  `create:source_face: 4` in `createcasing:encased_create_kinetic` and `createcasing:encased_wooden_kinetic`.
+
+Not done or limited:
+
+- Dedicated server with a second client joining while assembled was not tried.
+- `./run.sh fuzz check` was not run; only the Rust checks above ran.
+- An in-game attempt to refuse landing by filling the ring around the bearing with stone was not a refusal: the
+  structure replaced the stone and dropped the stone as an item. Single-item drops on refused landing are covered
+  by the Rust fixture only.
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 

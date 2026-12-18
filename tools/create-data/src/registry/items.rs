@@ -49,6 +49,33 @@ fn custom_rendered(name: &str) -> Option<Value> {
             }
             return Some(json!({ "type": "create:extendo_grip_pose", "models": models }));
         }
+        // `LinkedControllerItemRenderer`: the plain or lit model, its buttons and the hand's
+        // raise, drawn by the mod's special model renderer (`create:linked_controller`,
+        // `glue/contraptions/controller.rs`); in a screen, `selected` tells it the stack is the
+        // one in the selected hotbar slot (`stack == mc.player.getMainHandItem()`).
+        "linked_controller" => {
+            let special = |selected: bool| {
+                json!({
+                    "type": "minecraft:special",
+                    "base": "create:item/linked_controller",
+                    "model": { "type": "create:linked_controller", "selected": selected },
+                })
+            };
+            return Some(json!({
+                "type": "minecraft:select",
+                "property": "minecraft:display_context",
+                "cases": [{
+                    "when": "gui",
+                    "model": {
+                        "type": "minecraft:condition",
+                        "property": "minecraft:selected",
+                        "on_true": special(true),
+                        "on_false": special(false),
+                    },
+                }],
+                "fallback": special(false),
+            }));
+        }
         "cardboard_sword" => {
             return Some(json!({
                 "type": "minecraft:select",
@@ -183,6 +210,16 @@ mod tests {
         assert_eq!(
             model_path("create:item/extendo_grip"),
             "assets/create/models/item/extendo_grip.json"
+        );
+        let controller = custom_definition("linked_controller").unwrap();
+        assert_eq!(named_models(&controller), ["create:item/linked_controller"]);
+        assert_eq!(
+            controller["model"]["fallback"]["model"],
+            json!({ "type": "create:linked_controller", "selected": false })
+        );
+        assert_eq!(
+            controller["model"]["cases"][0]["model"]["on_true"]["model"]["selected"],
+            true
         );
         assert!(custom_definition("wrench").is_none());
     }
