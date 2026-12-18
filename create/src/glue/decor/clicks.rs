@@ -184,11 +184,11 @@ pub(crate) fn use_item(
         }
         Block::CreativeCrate => use_crate(&mut lv, player, click),
         Block::ItemHatch => use_hatch(&mut lv, player, click, info.facing?, back),
-        // `GirderBlock.useItemOn` with a shaft: an encased shaft.
+        // `GirderBlock.useItemOn` with a shaft: an encased shaft of the girder's family.
         Block::MetalGirder => {
             let stack = click.stack?;
-            // The placement helper (`GirderPlacementHelper`).
-            if stack.item().name(&*lv.host) == "create:metal_girder" {
+            // The placement helper (`GirderPlacementHelper`): the girder's own family's item.
+            if girders::helps(&stack.item().name(&*lv.host), state) {
                 return girders::helper(&mut lv, player, click);
             }
             if stack.item().name(&*lv.host) != "create:shaft" {
@@ -216,7 +216,8 @@ pub(crate) fn predict_item_on(
     state: crate::platform::BlockState,
     click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
-    match super::create_block(&*host, state)? {
+    let block = super::create_block(&*host, state).or_else(|| states::aliased(state));
+    match block? {
         Block::Placard => {
             let player = host.player(click.player)?;
             Some(if sneaking(&*host, player) {
@@ -944,7 +945,7 @@ mod deployer_tests {
                         s,
                         (uuid, crate::platform::Hand::Main),
                         (POS, Dir::North.offset()),
-                        false,
+                        decor::BracketBlock::Metal,
                     );
                     assert!(with(0, |d| d.brackets.contains_key(&POS)));
                     assert_eq!(s.carried(uuid), [("create:metal_bracket".to_owned(), 1)]);
@@ -1108,7 +1109,7 @@ mod deployer_tests {
                 let uses: &[BlockUse] = &[|h, _, c| super::super::brackets::unbracket(h, c)];
                 for uuid in [PLAYER, FAKE] {
                     let b = decor::Bracket {
-                        wooden: true,
+                        block: decor::BracketBlock::Wooden,
                         facing: Dir::Up,
                         along_first: true,
                         kind: decor::BracketKind::Shaft,

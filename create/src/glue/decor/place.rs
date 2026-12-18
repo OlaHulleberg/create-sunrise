@@ -139,6 +139,13 @@ fn dir_of(face: BlockFace) -> Dir {
     }
 }
 
+/// Another mod's girder item `id` (`create::api::blocks::register_girder`): its girder joins its
+/// neighbours after the template's placement, as Create's (`GirderBlock.getStateForPlacement`).
+pub(super) fn finish_placing(r: &mut dyn Registrar, id: &str) {
+    let item = r.item_key(id);
+    r.item_part(item, Placed);
+}
+
 /// The items of the blocks whose placement Create finishes after the template's.
 struct Placed;
 

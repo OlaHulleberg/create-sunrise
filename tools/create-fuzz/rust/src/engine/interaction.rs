@@ -468,13 +468,14 @@ impl Run {
                     create_engine::decor::BracketKind::Cog
                 };
                 let toward = place::ordered_by_nearest(yaw, pitch)[0].opposite();
-                if let Some(b) = create_engine::decor::bracket_for_click(
-                    item == "create:wooden_bracket",
-                    info.axis,
-                    kind,
-                    face,
-                    toward,
-                ) {
+                let block = if item == "create:wooden_bracket" {
+                    create_engine::decor::BracketBlock::Wooden
+                } else {
+                    create_engine::decor::BracketBlock::Metal
+                };
+                if let Some(b) =
+                    create_engine::decor::bracket_for_click(block, info.axis, kind, face, toward)
+                {
                     self.brackets.insert(p, b);
                     self.mark_column(p);
                 }

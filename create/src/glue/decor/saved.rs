@@ -2,16 +2,21 @@
 //! creative crates' supplies and hatches' filters. An older version kept them with the column
 //! as `create_decor` (brackets as seven ints each: x, y, z, wooden, facing, axis_along_first,
 //! type; the rest as `Pos` and `Item` compounds), read once by [`load`].
+//!
+//! A bracket of another mod's (`create::api::blocks::register_bracket`) is saved with its block
+//! id under `Block`; Create's are told apart by `Wooden`, as before.
 
 use super::super::entity_data::Entities;
 use super::super::server::ServerLevel;
 use super::{DECOR, KEY, with};
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
-use create_engine::decor::{Bracket, BracketKind};
+use create_engine::decor::{Bracket, BracketBlock, BracketKind};
 use create_engine::kinetics::Dir;
 
 const BRACKET: &str = "BracketState";
+/// Another mod's bracket's block id, in a saved or carried bracket.
+pub(super) const BLOCK: &str = "Block";
 const PLACARD: &str = "PlacardItem";
 const CLIPBOARD: &str = "ClipboardItem";
 const SUPPLY: &str = "Supply";
@@ -39,12 +44,27 @@ pub(super) fn bracket_kind(kind: BracketKind) -> i32 {
 /// The bracket every path reads (the save loader, the carry path and the older column), from
 /// its saved `facing` (a direction's index, 0 to 5) and `kind` (0 to 2), as [`bracket_kind`]
 /// wrote it. A carried one is turned with its structure afterwards.
-pub(super) fn bracket_of(wooden: bool, facing: i32, along_first: bool, kind: i32) -> Bracket {
+pub(super) fn bracket_of(
+    block: BracketBlock,
+    facing: i32,
+    along_first: bool,
+    kind: i32,
+) -> Bracket {
     Bracket {
-        wooden,
+        block,
         facing: Dir::ALL[facing.clamp(0, 5) as usize],
         along_first,
         kind: [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft][kind.clamp(0, 2) as usize],
+    }
+}
+
+/// The block of a saved or carried bracket: another mod's by its id under [`BLOCK`], else
+/// Create's wooden or metal one. None for an id too many (past `u16`'s count).
+pub(super) fn saved_block(wooden: bool, id: Option<&Tag>) -> Option<BracketBlock> {
+    match id {
+        Some(Tag::String(id)) => super::brackets::bracket_block(&id.to_string_lossy()),
+        _ if wooden => Some(BracketBlock::Wooden),
+        _ => Some(BracketBlock::Metal),
     }
 }
 
@@ -59,12 +79,20 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
             return;
         };
         for (p, b) in d.brackets.iter().filter(|(p, _)| inside(p)) {
-            let c = Compound::from([
-                ("Wooden".into(), Tag::Byte(i8::from(b.wooden))),
+            let mut c = Compound::from([
+                (
+                    "Wooden".into(),
+                    Tag::Byte(i8::from(b.block == BracketBlock::Wooden)),
+                ),
                 ("Facing".into(), Tag::Int(b.facing.index())),
                 ("AlongFirst".into(), Tag::Byte(i8::from(b.along_first))),
                 ("Kind".into(), Tag::Int(bracket_kind(b.kind))),
             ]);
+            if let BracketBlock::Other(_) = b.block
+                && let Some(id) = super::brackets::bracket_id(b.block)
+            {
+                c.insert(BLOCK.into(), Tag::String(id.as_str().into()));
+            }
             out.entry(*p)
                 .or_default()
                 .insert(BRACKET.into(), Tag::Compound(c));
@@ -140,12 +168,10 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
                 _ => 0,
             };
             let flag = |k: &str| matches!(c.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
-            let bracket = bracket_of(
-                flag("Wooden"),
-                int("Facing"),
-                flag("AlongFirst"),
-                int("Kind"),
-            );
+            let Some(block) = saved_block(flag("Wooden"), c.get(&BLOCK.into())) else {
+                return;
+            };
+            let bracket = bracket_of(block, int("Facing"), flag("AlongFirst"), int("Kind"));
             d.brackets.insert(pos, bracket);
             d.shown.push(pos);
         }
@@ -178,7 +204,12 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
         if v.len() != 7 {
             continue;
         }
-        let bracket = bracket_of(v[3] != 0, v[4], v[5] != 0, v[6]);
+        let block = if v[3] != 0 {
+            BracketBlock::Wooden
+        } else {
+            BracketBlock::Metal
+        };
+        let bracket = bracket_of(block, v[4], v[5] != 0, v[6]);
         placed.push(([v[0], v[1], v[2]], bracket));
     }
     let mut stacks = Vec::new();
@@ -240,13 +271,21 @@ mod tests {
     fn bracket_facing_and_kind_are_bounded_for_every_path() {
         for kind in [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft] {
             for facing in Dir::ALL {
-                let b = bracket_of(true, facing as i32, false, bracket_kind(kind));
-                assert_eq!((b.facing, b.kind, b.wooden), (facing, kind, true));
+                let b = bracket_of(
+                    BracketBlock::Wooden,
+                    facing as i32,
+                    false,
+                    bracket_kind(kind),
+                );
+                assert_eq!(
+                    (b.facing, b.kind, b.block),
+                    (facing, kind, BracketBlock::Wooden)
+                );
             }
         }
-        let low = bracket_of(false, i32::MIN, true, i32::MIN);
+        let low = bracket_of(BracketBlock::Metal, i32::MIN, true, i32::MIN);
         assert_eq!((low.facing, low.kind), (Dir::ALL[0], BracketKind::Pipe));
-        let high = bracket_of(false, i32::MAX, true, i32::MAX);
+        let high = bracket_of(BracketBlock::Metal, i32::MAX, true, i32::MAX);
         assert_eq!((high.facing, high.kind), (Dir::ALL[5], BracketKind::Shaft));
     }
 }
