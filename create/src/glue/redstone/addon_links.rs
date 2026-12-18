@@ -483,6 +483,7 @@ pub fn register_link(
     if crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::processing::addon::process_fn(block).is_some()
+        || crate::glue::contraptions::ropes::is_rope_part(block)
     {
         return Err(RegisterLinkError::ConflictingRole {
             block: block.to_owned(),

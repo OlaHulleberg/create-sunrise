@@ -368,7 +368,8 @@ pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterPartError {
-    /// A block cannot be both a kinetic part and a passive forwarder.
+    /// A block already has another role: it is a passive forwarder or a rope or magnet of an
+    /// addon rope pulley family.
     ConflictingRole { block: String },
     /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in
     /// its path), as `mymod:motor`.
@@ -443,7 +444,9 @@ pub fn register_part(
     part: PartFn,
 ) -> Result<(), RegisterPartError> {
     claimable(block)?;
-    if crate::glue::addon_parts::is_forwarder(block) {
+    if crate::glue::addon_parts::is_forwarder(block)
+        || crate::glue::contraptions::ropes::is_rope_part(block)
+    {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),
         });
@@ -485,8 +488,9 @@ pub fn register_forwarder(
             block: block.to_owned(),
         });
     }
-    if crate::glue::addon_parts::is_registered_id(block)
-        && !crate::glue::addon_parts::is_forwarder(block)
+    if (crate::glue::addon_parts::is_registered_id(block)
+        && !crate::glue::addon_parts::is_forwarder(block))
+        || crate::glue::contraptions::ropes::is_rope_part(block)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),

@@ -1733,6 +1733,7 @@ fn submit(
     top: Option<(Block, Model)>,
 ) {
     let pos = event.pos;
+    let block = event.block;
     let data = &event.entity.nbt();
     let draw = &mut *event.draw;
     let rev = int(c, "Rev").unwrap_or(0);
@@ -1902,9 +1903,13 @@ fn submit(
                     Lighting::Sampled(WorldPose::translated(pos, shift)),
                 );
                 draw.pop();
-                // The magnet and rope down to it.
+                // The magnet and rope down to it: another mod's pulley's own pair
+                // (`register_rope_pulley`).
                 if *rope {
-                    draw_hanging(host, draw, None, at, true);
+                    let own = (!block.starts_with("create:"))
+                        .then(|| super::ropes::pair_of(Some(block)))
+                        .flatten();
+                    draw_hanging(host, draw, None, at, true, own);
                 }
             }
             Shape::Elevator {
@@ -1957,7 +1962,7 @@ fn submit(
                 } else {
                     180.0
                 };
-                draw_hanging(host, draw, Some(turn), offset, true);
+                draw_hanging(host, draw, Some(turn), offset, true, None);
             }
         }
     });
@@ -2631,20 +2636,26 @@ thread_local! {
 /// `AbstractPulleyRenderer.renderSafe` (a rope pulley's: `turn` none) and
 /// `ElevatorPulleyRenderer.renderSafe` (an elevator's, turned `turn` degrees about up): the
 /// magnet (or its half near the pulley) `offset` blocks down while running or at 0, the rope's
-/// (or belt's) half under the pulley, and while running the rope down to the magnet.
+/// (or belt's) half under the pulley, and while running the rope down to the magnet. `own`:
+/// another mod's pulley's rope and magnet blocks, drawn in place of Create's; Create's half
+/// rope and half magnet are Create's look, so near the pulley none is drawn for them.
 fn draw_hanging(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
     turn: Option<f32>,
     offset: f32,
     running: bool,
+    own: Option<(&str, &str)>,
 ) {
-    let [rope, magnet] = HANGING.with_borrow_mut(|h| {
-        *h.get_or_insert_with(|| {
-            ["create:rope", "create:pulley_magnet"]
-                .map(|b| host.block_state_id(b).map(|s| s.block()))
-        })
-    });
+    let [rope, magnet] = match own {
+        Some((r, m)) => [r, m].map(|b| host.block_state_id(b).map(|s| s.block())),
+        None => HANGING.with_borrow_mut(|h| {
+            *h.get_or_insert_with(|| {
+                ["create:rope", "create:pulley_magnet"]
+                    .map(|b| host.block_state_id(b).map(|s| s.block()))
+            })
+        }),
+    };
     let at = |draw: &mut dyn BlockEntityDrawContext, key: Option<BlockKey>, down: f32| {
         let Some(key) = key else {
             return;
@@ -2671,12 +2682,14 @@ fn draw_hanging(
             if running || offset == 0.0 {
                 let m = if offset > 0.25 {
                     magnet
-                } else {
+                } else if own.is_none() {
                     part("part_rope_half_magnet")
+                } else {
+                    None
                 };
                 at(draw, m, offset);
             }
-            if offset > 0.75 && !(0.25..=0.75).contains(&f) {
+            if own.is_none() && offset > 0.75 && !(0.25..=0.75).contains(&f) {
                 at(draw, part("part_rope_half"), nudge);
             }
             if running {
@@ -2708,19 +2721,25 @@ fn draw_hanging(
     }
 }
 
-/// A rope or elevator pulley at rest draws what hangs from it (`PULLEY_REST`).
+/// A rope or elevator pulley at rest draws what hangs from it (`PULLEY_REST`): Create's rope
+/// and magnet, or a registered addon pulley's own pair (`register_rope_pulley`). A pulley whose
+/// family is no longer registered draws nothing, as it puts back nothing.
 fn draw_resting(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
-    let elevator = match event.block {
-        "create:rope_pulley" => false,
-        "create:elevator_pulley" => true,
-        _ => return,
+    let (elevator, own) = match event.block {
+        "create:rope_pulley" => (false, None),
+        "create:elevator_pulley" => (true, None),
+        block if block.starts_with("create:") => return,
+        block => match super::ropes::pair_of(Some(block)) {
+            Some(pair) => (false, Some(pair)),
+            None => return,
+        },
     };
     let offset = match super::super::kinetics::synced(event.entity.nbt(), PULLEY_REST) {
         Some(Tag::Int(v)) => *v as f32,
         _ => 0.0,
     };
     let turn = elevator.then(|| facing_turn(host, event.state));
-    draw_hanging(host, event.draw, turn, offset, false);
+    draw_hanging(host, event.draw, turn, offset, false, own);
 }
 
 /// An elevator pulley's turn by its state's facing.
@@ -2841,7 +2860,8 @@ impl BlockEntityPart for StructurePart {
                 | "create:rope_pulley"
                 | "create:elevator_pulley"
                 | "create:gantry_shaft"
-        ) {
+        ) || super::ropes::pair_of(Some(event.block)).is_some()
+        {
             event.distance = event.distance.max(VIEW_DISTANCE);
         }
     }
@@ -3101,6 +3121,61 @@ mod carried_draw_tests {
         let mut r = Recorder::new(s, 0, now, now as f64);
         let moving = draw_blocks(s, &mut r, [0; 3], &blocks, None, Lighting::Host);
         (r.finish().lines(), moving)
+    }
+
+    /// An addon rope pulley draws its own rope and magnet models while running, without Create's
+    /// stock half-rope and half-magnet partials (`register_rope_pulley`).
+    #[test]
+    fn a_pulley_draws_an_addon_pair_without_create_partials() {
+        isolated_assembly(
+            "glue::contraptions::draw::carried_draw_tests::a_pulley_draws_an_addon_pair_without_create_partials",
+            || {
+                let extra = [
+                    ("test:chain_pulley[axis=x]", 0),
+                    ("test:chain_pulley[axis=z]", 1),
+                    ("test:chain_rope[waterlogged=false]", 0),
+                    ("test:chain_rope[waterlogged=true]", 1),
+                    ("test:chain_magnet[waterlogged=false]", 0),
+                    ("test:chain_magnet[waterlogged=true]", 1),
+                    ("create:part_rope_half[facing=up]", 0),
+                    ("create:part_rope_half_magnet[facing=up]", 0),
+                ];
+                let (s, world) = TestServer::with_extra_states(&[], &extra, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    r.block_key("test:chain_rope");
+                    r.block_key("test:chain_magnet");
+                    let kind = r
+                        .block_entity_type("test:chain_pulleys")
+                        .blocks(&["test:chain_pulley"])
+                        .build();
+                    crate::api::blocks::register_rope_pulley(
+                        r,
+                        "test:chain_pulley",
+                        &kind,
+                        crate::api::blocks::RopeParts {
+                            rope: "test:chain_rope",
+                            magnet: "test:chain_magnet",
+                        },
+                    )
+                    .unwrap();
+                });
+                with_test_world(world, || {
+                    let count = |offset: f32, own| {
+                        let mut r = Recorder::new(&s, 0, 0, 0.0);
+                        draw_hanging(&s, &mut r, None, offset, true, own);
+                        r.finish()
+                            .lines()
+                            .iter()
+                            .filter(|line| *line == "other")
+                            .count()
+                    };
+                    let pair = Some(("test:chain_rope", "test:chain_magnet"));
+                    assert_eq!(count(2.0, pair), 2, "magnet and one rope");
+                    assert_eq!(count(0.1, pair), 0, "no Create half-magnet or half-rope");
+                    assert_eq!(count(2.0, None), 3, "Create's magnet, rope and half-rope");
+                });
+            },
+        );
     }
 
     /// `SlidingDoorRenderer` on a moving structure: the door's panel slides aside as it opens and
