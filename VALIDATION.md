@@ -20,8 +20,8 @@ now shown when the data is read.
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1183 tests (2 new) |
-| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1824 tests (1 new) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1191 tests (2 new), on `836a7c3a` |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1826 tests (1 new), on `836a7c3a` |
 | `tools/create-data/` | `test --locked` | Pass, 76 tests |
 | `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
 
@@ -44,9 +44,12 @@ Played in single player and on a dedicated server with a joined client, main (`9
 The schematic was saved, deployed and its cannon started with `/create_debug`. The funnel's filter was set by hand; the
 roller's and the observer's came from a clipboard.
 
-Not played: printing with the creative print tool, a deployer clicking the floor, another mod's block acting as a gauge. Create
-also prints the filters of smart chutes, deployers, saws, basins and other filtered blocks; the port prints none
-of theirs yet, with or without this change (read in both sources, not played).
+The review played both builds again: a deployer holding a tuned gauge and pressing the floor fills a free quarter too. On
+snow of two or more layers a gauge still takes one panel, as on main (#1156).
+
+Not played: printing with the creative print tool, another mod's block acting as a gauge. Create also prints the filters
+of smart chutes, deployers, saws, basins and other filtered blocks; the port prints none of those four's yet, with or
+without this change (played), nor the others' (read in both sources). That is #1156 too.
 
 ## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
 
