@@ -100,6 +100,140 @@ pub fn skipped(sneaking: bool, hands_empty: bool) -> bool {
     sneaking && !hands_empty
 }
 
+/// What `BeltBlock.useItemOn` does with a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeltUse {
+    /// `applyColor` of a dye, or of water (None), which washes the belt.
+    Color(Option<crate::dye::DyeColor>),
+    /// `BeltSlicer.useConnector`.
+    Connector,
+    /// `BeltSlicer.useWrench`.
+    Wrench,
+    /// A package goes onto the segment.
+    Package,
+    /// An empty main hand takes the segment's items.
+    Take,
+    /// A shaft makes a middle segment a pulley.
+    Shaft,
+    /// `setCasingType`.
+    Case(crate::belt::CasingMaterial),
+}
+
+/// `BeltBlock.useItemOn`: what a click with `held` is for (`water`: emptying it gives water),
+/// on a segment that is `part` of its belt, where `casings` are the addons' casings.
+pub fn belt(
+    may_build: bool,
+    sneaking: bool,
+    held: Option<&str>,
+    water: bool,
+    main_hand: bool,
+    part: crate::belt::Part,
+    casings: &[crate::belt::CasingMaterial],
+) -> Option<BeltUse> {
+    if sneaking || !may_build {
+        return None;
+    }
+    let Some(item) = held else {
+        return main_hand.then_some(BeltUse::Take);
+    };
+    let dye = crate::dye::DyeColor::of_item(item);
+    if dye.is_some() || water {
+        return Some(BeltUse::Color(dye));
+    }
+    match item {
+        crate::belt_connector::ITEM => Some(BeltUse::Connector),
+        WRENCH => Some(BeltUse::Wrench),
+        "create:shaft" => (part == crate::belt::Part::Middle).then_some(BeltUse::Shaft),
+        _ if crate::package::is_package(item) => Some(BeltUse::Package),
+        _ => crate::belt::casing_for_item(item, casings).map(BeltUse::Case),
+    }
+}
+
+/// `SailBlock.useItemOn` on a sail, or a `frame`, with `held`: a sail or a frame is the placement
+/// helper's, wherever it finds room; shears and, on a sail, a dye are taken.
+pub fn sail(may_build: bool, sneaking: bool, held: &str, frame: bool) -> Option<Answer> {
+    let helped = may_build && !sneaking && sail_item(held);
+    let dyes = !frame && crate::dye::DyeColor::of_item(held).is_some();
+    (helped || held == "minecraft:shears" || dyes).then_some(Answer::Success)
+}
+
+/// `SailBlock.PlacementHelper.getItemPredicate`: `AllBlocks.SAIL` or `AllBlocks.SAIL_FRAME`.
+pub fn sail_item(item: &str) -> bool {
+    matches!(item, "create:white_sail" | "create:sail_frame")
+}
+
+/// `TableClothBlock.useItemOn` on the client: any click but one from below.
+pub fn table_cloth(from_below: bool) -> Option<Answer> {
+    (!from_below).then_some(Answer::Success)
+}
+
+/// `DeployerBlock.useItemOn` on a deployer facing `facing`, clicked at `point` (from its
+/// centre): its front half, .75 and more from its back, takes any click but the wrench's.
+pub fn deployer(wrench: bool, facing: crate::kinetics::Dir, point: [f64; 3]) -> Option<Answer> {
+    let normal = facing.offset();
+    let along: f64 = (0..3)
+        .map(|i| (point[i] + 0.5 * f64::from(normal[i])) * f64::from(normal[i]))
+        .sum();
+    (!wrench && along.abs() >= 0.75).then_some(Answer::Success)
+}
+
+/// What `LitBlazeBurnerBlock.useItemOn` does with a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LitBurnerUse {
+    /// A shovel puts the flame out.
+    Extinguish,
+    /// Soul sand or soul soil turns a regular flame into a soul flame.
+    Soul,
+}
+
+/// `LitBlazeBurnerBlock.useItemOn` with `held`, on a flame that is `regular` or of souls.
+pub fn lit_burner(held: &str, regular: bool) -> Option<LitBurnerUse> {
+    if held.ends_with("_shovel") {
+        return Some(LitBurnerUse::Extinguish);
+    }
+    let soul = matches!(held, "minecraft:soul_sand" | "minecraft:soul_soil");
+    (regular && soul).then_some(LitBurnerUse::Soul)
+}
+
+/// What a hand brings to a blaze burner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BurnerItem {
+    Empty,
+    Goggles,
+    FlintAndSteel,
+    CreativeFuel,
+    Fuel(crate::burner::Fuel),
+    Other,
+}
+
+/// `BlazeBurnerBlock.useItemOn` on the client, from what the burner shows: its heat, its
+/// `goggles`, whether it is `creative` (`tryUpdateFuel` takes no fuel then) and whether a stock
+/// ticker is beside it (`keeper`). The time its fuel has left is the server's, so special fuel on
+/// a seething blaze counts as taken.
+pub fn blaze_burner(
+    heat: crate::fan::Heat,
+    goggles: bool,
+    creative: bool,
+    keeper: bool,
+    held: BurnerItem,
+) -> Option<Answer> {
+    use crate::burner::Fuel;
+    use crate::fan::Heat;
+    let taken = match held {
+        BurnerItem::FlintAndSteel if heat == Heat::None => true,
+        _ if heat == Heat::None => false,
+        BurnerItem::Goggles => !goggles,
+        _ if keeper => true,
+        BurnerItem::Empty => goggles,
+        BurnerItem::CreativeFuel => true,
+        BurnerItem::Fuel(_) if creative => false,
+        BurnerItem::Fuel(Fuel::Special) => true,
+        BurnerItem::Fuel(Fuel::Normal) => heat != Heat::Seething,
+        _ => false,
+    };
+    taken.then_some(Answer::Success)
+}
+
 /// What `ContraptionControlsBlock.useWithoutItem` and the filter slot of the controls and the
 /// roller (`ValueSettingsInputHandler`, `FilteringBehaviour.onShortInteract`) do with a click:
 /// a wrench passes; a click on the slot of a player who does not sneak is the slot's; a roller
@@ -151,6 +285,102 @@ mod tests {
         assert_eq!(ours, java);
         assert!(kinetic_item("create:vertical_gearbox") && kinetic_item("create:belt_connector"));
         assert!(!kinetic_item("minecraft:stone"));
+    }
+
+    #[test]
+    fn a_belt_takes_what_its_java_takes() {
+        use crate::belt::{ANDESITE_CASING, CasingMaterial, Part};
+        use crate::dye::DyeColor;
+        let steel = CasingMaterial {
+            block: "addon:steel",
+            item: "addon:steel_item",
+            ..ANDESITE_CASING
+        };
+        let on = |part, item| belt(true, false, Some(item), false, true, part, &[steel]);
+        let middle = |item| on(Part::Middle, item);
+        assert_eq!(
+            middle("create:andesite_casing"),
+            Some(BeltUse::Case(ANDESITE_CASING))
+        );
+        assert_eq!(middle("addon:steel_item"), Some(BeltUse::Case(steel)));
+        assert_eq!(middle("create:copper_casing"), None);
+        assert_eq!(
+            middle("minecraft:red_dye"),
+            Some(BeltUse::Color(Some(DyeColor::Red)))
+        );
+        assert_eq!(middle("create:shaft"), Some(BeltUse::Shaft));
+        assert_eq!(on(Part::End, "create:shaft"), None);
+        assert_eq!(middle("create:belt_connector"), Some(BeltUse::Connector));
+        assert_eq!(middle("create:wrench"), Some(BeltUse::Wrench));
+        assert_eq!(middle("minecraft:stone"), None);
+        let empty = |main| belt(true, false, None, false, main, Part::Middle, &[]);
+        assert_eq!(empty(true), Some(BeltUse::Take));
+        assert_eq!(empty(false), None);
+        let casing = Some("create:andesite_casing");
+        for (may_build, sneaking) in [(false, false), (true, true)] {
+            let used = belt(may_build, sneaking, casing, false, true, Part::Middle, &[]);
+            assert_eq!(used, None);
+        }
+    }
+
+    #[test]
+    fn a_sail_takes_sails_shears_and_on_cloth_dye() {
+        let sail = |held, frame| super::sail(true, false, held, frame).is_some();
+        assert!(sail("create:white_sail", true) && sail("create:sail_frame", false));
+        assert!(sail("minecraft:shears", true) && sail("minecraft:shears", false));
+        assert!(sail("minecraft:red_dye", false) && !sail("minecraft:red_dye", true));
+        assert!(!sail("minecraft:stone", false) && !sail("create:red_sail", false));
+        assert_eq!(super::sail(true, true, "create:white_sail", false), None);
+        assert_eq!(super::sail(false, false, "create:white_sail", false), None);
+    }
+
+    #[test]
+    fn a_burner_takes_fuel_goggles_and_its_keepers_clicks() {
+        use crate::burner::Fuel;
+        use crate::fan::Heat;
+        let used = |heat, goggles, keeper, held| {
+            blaze_burner(heat, goggles, false, keeper, held) == Some(Answer::Success)
+        };
+        // A creative burner takes no fuel, only another creative cake.
+        let creative =
+            |held| blaze_burner(Heat::Kindled, false, true, false, held) == Some(Answer::Success);
+        assert!(!creative(BurnerItem::Fuel(Fuel::Normal)));
+        assert!(!creative(BurnerItem::Fuel(Fuel::Special)));
+        assert!(creative(BurnerItem::CreativeFuel) && !creative(BurnerItem::Other));
+        let calm = |held| used(Heat::Smouldering, false, false, held);
+        assert!(calm(BurnerItem::Fuel(Fuel::Normal)) && calm(BurnerItem::Goggles));
+        assert!(calm(BurnerItem::CreativeFuel) && !calm(BurnerItem::Empty));
+        assert!(!calm(BurnerItem::Other) && !calm(BurnerItem::FlintAndSteel));
+        let normal = BurnerItem::Fuel(Fuel::Normal);
+        assert!(!used(Heat::Seething, false, false, normal));
+        assert!(used(Heat::Kindled, true, false, BurnerItem::Empty));
+        assert!(!used(Heat::Kindled, true, true, BurnerItem::Goggles));
+        assert!(used(Heat::Kindled, false, true, BurnerItem::Other));
+        let empty = |held| used(Heat::None, false, true, held);
+        assert!(empty(BurnerItem::FlintAndSteel) && !empty(normal));
+        assert!(!empty(BurnerItem::Goggles) && !empty(BurnerItem::Empty));
+    }
+
+    #[test]
+    fn a_deployer_takes_clicks_on_its_front_half() {
+        use crate::kinetics::Dir;
+        let front = Some(Answer::Success);
+        assert_eq!(deployer(false, Dir::South, [0.1, 0.1, 0.5]), front);
+        assert_eq!(deployer(false, Dir::North, [0.5, 0.1, -0.3]), front);
+        assert_eq!(deployer(false, Dir::South, [0.5, 0.1, 0.2]), None);
+        assert_eq!(deployer(true, Dir::South, [0.1, 0.1, 0.5]), None);
+    }
+
+    #[test]
+    fn a_lit_burner_takes_a_shovel_and_a_regular_flame_soul_sand() {
+        let shovel = lit_burner("minecraft:iron_shovel", false);
+        assert_eq!(shovel, Some(LitBurnerUse::Extinguish));
+        assert_eq!(
+            lit_burner("minecraft:soul_sand", true),
+            Some(LitBurnerUse::Soul)
+        );
+        assert_eq!(lit_burner("minecraft:soul_sand", false), None);
+        assert_eq!(lit_burner("minecraft:sand", true), None);
     }
 
     /// `SeatBlock.useItemOn`: SUCCESS for a dye of another colour even when a player sits there

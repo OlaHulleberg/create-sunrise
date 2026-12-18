@@ -8,6 +8,7 @@ pub mod basin_operator;
 pub mod bearing;
 pub mod belt;
 pub mod belt_connector;
+pub mod belt_slicer;
 pub mod bezier;
 pub mod big_outline;
 pub mod block_entity;

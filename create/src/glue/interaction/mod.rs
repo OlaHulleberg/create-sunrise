@@ -92,6 +92,10 @@ impl Subsystem for Interaction {
                 if board::right_click(host, event) == Flow::Cancel {
                     return Flow::Cancel;
                 }
+                if placement::takes_click(&*host, event.click) {
+                    *event.cancellation_result = crate::platform::InteractionResult::Success;
+                    return Flow::Cancel;
+                }
                 item_use_overrides::right_click_client(host, event)
             }
         }
