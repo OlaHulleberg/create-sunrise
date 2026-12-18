@@ -177,6 +177,82 @@ pub fn encased_vertical(
     (top, bottom)
 }
 
+/// Which family a girder block belongs to: Create's own ([`STOCK_GIRDERS`]) or an addon's
+/// (`GirderBlock` and `GirderEncasedShaftBlock` subclassed, as Bits n' Bobs' weathered girder),
+/// numbered by the glue. Girders of every family join each other (`instanceof GirderBlock`); a
+/// shaft, the wrench's pairing and the placement helper keep to the clicked block's family.
+pub type GirderFamily = u16;
+
+/// Create's own metal girder and girder encased shaft.
+pub const STOCK_GIRDERS: GirderFamily = 0;
+
+/// A girder or girder encased shaft as its neighbours and the placement helper read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GirderPiece {
+    /// A girder (`GirderBlock`), with its `x` and `z`.
+    Beam { x: bool, z: bool },
+    /// A girder encased shaft (`GirderEncasedShaftBlock`), with its horizontal axis.
+    Encased(Axis),
+}
+
+impl Side {
+    /// The side with `piece` there, of any family (`instanceof GirderBlock`,
+    /// `instanceof GirderEncasedShaftBlock`).
+    pub fn with_piece(mut self, piece: Option<GirderPiece>) -> Side {
+        self.girder = None;
+        self.encased = None;
+        match piece {
+            Some(GirderPiece::Beam { x, z }) => self.girder = Some((x, z)),
+            Some(GirderPiece::Encased(axis)) => self.encased = Some(axis),
+            None => {}
+        }
+        self
+    }
+}
+
+/// `GirderPlacementHelper.canExtendToward`: a line of girders goes on toward `side` through a
+/// girder along that way (both ways for a cross, up and down for a post) and a girder encased
+/// shaft across its shaft, never up or down. Any family's (`instanceof`).
+pub fn extends_toward(piece: GirderPiece, side: Dir) -> bool {
+    let axis = side.axis();
+    match piece {
+        GirderPiece::Beam { x, z } => match (x, z) {
+            (false, false) => axis == Axis::Y,
+            (true, true) => true,
+            _ => axis == if x { Axis::X } else { Axis::Z },
+        },
+        GirderPiece::Encased(shaft) => axis != Axis::Y && axis != shaft,
+    }
+}
+
+/// `GirderPlacementHelper.getItemPredicate` and `getStatePredicate`
+/// (`AllBlocks.METAL_GIRDER::isIn` for the item; `AllBlocks.METAL_GIRDER::has` or
+/// `AllBlocks.METAL_GIRDER_ENCASED_SHAFT::has` for the clicked state; an addon's own helper names
+/// its own girder): a girder item extends a line from a girder of its own family only. `item` is
+/// the held item's family, none for an item that is no girder.
+pub fn helper_applies(item: Option<GirderFamily>, clicked: GirderFamily) -> bool {
+    item == Some(clicked)
+}
+
+/// `GirderWrenchBehavior.handleClick`'s `AllBlocks.METAL_GIRDER.has(other)` (an addon's wrench
+/// behaviour checks its own girder): the girder beyond pairs only with its own family.
+pub fn wrench_pairs(own: GirderFamily, other: GirderFamily) -> bool {
+    own == other
+}
+
+/// `GirderEncasedShaftBlock.getRotatedBlockState`: the girder an encased shaft along `shaft`
+/// becomes, its beams across the shaft, keeping its `top` and `bottom`.
+pub fn unencased(shaft: Axis, top: bool, bottom: bool) -> Girder {
+    let along_x = shaft == Axis::X;
+    Girder {
+        axis: if along_x { Axis::Z } else { Axis::X },
+        x: !along_x,
+        z: along_x,
+        top,
+        bottom,
+    }
+}
+
 /// `GirderBlock.useItemOn` with a shaft: the encased shaft's axis (z when the girder runs along x
 /// or the click was on a z face).
 pub fn encased_axis(girder_x: bool, clicked: Dir) -> Axis {
@@ -217,30 +293,41 @@ impl BracketKind {
     }
 }
 
+/// Which `BracketBlock` a bracket is: Create's metal or wooden one, or another mod's (its
+/// number in the glue's list of bracket ids), kept as itself wherever the bracket goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BracketBlock {
+    Metal,
+    Wooden,
+    Other(u16),
+}
+
+impl BracketBlock {
+    /// Create's block id, none for another mod's.
+    pub fn stock_id(self) -> Option<&'static str> {
+        match self {
+            BracketBlock::Metal => Some("create:metal_bracket"),
+            BracketBlock::Wooden => Some("create:wooden_bracket"),
+            BracketBlock::Other(_) => None,
+        }
+    }
+}
+
 /// A bracket on a shaft, cog or pipe: the bracket block's state (`BracketedBlockEntityBehaviour
 /// .bracket`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Bracket {
-    pub wooden: bool,
+    pub block: BracketBlock,
     pub facing: Dir,
     /// `axis_along_first`.
     pub along_first: bool,
     pub kind: BracketKind,
 }
 
-impl Bracket {
-    pub fn block(&self) -> &'static str {
-        if self.wooden {
-            "create:wooden_bracket"
-        } else {
-            "create:metal_bracket"
-        }
-    }
-}
-
 /// `BracketBlock.getSuitableBracket(axis, direction, type)`: none along the target's own axis.
+/// The bracket is `block`'s, the bracket item's own block (`BracketBlockItem.getBracketBlock`).
 pub fn suitable_bracket(
-    wooden: bool,
+    block: BracketBlock,
     target: Option<Axis>,
     direction: Dir,
     kind: BracketKind,
@@ -253,7 +340,7 @@ pub fn suitable_bracket(
         target == Axis::Y
     };
     Some(Bracket {
-        wooden,
+        block,
         facing: direction,
         along_first: !along_first,
         kind,
@@ -263,14 +350,14 @@ pub fn suitable_bracket(
 /// `BracketBlockItem.useOn`: the bracket for the clicked face, else for the face toward the
 /// player (`orderedByNearest(player)[0].getOpposite()`).
 pub fn bracket_for_click(
-    wooden: bool,
+    block: BracketBlock,
     target: Option<Axis>,
     kind: BracketKind,
     clicked: Dir,
     toward_player: Dir,
 ) -> Option<Bracket> {
-    suitable_bracket(wooden, target, clicked, kind)
-        .or_else(|| suitable_bracket(wooden, target, toward_player, kind))
+    suitable_bracket(block, target, clicked, kind)
+        .or_else(|| suitable_bracket(block, target, toward_player, kind))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1075,21 +1162,159 @@ mod tests {
     fn brackets_go_across_their_shaft() {
         // A shaft on y clicked on its north face: facing north, `axis_along_first` true
         // (alongFirst = target == z is false).
-        let b = suitable_bracket(false, Some(Axis::Y), Dir::North, BracketKind::Shaft).unwrap();
+        let b = suitable_bracket(
+            BracketBlock::Metal,
+            Some(Axis::Y),
+            Dir::North,
+            BracketKind::Shaft,
+        )
+        .unwrap();
         assert_eq!((b.facing, b.along_first), (Dir::North, false));
-        let b = suitable_bracket(false, Some(Axis::Z), Dir::Up, BracketKind::Cog).unwrap();
+        let b = suitable_bracket(
+            BracketBlock::Metal,
+            Some(Axis::Z),
+            Dir::Up,
+            BracketKind::Cog,
+        )
+        .unwrap();
         assert_eq!((b.facing, b.along_first), (Dir::Up, false));
-        let b = suitable_bracket(true, Some(Axis::X), Dir::Up, BracketKind::Cog).unwrap();
+        let b = suitable_bracket(
+            BracketBlock::Wooden,
+            Some(Axis::X),
+            Dir::Up,
+            BracketKind::Cog,
+        )
+        .unwrap();
         assert!(b.along_first);
-        assert_eq!(b.block(), "create:wooden_bracket");
+        assert_eq!(b.block.stock_id(), Some("create:wooden_bracket"));
         // Not along the shaft: the clicked end of a shaft falls back to the player's side.
         assert_eq!(
-            suitable_bracket(false, Some(Axis::Y), Dir::Up, BracketKind::Shaft),
+            suitable_bracket(
+                BracketBlock::Metal,
+                Some(Axis::Y),
+                Dir::Up,
+                BracketKind::Shaft
+            ),
             None
         );
-        let b = bracket_for_click(false, Some(Axis::Y), BracketKind::Shaft, Dir::Up, Dir::West)
-            .unwrap();
+        let b = bracket_for_click(
+            BracketBlock::Metal,
+            Some(Axis::Y),
+            BracketKind::Shaft,
+            Dir::Up,
+            Dir::West,
+        )
+        .unwrap();
         assert_eq!(b.facing, Dir::West);
+    }
+
+    #[test]
+    fn another_mods_bracket_stays_itself() {
+        let own = BracketBlock::Other(3);
+        let b =
+            bracket_for_click(own, Some(Axis::Y), BracketKind::Shaft, Dir::Up, Dir::West).unwrap();
+        assert_eq!((b.block, b.facing), (own, Dir::West));
+        assert_eq!(own.stock_id(), None);
+        // Facing and `axis_along_first` are the stock rule's, whatever the block.
+        let stock = suitable_bracket(
+            BracketBlock::Metal,
+            Some(Axis::Z),
+            Dir::Up,
+            BracketKind::Cog,
+        );
+        let other = suitable_bracket(own, Some(Axis::Z), Dir::Up, BracketKind::Cog);
+        assert_eq!(
+            other.map(|b| (b.facing, b.along_first)),
+            stock.map(|b| (b.facing, b.along_first))
+        );
+    }
+
+    #[test]
+    fn girder_families_join_but_keep_their_own_shafts_wrench_and_helper() {
+        let weathered: GirderFamily = 1;
+        // Neighbours read a piece by role, not family (`instanceof`).
+        let beam = Side::default().with_piece(Some(GirderPiece::Beam { x: true, z: false }));
+        let encased = Side::default().with_piece(Some(GirderPiece::Encased(Axis::Z)));
+        let lone = Girder {
+            axis: Axis::Y,
+            x: false,
+            z: false,
+            top: false,
+            bottom: false,
+        };
+        assert!(update_state(lone, Dir::East, &beam, false).x);
+        assert!(!update_state(lone, Dir::South, &beam, false).z);
+        assert!(update_state(lone, Dir::East, &encased, false).x);
+        assert!(!update_state(lone, Dir::South, &encased, false).z);
+        assert!(update_state(lone, Dir::Up, &encased, false).top);
+        // The helper keeps to the clicked family; the wrench pairs within it.
+        assert!(helper_applies(Some(weathered), weathered));
+        assert!(!helper_applies(Some(STOCK_GIRDERS), weathered));
+        assert!(!helper_applies(None, STOCK_GIRDERS));
+        assert!(wrench_pairs(weathered, weathered));
+        assert!(!wrench_pairs(weathered, STOCK_GIRDERS));
+        // Lines extend through either family's pieces.
+        let cross = GirderPiece::Beam { x: true, z: true };
+        assert!(Dir::ALL.into_iter().all(|d| extends_toward(cross, d)));
+        let post = GirderPiece::Beam { x: false, z: false };
+        assert!(extends_toward(post, Dir::Up) && !extends_toward(post, Dir::East));
+        let shaft = GirderPiece::Encased(Axis::X);
+        assert!(extends_toward(shaft, Dir::North));
+        assert!(!extends_toward(shaft, Dir::East) && !extends_toward(shaft, Dir::Up));
+    }
+
+    #[test]
+    fn a_shaft_goes_in_and_out_keeping_top_and_bottom() {
+        // A beam along x takes a shaft along z, and gives the beam back.
+        let axis = encased_axis(true, Dir::Up);
+        assert_eq!(axis, Axis::Z);
+        let g = unencased(axis, true, false);
+        assert_eq!(
+            (g.x, g.z, g.axis, g.top, g.bottom),
+            (true, false, Axis::X, true, false)
+        );
+        let g = unencased(encased_axis(false, Dir::East), false, true);
+        assert_eq!(
+            (g.x, g.z, g.axis, g.top, g.bottom),
+            (false, true, Axis::Z, false, true)
+        );
+    }
+
+    #[test]
+    fn a_beam_drops_its_end_when_support_goes() {
+        // A beam across x with nothing either side loses it; a full face keeps it.
+        let g = Girder {
+            axis: Axis::Z,
+            x: true,
+            z: true,
+            top: true,
+            bottom: false,
+        };
+        let full = Side {
+            full_face: true,
+            ..Side::default()
+        };
+        let air = Side {
+            air: true,
+            ..Side::default()
+        };
+        let kept = update_shape(g, Dir::East, |_| full, |_| false, |_| false);
+        assert!(kept.x);
+        let lost = update_shape(g, Dir::East, |_| air, |_| true, |_| false);
+        assert!(!lost.x);
+        // A top over nothing goes on a vertical update.
+        let lost = update_shape(g, Dir::Up, |_| air, |_| true, |_| false);
+        assert!(!lost.top);
+        // An encased shaft's top goes with its support, and comes back for a girder above.
+        let above = Side::default().with_piece(Some(GirderPiece::Beam { x: false, z: false }));
+        assert_eq!(
+            encased_vertical((true, true), Dir::Up, &air, true),
+            (false, true)
+        );
+        assert_eq!(
+            encased_vertical((false, true), Dir::Up, &above, false),
+            (true, true)
+        );
     }
 
     #[test]

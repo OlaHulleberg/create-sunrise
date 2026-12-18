@@ -85,7 +85,7 @@ impl Run {
                     bracket: self.brackets.get(&p).map(|b| {
                         format!(
                             "{}[axis_along_first={},facing={},type={}]",
-                            b.block(),
+                            b.block.stock_id().unwrap_or("?"),
                             b.along_first,
                             format!("{:?}", b.facing).to_lowercase(),
                             b.kind.name()

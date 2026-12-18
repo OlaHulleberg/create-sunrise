@@ -2907,6 +2907,7 @@ impl EntityDamageBackendMut for TestServer {
 }
 
 impl LevelEntitiesBackendMut for TestServer {
+    /// `Block.popResource`: recorded at the middle of `pos` as a spawned item is.
     fn level_pop_resource(
         &mut self,
         level: LevelRef,
