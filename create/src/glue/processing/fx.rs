@@ -104,11 +104,12 @@ impl crate::platform::BlockPart for LitFlame {
     }
 }
 
-/// A crafter handing its grid on or crafting, as its data told: the phase, whether it holds items
-/// and whether its crumbs flew this craft.
+/// A crafter handing its grid on or crafting, as its data told: the phase and its countdown,
+/// whether it holds items and whether its crumbs flew this craft.
 #[derive(Clone, Copy)]
 struct Crafting {
     phase: i32,
+    clock: super::crafter::Clock,
     filled: bool,
     burst: bool,
 }
@@ -292,8 +293,8 @@ const EXPORTING: i32 = 3;
 const WAITING: i32 = 4;
 const CRAFTING: i32 = 5;
 
-/// A crafter's phase and whether it holds items (`G`), as its data tells.
-fn crafter_of(nbt: &Compound) -> Option<(i32, bool)> {
+/// A crafter's phase, its countdown and whether it holds items (`G`), as its data tells.
+fn crafter_of(nbt: &Compound) -> Option<(i32, super::crafter::Clock, bool)> {
     let Some(Tag::Compound(c)) = kinetics::synced(nbt, super::crafter::CRAFTER_KEY) else {
         return None;
     };
@@ -302,7 +303,7 @@ fn crafter_of(nbt: &Compound) -> Option<(i32, bool)> {
         _ => 0,
     };
     let filled = matches!(c.get(&"G".into()), Some(Tag::List(l)) if !l.is_empty());
-    Some((phase, filled))
+    Some((phase, super::crafter::Clock::of(c), filled))
 }
 
 /// `MechanicalCrafterBlockEntity.read` on a client: a crafter that held items and has passed
@@ -315,7 +316,7 @@ fn crafter_told(event: &mut BlockEntityDataReceivedEvent<'_>) {
         return;
     };
     let before = CRAFTERS.with_borrow(|m| m.get(&pos).copied());
-    let Some((phase, filled)) = now else {
+    let Some((phase, clock, filled)) = now else {
         CRAFTERS.with_borrow_mut(|m| m.remove(&pos));
         return;
     };
@@ -326,6 +327,7 @@ fn crafter_told(event: &mut BlockEntityDataReceivedEvent<'_>) {
                 pos,
                 Crafting {
                     phase,
+                    clock,
                     filled,
                     burst,
                 },
@@ -518,13 +520,10 @@ fn crafters(host: &mut dyn ClientHost, level: LevelRef) {
         if crafting.phase != CRAFTING {
             continue;
         }
-        let (Some(facing), Some((_, data))) = (info.facing, shown(&*host, level, pos)) else {
+        let Some(facing) = info.facing else {
             continue;
         };
-        let Some(Tag::Compound(c)) = kinetics::synced(&data, super::crafter::CRAFTER_KEY) else {
-            continue;
-        };
-        let count_down = super::crafter::shown_count_down(c, now).0 as f32;
+        let count_down = crafting.clock.shown(now).0 as f32;
         let Some(keys) = KEYS.get() else {
             return;
         };
@@ -534,21 +533,7 @@ fn crafters(host: &mut dyn ClientHost, level: LevelRef) {
         if crafting.burst || count_down / 2000.0 >= 0.5 {
             continue;
         }
-        let before = matches!(c.get(&"B".into()), Some(Tag::List(l)) if !l.is_empty());
-        let made = match c.get(&"G".into()) {
-            Some(Tag::List(l)) => l.iter().find_map(|t| match t {
-                Tag::Compound(cell) => {
-                    let at = |k: &str| matches!(cell.get(&k.into()), Some(Tag::Int(0)));
-                    match cell.get(&"id".into()) {
-                        Some(Tag::String(s)) if at("x") && at("y") => s.to_string().ok(),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }),
-            _ => None,
-        };
-        let (true, Some(made)) = (before, made) else {
+        let Some(made) = super::client::crafter_makes(&*host, pos) else {
             continue;
         };
         CRAFTERS.with_borrow_mut(|m| {
@@ -684,6 +669,69 @@ mod tests {
 
     const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=up]";
 
+    /// Crafting, its countdown standing at `count_down`.
+    fn crafting(count_down: i32, burst: bool) -> Crafting {
+        let told = Compound::from([
+            ("S".into(), Tag::Long(0)),
+            ("D".into(), Tag::Int(count_down)),
+            ("V".into(), Tag::Int(0)),
+        ]);
+        Crafting {
+            phase: CRAFTING,
+            clock: super::super::crafter::Clock::of(&told),
+            filled: true,
+            burst,
+        }
+    }
+
+    /// A craft's crumbs fly once past half its countdown, of what it makes, where this client
+    /// holds the grid it crafts, which its data no longer tells.
+    #[test]
+    fn a_craft_bursts_where_its_ingredients_are_known() {
+        isolated_assembly(
+            "glue::processing::fx::tests::a_craft_bursts_where_its_ingredients_are_known",
+            || {
+                const STICK: &str = "minecraft:stick";
+                let (mut s, world) = TestServer::with_create(&[(CRAFTER, 0)], &[STICK]);
+                with_test_world(world, || {
+                    let pos = [2, 64, 1];
+                    s.container(pos, CRAFTER, 1);
+                    let cell = |id: &str| {
+                        Tag::List(vec![Tag::Compound(Compound::from([
+                            ("x".into(), Tag::Int(0)),
+                            ("y".into(), Tag::Int(0)),
+                            ("id".into(), Tag::String(id.into())),
+                        ]))])
+                    };
+                    let shown = Compound::from([
+                        ("P".into(), Tag::Int(CRAFTING)),
+                        ("G".into(), cell(STICK)),
+                    ]);
+                    let held = cell(STICK);
+                    let crumb = ParticleOptions::simple(KEYS.get().unwrap().flame);
+                    CRUMBS.with_borrow_mut(|c| c.insert(STICK.into(), Some(crumb.clone())));
+                    for (count_down, held, crumbs) in [
+                        (900, None, 0),
+                        (1500, Some(&held), 0),
+                        (900, Some(&held), 10),
+                    ] {
+                        s.thrown.clear();
+                        super::super::client::reset();
+                        super::super::client::crafter_shown(&s, pos, Some(&shown), held);
+                        CRAFTERS.with_borrow_mut(|m| m.insert(pos, crafting(count_down, false)));
+                        for _ in 0..3 {
+                            s.game_time += 1;
+                            kinetics::set_client_time(Some(s.game_time));
+                            tick(&mut s);
+                        }
+                        let flew = s.thrown.iter().filter(|(o, _)| *o == crumb).count();
+                        assert_eq!(flew, crumbs, "{count_down}");
+                    }
+                });
+            },
+        );
+    }
+
     /// A crafter that lost its power halfway: told a countdown that stands, its client throws
     /// crits only if it stands in the first half, however long it stood.
     #[test]
@@ -695,21 +743,8 @@ mod tests {
                 with_test_world(world, || {
                     let pos = [2, 64, 1];
                     s.container(pos, CRAFTER, 1);
-                    let craft = Crafting {
-                        phase: CRAFTING,
-                        filled: true,
-                        burst: true,
-                    };
                     for (count_down, crits) in [(900, 0), (1500, 20)] {
-                        let c = Compound::from([
-                            ("P".into(), Tag::Int(CRAFTING)),
-                            ("S".into(), Tag::Long(0)),
-                            ("D".into(), Tag::Int(count_down)),
-                            ("V".into(), Tag::Int(0)),
-                        ]);
-                        let key = super::super::crafter::CRAFTER_KEY;
-                        s.entity_data
-                            .insert(pos, Compound::from([(key.into(), Tag::Compound(c))]));
+                        let craft = crafting(count_down, true);
                         CRAFTERS.with_borrow_mut(|m| m.insert(pos, craft));
                         s.thrown.clear();
                         for t in 100..120 {

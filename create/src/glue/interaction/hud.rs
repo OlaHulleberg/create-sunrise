@@ -401,7 +401,9 @@ fn collect_overlay(
             );
         }
         // `IDisplayAssemblyExceptions.addExceptionToTooltip`: why its last assembly failed.
-        if let Some(text) = assembly_exception(host, pos) {
+        if block.is_none_or(assembles)
+            && let Some(text) = assembly_exception(host, pos)
+        {
             if !lines.is_empty() {
                 lines.push(OverlayLine::Runs(Vec::new()));
             }
@@ -533,6 +535,24 @@ fn pole_length(host: &dyn ClientHost, pos: [i32; 3]) -> Option<u32> {
         poles += n as u32 - 1;
     }
     piston.then_some(poles)
+}
+
+/// Whether `block` takes up a structure and tells why it could not
+/// (`IDisplayAssemblyExceptions`).
+fn assembles(block: create_engine::Block) -> bool {
+    use create_engine::Block as B;
+    matches!(
+        block,
+        B::MechanicalBearing
+            | B::WindmillBearing
+            | B::ClockworkBearing
+            | B::GantryCarriage
+            | B::CartAssembler
+            | B::MechanicalPiston
+            | B::StickyMechanicalPiston
+            | B::RopePulley
+            | B::ElevatorPulley
+    )
 }
 
 /// The message of the last assembly the block at `pos` failed (`AssemblyException`), its

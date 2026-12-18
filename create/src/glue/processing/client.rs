@@ -21,7 +21,7 @@ use crate::glue::states;
 use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
     BlockKey, BlockPart, BlockSoundTypeIdentity, ClientHost, Compound, Identifier,
-    ItemDisplayContext, Registrar, SoundSource, Tag,
+    ItemDisplayContext, ItemStack, PreparedItemRef, Registrar, SoundSource, Tag,
 };
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
@@ -42,6 +42,254 @@ thread_local! {
     static SPINS: RefCell<HashMap<[i32; 3], (f32, f32, u64)>> = RefCell::new(HashMap::new());
     /// This client's ticks, for the basins' swirls.
     static TICKS: Cell<u64> = const { Cell::new(0) };
+    /// Each crafter's stacks, decoded from its block entity's data once after it came
+    /// (`GroupedItems.read`), not each frame; forgotten when new data comes or when not drawn.
+    static CRAFTER_STACKS: RefCell<HashMap<[i32; 3], std::rc::Rc<CrafterStacks>>> =
+        RefCell::new(HashMap::new());
+    /// Crafters' stacks forgotten with no host at hand, their prepared items retired next tick.
+    static CRAFTER_STACKS_GONE: RefCell<Vec<std::rc::Rc<CrafterStacks>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// A crafter's stacks as its block entity's data shows them (`crafter::CRAFTER_KEY`): its
+/// slot's and its grid's in its phase, and while it crafts the grid it held before
+/// (`groupedItemsBeforeCraft`, which the grid's then gives way to), with the client tick it was
+/// last drawn at and whether its large stacks are to be prepared again.
+struct CrafterStacks {
+    phase: i32,
+    slot: Option<CrafterItem>,
+    grid: Vec<((i32, i32), CrafterItem)>,
+    before: Vec<((i32, i32), CrafterItem)>,
+    drawn: Cell<u64>,
+    stale: Cell<bool>,
+}
+
+/// Bytes of item components past which a crafter's stack is drawn from its model resolved once
+/// (`prepare_item`): handing the game such a stack each frame costs more than drawing it.
+const PREPARED_PAST: usize = 4096;
+
+/// A stack a crafter draws, `Fixed` with no owner (`renderStatic`), and its model resolved
+/// once when its components are large ([`PREPARED_PAST`]); a smaller one is resolved each
+/// time it is drawn, so one that changes as it is drawn (a compass, a head's skin) does.
+struct CrafterItem {
+    stack: ItemStack,
+    large: bool,
+    prepared: Cell<Option<PreparedItemRef>>,
+}
+
+impl CrafterItem {
+    fn new(host: &dyn ClientHost, stack: ItemStack) -> Self {
+        let large = stack.components().is_some_and(|c| {
+            !c.as_nbt().contains_key(&"minecraft:profile".into())
+                && Tag::Compound(c.as_nbt().clone())
+                    .to_network_bytes()
+                    .map_or(true, |b| b.len() > PREPARED_PAST)
+        });
+        let item = Self {
+            stack,
+            large,
+            prepared: Cell::new(None),
+        };
+        item.prepare(host);
+        item
+    }
+
+    fn prepare(&self, host: &dyn ClientHost) {
+        if self.large {
+            let prepared = host.prepare_item(&self.stack, ItemDisplayContext::Fixed, 0);
+            self.prepared.set(prepared.ok());
+        }
+    }
+
+    fn draw(&self, draw: &mut dyn BlockEntityDrawContext) {
+        if let Some(prepared) = self.prepared.get()
+            && draw.prepared_item(prepared).is_ok()
+        {
+            return;
+        }
+        draw.item(&self.stack, ItemDisplayContext::Fixed, None, 0);
+    }
+}
+
+impl CrafterStacks {
+    fn items(&self) -> impl Iterator<Item = &CrafterItem> {
+        let grids = self.grid.iter().chain(&self.before).map(|(_, i)| i);
+        self.slot.iter().chain(grids)
+    }
+
+    /// Retires its prepared items.
+    fn retire(&self, host: &dyn ClientHost) {
+        for item in self.items() {
+            if let Some(prepared) = item.prepared.take() {
+                let _ = prepared.destroy(host);
+            }
+        }
+    }
+}
+
+/// New resources are in use: the prepared items are gone, so each crafter's stacks are prepared
+/// again when next drawn.
+pub fn resources_reloaded() {
+    CRAFTER_STACKS.with_borrow(|m| {
+        for stacks in m.values() {
+            stacks.items().for_each(|i| i.prepared.set(None));
+            stacks.stale.set(true);
+        }
+    });
+}
+
+/// Forgets the stacks of the crafter at `pos`.
+fn forget_crafter_stacks(host: &dyn ClientHost, pos: [i32; 3]) {
+    if let Some(stacks) = CRAFTER_STACKS.with_borrow_mut(|m| m.remove(&pos)) {
+        stacks.retire(host);
+    }
+}
+
+/// Client ticks an idle or gone crafter's stacks are kept undrawn.
+const CRAFTER_STACKS_KEPT: u64 = 200;
+
+/// Forgets the stacks not drawn for `CRAFTER_STACKS_KEPT` ticks of the crafters that are idle or
+/// no longer stand (`stands`). One at work keeps its own: the grid it held before it crafts
+/// comes only once, and one standing still is not drawn again while it is in view.
+fn sweep_crafter_stacks(host: &dyn ClientHost, stands: impl Fn([i32; 3]) -> bool) {
+    let now = TICKS.get();
+    for gone in CRAFTER_STACKS_GONE.take() {
+        gone.retire(host);
+    }
+    if now.is_multiple_of(20) {
+        let mut gone = Vec::new();
+        CRAFTER_STACKS.with_borrow_mut(|m| {
+            m.retain(|pos, e| {
+                let keep =
+                    now - e.drawn.get() < CRAFTER_STACKS_KEPT || e.phase != IDLE && stands(*pos);
+                if !keep {
+                    gone.push(e.clone());
+                }
+                keep
+            });
+        });
+        for stacks in gone {
+            stacks.retire(host);
+        }
+    }
+}
+
+/// Phases of `crafter::Phase` (`P`).
+const IDLE: i32 = 0;
+const CRAFTING: i32 = 5;
+
+fn decode_grid(host: &dyn ClientHost, grid: Option<&Tag>) -> Vec<((i32, i32), CrafterItem)> {
+    super::grid_stacks::shown_grid(host, grid)
+        .into_iter()
+        .map(|(at, s)| (at, CrafterItem::new(host, s)))
+        .collect()
+}
+
+/// A crafter's stacks decoded from its shown tag `c`, with the grid it held before it crafted.
+fn decode_crafter(
+    host: &dyn ClientHost,
+    c: &Compound,
+    before: Vec<((i32, i32), CrafterItem)>,
+) -> CrafterStacks {
+    CrafterStacks {
+        phase: match c.get(&"P".into()) {
+            Some(Tag::Int(p)) => *p,
+            _ => 0,
+        },
+        slot: super::grid_stacks::shown_stack(host, c.get(&"N".into()), c.get(&"I".into()))
+            .map(|s| CrafterItem::new(host, s)),
+        grid: decode_grid(host, c.get(&"G".into())),
+        before,
+        drawn: Cell::new(TICKS.get()),
+        stale: Cell::new(false),
+    }
+}
+
+/// The stacks of the crafter at `pos` whose shown tag is `c`: as they were decoded when its data
+/// came, else decoded now (with no grid before it crafted).
+fn crafter_stacks(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    c: &Compound,
+) -> std::rc::Rc<CrafterStacks> {
+    let kept = CRAFTER_STACKS.with_borrow(|m| m.get(&pos).cloned());
+    let stacks = kept.unwrap_or_else(|| {
+        let stacks = std::rc::Rc::new(decode_crafter(host, c, Vec::new()));
+        CRAFTER_STACKS.with_borrow_mut(|m| m.insert(pos, stacks.clone()));
+        stacks
+    });
+    stacks.drawn.set(TICKS.get());
+    if stacks.stale.take() {
+        stacks.items().for_each(|i| i.prepare(host));
+    }
+    stacks
+}
+
+/// `MechanicalCrafterBlockEntity.read` on a client: a crafter's stacks decoded as its data comes;
+/// as its phase turns to crafting, the grid it held, or the one this update brings (`B`), is
+/// kept to draw going into the result (`groupedItemsBeforeCraft`).
+fn crafter_data_received(event: &mut BlockEntityDataReceivedEvent<'_>) {
+    let Some(came) = event.tag.get(&super::crafter::CRAFTER_KEY.into()) else {
+        return;
+    };
+    let held = match came {
+        Tag::Compound(c) => c.get(&"B".into()),
+        _ => None,
+    };
+    let host = event.subject.host();
+    event.subject.with_view(|v| {
+        let shown = match v.nbt().get(&super::crafter::CRAFTER_KEY.into()) {
+            Some(Tag::Compound(c)) => Some(c),
+            _ => None,
+        };
+        crafter_shown(host, v.position(), shown, held);
+    });
+}
+
+/// The item the crafter at `pos` makes, while it crafts a grid this client holds
+/// (`groupedItemsBeforeCraft` not empty).
+pub(super) fn crafter_makes(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
+    CRAFTER_STACKS.with_borrow(|m| {
+        let stacks = m.get(&pos).filter(|s| !s.before.is_empty())?;
+        let (_, item) = stacks.grid.iter().find(|(at, _)| *at == (0, 0))?;
+        Some(stacks::id(host, &item.stack).as_str().to_owned())
+    })
+}
+
+/// The crafter at `pos` now shows `shown`, with the grid it `held` before it crafted when that
+/// came with it ([`crafter_data_received`]).
+pub(super) fn crafter_shown(
+    host: &dyn ClientHost,
+    pos: [i32; 3],
+    shown: Option<&Compound>,
+    held: Option<&Tag>,
+) {
+    let old = CRAFTER_STACKS
+        .with_borrow_mut(|m| m.remove(&pos))
+        .and_then(|o| std::rc::Rc::try_unwrap(o).map_err(|o| o.retire(host)).ok());
+    let Some(c) = shown else {
+        if let Some(old) = old {
+            old.retire(host);
+        }
+        return;
+    };
+    let crafting = matches!(c.get(&"P".into()), Some(Tag::Int(CRAFTING)));
+    let mut before = Vec::new();
+    if let Some(mut old) = old {
+        if crafting && held.is_none() {
+            before = std::mem::take(if old.phase == CRAFTING {
+                &mut old.before
+            } else {
+                &mut old.grid
+            });
+        }
+        old.retire(host);
+    }
+    if crafting && held.is_some() {
+        before = decode_grid(host, held);
+    }
+    let stacks = decode_crafter(host, c, before);
+    CRAFTER_STACKS.with_borrow_mut(|m| m.insert(pos, std::rc::Rc::new(stacks)));
 }
 
 /// The partial models drawn here: blocks of the content (`create:part_*`, one model per
@@ -83,10 +331,12 @@ pub fn register(r: &mut dyn Registrar) {
 pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     match block {
         Block::MechanicalPress | Block::Deployer | Block::BlazeBurner => true,
-        // A crafter's grid moves while it exports or crafts.
+        // A crafter's grid moves while it exports or crafts; a head it shows takes its skin
+        // once the game has fetched it.
         Block::MechanicalCrafter => matches!(
             entity.nbt().get(&super::crafter::CRAFTER_KEY.into()),
             Some(Tag::Compound(c)) if matches!(c.get(&"P".into()), Some(Tag::Int(3 | 5)))
+                || super::grid_stacks::shows_profile(c)
         ),
         Block::MechanicalSaw => matches!(
             entity.nbt().get(&super::saw::SAW_KEY.into()),
@@ -365,6 +615,8 @@ pub fn reset() {
     SPINS.with_borrow_mut(HashMap::clear);
     SAW_APPLIED.with_borrow_mut(HashMap::clear);
     MIXING.with_borrow_mut(HashMap::clear);
+    let gone = CRAFTER_STACKS.with_borrow_mut(std::mem::take);
+    CRAFTER_STACKS_GONE.with_borrow_mut(|g| g.extend(gone.into_values()));
 }
 
 fn presses_from_server(data: &[u8]) {
@@ -399,6 +651,7 @@ fn client_press_step(p: &press::Press, speed: f32, waiting: bool) -> i32 {
 /// `tick` at the speed its block entity shows.
 pub fn tick(host: &mut dyn ClientHost) {
     TICKS.set(TICKS.get() + 1);
+    sweep_crafter_stacks(&*host, |pos| crafter_seen(&*host, pos).is_some());
     super::burner_draw::tick(host);
     mixing_noises(host);
     let running: Vec<([i32; 3], press::Press, bool)> =
@@ -455,6 +708,7 @@ impl BlockEntityPart for MachineDraw {
     }
 
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
+        crafter_data_received(event);
         told_sounds(event);
         super::fx::told(event);
     }
@@ -464,9 +718,10 @@ impl BlockEntityPart for MachineDraw {
         host: crate::platform::HostSide,
         event: &mut crate::platform::OnChunkUnloadedEvent<'_>,
     ) {
-        if let crate::platform::HostSide::Client(_) = host {
+        if let crate::platform::HostSide::Client(host) = host {
             SAW_APPLIED.with_borrow_mut(|m| m.remove(&event.pos));
             MIXING.with_borrow_mut(|m| m.remove(&event.pos));
+            forget_crafter_stacks(&*host, event.pos);
             super::fx::forget(event.pos);
         }
     }
@@ -710,22 +965,17 @@ fn draw_crafter(
     let Some((facing, pointing)) = crafter_seen(host, pos) else {
         return;
     };
-    let (phase, covered, item) = match nbt.get(&super::crafter::CRAFTER_KEY.into()) {
+    let (phase, covered, stacks) = match nbt.get(&super::crafter::CRAFTER_KEY.into()) {
         Some(Tag::Compound(c)) => (
             match c.get(&"P".into()) {
                 Some(Tag::Int(p)) => *p,
                 _ => 0,
             },
             matches!(c.get(&"C".into()), Some(Tag::Byte(1))),
-            match c.get(&"I".into()) {
-                Some(Tag::String(s)) => s.to_string().ok(),
-                _ => None,
-            },
+            Some(crafter_stacks(host, pos, c)),
         ),
         _ => (0, false, None),
     };
-    const IDLE: i32 = 0;
-    const CRAFTING: i32 = 5;
     const INSERTING: i32 = 6;
     let axis = facing.axis();
     // The shaftless cog, its y axis turned onto the facing's.
@@ -772,25 +1022,25 @@ fn draw_crafter(
     } else {
         posed(draw, "part_crafter_arrow");
     }
-    crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
+    if let Some(stacks) = stacks {
+        crafter_items(draw, facing, pointing, phase, &stacks, nbt);
+    }
 }
 
 /// `MechanicalCrafterRenderer.renderItems`: the grid at work, else the item in its slot.
 fn crafter_items(
-    host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
     phase: i32,
-    item: Option<&str>,
+    stacks: &CrafterStacks,
     nbt: &Compound,
 ) {
-    const IDLE: i32 = 0;
     if phase != IDLE {
-        draw_crafter_grid(host, draw, facing, pointing, phase, nbt);
+        draw_crafter_grid(draw, facing, pointing, phase, stacks, nbt);
         return;
     }
-    if let Some(stack) = item.and_then(|i| stacks::stack(host, i, 1)) {
+    if let Some(item) = &stacks.slot {
         let f = facing.offset().map(|v| v as f32 * 0.58 + 0.5);
         draw.push();
         draw.translate(f);
@@ -798,48 +1048,29 @@ fn crafter_items(
         draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing), [0.0; 3]);
         draw.translate([0.0, 0.0, -1.0 / 256.0]);
         draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        item.draw(draw);
         draw.pop();
     }
-}
-
-/// The cells of a crafter's grid its block entity data holds under `key` of `CRAFTER_KEY`.
-fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
-    let Some(Tag::List(list)) = c.get(&key.into()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|t| {
-            let Tag::Compound(e) = t else { return None };
-            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::String(id))) =
-                (e.get(&"x".into()), e.get(&"y".into()), e.get(&"id".into()))
-            else {
-                return None;
-            };
-            Some(((*x, *y), id.to_string().ok()?))
-        })
-        .collect()
 }
 
 /// `MechanicalCrafterRenderer.renderSafe`/`renderItems` past `IDLE`: the grid's items on the
 /// crafter's face, sliding on to the crafter it points at while exporting, and while crafting
 /// gathering, shrinking away and the result spinning up in their place. Its `countDown` runs on
-/// from the server's last word (`shown_count_down`).
+/// from the server's last word (`crafter::Clock`).
 fn draw_crafter_grid(
-    host: &dyn crate::platform::Host,
     draw: &mut dyn BlockEntityDrawContext,
     facing: Dir,
     pointing: &str,
     phase: i32,
+    stacks: &CrafterStacks,
     nbt: &Compound,
 ) {
     const EXPORTING: i32 = 3;
-    const CRAFTING: i32 = 5;
     const INSERTING: i32 = 6;
     let Some(Tag::Compound(c)) = nbt.get(&super::crafter::CRAFTER_KEY.into()) else {
         return;
     };
-    let (count_down, speed) = super::crafter::shown_count_down(c, draw.game_time());
+    let (count_down, speed) = super::crafter::Clock::of(c).shown(draw.game_time());
     let (count_down, speed) = (count_down as f32, speed as f32);
     let partial = draw.partial();
     let pointing_v = create_engine::crafter::Pointing::read(pointing)
@@ -857,11 +1088,11 @@ fn draw_crafter_grid(
     draw.translate(vec);
     draw.scale([0.5; 3]);
     draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing), [0.0; 3]);
-    let mut items = crafter_cells(c, "G");
+    let mut items = &stacks.grid;
     let mut distance = 0.5f32;
     draw.push();
     if phase == CRAFTING {
-        items = crafter_cells(c, "B");
+        items = &stacks.before;
         let progress = ((2000.0 - count_down + speed * partial) / 1000.0).clamp(0.0, 1.0);
         let early = (progress * 2.0).clamp(0.0, 1.0);
         let late = (progress * 2.0 - 1.0).clamp(0.0, 1.0);
@@ -888,18 +1119,15 @@ fn draw_crafter_grid(
     } else {
         0
     };
-    for ((x, y), id) in &items {
+    for ((x, y), item) in items {
         if only_first && (*x != 0 || *y != 0) {
             continue;
         }
-        let Some(stack) = stacks::stack(host, id, 1) else {
-            continue;
-        };
         draw.push();
         draw.translate([*x as f32 * distance, *y as f32 * distance, 0.0]);
         draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
         draw.translate([0.0, 0.0, (x + y * 3 + offset * 9) as f32 / 1024.0]);
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        item.draw(draw);
         draw.pop();
     }
     draw.pop();
@@ -910,16 +1138,13 @@ fn draw_crafter_grid(
         draw.rotate_about([0.0, 0.0, 1.0], early * 2.0 * 360.0, [0.0; 3]);
         draw.scale([early * 1.125; 3]);
         draw.scale([1.0 + (1.0 - late) * 0.125; 3]);
-        for ((x, y), id) in crafter_cells(c, "G") {
-            if x != 0 || y != 0 {
+        for ((x, y), item) in &stacks.grid {
+            if *x != 0 || *y != 0 {
                 continue;
             }
-            let Some(stack) = stacks::stack(host, &id, 1) else {
-                continue;
-            };
             draw.push();
             draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
-            draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+            item.draw(draw);
             draw.pop();
         }
     }
@@ -1333,7 +1558,147 @@ fn play_at(host: &dyn ClientHost, pos: [i32; 3], sounds: Vec<create_engine::soun
 
 #[cfg(test)]
 mod tests {
-    use super::fluid_top;
+    use super::*;
+    use crate::platform::Identifier;
+    use crate::platform::testing::FakeHost;
+
+    const AT: [i32; 3] = [1, 2, 3];
+
+    fn items_host() -> FakeHost {
+        let mut h = FakeHost::new();
+        h.registries
+            .resolve_items(
+                ["minecraft:stick", "minecraft:apple"].map(|i| Identifier::parse(i).unwrap()),
+            )
+            .unwrap();
+        h
+    }
+
+    /// `n` cells of `id` in a row.
+    fn cells(id: &str, n: i32) -> Tag {
+        let cell = |x| {
+            Tag::Compound(Compound::from([
+                ("x".into(), Tag::Int(x)),
+                ("y".into(), Tag::Int(0)),
+                ("id".into(), Tag::String(id.into())),
+            ]))
+        };
+        Tag::List((0..n).map(cell).collect())
+    }
+
+    fn shown(phase: i32, grid: Tag) -> Compound {
+        Compound::from([
+            ("P".into(), Tag::Int(phase)),
+            ("I".into(), Tag::String("minecraft:stick".into())),
+            ("G".into(), grid),
+        ])
+    }
+
+    fn ids(h: &FakeHost, g: &[((i32, i32), CrafterItem)]) -> Vec<String> {
+        g.iter()
+            .map(|(_, i)| stacks::id(h, &i.stack).as_str().to_owned())
+            .collect()
+    }
+
+    fn pass(h: &FakeHost, ticks: u64, stands: bool) {
+        for _ in 0..ticks {
+            TICKS.set(TICKS.get() + 1);
+            sweep_crafter_stacks(h, |_| stands);
+        }
+    }
+
+    fn kept() -> bool {
+        CRAFTER_STACKS.with_borrow(|m| m.contains_key(&AT))
+    }
+
+    /// A crafter's stacks are decoded once, as its data comes. As its phase turns to crafting,
+    /// the grid it held is kept as its grid before (`groupedItemsBeforeCraft`), until it leaves
+    /// crafting.
+    #[test]
+    fn a_crafters_stacks_are_decoded_once_and_its_grid_kept_as_it_crafts() {
+        let h = items_host();
+        // Assembling two sticks, then crafting an apple.
+        let sticks = shown(2, cells("minecraft:stick", 2));
+        crafter_shown(&h, AT, Some(&sticks), None);
+        let first = crafter_stacks(&h, AT, &sticks);
+        assert!(first.slot.as_ref().is_some_and(|i| !i.large));
+        assert_eq!(first.grid.len(), 2);
+        assert!(first.before.is_empty());
+        let again = crafter_stacks(&h, AT, &shown(2, Tag::List(Vec::new())));
+        assert!(std::rc::Rc::ptr_eq(&first, &again));
+        drop((first, again));
+        let crafting = shown(CRAFTING, cells("minecraft:apple", 1));
+        crafter_shown(&h, AT, Some(&crafting), None);
+        let s = crafter_stacks(&h, AT, &crafting);
+        assert_eq!(ids(&h, &s.grid), ["minecraft:apple"]);
+        assert_eq!(ids(&h, &s.before), ["minecraft:stick"; 2]);
+        drop(s);
+        // Told again while crafting (its countdown), it keeps its grid before.
+        crafter_shown(&h, AT, Some(&crafting), None);
+        assert_eq!(crafter_stacks(&h, AT, &crafting).before.len(), 2);
+        crafter_shown(&h, AT, Some(&shown(0, Tag::List(Vec::new()))), None);
+        assert!(crafter_stacks(&h, AT, &crafting).before.is_empty());
+        // A crafter first seen crafting (its chunk came) has no grid before, as in Create.
+        crafter_shown(&h, [9, 9, 9], Some(&crafting), None);
+        assert!(crafter_stacks(&h, [9, 9, 9], &crafting).before.is_empty());
+        reset();
+    }
+
+    /// The grid that comes with the update is the grid before, not the one the crafter was last
+    /// seen with, which lacked what it was handed in between.
+    #[test]
+    fn a_grid_before_that_is_sent_is_the_one_drawn() {
+        let h = items_host();
+        let crafting = shown(CRAFTING, cells("minecraft:stick", 1));
+        crafter_shown(&h, AT, Some(&shown(1, cells("minecraft:stick", 1))), None);
+        crafter_shown(&h, AT, Some(&crafting), Some(&cells("minecraft:apple", 3)));
+        crafter_shown(&h, AT, Some(&crafting), None);
+        let s = crafter_stacks(&h, AT, &crafting);
+        assert_eq!(ids(&h, &s.before), ["minecraft:apple"; 3]);
+        reset();
+    }
+
+    /// A crafter at work keeps its stacks however long it isn't drawn (one that stands still in
+    /// view isn't), so its ingredients are there as it crafts. They go once it is idle or gone
+    /// and not drawn for a while.
+    #[test]
+    fn a_working_crafter_keeps_its_stacks_undrawn_until_it_is_idle_or_gone() {
+        let h = items_host();
+        let long = 2 * CRAFTER_STACKS_KEPT;
+        let accepting = shown(1, cells("minecraft:apple", 2));
+        let crafting = shown(CRAFTING, cells("minecraft:stick", 1));
+        crafter_shown(&h, AT, Some(&accepting), None);
+        pass(&h, long, true);
+        crafter_shown(&h, AT, Some(&crafting), None);
+        pass(&h, long, true);
+        let s = crafter_stacks(&h, AT, &crafting);
+        assert_eq!(ids(&h, &s.before), ["minecraft:apple"; 2]);
+        drop(s);
+        pass(&h, CRAFTER_STACKS_KEPT - 20, false);
+        assert!(kept());
+        pass(&h, 40, false);
+        assert!(!kept(), "broken as it crafted");
+        crafter_shown(&h, AT, Some(&shown(0, Tag::List(Vec::new()))), None);
+        pass(&h, CRAFTER_STACKS_KEPT - 20, true);
+        assert!(kept());
+        pass(&h, 40, true);
+        assert!(!kept(), "idle");
+        reset();
+    }
+
+    /// New resources in mid-craft: the stacks stay, to be prepared again when next drawn.
+    #[test]
+    fn a_crafters_grid_before_outlives_a_resource_reload() {
+        let h = items_host();
+        let crafting = shown(CRAFTING, cells("minecraft:stick", 1));
+        crafter_shown(&h, AT, Some(&crafting), Some(&cells("minecraft:apple", 2)));
+        resources_reloaded();
+        assert!(CRAFTER_STACKS.with_borrow(|m| m[&AT].stale.get()));
+        let s = crafter_stacks(&h, AT, &crafting);
+        assert!(!s.stale.get());
+        assert_eq!(ids(&h, &s.before), ["minecraft:apple"; 2]);
+        reset();
+    }
 
     /// A basin shows no fluid height without fluid, and fills quicker than it holds
     /// (`1 - (1 - level)^2` of its 2000 units, from 2 px up, 12 px tall).

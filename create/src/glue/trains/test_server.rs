@@ -391,6 +391,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// Where block entity data was replaced and sent to clients, in order.
+    pub(in crate::glue) data_sent: Vec<[i32; 3]>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// The blocks that stand with a block entity of their own, as they are written too
     /// ([`Self::with_entity`]).
@@ -548,6 +550,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            data_sent: Vec::new(),
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
@@ -2430,13 +2433,11 @@ impl BlockEntitiesBackendMut for TestServer {
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        let pos = entity.fields().position;
-        let Some(saved) = self.entity_data.get_mut(&pos) else {
-            return Err(crate::platform::BlockEntityError::Stale);
-        };
-        *saved = data.clone();
-        self.load_entity(pos, &data);
-        Ok(true)
+        let replaced = self.block_entity_replace_data_quiet(entity, data);
+        if replaced.is_ok() {
+            self.data_sent.push(entity.fields().position);
+        }
+        replaced
     }
 
     fn block_entity_replace_data_quiet(
@@ -2444,7 +2445,13 @@ impl BlockEntitiesBackendMut for TestServer {
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        self.block_entity_replace_data(entity, data)
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(crate::platform::BlockEntityError::Stale);
+        };
+        *saved = data.clone();
+        self.load_entity(pos, &data);
+        Ok(true)
     }
 }
 
