@@ -17,6 +17,21 @@ fn start(nbt: &Compound) -> Option<i64> {
     }
 }
 
+/// The game time a running cycle started and the fluid the spout holds, for its drips.
+pub(super) fn pouring(nbt: &Compound) -> Option<(i64, create_engine::tank::Fluid)> {
+    let start = start(nbt)?;
+    match nbt.get(&TANK.into()) {
+        Some(Tag::IntArray(v)) => match v.as_slice() {
+            &[fluid, amount, _] if amount > 0 => {
+                let keys = super::fluid_keys(nbt, TANK);
+                Codes::fluid(&keys, fluid).map(|f| (start, f))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether a spout moves this frame (its cycle runs).
 pub(super) fn animated(entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     start(entity.nbt()).is_some()

@@ -9,6 +9,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
+
+Main (`ad5ad301`) spawned no particles for any machine in #860. The rules now live in `create_engine::machine_fx`, ported
+from Create's Java: mixer spill (`renderParticles` at running tick 20), millstone, crushing wheels, saw (while it holds an
+item, and the ten crumbs of a finished cut), press (world, belt and basin), blaze burner smoke and flames and its burst
+when fuel goes in, a flint-lit burner's smoke, crackle and lava embers, or souls from a soul flame (`animateTick`), crafter
+crits and the burst at half time, spout drips and splash, and the belt connector's dust line (green or red, as
+`BeltConnectorHandler`). Clients learn the millstone's and crusher's input from synced keys; presses and spout fills are
+told once over `create:machine_fx` to the players who have the machine's chunk in view (`ChunkRef::visit_watchers`), a
+burner's burst to the player who fuelled it. Data received on a client comes with a read-only host, so a saw cut and a
+crafter hand-over spawn on the next client tick.
+
+First played on a flat room (press, mixer, millstone, crushing wheels, saw, an open kindled burner, a seething burner
+under a basin, spout over a depot, crafter, belt connector held between two shafts), in single player and on a dedicated
+server with a joined survival client, main then branch. Main: no particles on any of them. Branch: all of them, on both.
+
+A review then found faults, fixed and played again in survival, in single player and on a dedicated server with two
+joined clients (the branch with one debug log line added; the first two faults' numbers are from the review's run):
+
+- Burners went on throwing while the game was paused or frozen: 137 flames in 30 s paused. Now nothing in 90 s paused in
+  single player, and no pile on resuming; nothing from any machine, lit burner or vanilla torch under `/tick freeze`.
+- A crafter whose power was cut in the second half of a craft threw 20 crits a second. Now none in 10 s; cut in the
+  first half it goes on throwing them, as Create's does. With power back it finishes the craft from where it stood.
+- A saw stopped midway lost its crumbs for the rest of the cut (found reading, not played before the fix). Now it throws
+  them again once it turns.
+- Crushing wheels that ran out kept their last input in their data (found by a test), which would have gone on throwing
+  crumbs. Now it goes with the input.
+- Press and spout messages went to the whole level. With one player by the machines and one about 1,200 blocks away: 14 and 4
+  in 12 s to the near one, none to the far one; once the far one had come near and walked up, 14 and 4 to both.
+- Flint-lit burners throw embers and soul ones souls, beside their smoke.
+- The belt connector at Particles: Decreased draws its green and red lines.
+
+Cost, from that review: a dedicated server and one joined client, 26 machines placed and 24 at work, main and branch
+alternated three times: client tick work 1.34 ms a game tick on main, 1.71 ms on the branch. No difference seen in the
+uncapped frame time or the server's tick. Other programs were running, so this is rough. Not measured again after the fixes.
+
+Checks: the SDK check, fmt, clippy and all tests (mod, engine, create-data, create-fuzz) pass. The tests for the paused
+burner, the stopped crafter and saw, the crusher's input and who is told of a press, a spout and a burner's fuel were
+each seen to fail with its fix undone.
+
+Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Minimal, the
+basin's own fluid particles and the hose pulley splash (not in #860). An item's crumbs are of the plain item (#1155).
+
 ## Addon API: safe schedules, durable TrainKey and detailed schedule reads (branch `feat/api-safe-schedules`), in game on Dev `814d486`
 
 Schedule instructions and wait conditions that Create's built-in rules do not run (an addon's, a newer version's, or a

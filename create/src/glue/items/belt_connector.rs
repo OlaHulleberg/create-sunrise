@@ -19,6 +19,121 @@ use create_engine::kinetics::Axis;
 
 pub(super) struct Connector;
 
+/// `minecraft:dust`, for the way a held connector would go.
+static DUST: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
+
+pub(super) fn register(r: &mut dyn crate::platform::Registrar) {
+    let _ = DUST.set(r.particle_key("minecraft:dust"));
+}
+
+thread_local! {
+    static RNG: std::cell::RefCell<create_engine::processing::Rng> =
+        std::cell::RefCell::new(create_engine::processing::Rng::new(0xBE17));
+}
+
+/// `BeltConnectorHandler.tick`, each client tick: a belt connector in hand that remembers a
+/// first shaft dusts the way a belt would take to the shaft under the crosshair, green where it
+/// would connect and red where not; with an entity under the crosshair now and then a green
+/// speck round the first shaft. The first hand holding such a connector speaks.
+pub(super) fn client_tick(host: &mut dyn ClientHost) {
+    use create_engine::machine_fx as fx;
+    if host.observed_screen_id().is_some() {
+        return;
+    }
+    let (Some(player), Some(level), Some(&dust)) = (
+        host.local_player(),
+        host.level(host.dimension()),
+        DUST.get(),
+    ) else {
+        return;
+    };
+    let mut random = || RNG.with_borrow_mut(create_engine::processing::Rng::next_float);
+    for hand in [Hand::Main, Hand::Off] {
+        let Some(stack) = held(&*host, player, hand) else {
+            continue;
+        };
+        if super::super::processing::stacks::id(&*host, &stack) != bc::ITEM {
+            continue;
+        }
+        let Some(first) = first_shaft(&stack) else {
+            continue;
+        };
+        let axis = match level.block_property(&*host, first, "axis") {
+            Some("x") => Axis::X,
+            Some("y") => Axis::Y,
+            Some("z") => Axis::Z,
+            _ => continue,
+        };
+        let colour = match host.crosshair_target() {
+            Some(crate::platform::CrosshairTarget::Block { pos, hit, .. }) => {
+                let g = ClientGround {
+                    host: &*host,
+                    level,
+                };
+                let Some((selected, connects)) =
+                    bc::aimed(&g, first, [pos.x, pos.y, pos.z], hit.face)
+                else {
+                    return;
+                };
+                let colour = if connects {
+                    fx::CAN_CONNECT
+                } else {
+                    fx::CANNOT_CONNECT
+                };
+                let o = crate::platform::ParticleOptions::dust(dust, colour, 1.0);
+                for at in fx::belt_aimed(axis, first, selected, &mut random) {
+                    host.add_particle(&o, at, [0.0; 3]);
+                }
+                return;
+            }
+            Some(crate::platform::CrosshairTarget::Entity { .. }) => fx::CAN_CONNECT,
+            _ => return,
+        };
+        if let Some(at) = fx::belt_unaimed(first, &mut random) {
+            let o = crate::platform::ParticleOptions::dust(dust, colour, 1.0);
+            host.add_particle(&o, at, [0.0; 3]);
+        }
+        return;
+    }
+}
+
+/// The world as the belt connector asks it, on a client.
+struct ClientGround<'h> {
+    host: &'h dyn ClientHost,
+    level: crate::platform::LevelRef,
+}
+
+impl bc::Ground for ClientGround<'_> {
+    fn loaded(&self, pos: [i32; 3]) -> bool {
+        self.level.is_loaded(self.host, pos)
+    }
+
+    fn shaft(&self, pos: [i32; 3]) -> Option<Axis> {
+        let state = self.level.block_state(self.host, pos)?;
+        if states::aliased(state).is_some() {
+            return None;
+        }
+        match super::super::client_state(self.host, state)? {
+            (Block::Shaft, info) => info.axis,
+            _ => None,
+        }
+    }
+
+    fn speed(&self, pos: [i32; 3]) -> f32 {
+        self.host
+            .block_entity(self.level, pos)
+            .and_then(|e| e.data(self.host))
+            .map_or(0.0, |d| super::super::kinetics::speeds_of(&d)[0])
+    }
+
+    fn replaceable(&self, pos: [i32; 3]) -> bool {
+        self.level
+            .block_state(self.host, pos)
+            .and_then(|s| self.host.block_states().replaceable(s))
+            .unwrap_or(true)
+    }
+}
+
 #[crate::platform::sunrise_part]
 impl ItemPart for Connector {
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
