@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
+
+Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer
+punched the block it reached, then went on punching that block from wherever the cart had got to; a drill did the same. A
+placard was emptied in passing and the next one was skipped. Now the cart keeps the motion it had and stands while its
+actors stall it, as Create's `MinecartController` does (`setStalledExternally`, `StallData`). Its motion is zeroed and its
+yaw and pitch kept before each of its ticks (`entity_tick_pre`, as `StallData.tick`). When the actors are done it goes on
+at that motion, unless a coupling still holds it. Like Create's: the contraption doesn't turn while stalled, furnace carts
+get no fuel from it, a coupled cart waits for its partner, and stalled carts add no motion in the coupling step
+(`canAddMotion`). The saved motion is kept with the cart's rider over a save, not in a picked-up item.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1156 tests (2 new, 3 extended) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1797 tests (2 new, 1 extended) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The two new glue tests fail with the fix taken out (the actors' stall ignored; a coupled partner's stall ignored).
+
+Played in single player (sp) and on a dedicated server with a joined client (srv), main and the fix, a survival player
+at full health with no effects. Stone, iron ore, obsidian and stone beside the track, a diamond pickaxe in a punching
+deployer. Blocks dug of 4, and items in the contraption's chest afterwards:
+
+| Lane | Main sp | Main srv | Fix sp | Fix srv |
+|---|---|---|---|---|
+| Deployer, powered rails | 2, 2 items (obsidian dug from the far end of the track) | 2, 2 | 4, 4 | 4, 4 |
+| Deployer on a furnace cart | 3, 3 (obsidian skipped) | 3, 3 | 4, 4 | 4, 4 |
+| Deployer cart pushed by a furnace cart | 1, 1 | 1, 1 | 4, 4 | 4, 4 |
+| Drill, powered rails | 3, 3 | 3, 3 | 4, 4 | 4, 4 |
+| Deployer holding a diamond, two floor placards with a diamond each | first emptied in passing, broken 100 s later from afar; second kept its diamond | the same | both emptied in order, each dug out while the cart stood (98 s each), then on | the same |
+| Harvester over 24 ripe wheat | 24 harvested and replanted | 24 | 24 | 24 |
+
+With the fix the cart stood at each block for as long as it took (obsidian 60 s) and then went on. Its motion on the first
+tick after a stall was the motion it had when it stopped, less one tick of rail friction (logged: 1.4947 at the stall, 1.4902 after),
+which is Create's rule; no running Create was compared. Speeds over the second before and after each stop: 0.29 to 0.41 and
+0.29 to 0.39 blocks a tick.
+
+| Check | Main | Fix |
+|---|---|---|
+| A survival player walks into a stalled cart for 3 s, from each end | (not stalled) shoved 18 blocks | it doesn't move, sp and srv |
+| Stalled on a slope going up, and going down | never stalls | slides slowly downhill while it stands (about 0.1 block a second), as Create's hold allows: gravity is added inside the cart's tick |
+| Save and reload while stalled on obsidian (sp: quit and open; srv: server restarted) | not stalled | rolls 0.4 block, stalls on the obsidian again, digs it from the start, goes on and stops for the next stone |
+
+Not done: carts coupled to a contraption cart in game (unit-tested only); a cart stalled on top of an assembler. On a reload the
+port's actors start afresh, while Create saves their progress: a deployer's dig is lost in both (its fake player is not
+saved) and Create would leave that block, while the port digs it again; a drill's dig goes on in Create and restarts here.
+
 ## Crushing wheels: all of a crushed mob's drops, and wheels that look for their controller (branch `fix/crusher-drops`, #1113, #1114), in game on Dev `814d486`
 
 Cause of #1113, logged on main: the controller moves a dying mob out below itself, but the game drops half a block above

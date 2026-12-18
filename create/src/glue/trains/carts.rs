@@ -330,6 +330,9 @@ struct OnCart {
     /// Its actors (drills, saws, harvesters, ploughs, rollers, deployers) and what they work
     /// on (`MovementContext`), made again from its blocks when it loads.
     carried: create_engine::actors::Carried,
+    /// The motion its cart had when its actors stalled it (`setStalledExternally`'s
+    /// `StallData`), while they do.
+    stall: Option<[f64; 3]>,
 }
 
 impl OnCart {
@@ -748,6 +751,9 @@ struct State {
     /// The motion each cart had when its coupling's other cart went missing
     /// (`MinecartController.StallData`), given back when it comes back.
     stalled: HashMap<u128, [f64; 3]>,
+    /// The carts each level holds still (`StallData.tick`), by entity, and how they were turned
+    /// when it began.
+    pinned: HashMap<usize, HashMap<u32, Option<[f32; 2]>>>,
     /// The server is stopping: its levels' carts all leave without being removed
     /// (`server_stopping`).
     closing: bool,
@@ -2041,6 +2047,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         glue,
         held,
         carried,
+        stall: None,
     };
     if !save_rider(lv.host, rider, Arc::new(on.clone())) {
         // The blocks left the world around `pos`, so they return there, whatever the cart's
@@ -2482,6 +2489,13 @@ fn encode_payload(
     }
     // Its contraption controls and the kinds they turned off (its glue is `Glue` above).
     crate::glue::contraptions::actors::extras_to_nbt(&mut c, &on.carried);
+    if let Some(motion) = on.stall {
+        let motion = motion.iter().map(|v| Tag::Double(v.to_bits())).collect();
+        c.insert(
+            "StallData".into(),
+            Tag::Compound(Compound::from([("Motion".into(), Tag::List(motion))])),
+        );
+    }
     c.insert("Placed".into(), Tag::IntArray(vec![i32::from(m.placed)]));
     c.insert("Cart".into(), Tag::IntArray(uuid_ints(on.cart)));
     if let Some(link) = on.link {
@@ -2631,6 +2645,7 @@ fn contraption_of(
         glue,
         held: get(c, "Held").cloned(),
         carried,
+        stall: None,
     })
 }
 
@@ -2641,6 +2656,13 @@ fn decode_payload(
 ) -> Option<OnCart> {
     let mut on = contraption_of(host, tag, state_id)?;
     on.cart = uuid_of(&ints(get(tag, "Cart")))?;
+    if let Some(Tag::Compound(d)) = get(tag, "StallData")
+        && let Some(Tag::List(v)) = get(d, "Motion")
+        && let [x, y, z] = v.as_slice()
+    {
+        let m = [x, y, z].map(|t| double(Some(t)).filter(|v| v.is_finite()).unwrap_or(0.0));
+        on.stall = Some(m);
+    }
     if ["Main", "Connected", "Length"]
         .iter()
         .any(|key| get(tag, key).is_some())
@@ -2791,6 +2813,7 @@ fn packed(host: &dyn Host, item: &str, on: &OnCart, name: Option<Text>) -> Optio
         |item| Some(item.name(host)),
     );
     data.remove(&"Cart".into());
+    data.remove(&"StallData".into());
     let mut stack = item_stack(host, item, 1)?;
     let entry = (mounted::DATA_KEY, Some(Tag::Compound(data)));
     crate::glue::items::set_custom(&mut stack, &[entry]);
@@ -3150,6 +3173,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         visuals = tick_mounted(lv, &carts);
         lend_to_interfaces(lv, &visuals);
         tick_couplings(lv, &carts, &visuals);
+        pin_stalled(lv, &carts, &visuals);
         // Only a resident rider, its paired cart, or an ordinary coupling needs an index entry.
         let held: HashSet<u128> = visuals
             .iter()
@@ -3295,6 +3319,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             mounted::orient(
                 &mut turn,
                 before.m.mode,
+                before.stall.is_some(),
                 nc.velocity,
                 moved,
                 rail.map(|r| r.0),
@@ -3320,6 +3345,7 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
             .filter(|cart| cart.kind == "minecraft:furnace_minecart");
         if turn == before.m.turn
             && before.carried.actors.is_empty()
+            && before.stall.is_none()
             && furnaces.clone().next().is_none()
         {
             live.push(before);
@@ -3327,15 +3353,28 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         }
         let mut on = (*before).clone();
         on.m.turn = turn;
+        tick_cart_actors(lv, nc, &mut on);
+        let given = stall_for_actors(lv, nc, &mut on);
         // The coal burnt is only taken from the saved storage; the fuel it gives is set once
-        // that is saved.
+        // that is saved. A stalled contraption fuels none.
         let mut refuels = Vec::new();
-        for cart in furnaces {
+        let stalled = on.stall.is_some();
+        for cart in furnaces.filter(|_| !stalled) {
+            let released;
+            let cart = match given {
+                Some(velocity) if cart.uuid == uuid => {
+                    released = Cart {
+                        velocity,
+                        ..cart.clone()
+                    };
+                    &released
+                }
+                _ => cart,
+            };
             if let Some(fuel) = fuel_furnace(lv, cart, &mut on) {
                 refuels.push((cart.entity, cart.fuel, fuel));
             }
         }
-        tick_cart_actors(lv, nc, &mut on);
         if *before == on {
             live.push(before);
             continue;
@@ -3351,6 +3390,17 @@ fn tick_mounted(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>) -> Vec<Ar
         live.push(if saved { on } else { before });
     }
     live
+}
+
+/// `setStalledExternally`: the cart stands while its actors stall the contraption `on`, and
+/// goes on at the motion it had after. The motion it was given, if any.
+fn stall_for_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) -> Option<[f64; 3]> {
+    let internal = CARTS.with_borrow(|c| c.stalled.contains_key(&nc.uuid));
+    let given = coupling::set_stalled(&mut on.stall, on.carried.stalled, internal, nc.velocity);
+    if let Some(motion) = given {
+        let _ = nc.entity.set_delta_movement(lv.host, motion);
+    }
+    given
 }
 
 /// Set each furnace cart's fuel (`(cart, fuel before, fuel after)`). False when one refused:
@@ -3419,11 +3469,8 @@ fn fuel_furnace(lv: &mut ServerLevel<'_>, cart: &Cart, on: &mut OnCart) -> Optio
     Some(cart.fuel.saturating_add(3600))
 }
 
-/// `MinecartSim2020.canAddMotion`: a furnace cart only while it has no push (stalling is not
-/// ported).
-fn can_add_motion(nc: &Cart) -> bool {
-    nc.kind != "minecraft:furnace_minecart"
-        || (nc.push[0].abs() < 1.0e-5 && nc.push[2].abs() < 1.0e-5)
+fn can_add_motion(nc: &Cart, stalled: bool) -> bool {
+    coupling::can_add_motion(nc.kind == "minecraft:furnace_minecart", nc.push, stalled)
 }
 
 /// `onEntityDeath` (with `onCartRemoved`'s `queuedUnloads` guard): a cart that left its level
@@ -3500,11 +3547,22 @@ fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
             .level
             .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
     }
-    // `StallData.release` for carts this coupling held still, before any tick would.
+    // `StallData.release` for carts this coupling held still, before any tick would, unless
+    // their contraption's actors hold them too.
+    let external: HashSet<u128> = indexed_riders(lv.dim)
+        .into_iter()
+        .filter(|(u, rider)| {
+            freed.contains(u) && payload(lv.host, *rider).is_some_and(|on| on.stall.is_some())
+        })
+        .map(|(u, _)| u)
+        .collect();
     for uuid in freed {
         let Some(motion) = CARTS.with_borrow_mut(|c| c.stalled.remove(&uuid)) else {
             continue;
         };
+        if external.contains(&uuid) {
+            continue;
+        }
         if let Some(entity) = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid)) {
             let _ = entity.set_delta_movement(lv.host, motion);
         }
@@ -3512,8 +3570,9 @@ fn killed_cart(lv: &mut ServerLevel<'_>, dead: u128, pos: [f64; 3]) {
 }
 
 /// `CouplingPhysics.tick`: each coupling whose carts are both here runs the soft step on their
-/// motion, then the hard step pulls their positions back to the coupling's length; a cart whose
-/// partner isn't loaded holds still (`MinecartController.tick`'s internal stall).
+/// motion, then the hard step pulls their positions back to the coupling's length. A cart waits
+/// (`MinecartController.tick`'s internal stall) while a cart it is coupled to isn't loaded or
+/// its contraption's actors hold it still; a stalled cart adds no motion (`canAddMotion`).
 fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[Arc<OnCart>]) {
     let mut pairs = CARTS.with_borrow(|c| {
         c.couplings
@@ -3524,43 +3583,81 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
     });
     pairs.extend(riders.iter().filter_map(|on| on.link));
     pairs.sort_by_key(|l| (l.main, l.connected));
-    let mut stalled = HashSet::new();
+    let external: HashSet<u128> = riders
+        .iter()
+        .filter(|on| on.stall.is_some())
+        .map(|on| on.cart)
+        .collect();
+    let mut waiting = HashSet::new();
+    for link in &pairs {
+        for (u, other) in [(link.main, link.connected), (link.connected, link.main)] {
+            if carts.contains_key(&u) && (!carts.contains_key(&other) || external.contains(&other))
+            {
+                waiting.insert(u);
+            }
+        }
+    }
+    // The motion each cart has now: its contraption's tick may have changed it.
+    let mut motion: HashMap<u128, [f64; 3]> = carts
+        .iter()
+        .map(|(u, nc)| {
+            (
+                *u,
+                nc.entity.delta_movement(&*lv.host).unwrap_or(nc.velocity),
+            )
+        })
+        .collect();
+    let mut held: Vec<u128> = CARTS.with_borrow(|c| c.stalled.keys().copied().collect());
+    held.extend(waiting.iter().copied());
+    held.sort_unstable();
+    held.dedup();
+    for u in held {
+        let Some(nc) = carts.get(&u) else { continue };
+        let given = CARTS.with_borrow_mut(|c| {
+            let mut kept = c.stalled.get(&u).copied();
+            let given = coupling::set_stalled(
+                &mut kept,
+                waiting.contains(&u),
+                external.contains(&u),
+                motion[&u],
+            );
+            match kept {
+                Some(m) => c.stalled.insert(u, m),
+                None => c.stalled.remove(&u),
+            };
+            given
+        });
+        if let Some(m) = given {
+            let _ = nc.entity.set_delta_movement(lv.host, m);
+            motion.insert(u, m);
+        }
+    }
+    let stalled = |u: u128| waiting.contains(&u) || external.contains(&u);
     for link in pairs {
         let (a, b, length) = (link.main, link.connected, link.length);
         let (Some(ca), Some(cb)) = (carts.get(&a), carts.get(&b)) else {
-            // `internalStall`: the loaded cart stops while the other is missing, and keeps the
-            // motion it had (`StallData`).
-            for u in [a, b] {
-                if let Some(nc) = carts.get(&u) {
-                    CARTS.with_borrow_mut(|c| {
-                        c.stalled.entry(u).or_insert(nc.velocity);
-                    });
-                    let _ = nc.entity.set_delta_movement(lv.host, [0.0; 3]);
-                    stalled.insert(u);
-                }
-            }
             continue;
         };
         let body = |nc: &Cart| {
-            let next = coupling::predict(nc.pos, nc.velocity);
+            let next = coupling::predict(nc.pos, motion[&nc.uuid]);
             Body {
                 pos: nc.pos,
-                motion: nc.velocity,
-                can_add_motion: can_add_motion(nc),
+                motion: motion[&nc.uuid],
+                can_add_motion: can_add_motion(nc, stalled(nc.uuid)),
                 max_speed: cart::RAIL_MAX_SPEED,
                 rail: rail_under(lv, next).map(|r| r.0),
             }
         };
         let bodies = [body(ca), body(cb)];
-        let mut motion = [ca.velocity, cb.velocity];
+        let mut moved = [motion[&a], motion[&b]];
         if let Some(m) = coupling::soft_step(bodies, f64::from(length)) {
             let _ = ca.entity.set_delta_movement(lv.host, m[0]);
             let _ = cb.entity.set_delta_movement(lv.host, m[1]);
-            motion = m;
+            moved = m;
         }
         let hard = |nc: &Cart| coupling::Hard {
             pos: nc.pos,
-            can_add_motion: can_add_motion(nc),
+            can_add_motion: can_add_motion(nc, stalled(nc.uuid)),
             max_speed: cart::RAIL_MAX_SPEED,
             vehicle: rider_of(lv, nc).is_some() || nc.occupied(&*lv.host),
         };
@@ -3568,26 +3665,58 @@ fn tick_couplings(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders:
         let mut moves = CouplingMoves {
             lv: &mut *lv,
             carts: [ca, cb],
-            motion,
+            motion: moved,
         };
         coupling::hard_step(bodies, f64::from(length), &mut moves);
     }
-    // `StallData.release`: a cart a coupling no longer waits for goes on at the motion it had.
-    let resume = CARTS.with_borrow_mut(|c| {
-        let done: Vec<u128> = c
-            .stalled
-            .keys()
-            .copied()
-            .filter(|u| !stalled.contains(u) && carts.contains_key(u))
-            .collect();
-        done.into_iter()
-            .filter_map(|u| c.stalled.remove(&u).map(|m| (u, m)))
-            .collect::<Vec<_>>()
-    });
-    for (uuid, motion) in resume {
-        if let Some(nc) = carts.get(&uuid) {
-            let _ = nc.entity.set_delta_movement(lv.host, motion);
+}
+
+/// The carts of this level a coupling or their contraption's actors hold still, for
+/// [`hold_stalled`] before each of their ticks, turned as they were when it began.
+fn pin_stalled(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[Arc<OnCart>]) {
+    let mut held: Vec<u128> = CARTS.with_borrow(|c| c.stalled.keys().copied().collect());
+    held.extend(
+        riders
+            .iter()
+            .filter(|on| on.stall.is_some())
+            .map(|on| on.cart),
+    );
+    let old = CARTS.with_borrow_mut(|c| c.pinned.remove(&lv.dim).unwrap_or_default());
+    let pins: HashMap<u32, Option<[f32; 2]>> = held
+        .iter()
+        .filter_map(|u| carts.get(u))
+        .map(|nc| {
+            let id = nc.entity.id();
+            let turn = match old.get(&id) {
+                Some(turn) => *turn,
+                None => nc.entity.rotation(&*lv.host),
+            };
+            (id, turn)
+        })
+        .collect();
+    if !pins.is_empty() {
+        CARTS.with_borrow_mut(|c| c.pinned.insert(lv.dim, pins));
+    }
+}
+
+/// `StallData.tick` (`CapabilityMinecartController.entityTick`, before the cart's tick): a cart
+/// held still stands, turned as it was, whatever pushed it since.
+pub(crate) fn hold_stalled(host: &mut dyn ServerHost, dimension: &str, id: u32) {
+    let pin = CARTS.with_borrow(|c| {
+        if c.pinned.is_empty() {
+            return None;
         }
+        c.pinned.get(&level_index(dimension)?)?.get(&id).copied()
+    });
+    let Some(turn) = pin else {
+        return;
+    };
+    let Some(entity) = host.entity(id) else {
+        return;
+    };
+    let _ = entity.set_delta_movement(host, [0.0; 3]);
+    if let Some([yaw, pitch]) = turn {
+        entity.set_rotation(host, yaw, pitch);
     }
 }
 
@@ -4495,6 +4624,7 @@ mod tests {
                         )],
                         ..Default::default()
                     },
+                    stall: None,
                 };
 
                 with_test_world(world, || {
@@ -4646,6 +4776,7 @@ mod tests {
             glue: vec![Glue::span([0, 1, 0], [1, 2, 3])],
             held: Some(Tag::List(Vec::new())),
             carried: Default::default(),
+            stall: Some([0.25, 0.0, -0.5]),
         };
         let body = encode_payload(
             &on,
@@ -4687,6 +4818,7 @@ mod tests {
         );
         assert_eq!(decoded.glue, on.glue);
         assert_eq!(decoded.held, on.held);
+        assert_eq!(decoded.stall, on.stall, "a stalled cart's motion is kept");
         let mut wrong_rider = body.clone();
         wrong_rider.insert("Cart".into(), Tag::IntArray(vec![0, 0, 0, 25]));
         assert!(decode_payload(&host, &wrong_rider, state).is_none());
@@ -4847,6 +4979,7 @@ mod tests {
             couple(&near, &far, 19.0);
             let mut here = HashMap::new();
             here.insert(near.uuid, near.clone());
+            s.velocity = near.velocity;
             // The far cart is not here: the near one waits, its motion kept on the side.
             tick_couplings(&mut s.level(), &here, &[]);
             assert_eq!(
@@ -4854,6 +4987,12 @@ mod tests {
                 Some([0.3, 0.0, 0.0])
             );
             assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.0; 3]));
+            // Pushed since, it stands again before its own tick.
+            pin_stalled(&mut s.level(), &here, &[]);
+            s.motions.clear();
+            hold_stalled(&mut s, "minecraft:overworld", near.entity.id());
+            hold_stalled(&mut s, "minecraft:overworld", far.entity.id());
+            assert_eq!(s.motions, [(near.entity, [0.0; 3])]);
             // The coupling goes: it rolls on at the motion it had.
             CARTS.with_borrow_mut(|c| {
                 c.couplings.killed(far.uuid);
@@ -4862,6 +5001,128 @@ mod tests {
             tick_couplings(&mut s.level(), &here, &[]);
             assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.3, 0.0, 0.0]));
             assert!(CARTS.with_borrow(|c| c.stalled.is_empty()));
+            pin_stalled(&mut s.level(), &here, &[]);
+            s.motions.clear();
+            hold_stalled(&mut s, "minecraft:overworld", near.entity.id());
+            assert!(s.motions.is_empty(), "free again");
+        });
+    }
+
+    #[test]
+    fn a_cart_stands_while_its_drill_digs_and_goes_on_at_the_motion_it_had() {
+        isolated_assembly(
+            "glue::trains::carts::tests::a_cart_stands_while_its_drill_digs_and_goes_on_at_the_motion_it_had",
+            || {
+                let (mut s, world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let first = cart(&s, 0);
+                let at = |x: f64| Cart {
+                    pos: [x, 64.0, 0.5],
+                    velocity: [0.4, 0.0, 0.0],
+                    ..first.clone()
+                };
+                let around = || {
+                    (-3..6)
+                        .flat_map(|x| (63..68).flat_map(move |y| (-3..4).map(move |z| [x, y, z])))
+                };
+                for p in around() {
+                    s.place(p, STONE);
+                }
+                let mut on = OnCart {
+                    cart: at(0.5).uuid,
+                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
+                    link: None,
+                    storage: Vec::new(),
+                    glue: Vec::new(),
+                    held: None,
+                    carried: create_engine::actors::Carried {
+                        actors: vec![create_engine::actors::Actor::new(
+                            [0, 1, 0],
+                            Kind::Drill,
+                            Dir::East,
+                            -1,
+                        )],
+                        ..Default::default()
+                    },
+                    stall: None,
+                };
+                with_test_world(world, || {
+                    let tick = |lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart| {
+                        tick_cart_actors(lv, nc, on);
+                        stall_for_actors(lv, nc, on)
+                    };
+                    let still = Cart {
+                        velocity: [0.0; 3],
+                        ..at(1.5)
+                    };
+                    {
+                        let mut lv = s.level();
+                        assert_eq!(tick(&mut lv, &at(0.5), &mut on), None);
+                        // The drill reaches stone: the cart stands, its motion kept.
+                        assert_eq!(tick(&mut lv, &at(1.5), &mut on), Some([0.0; 3]));
+                        assert_eq!(on.stall, Some([0.4, 0.0, 0.0]));
+                        assert_eq!(tick(&mut lv, &still, &mut on), Some([0.0; 3]));
+                    }
+                    // The stone is gone: it goes on as it went.
+                    for p in around() {
+                        s.place(p, AIR);
+                    }
+                    let mut lv = s.level();
+                    let mut freed = None;
+                    for _ in 0..40 {
+                        freed = tick(&mut lv, &still, &mut on);
+                        if on.stall.is_none() {
+                            break;
+                        }
+                    }
+                    assert_eq!(freed, Some([0.4, 0.0, 0.0]));
+                    assert_eq!(on.stall, None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_coupled_cart_waits_while_its_partners_actors_hold_it() {
+        let positions = [[1.5, 64.0, 0.5], [4.5, 64.0, 0.5]];
+        let (mut s, world) = TestServer::with_carts(&positions, |_| {});
+        let held = cart(&s, 0);
+        let other = cart(&s, 1);
+        with_test_world(world, || {
+            couple(&held, &other, 3.0);
+            let mut here = HashMap::new();
+            here.insert(held.uuid, held.clone());
+            here.insert(other.uuid, other.clone());
+            let rider = |stall| {
+                Arc::new(OnCart {
+                    cart: held.uuid,
+                    m: Mounted::placed_at(Vec::new(), Mode::Rotate, Dir::East, 0.0),
+                    link: None,
+                    storage: Vec::new(),
+                    glue: Vec::new(),
+                    held: None,
+                    carried: Default::default(),
+                    stall,
+                })
+            };
+            s.velocity = [0.3, 0.0, 0.0];
+            tick_couplings(&mut s.level(), &here, &[rider(Some([0.3, 0.0, 0.0]))]);
+            assert_eq!(
+                CARTS.with_borrow(|c| c.stalled.get(&other.uuid).copied()),
+                Some([0.3, 0.0, 0.0])
+            );
+            assert!(s.motions.contains(&(other.entity, [0.0; 3])));
+            // Its partner's actors let go: it goes on.
+            s.motions.clear();
+            tick_couplings(&mut s.level(), &here, &[rider(None)]);
+            assert!(CARTS.with_borrow(|c| c.stalled.is_empty()));
+            assert_eq!(
+                s.motions
+                    .iter()
+                    .find(|(e, _)| *e == other.entity)
+                    .map(|m| m.1),
+                Some([0.3, 0.0, 0.0])
+            );
         });
     }
 
@@ -4980,6 +5241,7 @@ mod tests {
                     glue: Vec::new(),
                     held: None,
                     carried: Default::default(),
+                    stall: None,
                 };
                 with_test_world(world, || {
                     let mut lv = s.level();
@@ -5098,6 +5360,9 @@ mod tests {
             "glue::trains::carts::tests::a_picked_up_cart_is_one_item_holding_what_it_carried",
             || {
                 riding(STONE, |s, nc, rider| {
+                    let mut stalled = (*payload(s, rider).unwrap()).clone();
+                    stalled.stall = Some([0.2, 0.0, 0.0]);
+                    assert!(save_rider(s, rider, Arc::new(stalled)));
                     let on = payload(s, rider).unwrap();
                     let mut got = Vec::new();
                     let taken = take_up(&mut s.level(), &nc, |_, stack| {
@@ -5118,7 +5383,7 @@ mod tests {
                     let [stack] = &got[..] else { panic!("{got:?}") };
                     assert_eq!((stack.item().name(s), stack.count()), (ITEM.into(), 1));
                     let data = item_contraption(stack).unwrap();
-                    for key in ["Cart", "Main", "Connected", "Length"] {
+                    for key in ["Cart", "Main", "Connected", "Length", "StallData"] {
                         assert!(get(&data, key).is_none(), "{key}");
                     }
                     let back =

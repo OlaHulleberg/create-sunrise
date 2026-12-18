@@ -659,6 +659,17 @@ impl Hooks for Create {
         glue::equipment::can_start_swimming(host, event)
     }
 
+    fn entity_tick_pre(
+        &self,
+        host: HostSide,
+        event: &mut crate::platform::EntityTickPreEvent<'_>,
+    ) -> Flow {
+        if let HostSide::Server(host) = host {
+            glue::trains::hold_stalled(host, event.dimension, event.entity);
+        }
+        Flow::Continue
+    }
+
     fn entity_tick_post(
         &self,
         host: HostSide,
