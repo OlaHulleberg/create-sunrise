@@ -334,6 +334,65 @@ Not played: adventure mode, and breaks another mod refuses (a refused write is i
 Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
 `create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
 
+## Addon API: encased piston extension poles (branch `feat/api-encased-poles`), in game on Dev `814d486`
+
+`create::api::blocks::register_encased_pole` registers another mod's encased piston pole
+(`EncasedPistonExtensionPoleBlock`), a sleeve block with six-way `facing` and boolean `empty`.
+An occupied pole aligned with a piston's axis behind it joins the piston's extension line; assembly
+leaves the sleeve in place with `empty=true` and carries the stock pole in the moving structure.
+A returning pole landing on an empty aligned sleeve (`empty=true`) refills it in place (`empty=false`)
+instead of placing a stock pole, and moving structures pass into the empty aligned sleeve without
+colliding. Replacing the sleeve while the pole is away skips refill, and the ordinary landing rules
+apply. Breaking a mechanical piston, its head or an extension pole now follows Create's break rules,
+recognizing registered encased poles as extension poles (empty sleeves included), destroying the
+line's other blocks or retracting the base as Create does; ids outside the addon's namespace are
+refused (`InvalidId`, `ReservedNamespace`), duplicate registrations return `Duplicate`, and blocks
+with another role return `ConflictingRole`. The API does not add manual casing, right-click
+refill/uncasing, models or recipes, which stay with the addon. Docs are in `docs/addon-api.md`.
+
+Checks on this worktree off `origin/main` `545046fd` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1240 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1875 + 1 passed |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `test --locked` | Pass; 76 passed |
+
+Single player, world `PoleSP`, native image `native-814d486-ec46e80a9a38` built with this
+worktree's `create/` and a temporary `poleprobe` mod (not committed) declaring
+`poleprobe:brass_encased_pole[facing=...,empty=...]` and calling `register_encased_pole`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) again=Err(Duplicate { id:
+  "poleprobe:brass_encased_pole" }) invalid=Err(InvalidId { id: "bad" }) reserved=Err(ReservedNamespace
+  { id: "create:piston_extension_pole" })`.
+- **Extending:** a retracted west-facing piston at `(2,131,0)` (`axis_along_first=true`) with a
+  stone in front at `(1,131,0)`, an occupied encased pole behind at `(3,131,0)` (`empty=false,
+  facing=east`) and a creative motor at `(2,130,0)` facing up: after one tick the piston was `moving`,
+  `(3,131,0)` was `empty=true`, and the stone was gone from `(1,131,0)`; after 101 more ticks the
+  piston was `extended`, its head was at `(1,131,0)`, the stone was at `(0,131,0)` and the sleeve
+  was still `empty=true`.
+- **Returning and refilling:** placed a creative motor facing down at `(2,132,0)` over the extended
+  piston and removed the lower motor. After 60 ticks the piston was `retracted`, `(3,131,0)` was
+  `empty=false` again (`poleprobe:brass_encased_pole[empty=false,facing=east]`), and `(0,131,0)`
+  held the stone.
+- **Replacing the sleeve:** a second rig at y=141 extended the same way, leaving `(3,141,0)`
+  `empty=true`; I replaced `(3,141,0)` with air and reversed the motor. After retraction the piston
+  was `retracted` and `(3,141,0)` was a stock `create:piston_extension_pole[facing=west]`, not an
+  encased sleeve. (The TestServer test replaces the empty sleeve with `minecraft:short_grass` as a
+  real replacement block.)
+- **Break rules:** breaking a retracted piston at `(2,131,0)` with the player in creative removed
+  the occupied encased pole behind it at `(3,131,0)`. In a separate rig, breaking an occupied
+  encased pole at `(1,151,0)` between a piston base at `(0,151,0)` (`extended`, facing east), a
+  stock pole at `(2,151,0)` and a head at `(3,151,0)` removed `(2,151,0)` and `(3,151,0)` and left
+  the base at `(0,151,0)` `state=retracted`.
+
+Not tested in game: a dedicated server, gantry collision with an empty sleeve, mid-stroke save/reload,
+or survival break drops (the in-game break checks were creative; the TestServer test runs survival and
+checks the drop flag). Manual casing/refill/wrenching of the sleeve is not part of this API. Only the
+Rust checks above ran; `./run.sh fuzz check` against a running server was not run.
+
 ## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
 
 Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.

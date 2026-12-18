@@ -124,6 +124,7 @@ pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
+pub(crate) mod poles;
 pub(crate) mod recorded;
 pub(crate) mod ropes;
 mod seated_view;
@@ -182,6 +183,7 @@ const SAVED_KEYS: [&str; 7] = [
 
 impl Subsystem for Contraptions {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        poles::clear();
         bearings::register(r);
         lifts::register(r);
         actors::register(r);
@@ -200,6 +202,20 @@ impl Subsystem for Contraptions {
         superglue::forget();
         mounted_menu::forget();
         carried::forget();
+    }
+
+    /// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy`
+    /// and `PistonExtensionPoleBlock.playerWillDestroy`: a broken piston, head or extension pole
+    /// takes the rest of its piston line with it and retracts the base left standing.
+    fn break_block(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::BreakBlockEvent<'_>,
+    ) -> Flow {
+        if !event.cancelled {
+            bearings::broken(host, event.pos);
+        }
+        Flow::Continue
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
@@ -1345,8 +1361,12 @@ pub(super) fn collides_at_start(
     create_engine::piston::start_cells(anchor, dir, blocks)
         .into_iter()
         .any(|(cell, local)| {
+            // An empty encased sleeve aligned with the movement lets the structure enter
+            // (`ContraptionCollider.isCollidingWithWorld` with an empty collider).
+            let sleeve = poles::is_empty_sleeve_at(lv, cell, dir.axis());
             !lv.is_loaded(cell)
-                || (lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
+                || (!sleeve
+                    && lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
                     && !lv.moved_through(cell)
                     && !breaker_at(lv, blocks, anchor, local, cell))
         })
@@ -1406,6 +1426,57 @@ fn take_blocks(
 /// with no drops and no neighbour updates (nothing hanging on them breaks off), then their
 /// neighbours hear of it, and a tank over one reads its boiler's heat again. The cells in
 /// `standing` are not touched and count as refused.
+fn remove_piston_cells(
+    lv: &mut ServerLevel<'_>,
+    cells: &[Cell],
+    air: BlockState,
+    standing: &HashSet<[i32; 3]>,
+    axis: create_engine::kinetics::Axis,
+) -> HashSet<[i32; 3]> {
+    let flags = BlockUpdateFlags::MOVE_BY_PISTON
+        | BlockUpdateFlags::SUPPRESS_DROPS
+        | BlockUpdateFlags::KNOWN_SHAPE
+        | BlockUpdateFlags::CLIENTS;
+    let brittle: Vec<bool> = cells
+        .iter()
+        .map(|&(_, state)| brittle_state(&*lv.host, state))
+        .collect();
+    let sleeve_cells: HashSet<[i32; 3]> = cells
+        .iter()
+        .filter(|(_, state)| poles::is_stock_pole_aligned(*state, axis))
+        .map(|(p, _)| *p)
+        .collect();
+    let refused = remove_cells_with(
+        cells,
+        &brittle,
+        standing,
+        |p| {
+            let replacement = if sleeve_cells.contains(&p) {
+                poles::empty_sleeve_state(lv, p, axis).unwrap_or(air)
+            } else {
+                air
+            };
+            lv.set_state(p, replacement, flags)
+        },
+        |p| crate::create_log!("[create] refused removing block at {p:?} during piston assembly"),
+    );
+    if refused.len() != cells.len() {
+        for &(p, _) in cells {
+            if !refused.contains(&p) {
+                lv.update_signal_neighbors(p);
+            }
+        }
+        let taken: Vec<[i32; 3]> = cells
+            .iter()
+            .map(|&(p, _)| p)
+            .filter(|p| !refused.contains(p))
+            .collect();
+        crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
+        crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
+    }
+    refused
+}
+
 fn remove_cells(
     lv: &mut ServerLevel<'_>,
     cells: &[Cell],

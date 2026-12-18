@@ -421,17 +421,17 @@ pub enum FamilyError {
     /// A block or item id is in a namespace whose blocks Create or the game already decide
     /// (`create:`, `minecraft:`).
     ReservedNamespace { id: String },
-    /// A bracket or rope pulley block is registered already, or one call names one block as both
-    /// a girder and its encased shaft.
+    /// A bracket, encased pole or rope pulley block is registered already, or one call names one
+    /// block as both a girder and its encased shaft.
     Duplicate { id: String },
     /// The block already has another role: it acts as one of Create's blocks
     /// ([`acts_as`]), is a kinetic part of its own or a forwarder
     /// ([`register_part`](super::kinetics::register_part)), a belt processing machine
     /// ([`register_belt_processing`](super::processing::register_belt_processing)), an addon
-    /// redstone link or spout target, or a girder family, bracket or rope pulley family of
-    /// another registration; two roles of one rope pulley registration name the same block; or
-    /// the block entity type is Create's own, a kinetic part's, a redstone link's or a rope
-    /// pulley family's (for a girder), or one a block acting as one of Create's already uses
+    /// redstone link or spout target, or a girder family, bracket, rope pulley family or encased
+    /// pole of another registration; two roles of one rope pulley registration name the same
+    /// block; or the block entity type is Create's own, a kinetic part's, a redstone link's or a
+    /// rope pulley family's (for a girder), or one a block acting as one of Create's already uses
     /// (for a rope pulley).
     ConflictingRole { id: String },
     /// Create's blocks are not in this game.
@@ -448,7 +448,7 @@ impl std::fmt::Display for FamilyError {
             Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
             Self::ConflictingRole { id } => write!(
                 f,
-                "`{id}` already acts as one of Create's blocks, is a kinetic part, a forwarder, a belt processing machine, an addon redstone link or spout target, or a girder family, bracket or rope pulley family, or its block entity type is Create's, a kinetic part's, a redstone link's, a rope pulley family's (for a girder), or one a block acting as one of Create's already uses (for a rope pulley)"
+                "`{id}` already acts as one of Create's blocks, is a kinetic part, a forwarder, a belt processing machine, an addon redstone link or spout target, or a girder family, bracket, rope pulley family or encased pole, or its block entity type is Create's, a kinetic part's, a redstone link's, a rope pulley family's (for a girder), or one a block acting as one of Create's already uses (for a rope pulley)"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
         }
@@ -477,6 +477,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::fluids::spouting::is_registered_id(block)
         || crate::glue::decor::is_registered_bracket(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
+        || crate::glue::contraptions::poles::is_registered(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft
@@ -607,6 +608,42 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
             id: bracket.to_owned(),
         }
     })
+}
+
+/// Registers an addon encased piston extension pole (`mymod:brass_encased_pole`), a sleeve block
+/// with six-way `facing` and boolean `empty` properties (`EncasedPistonExtensionPoleBlock`).
+///
+/// Call on both sides during mod registration (`Hooks::register`), after declaring `block`:
+///
+/// - When `empty=false` and `facing`'s axis matches a mechanical piston behind it, Create treats
+///   the cell as an extension pole during piston assembly and leaves the sleeve behind with
+///   `empty=true` instead of replacing it with air.
+/// - When a moving piston pole returns to a cell holding a registered encased pole with
+///   `empty=true` on the same axis, Create refills the sleeve in place (`empty=false`) rather than
+///   colliding with or overwriting it. Collision checks pass through an empty aligned sleeve.
+/// - Replacing the sleeve with another block while the piston is moving prevents refill without
+///   overwriting the replacement block.
+/// - Breaking a mechanical piston, its head or an extension pole follows Create's break rules and
+///   recognizes registered encased poles as extension poles, empty sleeves included.
+///
+/// Casing the sleeve, refilling it by hand and its drops and model belong to the addon.
+pub fn register_encased_pole(r: &mut dyn Registrar, block: &str) -> Result<(), FamilyError> {
+    owned(block)?;
+    if crate::glue::contraptions::poles::is_registered(block) {
+        return Err(FamilyError::Duplicate {
+            id: block.to_owned(),
+        });
+    }
+    if has_role(block) {
+        return Err(FamilyError::ConflictingRole {
+            id: block.to_owned(),
+        });
+    }
+    crate::glue::contraptions::poles::add(r, block).map_err(
+        |crate::glue::contraptions::poles::PoleTaken| FamilyError::Duplicate {
+            id: block.to_owned(),
+        },
+    )
 }
 
 /// The rope and magnet blocks a rope pulley of another mod hangs instead of Create's

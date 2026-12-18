@@ -597,6 +597,40 @@ register_rope_pulley(
 - **Not included:** custom pulley speed, arbitrary placement callbacks, wrench conversions between pulley types, or
   hose-pulley fluid mechanics.
 
+### Encased piston extension poles (`register_encased_pole`)
+
+In Java an addon's encased piston pole subclasses `PistonExtensionPoleBlock` and implements `EncasedBlock`, as
+Bits n' Bobs does for its sleeve variants. Call this from `Hooks::register` on **both sides**, once per variant,
+after declaring the block:
+
+```rust
+use create::api::blocks::register_encased_pole;
+register_encased_pole(r, "mymod:brass_encased_pole")?;
+```
+
+The block must declare `facing` (the six directions) and boolean `empty`. A variant without them is treated as an
+ordinary block.
+
+- **Extension line:** an occupied, aligned encased pole (`empty=false`, `facing`'s axis matching the piston) behind
+  a mechanical piston counts as an extension pole when Create forms the piston's pole line (range and
+  `maxPistonPoles`). During assembly Create leaves the sleeve at its cell with `empty=true` and carries a stock
+  `create:piston_extension_pole` in the moving structure, so saving and moving work as for Create's own poles.
+- **Returning poles:** when a moving piston pole lands on an empty encased pole on the same axis, Create refills it
+  in place (`empty=false`) instead of placing a stock pole or destroying it. Collision checks pass a moving
+  translating structure into an empty aligned sleeve, so a returning pole does not stop on its own sleeve.
+- **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block
+  replaced it), refill is skipped and the normal landing rules apply, never refilling over the replacement.
+- **Breaking:** Create's piston, piston head and extension pole break rules recognize registered encased poles as
+  extension poles on the piston's axis, empty sleeves included, so breaking one of them destroys or retracts the
+  rest of the line as it does for Create's own poles.
+- **Checked:** ids must be namespaced and outside `create:` and `minecraft:` (`FamilyError::InvalidId`,
+  `ReservedNamespace`); registering a block twice is `Duplicate`; a block that already acts as Create's, is a
+  kinetic part, a forwarder, a belt machine, an addon redstone link or spout target, or a girder family, bracket,
+  rope pulley family or encased pole of another registration is `ConflictingRole`.
+- **Addon's own:** casing a block, refilling an empty sleeve by hand, uncasing/wrenching it and its model, drops
+  and recipes are not done by this API; the addon implements those, as Bits n' Bobs does for its
+  `EncasedPistonExtensionPoleBlock`.
+
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 
 In Java an addon adds its item to `#create:contraption_controlled` so that contraption controls take it as their
