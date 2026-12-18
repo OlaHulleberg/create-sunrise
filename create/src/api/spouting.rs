@@ -79,6 +79,9 @@ pub enum RegisterSpoutingError {
     /// The block acts as one of Create's (`create::api::blocks::acts_as`): an aliased depot or
     /// belt would have two paths driving one spout.
     ActsAsCreate { target: String },
+    /// The block is already registered for another addon role (a rope or magnet of an addon rope
+    /// pulley family, for instance).
+    ConflictingRole { target: String },
 }
 
 impl std::fmt::Display for RegisterSpoutingError {
@@ -91,6 +94,9 @@ impl std::fmt::Display for RegisterSpoutingError {
             ),
             Self::ActsAsCreate { target } => {
                 write!(formatter, "`{target}` acts as one of Create's blocks")
+            }
+            Self::ConflictingRole { target } => {
+                write!(formatter, "`{target}` already has another addon role")
             }
         }
     }
@@ -122,6 +128,11 @@ fn register(id: &str, entity: bool, behaviour: Behaviour) -> Result<(), Register
     }
     if crate::glue::states::is_alias_name(id) {
         return Err(RegisterSpoutingError::ActsAsCreate {
+            target: id.to_owned(),
+        });
+    }
+    if crate::glue::contraptions::ropes::is_rope_part(id) {
+        return Err(RegisterSpoutingError::ConflictingRole {
             target: id.to_owned(),
         });
     }
@@ -186,6 +197,12 @@ mod tests {
                     target: "mymod:alias".into(),
                 },
                 "`mymod:alias` acts as one of Create's blocks",
+            ),
+            (
+                RegisterSpoutingError::ConflictingRole {
+                    target: "mymod:rope".into(),
+                },
+                "`mymod:rope` already has another addon role",
             ),
         ] {
             assert_eq!(error.to_string(), text);
