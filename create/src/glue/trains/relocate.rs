@@ -11,7 +11,6 @@ use super::super::subsystem;
 use super::super::world::with_world;
 use super::railway::{railway_ready, send_trains};
 use crate::glue::clients::PerClient;
-use crate::glue::names::Named as _;
 use crate::platform::{PlayerRef, ServerHost, Text};
 use create_engine::network::Place;
 use std::cell::RefCell;
@@ -60,7 +59,7 @@ pub fn client_tick(host: &mut dyn crate::platform::ClientHost) {
     let wrench = host
         .local_player()
         .and_then(|p| crate::glue::items::held(&*host, p, crate::platform::Hand::Main))
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+        .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
     let track = match host.crosshair_target() {
         Some(crate::platform::CrosshairTarget::Block { pos, state, .. }) if wrench => {
             let is_track = super::super::client_state(&*host, state)
@@ -121,7 +120,7 @@ pub fn preview(lv: &mut ServerLevel<'_>) {
         };
         let host = &*lv.host;
         let wrench = crate::glue::items::held(host, player, crate::platform::Hand::Main)
-            .is_some_and(|s| s.item().name(host) == "create:wrench");
+            .is_some_and(|s| crate::glue::items::is_wrench_stack(host, Some(&s)));
         let entity = player.entity();
         let hovered = HOVERS.with(|h| h.get(player));
         let aimed = wrench
@@ -307,7 +306,7 @@ pub fn track_clicked(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     };
     let host = &mut *lv.host;
     let wrench = crate::glue::items::held(&*host, player, crate::platform::Hand::Main)
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+        .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
     if crate::glue::items::sneaking(&*host, player) || !wrench || pick.dim != lv.dim {
         PICKS.with_borrow_mut(|p| p.remove(&player.uuid()));
         say(

@@ -117,7 +117,7 @@ fn selection_tick(host: &mut dyn ClientHost, player: PlayerRef) {
         .as_ref()
         .map(|s| s.item().name(host))
         .unwrap_or_default();
-    let wrench = id == "create:wrench";
+    let wrench = crate::glue::items::is_wrench_id(&id);
     let ticks = CLIENT.with_borrow_mut(|c| {
         c.ticks += 1;
         c.selection = None;

@@ -13,10 +13,11 @@ use crate::platform::{
     Compound, CreativeModeTabs, CreativeTabReadError, CriterionTest, DimensionKey, EntityRef,
     EntitySpawn, EntityTypeKey, EntityUuid, FluidKey, FluidState, Hand, Hooks, Host, HostSide,
     Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NeighbourUpdate, PlayerRef,
-    PushReaction, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost,
-    ServerTickPhase, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, TagKey,
-    TagMembers, Tags, TransactionContext, TransactionScopeError, TriggerCriterionError,
+    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NbtDataType, NbtUpgradeError,
+    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryEntry,
+    RegistryName, RemovalReason, ServerHost, ServerTickPhase, SpawnBody, StackWriteError,
+    StartRidingRefusal, StateConstraint, Tag, TagKey, TagMembers, Tags, Text, TextFormError,
+    TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -410,6 +411,9 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// Every subsystem is told of a write as it is made, as the game does in a player's action;
+    /// otherwise only `Kinetics` is.
+    pub(in crate::glue) tells_all: bool,
     /// The writes whose neighbours are asked for their shape (`BlockPart::update_shape`) once the
     /// held notices are out: the game asks then of the mod's own writes, not inside them.
     held_shapes: Vec<([i32; 3], BlockState)>,
@@ -560,6 +564,7 @@ impl TestServer {
             keep_entities_of_same_block: false,
             break_effects: Vec::new(),
             held_notices: None,
+            tells_all: false,
             held_shapes: Vec::new(),
             reshaped: 0,
             standing: Vec::new(),
@@ -1092,6 +1097,20 @@ impl TestServer {
             .unwrap_or(InteractionResult::Pass)
     }
 
+    /// A left click of player `uuid`, holding `stack`, on `face` of the block at `pos`
+    /// (`Hooks::left_click_block`): whether the mod took it.
+    pub(in crate::glue) fn left_click(
+        &mut self,
+        uuid: u128,
+        stack: Option<&ItemStack>,
+        (pos, face): ([i32; 3], create_engine::kinetics::Dir),
+    ) -> bool {
+        self.act(uuid, stack);
+        let (state, mut cancelled) = (self.blocks[&pos], false);
+        crate::platform::dispatch_left_click_block(self, pos, face.offset(), state, &mut cancelled);
+        cancelled
+    }
+
     /// Player `uuid` drops all they carry.
     pub(in crate::glue) fn empty(&mut self, uuid: u128) {
         self.fake.players.get_mut(uuid).unwrap().slots.clear();
@@ -1183,6 +1202,9 @@ impl TestServer {
                     new_state,
                 }),
             },
+            None if self.tells_all => {
+                crate::glue::block_changed(self.dim, pos, old, new, flags);
+            }
             None => {
                 use crate::glue::subsystem::Subsystem as _;
                 crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
@@ -1199,6 +1221,9 @@ impl TestServer {
             if let Some((old_state, new_state)) = addon {
                 let view = LevelView(self);
                 crate::glue::addon_parts::removed(
+                    &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
+                crate::glue::contraptions::ropes::changed(
                     &view, self.dim, n.pos, old_state, new_state, n.flags,
                 );
             }
@@ -1297,6 +1322,7 @@ crate::platform::__mod_api_impl_host_areas!(
         block_entities,
         block_states,
         config,
+        datafix,
         item_entities,
         items,
         keys,
@@ -1305,7 +1331,8 @@ crate::platform::__mod_api_impl_host_areas!(
         mod_state,
         players,
         recipes,
-        tags
+        tags,
+        text
     )
 );
 crate::platform::__mod_api_impl_server_host_areas!(
@@ -2172,8 +2199,56 @@ impl ItemsHost for TestServer {
     }
 }
 
+/// Unstyled text alone.
+impl TextHost for TestServer {
+    fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {
+        Ok(match tag {
+            Tag::String(text) => Some(Text::literal(text.to_string_lossy())),
+            _ => None,
+        })
+    }
+
+    fn text_to_nbt(&self, text: &Text) -> Result<Tag, TextFormError> {
+        match &text.content {
+            crate::platform::text::TextContent::Literal(text) => {
+                Ok(Tag::String(text.as_str().into()))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The fixers read a banner's name as the JSON it was, and nothing else.
+impl DatafixHost for TestServer {
+    fn upgrade_nbt(
+        &self,
+        _kind: NbtDataType,
+        _version: i32,
+        mut nbt: Compound,
+    ) -> Result<Compound, NbtUpgradeError> {
+        if let Some(name) = nbt.get_mut(&"CustomName".into())
+            && let Tag::String(json) = &*name
+        {
+            let json = json.to_string_lossy();
+            *name = match json.parse() {
+                Ok(number) => Tag::Int(number),
+                Err(_) => Tag::String(json.trim_matches('"').into()),
+            };
+        }
+        Ok(nbt)
+    }
+}
+
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
+    fn registry_entry(&self, registry: &str, id: &str) -> Option<RegistryEntry> {
+        let entry = RegistryEntry::new(
+            Identifier::parse(registry).ok()?,
+            Identifier::parse(id).ok()?,
+        );
+        let gone = id == "minecraft:hide_additional_tooltip";
+        (!gone && !id.starts_with("made:")).then_some(entry)
+    }
     fn item_keys(&self) -> Vec<ItemKey> {
         self.item_keys.clone()
     }
@@ -2817,6 +2892,7 @@ impl LevelBlocksBackendMut for TestServer {
             if let Some(was) = addon {
                 let view = LevelView(self);
                 crate::glue::addon_parts::removed(&view, self.dim, pos, was, state, flags);
+                crate::glue::contraptions::ropes::changed(&view, self.dim, pos, was, state, flags);
             }
             self.notify(
                 pos,

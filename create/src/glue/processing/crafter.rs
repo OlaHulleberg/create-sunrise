@@ -311,7 +311,7 @@ pub fn use_crafter(
     if held_id.as_deref() == Some("create:mechanical_arm") {
         return false;
     }
-    let wrenched = held_id.as_deref() == Some("create:wrench");
+    let wrenched = crate::glue::items::is_wrench_opt(held_id.as_deref());
     let is_hand = held.is_none();
     let idle = with_world(|w| w.dims[dim].crafters.get(&pos).map(|c| c.phase))
         .flatten()

@@ -2947,7 +2947,7 @@ fn interact_entity(
     }
     let item = event.stack?.item().name(&*host);
     let coupling = item == "create:minecart_coupling";
-    if !coupling && item != "create:wrench" {
+    if !coupling && !crate::glue::items::is_wrench_id(&item) {
         return None;
     }
     let player = host.players().acting_player()?;

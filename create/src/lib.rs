@@ -219,6 +219,7 @@ impl Hooks for Create {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);
@@ -309,6 +310,7 @@ impl Hooks for Create {
         let running = world::running();
         glue::kinetics::show_freeze(&mut lv);
         glue::settle_unheard(&mut lv);
+        glue::contraptions::ropes::break_due(&mut lv);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);
@@ -496,10 +498,33 @@ impl Hooks for Create {
 
     fn render_frame_pre(
         &self,
-        _host: &mut dyn ClientHost,
-        _event: &mut crate::platform::RenderFramePreEvent,
+        host: &mut dyn ClientHost,
+        event: &mut crate::platform::RenderFramePreEvent,
     ) {
         glue::equipment::grip_frame();
+        for s in SUBSYSTEMS {
+            s.render_frame(host, event.world_partial_tick);
+        }
+    }
+
+    fn camera_distance(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut crate::platform::CameraDistanceEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.camera_distance(event);
+        }
+    }
+
+    fn register_client_commands(
+        &self,
+        _host: &mut dyn ClientHost,
+        event: &mut crate::platform::RegisterClientCommandsEvent<'_>,
+    ) {
+        for s in SUBSYSTEMS {
+            s.register_client_commands(event.commands);
+        }
     }
 
     fn render_hand(

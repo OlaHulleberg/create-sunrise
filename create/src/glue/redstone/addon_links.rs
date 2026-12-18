@@ -704,7 +704,7 @@ fn skips_slot_click(host: &dyn Host, click: &BlockClick<'_>, player: Option<Play
     let skips = |stack: &ItemStack| {
         matches!(
             stack.item().id(host),
-            Some("create:wrench" | "create:linked_controller")
+            Some(id) if id == "create:linked_controller" || crate::glue::items::is_wrench_id(id)
         )
     };
     click.stack.is_some_and(skips)

@@ -1357,7 +1357,7 @@ fn kinetic(b: &CreateBlock, sounds: Option<&'static str>) -> Option<Decision> {
                 | "small_bogey"
                 | "lit_blaze_burner"
                 | "mechanical_piston_head"
-        ),
+        ) && dyed(&b.name, "sail").is_none_or(|colour| colour == "white"),
     })
 }
 
@@ -4846,6 +4846,7 @@ mod tests {
             ..block(false)
         };
         assert_eq!(declared(&sail)["properties"]["occludes"], json!(false));
+        assert_eq!(declared(&sail)["item"], false);
 
         // The committed declarations, one for each way Create sets `noOcclusion`: in the chain
         // (the track, a chute), a sail's family, a `BuilderTransformers` method (a bogey, a
