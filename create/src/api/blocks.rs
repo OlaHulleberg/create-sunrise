@@ -418,14 +418,15 @@ pub enum FamilyError {
     /// A block or item id is in a namespace whose blocks Create or the game already decide
     /// (`create:`, `minecraft:`).
     ReservedNamespace { id: String },
-    /// Another registration of the family has this block or item already, or one call names it
-    /// twice.
+    /// A bracket is registered already, or one call names one block as both a girder and its
+    /// encased shaft.
     Duplicate { id: String },
     /// The block already has another role: it acts as one of Create's blocks
     /// ([`acts_as`]), is a kinetic part of its own
-    /// ([`register_part`](super::kinetics::register_part)) or a belt processing machine
-    /// ([`register_belt_processing`](super::processing::register_belt_processing)); or the
-    /// block entity type is Create's own or a kinetic part's.
+    /// ([`register_part`](super::kinetics::register_part)), a belt processing machine
+    /// ([`register_belt_processing`](super::processing::register_belt_processing)), an addon
+    /// redstone link or spout target, or a girder family or bracket of another registration; or
+    /// the block entity type is Create's own, a kinetic part's or a redstone link's.
     ConflictingRole { id: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -441,7 +442,7 @@ impl std::fmt::Display for FamilyError {
             Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
             Self::ConflictingRole { id } => write!(
                 f,
-                "`{id}` already acts as one of Create's blocks, is a kinetic part or a belt processing machine, or has Create's or a kinetic part's block entity type"
+                "`{id}` already acts as one of Create's blocks, is a kinetic part, a belt processing machine, an addon redstone link or spout target, a girder family or bracket, or has Create's, a kinetic part's or a redstone link's block entity type"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
         }
@@ -466,6 +467,9 @@ fn has_role(block: &str) -> bool {
     crate::glue::states::is_alias_name(block)
         || crate::glue::addon_parts::is_registered_id(block)
         || crate::glue::processing::addon::process_fn(block).is_some()
+        || crate::glue::redstone::addon_links::is_registered_id(block)
+        || crate::glue::fluids::spouting::is_registered_id(block)
+        || crate::glue::decor::is_registered_bracket(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft
@@ -477,17 +481,21 @@ fn has_role(block: &str) -> bool {
 /// The girder acts as `create:metal_girder` and the encased shaft as
 /// `create:metal_girder_encased_shaft` ([`acts_as`]'s rules: each must have all of Create's
 /// properties and take each of their values, checked when a world opens; one that fails acts as
-/// nothing and the game's log says why). `shaft` gets the parts Create gives its kinetic block
-/// entity type, so the encased shaft turns and keeps its kinetic state as Create's.
+/// nothing and the game's log says why). If either half fails, the whole family is off in that
+/// world: no shaft goes into or out of it, no placement helper extends it and the wrench pairs
+/// nothing with it. `shaft` gets the parts Create gives its kinetic block entity type, so the
+/// encased shaft turns and keeps its kinetic state as Create's.
 ///
 /// Girders of every family join each other under Create's rules: beams, tops and bottoms, a
 /// bracket or placard beside them, and support lost (`GirderBlock.updateShape`). What makes one
 /// block another stays in the family: Create's shaft used on the girder makes it `encased`, and
 /// the wrench on `encased` gives `plain` back and the shaft to the player; the wrench pairs the
 /// girder's top or bottom only with a girder of its own family beyond; the girder's item (it has
-/// `plain`'s id) placed on the girder extends the line with `plain`, as the addon's own
-/// `GirderPlacementHelper` does. The blocks drop what their own loot tables say. Create's
-/// metal girder item on a shaft still makes Create's encased shaft (`ShaftBlock.useItemOn`).
+/// `plain`'s id) placed on the girder extends the line with `plain`. In Java these family rules
+/// are the addon's own `GirderPlacementHelper` and wrench behaviour (as Bits n' Bobs brings);
+/// Create's own helper and wrench know only `metal_girder` and its encased shaft. The blocks drop
+/// what their own loot tables say. Create's metal girder item on a shaft still makes Create's
+/// encased shaft (`ShaftBlock.useItemOn`).
 ///
 /// ```ignore
 /// let shaft = r
@@ -522,7 +530,10 @@ pub fn register_girder(
     let Some(own) = crate::glue::kinetics::kind() else {
         return Err(FamilyError::NoCreate);
     };
-    if *shaft == own || crate::glue::addon_parts::has_type(shaft) {
+    if *shaft == own
+        || crate::glue::addon_parts::has_type(shaft)
+        || crate::glue::redstone::addon_links::has_type(shaft)
+    {
         return Err(FamilyError::ConflictingRole {
             id: encased.to_owned(),
         });
@@ -573,6 +584,11 @@ pub fn register_girder(
 /// ```
 pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), FamilyError> {
     owned(bracket)?;
+    if crate::glue::decor::is_registered_bracket(bracket) {
+        return Err(FamilyError::Duplicate {
+            id: bracket.to_owned(),
+        });
+    }
     if has_role(bracket) {
         return Err(FamilyError::ConflictingRole {
             id: bracket.to_owned(),

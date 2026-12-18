@@ -47,6 +47,20 @@ pub(crate) fn add_bracket(r: &mut dyn Registrar, id: &str) -> Result<(), Bracket
     Ok(())
 }
 
+/// The index of another mod's bracket id `id` in `others`, adding it unnamed when absent; None
+/// once all `u16` bracket indices are taken (an unknown id never grows the list past them).
+fn other_index(others: &mut Vec<(String, bool)>, id: &str) -> Option<u16> {
+    let i = match others.iter().position(|(o, _)| o == id) {
+        Some(i) => i,
+        None if others.len() > usize::from(u16::MAX) => return None,
+        None => {
+            others.push((id.to_owned(), false));
+            others.len() - 1
+        }
+    };
+    u16::try_from(i).ok()
+}
+
 /// The bracket block `id` is, Create's or another mod's; an id no registration names is kept as
 /// another mod's all the same (a save of a mod that is gone). None for an id past `u16`'s count.
 pub(super) fn bracket_block(id: &str) -> Option<BracketBlock> {
@@ -56,14 +70,7 @@ pub(super) fn bracket_block(id: &str) -> Option<BracketBlock> {
         _ => {}
     }
     let mut others = OTHERS.write().unwrap_or_else(|e| e.into_inner());
-    let i = match others.iter().position(|(o, _)| o == id) {
-        Some(i) => i,
-        None => {
-            others.push((id.to_owned(), false));
-            others.len() - 1
-        }
-    };
-    u16::try_from(i).ok().map(BracketBlock::Other)
+    other_index(&mut others, id).map(BracketBlock::Other)
 }
 
 /// The bracket block of a bracket item `id`: Create's, or a registered one's.
@@ -77,6 +84,11 @@ fn item_bracket(id: &str) -> Option<BracketBlock> {
             u16::try_from(i).ok().map(BracketBlock::Other)
         }
     }
+}
+
+/// Whether a registration names bracket block `id` (Create's or another mod's).
+pub(crate) fn is_registered_bracket(id: &str) -> bool {
+    item_bracket(id).is_some()
 }
 
 /// Whether item `id` is a bracket's (`AllItemTags.INVALID_FOR_TRACK_PAVING`, which Create's
@@ -136,7 +148,7 @@ pub(super) fn check(host: &dyn crate::platform::Host) {
 
 /// Whether a registration names bracket block `id` (Create's or another mod's): one drawn.
 fn drawn(id: &str) -> bool {
-    item_bracket(id).is_some()
+    is_registered_bracket(id)
 }
 
 pub(super) fn register(r: &mut dyn Registrar) {
@@ -189,12 +201,15 @@ struct BracketItem;
 impl ItemPart for BracketItem {
     /// `BracketBlockItem.useOn`: on a shaft, cog or pipe, the bracket for the clicked face (else
     /// the face toward the player) replaces any it had, which goes back to the player; the
-    /// bracket's block is never placed.
+    /// bracket's block is never placed, even for a bracket that is off in this world.
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
             return Some(InteractionResult::Success);
         };
-        let block = item_bracket(&event.stack.item().name(&*host))?;
+        let Some(block) = item_bracket(&event.stack.item().name(&*host)) else {
+            // A disabled bracket item is still a bracket item, never a plain block item.
+            return Some(InteractionResult::Success);
+        };
         use_bracket(
             host,
             (event.player, event.hand),
@@ -538,6 +553,65 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// A disabled addon bracket item is still a bracket item: using it places no block, as
+    /// Create's `BracketBlockItem.useOn` never places its block.
+    #[test]
+    fn a_disabled_bracket_item_places_no_block() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_disabled_bracket_item_places_no_block",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(BRACKET_STATE, 0)],
+                    &["addon:bracket"],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        let _ = r.block_key("addon:bracket");
+                        crate::api::blocks::register_bracket(r, "addon:bracket").unwrap();
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.place(POS, "minecraft:stone");
+                    check(&s);
+                    assert!(!is_bracket_item("addon:bracket"));
+                    let stack = s.stack("addon:bracket", 1);
+                    s.act(PLAYER, Some(&stack));
+                    let face = [0, 1, 0];
+                    let mut result = None;
+                    crate::platform::dispatch_use_on(
+                        HostSide::Server(&mut s),
+                        crate::platform::__private::UseOnCall {
+                            stack: &stack,
+                            pos: POS,
+                            face,
+                            hand: Hand::Main,
+                            hit: crate::platform::BlockHit::new([0.5, 65.0, 0.5], face, false),
+                            player: PLAYER,
+                            player_entity_id: 0,
+                            result: &mut result,
+                        },
+                    );
+                    assert_eq!(result, Some(InteractionResult::Success));
+                    assert_eq!(s.level().block_state(POS), Some(s.state("minecraft:stone")));
+                    assert_eq!(s.carried(PLAYER), [("addon:bracket".to_owned(), 1)]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn other_bracket_indices_stop_at_u16() {
+        let mut others = Vec::new();
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
+        assert_eq!(others.len(), 1);
+        others.extend((1..=usize::from(u16::MAX)).map(|i| (format!("gone:bracket_{i}"), false)));
+        assert_eq!(others.len(), usize::from(u16::MAX) + 1);
+        assert_eq!(other_index(&mut others, "gone:overflow"), None);
+        assert_eq!(others.len(), usize::from(u16::MAX) + 1);
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
     }
 
     /// A registered bracket whose item the game doesn't have is no bracket once the world opens.

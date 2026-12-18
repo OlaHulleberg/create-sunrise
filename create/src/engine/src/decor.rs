@@ -226,9 +226,10 @@ pub fn extends_toward(piece: GirderPiece, side: Dir) -> bool {
 }
 
 /// `GirderPlacementHelper.getItemPredicate` and `getStatePredicate`
-/// (`AllBlocks.METAL_GIRDER::isIn`, `::has`; an addon's helper names its own girder): a girder
-/// item extends a line from a girder of its own family only. `item` is the held item's family,
-/// none for an item that is no girder.
+/// (`AllBlocks.METAL_GIRDER::isIn` for the item; `AllBlocks.METAL_GIRDER::has` or
+/// `AllBlocks.METAL_GIRDER_ENCASED_SHAFT::has` for the clicked state; an addon's own helper names
+/// its own girder): a girder item extends a line from a girder of its own family only. `item` is
+/// the held item's family, none for an item that is no girder.
 pub fn helper_applies(item: Option<GirderFamily>, clicked: GirderFamily) -> bool {
     item == Some(clicked)
 }

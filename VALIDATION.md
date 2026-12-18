@@ -90,9 +90,10 @@ API merged in #1112 keeps its own `BeltCasingError`; the girder and bracket API 
   item on Create's existing bracket hosts only (shafts, cogwheels, large cogwheels, fluid pipes, and blocks acting as
   them). Refusals are checked as described in the draft: malformed ids, `create:`/`minecraft:` ids, a girder and its
   encased shaft naming one block, a bracket registered twice, a block that already acts as Create's, is a kinetic
-  part or a belt processing machine, and a shaft type that is Create's or a kinetic part's. A bracket whose block
+  part, a belt processing machine, an addon redstone link or spout target, or a girder family or bracket of another
+  registration, and a shaft type that is Create's, a kinetic part's or a redstone link's. A bracket whose block
   lacks one of Create's 36 bracket states, or whose item is missing, is disabled when a world opens and the log says
-  why.
+  why. If either half of a girder family fails that check, the whole family is dropped for that world.
 - **Engine (`create/src/engine/src/decor.rs`):** `GirderFamily`, `STOCK_GIRDERS`, `GirderPiece`,
   `Side::with_piece`, `extends_toward`, `helper_applies`, `wrench_pairs` and `unencased` hold the rules both families
   share. `Bracket.wooden: bool` became `Bracket.block: BracketBlock { Metal, Wooden, Other(u16) }`.
@@ -100,17 +101,22 @@ API merged in #1112 keeps its own `BeltCasingError`; the girder and bracket API 
   girder item; a shaft on a girder writes that family's encased shaft, the wrench on the encased shaft writes that
   family's girder and gives the shaft back, the placement helper fires only for the clicked girder's own item and
   places that family's girder, the wrench pairs top or bottom only within a family, and the addon girder item gets
-  the same post-placement step as Create's. A client predicting a shaft click on an aliased girder recognises it.
-  Neighbours are read by role, so stock and addon girders and encased shafts join each other.
-- **Brackets:** addon bracket ids are interned by name. The bracket keeps its exact block when put on (with its own
-  block's place sound), shown to clients (drawn with the addon block's model through `BracketEntity`), saved (`Block`
-  beside `Wooden` in `BracketState`, so old saves read as before), carried on a moving structure (`BracketBlock`
-  beside `Bracket`), taken off by the wrench, given back when another bracket replaces it, and dropped when its host
-  changes. A saved id no registration names keeps its id, is drawn as nothing, and is written back unchanged. A
-  registered bracket item paves no track (`INVALID_FOR_TRACK_PAVING`).
-- **Tests and docs:** 4 engine tests and 9 glue tests added (including registration refusals, missing item/state
-  disabling, and a missing mod's saved bracket keeping its id); `TestServer::level_pop_resource`'s doc comment notes
-  it records drops like spawned items; `docs/addon-api.md` has a "Girder families and brackets" section.
+  the same post-placement step as Create's. The new shaft state is built before `use_one` takes the shaft, so a
+  family dropped at world open takes no shaft, writes nothing and handles the click as a no-op. A client predicting
+  a shaft click on an aliased girder recognises it. Neighbours are read by role, so stock and addon girders and
+  encased shafts join each other.
+- **Brackets:** addon bracket ids are interned by name (at most `u16`'s count; unknown ids past it are not kept).
+  The bracket keeps its exact block when put on (with its own block's place sound), shown to clients (drawn with the
+  addon block's model through `BracketEntity`), saved (`Block` beside `Wooden` in `BracketState`, so old saves read
+  as before), carried on a moving structure (`BracketBlock` beside `Bracket`), taken off by the wrench, given back
+  when another bracket replaces it, and dropped when its host changes. A saved id no registration names keeps its
+  id, is drawn as nothing, and is written back unchanged. A registered bracket item paves no track
+  (`INVALID_FOR_TRACK_PAVING`) and never places its block, even when the world-open check disabled it.
+- **Tests and docs:** 4 engine tests and 13 glue tests added (including registration refusals for addon redstone
+  links, spout targets and brackets, half-failed girder families taking no shaft or wrench write, disabled bracket
+  items placing no block, unknown bracket ids capped at `u16`, missing item/state disabling, and a missing mod's
+  saved bracket keeping its id); `TestServer::level_pop_resource`'s doc comment notes it records drops like spawned
+  items; `docs/addon-api.md` has a "Girder families and brackets" section.
 
 Compared with Create at `b62e837` and the Bits n' Bobs jar (`2.3.5`, read from its compiled classes):
 
@@ -132,13 +138,13 @@ Compared with Create at `b62e837` and the Bits n' Bobs jar (`2.3.5`, read from i
 - Not included: Bits' connected textures and baked model, schematic item requirements for the encased shaft, new
   bracket hosts, and encased piston poles (a separate PR).
 
-Checks on this worktree off `origin/main` `5c173449` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+Checks on this worktree off `origin/main` `f98e746e` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`):
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1166 unit tests + 4 doctests (4 ignored) passed; usual generated-data warnings only |
-| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1807 + 1 passed |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1174 unit tests + 4 doctests (4 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1816 + 1 passed |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
 
@@ -188,9 +194,38 @@ for the missing-mod run) and the first image again when Bits returned, under `to
   network speed (`Speeds: [0, 0]`, `create:source_face: -1`); both brackets drew on the landed blocks
   (`girder-carry-landed.png`).
 
+Dedicated server with a joined client (Dev `814d486`, `sunrise-launcher native-build --server-output` with this
+worktree's `create/` and the same temporary Bits n' Bobs copy; offline server `127.0.0.1:25595`, survival, operator
+`GirderDS`; client native image `native-814d486-777add7b5118`, joined on Xvfb `:78` with a control socket, server
+log `girder-ds-final-server.log`, client output `girder-ds-final-client.log`; the coordinates are outside the
+spawn-protection area, after a first attempt at the world spawn was refused by the server):
+
+- **Client item placement:** `bits_n_bobs:weathered_metal_girder` placed from the client's hotbar at `[50, 101, 50]`
+  became `bits_n_bobs:weathered_metal_girder[axis=y,bottom=true,top=true,waterlogged=false,x=false,z=false]` and
+  the stack went from 4 to 3.
+- **Client-side shaft-click prediction on the aliased girder:** in survival, the joined client right-clicked the
+  weathered girder at `[50, 101, 50]` holding `create:shaft`. The server encased it as
+  `bits_n_bobs:weathered_metal_girder_encased_shaft[axis=z,bottom=true,top=false,waterlogged=false]`, consumed one
+  shaft (2 -> 1), and no stray `create:shaft` block appeared at `[50, 102, 50]`, `[50, 101, 51]` or `[50, 101, 49]`.
+  The wrench on the encased shaft restored
+  `bits_n_bobs:weathered_metal_girder[axis=x,bottom=true,top=false,waterlogged=false,x=true,z=false]` and refunded
+  the shaft (1 -> 2).
+- **Placement helper:** the weathered girder item clicked on the weathered girder placed a weathered girder at
+  `[49, 101, 50]` (stack 3 -> 2) and kept the clicked girder.
+- **Brackets:** `bits_n_bobs:weathered_metal_bracket` placed from the client on `create:shaft` at `[52, 101, 50]` and
+  `create:cogwheel[axis=y]` at `[54, 101, 50]`, consuming one bracket each time. `data get block` showed
+  `Bracket: "bits_n_bobs:weathered_metal_bracket[axis_along_first=true,facing=up,type=shaft]"`
+  (`BracketState` with `Block: "bits_n_bobs:weathered_metal_bracket"`) on the shaft and
+  `Bracket: "bits_n_bobs:weathered_metal_bracket[axis_along_first=false,facing=south,type=cog]"` on the cogwheel;
+  the weathered bracket model drew on the cogwheel (`girder-ds-final-bracket-shaft.png`,
+  `girder-ds-final-bracket-cog.png`). The wrench took the shaft's bracket off and returned the item; it was put back
+  before the restart.
+- **Server restart and client reconnect:** after saving, stopping and restarting the server, the joined client
+  reconnected; both weathered girders, the shaft and the cogwheel with its bracket (same `BracketState` and drawn
+  model) came back (`girder-ds-final-after-restart.png`).
+
 Not done or limited:
 
-- Dedicated server with a second client joining was not tried.
 - `./run.sh fuzz check` was not run; only the Rust checks above ran.
 - Timings for neighbouring girder updates in a large mixed lattice were not measured.
 - Bits' connected textures, baked girder model and schematic item requirements were not ported or checked.

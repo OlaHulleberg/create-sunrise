@@ -452,6 +452,7 @@ impl Subsystem for Decor {
     }
 
     fn world_opened(&self, host: &mut dyn ServerHost) {
+        girders::check();
         brackets::check(&*host);
     }
 
@@ -640,7 +641,7 @@ impl Subsystem for Decor {
     }
 }
 
-pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item};
+pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
 pub(crate) use girders::add_family as add_girder_family;
 
 /// `ItemHatchBlockEntity.filtering`: the filter of the hatch at `pos`, if one.

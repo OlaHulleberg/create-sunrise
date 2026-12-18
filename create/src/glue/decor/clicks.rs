@@ -195,10 +195,14 @@ pub(crate) fn use_item(
                 return None;
             }
             let clicked = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+            let Some(next) = girders::encased_state(&lv, state, clicked) else {
+                // A girder of a family that is off handles the shaft as a no-op, taking none.
+                return Some(InteractionResult::Success);
+            };
             if !use_one(&mut *lv.host, player, click.hand) {
                 return None;
             }
-            girders::encase(&mut lv, click.pos, state, clicked);
+            girders::encase(&mut lv, click.pos, next);
             Some(InteractionResult::Success)
         }
         _ => None,

@@ -513,16 +513,20 @@ register_bracket(r, "mymod:weathered_bracket")?;
 
 - **Girders:** your girder acts as `create:metal_girder` and your encased shaft as `create:metal_girder_encased_shaft`
   ([`acts_as`](#usage-acts_as)'s rules: Create's properties, checked when a world opens, a block that fails acting as
-  nothing). `shaft` gets Create's kinetic parts, so the encased shaft turns and keeps its kinetic state.
+  nothing). If either half fails, the whole family is off in that world: no shaft goes into or out of it, no helper
+  extends it and the wrench pairs nothing with it. `shaft` gets Create's kinetic parts, so the encased shaft turns and
+  keeps its kinetic state.
 - **Joining:** girders and encased shafts of every family join each other under Create's rules (`instanceof
   GirderBlock`): beams, tops and bottoms, brackets, placards and lanterns beside them, and support lost
   (`GirderBlock.updateShape`).
 - **Staying in the family:** Create's shaft on your girder makes it your encased shaft, and the wrench gives your
   girder back and the shaft to the player. The wrench pairs a girder's top or bottom only with a girder of the same
   family beyond (`AllBlocks.METAL_GIRDER.has`). Your girder item (the girder's id) placed on your girder extends the
-  line with your girder (your `GirderPlacementHelper`), never Create's, and Create's item never extends yours. Create's
-  metal girder item on a shaft still makes Create's encased shaft (`ShaftBlock.useItemOn`). Drops are your loot
-  tables'.
+  line with your girder (your `GirderPlacementHelper`), never Create's, and Create's item never extends yours. This
+  assumes the addon brings its own placement helper and wrench behaviour in Java, as Bits n' Bobs does; Create's
+  `GirderBlock`, `GirderPlacementHelper` and `GirderWrenchBehavior` only know Create's `metal_girder` and its encased
+  shaft. Create's metal girder item on a shaft still makes Create's encased shaft (`ShaftBlock.useItemOn`). Drops are
+  your loot tables'.
 - **Brackets:** your bracket item goes on what Create's go on (shafts, cogwheels, large cogwheels, fluid pipes, and
   blocks acting as them), never anything else, with your block's place sound. The bracket keeps your block's id while
   it is on: saved (`Block` beside Create's fields, so older saves read as before), carried on a moving structure, drawn
@@ -530,8 +534,9 @@ register_bracket(r, "mymod:weathered_bracket")?;
   back when another replaces it and dropped when its block goes, each time as your item. Your item paves no track.
 - **Checked:** ids must be namespaced and outside `create:` and `minecraft:` (`FamilyError::InvalidId`,
   `ReservedNamespace`); a girder and encased shaft that are one block, or a bracket registered twice, are refused
-  (`Duplicate`); a block that already acts as Create's, is a kinetic part or a belt machine, or a `shaft` type that is
-  Create's or a kinetic part's, is refused (`ConflictingRole`). When a world opens, a bracket whose block lacks one of
+  (`Duplicate`); a block that already acts as Create's, is a kinetic part, a belt machine, an addon redstone link or
+  spout target, or a girder family or bracket of another registration, or a `shaft` type that is Create's, a kinetic
+  part's or a redstone link's, is refused (`ConflictingRole`). When a world opens, a bracket whose block lacks one of
   Create's bracket states or whose item the game hasn't is no bracket, and the game's log says why.
 - **Missing:** a bracket saved by a mod that is gone keeps its id, is drawn as nothing and paves nothing, and is your
   bracket again once you register it.
