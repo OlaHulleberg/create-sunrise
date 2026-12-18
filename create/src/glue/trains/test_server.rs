@@ -2175,7 +2175,6 @@ impl ItemsHost for TestServer {
     }
 }
 
-/// The blocks of the states the test server has, by name.
 /// Unstyled text alone.
 impl TextHost for TestServer {
     fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {
@@ -2216,6 +2215,7 @@ impl DatafixHost for TestServer {
     }
 }
 
+/// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
     fn registry_entry(&self, registry: &str, id: &str) -> Option<RegistryEntry> {
         let entry = RegistryEntry::new(
