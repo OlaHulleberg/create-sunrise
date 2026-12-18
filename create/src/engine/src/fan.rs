@@ -4,7 +4,7 @@
 //! items lying in it on depots and belts processed after a while.
 
 use crate::kinetics::{Dir, convert_to_direction};
-use crate::processing::{Book, Recipe, Rng, roll};
+use crate::processing::{Book, Recipe, Rng, can_be_automated, roll};
 
 /// `FanProcessingType`s, in `FanProcessingTypeRegistry`'s order (highest priority first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -387,7 +387,7 @@ pub struct Books<'a> {
 /// is `_manual_only`.
 fn automated<'a>(book: &'a Book, item: &str) -> Option<&'a Recipe> {
     let r = book.get(book.find_single(item)?);
-    (!r.id.ends_with("_manual_only")).then_some(r)
+    can_be_automated(&r.id).then_some(r)
 }
 
 /// `canProcess`. A blasting current takes any item that doesn't resist fire: without a recipe it

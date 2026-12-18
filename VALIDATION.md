@@ -36,6 +36,104 @@ Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles
 Minimal, the basin's own fluid particles and the hose pulley splash (not in #860). One-shots go to every player in the
 level, not only those tracking the machine.
 
+## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
+
+Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer
+punched the block it reached, then went on punching that block from wherever the cart had got to; a drill did the same. A
+placard was emptied in passing and the next one was skipped. Now the cart keeps the motion it had and stands while its
+actors stall it, as Create's `MinecartController` does (`setStalledExternally`, `StallData`). Its motion is zeroed and its
+yaw and pitch kept once before its level's entities tick (`level_tick_pre`, as `StallData.tick`), and its own move is
+refused while it is held and its level ticks (`entity_move`). Create holds the cart right before its own tick (`EntityTickEvent.Pre`); here a
+cart that ticks earlier, a mob or a player's movement report can push it after the level's hold and before its tick
+(logged: a furnace cart behind it set its motion to 2.54 in its own tick; a player's movement report, applied after
+`level_tick_pre`, moved it 0.0375 a tick), so its move is refused instead. When the actors are done it goes on
+at that motion, unless a coupling still holds it. Like Create's: the contraption doesn't turn while stalled, furnace carts
+get no fuel from it, a coupled cart waits for its partner, and stalled carts add no motion in the coupling step
+(`canAddMotion`). The saved motion is kept with the cart's rider over a save, not in a picked-up item.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1160 tests (3 new, 3 extended) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1805 tests (2 new, 1 extended) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The two new glue tests fail with the fix taken out (the actors' stall ignored; a coupled partner's stall ignored). The
+third, a level whose carts are all gone holds none still, fails when a level that goes idle keeps its held carts.
+
+Cost: the hold adds no hook to main's; `entity_move` and `level_tick_pre` were already heard. An earlier shape of this
+branch held each cart from `entity_tick_pre`, which costs a dispatch for every entity tick. Dedicated server, a forceloaded
+area with 1,997 full stacks of diamonds and 300 cows (2,365 entities), one spectator parked far away, release builds,
+the world restored before each run, five runs each in mixed order, the server thread's CPU time per tick over 60 s
+(`schedstat`; the machine was shared, so wall time per tick varied by 3 ms between runs of one build):
+
+| Build | Median ms a tick | Runs |
+|---|---|---|
+| main (`5c173449`) | 29.00 | 29.65, 28.91, 29.84, 29.00, 27.87 |
+| this branch | 28.59 | 28.59, 31.27, 28.19, 27.94, 29.94 |
+| the `entity_tick_pre` shape (`a57fc4ab`) | 31.14 | 33.52, 31.14, 29.39, 31.25, 29.66 |
+
+Played in single player (sp) and on a dedicated server with a joined client (srv), main and the fix, a survival player
+at full health with no effects. Stone, iron ore, obsidian and stone beside the track, a diamond pickaxe in a punching
+deployer. Blocks dug of 4, and items in the contraption's chest afterwards:
+
+| Lane | Main sp | Main srv | Fix sp | Fix srv |
+|---|---|---|---|---|
+| Deployer, powered rails | 2, 2 items (obsidian dug from the far end of the track) | 2, 2 | 4, 4 | 4, 4 |
+| Deployer on a furnace cart | 3, 3 (obsidian skipped) | 3, 3 | 4, 4 | 4, 4 |
+| Deployer cart pushed by a furnace cart | 1, 1 | 1, 1 | 4, 4 | 4, 4 |
+| Drill, powered rails | 3, 3 | 3, 3 | 4, 4 | 4, 4 |
+| Deployer holding a diamond, two floor placards with a diamond each | first emptied in passing, broken 100 s later from afar; second kept its diamond | the same | both emptied in order, each dug out while the cart stood (98 s each), then on | the same |
+| Harvester over 24 ripe wheat | 24 harvested and replanted | 24 | 24 | 24 |
+
+With the fix the cart stood at each block for as long as it took (obsidian 60 s) and then went on. Its motion on the first
+tick after a stall was the motion it had when it stopped, less one tick of rail friction (logged: 1.4947 at the stall, 1.4902 after),
+which is Create's rule; no running Create was compared. Speeds over the second before and after each stop: 0.29 to 0.41 and
+0.29 to 0.39 blocks a tick.
+
+| Check | Main | Fix |
+|---|---|---|
+| A survival player walks into a stalled cart for 3 s, from each end | (not stalled) shoved 18 blocks | it doesn't move, sp and srv (with the hold in `level_tick_pre` only, sp: shoved 1 block each way) |
+| Four cows put against a stalled cart, 10 s | - | it doesn't move, sp and srv (`level_tick_pre` only: 0.11 block) |
+| Deployer cart pushed by a furnace cart, after these changes | - | 4 of 4, obsidian held 60 s, sp and srv (`level_tick_pre` only: 2 of 4, pushed past the obsidian) |
+| Stalled on a slope going up, and going down | never stalls | stands where it is, sp and srv. Create's hold zeroes the motion only before the cart's tick, so gravity moves it inside the tick: the `entity_tick_pre` shape slid downhill at about 0.12 block a second; refusing the move keeps it still |
+| Save and reload while stalled on obsidian (sp: quit and open; srv: server restarted) | not stalled | rolls 0.4 block, stalls on the obsidian again, digs it from the start, goes on and stops for the next stone |
+
+Replayed after these changes, sp and srv: deployer, deployer on a furnace cart and drill through stone, iron ore, obsidian
+and stone (4 of 4 each), the harvester (24 of 24),
+the placards (each emptied and dug out while the cart stood, about 98 s each), the push, the slopes, save and reload,
+breaking a held cart (it dies, one minecart item; a new cart on the same track rolls on), and a riding player's minecart
+on powered rails (8.0 blocks a second, as main).
+
+Not done: carts coupled to a contraption cart in game (unit-tested only); a cart stalled on top of an assembler. On a reload the
+port's actors start afresh, while Create saves their progress: a deployer's dig is lost in both (its fake player is not
+saved) and Create would leave that block, while the port digs it again; a drill's dig goes on in Create and restarts here.
+
+## Mechanical crafters skip recipes for hands only (branch `fix/crafter-manual-only`, #1128), in game on Dev `814d486`
+
+A crafting recipe the grid matches is used only if `RecipeGridHandler.isRecipeAllowed` lets it: not one whose id ends in
+`_manual_only`, and not a firework rocket of more ingredients than `maxFireworkIngredientsInCrafter` (its default, 9; the
+port reads no server config). A refused match leaves the grid to mechanical crafting, as in Java. Create ships no crafting
+recipe ending in `_manual_only` at the pin, so a datapack added `rv:diamond_manual_only` (dirt and cobblestone) and
+`rv:emerald` (dirt and gravel). Played in single player and on a dedicated server with a joined survival client, main
+`f98e746e` beside this branch, with a DEBUG log of each match (removed afterwards); the server matched single player
+line for line on both builds. No panics.
+
+| Grid (crafters into a chest) | Main | This branch |
+|---|---|---|
+| Dirt over cobblestone (`rv:diamond_manual_only`) | A diamond | Thrown out, nothing made |
+| Dirt over gravel (`rv:emerald`) | An emerald | An emerald |
+| Paper, gunpowder, star (3) | 3 rockets | 3 rockets |
+| Paper, 3 gunpowder, 5 stars in 3x3 (9) | 3 rockets | 3 rockets |
+| Paper, 3 gunpowder, 6 stars in 2x5 (10) | Thrown out | Thrown out |
+
+The rocket limit can't be passed in game at the default: the port asks for a crafting recipe only when the grid fits in
+3x3, so at most 9 cells, and the 10-cell grid is thrown out before the limit is read. The engine test covers the limit.
+Unit tests: the engine's `crafting_allowed`, and two crafter tests (a hand-only match thrown out, a normal one crafted; a
+hand-only match left to mechanical crafting), which fail with the check taken out. `bash check.sh WORKTREE data`: SDK
+check, fmt, clippy (mod and engine), 1163 mod tests, 1813 engine tests, create-data's 76 and the fuzzer's 173 pass.
+
 ## Printed tracks keep their curves (branch `fix/printed-curves`, #1132), in game on Dev `814d486`
 
 A debug log on main (`5c173449`) showed every printed track's data empty: tracks weren't `partly_safe`, so a print

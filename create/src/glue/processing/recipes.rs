@@ -6,8 +6,8 @@
 use crate::glue::server::ServerLevel;
 use crate::platform::prelude::RecipesHost;
 use crate::platform::serde_json::Value;
-use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeRule, ReloadContext};
-use create_engine::processing::{Book, Output, Recipe, Slot};
+use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeMatch, RecipeRule, ReloadContext};
+use create_engine::processing::{Book, Output, Recipe, Slot, can_be_automated};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -52,6 +52,9 @@ pub struct Recipes {
     pub mechanical_crafting: Vec<MechanicalRecipe>,
     /// `create:sandpaper_polishing` (sand paper in a player's hands).
     pub polishing: Book,
+    /// The ids of the crafting recipes `FireworkRocketRecipe` reads
+    /// (`minecraft:crafting_special_firework_rocket`).
+    pub firework_rockets: Vec<String>,
 }
 
 impl Recipes {
@@ -246,6 +249,7 @@ pub fn install_empty() {
         sequenced: Vec::new(),
         mechanical_crafting: Vec::new(),
         polishing: book(),
+        firework_rockets: Vec::new(),
     });
 }
 
@@ -471,6 +475,10 @@ pub fn publish(host: &dyn ReloadContext) {
         sequenced: read_sequenced(host),
         mechanical_crafting: read_mechanical_crafting(host),
         polishing: read_book(host, "create:sandpaper_polishing"),
+        firework_rockets: crafting_of(host, "minecraft:crafting_special_firework_rocket")
+            .into_iter()
+            .map(|r| r.id)
+            .collect(),
     };
     replace(next);
 }
@@ -706,7 +714,7 @@ fn read_stonecutting(host: &dyn ReloadContext) -> Vec<Recipe> {
 fn read_shapeless_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
     let mut found = Vec::new();
     for r in crafting_of(host, "minecraft:crafting_shapeless").iter() {
-        if r.ingredients.len() < 2 || r.id.ends_with("_manual_only") {
+        if r.ingredients.len() < 2 || !can_be_automated(&r.id) {
             continue;
         }
         let ingredients: Vec<Vec<String>> = r.ingredients.iter().map(|i| i.order.clone()).collect();
@@ -845,7 +853,7 @@ fn parse_basin_recipe(
 fn read_application(host: &dyn ReloadContext, kind: &str, manual: bool) -> Vec<deployer::Recipe> {
     host.recipes_of_type(kind)
         .iter()
-        .filter(|r| manual || !r.id.ends_with("_manual_only"))
+        .filter(|r| manual || can_be_automated(&r.id))
         .filter_map(|r| {
             let json = &*r.json;
             let mut ingredients = json["ingredients"]
@@ -1101,14 +1109,22 @@ pub fn craft_stacks(
     slots: Vec<Option<ItemStack>>,
     size: usize,
 ) -> Option<ItemStack> {
+    Some(craft_match(lv, slots, size)?.output)
+}
+
+/// [`craft_stacks`] with the recipe that matched.
+pub fn craft_match(
+    lv: &ServerLevel<'_>,
+    slots: Vec<Option<ItemStack>>,
+    size: usize,
+) -> Option<RecipeMatch> {
     let input = RecipeInput::Crafting {
         width: size as u32,
         height: size as u32,
         slots,
     };
     let kind = Identifier::parse("minecraft:crafting").ok()?;
-    let made = lv.level.recipe_for(&*lv.host, &kind, &input).ok()??;
-    Some(made.output)
+    lv.level.recipe_for(&*lv.host, &kind, &input).ok()?
 }
 
 #[cfg(test)]
@@ -1318,6 +1334,7 @@ mod tests {
                     sequenced: Vec::new(),
                     mechanical_crafting: Vec::new(),
                     polishing: Book::default(),
+                    firework_rockets: Vec::new(),
                 });
                 let book = |kind| with_basin_book(kind, <[basin::Recipe]>::to_vec);
                 assert_eq!(
