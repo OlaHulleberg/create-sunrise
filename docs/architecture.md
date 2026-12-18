@@ -56,6 +56,8 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
 1. **Registration.** `lib.rs` registers states, the `CreateBlock` part on every block, the network channels, then
    each subsystem's parts, block entity types and commands.
 2. **Changes.** Each subsystem hears block changes (`block_changed`), the kinetic world first.
+   It may not write inside one: what breaks with a rope or its pulley (`contraptions/ropes.rs`) goes as the level's
+   turn begins, before the subsystems run.
 3. **Level tick.** `SUBSYSTEMS` run in order: inputs (redstone, cranks), machines, fluids, trains, logistics, then
    the kinetic solve, then what reads its result (gauges, comparators). Within logistics,
    depots, belt controllers, tanks, valves, spouts, item drains and pumps share the level registration order:

@@ -1222,6 +1222,9 @@ impl TestServer {
                 crate::glue::addon_parts::removed(
                     &view, self.dim, n.pos, old_state, new_state, n.flags,
                 );
+                crate::glue::contraptions::ropes::changed(
+                    &view, self.dim, n.pos, old_state, new_state, n.flags,
+                );
             }
             if n.old != n.new {
                 crate::glue::block_changed(self.dim, n.pos, n.old, n.new, n.flags);
@@ -2838,6 +2841,7 @@ impl LevelBlocksBackendMut for TestServer {
             if let Some(was) = addon {
                 let view = LevelView(self);
                 crate::glue::addon_parts::removed(&view, self.dim, pos, was, state, flags);
+                crate::glue::contraptions::ropes::changed(&view, self.dim, pos, was, state, flags);
             }
             self.notify(
                 pos,
