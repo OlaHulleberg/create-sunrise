@@ -3,6 +3,7 @@
 use crate::glue::items::filters;
 use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
+use crate::glue::trains::saved::{curves_of, curves_to_nbt};
 use crate::glue::{block_in_tag, copycat, display::clipboard, entity_data, kinetics, sequencer};
 use crate::platform::{BlockKey, BlockState, Compound, Host, Identifier, ItemStack, Tag, Text};
 use create_engine::Block;
@@ -84,10 +85,10 @@ pub(super) fn prepare_block(
     })
 }
 
-/// Blocks not tagged whose settings print all the same (`SmartBlockEntity.writeSafe`): what else
-/// their data holds [`keep_printed`] takes out.
+/// Blocks not tagged whose settings print all the same (`SmartBlockEntity.writeSafe`, a track's
+/// curves too): what else their data holds [`keep_printed`] takes out.
 pub(super) fn partly_safe(block: BlockKey) -> bool {
-    [Block::MechanicalRoller, Block::TrackObserver]
+    [Block::MechanicalRoller, Block::TrackObserver, Block::Track]
         .into_iter()
         .any(|b| crate::glue::states::key(b) == block)
 }
@@ -99,6 +100,7 @@ const COPYCAT: &str = "CopycatItem";
 const COPYCAT_MATERIAL: &str = "CopycatMaterial";
 const CREATIVE_TANK: &str = "CreativeTank";
 const FILTER: &str = "Filter";
+const CONNECTIONS: &str = "Connections";
 
 /// The fields a print gives `block`, besides its [`OWNER`]: what Create's `read` takes from a
 /// block entity saved elsewhere. A file may hold any key, so nothing else of Create's is read: no
@@ -121,6 +123,7 @@ fn printed_keys(block: Block) -> &'static [&'static str] {
         }
         Block::MechanicalRoller => &[FILTER, "ScrollValue"],
         Block::TrackObserver => &[FILTER],
+        Block::Track => &[CONNECTIONS],
         Block::RedstoneLink => &["FrequencyFirst", "FrequencyLast"],
         Block::AnalogLever => &["State", "ChangeTimer"],
         Block::PulseRepeater | Block::PulseExtender | Block::PulseTimer => {
@@ -176,6 +179,9 @@ pub(super) fn adopt(
     data: &mut Nbt,
 ) {
     create_engine::schematic_java::adopt(block, data);
+    if block == Block::Track {
+        return turn_curves(pos, (mirror, rotation), data);
+    }
     if !matches!(block, Block::CopycatPanel | Block::CopycatStep) {
         return;
     }
@@ -204,6 +210,23 @@ pub(super) fn adopt(
         c.insert(COPYCAT.into(), item);
         c.insert(COPYCAT_MATERIAL.into(), material);
     }
+}
+
+/// `TrackBlockEntity.transform` as a print loads: the curves a track printed at `pos` draws,
+/// there and turned with the template.
+fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut Nbt) {
+    let Nbt::Compound(c) = data else { return };
+    let Some(list) = c.get(CONNECTIONS) else {
+        return;
+    };
+    let curves: Vec<_> = curves_of(Some(&super::body::to_game(list)))
+        .into_iter()
+        .map(|s| s.read_at(pos).transformed(mirror, rotation))
+        .collect();
+    c.insert(
+        CONNECTIONS.into(),
+        super::body::to_engine(&curves_to_nbt(&curves)),
+    );
 }
 
 /// Leaves in `data` what a print gives a Create block; one of another mod's acting as it
@@ -490,14 +513,22 @@ mod tests {
     }
 
     #[test]
-    fn a_roller_and_a_track_observer_print_their_settings_alone() {
+    fn a_roller_a_track_observer_and_a_track_print_their_settings_alone() {
         use crate::glue::states::key;
         for (block, kept) in [
             (Block::MechanicalRoller, &["Filter", "ScrollValue"][..]),
             (Block::TrackObserver, &["Filter"]),
+            (Block::Track, &["Connections"]),
         ] {
             assert!(partly_safe(key(block)));
-            let keys = ["Filter", "ScrollValue", "Speed", "TargetTrack"];
+            let keys = [
+                "Filter",
+                "ScrollValue",
+                "Speed",
+                "TargetTrack",
+                "Connections",
+                "Curves",
+            ];
             let mut data = Compound::from(keys.map(|k| (k.into(), Tag::Int(1))));
             keep_printed(block, false, &mut data, |_| false);
             assert_eq!(data.len(), kept.len(), "{block:?}");

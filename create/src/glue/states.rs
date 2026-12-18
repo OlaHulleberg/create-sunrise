@@ -782,6 +782,18 @@ pub fn aliased(state: BlockState) -> Option<Block> {
         .map(|a| a.block)
 }
 
+/// The Create block block `key` acts as, when it was registered as acting as one of Create's and
+/// its states read cleanly at world open.
+pub fn aliased_key(key: BlockKey) -> Option<Block> {
+    STATES
+        .read()
+        .ok()?
+        .as_ref()?
+        .aliases
+        .get(&key)
+        .map(|a| a.block)
+}
+
 pub fn alias_kind(state: BlockState) -> Option<crate::platform::BlockEntityTypeKey> {
     if !any_alias() {
         return None;

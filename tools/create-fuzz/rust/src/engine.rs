@@ -568,7 +568,7 @@ impl Run {
         }
         if let Some(b) = self.brackets.remove(&p) {
             // `AbstractSimpleShaftBlock.onRemove`, `FluidPipeBlock.onRemove`.
-            self.pop_resource(p, b.block(), 1);
+            self.pop_resource(p, b.block.stock_id().unwrap_or("?"), 1);
             self.mark_column(p);
         }
         if self.w.table.get(old).map(|(b, _)| b) != self.w.table.get(new).map(|(b, _)| b) {

@@ -331,10 +331,10 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
 
 /// Data the mod merges itself, which comes with no `loadAdditional`: the `block` at `pos`
 /// reads its fields in `data` as one placed with them does, once the engine has the block.
-/// A schematic is printed block by block: a curve's other end may only come later.
 pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let fields = own_fields(SUBSYSTEMS, block, data);
     forget_loaded(lv.level, pos);
+    PLACED.with_borrow_mut(|p| p.insert((lv.level, pos)));
     PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
 }
 
@@ -1399,7 +1399,14 @@ mod tests {
                         write(&mut s, a, TRACK, update);
                         s.set_entity_kind(a, kind().unwrap());
                         merged(&s.level_as(dim, name), a, Block::Track, &data);
-                        assert_eq!(curves(&mut s), (1, 0), "{name}: printed first");
+                        assert_eq!(curves(&mut s), (0, 0), "{name}: printed first");
+                        // Its other end printed next, with its copy of the curve, joins them.
+                        write(&mut s, b, TRACK, update);
+                        s.set_entity_kind(b, kind().unwrap());
+                        let copy = crate::glue::trains::saved::secondary_to_nbt(&curve);
+                        let other = Compound::from([("Connections".into(), Tag::List(vec![copy]))]);
+                        merged(&s.level_as(dim, name), b, Block::Track, &other);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: printed second");
                     }
                 });
             },
