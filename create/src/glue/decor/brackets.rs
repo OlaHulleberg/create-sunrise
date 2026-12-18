@@ -1,6 +1,12 @@
 //! Brackets on shafts, cogs and pipes (`BracketBlockItem`, `BracketedBlockEntityBehaviour`,
 //! `IWrenchableWithBracket`): put on with a bracket item, taken off with the wrench, dropped when
 //! the block changes; drawn by the block's kinetic block entity as the bracket block's model.
+//!
+//! Besides Create's metal and wooden brackets, other mods' bracket blocks registered with
+//! `create::api::blocks::register_bracket` (a `BracketBlock` subclass with its `BracketBlockItem`)
+//! go on the same blocks. Each keeps its own block id wherever it goes: saved, carried, shown to
+//! clients and given back or dropped as its own item. A bracket read from a save whose block no
+//! registration names keeps its id too, drawn as nothing, until its mod is back.
 
 use super::super::kinetics;
 use super::super::persist;
@@ -9,14 +15,145 @@ use super::super::states;
 use super::{BRACKET, block_of, bracketed, creative, girders, give, prop, sneaking, use_one, with};
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockEntityPart, BlockPart, ClientHost, HostSide, InteractionResult, ItemPart, PlayerRef,
-    Registrar, Tag, UseItemOnEvent, UseOnEvent,
+    BlockEntityPart, BlockPart, ClientHost, HostBlockStates as _, HostSide, InteractionResult,
+    ItemPart, PlayerRef, Registrar, Tag, UseItemOnEvent, UseOnEvent,
 };
 use create_engine::Block;
-use create_engine::decor::{self, BracketKind};
+use create_engine::decor::{self, BracketBlock, BracketKind};
 use create_engine::kinetics::{Axis, Dir};
+use std::sync::RwLock;
+
+/// Another mod's bracket block id, and whether a registration names it (else it was read from a
+/// save): its place is its number in `BracketBlock::Other`.
+static OTHERS: RwLock<Vec<(String, bool)>> = RwLock::new(Vec::new());
+
+/// Why another mod's bracket can't be registered: it is registered already.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BracketTaken;
+
+/// Makes another mod's bracket block `id` (its item has the same id) a bracket as Create's are:
+/// its item puts it on shafts, cogs and pipes. Registration only, on both sides.
+pub(crate) fn add_bracket(r: &mut dyn Registrar, id: &str) -> Result<(), BracketTaken> {
+    {
+        let mut others = OTHERS.write().unwrap_or_else(|e| e.into_inner());
+        match others.iter_mut().find(|(o, _)| o == id) {
+            Some((_, true)) => return Err(BracketTaken),
+            Some((_, named)) => *named = true,
+            None => others.push((id.to_owned(), true)),
+        }
+    }
+    let item = r.item_key(id);
+    r.item_part(item, BracketItem);
+    Ok(())
+}
+
+/// The index of another mod's bracket id `id` in `others`, adding it unnamed when absent; None
+/// once all `u16` bracket indices are taken (an unknown id never grows the list past them).
+fn other_index(others: &mut Vec<(String, bool)>, id: &str) -> Option<u16> {
+    let i = match others.iter().position(|(o, _)| o == id) {
+        Some(i) => i,
+        None if others.len() > usize::from(u16::MAX) => return None,
+        None => {
+            others.push((id.to_owned(), false));
+            others.len() - 1
+        }
+    };
+    u16::try_from(i).ok()
+}
+
+/// The bracket block `id` is, Create's or another mod's; an id no registration names is kept as
+/// another mod's all the same (a save of a mod that is gone). None for an id past `u16`'s count.
+pub(super) fn bracket_block(id: &str) -> Option<BracketBlock> {
+    match id {
+        "create:metal_bracket" => return Some(BracketBlock::Metal),
+        "create:wooden_bracket" => return Some(BracketBlock::Wooden),
+        _ => {}
+    }
+    let mut others = OTHERS.write().unwrap_or_else(|e| e.into_inner());
+    other_index(&mut others, id).map(BracketBlock::Other)
+}
+
+/// The bracket block of a bracket item `id`: Create's, or a registered one's.
+fn item_bracket(id: &str) -> Option<BracketBlock> {
+    match id {
+        "create:metal_bracket" => Some(BracketBlock::Metal),
+        "create:wooden_bracket" => Some(BracketBlock::Wooden),
+        _ => {
+            let others = OTHERS.read().unwrap_or_else(|e| e.into_inner());
+            let i = others.iter().position(|(o, named)| *named && o == id)?;
+            u16::try_from(i).ok().map(BracketBlock::Other)
+        }
+    }
+}
+
+/// Whether a registration names bracket block `id` (Create's or another mod's).
+pub(crate) fn is_registered_bracket(id: &str) -> bool {
+    item_bracket(id).is_some()
+}
+
+/// Whether item `id` is a bracket's (`AllItemTags.INVALID_FOR_TRACK_PAVING`, which Create's
+/// brackets and other mods' bracket items carry).
+pub(crate) fn is_bracket_item(id: &str) -> bool {
+    item_bracket(id).is_some()
+}
+
+/// The block id of `b`.
+pub(super) fn bracket_id(b: BracketBlock) -> Option<String> {
+    match b.stock_id() {
+        Some(id) => Some(id.to_owned()),
+        None => {
+            let BracketBlock::Other(i) = b else {
+                return None;
+            };
+            let others = OTHERS.read().unwrap_or_else(|e| e.into_inner());
+            others.get(usize::from(i)).map(|(id, _)| id.clone())
+        }
+    }
+}
+
+/// Checks each registered bracket of another mod when a world opens: its block must take every
+/// state of Create's brackets (`facing`, `axis_along_first`, `type`) and its item must be in the
+/// game. One that fails is no bracket in this world (it is kept, as a save's of a mod that is
+/// gone), and the game's log says why.
+pub(super) fn check(host: &dyn crate::platform::Host) {
+    let mut others = OTHERS.write().unwrap_or_else(|e| e.into_inner());
+    for (id, named) in others.iter_mut().filter(|(_, named)| *named) {
+        let item = crate::platform::Identifier::parse(id)
+            .ok()
+            .and_then(|i| host.item_key(&i));
+        let missing = Dir::ALL.into_iter().find_map(|facing| {
+            [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft]
+                .into_iter()
+                .flat_map(|kind| [true, false].map(|along| (kind, along)))
+                .find_map(|(kind, along_first)| {
+                    let text = shown_text(Some(decor::Bracket {
+                        block: BracketBlock::Metal,
+                        facing,
+                        along_first,
+                        kind,
+                    }));
+                    let text = text.replacen("create:metal_bracket", id, 1);
+                    host.block_state_id(&text).is_none().then_some(text)
+                })
+        });
+        let why = match (item, missing) {
+            (None, _) => format!("it has no item `{id}`"),
+            (_, Some(text)) => format!("the game has no state {text}"),
+            _ => continue,
+        };
+        log::warn!("create: {id} can't be a bracket: {why}");
+        *named = false;
+    }
+}
+
+/// Whether a registration names bracket block `id` (Create's or another mod's): one drawn.
+fn drawn(id: &str) -> bool {
+    is_registered_bracket(id)
+}
 
 pub(super) fn register(r: &mut dyn Registrar) {
+    // A second registration (a second game in the process) names its brackets anew.
+    OTHERS.write().unwrap_or_else(|e| e.into_inner()).clear();
     for name in ["create:metal_bracket", "create:wooden_bracket"] {
         let item = r.item_key(name);
         r.item_part(item, BracketItem);
@@ -64,17 +201,20 @@ struct BracketItem;
 impl ItemPart for BracketItem {
     /// `BracketBlockItem.useOn`: on a shaft, cog or pipe, the bracket for the clicked face (else
     /// the face toward the player) replaces any it had, which goes back to the player; the
-    /// bracket's block is never placed.
+    /// bracket's block is never placed, even for a bracket that is off in this world.
     fn use_on(&self, host: HostSide, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = host else {
             return Some(InteractionResult::Success);
         };
-        let wooden = event.stack.item().name(&*host) == "create:wooden_bracket";
+        let Some(block) = item_bracket(&event.stack.item().name(&*host)) else {
+            // A disabled bracket item is still a bracket item, never a plain block item.
+            return Some(InteractionResult::Success);
+        };
         use_bracket(
             host,
             (event.player, event.hand),
             (event.pos, event.face),
-            wooden,
+            block,
         );
         Some(InteractionResult::Success)
     }
@@ -85,7 +225,7 @@ pub(super) fn use_bracket(
     host: &mut dyn crate::platform::ServerHost,
     (player, hand): (u128, crate::platform::Hand),
     (pos, face): ([i32; 3], [i32; 3]),
-    wooden: bool,
+    bracket: BracketBlock,
 ) {
     let Some(player) = crate::glue::player_of(&*host, player) else {
         return;
@@ -122,7 +262,7 @@ pub(super) fn use_bracket(
     // `Direction.orderedByNearest(player)[0].getOpposite()`: the face toward the player.
     let [yaw, pitch] = player.entity().rotation(&*lv.host).unwrap_or([0.0; 2]);
     let toward = create_engine::place::ordered_by_nearest(yaw, pitch)[0].opposite();
-    let Some(new) = decor::bracket_for_click(wooden, target, kind, clicked, toward) else {
+    let Some(new) = decor::bracket_for_click(bracket, target, kind, clicked, toward) else {
         return;
     };
     let dim = lv.dim;
@@ -134,20 +274,27 @@ pub(super) fn use_bracket(
     if survival && !use_one(&mut *lv.host, player, hand) {
         return;
     }
-    let sound = if wooden {
-        "minecraft:block.scaffolding.place"
-    } else {
-        "minecraft:block.netherite_block.place"
+    // `newBracket.getSoundType().getPlaceSound()`.
+    let sound = match bracket {
+        BracketBlock::Wooden => Some("minecraft:block.scaffolding.place".to_owned()),
+        BracketBlock::Metal => Some("minecraft:block.netherite_block.place".to_owned()),
+        BracketBlock::Other(_) => lv
+            .host
+            .block_state_id(&shown_text(Some(new)))
+            .and_then(|state| lv.host.block_states().sound(state))
+            .map(|sound| sound.place.as_str().to_owned()),
     };
-    lv.block_sound(sound, pos, 0.75, 1.0);
+    if let Some(sound) = sound {
+        lv.block_sound(&sound, pos, 0.75, 1.0);
+    }
     with(dim, |d| {
         d.brackets.insert(pos, new);
         d.shown.push(pos);
     });
     girders::around(dim, pos);
     persist::mark_pos_unsaved(dim, pos);
-    if survival && let Some(b) = old {
-        give(&mut *lv.host, player, b.block());
+    if survival && let Some(id) = old.and_then(|b| bracket_id(b.block)) {
+        give(&mut *lv.host, player, &id);
     }
 }
 
@@ -162,8 +309,10 @@ fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: PlayerRef) -> bool {
     with(dim, |d| d.shown.push(pos));
     girders::around(dim, pos);
     persist::mark_pos_unsaved(dim, pos);
-    if !creative(&*lv.host, player) {
-        give(&mut *lv.host, player, b.block());
+    if !creative(&*lv.host, player)
+        && let Some(id) = bracket_id(b.block)
+    {
+        give(&mut *lv.host, player, &id);
     }
     true
 }
@@ -235,18 +384,28 @@ impl BlockEntityPart for BracketEntity {
 }
 
 impl BracketEntity {
-    fn submit(&self, _host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
+    fn submit(&self, host: &dyn crate::platform::ClientHost, event: &mut crate::glue::Submit<'_>) {
         let Some(Tag::String(text)) = event.entity.nbt().get(&BRACKET.into()) else {
             return;
         };
         let text = text.to_string_lossy();
         let (name, props) = states::split(&text);
-        let block = match name {
-            "create:metal_bracket" => Block::MetalBracket,
-            "create:wooden_bracket" => Block::WoodenBracket,
+        match name {
+            "create:metal_bracket" => {
+                states::draw_block(&mut *event.draw, states::key(Block::MetalBracket), &props);
+            }
+            "create:wooden_bracket" => {
+                states::draw_block(&mut *event.draw, states::key(Block::WoodenBracket), &props);
+            }
+            // Another mod's bracket: its own block's model, with the same properties.
+            _ if drawn(name) => {
+                let Some(state) = host.block_state_id(&text) else {
+                    return;
+                };
+                event.draw.block(state);
+            }
             _ => return,
-        };
-        crate::glue::states::draw_block(&mut *event.draw, states::key(block), &props);
+        }
         event.draw.keep();
     }
 }
@@ -254,14 +413,14 @@ impl BracketEntity {
 /// The text a bracket is shown as (`create:metal_bracket[axis_along_first=..,facing=..,type=..]`),
 /// empty for none.
 pub(super) fn shown_text(b: Option<decor::Bracket>) -> String {
-    b.map(|b| {
-        format!(
-            "{}[axis_along_first={},facing={},type={}]",
-            b.block(),
+    b.and_then(|b| {
+        let id = bracket_id(b.block)?;
+        Some(format!(
+            "{id}[axis_along_first={},facing={},type={}]",
             b.along_first,
             kinetics::dir_name(b.facing),
             b.kind.name()
-        )
+        ))
     })
     .unwrap_or_default()
 }
@@ -269,4 +428,251 @@ pub(super) fn shown_text(b: Option<decor::Bracket>) -> String {
 /// A shaft, cog or pipe riding a moving structure: its bracket as it was taken.
 pub(super) fn draw_carried(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     BracketEntity.submit(host, event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{SHAFT_X, TestServer, isolated_assembly};
+    use crate::platform::{Compound, Hand};
+
+    const BRACKET_STATE: &str = "addon:bracket[axis_along_first=true,facing=north,type=shaft]";
+    const PLAYER: u128 = 0x51;
+    const POS: [i32; 3] = [0, 64, 0];
+
+    fn bracket_at(pos: [i32; 3]) -> Option<decor::Bracket> {
+        with(0, |d| d.brackets.get(&pos).copied())
+    }
+
+    /// `BracketBlockItem.useOn` with another mod's bracket, then everything that keeps it: a
+    /// save, a ride on a moving structure, the wrench, and its shaft going.
+    #[test]
+    fn another_mods_bracket_stays_itself() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::another_mods_bracket_stays_itself",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(BRACKET_STATE, 0)],
+                    &["addon:bracket", "create:metal_bracket"],
+                    |r| {
+                        use crate::api::blocks::{FamilyError, register_bracket};
+                        crate::glue::kinetics::register_kinetics(r);
+                        // The addon declares its bracket block.
+                        let _ = r.block_key("addon:bracket");
+                        register_bracket(r, "addon:bracket").unwrap();
+                        assert_eq!(
+                            register_bracket(r, "addon:bracket"),
+                            Err(FamilyError::Duplicate {
+                                id: "addon:bracket".into()
+                            })
+                        );
+                        assert_eq!(
+                            register_bracket(r, "minecraft:bracket"),
+                            Err(FamilyError::ReservedNamespace {
+                                id: "minecraft:bracket".into()
+                            })
+                        );
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    s.place(POS, SHAFT_X);
+                    let addon = item_bracket("addon:bracket").unwrap();
+                    assert!(is_bracket_item("addon:bracket"));
+                    let held = s.stack("addon:bracket", 2);
+                    s.act(PLAYER, Some(&held));
+                    let click = (POS, Dir::North.offset());
+                    use_bracket(&mut s, (PLAYER, Hand::Main), click, addon);
+                    let b = bracket_at(POS).unwrap();
+                    assert_eq!(b.block, addon);
+                    assert_eq!(shown_text(Some(b)), BRACKET_STATE);
+                    assert_eq!(s.carried(PLAYER), [("addon:bracket".to_owned(), 1)]);
+
+                    // Saved and read back.
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    super::super::saved::save(&s.level(), [0, 0], &mut out);
+                    with(0, |d| d.brackets.clear());
+                    super::super::saved::load_entity(&mut s.level(), POS, Block::Shaft, &out[&POS]);
+                    assert_eq!(bracket_at(POS), Some(b));
+
+                    // Carried and landed.
+                    let mut carried = Compound::default();
+                    super::super::carried::carry_out(&s.level(), POS, Block::Shaft, &mut carried);
+                    assert_eq!(bracket_at(POS), None);
+                    let none = create_engine::contraption::Transform::NONE;
+                    super::super::carried::carry_in(&s.level(), POS, Block::Shaft, &carried, none);
+                    assert_eq!(bracket_at(POS), Some(b));
+
+                    // The wrench gives it back as itself.
+                    assert!(wrench(&mut s.level(), POS, player));
+                    assert_eq!(s.carried(PLAYER), [("addon:bracket".to_owned(), 2)]);
+
+                    // Create's metal bracket put in its place gives it back as itself.
+                    use_bracket(&mut s, (PLAYER, Hand::Main), click, addon);
+                    let metal = s.stack("create:metal_bracket", 1);
+                    s.act(PLAYER, Some(&metal));
+                    use_bracket(&mut s, (PLAYER, Hand::Main), click, BracketBlock::Metal);
+                    assert_eq!(bracket_at(POS).map(|b| b.block), Some(BracketBlock::Metal));
+                    assert_eq!(s.carried(PLAYER), [("addon:bracket".to_owned(), 1)]);
+
+                    // Its shaft going drops it as itself.
+                    with(0, |d| d.brackets.insert(POS, b));
+                    let old = s.level().block(POS);
+                    let held = super::super::tick::take(0, POS, Block::Shaft);
+                    super::super::tick::changed(&mut s.level(), POS, old, 0, held);
+                    assert_eq!(bracket_at(POS), None);
+                    let dropped: Vec<_> =
+                        s.dropped_items.iter().map(|(_, id)| id.as_str()).collect();
+                    assert_eq!(dropped, ["addon:bracket"]);
+                });
+            },
+        );
+    }
+
+    /// A registered bracket whose block lacks one of Create's bracket states is no bracket once
+    /// the world opens.
+    #[test]
+    fn a_bracket_without_creates_states_is_none() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_bracket_without_creates_states_is_none",
+            || {
+                let (s, world) = TestServer::with_extra_states_and_items(
+                    &[(BRACKET_STATE, 0)],
+                    &["addon:bracket"],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        let _ = r.block_key("addon:bracket");
+                        crate::api::blocks::register_bracket(r, "addon:bracket").unwrap();
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    assert!(is_bracket_item("addon:bracket"));
+                    check(&s);
+                    assert!(!is_bracket_item("addon:bracket"));
+                });
+            },
+        );
+    }
+
+    /// A disabled addon bracket item is still a bracket item: using it places no block, as
+    /// Create's `BracketBlockItem.useOn` never places its block.
+    #[test]
+    fn a_disabled_bracket_item_places_no_block() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_disabled_bracket_item_places_no_block",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(BRACKET_STATE, 0)],
+                    &["addon:bracket"],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        let _ = r.block_key("addon:bracket");
+                        crate::api::blocks::register_bracket(r, "addon:bracket").unwrap();
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    s.place(POS, "minecraft:stone");
+                    check(&s);
+                    assert!(!is_bracket_item("addon:bracket"));
+                    let stack = s.stack("addon:bracket", 1);
+                    s.act(PLAYER, Some(&stack));
+                    let face = [0, 1, 0];
+                    let mut result = None;
+                    crate::platform::dispatch_use_on(
+                        HostSide::Server(&mut s),
+                        crate::platform::__private::UseOnCall {
+                            stack: &stack,
+                            pos: POS,
+                            face,
+                            hand: Hand::Main,
+                            hit: crate::platform::BlockHit::new([0.5, 65.0, 0.5], face, false),
+                            player: PLAYER,
+                            player_entity_id: 0,
+                            result: &mut result,
+                        },
+                    );
+                    assert_eq!(result, Some(InteractionResult::Success));
+                    assert_eq!(s.level().block_state(POS), Some(s.state("minecraft:stone")));
+                    assert_eq!(s.carried(PLAYER), [("addon:bracket".to_owned(), 1)]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn other_bracket_indices_stop_at_u16() {
+        let mut others = Vec::new();
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
+        assert_eq!(others.len(), 1);
+        others.extend((1..=usize::from(u16::MAX)).map(|i| (format!("gone:bracket_{i}"), false)));
+        assert_eq!(others.len(), usize::from(u16::MAX) + 1);
+        assert_eq!(other_index(&mut others, "gone:overflow"), None);
+        assert_eq!(others.len(), usize::from(u16::MAX) + 1);
+        assert_eq!(other_index(&mut others, "gone:first"), Some(0));
+    }
+
+    /// A registered bracket whose item the game doesn't have is no bracket once the world opens.
+    #[test]
+    fn a_bracket_without_its_item_is_none() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_bracket_without_its_item_is_none",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[(BRACKET_STATE, 0)], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    let _ = r.block_key("addon:bracket");
+                    crate::api::blocks::register_bracket(r, "addon:bracket").unwrap();
+                });
+                crate::glue::world::with_test_world(world, || {
+                    assert!(is_bracket_item("addon:bracket"));
+                    check(&s);
+                    assert!(!is_bracket_item("addon:bracket"));
+                });
+            },
+        );
+    }
+
+    /// A bracket saved by a mod that is gone keeps its id through a load and a save, and is no
+    /// bracket item's nor drawn.
+    #[test]
+    fn a_missing_mods_bracket_keeps_its_id() {
+        isolated_assembly(
+            "glue::decor::brackets::tests::a_missing_mods_bracket_keeps_its_id",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                });
+                crate::glue::world::with_test_world(world, || {
+                    s.place(POS, SHAFT_X);
+                    let saved = Compound::from([(
+                        "BracketState".into(),
+                        Tag::Compound(Compound::from([
+                            ("Wooden".into(), Tag::Byte(0)),
+                            ("Facing".into(), Tag::Int(Dir::Up.index())),
+                            ("AlongFirst".into(), Tag::Byte(1)),
+                            ("Kind".into(), Tag::Int(2)),
+                            ("Block".into(), Tag::String("gone:bracket".into())),
+                        ])),
+                    )]);
+                    super::super::saved::load_entity(&mut s.level(), POS, Block::Shaft, &saved);
+                    let b = bracket_at(POS).unwrap();
+                    assert_eq!(bracket_id(b.block).as_deref(), Some("gone:bracket"));
+                    assert!(!is_bracket_item("gone:bracket") && !drawn("gone:bracket"));
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    super::super::saved::save(&s.level(), [0, 0], &mut out);
+                    assert_eq!(out.get(&POS), Some(&saved));
+                    // A stock one saved before this keeps reading as Create's.
+                    let mut old = saved.clone();
+                    if let Some(Tag::Compound(c)) = old.get_mut(&"BracketState".into()) {
+                        c.remove(&"Block".into());
+                        c.insert("Wooden".into(), Tag::Byte(1));
+                    }
+                    super::super::saved::load_entity(&mut s.level(), POS, Block::Shaft, &old);
+                    assert_eq!(bracket_at(POS).map(|b| b.block), Some(BracketBlock::Wooden));
+                });
+            },
+        );
+    }
 }

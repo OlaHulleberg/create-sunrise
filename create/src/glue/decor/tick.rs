@@ -216,7 +216,10 @@ pub(super) fn take(dim: usize, pos: [i32; 3], was: Block) -> Held {
 pub(super) fn drop_held(lv: &mut ServerLevel<'_>, pos: [i32; 3], held: Held) {
     if let Some(b) = held.bracket {
         brackets::removed_effect(lv, pos, b);
-        if let Some(stack) = stack_of(&*lv.host, b.block(), 1) {
+        // `new ItemStack(bracket.getBlock())`: another mod's bracket drops as its own item.
+        if let Some(stack) =
+            super::brackets::bracket_id(b.block).and_then(|id| stack_of(&*lv.host, &id, 1))
+        {
             lv.drop_at(pos, stack);
         }
     }

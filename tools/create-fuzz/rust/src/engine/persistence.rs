@@ -662,7 +662,12 @@ fn bracket_to_tag(b: create_engine::decor::Bracket) -> Tag {
         BracketKind::Shaft => 2,
     };
     Tag::Compound(Compound::from([
-        ("Wooden".into(), Tag::Byte(i8::from(b.wooden))),
+        (
+            "Wooden".into(),
+            Tag::Byte(i8::from(
+                b.block == create_engine::decor::BracketBlock::Wooden,
+            )),
+        ),
         ("Facing".into(), Tag::Int(b.facing as i32)),
         ("AlongFirst".into(), Tag::Byte(i8::from(b.along_first))),
         ("Kind".into(), Tag::Int(kind)),
@@ -677,7 +682,11 @@ fn bracket_of(c: &Compound) -> create_engine::decor::Bracket {
     };
     let flag = |k: &str| matches!(c.get(k), Some(Tag::Byte(b)) if *b != 0);
     create_engine::decor::Bracket {
-        wooden: flag("Wooden"),
+        block: if flag("Wooden") {
+            create_engine::decor::BracketBlock::Wooden
+        } else {
+            create_engine::decor::BracketBlock::Metal
+        },
         facing: create_engine::kinetics::Dir::ALL[int("Facing").clamp(0, 5) as usize],
         along_first: flag("AlongFirst"),
         kind: [BracketKind::Pipe, BracketKind::Cog, BracketKind::Shaft]

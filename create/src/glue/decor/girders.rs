@@ -1,18 +1,130 @@
 //! Metal girders and girder encased shafts (`GirderBlock`, `GirderEncasedShaftBlock`): what they
 //! read of the blocks beside them, their shape after a neighbour changed, their placement, and a
 //! shaft used on a girder.
+//!
+//! Other mods' girder families (`create::api::blocks::register_girder`, as Bits n' Bobs'
+//! weathered girder subclasses both classes) act as Create's two blocks, so the rules here are
+//! theirs too; girders of every family join each other. What makes one block another stays in
+//! its family: a shaft makes a girder its own family's encased shaft and the wrench gives that
+//! girder back, the placement helper places the held family's girder, and the wrench pairs a
+//! girder's bracket only with the girder of its own family beyond.
 
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, face_of, flag, prop, with, with_props};
 use crate::glue::names::Named as _;
+use crate::platform::{BlockKey, Registrar};
 use crate::platform::{
     BlockPart, BlockShapeKind, BlockState, LevelHost, LevelTicksHost, SupportType, UpdateShapeEvent,
 };
 use create_engine::Block;
-use create_engine::decor::{self, Side};
+use create_engine::decor::{self, GirderFamily, GirderPiece, STOCK_GIRDERS, Side};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
+use std::sync::RwLock;
+
+/// Another mod's girder family: its girder and girder encased shaft blocks, and the girder's
+/// item id. Family `n` is `FAMILIES[n - 1]`; Create's own is [`STOCK_GIRDERS`]. `active` is
+/// whether both blocks read as Create's girder blocks at world open ([`check`]).
+struct Family {
+    plain: BlockKey,
+    encased: BlockKey,
+    item: String,
+    active: bool,
+}
+
+static FAMILIES: RwLock<Vec<Family>> = RwLock::new(Vec::new());
+
+/// Forgets the families of an earlier registration (a second game in the process).
+pub(super) fn forget_families() {
+    FAMILIES.write().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Records another mod's girder family: the girder `plain` (its item with the same id) and its
+/// encased shaft `encased`, which already act as Create's. Registration only.
+pub(crate) fn add_family(r: &mut dyn Registrar, plain: &str, encased: &str) {
+    let family = Family {
+        plain: r.block_key(plain),
+        encased: r.block_key(encased),
+        item: plain.to_owned(),
+        active: true,
+    };
+    FAMILIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(family);
+    super::place::finish_placing(r, plain);
+}
+
+/// Checks each registered family when a world opens: both halves must have read as Create's girder
+/// and girder encased shaft. A family with either half failed is off: it is no family in this
+/// world (no shaft, placement helper or wrench pairing through it), and the log says why.
+pub(super) fn check() {
+    for family in FAMILIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter_mut()
+    {
+        let plain = states::aliased_key(family.plain) == Some(Block::MetalGirder);
+        let encased = states::aliased_key(family.encased) == Some(Block::MetalGirderEncasedShaft);
+        family.active = plain && encased;
+        if !family.active {
+            log::warn!(
+                "create: girder family {} is off: its girder and encased shaft don't both act as Create's",
+                family.item
+            );
+        }
+    }
+}
+
+/// The family of a girder or girder encased shaft block `key`; None for any other block or an
+/// inactive family.
+fn family_of(key: BlockKey) -> Option<GirderFamily> {
+    if key == states::key(Block::MetalGirder) || key == states::key(Block::MetalGirderEncasedShaft)
+    {
+        return Some(STOCK_GIRDERS);
+    }
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    let i = families
+        .iter()
+        .position(|f| f.active && (f.plain == key || f.encased == key))?;
+    GirderFamily::try_from(i + 1).ok()
+}
+
+/// The girder (`encased` false) or girder encased shaft block of `family`.
+fn family_block(family: GirderFamily, encased: bool) -> Option<BlockKey> {
+    if family == STOCK_GIRDERS {
+        return Some(states::key(if encased {
+            Block::MetalGirderEncasedShaft
+        } else {
+            Block::MetalGirder
+        }));
+    }
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    let f = families.get(usize::from(family).checked_sub(1)?)?;
+    f.active
+        .then_some(if encased { f.encased } else { f.plain })
+}
+
+/// The family whose girder item is `item`; None for an item that is no girder.
+fn item_family(item: &str) -> Option<GirderFamily> {
+    if item == "create:metal_girder" {
+        return Some(STOCK_GIRDERS);
+    }
+    let families = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    let i = families.iter().position(|f| f.active && f.item == item)?;
+    GirderFamily::try_from(i + 1).ok()
+}
+
+/// The state of block `key` with `props` (`BlockHelper.copyProperties` onto its default).
+fn state_of(
+    host: &dyn crate::platform::Host,
+    key: BlockKey,
+    props: &[(&str, &str)],
+) -> Option<BlockState> {
+    let base = host.block_state_default(key)?;
+    super::with_props(host, base, props)
+}
 
 /// What a girder at `pos` reads of the block on side `d` (`GirderBlock.updateState`,
 /// `updateVerticalProperty`, `isConnected`).
@@ -46,6 +158,25 @@ fn side_of(
 ) -> Side {
     let (name, props) = states::split(text);
     let get = |k: &str| props.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
+    // `instanceof GirderBlock` / `GirderEncasedShaftBlock`: Create's or another family's.
+    let role = name
+        .strip_prefix("create:")
+        .and_then(Block::from_name)
+        .or_else(|| states::aliased(state));
+    let piece = match role {
+        Some(Block::MetalGirder) => Some(GirderPiece::Beam {
+            x: get("x") == Some("true"),
+            z: get("z") == Some("true"),
+        }),
+        Some(Block::MetalGirderEncasedShaft) => {
+            Some(GirderPiece::Encased(if get("axis") == Some("x") {
+                Axis::X
+            } else {
+                Axis::Z
+            }))
+        }
+        _ => None,
+    };
     let placard_toward = name == "create:placard"
         && get("facing")
             .and_then(super::dir_named)
@@ -61,22 +192,15 @@ fn side_of(
             || (get("face") == Some("floor") && d == Dir::Up));
     Side {
         air: crate::glue::is_air(name),
-        girder: (name == "create:metal_girder")
-            .then(|| (get("x") == Some("true"), get("z") == Some("true"))),
-        encased: (name == "create:metal_girder_encased_shaft").then(|| {
-            if get("axis") == Some("x") {
-                Axis::X
-            } else {
-                Axis::Z
-            }
-        }),
         toward: bracket || placard_toward,
         holds,
         full_face,
         empty,
         chute_down: (name == "create:chute" && get("facing") == Some("down"))
             || name == "create:smart_chute",
+        ..Side::default()
     }
+    .with_piece(piece)
 }
 
 /// [`side`] from a shape update's level view. None when the view cannot read the neighbour's
@@ -322,24 +446,32 @@ pub(super) fn around(dim: usize, pos: [i32; 3]) {
     });
 }
 
-/// `GirderBlock.useItemOn` with a shaft: the girder becomes an encased shaft (its top, bottom
-/// and water kept), with the netherite block's hit sound.
-pub(super) fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, clicked: Dir) {
+/// `GirderBlock.useItemOn` with a shaft: the encased shaft state `state` becomes (its axis from
+/// the click, its top, bottom and water kept), or None when the girder's family is off or the
+/// encased block can't take Create's properties.
+pub(super) fn encased_state(
+    lv: &ServerLevel<'_>,
+    state: BlockState,
+    clicked: Dir,
+) -> Option<BlockState> {
     let host = &*lv.host;
     let get = |k: &str| prop(host, state, k).unwrap_or_else(|| "false".into());
     let axis = decor::encased_axis(get("x") == "true", clicked);
-    let Some(next) = super::state_with(
+    let encased = family_of(state.block()).and_then(|f| family_block(f, true))?;
+    state_of(
         host,
-        Block::MetalGirderEncasedShaft,
+        encased,
         &[
             ("axis", axis_name(axis)),
             ("top", &get("top")),
             ("bottom", &get("bottom")),
             ("waterlogged", &get("waterlogged")),
         ],
-    ) else {
-        return;
-    };
+    )
+}
+
+/// Writes `next` (from [`encased_state`]) at `pos` with the netherite block's hit sound.
+pub(super) fn encase(lv: &mut ServerLevel<'_>, pos: [i32; 3], next: BlockState) {
     if crate::glue::items::wrench::switch_state(lv, pos, next) {
         lv.block_sound("minecraft:block.netherite_block.hit", pos, 0.5, 1.25);
     }
@@ -360,8 +492,14 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3]) {
     let (_, own) = states::split(&text);
     let props = |k: &str| own.iter().any(|(a, v)| *a == k && *v == "true");
     let g = girder_of(&info, &props);
+    let family = family_of(state.block());
     let hit = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]) - 0.5);
-    let other = |d: Dir| side(lv, pos, d).girder;
+    // `AllBlocks.METAL_GIRDER.has(other)`: only a girder of the clicked one's family pairs.
+    let paired = |p: [i32; 3]| {
+        let other = lv.block_state(p).and_then(|s| family_of(s.block()));
+        matches!((family, other), (Some(a), Some(b)) if decor::wrench_pairs(a, b))
+    };
+    let other = |d: Dir| side(lv, pos, d).girder.filter(|_| paired(add(pos, d)));
     let Some((d, pair)) = decor::girder_wrench(&g, hit, other) else {
         return;
     };
@@ -393,8 +531,8 @@ pub(super) fn wrench(lv: &mut ServerLevel<'_>, pos: [i32; 3], point: [f64; 3]) {
     }
 }
 
-/// `GirderEncasedShaftBlock.onWrenched`: the girder it was (`getRotatedBlockState`: beams across
-/// the shaft, its top, bottom and water kept), the turning sound, and the shaft back to a
+/// `GirderEncasedShaftBlock.onWrenched`: its family's girder (`getRotatedBlockState`: beams
+/// across the shaft, its top, bottom and water kept), the turning sound, and the shaft back to a
 /// player outside creative.
 pub(super) fn unencase(
     lv: &mut ServerLevel<'_>,
@@ -406,16 +544,20 @@ pub(super) fn unencase(
     };
     let host = &*lv.host;
     let get = |k: &str| prop(host, state, k).unwrap_or_else(|| "false".into());
-    let along_x = get("axis") == "x";
-    let Some(next) = super::state_with(
+    let shaft = if get("axis") == "x" { Axis::X } else { Axis::Z };
+    let g = decor::unencased(shaft, get("top") == "true", get("bottom") == "true");
+    let Some(plain) = family_of(state.block()).and_then(|f| family_block(f, false)) else {
+        return;
+    };
+    let Some(next) = state_of(
         host,
-        Block::MetalGirder,
+        plain,
         &[
-            ("x", flag(!along_x)),
-            ("z", flag(along_x)),
-            ("axis", if along_x { "z" } else { "x" }),
-            ("top", &get("top")),
-            ("bottom", &get("bottom")),
+            ("x", flag(g.x)),
+            ("z", flag(g.z)),
+            ("axis", axis_name(g.axis)),
+            ("top", flag(g.top)),
+            ("bottom", flag(g.bottom)),
             ("waterlogged", &get("waterlogged")),
         ],
     ) else {
@@ -430,31 +572,33 @@ pub(super) fn unencase(
     }
 }
 
-/// `GirderPlacementHelper.canExtendToward`: a line of girders goes on toward `side` through a
-/// girder along that way (both ways for a cross, up and down for a post) and a girder encased
-/// shaft across its shaft, never up or down.
+/// `GirderPlacementHelper.canExtendToward` ([`decor::extends_toward`]) of the block at `pos`:
+/// false for one that is no girder of any family.
 fn can_extend_toward(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
     let Some((block, info)) = block_of(lv.block(pos)) else {
         return false;
     };
-    let axis = side.axis();
-    match block {
+    let piece = match block {
         Block::MetalGirder => {
             let Some(state) = lv.block_state(pos) else {
                 return false;
             };
             let host = &*lv.host;
-            let x = prop(host, state, "x").as_deref() == Some("true");
-            let z = prop(host, state, "z").as_deref() == Some("true");
-            match (x, z) {
-                (false, false) => axis == Axis::Y,
-                (true, true) => true,
-                _ => axis == if x { Axis::X } else { Axis::Z },
+            GirderPiece::Beam {
+                x: prop(host, state, "x").as_deref() == Some("true"),
+                z: prop(host, state, "z").as_deref() == Some("true"),
             }
         }
-        Block::MetalGirderEncasedShaft => axis != Axis::Y && Some(axis) != info.axis,
-        _ => false,
-    }
+        Block::MetalGirderEncasedShaft => GirderPiece::Encased(info.axis.unwrap_or(Axis::Y)),
+        _ => return false,
+    };
+    decor::extends_toward(piece, side)
+}
+
+/// Whether `item` on the girder `state` extends its line (`GirderPlacementHelper`'s item and
+/// state predicates, [`decor::helper_applies`]).
+pub(super) fn helps(item: &str, state: BlockState) -> bool {
+    family_of(state.block()).is_some_and(|f| decor::helper_applies(item_family(item), f))
 }
 
 /// `GirderPlacementHelper.getOffset` and `PlacementOffset.placeInWorld`: a girder item on a
@@ -467,15 +611,19 @@ pub(super) fn helper(
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<crate::platform::InteractionResult> {
     let (at, d) = target(lv, player, click.pos, click.hit.point)?;
+    let family = lv
+        .block_state(click.pos)
+        .and_then(|s| family_of(s.block()))?;
+    let plain = family_block(family, false)?;
     {
         let water = lv
             .block_state(at)
             .and_then(|s| lv.state_name(s))
             .is_some_and(|n| n == "minecraft:water");
         let axis = d.axis();
-        let state = super::state_with(
+        let state = state_of(
             &*lv.host,
-            Block::MetalGirder,
+            plain,
             &[
                 ("axis", axis_name(axis)),
                 ("x", flag(axis == Axis::X)),
@@ -532,9 +680,8 @@ pub(crate) fn helper_target(
     point: [f64; 3],
     item: &str,
 ) -> Option<crate::glue::interaction::HelperTarget> {
-    if item != "create:metal_girder"
-        || block_of(lv.block(pos)).map(|b| b.0) != Some(Block::MetalGirder)
-    {
+    let state = lv.block_state(pos)?;
+    if block_of(lv.block(pos)).map(|b| b.0) != Some(Block::MetalGirder) || !helps(item, state) {
         return None;
     }
     let (at, d) = target(lv, player, pos, point)?;
@@ -572,6 +719,461 @@ pub(crate) fn helper_target(
 mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    /// A beam along x, a cross, and a beam along z, of each family: the same properties.
+    const STOCK: [&str; 3] = [
+        "create:metal_girder[axis=x,bottom=false,top=false,waterlogged=false,x=true,z=false]",
+        "create:metal_girder[axis=z,bottom=false,top=false,waterlogged=false,x=true,z=true]",
+        "create:metal_girder[axis=z,bottom=false,top=false,waterlogged=false,x=false,z=true]",
+    ];
+    const ADDON: [&str; 3] = [
+        "addon:girder[axis=x,bottom=false,top=false,waterlogged=false,x=true,z=false]",
+        "addon:girder[axis=z,bottom=false,top=false,waterlogged=false,x=true,z=true]",
+        "addon:girder[axis=z,bottom=false,top=false,waterlogged=false,x=false,z=true]",
+    ];
+    const STOCK_SHAFT: &str =
+        "create:metal_girder_encased_shaft[axis=z,bottom=false,top=false,waterlogged=false]";
+    const ADDON_SHAFT: &str = "addon:girder_shaft[axis=z,bottom=false,top=false,waterlogged=false]";
+    const PLAYER: u128 = 0x51;
+
+    /// Registers the addon family `addon:girder`/`addon:girder_shaft` with its shaft type.
+    fn register_addon_family(r: &mut dyn Registrar) {
+        crate::glue::kinetics::register_kinetics(r);
+        let kind = r
+            .block_entity_type("addon:girder_shaft")
+            .blocks(&["addon:girder_shaft"])
+            .build();
+        crate::api::blocks::register_girder(r, "addon:girder", "addon:girder_shaft", &kind)
+            .unwrap();
+    }
+
+    /// Create's girders beside an addon's family registered with
+    /// `create::api::blocks::register_girder`, its refusals checked on the way.
+    fn family_rig() -> (TestServer, create_engine::world::CreateWorld) {
+        let extra: Vec<(&'static str, u16)> = [STOCK, ADDON]
+            .into_iter()
+            .flat_map(|set| set.into_iter().enumerate().map(|(i, t)| (t, i as u16)))
+            .chain([(STOCK_SHAFT, 0), (ADDON_SHAFT, 0)])
+            .collect();
+        let (server, world) = TestServer::with_extra_states(&[], &extra, |r| {
+            use crate::api::blocks::{FamilyError, register_girder};
+            crate::glue::kinetics::register_kinetics(r);
+            let kind = r
+                .block_entity_type("addon:girder_shaft")
+                .blocks(&["addon:girder_shaft"])
+                .build();
+            let own = crate::glue::kinetics::kind().unwrap();
+            assert_eq!(
+                register_girder(r, "addon:girder", "addon:girder_shaft", &own),
+                Err(FamilyError::ConflictingRole {
+                    id: "addon:girder_shaft".into()
+                })
+            );
+            assert_eq!(
+                register_girder(r, "addon:girder", "addon:girder", &kind),
+                Err(FamilyError::Duplicate {
+                    id: "addon:girder".into()
+                })
+            );
+            assert_eq!(
+                register_girder(r, "create:girder", "addon:girder_shaft", &kind),
+                Err(FamilyError::ReservedNamespace {
+                    id: "create:girder".into()
+                })
+            );
+            register_girder(r, "addon:girder", "addon:girder_shaft", &kind).unwrap();
+            assert_eq!(
+                register_girder(r, "addon:girder", "addon:other_shaft", &kind),
+                Err(FamilyError::ConflictingRole {
+                    id: "addon:girder".into()
+                })
+            );
+        });
+        check();
+        (server, world)
+    }
+
+    /// `GirderBlock.updateShape` across families: a cross of one family keeps its beam while a
+    /// beam of the other joins it, loses it when that beam goes, and stays its own block.
+    #[test]
+    fn girders_of_both_families_join_and_lose_support() {
+        isolated_assembly(
+            "glue::decor::girders::tests::girders_of_both_families_join_and_lose_support",
+            || {
+                let (mut s, world) = family_rig();
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let east = add(pos, Dir::East);
+                    for (cross, beam, lone) in [
+                        (ADDON[1], STOCK[0], ADDON[2]),
+                        (STOCK[1], ADDON[0], STOCK[2]),
+                    ] {
+                        s.place(pos, cross);
+                        s.place(east, beam);
+                        assert_eq!(side(&s.level(), pos, Dir::East).girder, Some((true, false)));
+                        assert_eq!(side(&s.level(), east, Dir::West).girder, Some((true, true)));
+                        reshape(&mut s.level(), pos);
+                        assert_eq!(s.level().block_state(pos), Some(s.state(cross)), "{cross}");
+                        s.place(east, "minecraft:air");
+                        reshape(&mut s.level(), pos);
+                        assert_eq!(s.level().block_state(pos), Some(s.state(lone)), "{cross}");
+                    }
+                    // An encased shaft of either family reads as one beside a girder.
+                    for shaft in [ADDON_SHAFT, STOCK_SHAFT] {
+                        s.place(east, shaft);
+                        assert_eq!(side(&s.level(), pos, Dir::East).encased, Some(Axis::Z));
+                    }
+                });
+            },
+        );
+    }
+
+    /// `GirderBlock.useItemOn` with a shaft and `GirderEncasedShaftBlock.onWrenched`: each family
+    /// becomes its own encased shaft and back, the shaft given back each time.
+    #[test]
+    fn a_shaft_goes_in_and_out_of_its_own_family() {
+        isolated_assembly(
+            "glue::decor::girders::tests::a_shaft_goes_in_and_out_of_its_own_family",
+            || {
+                let (mut s, world) = family_rig();
+                crate::glue::world::with_test_world(world, || {
+                    s.join(PLAYER);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let pos = [0, 64, 0];
+                    for (beam, shaft) in [(ADDON[0], ADDON_SHAFT), (STOCK[0], STOCK_SHAFT)] {
+                        s.place(pos, beam);
+                        let state = s.state(beam);
+                        let next = encased_state(&s.level(), state, Dir::Up).unwrap();
+                        encase(&mut s.level(), pos, next);
+                        assert_eq!(s.level().block_state(pos), Some(s.state(shaft)), "{beam}");
+                        unencase(&mut s.level(), player, pos);
+                        assert_eq!(s.level().block_state(pos), Some(s.state(beam)), "{beam}");
+                    }
+                    assert_eq!(s.carried(PLAYER), [("create:shaft".to_owned(), 2)]);
+                });
+            },
+        );
+    }
+
+    /// A family whose girder reads as Create's but whose encased shaft fails at world open is
+    /// off: a survival shaft click on its girder takes no shaft and writes nothing, and the
+    /// placement helper doesn't extend it.
+    #[test]
+    fn a_half_failed_family_takes_no_shaft() {
+        const BAD_SHAFT: &str = "addon:girder_shaft[axis=z,top=false,waterlogged=false]";
+        isolated_assembly(
+            "glue::decor::girders::tests::a_half_failed_family_takes_no_shaft",
+            || {
+                let extra: Vec<(&'static str, u16)> = [STOCK, ADDON]
+                    .into_iter()
+                    .flat_map(|set| set.into_iter().enumerate().map(|(i, t)| (t, i as u16)))
+                    .chain([(STOCK_SHAFT, 0), (BAD_SHAFT, 0)])
+                    .collect();
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_addon_family);
+                check();
+                crate::glue::world::with_test_world(world, || {
+                    let plain = s.state(ADDON[0]);
+                    let shaft = s.state(BAD_SHAFT);
+                    assert_eq!(states::aliased_key(plain.block()), Some(Block::MetalGirder));
+                    assert_eq!(states::aliased_key(shaft.block()), None);
+                    assert_eq!(family_of(plain.block()), None);
+                    assert_eq!(family_of(shaft.block()), None);
+                    assert!(!helps("addon:girder", plain));
+                    assert_eq!(encased_state(&s.level(), plain, Dir::Up), None);
+
+                    s.join(PLAYER);
+                    let pos = [0, 64, 0];
+                    s.place(pos, ADDON[0]);
+                    let stack = s.stack("create:shaft", 2);
+                    let uses: &[crate::glue::trains::test_server::BlockUse] =
+                        &[crate::glue::decor::clicks::use_item];
+                    let result =
+                        s.click(PLAYER, Some(&stack), (pos, Dir::Up, [0.5, 65.0, 0.5]), uses);
+                    assert_eq!(result, crate::platform::InteractionResult::Success);
+                    assert_eq!(s.level().block_state(pos), Some(plain));
+                    assert_eq!(s.carried(PLAYER), [("create:shaft".to_owned(), 2)]);
+                });
+            },
+        );
+    }
+
+    /// A family whose encased shaft reads as Create's but whose girder fails at world open is off:
+    /// wrenching the encased shaft writes nothing and gives no shaft back.
+    #[test]
+    fn a_half_failed_family_leaves_its_encased_shaft_unwrenched() {
+        const BAD_PLAIN: &str = "addon:girder[axis=x,x=true,z=false]";
+        isolated_assembly(
+            "glue::decor::girders::tests::a_half_failed_family_leaves_its_encased_shaft_unwrenched",
+            || {
+                let extra: Vec<(&'static str, u16)> = STOCK
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| (t, i as u16))
+                    .chain([(BAD_PLAIN, 0), (STOCK_SHAFT, 0), (ADDON_SHAFT, 0)])
+                    .collect();
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &extra, register_addon_family);
+                check();
+                crate::glue::world::with_test_world(world, || {
+                    let encased = s.state(ADDON_SHAFT);
+                    assert_eq!(
+                        states::aliased_key(encased.block()),
+                        Some(Block::MetalGirderEncasedShaft)
+                    );
+                    assert_eq!(states::aliased_key(s.state(BAD_PLAIN).block()), None);
+                    assert_eq!(family_of(encased.block()), None);
+                    assert_eq!(encased_state(&s.level(), encased, Dir::Up), None);
+
+                    s.join(PLAYER);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let pos = [0, 64, 0];
+                    s.place(pos, ADDON_SHAFT);
+                    unencase(&mut s.level(), player, pos);
+                    assert_eq!(s.level().block_state(pos), Some(encased));
+                    assert!(s.carried(PLAYER).is_empty());
+                });
+            },
+        );
+    }
+
+    /// `GirderPlacementHelper`'s predicates: each family's item extends its own girders only.
+    #[test]
+    fn the_placement_helper_keeps_to_its_family() {
+        isolated_assembly(
+            "glue::decor::girders::tests::the_placement_helper_keeps_to_its_family",
+            || {
+                let (s, world) = family_rig();
+                crate::glue::world::with_test_world(world, || {
+                    let (stock, addon) = (s.state(STOCK[0]), s.state(ADDON[0]));
+                    assert!(helps("create:metal_girder", stock));
+                    assert!(helps("addon:girder", addon));
+                    assert!(!helps("create:metal_girder", addon));
+                    assert!(!helps("addon:girder", stock));
+                    assert!(!helps("create:shaft", stock));
+                    assert_eq!(family_block(1, true), Some(s.state(ADDON_SHAFT).block()));
+                    assert_eq!(family_of(s.state(ADDON_SHAFT).block()), Some(1));
+                });
+            },
+        );
+    }
+
+    fn family_refusals_without_create(r: &mut dyn Registrar) {
+        use crate::api::blocks::{FamilyError, register_girder};
+        let kind = r
+            .block_entity_type("addon:girder_shaft")
+            .blocks(&["addon:girder_shaft"])
+            .build();
+        assert_eq!(
+            register_girder(r, "addon:girder", "addon:girder_shaft", &kind),
+            Err(FamilyError::NoCreate)
+        );
+    }
+
+    #[test]
+    fn girder_family_registration_without_create_is_refused() {
+        isolated_assembly(
+            "glue::decor::girders::tests::girder_family_registration_without_create_is_refused",
+            || {
+                let _ = TestServer::with_carts(&[], family_refusals_without_create);
+            },
+        );
+    }
+
+    fn family_refusals(r: &mut dyn Registrar) {
+        use crate::api::blocks::{FamilyError, acts_as, register_bracket, register_girder};
+        use crate::api::kinetics::register_part;
+        use crate::api::processing::{Process, ProcessingQuery, register_belt_processing};
+        crate::glue::kinetics::register_kinetics(r);
+        let kind = r
+            .block_entity_type("addon:girder_shaft")
+            .blocks(&["addon:girder_shaft"])
+            .build();
+        let invalid = |id: &str| FamilyError::InvalidId { id: id.into() };
+        let reserved = |id: &str| FamilyError::ReservedNamespace { id: id.into() };
+        let conflict = |id: &str| FamilyError::ConflictingRole { id: id.into() };
+        assert_eq!(
+            register_girder(r, "Bad Girder", "addon:girder_shaft", &kind),
+            Err(invalid("Bad Girder"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:girder", "Bad Shaft", &kind),
+            Err(invalid("Bad Shaft"))
+        );
+        assert_eq!(
+            register_girder(r, "minecraft:girder", "addon:girder_shaft", &kind),
+            Err(reserved("minecraft:girder"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:girder", "create:girder_shaft", &kind),
+            Err(reserved("create:girder_shaft"))
+        );
+        assert_eq!(
+            register_bracket(r, "Bad Bracket"),
+            Err(invalid("Bad Bracket"))
+        );
+        assert_eq!(
+            register_bracket(r, "create:bracket"),
+            Err(reserved("create:bracket"))
+        );
+
+        // A kinetic part or belt machine has a role already.
+        let part_kind = r
+            .block_entity_type("addon:part_kind")
+            .blocks(&["addon:part"])
+            .build();
+        assert_eq!(register_part(r, "addon:part", &part_kind, |_| None), Ok(()));
+        assert_eq!(
+            register_girder(r, "addon:part", "addon:girder_shaft", &kind),
+            Err(conflict("addon:part"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:girder", "addon:part", &kind),
+            Err(conflict("addon:part"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:part"),
+            Err(conflict("addon:part"))
+        );
+        fn pass(_: &mut ProcessingQuery<'_>) -> Process {
+            Process::Pass
+        }
+        assert_eq!(register_belt_processing("addon:press", pass), Ok(()));
+        assert_eq!(
+            register_girder(r, "addon:press", "addon:girder_shaft", &kind),
+            Err(conflict("addon:press"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:press"),
+            Err(conflict("addon:press"))
+        );
+
+        // A block acting as one of Create's is not another family's.
+        let alias_kind = r
+            .block_entity_type("addon:alias_kind")
+            .blocks(&["addon:alias"])
+            .build();
+        assert_eq!(
+            acts_as(r, "addon:alias", &alias_kind, "create:shaft"),
+            Ok(())
+        );
+        assert_eq!(
+            register_girder(r, "addon:alias", "addon:girder_shaft", &kind),
+            Err(conflict("addon:alias"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:alias"),
+            Err(conflict("addon:alias"))
+        );
+
+        // One call naming one block twice, and a bracket registered twice.
+        assert_eq!(
+            register_girder(r, "addon:both", "addon:both", &kind),
+            Err(FamilyError::Duplicate {
+                id: "addon:both".into()
+            })
+        );
+        assert_eq!(register_bracket(r, "addon:bracket"), Ok(()));
+        assert_eq!(
+            register_bracket(r, "addon:bracket"),
+            Err(FamilyError::Duplicate {
+                id: "addon:bracket".into()
+            })
+        );
+        // A bracket block is no girder family's block either.
+        assert_eq!(
+            register_girder(r, "addon:bracket", "addon:girder_shaft", &kind),
+            Err(conflict("addon:bracket"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:girder_b", "addon:bracket", &kind),
+            Err(conflict("addon:bracket"))
+        );
+
+        // An addon redstone link or spout target has a role too, and a link's block entity type
+        // is no shaft type.
+        let link_kind = r
+            .block_entity_type("addon:link_kind")
+            .blocks(&["addon:link"])
+            .build();
+        assert_eq!(
+            crate::api::links::register_link(r, "addon:link", &link_kind, |_| None),
+            Ok(())
+        );
+        assert_eq!(
+            register_girder(r, "addon:link", "addon:girder_shaft", &kind),
+            Err(conflict("addon:link"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:link"),
+            Err(conflict("addon:link"))
+        );
+        assert_eq!(
+            register_girder(
+                r,
+                "addon:link_girder",
+                "addon:link_girder_shaft",
+                &link_kind
+            ),
+            Err(conflict("addon:link_girder_shaft"))
+        );
+        let spout = crate::api::spouting::Behaviour::new(|_, _, _| 0);
+        assert_eq!(
+            crate::api::spouting::register_block("addon:mould", spout),
+            Ok(())
+        );
+        assert_eq!(
+            register_girder(r, "addon:mould", "addon:girder_shaft", &kind),
+            Err(conflict("addon:mould"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:mould"),
+            Err(conflict("addon:mould"))
+        );
+
+        // The shaft type must not be Create's or a kinetic part's.
+        let own = crate::glue::kinetics::kind().unwrap();
+        assert_eq!(
+            register_girder(r, "addon:g2", "addon:g2_shaft", &own),
+            Err(conflict("addon:g2_shaft"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:g2", "addon:g2_shaft", &part_kind),
+            Err(conflict("addon:g2_shaft"))
+        );
+
+        // A registered family keeps its blocks.
+        let good = r
+            .block_entity_type("addon:good_shaft")
+            .blocks(&["addon:good_shaft"])
+            .build();
+        assert_eq!(
+            register_girder(r, "addon:good_girder", "addon:good_shaft", &good),
+            Ok(())
+        );
+        assert_eq!(
+            register_girder(r, "addon:good_girder", "addon:other_shaft", &good),
+            Err(conflict("addon:good_girder"))
+        );
+        assert_eq!(
+            register_girder(r, "addon:other_girder", "addon:good_shaft", &good),
+            Err(conflict("addon:good_shaft"))
+        );
+        assert_eq!(
+            register_bracket(r, "addon:good_girder"),
+            Err(conflict("addon:good_girder"))
+        );
+    }
+
+    #[test]
+    fn family_registrations_refuse_bad_ids_duplicates_and_conflicting_roles() {
+        isolated_assembly(
+            "glue::decor::girders::tests::family_registrations_refuse_bad_ids_duplicates_and_conflicting_roles",
+            || {
+                let _ = TestServer::with_carts(&[], family_refusals);
+            },
+        );
+    }
 
     #[test]
     fn a_girder_holds_an_addon_display_board_above_and_below() {
