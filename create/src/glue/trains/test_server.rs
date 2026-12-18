@@ -13,10 +13,11 @@ use crate::platform::{
     Compound, CreativeModeTabs, CreativeTabReadError, CriterionTest, DimensionKey, EntityRef,
     EntitySpawn, EntityTypeKey, EntityUuid, FluidKey, FluidState, Hand, Hooks, Host, HostSide,
     Identifier, ItemKey, ItemStack, ItemStackView, LevelHost, LevelReadError, LevelRef,
-    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NeighbourUpdate, PlayerRef,
-    PushReaction, Registrar, RegistrationContext, RegistryName, RemovalReason, ServerHost,
-    ServerTickPhase, SpawnBody, StackWriteError, StartRidingRefusal, StateConstraint, TagKey,
-    TagMembers, Tags, TransactionContext, TransactionScopeError, TriggerCriterionError,
+    LevelWriteError, MinecartRef, ModEntry, MoveWriteError, NbtDataType, NbtUpgradeError,
+    NeighbourUpdate, PlayerRef, PushReaction, Registrar, RegistrationContext, RegistryEntry,
+    RegistryName, RemovalReason, ServerHost, ServerTickPhase, SpawnBody, StackWriteError,
+    StartRidingRefusal, StateConstraint, Tag, TagKey, TagMembers, Tags, Text, TextFormError,
+    TransactionContext, TransactionScopeError, TriggerCriterionError,
 };
 use create_engine::glue::Glue;
 use create_engine::world::CreateWorld;
@@ -1321,6 +1322,7 @@ crate::platform::__mod_api_impl_host_areas!(
         block_entities,
         block_states,
         config,
+        datafix,
         item_entities,
         items,
         keys,
@@ -1329,7 +1331,8 @@ crate::platform::__mod_api_impl_host_areas!(
         mod_state,
         players,
         recipes,
-        tags
+        tags,
+        text
     )
 );
 crate::platform::__mod_api_impl_server_host_areas!(
@@ -2196,8 +2199,56 @@ impl ItemsHost for TestServer {
     }
 }
 
+/// Unstyled text alone.
+impl TextHost for TestServer {
+    fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {
+        Ok(match tag {
+            Tag::String(text) => Some(Text::literal(text.to_string_lossy())),
+            _ => None,
+        })
+    }
+
+    fn text_to_nbt(&self, text: &Text) -> Result<Tag, TextFormError> {
+        match &text.content {
+            crate::platform::text::TextContent::Literal(text) => {
+                Ok(Tag::String(text.as_str().into()))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The fixers read a banner's name as the JSON it was, and nothing else.
+impl DatafixHost for TestServer {
+    fn upgrade_nbt(
+        &self,
+        _kind: NbtDataType,
+        _version: i32,
+        mut nbt: Compound,
+    ) -> Result<Compound, NbtUpgradeError> {
+        if let Some(name) = nbt.get_mut(&"CustomName".into())
+            && let Tag::String(json) = &*name
+        {
+            let json = json.to_string_lossy();
+            *name = match json.parse() {
+                Ok(number) => Tag::Int(number),
+                Err(_) => Tag::String(json.trim_matches('"').into()),
+            };
+        }
+        Ok(nbt)
+    }
+}
+
 /// The blocks of the states the test server has, by name.
 impl KeysHost for TestServer {
+    fn registry_entry(&self, registry: &str, id: &str) -> Option<RegistryEntry> {
+        let entry = RegistryEntry::new(
+            Identifier::parse(registry).ok()?,
+            Identifier::parse(id).ok()?,
+        );
+        let gone = id == "minecraft:hide_additional_tooltip";
+        (!gone && !id.starts_with("made:")).then_some(entry)
+    }
     fn item_keys(&self) -> Vec<ItemKey> {
         self.item_keys.clone()
     }

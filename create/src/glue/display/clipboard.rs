@@ -25,7 +25,7 @@ use create_engine::clipboard::{self as cb, Content, Editor, Entry, Key, Kind};
 use std::cell::RefCell;
 
 const CUSTOM_DATA: &str = "minecraft:custom_data";
-const CONTENT_KEY: &str = "create:clipboard_content";
+pub(crate) const CONTENT_KEY: &str = "create:clipboard_content";
 /// The mod whose own screen the clipboard is.
 const MOD: &str = "create";
 
@@ -110,23 +110,28 @@ pub(crate) fn schematic_text_has(data: &Compound, predicate: impl Fn(&Tag) -> bo
         .any(predicate)
 }
 
-/// A printed clipboard's `ClipboardItem`: one clipboard with the content of `saved`, the only
-/// component its requirement lets any clipboard pay for. The settings it copied stay behind:
-/// pasted, a file's filter would give its components for a plain one.
+/// A printed clipboard's `ClipboardItem`: one clipboard with the components of `saved`. The
+/// settings it copied stay behind: any clipboard pays for its content, and a file's filter,
+/// pasted, would give its components for a plain one.
 pub(crate) fn printed(saved: Option<&Tag>) -> Tag {
-    let inner = |t: Option<&Tag>, k: &str| match t {
-        Some(Tag::Compound(c)) => c.get(&k.into()).cloned(),
-        _ => None,
+    let mut components = match saved {
+        Some(Tag::Compound(c)) => match c.get(&"components".into()) {
+            Some(Tag::Compound(c)) => c.clone(),
+            _ => Compound::new(),
+        },
+        _ => Compound::new(),
     };
-    let custom = inner(inner(saved, "components").as_ref(), CUSTOM_DATA);
+    if let Some(Tag::Compound(custom)) = components.get_mut(&CUSTOM_DATA.into())
+        && let Some(Tag::Compound(content)) = custom.get_mut(&CONTENT_KEY.into())
+    {
+        content.remove(&"copied_values".into());
+    }
     let mut item = vec![
         ("id", Tag::String("create:clipboard".into())),
         ("count", Tag::Int(1)),
     ];
-    if let Some(Tag::Compound(mut content)) = inner(custom.as_ref(), CONTENT_KEY) {
-        content.remove(&"copied_values".into());
-        let custom = Tag::compound([(CONTENT_KEY, Tag::Compound(content))]);
-        item.push(("components", Tag::compound([(CUSTOM_DATA, custom)])));
+    if !components.is_empty() {
+        item.push(("components", Tag::Compound(components)));
     }
     Tag::compound(item)
 }

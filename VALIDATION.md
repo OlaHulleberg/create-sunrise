@@ -9,6 +9,103 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Banners, clipboards and dyed sails printed by the cannon (branch `fix/cannon-items`, #1171, #1172), in game on Dev `814d486`
+
+Causes. A banner cost its item whatever its components, so a plain one paid for a patterned, named or ominous one
+(`ItemRequirement.defaultOf` is strict about a banner's components). A clipboard lost its name in the print, and any
+clipboard paid for it (`ClipboardBlock.getRequiredItems` ignores only what it says). The generated data gave the 15 dyed
+sails an item, which Create's have not, so the cannon waited for one nobody can get. They were the only blocks with an
+item here and none among Create's item models.
+
+Files of Create's own game (1.21.1) hold names as JSON and older components. The game's fixers bring a banner's or
+clipboard's data up to date, and the cannon then charges and prints the same data, without components the game doesn't
+know. The fixers drop an old ominous banner's hidden tooltip, as its patterns aren't among its components, so the port
+adds it.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1231 tests |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1859 tests |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-data/` | `compile` and `registry` before and after | No change before; only the 15 `*_sail.json` after |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The tests for it fail when the cost, the upgrade, the dropping of unknown components, the banner's components, the
+checklist's count or the sails' rule is taken out, or the code for Java's clipboards is put back to main's.
+
+Played on main (`5e383bc1`) and the fix, in single player and on a dedicated server with a joined client, with the same
+result in both modes. A cannon in survival printed from a barrel, and each print was broken with `setblock ... destroy` to
+compare its drop with what was taken.
+
+| Check | Main | Fix |
+|---|---|---|
+| Patterned banner, standing and on a wall, with only plain ones there | printed for a plain one; breaks into the patterned one | waits; goes on once the right one is there |
+| Plain banner with only patterned ones there | takes a patterned one | waits |
+| Named, and ominous-like (item name and rarity) | printed for a plain one | costs the one with the same components |
+| Named clipboard | any clipboard pays, the name is lost | costs one with its name, and keeps it |
+| Clipboard written on | any clipboard of that name pays | the same |
+| The cannon's screen while it waits for the banner | never waited | "Missing Item:" and the banner with its patterns |
+| "Skip missing" | - | passes the patterned banner and prints the plain one |
+| The 15 dyed sails and a white one | waits for an orange sail | prints the white one and finishes |
+| Checklist, book and clipboard | has the dyed sail | leaves it out; a banner is listed by its item, as in Create |
+| Pick block, drop and breaking by hand of a red sail; dyeing a white one | white sail; works | the same |
+| `/give` of a red sail | gives one | "Unknown item" |
+
+On the fix alone, in both modes: banners and clipboards from files made by a script in 1.21.1's layout, with JSON names,
+an ominous banner with that version's components, and files captured here with names like `123` and `{x`. Each cost what it broke into.
+
+A world saved on main with dyed sail items, opened on the fix in single player: a chest's keep their data, those in the
+inventory read as air. A waiting cannon (patterned banner) after a reload aims before the file's first block and stays
+paused when the banner comes. On main too, with plain glass.
+
+Not played: breaking banners by hand, the tooltip over the missing item, dyed sails on deployers, a file saved by Create's
+own game, and files from before 1.21.1.
+
+Left as it was: the rest of the cannon's status, its fuel bar and progress don't reach its screen, on main too. They are
+in the block entity's menu data slots, which read back right after the write and were empty at the next tick. Written
+again then, they stayed.
+
+### After the review: load times, the missing item and ominous banners
+
+Pricing every banner and clipboard as the file loaded stopped the server. Timed in game, that was 80 to 93% of the
+loading tick with 4,000 to 16,000 of them, nearly all of it in the game's data fixers (30 to 110 us a block). The cannon
+now prices a block when it is about to print it, once; the checklist needs only its item. The creative print tool prices
+each block the same way as it prints it, all in one tick; how long that takes with a large file wasn't measured.
+
+Longest wait for an answer from the game while it loads a file, in ms: lowest to highest of six loads each, main
+(`459ad3ae`) and the fix in turn. Other agents used the machine (load average 2 to 7). An idle server answers in 50.
+
+| File | Server, main | Server, fix | Single player, main | Single player, fix |
+|---|---|---|---|---|
+| 4,000 patterned, named banners | 50-99 | 50-101 | 23-31 | 25-37 |
+| 16,000 of them | 88-161 | 86-129 | 89-104 | 96-108 |
+| 6,000 banners, 6 patterns and lore | 75-107 | 76-121 | 75-98 | 75-110 |
+| 4,000 clipboards | 81-107 | 75-86 | 61-90 | 66-107 |
+| 16,384 different clipboards | 238-307 | 256-356 | - | - |
+| 16,384 plain banners | 50-52 | 50-96 | - | - |
+
+| Check, survival, single player and dedicated server | Before | After |
+|---|---|---|
+| Armour stand: a named Sharpness V sword, then a plain shovel, both missing | the screen asks for a shovel with the sword's name and enchantment | asks for a plain shovel, and goes on when it comes |
+| A 1.21.1 file's ominous banner, with an outpost's own banner there | waits | prints; breaks into a raid captain's, the same but for its hidden tooltip |
+| The same with a raid captain's | prints | prints |
+| The banner and clipboard table above | - | the same results |
+
+A display link's screen on a dyed sail shows the barrier, as `DisplayLinkScreen` does for a block without an item of its own
+(main, with its red sail item, showed that). Create itself wasn't run.
+
+Left: a missing item of about 100 KB of small tags still slows the cannon's screen (40 to 8 frames a second). Reading it
+once instead of every frame didn't help, so that was taken out again.
+
+The "before" of the two ominous rows is from the review of the same commit. The first table's script missed one sail's
+drop on the ground in three of its six rounds, a red one once and a white one twice. Counted with the player's inventory
+as well, in both modes, each of twelve broken or mined sails gave one white sail.
+
+With main merged in after #1185 and #1162, all checks of the first table pass: 1245 tests in `create/`, 1892 in the
+engine, 76 in `tools/create-data/` and 173 in `tools/create-fuzz/rust/`. Seven parts of the change taken out one at a time
+each fail a test. The load times were taken before those two came in.
+
 ## Broken ropes (branch `fix/broken-ropes`, #1153), in game on Dev `814d486`
 
 Cause: nothing answered a rope pulley or a block of its rope being removed, so the rest of the rope stayed. Now the rest

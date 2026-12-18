@@ -122,10 +122,33 @@ fn tank(data: &Nbt) -> Option<Nbt> {
     Some(Nbt::compound([("FluidName", Nbt::String(id.to_owned()))]))
 }
 
-/// `ClipboardContent.CODEC` among the block entity's components, as the clipboard the port keeps.
+/// The block entity's components, `ClipboardContent.CODEC` among them, as the clipboard the port
+/// keeps.
 fn clipboard(data: &Nbt) -> Option<Nbt> {
     const CONTENT: &str = "create:clipboard_content";
-    let content = data.get("components")?.get(CONTENT)?;
+    const CUSTOM: &str = "minecraft:custom_data";
+    let Nbt::Compound(saved) = data.get("components")? else {
+        return None;
+    };
+    let mut components = saved.clone();
+    if let Some(content) = components.remove(CONTENT) {
+        let mut custom = match components.remove(CUSTOM) {
+            Some(Nbt::Compound(c)) => c,
+            _ => BTreeMap::new(),
+        };
+        custom.insert(CONTENT.to_owned(), clipboard_content(&content));
+        components.insert(CUSTOM.to_owned(), Nbt::Compound(custom));
+    }
+    (!components.is_empty()).then(|| {
+        Nbt::compound([
+            ("id", Nbt::String("create:clipboard".into())),
+            ("count", Nbt::Int(1)),
+            ("components", Nbt::Compound(components)),
+        ])
+    })
+}
+
+fn clipboard_content(content: &Nbt) -> Nbt {
     let mut kept = BTreeMap::new();
     for key in ["type", "read_only", "previously_opened_page"] {
         if let Some(v) = content.get(key) {
@@ -139,15 +162,7 @@ fn clipboard(data: &Nbt) -> Option<Nbt> {
         });
         kept.insert("pages".to_owned(), Nbt::List(pages.collect()));
     }
-    let custom = Nbt::compound([(CONTENT, Nbt::Compound(kept))]);
-    Some(Nbt::compound([
-        ("id", Nbt::String("create:clipboard".into())),
-        ("count", Nbt::Int(1)),
-        (
-            "components",
-            Nbt::compound([("minecraft:custom_data", custom)]),
-        ),
-    ]))
+    Nbt::Compound(kept)
 }
 
 /// `ClipboardEntry.CODEC`: its text component as plain text, its icon by its item alone.
@@ -335,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn a_java_clipboard_keeps_its_pages_as_plain_text_and_no_copied_settings() {
+    fn a_java_clipboard_keeps_its_pages_as_plain_text_its_name_and_no_copied_settings() {
         let styled = Nbt::compound([
             ("text", text("a")),
             (
@@ -357,7 +372,8 @@ mod tests {
         ]);
         let components = Nbt::compound([
             ("create:clipboard_content", content),
-            ("minecraft:custom_name", text("free")),
+            ("minecraft:custom_name", text("List")),
+            ("minecraft:custom_data", Nbt::compound([("a", Nbt::Int(1))])),
         ]);
         let mut data = Nbt::compound([("components", components)]);
         adopt(Block::Clipboard, &mut data);
@@ -375,11 +391,24 @@ mod tests {
             ),
         ]);
         let item = data.get("ClipboardItem").unwrap();
-        let custom = Nbt::compound([("create:clipboard_content", kept)]);
+        let custom = Nbt::compound([("a", Nbt::Int(1)), ("create:clipboard_content", kept)]);
         assert_eq!(
             item.get("components"),
-            Some(&Nbt::compound([("minecraft:custom_data", custom)]))
+            Some(&Nbt::compound([
+                ("minecraft:custom_data", custom),
+                ("minecraft:custom_name", text("List")),
+            ]))
         );
+        let name = Nbt::compound([("minecraft:custom_name", text("List"))]);
+        for (components, kept) in [
+            (name.clone(), Some(&name)),
+            (Nbt::compound(Vec::<(&str, Nbt)>::new()), None),
+        ] {
+            let mut data = Nbt::compound([("components", components.clone())]);
+            adopt(Block::Clipboard, &mut data);
+            let item = data.get("ClipboardItem");
+            assert_eq!(item.and_then(|i| i.get("components")), kept);
+        }
 
         let mut deep = text("x");
         for _ in 0..400 {
