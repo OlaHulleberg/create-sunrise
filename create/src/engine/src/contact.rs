@@ -453,6 +453,17 @@ impl Structure<'_> {
             .fold(0.0, f64::max)
     }
 
+    /// How far up the floor is that `body` fell into in its last move.
+    fn fallen_into(&self, body: &Body) -> f64 {
+        let fell = SUNK - body.moved[1];
+        let body = Body {
+            max_step: fell,
+            ..*body
+        };
+        let up = meet(self, &body, [0.0; 3]).response[1];
+        if (0.0..=fell).contains(&up) { up } else { 0.0 }
+    }
+
     /// Whether one of its boxes is under the feet of a body with the box `bounds`.
     pub fn carries(&self, bounds: Aabb) -> bool {
         let [x, y, z, to_x, _, to_z] = bounds;
@@ -982,6 +993,16 @@ pub struct Ridden {
 /// only (`ItemEntity.tick`), and the collider takes it out of a box by the shortest way: to the side
 /// near its edge, or downwards once the floor rose by over half their two heights in a tick.
 pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V) -> Option<Ridden> {
+    ride_on(s, body, [0.0; 3], sweep)
+}
+
+/// [`ride`] for a body that already went `taken` of the structure's way.
+fn ride_on(
+    s: &Structure<'_>,
+    body: &Body,
+    taken: V,
+    sweep: &mut dyn FnMut(Aabb, V) -> V,
+) -> Option<Ridden> {
     let mut body = Body { ..*body };
     let mut met = meet(s, &body, body.velocity);
     let under = s.raised_past(body.bounds);
@@ -1034,7 +1055,8 @@ pub fn ride(s: &Structure<'_>, body: &Body, sweep: &mut dyn FnMut(Aabb, V) -> V)
             velocity = [velocity[0] * 0.5, velocity[1], velocity[2] * 0.5];
         }
         let bounds = [0, 1, 2, 3, 4, 5].map(|i| body.bounds[i] + pushed[i % 3]);
-        let carried = sweep(bounds, s.contact_point_motion(position));
+        let missing = sub(s.contact_point_motion(sub(position, taken)), taken);
+        let carried = sweep(bounds, missing);
         position = add(position, [carried[0], 0.0, carried[2]]);
     }
     Some(Ridden {
@@ -1269,9 +1291,10 @@ const FARTHEST_STEP: f64 = 0.3;
 
 /// A client's tick of a structure on a body no collider of the host's holds: the body goes where
 /// its place on the structure went since the client's last tick, but for the structure's own motion
-/// in this one if that is small, a player is kept from clipping, and then [`ride`]. `stood` loses
-/// its height when nothing is under the player any more. None when nothing came of it; else `body`
-/// is where `ride` took it from.
+/// in this one if that is small, a player is kept from clipping, and then [`ride`]. One on a sinking
+/// structure falls with it, as in Create, to be at its floor still where the next carriage moves it
+/// first. `stood` loses its height when nothing is under the player any more. None when nothing came
+/// of it; else `body` is where `ride` took it from.
 pub fn carry(
     s: &Structure<'_>,
     body: &mut Body,
@@ -1294,22 +1317,26 @@ pub fn carry(
     };
     // The collider calls it touched from farther off, and who jumps isn't taken along.
     let steps_away = stood.touching && x.hypot(z) > FARTHEST_STEP && was.carries(body.bounds);
-    let s = &Structure {
-        before: if steps_away {
-            (s.at, s.rotation)
-        } else {
-            before
-        },
-        ..*s
+    let falls_along = steps_away && step[1] < 0.0;
+    if falls_along {
+        let up = was.fallen_into(body);
+        body.shift(sweep(body.bounds, [0.0, up, 0.0]));
+    }
+    let now = (s.at, s.rotation);
+    let (s, taken) = if steps_away {
+        (&Structure { before: now, ..*s }, [0.0; 3])
+    } else {
+        (s, taken)
     };
     if stood.touching {
+        let (at, rotation) = if steps_away { now } else { before };
         let skipped = Structure {
-            at: s.before.0,
-            rotation: s.before.1,
+            at,
+            rotation,
             before: left,
             ..*s
         };
-        let by = skipped.contact_point_motion(from);
+        let by = skipped.contact_point_motion(body.position);
         if by.iter().any(|v| v.abs() > 1.0e-5) {
             body.shift(sweep(body.bounds, by));
         }
@@ -1321,7 +1348,11 @@ pub fn carry(
             Held::Lost => stood.height = None,
         }
     }
-    ride(s, body, sweep).or_else(|| {
+    let mut ridden = ride_on(s, body, taken, sweep);
+    if let Some(r) = ridden.as_mut().filter(|r| falls_along && r.on_ground) {
+        r.velocity[1] = step[1];
+    }
+    ridden.or_else(|| {
         (body.position != from).then_some(Ridden {
             position: body.position,
             velocity: body.velocity,
@@ -2770,6 +2801,83 @@ mod tests {
             assert!(x.hypot(z) < 0.2, "{t}: {x} {z}");
             b.shift([0.0, b.velocity[1], 0.0]);
         }
+    }
+
+    /// At the top of a slope the end of the carriage behind, still level, pushes who stands at the end
+    /// of one already going down, farther than their own goes in a tick.
+    #[test]
+    fn a_player_pushed_along_a_carriage_going_down_stays_on_it() {
+        let tilt = -22.0_f64.to_radians();
+        let (sin, cos) = (tilt / 2.0).sin_cos();
+        let pose = |t: u32| {
+            let gone = f64::from(t) * 0.6;
+            let at = [gone * tilt.cos(), gone * tilt.sin(), 0.0];
+            (at, [0.0, 0.0, sin, cos])
+        };
+        let on_deck = Structure {
+            boxes: &WIDE,
+            at: pose(0).0,
+            rotation: pose(0).1,
+            before: pose(0),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let deck = 0.5 + 0.3 * tilt.sin().abs();
+        let mut b = Walker::at(on_deck.point_at([1.0, deck, 1.0])).body;
+        for t in 0..20 {
+            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+            b.moved = b.velocity;
+            b.shift([0.0, b.velocity[1], 0.0]);
+            let now = pose(t + 1);
+            let s = Structure {
+                at: now.0,
+                rotation: now.1,
+                before: pose(t),
+                ..on_deck
+            };
+            let taken = [if t == 10 { 1.2 } else { 0.0 }, 0.0, 0.0];
+            b.shift(taken);
+            let mut on = Stood {
+                left: pose(t),
+                touching: true,
+                height: None,
+                taken,
+            };
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d);
+            let r = r.filter(|r| r.surface).unwrap_or_else(|| panic!("{t}"));
+            b.shift(sub(r.position, b.position));
+            b.velocity = r.velocity;
+            let [x, y, _] = s.place_of(b.position);
+            let over = if t == 10 { 0.25 } else { 0.05 };
+            assert!((y - deck).abs() < over, "{t}: {y} over {deck}");
+            let pushed = if t < 10 { 0.0 } else { 1.2 };
+            assert!((x - 1.0 - pushed).abs() < 0.15, "{t}: {x}");
+        }
+    }
+
+    /// `contraptionMotion.y`, whatever another carriage did to them first.
+    #[test]
+    fn a_carriage_gives_a_player_its_own_speed_not_what_is_missing() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let s = Structure {
+            boxes: &WIDE,
+            at: [0.2, -0.1, 0.0],
+            rotation: level,
+            before: ([0.0; 3], level),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let taken = [0.2, -0.25, 0.0];
+        let mut b = Walker::at(add([2.0, 0.5, 1.0], taken)).body;
+        b.velocity[1] = -0.3;
+        let mut on = Stood {
+            left: s.before,
+            touching: false,
+            height: None,
+            taken,
+        };
+        let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+        assert!((r.velocity[1] + 0.1).abs() < 1.0e-9, "{:?}", r.velocity);
     }
 
     /// Where two carriages of a train meet, both touch who stands there.

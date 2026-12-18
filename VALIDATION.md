@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
+
+Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall
+speed. Create gives them the carriage's (`entityMotion.y = contraptionMotion.y` in `ContraptionCollider`), so there they fall with it.
+At the top of a slope the end of the carriage behind, still level, moves the rider along the train first. Without that fall they
+were then too high over their own, sloping deck to be found on it, and were stepped up onto the other carriage and thrown.
+Also, the speed a carriage gave them lacked what another had moved them in the same tick, which could send them up. Both
+follow Create now. Moving a rider only by what another carriage left to do (#1050) stays, and is the port's own.
+
+Survival, 20 health, no effects; four carriages, the whole track with its slopes, its bends on the flat and its ends, this
+build and main at the same time. "Server" is a dedicated one with a joined client, "100 ms" the same with that delay each way.
+Blocks along the train from start to end of a standing ride (+ is to the carriage's other end), and the most ticks in a row in the air:
+
+| Going down, standing at | Main: single player | Server | 100 ms | Now: single player | Server | 100 ms |
+|---|---|---|---|---|---|---|
+| Carriage 2, front end | -0.8, -0.8; 2 | -3.6, -0.8; 4 | -3.5, -0.3, -3.6; 4 | +1.0, +1.0; 0 | +0.9, +1.0; 0 | +1.0, +0.9, +1.1; 0 |
+| Carriage 2, very edge | -2.8, -2.7, -2.7; 5 | -2.7; 5 | -2.8; 5 | -2.7, +2.2, +2.2; 5 | +2.3; 0 | +2.1; 0 |
+| Carriage 3, front end | 0.0; 0 | 0.0; 0 | 0.0; 0 | -0.3; 0 | 0.0; 0 | 0.0; 0 |
+| Carriage 3, very edge | -2.6, -3.5; 3 | -3.3; 4 | +0.3; 1 | +2.0, +0.8; 0 | +1.3; 0 | +1.0; 0 |
+| Carriage 3, rear end | -1.7; 4 | -1.7; 4 | -1.7; 4 | +4.0; 0 | +4.0; 0 | +4.0; 0 |
+| Carriage 2, middle | 0.0; 0 | 0.0; 0 | 0.0; 0 | 0.0; 0 | 0.0; 0 | 0.0; 0 |
+
+- **Going up** (front ends, middle, rear end, edges; 7 rides in single player, 7 on the server, 8 with 100 ms): as on main, within 0.1 at
+  the front ends and in the middle, at most 2.4 at the edge of carriage 2 and 0.9 at the rear end (main 2.6 and 0.3).
+- **Walking** to and fro on the slopes and one **jump** as the train sets off, down and up, in single player and with 100 ms: they stay
+  on, as on main. Who jumps at full speed is left behind, on main too.
+- Nobody was hurt while standing, walking or jumping at low speed, and nobody was refused a move.
+
+Left:
+- At a crest the next carriage's end still pushes who stands at the very end about a block along, as `collideEntities` pushes by its
+  source. Create itself was not run.
+- Who stands at the rear end comes onto the end of the next carriage where the track levels out, without a jump. Main threw them back.
+- One of three rides at the very edge of carriage 2 in single player still ended on the carriage behind.
+- The server, and so other players, see a rider going down up to 0.34 blocks low in the deck (0.09 on main).
+- The issue's two deaths going up with 100 ms were 2 of 56 rides; 8 rides here say little about them.
+- Not played: two players pushing each other, which is a separate cause.
+
+| Where | Check | Result |
+|---|---|---|
+| Replay of 18 logged rides of main, engine only | in the air after setting off, main and now | 10 and 0 rides |
+| `create/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, SDK check | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1181 tests |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1825 tests (2 new, both fail on main) |
+| `tools/create-data`, `tools/create-fuzz/rust` | `cargo +1.99.1 test` | Pass |
+
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 
 Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer
