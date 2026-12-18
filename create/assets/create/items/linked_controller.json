@@ -1,6 +1,39 @@
 {
   "model": {
-    "type": "minecraft:model",
-    "model": "create:item/linked_controller"
+    "type": "minecraft:select",
+    "property": "minecraft:display_context",
+    "cases": [
+      {
+        "when": "gui",
+        "model": {
+          "type": "minecraft:condition",
+          "property": "minecraft:selected",
+          "on_true": {
+            "type": "minecraft:special",
+            "base": "create:item/linked_controller",
+            "model": {
+              "type": "create:linked_controller",
+              "selected": true
+            }
+          },
+          "on_false": {
+            "type": "minecraft:special",
+            "base": "create:item/linked_controller",
+            "model": {
+              "type": "create:linked_controller",
+              "selected": false
+            }
+          }
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:special",
+      "base": "create:item/linked_controller",
+      "model": {
+        "type": "create:linked_controller",
+        "selected": false
+      }
+    }
   }
 }

@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A held linked controller (branch `fix/held-controller`, #1083), in game on Dev `814d486`
+
+The controller in hand is now drawn as `LinkedControllerItemRenderer` draws it, by a special item model
+(`create:linked_controller`): in the first-person hand that holds it as in use (the main hand, or the off hand when the
+main hand holds none) it rises as it turns on and lowers as it goes idle; while on it is the lit model, each button sinks
+while its key is held, and while a button waits to be bound the buttons pulse. Everywhere else (third person, other
+players, frames, the ground, a lectern not in use) it is the plain model, as in Create. In the hotbar, the selected
+slot is lit while on (`minecraft:selected` in its item definition). Sunrise counts any stack equal to the selected one,
+so an identical controller in another slot lights too. A different controller doesn't, and the off hand's slot stays
+plain (`API_GAPS.md`). The lectern in use draws its buttons from the same state.
+
+A debug log in game showed each draw's context: the hotbar `Gui` with no holder, the first and third person with the
+local player, a frame with the frame; all on the main thread. Played in single player and on a dedicated server with a
+joined client and a second player watching, on main (`31a880e8`) and this branch, with screenshots of each; the
+single player and server passes again on the final build.
+
+| Case | Main | This branch |
+|---|---|---|
+| Held, off; turned on; off again | The plain model, low, throughout | Plain and low; rises lit in about a second; lowers plain |
+| Each of the six keys held, and three at once (the bound one lights the lamp) | No change | That button sinks (each its own, by a pixel diff) |
+| The hotbar while on: the selected controller, a plain one, one identical to it | All plain | Lit, plain, lit |
+| Binding on a link | No change | The buttons pulse darker and lighter; bound, it lowers |
+| Off hand alone; both hands; left-handed | Plain, low | The off hand rises lit; only the main hand rises lit; the left hand rises lit |
+| Third person, back and front; the watcher, from the front and side | Plain | Plain, as Create |
+| In a frame, on the ground, on a lectern, while one is on in hand | Plain | Plain |
+| A lectern in use, a key held | Lit, the button sunk | The same |
+
+No run logged a panic. Frame rate, single player, the controller held and on, uncapped, three rounds alternating the
+builds, 3 × 10 s each: main 1335 to 1407 fps (CPU 0.58 to 0.60 ms a frame), this branch 1290 to 1404 fps (0.62 to
+0.67 ms; the 1290 round was slower for the empty hand too). Held off: main 0.57 to 0.59 ms, this branch 0.61 to 0.69 ms.
+So about 0.02 to 0.05 ms of CPU a frame while it is in hand, and no frame-rate difference beyond the noise.
+
+Checked that the new engine tests fail with the off-hand rule, the button chase, the pulse or the selected test taken out.
+
 ## Crushing wheels: all of a crushed mob's drops, and wheels that look for their controller (branch `fix/crusher-drops`, #1113, #1114), in game on Dev `814d486`
 
 Cause of #1113, logged on main: the controller moves a dying mob out below itself, but the game drops half a block above
