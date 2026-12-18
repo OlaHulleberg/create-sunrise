@@ -43,6 +43,7 @@ mod journal_tests;
 pub(crate) use fan::flow_limit_from;
 mod filtering;
 mod fist;
+pub(crate) mod fx;
 pub(crate) use filtering::filter_at as machine_filter;
 mod millstone;
 mod operator;
@@ -401,6 +402,7 @@ impl Subsystem for Processing {
             spoutput::VISUALIZED_KEY,
             crusher::HEARD_KEY,
             millstone::HEARD_KEY,
+            millstone::MILL_KEY,
         ]
     }
 
@@ -415,6 +417,7 @@ impl Subsystem for Processing {
             r.block_entity_capability_before_game(&crate::platform::ITEMS, kind, provide_items);
         });
         client::register(r);
+        fx::register(r);
         air::register(r);
         fan::register(r);
         for block in [Block::Basin, Block::MechanicalSaw, Block::Millstone] {
@@ -771,6 +774,10 @@ impl Subsystem for Processing {
             air::from_server(data);
             return true;
         }
+        if channel == create_engine::machine_fx::CHANNEL {
+            fx::server_message(host, data);
+            return true;
+        }
         toolbelt::server_message(host, channel, data) || client::server_message(host, channel, data)
     }
 
@@ -790,6 +797,7 @@ impl Subsystem for Processing {
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
         client::tick(host);
+        fx::tick(host);
         toolbelt::client_tick(host);
         air::tick(host);
     }
@@ -809,6 +817,7 @@ impl Subsystem for Processing {
 
     fn client_reset(&self) {
         air::reset();
+        fx::reset();
         client::reset();
         toolbelt::client_reset();
         toolbox_lid::reset();
@@ -897,6 +906,7 @@ impl Subsystem for Processing {
 
     fn models_baked(&self, host: &mut dyn ClientHost) {
         burner_draw::models_baked(host);
+        fx::models_baked();
     }
 
     fn right_click_block(

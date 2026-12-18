@@ -213,6 +213,18 @@ impl<'a> ServerLevel<'a> {
         self.level.online_players(&*self.host).unwrap_or_default()
     }
 
+    /// The players the chunk of `pos` was sent to and who still have it in view
+    /// (`ChunkMap.getPlayers`): those a block entity's update there goes to.
+    pub fn watchers(&self, pos: [i32; 3]) -> Vec<PlayerRef> {
+        let chunk = crate::platform::ChunkRef::new(self.level, [pos[0] >> 4, pos[2] >> 4]);
+        let mut players = Vec::new();
+        let _ = chunk.visit_watchers(&*self.host, &mut |p| {
+            players.push(p);
+            std::ops::ControlFlow::Continue(())
+        });
+        players
+    }
+
     /// Runs a command as the server, in this level (`execute in <dimension> run ..`).
     pub fn run_command(&mut self, line: &str) -> bool {
         let line = format!("execute in {} run {line}", self.dimension);

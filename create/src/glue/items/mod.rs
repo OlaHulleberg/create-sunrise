@@ -318,6 +318,7 @@ pub struct Items;
 impl Subsystem for Items {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
         symmetry::register(r);
+        belt_connector::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
         resolve_keys(r);
         let Some(k) = KEYS.get() else {
@@ -470,6 +471,7 @@ impl Subsystem for Items {
     }
 
     fn client_tick(&self, host: &mut dyn ClientHost) {
+        belt_connector::client_tick(host);
         symmetry::tick(host);
         symmetry_screen::tick(host);
         worldshaper::tick(&*host);

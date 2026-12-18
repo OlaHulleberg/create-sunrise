@@ -77,6 +77,7 @@ pub mod lever;
 pub mod lifts;
 pub mod link;
 pub mod linked;
+pub mod machine_fx;
 pub mod math;
 pub mod mounted;
 pub mod mounted_menu;

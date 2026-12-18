@@ -120,6 +120,7 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     .flatten();
     if drained.is_some() {
         analog_touched(dim, pos);
+        super::machines::tell_splash(lv, pos, Some(fluid));
     }
 }
 
@@ -302,6 +303,52 @@ mod tests {
                             .1,
                         250
                     );
+                });
+            },
+        );
+    }
+
+    /// `SpoutBlockEntity.tick` on a client sees the fill done and splashes; the server tells
+    /// the players who see it once per fill.
+    #[test]
+    fn a_fill_tells_who_sees_it_to_splash() {
+        isolated_assembly(
+            "glue::fluids::spouting::tests::a_fill_tells_who_sees_it_to_splash",
+            || {
+                use create_engine::machine_fx::{CHANNEL, Told, decode};
+                let states = [("create:spout", 0), ("test:plain", 0)];
+                let (mut server, mut world) =
+                    TestServer::with_extra_states(&[], &states, |registrar| {
+                        registrar.block_key("test:plain");
+                        game_kinds(registrar, &["test:casting"]);
+                    });
+                let pos = [0, 66, 0];
+                let target = [0, 64, 0];
+                server.place(pos, "create:spout");
+                server.game_entity(target, "test:plain", "test:casting", Compound::new());
+                server.join(1);
+                server.online.push(1);
+                // Another in the level, the spout out of their view.
+                server.join(2);
+                server.online.push(2);
+                server.views.insert(2, vec![[9, 9]]);
+                world.dims[0].spouts.entry(pos).or_default().fluid = Some((Fluid::Water, 500));
+                register_block_entity("test:casting", Behaviour::new(|_, _, _| 250)).unwrap();
+                with_test_world(world, || {
+                    for _ in 0..16 {
+                        tick(&mut server.level(), pos);
+                    }
+                    let told: Vec<_> = server
+                        .sent
+                        .iter()
+                        .filter(|(_, ch, _)| ch == CHANNEL)
+                        .map(|(to, _, data)| (*to, decode(data)))
+                        .collect();
+                    let splash = Told::Splash {
+                        pos,
+                        fluid: "minecraft:water".into(),
+                    };
+                    assert_eq!(told, [(1, Some(splash))]);
                 });
             },
         );

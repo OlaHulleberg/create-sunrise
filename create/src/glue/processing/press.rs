@@ -132,6 +132,7 @@ fn press_in_world(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
     .flatten() else {
         return;
     };
+    tell_pressed(lv, at, press::Mode::World, vec![item.clone()]);
     crate::glue::advancements::pressed(lv, at, results.first().map(|(i, n)| (&**i, *n)));
     if d.stack.count() == 1 {
         let mut out = results.into_iter();
@@ -214,6 +215,7 @@ pub(crate) fn depot_turn(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
             });
         }
         Step::Process => {
+            tell_pressed(lv, above, press::Mode::Belt, vec![item.clone()]);
             held = match &sequenced {
                 Some((a, progress, _)) => {
                     held.fan.clear();
@@ -275,7 +277,19 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
             super::play_sounds(lv, at, crate::platform::SoundSource::Blocks, sounds);
             match mode {
                 Mode::World => press_in_world(lv, at),
-                Mode::Basin => super::basin::compact_in_basin(lv, at),
+                Mode::Basin => {
+                    super::basin::compact_in_basin(lv, at);
+                    // `tryProcessInBasin`: crumbs of what is left in the basin's inputs.
+                    let basin = [at[0], at[1] - 2, at[2]];
+                    let left: Vec<String> = lv
+                        .read_slots(basin, 0, create_engine::basin::INPUTS.end)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .flatten()
+                        .map(|(i, _)| i)
+                        .collect();
+                    tell_pressed(lv, at, Mode::Basin, left);
+                }
                 Mode::Belt => {}
             }
         }
@@ -299,6 +313,22 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
         }
         _ => {}
     }
+}
+
+/// Tells the clients that see the press at `at` what it pressed (`ParticleItems`, sent with its
+/// data), for their crumbs.
+fn tell_pressed(lv: &mut ServerLevel<'_>, at: [i32; 3], mode: press::Mode, items: Vec<String>) {
+    use create_engine::machine_fx::{CHANNEL, Told, encode};
+    if items.is_empty() {
+        return;
+    }
+    let players = lv.watchers(at);
+    let m = encode(&Told::Press {
+        pos: at,
+        mode,
+        items,
+    });
+    net::send_to_players(lv.host, &players, CHANNEL, &m);
 }
 
 /// The presses of `dim` at `presses`, to `players`: their cycles, which their clients run on.
@@ -458,6 +488,8 @@ pub fn press_on_belt(
         o.locked = true;
         o.angle = random_angle(lv, at);
     }
+    let pressed = create_engine::arm::item_id(&item.item).to_owned();
+    tell_pressed(lv, above, Mode::Belt, vec![pressed]);
     crate::glue::advancements::pressed(lv, above, outputs.first().map(|o| (&*o.item, o.count)));
     Some(Process::Convert {
         held: item.left_after_one().into_iter().collect(),
