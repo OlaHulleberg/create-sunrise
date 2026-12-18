@@ -9,6 +9,50 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Broken ropes (branch `fix/broken-ropes`, #1153), in game on Dev `814d486`
+
+Cause: nothing answered a rope pulley or a block of its rope being removed, so the rest of the rope stayed. Now the rest
+breaks as in `PulleyBlock.onRemove` and `RopeBlockBase.onRemove`: up to the pulley, then down to the magnet, leaving its
+water, and the pulley starts from its top again (`onRopeBroken`). A block change can't be written into while it is
+heard, so the rest goes as the level's turn begins, or at once where the mod itself breaks the block. Addon pulleys
+(`register_rope_pulley`) do the same. A pulley's pair is now resolved once a world instead of once a host object.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1193 tests (4 new) |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1831 tests (6 new) |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+Three of the four glue tests fail when nothing breaks, the fourth when pairs are kept from one world to the next; one
+also fails when the pulley isn't told (`onRopeBroken`). They run each case on Create's pulley and on an addon's.
+
+Played in single player and on a dedicated server with a joined client, main (`ad206aa9`) and the fix, a pulley with ten
+ropes and a magnet on a plank. A survival player mined. The client's column and the server's were both read. Which rope
+blocks stayed and where the pulley rested afterwards was the same in single player and on the server:
+
+| Check | Main | Fix |
+|---|---|---|
+| Resting pulley mined, in air; with its lower half in water | all 11 stay | none left, one pulley dropped, water left |
+| Top rope, middle rope or magnet mined, in air and in water | the other 10 stay, pulley at 11 | none left, pulley at 0, water left |
+| The pulley lowered and wound up again after that | works | works |
+| A pulley mined while it lowers | no rope blocks, load lands | the same |
+| TNT beside the rope | 5 stay | none left |
+| `/setblock` stone into the rope, also with `/tick freeze`; a drill into it | the other 10 stay | none left |
+| A vanilla piston pushing a rope | doesn't extend, nothing breaks | the same |
+| `waterlogged` of one rope set and cleared | nothing breaks | nothing breaks |
+| Lowered, wound up, reversed and halted halfway, dry and in water; saved halted and running, then reloaded | works | works |
+| Mined after the reload | the rest stays | none left |
+
+The pulley's drop was read from the break and found on the ground or, once picked up, in the player's inventory. Create's
+rope and magnet have no item to drop.
+
+Not played: an addon's pulley (glue tests only), a multiplayer game with more than one player, a schematic printing a
+rope (read only: the printer's writes break a rope they replace, as Java's do, and none they place). Create compared
+by its source, no running Create. As on main, a structure that takes an extended pulley still leaves its rope
+standing: `Contraption.movePulley` isn't ported (played: 11 blocks stay, main and fix).
+
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 
 Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer

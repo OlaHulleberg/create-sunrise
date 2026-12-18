@@ -280,6 +280,29 @@ fn place_ropes(
     }
 }
 
+/// `PulleyBlock.onRopeBroken`: the rope under the pulley at `pos` went, so it has none out
+/// (`onLengthBroken`: `offset` 0), and a structure it moves hangs right under it. An elevator
+/// pulley is a `PulleyBlockEntity` too, though it hangs no rope blocks of its own.
+pub(super) fn rope_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let Some((Block::RopePulley | Block::ElevatorPulley, _)) = create_info(lv.block(pos)) else {
+        return;
+    };
+    let dim = lv.dim;
+    with_world(|w| {
+        let l = &mut w.dims[dim].lifts;
+        if let Some(p) = l.pulleys.get_mut(&pos) {
+            p.offset = 0.0;
+            l.changes.push(pos);
+        } else if let Some(e) = l.elevators.get_mut(&pos) {
+            e.offset = 0.0;
+            l.travelling.insert(pos);
+            l.changes.push(pos);
+        }
+    });
+    draw::set_pulley_rest(lv, pos, 0);
+    mark_unsaved(lv, pos);
+}
+
 fn mark_unsaved(lv: &ServerLevel<'_>, pos: [i32; 3]) {
     persist::mark_pos_unsaved(lv.dim, pos);
 }
@@ -3314,7 +3337,7 @@ mod family_tests {
         AIR, MOTOR as MOTOR_EAST, ROPE, ROPE_PULLEY_X, STONE, TestServer, isolated_assembly,
     };
     use crate::glue::world::{with_test_world, with_world};
-    use crate::platform::{Compound, PushReaction, Registrar};
+    use crate::platform::{BlockUpdateFlags, Compound, PushReaction, Registrar, Tag};
 
     const PULLEY_ID: &str = "test:chain_pulley";
     const CHAIN_PULLEY: &str = "test:chain_pulley[axis=x]";
@@ -3404,12 +3427,15 @@ mod family_tests {
 
     /// A server whose game has the chain pulley family registered.
     fn server() -> (TestServer, create_engine::world::CreateWorld) {
-        TestServer::with_extra_states(&[], &extra(), chain_family)
+        let (s, world) = TestServer::with_extra_states(&[], &extra(), chain_family);
+        ropes::world_opened(&s);
+        (s, world)
     }
 
     fn game_tick(s: &mut TestServer) {
         s.game_time += 1;
         s.held_notices = Some(Vec::new());
+        ropes::break_due(&mut s.level());
         crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
         crate::glue::logistics::Logistics.level_tick(&mut s.level());
         crate::glue::kinetics::Solve.level_tick(&mut s.level());
@@ -3582,6 +3608,194 @@ mod family_tests {
                         "water remains below the retracted structure"
                     );
                 });
+            },
+        );
+    }
+
+    /// Create's and an addon's pulley: the pulley, a rope, a wet rope and a magnet.
+    const HUNG: [[&str; 4]; 2] = [
+        [
+            ROPE_PULLEY_X,
+            ROPE,
+            "create:rope[waterlogged=true]",
+            CREATE_MAGNET,
+        ],
+        [CHAIN_PULLEY, CHAIN, WET_CHAIN, CHAIN_MAGNET],
+    ];
+
+    /// A pulley with three ropes, the last in water, and a magnet on a stone at y 65.
+    fn hang(s: &mut TestServer, [pulley, rope, wet, magnet]: [&str; 4]) {
+        player_puts(s, 70, pulley);
+        for (y, name) in [(65, STONE), (66, magnet), (67, wet), (68, rope), (69, rope)] {
+            player_puts(s, y, name);
+        }
+        game_tick(s);
+        s.destroyed.clear();
+    }
+
+    /// A player's write outside the mod's turn, where `name` isn't there already.
+    fn player_puts(s: &mut TestServer, y: i32, name: &str) {
+        if name_at(s, y) != name {
+            let state = s.state(name);
+            s.player_sets(at(y), state);
+        }
+    }
+
+    /// `PulleyBlock.onRemove`, `RopeBlockBase.onRemove`: the pulley or any one block of the rope
+    /// gone, by a player or by the mod itself, the rest of the rope breaks, each block once with
+    /// its drops; the pulley and the load stay.
+    #[test]
+    fn a_broken_pulley_or_rope_takes_the_rest_of_the_rope() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_broken_pulley_or_rope_takes_the_rest_of_the_rope",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for hung in HUNG {
+                        for y in 66..=70 {
+                            hang(&mut s, hung);
+                            player_puts(&mut s, y, AIR);
+                            game_tick(&mut s);
+                            assert_eq!(column(&s, 69, 65), [AIR, AIR, AIR, AIR, STONE]);
+                            assert_eq!(
+                                name_at(&s, 70) == AIR,
+                                y == 70,
+                                "only a broken pulley goes"
+                            );
+                            let mut gone = std::mem::take(&mut s.destroyed);
+                            gone.sort_unstable();
+                            let rest: Vec<_> = (66..70)
+                                .filter(|r| *r != y)
+                                .map(|r| (at(r), true))
+                                .collect();
+                            assert_eq!(gone, rest, "{hung:?} broken at {y}");
+
+                            hang(&mut s, hung);
+                            s.held_notices = Some(Vec::new());
+                            assert!(s.level().destroy_block(at(y), true));
+                            assert_eq!(column(&s, 69, 65), [AIR, AIR, AIR, AIR, STONE]);
+                            s.release_notices();
+                            game_tick(&mut s);
+                            assert_eq!(s.destroyed.len(), if y == 70 { 5 } else { 4 });
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// A block put over the pulley or a rope breaks the rest as well; a rope only wetted or
+    /// dried, a block taken by a moving structure and a pulley turned break nothing.
+    #[test]
+    fn a_rope_moved_or_wetted_and_a_pulley_turned_break_nothing() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_rope_moved_or_wetted_and_a_pulley_turned_break_nothing",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for hung in HUNG {
+                        let [pulley, rope, wet, magnet] = hung;
+                        hang(&mut s, hung);
+                        player_puts(&mut s, 68, wet);
+                        game_tick(&mut s);
+                        player_puts(&mut s, 68, rope);
+                        player_puts(&mut s, 70, &pulley.replace("axis=x", "axis=z"));
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 65), [rope, rope, wet, magnet, STONE]);
+                        let air = s.state(AIR);
+                        for y in [68, 70] {
+                            let moved = update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
+                            assert!(s.level().set_state(at(y), air, moved));
+                            game_tick(&mut s);
+                        }
+                        assert_eq!(column(&s, 69, 65), [rope, AIR, wet, magnet, STONE]);
+                        assert_eq!(s.destroyed, []);
+
+                        hang(&mut s, hung);
+                        player_puts(&mut s, 68, STONE);
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 65), [AIR, STONE, AIR, AIR, STONE]);
+                        player_puts(&mut s, 68, AIR);
+
+                        // Taken down and hung again before the mod's turn: the new one stays.
+                        hang(&mut s, hung);
+                        for y in 66..=69 {
+                            player_puts(&mut s, y, AIR);
+                        }
+                        for (y, name) in [(66, magnet), (67, wet), (68, rope), (69, rope)] {
+                            player_puts(&mut s, y, name);
+                        }
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 65), [rope, rope, wet, magnet, STONE]);
+                        assert_eq!(s.destroyed, []);
+                        for y in 66..=69 {
+                            player_puts(&mut s, y, AIR);
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// `PulleyBlockEntity.onRopeBroken`: a pulley that came to rest low starts again from its
+    /// top once its rope broke, and lowering, resting and winding up break no rope themselves.
+    #[test]
+    fn a_pulley_whose_rope_broke_starts_from_its_top() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_whose_rope_broke_starts_from_its_top",
+            || {
+                let (mut s, world) = server();
+                let rest = |s: &TestServer| {
+                    s.entity_data
+                        .get(&PULLEY)?
+                        .get(&"PulleyRest".into())
+                        .cloned()
+                };
+                with_test_world(world, || {
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    for [pulley, rope, _, magnet] in HUNG {
+                        for y in 60..=69 {
+                            player_puts(&mut s, y, if y == 62 { STONE } else { AIR });
+                        }
+                        player_puts(&mut s, 69, STONE);
+                        player_puts(&mut s, 70, pulley);
+                        with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                        tick_until(&mut s, true, 20);
+                        tick_until(&mut s, false, 400);
+                        let down = [rope, rope, rope, rope, rope, magnet, STONE, STONE];
+                        assert_eq!(column(&s, 69, 62), down);
+                        assert_eq!(s.destroyed, []);
+                        s.stand_entity(PULLEY);
+                        let low = Compound::from([("PulleyRest".into(), Tag::Int(6))]);
+                        s.entity_data.insert(PULLEY, low);
+
+                        player_puts(&mut s, 67, AIR);
+                        with_world(|w| w.read_motor_setting(0, MOTOR, 0));
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 69, 64), [AIR; 6]);
+                        assert_eq!(super::hanging_rope(&s.level(), PULLEY), 0);
+                        assert_eq!(rest(&s), Some(Tag::Int(0)), "its clients hear of it");
+                        s.destroyed.clear();
+                    }
+                });
+            },
+        );
+    }
+
+    /// The pairs are those of the world that is open, whichever host object asks.
+    #[test]
+    fn a_pair_is_resolved_once_for_each_world() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pair_is_resolved_once_for_each_world",
+            || {
+                let (s, _world) = server();
+                assert!(ropes::parts(&s, Some(PULLEY_ID)).is_some());
+                let (bare, _world) = TestServer::with_extra_states(&[], &[], |_| {});
+                assert!(ropes::parts(&bare, Some(PULLEY_ID)).is_some(), "kept");
+                ropes::world_opened(&bare);
+                assert_eq!(ropes::parts(&bare, Some(PULLEY_ID)), None);
+                ropes::world_opened(&s);
+                assert!(ropes::parts(&s, Some(PULLEY_ID)).is_some());
             },
         );
     }

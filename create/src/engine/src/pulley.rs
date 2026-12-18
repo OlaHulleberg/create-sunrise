@@ -244,6 +244,81 @@ pub fn rope_cells(pulley: [i32; 3], grid: i32) -> (Vec<[i32; 3]>, Option<[i32; 3
     ((ropes), (grid > 0).then(|| at(grid)))
 }
 
+/// `RopeBlockBase.onRemove`: whether a rope or magnet that became another state breaks the rope
+/// it was part of. `was` and `now` are the `waterlogged` of the old and new state, none for a
+/// state without it. Nothing follows one moved with a structure or by its own pulley (`isMoving`),
+/// nor a change of `waterlogged`, even into another block that has it.
+pub fn rope_breaks(moving: bool, was: Option<bool>, now: Option<bool>) -> bool {
+    !moving && (was.is_none() || now.is_none() || was == now)
+}
+
+/// `PulleyBlock.onRemove`: whether a pulley that became another state breaks the rope under it.
+/// Java breaks it for a pulley a structure takes (`isMoving`) too, but there
+/// `Contraption.movePulley` took its rope before it. The port's structures leave the rope
+/// standing, so a moved pulley leaves it alone.
+pub fn pulley_breaks(moving: bool, same_block: bool) -> bool {
+    !moving && !same_block
+}
+
+/// The level as a breaking rope reads and changes it.
+pub trait RopeColumn {
+    /// Whether a rope or magnet of any pulley is at `pos` (`instanceof RopeBlockBase`).
+    fn is_rope(&self, pos: [i32; 3]) -> bool;
+    /// `destroyBlock(pos, true)`; false when nothing broke.
+    fn destroy(&mut self, pos: [i32; 3]) -> bool;
+    /// `PulleyBlock.onRopeBroken`: the rope under `pos`, a pulley or not, went.
+    fn rope_broken(&mut self, pos: [i32; 3]);
+}
+
+fn above(p: [i32; 3]) -> [i32; 3] {
+    [p[0], p[1].saturating_add(1), p[2]]
+}
+
+fn below(p: [i32; 3]) -> [i32; 3] {
+    [p[0], p[1].saturating_sub(1), p[2]]
+}
+
+/// The cells [`break_rope`] (or [`break_hanging`], of a pulley) would break of what hangs at
+/// `gone` now, for one that breaks them later: a rope hung there since isn't its own.
+pub fn hanging(is_rope: impl Fn([i32; 3]) -> bool, gone: [i32; 3], pulley: bool) -> Vec<[i32; 3]> {
+    let run = |step: fn([i32; 3]) -> [i32; 3]| {
+        std::iter::successors(Some(step(gone)), move |p| Some(step(*p))).take_while(|p| is_rope(*p))
+    };
+    let mut cells: Vec<_> = run(below).collect();
+    if !pulley {
+        cells.extend(run(above));
+        cells.extend(is_rope(gone).then_some(gone));
+    }
+    cells
+}
+
+/// `RopeBlockBase.onRemove` of the rope at `gone`: the block above hears of it, then the ropes
+/// above and below break, each with the same, the ones above first.
+pub fn break_rope(column: &mut impl RopeColumn, gone: [i32; 3]) {
+    let mut due = Vec::new();
+    let mut next = Some(gone);
+    loop {
+        if let Some(p) = next.take() {
+            column.rope_broken(above(p));
+            due.extend([below(p), above(p)]);
+        }
+        let Some(p) = due.pop() else {
+            return;
+        };
+        if column.is_rope(p) && column.destroy(p) {
+            next = Some(p);
+        }
+    }
+}
+
+/// `PulleyBlock.onRemove` of the pulley at `gone`: the rope under it breaks.
+pub fn break_hanging(column: &mut impl RopeColumn, gone: [i32; 3]) {
+    let top = below(gone);
+    if column.is_rope(top) && column.destroy(top) {
+        break_rope(column, top);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +439,123 @@ mod tests {
             }
         };
         assert_eq!(at, 2);
+    }
+
+    /// A column of rope at x 0, z 0: what is left, what broke, and the cells told of it.
+    #[derive(Default)]
+    struct Column {
+        ropes: HashSet<i32>,
+        stuck: Option<i32>,
+        broke: Vec<i32>,
+        told: Vec<i32>,
+    }
+
+    impl RopeColumn for Column {
+        fn is_rope(&self, p: [i32; 3]) -> bool {
+            self.ropes.contains(&p[1])
+        }
+        fn destroy(&mut self, p: [i32; 3]) -> bool {
+            if self.stuck == Some(p[1]) {
+                return false;
+            }
+            self.broke.push(p[1]);
+            self.ropes.remove(&p[1])
+        }
+        fn rope_broken(&mut self, p: [i32; 3]) {
+            self.told.push(p[1]);
+        }
+    }
+
+    /// Ropes at `ropes`, but for the one at `gone`.
+    fn column(ropes: std::ops::RangeInclusive<i32>, gone: i32) -> Column {
+        Column {
+            ropes: ropes.filter(|y| *y != gone).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_broken_rope_breaks_up_to_its_pulley_then_down_to_its_magnet() {
+        // A pulley at y 10, ropes at 9..=5, the magnet at 4; the rope at 7 goes.
+        let mut c = column(4..=9, 7);
+        break_rope(&mut c, [0, 7, 0]);
+        assert_eq!(c.broke, [8, 9, 6, 5, 4]);
+        assert_eq!(c.told, [8, 9, 10, 7, 6, 5], "the pulley hears at the top");
+        for gone in [9, 4] {
+            let mut c = column(4..=9, gone);
+            break_rope(&mut c, [0, gone, 0]);
+            assert!(c.ropes.is_empty(), "from {gone}: {:?}", c.ropes);
+            assert!(c.told.contains(&10));
+        }
+        // Again for one whose rope is gone already: nothing more.
+        c.broke.clear();
+        break_rope(&mut c, [0, 7, 0]);
+        assert!(c.broke.is_empty());
+    }
+
+    #[test]
+    fn a_rope_put_in_the_place_of_another_breaks_with_it() {
+        let mut c = column(4..=9, i32::MIN);
+        break_rope(&mut c, [0, 7, 0]);
+        assert!(c.ropes.is_empty());
+        assert_eq!(c.broke, [8, 9, 7, 6, 5, 4]);
+    }
+
+    #[test]
+    fn what_hangs_is_what_would_break() {
+        for (gone, pulley) in [(10, true), (9, false), (7, false), (4, false)] {
+            for left in [gone, i32::MIN] {
+                let mut c = column(4..=9, left);
+                let mut cells: Vec<_> = hanging(|p| c.is_rope(p), [0, gone, 0], pulley)
+                    .iter()
+                    .map(|p| p[1])
+                    .collect();
+                if pulley {
+                    break_hanging(&mut c, [0, gone, 0]);
+                } else {
+                    break_rope(&mut c, [0, gone, 0]);
+                }
+                cells.sort_unstable();
+                c.broke.sort_unstable();
+                assert_eq!(cells, c.broke, "{gone} left {left}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rope_that_stands_ends_the_break() {
+        let mut c = column(4..=9, 7);
+        c.stuck = Some(6);
+        break_rope(&mut c, [0, 7, 0]);
+        assert_eq!(c.ropes, HashSet::from([4, 5, 6]));
+    }
+
+    #[test]
+    fn a_broken_pulley_breaks_the_rope_under_it_and_no_other() {
+        let mut c = column(4..=9, i32::MIN);
+        break_hanging(&mut c, [0, 10, 0]);
+        assert_eq!(c.broke, [9, 8, 7, 6, 5, 4]);
+        // A gap under it: that rope isn't its own.
+        let mut c = column(4..=8, i32::MIN);
+        break_hanging(&mut c, [0, 10, 0]);
+        assert!(c.broke.is_empty() && c.told.is_empty());
+    }
+
+    #[test]
+    fn a_rope_moved_or_only_wetted_breaks_nothing() {
+        let (dry, wet) = (Some(false), Some(true));
+        // Another block, or air or water in its place; another rope just as wet.
+        assert!(rope_breaks(false, dry, None));
+        assert!(rope_breaks(false, wet, None));
+        assert!(rope_breaks(false, dry, dry));
+        assert!(rope_breaks(false, None, wet));
+        // Wetted or dried, even by a block put in its place; moved.
+        assert!(!rope_breaks(false, dry, wet));
+        assert!(!rope_breaks(false, wet, dry));
+        assert!(!rope_breaks(true, dry, None));
+        assert!(pulley_breaks(false, false));
+        assert!(!pulley_breaks(false, true), "only turned");
+        assert!(!pulley_breaks(true, false), "taken by a structure");
     }
 
     #[test]

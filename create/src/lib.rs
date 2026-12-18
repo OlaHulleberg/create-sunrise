@@ -219,6 +219,7 @@ impl Hooks for Create {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);
@@ -309,6 +310,7 @@ impl Hooks for Create {
         let running = world::running();
         glue::kinetics::show_freeze(&mut lv);
         glue::settle_unheard(&mut lv);
+        glue::contraptions::ropes::break_due(&mut lv);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);

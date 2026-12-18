@@ -4,8 +4,17 @@
 //! and that pair's states as this game has them. Create's own pulley hangs `create:rope` and
 //! `create:pulley_magnet`. What the pulley does with them is `lifts.rs` and the engine's
 //! `pulley`.
+//!
+//! A pulley, or a block of a rope, that goes takes the rest of the rope with it
+//! (`PulleyBlock.onRemove`, `RopeBlockBase.onRemove`). A registered pair's blocks are Java's
+//! `PulleyBlock.RopeBlock` and `MagnetBlock`, and their pulley a `PulleyBlock`, so theirs do too.
 
-use crate::platform::{BlockEntityTypeKey, BlockKey, BlockState, Host, HostBlockStates as _};
+use crate::glue::server::ServerLevel;
+use crate::platform::{
+    BlockEntityTypeKey, BlockKey, BlockState, BlockUpdateFlags, Host, HostBlockStates as _,
+    LevelHost,
+};
+use create_engine::pulley;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,7 +107,7 @@ pub(crate) fn add(
             magnet,
             warned: AtomicBool::new(false),
         });
-    PAIRS.with_borrow_mut(HashMap::clear);
+    OPEN.take();
     Ok(())
 }
 
@@ -106,16 +115,18 @@ pub(crate) fn add(
 /// hanging their own pairs register after it.
 pub(super) fn clear() {
     FAMILIES.write().unwrap_or_else(|e| e.into_inner()).clear();
-    PAIRS.with_borrow_mut(HashMap::clear);
+    OPEN.take();
     MISSING.with_borrow_mut(HashSet::clear);
 }
 
 /// A world closed: a family this game couldn't use is reported again in the next one.
 pub(super) fn forget() {
+    BROKEN.take();
+    ANSWERED.take();
     for f in FAMILIES.read().unwrap_or_else(|e| e.into_inner()).iter() {
         f.warned.store(false, Ordering::Relaxed);
     }
-    PAIRS.with_borrow_mut(HashMap::clear);
+    OPEN.take();
 }
 
 /// The rope and magnet `pulley` (a pulley block's id; Create's for `None`) registered, if any.
@@ -204,70 +215,225 @@ fn resolve_stock_pair(host: &dyn Host) -> Option<Parts> {
 /// The pair the pulley block `pulley` hangs (Create's for `None`) as this game has it. `None`
 /// where no family is registered for it (its mod is gone), or where the game lacks one of its
 /// blocks or their `waterlogged`: the game's log says why, once a world. Such a pulley never
-/// hangs Create's rope instead. Resolved once per host object and family until the world closes.
+/// hangs Create's rope instead. Resolved once a world.
 pub(crate) fn parts(host: &dyn Host, pulley: Option<&str>) -> Option<Parts> {
-    let host_id = host as *const dyn Host as *const () as usize;
-    if let Some(parts) = PAIRS.with_borrow(|all| {
-        let cache = all.get(&host_id)?;
-        match pulley {
-            None => cache.stock,
-            Some(id) => cache.families.get(id).copied(),
-        }
+    if let Some(parts) = OPEN.with_borrow(|open| match pulley {
+        None => open.stock,
+        Some(id) => open.families.get(id).copied(),
     }) {
         return parts;
     }
     let resolved = match pulley {
         None => resolve_stock_pair(host),
-        Some(id) => {
-            let all = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
-            let Some(f) = all.iter().find(|f| f.pulley == id) else {
-                drop(all);
-                warn_missing(id);
-                PAIRS.with_borrow_mut(|all| {
-                    all.entry(host_id)
-                        .or_default()
-                        .families
-                        .insert(id.to_owned(), None);
-                });
-                return None;
-            };
-            match resolve_addon_pair(host, f.rope, f.magnet) {
-                Ok(p) => Some(p),
-                Err(why) => {
-                    if !f.warned.swap(true, Ordering::Relaxed) {
-                        crate::create_log!(
-                            "[create] rope pulley `{id}`: {why}; it hangs no rope and lifts nothing"
-                        );
-                    }
-                    None
-                }
-            }
-        }
+        Some(id) => family_parts(host, id),
     };
-    PAIRS.with_borrow_mut(|all| {
-        let cache = all.entry(host_id).or_default();
-        match pulley {
-            None => cache.stock = Some(resolved),
-            Some(id) => {
-                cache.families.insert(id.to_owned(), resolved);
-            }
+    OPEN.with_borrow_mut(|open| match pulley {
+        None => open.stock = Some(resolved),
+        Some(id) => {
+            open.families.insert(id.to_owned(), resolved);
         }
     });
     resolved
 }
 
+fn family_parts(host: &dyn Host, id: &str) -> Option<Parts> {
+    let all = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    let Some(f) = all.iter().find(|f| f.pulley == id) else {
+        drop(all);
+        warn_missing(id);
+        return None;
+    };
+    match resolve_addon_pair(host, f.rope, f.magnet) {
+        Ok(p) => Some(p),
+        Err(why) => {
+            if !f.warned.swap(true, Ordering::Relaxed) {
+                crate::create_log!(
+                    "[create] rope pulley `{id}`: {why}; it hangs no rope and lifts nothing"
+                );
+            }
+            None
+        }
+    }
+}
+
+/// A block whose `onRemove` breaks a rope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// `RopeBlockBase`: the rope or magnet of any pulley.
+    Rope,
+    /// `PulleyBlock`.
+    Pulley,
+}
+
+/// What the open world's game has of the pulleys and their pairs.
 #[derive(Default)]
-struct PairCache {
+struct Open {
     stock: Option<Option<Parts>>,
     families: HashMap<String, Option<Parts>>,
+    classes: Vec<(BlockKey, Class)>,
+}
+
+/// A rope or pulley that went at `pos`.
+struct Broken {
+    dim: usize,
+    pos: [i32; 3],
+    class: Class,
+    /// The rest of its rope, without the cells written since.
+    hung: Vec<[i32; 3]>,
 }
 
 thread_local! {
-    /// Resolved pairs by host object pointer, kept until the world closes: a running pulley asks
-    /// for its pair every tick and a threshold switch on every read.
-    static PAIRS: RefCell<HashMap<usize, PairCache>> = RefCell::new(HashMap::new());
+    /// The server thread's open world, kept until it closes: a running pulley asks for its pair
+    /// every tick and a threshold switch on every read, and every block change for the classes.
+    static OPEN: RefCell<Open> = RefCell::default();
     /// Pulley blocks saved with a family that no registration names now, already reported.
     static MISSING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Ropes and pulleys that went in a write the mod may not answer at once.
+    static BROKEN: RefCell<Vec<Broken>> = const { RefCell::new(Vec::new()) };
+    /// Cells the mod destroyed itself ([`destroyed`]), whose notice is still to come.
+    static ANSWERED: RefCell<HashSet<(usize, [i32; 3])>> = RefCell::new(HashSet::new());
+}
+
+/// Whether `block` is a rope or a pulley of the open world's game.
+fn class_of(block: BlockKey) -> Option<Class> {
+    OPEN.with_borrow(|open| {
+        let (_, class) = open.classes.iter().find(|(k, _)| *k == block)?;
+        Some(*class)
+    })
+}
+
+/// The ropes, magnets and pulleys `host`'s game has.
+fn classes(host: &dyn Host) -> Vec<(BlockKey, Class)> {
+    let all = FAMILIES.read().unwrap_or_else(|e| e.into_inner());
+    let own = [
+        (CREATE_ROPE, Class::Rope),
+        (CREATE_MAGNET, Class::Rope),
+        ("create:rope_pulley", Class::Pulley),
+    ];
+    let families = all.iter().flat_map(|f| {
+        [
+            (f.rope, Class::Rope),
+            (f.magnet, Class::Rope),
+            (f.pulley.as_str(), Class::Pulley),
+        ]
+    });
+    own.into_iter()
+        .chain(families)
+        .filter_map(|(id, class)| Some((host.block_key(id)?, class)))
+        .collect()
+}
+
+/// `PulleyBlock.onRemove` and `RopeBlockBase.onRemove` of a committed write. It may not write from
+/// inside it: what breaks with the block goes at [`break_due`], as the level's next turn begins.
+pub(crate) fn changed(
+    level: &dyn LevelHost,
+    dim: usize,
+    pos: [i32; 3],
+    old: BlockState,
+    new: BlockState,
+    flags: BlockUpdateFlags,
+) {
+    let Some(class) = class_of(old.block()) else {
+        return;
+    };
+    BROKEN.with_borrow_mut(|broken| {
+        for b in broken.iter_mut().filter(|b| b.dim == dim) {
+            b.hung.retain(|p| *p != pos);
+        }
+    });
+    if ANSWERED.with_borrow_mut(|a| a.remove(&(dim, pos))) {
+        return;
+    }
+    let moving = flags.contains(BlockUpdateFlags::MOVE_BY_PISTON);
+    let breaks = match class {
+        Class::Pulley => pulley::pulley_breaks(moving, old.block() == new.block()),
+        Class::Rope => {
+            let wet = |s: BlockState| {
+                let text = level.state_string(s)?;
+                let (_, props) = crate::glue::states::split(&text);
+                let value = props.iter().find(|(k, _)| *k == "waterlogged")?.1;
+                Some(value == "true")
+            };
+            pulley::rope_breaks(moving, wet(old), wet(new))
+        }
+    };
+    if breaks {
+        let is_rope = |p: [i32; 3]| {
+            let state = if p == pos {
+                Some(new)
+            } else {
+                level.block_state(p)
+            };
+            state.is_some_and(|s| class_of(s.block()) == Some(Class::Rope))
+        };
+        let hung = pulley::hanging(is_rope, pos, class == Class::Pulley);
+        BROKEN.with_borrow_mut(|b| {
+            b.push(Broken {
+                dim,
+                pos,
+                class,
+                hung,
+            });
+        });
+    }
+}
+
+/// The mod destroyed `old` at `pos` (`Level.destroyBlock`): what breaks with it goes at once.
+pub(crate) fn destroyed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: BlockState) {
+    if let Some(class) = class_of(old.block()) {
+        ANSWERED.with_borrow_mut(|a| a.insert((lv.dim, pos)));
+        break_from(lv, pos, class, None);
+    }
+}
+
+/// A level's pass begins: the ropes whose pulley, or a block of which, went since the last one
+/// break.
+pub(crate) fn break_due(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    ANSWERED.with_borrow_mut(|a| a.retain(|(d, _)| *d != dim));
+    let due: Vec<_> = BROKEN.with_borrow_mut(|b| b.extract_if(.., |b| b.dim == dim).collect());
+    for b in due {
+        break_from(lv, b.pos, b.class, Some(&b.hung));
+    }
+}
+
+fn break_from(lv: &mut ServerLevel<'_>, pos: [i32; 3], class: Class, only: Option<&[[i32; 3]]>) {
+    let mut column = Column { lv, only };
+    match class {
+        Class::Rope => pulley::break_rope(&mut column, pos),
+        Class::Pulley => pulley::break_hanging(&mut column, pos),
+    }
+}
+
+struct Column<'a, 'b> {
+    lv: &'a mut ServerLevel<'b>,
+    /// The only cells that may break, if not all.
+    only: Option<&'a [[i32; 3]]>,
+}
+
+impl pulley::RopeColumn for Column<'_, '_> {
+    fn is_rope(&self, pos: [i32; 3]) -> bool {
+        self.only.is_none_or(|cells| cells.contains(&pos))
+            && self
+                .lv
+                .block_state(pos)
+                .is_some_and(|s| class_of(s.block()) == Some(Class::Rope))
+    }
+
+    fn destroy(&mut self, pos: [i32; 3]) -> bool {
+        let broke = self
+            .lv
+            .destroy_alone(pos, true, None, None, false)
+            .is_some();
+        if broke {
+            ANSWERED.with_borrow_mut(|a| a.insert((self.lv.dim, pos)));
+        }
+        broke
+    }
+
+    fn rope_broken(&mut self, pos: [i32; 3]) {
+        super::lifts::rope_broken(self.lv, pos);
+    }
 }
 
 fn warn_missing(id: &str) {
@@ -286,7 +452,10 @@ fn warn_missing(id: &str) {
 /// now, before a pulley of it turns.
 pub(super) fn world_opened(host: &dyn Host) {
     MISSING.with_borrow_mut(HashSet::clear);
-    PAIRS.with_borrow_mut(HashMap::clear);
+    OPEN.set(Open {
+        classes: classes(host),
+        ..Default::default()
+    });
     let ids: Vec<String> = FAMILIES
         .read()
         .unwrap_or_else(|e| e.into_inner())

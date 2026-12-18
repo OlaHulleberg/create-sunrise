@@ -634,6 +634,12 @@ pub struct RopeParts {
 /// its own; where no registration names it any more (its mod is gone), it puts back no rope,
 /// never Create's. While it runs, clients draw `parts`' block models down to the structure.
 ///
+/// Registering also says that `parts` are Java's `PulleyBlock.RopeBlock` and `MagnetBlock` and
+/// `pulley` a `PulleyBlock`: where the pulley or one block of the rope goes, the rest of the rope
+/// breaks with its drops (`PulleyBlock.onRemove`, `RopeBlockBase.onRemove`). Your blocks need no
+/// hook for it. As in Java it goes by the kind of block, not the pulley: a rope joined to another
+/// pulley's breaks with it.
+///
 /// All three roles are claimed together or not at all. The three blocks are checked when a world
 /// opens: `pulley` must have `axis` of `x` and `z`, as [`acts_as`] checks; `parts.rope` and
 /// `parts.magnet` must be blocks of the game whose `waterlogged` takes `true` and `false`.
