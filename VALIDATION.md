@@ -16,7 +16,7 @@ punched the block it reached, then went on punching that block from wherever the
 placard was emptied in passing and the next one was skipped. Now the cart keeps the motion it had and stands while its
 actors stall it, as Create's `MinecartController` does (`setStalledExternally`, `StallData`). Its motion is zeroed and its
 yaw and pitch kept once before its level's entities tick (`level_tick_pre`, as `StallData.tick`), and its own move is
-refused while it is held (`entity_move`). Create holds the cart right before its own tick (`EntityTickEvent.Pre`); here a
+refused while it is held and its level ticks (`entity_move`). Create holds the cart right before its own tick (`EntityTickEvent.Pre`); here a
 cart that ticks earlier, a mob or a player's movement report can push it after the level's hold and before its tick
 (logged: a furnace cart behind it set its motion to 2.54 in its own tick; a player's movement report, applied after
 `level_tick_pre`, moved it 0.0375 a tick), so its move is refused instead. When the actors are done it goes on
@@ -73,7 +73,8 @@ which is Create's rule; no running Create was compared. Speeds over the second b
 | Stalled on a slope going up, and going down | never stalls | stands where it is, sp and srv. Create's hold zeroes the motion only before the cart's tick, so gravity moves it inside the tick: the `entity_tick_pre` shape slid downhill at about 0.12 block a second; refusing the move keeps it still |
 | Save and reload while stalled on obsidian (sp: quit and open; srv: server restarted) | not stalled | rolls 0.4 block, stalls on the obsidian again, digs it from the start, goes on and stops for the next stone |
 
-Replayed after these changes, sp and srv: deployer and drill through stone, iron ore, obsidian and stone (4 of 4 each),
+Replayed after these changes, sp and srv: deployer, deployer on a furnace cart and drill through stone, iron ore, obsidian
+and stone (4 of 4 each), the harvester (24 of 24),
 the placards (each emptied and dug out while the cart stood, about 98 s each), the push, the slopes, save and reload,
 breaking a held cart (it dies, one minecart item; a new cart on the same track rolls on), and a riding player's minecart
 on powered rails (8.0 blocks a second, as main).
