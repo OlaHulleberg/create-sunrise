@@ -350,8 +350,8 @@ deployer's overflow slots; don't register another container or store other data 
   writes for them; it may declare additional properties of its own (e.g. `oxidation`). Properties are validated when a
   world opens—an incompatible block logs a warning and acts as nothing.
 - **One path per block and block entity type:** a block (or its `BlockEntityTypeKey`) cannot be registered with both
-  `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself be passed. Either call returns an error
-  (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
+  `acts_as` and `kinetics::register_part`, nor can `create:kinetic` itself or a rope pulley family's block entity type
+  be passed. Either call returns an error (`ActsAsError::AlreadyRegistered` or `RegisterPartError::ActsAsCreate`).
 - **Namespaces:** `create:` and `minecraft:` block ids are refused.
 - **Processing (from `6.0.11-0.2.2`):** a deployer or saw isn't one of Create's own arm points (give it one with
   [`arms::register_point`](#8-mechanical-arm-points-createapiarms)), and a chute only counts Create's own
@@ -534,14 +534,61 @@ register_bracket(r, "mymod:weathered_bracket")?;
   back when another replaces it and dropped when its block goes, each time as your item. Your item paves no track.
 - **Checked:** ids must be namespaced and outside `create:` and `minecraft:` (`FamilyError::InvalidId`,
   `ReservedNamespace`); a girder and encased shaft that are one block, or a bracket registered twice, are refused
-  (`Duplicate`); a block that already acts as Create's, is a kinetic part, a belt machine, an addon redstone link or
-  spout target, or a girder family or bracket of another registration, or a `shaft` type that is Create's, a kinetic
-  part's or a redstone link's, is refused (`ConflictingRole`). When a world opens, a bracket whose block lacks one of
-  Create's bracket states or whose item the game hasn't is no bracket, and the game's log says why.
+  (`Duplicate`); a block that already acts as Create's, is a kinetic part, a forwarder, a belt machine, an addon
+  redstone link or spout target, or a girder family, bracket or rope pulley family of another registration, or a
+  `shaft` type that is Create's, a kinetic part's, a redstone link's or a rope pulley family's, is refused
+  (`ConflictingRole`). When a world opens, a bracket whose block lacks one of Create's bracket states or whose item
+  the game hasn't is no bracket, and the game's log says why.
 - **Missing:** a bracket saved by a mod that is gone keeps its id, is drawn as nothing and paves nothing, and is your
   bracket again once you register it.
 - **Not included:** connected textures and your girder's own model (`GirderCTBehaviour`, a custom baked model), new
   bracket hosts, and a schematic's item requirements for your encased shaft.
+
+### Rope pulleys (`register_rope_pulley`)
+
+For a rope pulley with its own rope and magnet blocks, as Bits n' Bobs' `ChainPulleyBlockEntity` subclasses Create's
+`PulleyBlockEntity` to scan and restore its own pair. Call this from `Hooks::register` on **both sides**, after
+declaring the three blocks and the pulley's block entity type (`kind` must list `pulley`):
+
+```rust
+use create::api::blocks::{RopeParts, register_rope_pulley};
+
+let kind = r
+    .block_entity_type("mymod:chain_pulley")
+    .blocks(&["mymod:chain_pulley"])
+    .build();
+register_rope_pulley(
+    r,
+    "mymod:chain_pulley",
+    &kind,
+    RopeParts {
+        rope: "mymod:chain_rope",
+        magnet: "mymod:chain_pulley_magnet",
+    },
+)?;
+```
+
+- **Roles:** all three ids are claimed atomically (`FamilyError::InvalidId`, `ReservedNamespace`, `Duplicate`,
+  `ConflictingRole`, `NoCreate`). None of the three may be in `create:` or `minecraft:`, duplicated within or across
+  families, or already registered with `acts_as`, `kinetics::register_part`, `kinetics::register_forwarder`, or
+  `processing::register_belt_processing*`; a registered rope or magnet is likewise refused by those calls and by
+  `register_bracket`, `register_girder`, Redstone Links and spouting targets. `kind` may not be Create's kinetic
+  block entity type, a type already used by a block acting as one of Create's (`acts_as`, a girder family's encased
+  shaft or another rope pulley family), a kinetic part's, or an addon Redstone Link's; `acts_as`,
+  `register_part`, `register_girder` and Redstone Links likewise refuse a rope pulley family's type.
+- **Properties:** checked when a world opens. `pulley` must declare `axis` (`x`, `z`), as `create:rope_pulley` does;
+  both `parts.rope` and `parts.magnet` must exist and declare `waterlogged` (`true`, `false`). If any check fails, the
+  game's log says why and the pulley stays idle rather than hanging Create's rope.
+- **Scan and restore:** the pulley runs at Create's speed and range. It scans only its own `parts.rope` and
+  `parts.magnet` (wet or dry); the first other block — including Create's rope or another addon's rope — ends the scan
+  and is evaluated as the structure's anchor under normal movement rules. On stop, it restores `parts.magnet` at the
+  end and `parts.rope` above it, waterlogged in water, breaking blocks in the column as Create's pulley does.
+- **Persistence:** a running pulley saves its pulley block id with the moving structure. If that family is no longer
+  registered when the world reloads (mod removed), the structure still lands and no rope is restored (never Create's).
+- **Rendering:** while running and at rest, clients draw `parts.rope` and `parts.magnet` down to the structure instead
+  of Create's rope and magnet (skipping Create's stock half-rope and half-magnet partials).
+- **Not included:** custom pulley speed, arbitrary placement callbacks, wrench conversions between pulley types, or
+  hose-pulley fluid mechanics.
 
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 
