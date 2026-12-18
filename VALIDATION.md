@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Mechanical crafters skip recipes for hands only (branch `fix/crafter-manual-only`, #1128), in game on Dev `814d486`
+
+A crafting recipe the grid matches is used only if `RecipeGridHandler.isRecipeAllowed` lets it: not one whose id ends in
+`_manual_only`, and not a firework rocket of more ingredients than `maxFireworkIngredientsInCrafter` (its default, 9; the
+port reads no server config). A refused match leaves the grid to mechanical crafting, as in Java. Create ships no crafting
+recipe ending in `_manual_only` at the pin, so a datapack added `rv:diamond_manual_only` (dirt and cobblestone) and
+`rv:emerald` (dirt and gravel). Played in single player and on a dedicated server with a joined survival client, main
+`f98e746e` beside this branch, with a DEBUG log of each match (removed afterwards); the server matched single player
+line for line on both builds. No panics.
+
+| Grid (crafters into a chest) | Main | This branch |
+|---|---|---|
+| Dirt over cobblestone (`rv:diamond_manual_only`) | A diamond | Thrown out, nothing made |
+| Dirt over gravel (`rv:emerald`) | An emerald | An emerald |
+| Paper, gunpowder, star (3) | 3 rockets | 3 rockets |
+| Paper, 3 gunpowder, 5 stars in 3x3 (9) | 3 rockets | 3 rockets |
+| Paper, 3 gunpowder, 6 stars in 2x5 (10) | Thrown out | Thrown out |
+
+The rocket limit can't be passed in game at the default: the port asks for a crafting recipe only when the grid fits in
+3x3, so at most 9 cells, and the 10-cell grid is thrown out before the limit is read. The engine test covers the limit.
+Unit tests: the engine's `crafting_allowed`, and two crafter tests (a hand-only match thrown out, a normal one crafted; a
+hand-only match left to mechanical crafting), which fail with the check taken out. `bash check.sh WORKTREE data`: SDK
+check, fmt, clippy (mod and engine), 1163 mod tests, 1813 engine tests, create-data's 76 and the fuzzer's 173 pass.
+
 ## Printed tracks keep their curves (branch `fix/printed-curves`, #1132), in game on Dev `814d486`
 
 A debug log on main (`5c173449`) showed every printed track's data empty: tracks weren't `partly_safe`, so a print

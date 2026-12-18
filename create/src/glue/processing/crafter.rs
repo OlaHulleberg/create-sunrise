@@ -384,10 +384,11 @@ pub fn use_crafter(
 }
 
 /// `RecipeGridHandler.tryToApplyRecipe` on the grid's own stacks (`stacks`, one for each cell
-/// in order): a crafting recipe (the grid in a square of its larger side, up to 3), else a
-/// `create:mechanical_crafting` one; the stack it assembles, whole. A mechanical crafting
-/// recipe with `copy_from` lays its source's components over its result; a grid that reads
-/// two ways with two sources, or whose result the game would refuse, makes nothing.
+/// in order): a crafting recipe a crafter may use (`isRecipeAllowed`; the grid in a square of
+/// its larger side, up to 3), else a `create:mechanical_crafting` one; the stack it assembles,
+/// whole. A mechanical crafting recipe with `copy_from` lays its source's components over its
+/// result; a grid that reads two ways with two sources, or whose result the game would refuse,
+/// makes nothing.
 fn crafter_recipe(
     lv: &mut ServerLevel<'_>,
     grid: &[Cell],
@@ -402,8 +403,14 @@ fn crafter_recipe(
                 square[r * size + c] = places[r * w + c].map(|i| stacks[i].clone());
             }
         }
-        if let Some(out) = super::recipes::craft_stacks(lv, square, size) {
-            return Some(out);
+        let items = square.iter().flatten().count();
+        if let Some(m) = super::recipes::craft_match(lv, square, size) {
+            let id = m.recipe.as_str();
+            let firework = super::recipes::with(|r| r.firework_rockets.iter().any(|f| f == id));
+            let max = crafter::MAX_FIREWORK_INGREDIENTS;
+            if crafter::crafting_allowed(id, firework == Some(true), items, max) {
+                return Some(m.output);
+            }
         }
     }
     let (result, source) = super::recipes::with(|r| {
@@ -1279,6 +1286,49 @@ mod tests {
                 assert_eq!(s.dropped_stacks.len(), 2);
                 assert!(s.dropped_stacks.iter().any(|d| same(d, &t)));
                 assert!(s.dropped_stacks.iter().any(|d| same(d, &stick)));
+            },
+        );
+    }
+
+    #[test]
+    fn a_crafting_recipe_for_hands_only_is_not_crafted() {
+        run("a_crafting_recipe_for_hands_only_is_not_crafted", |s| {
+            recipes_of(Vec::new());
+            let (t, stick) = (tank(s, "Tank", 900), s.stack(STICK, 1));
+            let grid_of = |s: &TestServer| vec![((0, 0), cell(s, &stick)), ((1, 0), cell(s, &t))];
+            s.crafting = Some(("x:iron_sword_manual_only", IRON_SWORD));
+            assembling(grid_of(s));
+            s.dropped_stacks.clear();
+            work(s);
+            assert_eq!(phase(), Phase::Idle);
+            assert_eq!(s.dropped_stacks.len(), 2);
+            s.crafting = Some(("x:iron_sword", IRON_SWORD));
+            assembling(grid_of(s));
+            work(s);
+            assert_eq!(phase(), Phase::Crafting);
+            let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+            assert!(same(&made, &s.stack(IRON_SWORD, 1)));
+        });
+    }
+
+    #[test]
+    fn a_hand_only_crafting_match_leaves_the_grid_to_mechanical_crafting() {
+        run(
+            "a_hand_only_crafting_match_leaves_the_grid_to_mechanical_crafting",
+            |s| {
+                let recipe = upgrade(s, None, true);
+                let file = recipe.result.clone();
+                recipes_of(vec![recipe]);
+                s.crafting = Some(("x:stick_manual_only", STICK));
+                let t = tank(s, "Tank", 900);
+                assembling(vec![
+                    ((0, 0), cell(s, &s.stack(STICK, 1))),
+                    ((1, 0), cell(s, &t)),
+                ]);
+                work(s);
+                assert_eq!(phase(), Phase::Crafting);
+                let made = grid_stacks::stack_of(s, &grid()[0].1).unwrap();
+                assert!(same(&made, &file));
             },
         );
     }
