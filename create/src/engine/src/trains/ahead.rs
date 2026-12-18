@@ -41,6 +41,9 @@ const MAX_POINTS: usize = 4096;
 /// its own, and a message that is only a little late must not be seen.
 const EVENED: f64 = 4.0;
 
+/// How many ticks a client's clock may be ahead of the messages without a stall.
+const AHEAD: f64 = 2.0;
+
 /// What is at the end of a way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -430,8 +433,9 @@ impl Course {
         })
     }
 
-    /// The ticks a message's own steps are for.
-    pub(super) const SINCE: f64 = MOTION_UPDATE_TICKS as f64;
+    /// The ticks after a message for which a client repeats its last step: the steps are for
+    /// [`MOTION_UPDATE_TICKS`], and its clock may be [`AHEAD`] ticks ahead with nothing held up.
+    pub(super) const SINCE: f64 = MOTION_UPDATE_TICKS as f64 + AHEAD;
 
     /// How far it runs in `ticks`: on at its speed, and to a stop as `Train.tick` brakes.
     fn run(&self, ticks: f64) -> f64 {
@@ -596,7 +600,10 @@ mod tests {
         let poses: Vec<_> = m.bogeys.iter().map(|b| b.map(|b| b.pose)).collect();
         let course = Course::new(&Arc::new(way.clone()), m.heading, &poses).unwrap();
         let far = course.moved(Part::Bogey(0), 1000.0).unwrap().at[0];
-        assert!((far - course.speed * 997.0).abs() < 1.0e-3, "{far}");
+        assert!(
+            (far - course.speed * (1000.0 - Course::SINCE)).abs() < 1.0e-3,
+            "{far}"
+        );
         let (_, dim, way) = told.last().unwrap();
         assert_eq!((*dim, way.end), (1, End::Stop));
     }
@@ -685,6 +692,29 @@ mod tests {
         let moved = on(pose([5.0, 0.0, 0.0], 1.0))
             .unwrap()
             .moved(Part::Bogey(0), 100.0);
-        assert!((moved.unwrap().at[0] - 41.0).abs() < 1.5);
+        assert!((moved.unwrap().at[0] - (44.0 - Course::SINCE)).abs() < 1.5);
+    }
+
+    #[test]
+    fn a_bogey_runs_on_at_its_own_speed_and_comes_to_the_trains() {
+        let way = Way::new(7, false, End::Unknown, vec![[0.0; 3], [90.0, 0.0, 0.0]]);
+        let pose = |x: f64, by: f32| {
+            let mut p = Pose {
+                at: [x, 0.0, 0.0],
+                ..Pose::default()
+            };
+            p.steps.iter_mut().for_each(|s| s.by[0] = by);
+            Some(p)
+        };
+        let course = Course::new(&Arc::new(way), [1, 0], &[pose(20.0, 1.2), pose(10.0, 1.0)]);
+        let course = course.unwrap();
+        let step = |b: usize, n: f64| {
+            let at = |n: f64| course.moved(Part::Bogey(b), Course::SINCE + n).unwrap().at[0];
+            at(n) - at(n - 1.0)
+        };
+        for (b, own) in [(0, 1.2), (1, 1.0)] {
+            assert!((step(b, 1.0) - own).abs() < 0.02, "{}", step(b, 1.0));
+            assert!((step(b, EVENED + 1.0) - 1.1).abs() < 1.0e-6);
+        }
     }
 }

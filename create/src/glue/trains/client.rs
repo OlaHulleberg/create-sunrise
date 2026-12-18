@@ -177,24 +177,22 @@ impl ClientTrain {
 
     /// Told of the track ahead, the train goes on along it from where it is.
     fn take_way(&mut self) {
-        let elapsed = self.clock.elapsed();
         let poses: Vec<Option<Pose>> = (self.bogeys.iter())
             .map(|b| b.as_ref().map(|(_, d)| *d.pose()))
             .collect();
         let course = self.course(&poses);
         let from = std::mem::replace(&mut self.course, course);
         let (from, to) = (from.as_ref(), self.course.as_ref());
-        let retell = |d: &mut Drawn, part| {
-            d.correct(*d.pose(), elapsed, on(from, part), on(to, part));
-        };
         for (c, car) in self.cars_at.iter_mut().enumerate() {
             if let Some((car, _)) = car {
-                retell(car, carriage(&self.shapes, c));
+                let part = carriage(&self.shapes, c);
+                car.redirect(on(from, part), on(to, part));
             }
         }
         for (b, bogey) in self.bogeys.iter_mut().enumerate() {
             if let Some((_, bogey)) = bogey {
-                retell(bogey, Some(Part::Bogey(b)));
+                let part = Some(Part::Bogey(b));
+                bogey.redirect(on(from, part), on(to, part));
             }
         }
     }

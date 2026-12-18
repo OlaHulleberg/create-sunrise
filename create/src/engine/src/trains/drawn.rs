@@ -193,6 +193,13 @@ impl Drawn {
         self.left = 1.0;
     }
 
+    /// It was on the way `from` and is on the way `to` now, as of its last tick.
+    pub fn redirect(&mut self, from: On<'_>, to: On<'_>) {
+        if self.elapsed > Course::SINCE {
+            self.correct(self.pose, self.elapsed, from, to);
+        }
+    }
+
     /// A client tick, `elapsed` ticks after the message.
     pub fn tick(&mut self, elapsed: f64, on: On<'_>) {
         self.elapsed = elapsed;
@@ -235,23 +242,18 @@ mod tests {
 
     /// East along x, then four blocks up over the next twenty, then on.
     fn ramp() -> (Railway, Curves) {
-        rising(4)
-    }
-
-    /// The same, but so many blocks `up`.
-    fn rising(up: i32) -> (Railway, Curves) {
         let mut r = Railway::default();
         let mut t = HashMap::new();
         line(&mut t, [-40, 64, 0], [1, 0, 0], 43, TrackShape::Xo);
-        line(&mut t, [22, 64 + up, 0], [1, 0, 0], 43, TrackShape::Xo);
+        line(&mut t, [22, 68, 0], [1, 0, 0], 43, TrackShape::Xo);
         for (p, s) in t {
             r.set_track(at(p), s);
         }
         let mut c = Curves::default();
         c.add(Saved {
             from: [2, 64, 0],
-            to: [22, 64 + up, 0],
-            starts: [[3.0, 64.0, 0.5], [22.0, 64.0 + f64::from(up), 0.5]],
+            to: [22, 68, 0],
+            starts: [[3.0, 64.0, 0.5], [22.0, 68.0, 0.5]],
             axes: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
             normals: [[0.0, 1.0, 0.0]; 2],
             girder: false,
@@ -283,33 +285,32 @@ mod tests {
             }
         }
 
-        fn told(&mut self, poses: Vec<Pose>) {
-            let elapsed = self.clock.elapsed();
+        fn course(&mut self, poses: &[Pose]) -> [Option<Course>; 2] {
             let some: Vec<_> = poses.iter().copied().map(Some).collect();
             let to = (self.way.as_ref()).and_then(|w| Course::new(w, self.heading, &some));
-            let from = std::mem::replace(&mut self.course, to);
-            for (i, (d, pose)) in self.bogeys.iter_mut().zip(poses).enumerate() {
-                let on = |c: &'_ Option<Course>| c.clone().map(|c| (c, Part::Bogey(i)));
-                let (from, to) = (on(&from), on(&self.course));
-                d.correct(
-                    pose,
-                    elapsed,
-                    from.as_ref().map(|(c, p)| (c, *p)),
-                    to.as_ref().map(|(c, p)| (c, *p)),
-                );
-            }
+            [std::mem::replace(&mut self.course, to.clone()), to]
         }
 
         fn hear(&mut self, m: &Motion) {
-            self.clock
-                .hear(m.tick, self.bogeys[0].pose().steps[0].by != [0.0; 3]);
-            self.told(m.bogeys.iter().map(|b| b.unwrap().pose).collect());
+            let moving = self.bogeys[0].pose().steps[0].by != [0.0; 3];
+            self.clock.hear(m.tick, moving);
+            let poses: Vec<_> = m.bogeys.iter().map(|b| b.unwrap().pose).collect();
+            let [from, to] = self.course(&poses);
+            for (i, (d, pose)) in self.bogeys.iter_mut().zip(poses).enumerate() {
+                let on = |c| Option::zip(Option::as_ref(c), Some(Part::Bogey(i)));
+                d.correct(pose, self.clock.elapsed(), on(&from), on(&to));
+            }
         }
 
         fn hear_way(&mut self, way: &[u8]) {
             let way = Way::decode(way).unwrap();
             self.way = (!way.is_none()).then(|| Arc::new(way));
-            self.told(self.bogeys.iter().map(|d| *d.pose()).collect());
+            let poses: Vec<_> = self.bogeys.iter().map(|d| *d.pose()).collect();
+            let [from, to] = self.course(&poses);
+            for (i, d) in self.bogeys.iter_mut().enumerate() {
+                let on = |c| Option::zip(Option::as_ref(c), Some(Part::Bogey(i)));
+                d.redirect(on(&from), on(&to));
+            }
         }
 
         fn tick(&mut self) -> Vec<Stance> {
@@ -330,7 +331,8 @@ mod tests {
     }
 
     /// A train's trip to `to`, its client told of it as it is `due`, but of nothing in the ticks that
-    /// are `held` until the last of them is over. The client's clock starts `ahead` ticks ahead.
+    /// are `held` until the last of them is over, and of its `ways` or not. The client's clock starts
+    /// `ahead` ticks ahead.
     fn trip_held(
         r: &mut Railway,
         curves: &Curves,
@@ -338,6 +340,7 @@ mod tests {
         to: [i32; 3],
         held: std::ops::Range<u64>,
         ahead: usize,
+        ways: bool,
     ) -> Trip {
         r.add_station(at(to));
         r.ensure(std::iter::once((0, curves)));
@@ -360,7 +363,8 @@ mod tests {
                 bytes[0] += m.encode().len();
                 waiting.push((Some(m), None));
             }
-            if tick % WAY_TICKS == 0
+            if ways
+                && tick % WAY_TICKS == 0
                 && let Some((_, way)) = t.way_due(&r.net)
             {
                 bytes[1] += way.encode().len();
@@ -396,7 +400,7 @@ mod tests {
 
     /// The first carriage of [`trip_held`] with nothing held.
     fn trip(mut r: Railway, curves: &Curves, to: [i32; 3]) -> Vec<(Stance, Stance)> {
-        let t = trip_held(&mut r, curves, &[[-30, 64, 0]], to, 0..0, 0);
+        let t = trip_held(&mut r, curves, &[[-30, 64, 0]], to, 0..0, 0, true);
         t.ticks.into_iter().map(|cars| cars[0]).collect()
     }
 
@@ -434,7 +438,7 @@ mod tests {
         for (n, build) in slopes_and_turns().into_iter().enumerate() {
             let run = |held| {
                 let (mut r, c, under, to) = build();
-                trip_held(&mut r, &c, &under, to, held, 0)
+                trip_held(&mut r, &c, &under, to, held, 0, true)
             };
             let whole = run(0..0);
             let end = whole.ticks.last().unwrap()[0].0.at;
@@ -464,16 +468,15 @@ mod tests {
     }
 
     #[test]
-    fn a_client_some_ticks_ahead_sees_a_train_run_as_evenly() {
-        let (mut r, c) = rising(10);
-        for ahead in 0..4 {
-            let t = trip_held(&mut r, &c, &WEST, [60, 74, 0], 0..0, ahead).ticks;
-            r.trains.clear();
-            let step = |i: usize, k: usize| distance(t[i][k].1.at, t[i - 1][k].1.at);
-            let each = (2..t.len()).flat_map(|i| [0, 1, 2].map(|k| (i, k)));
-            let uneven = each.map(|(i, k)| (step(i, k) - step(i - 1, k)).abs());
-            let mean = uneven.sum::<f64>() / (3 * (t.len() - 2)) as f64;
-            assert!(mean < 0.011, "{ahead} ahead: {mean}");
+    fn a_train_whose_messages_come_is_where_it_is_without_a_way() {
+        for (n, build) in slopes_and_turns().into_iter().enumerate() {
+            for ahead in 0..4 {
+                let run = |ways| {
+                    let (mut r, c, under, to) = build();
+                    trip_held(&mut r, &c, &under, to, 0..0, ahead, ways).ticks
+                };
+                assert!(run(true) == run(false), "{n}, {ahead} ahead");
+            }
         }
     }
 
@@ -481,7 +484,7 @@ mod tests {
     fn a_train_is_told_of_little_more_for_it() {
         for build in slopes_and_turns() {
             let (mut r, c, under, to) = build();
-            let [motions, ways] = trip_held(&mut r, &c, &under, to, 0..0, 0).bytes;
+            let [motions, ways] = trip_held(&mut r, &c, &under, to, 0..0, 0, true).bytes;
             assert!(ways > 0 && ways * 50 < motions, "{ways} {motions}");
         }
     }
@@ -497,6 +500,7 @@ mod tests {
                 [150, 64, 1],
                 held,
                 0,
+                true,
             )
         };
         let whole = run(0..0).ticks;
