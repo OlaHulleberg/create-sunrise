@@ -79,9 +79,11 @@ pub fn collect(
             match cell(next) {
                 // An occupied encased pole aligned with the piston's axis joins the line in
                 // front too, so an extended piston whose pole was cased retracts whole.
-                PoleCell::Pole(a) | PoleCell::EncasedPole { axis: a, empty: false }
-                    if a == facing.axis() =>
-                {
+                PoleCell::Pole(a)
+                | PoleCell::EncasedPole {
+                    axis: a,
+                    empty: false,
+                } if a == facing.axis() => {
                     at = next;
                     poles.push((at, false));
                     front += 1;
