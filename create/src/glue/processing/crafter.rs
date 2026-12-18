@@ -585,7 +585,9 @@ type Grid = Vec<Cell>;
 type Told = (Phase, i64, i32);
 
 /// The key of a crafter's block entity data its clients draw it from: `P`, its phase; `C`,
-/// whether it is covered; `I`, the item in its slot.
+/// whether it is covered; `I`, the item in its slot, and `N`, its item NBT when it has
+/// components; `G` and `B`, its grid and its grid before it crafted
+/// (`grid_stacks::shown_grid_tag`); `S` and `D`, when its phase began and its `countDown` then.
 pub const CRAFTER_KEY: &str = "Crafter";
 
 thread_local! {
@@ -595,6 +597,9 @@ thread_local! {
     /// Each crafter's phase as its clients were told, with the game time and `countDown` it
     /// began at, from which they run its countdown on.
     static TOLD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Told>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// What each crafter's clients were last shown.
+    static SHOWN: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Shown>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// Crafters a player clicked, or looked at or at work in their turn, by dimension: what
     /// they show may have changed.
@@ -606,10 +611,51 @@ thread_local! {
 pub fn clear() {
     BEFORE_CRAFT.with_borrow_mut(std::collections::HashMap::clear);
     TOLD.with_borrow_mut(std::collections::HashMap::clear);
+    SHOWN.with_borrow_mut(std::collections::HashMap::clear);
+}
+
+/// What a crafter's clients were last shown (`CRAFTER_KEY`), and by which block entity: one
+/// replaced or reloaded is another and is shown anew. A crafter shown again as it was is
+/// neither encoded nor compared with its block entity's data.
+#[derive(PartialEq)]
+struct Shown {
+    entity: crate::platform::BlockEntityRef,
+    phase: Phase,
+    began: i64,
+    count_down: i32,
+    covered: bool,
+    grid: Grid,
+    before: Grid,
+    slot: Option<ItemStack>,
+}
+
+impl Shown {
+    /// `CRAFTER_KEY`'s value.
+    fn tag(&self, host: &dyn crate::platform::Host) -> crate::platform::Compound {
+        use crate::platform::Tag;
+        let mut c = crate::platform::Compound::from([
+            ("G".into(), grid_stacks::shown_grid_tag(&self.grid)),
+            ("B".into(), grid_stacks::shown_grid_tag(&self.before)),
+            ("S".into(), Tag::Long(self.began)),
+            ("D".into(), Tag::Int(self.count_down)),
+            ("P".into(), Tag::Int(self.phase as i32)),
+            ("C".into(), Tag::Byte(i8::from(self.covered))),
+        ]);
+        if let Some(stack) = &self.slot {
+            c.insert(
+                "I".into(),
+                Tag::String(stacks::id(host, stack).as_str().into()),
+            );
+            if let Some(item) = grid_stacks::shown_item(host, stack) {
+                c.insert("N".into(), Tag::Compound(item));
+            }
+        }
+        c
+    }
 }
 
 /// After the level's block entities ticked: the crafters looked at or at work tell their
-/// clients what they show (`CRAFTER_KEY`).
+/// clients what they show (`CRAFTER_KEY`), when it changed ([`Shown`]).
 pub fn show_crafters(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut touched = with_world(|w| w.dims[dim].crafting.clone()).unwrap_or_default();
@@ -625,6 +671,7 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
     touched.dedup();
     for pos in touched {
         if crafter_at(lv, pos).is_none() {
+            SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
             continue;
         }
         let crafter = with_world(|w| w.dims[dim].crafters.get(&pos).cloned())
@@ -644,48 +691,36 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
         if phase != Phase::Crafting {
             BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
         }
-        // What clients draw: each cell's item.
-        let grid_tag = |grid: &[Cell]| {
-            crate::platform::Tag::List(
-                grid.iter()
-                    .map(|((x, y), cell)| {
-                        crate::platform::Tag::Compound(crate::platform::Compound::from([
-                            ("x".into(), crate::platform::Tag::Int(*x)),
-                            ("y".into(), crate::platform::Tag::Int(*y)),
-                            (
-                                "id".into(),
-                                crate::platform::Tag::String(cell.id.as_str().into()),
-                            ),
-                        ]))
-                    })
-                    .collect(),
-            )
-        };
         let before = BEFORE_CRAFT
             .with_borrow(|b| b.get(&(dim, pos)).cloned())
             .unwrap_or_default();
-        let mut c = crate::platform::Compound::from([
-            ("G".into(), grid_tag(&crafter.grid)),
-            ("B".into(), grid_tag(&before)),
-            ("S".into(), crate::platform::Tag::Long(began)),
-            ("D".into(), crate::platform::Tag::Int(count_down)),
-            ("P".into(), crate::platform::Tag::Int(phase as i32)),
-            (
-                "C".into(),
-                crate::platform::Tag::Byte(i8::from(crafter_covered(dim, pos))),
-            ),
-        ]);
-        if let Some(item) = crafter_slot(lv, pos) {
-            c.insert(
-                "I".into(),
-                crate::platform::Tag::String(item.as_str().into()),
-            );
+        let Some(entity) = crate::glue::fluids::shown_entity(lv, pos) else {
+            continue;
+        };
+        let shown = Shown {
+            entity,
+            phase,
+            began,
+            count_down,
+            covered: crafter_covered(dim, pos),
+            grid: crafter.grid,
+            before,
+            slot: lv.slot(pos, 0),
+        };
+        if SHOWN.with_borrow(|s| s.get(&(dim, pos)) == Some(&shown)) {
+            continue;
         }
-        super::basin::set_shown(
-            lv,
-            pos,
-            &[(CRAFTER_KEY, Some(crate::platform::Tag::Compound(c)))],
-        );
+        let tag = crate::platform::Tag::Compound(shown.tag(&*lv.host));
+        let Some(mut data) = entity.data(&*lv.host) else {
+            continue;
+        };
+        if data.get(&CRAFTER_KEY.into()) != Some(&tag) {
+            data.insert(CRAFTER_KEY.into(), tag);
+            if entity.replace_data(&mut *lv.host, data).is_err() {
+                continue;
+            }
+        }
+        SHOWN.with_borrow_mut(|s| s.insert((dim, pos), shown));
     }
 }
 
@@ -1174,6 +1209,88 @@ mod tests {
                 assert!(same(&s.level().slot(POS, 0).unwrap(), &named));
                 assert!(click(s, Some(&named)));
                 assert!(s.level().slot(POS, 0).is_none());
+            },
+        );
+    }
+
+    /// Its clients are shown the whole stack in its slot, its grid and its grid before it
+    /// crafted (Create sends its `Inventory` and `GroupedItems`); a plain cell by its id alone.
+    #[test]
+    fn clients_are_shown_whole_stacks() {
+        run("clients_are_shown_whole_stacks", |s| {
+            s.entity_data.insert(POS, Compound::new());
+            let t = tank(s, "Tank", 900);
+            s.put_slot(POS, 0, Some(t.clone()));
+            let (whole, stick) = (cell(s, &t), cell(s, &s.stack(STICK, 1)));
+            with_world(|w| {
+                let d = &mut w.dims[0];
+                let c = d.crafters.entry(POS).or_default();
+                c.grid = vec![((0, 0), whole.clone()), ((1, 0), stick)];
+                c.phase = Phase::Crafting;
+                d.crafting.push(POS);
+            });
+            BEFORE_CRAFT.with_borrow_mut(|b| b.insert((0, POS), vec![((0, 1), whole)]));
+            show_crafters(&mut s.level());
+            let Some(Tag::Compound(c)) = s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+            else {
+                panic!("not shown: {:?}", s.entity_data[&POS]);
+            };
+            let slot = grid_stacks::shown_stack(s, c.get(&"N".into()), c.get(&"I".into()));
+            assert!(same(&slot.unwrap(), &t));
+            let g = grid_stacks::shown_grid(s, c.get(&"G".into()));
+            assert_eq!(
+                g.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+                [(0, 0), (1, 0)]
+            );
+            assert!(same(&g[0].1, &t));
+            assert!(same(&g[1].1, &s.stack(STICK, 1)));
+            let b = grid_stacks::shown_grid(s, c.get(&"B".into()));
+            assert_eq!(b.len(), 1);
+            assert!(b[0].0 == (0, 1) && same(&b[0].1, &t));
+            let Some(Tag::List(cells)) = c.get(&"G".into()) else {
+                panic!()
+            };
+            assert!(matches!(&cells[1], Tag::Compound(e) if !e.contains_key(&"item".into())));
+            // A plain stack in the slot: its id alone.
+            s.put_slot(POS, 0, Some(s.stack(STICK, 1)));
+            SHOW.with_borrow_mut(|v| v.push((0, POS)));
+            show_crafters(&mut s.level());
+            let Some(Tag::Compound(c)) = s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+            else {
+                panic!()
+            };
+            assert!(!c.contains_key(&"N".into()));
+            assert_eq!(c.get(&"I".into()), Some(&Tag::String(STICK.into())));
+        });
+    }
+
+    /// A crafter shown again as it was is neither encoded nor written again; another block
+    /// entity in its place (replaced, or its chunk reloaded) is shown anew.
+    #[test]
+    fn a_crafter_is_shown_again_only_when_it_or_its_block_entity_changed() {
+        run(
+            "a_crafter_is_shown_again_only_when_it_or_its_block_entity_changed",
+            |s| {
+                fn show(s: &mut TestServer) -> Option<Tag> {
+                    SHOW.with_borrow_mut(|v| v.push((0, POS)));
+                    show_crafters(&mut s.level());
+                    s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+                }
+                s.entity_data.insert(POS, Compound::new());
+                let t = tank(s, "Tank", 900);
+                s.put_slot(POS, 0, Some(t.clone()));
+                let first = show(s);
+                assert!(first.is_some());
+                s.entity_data
+                    .get_mut(&POS)
+                    .unwrap()
+                    .insert(CRAFTER_KEY.into(), Tag::Int(0));
+                assert_eq!(show(s), Some(Tag::Int(0)));
+                s.remove_entity(POS);
+                s.container(POS, CRAFTER, 1);
+                s.put_slot(POS, 0, Some(t));
+                s.entity_data.insert(POS, Compound::new());
+                assert_eq!(show(s), first);
             },
         );
     }

@@ -9,6 +9,45 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Crafters draw whole stacks (branch `fix/crafter-stacks`, #1127), in game on Dev `814d486`
+
+Clients were told only the item id of a crafter's slot and grid. Now the `Crafter` tag carries the item NBT of a stack
+with components, beside its id: `N` for the slot and `item` on a grid cell, as Create sends its `Inventory` and
+`GroupedItems`. A plain stack is sent as before. The server keeps what each crafter was last shown, with its block
+entity (`BlockEntityRef`, which a replacement or a chunk reload changes). For a crafter shown again unchanged it builds
+no tag and reads no block entity data. A crafter that shows a stack with a player profile is drawn each frame, as
+Create's renderer draws: its head takes its skin once the game has fetched it. The click prediction compares the slot
+by item and components, as the server does.
+
+Played in single player and on a dedicated server with a joined survival client, main (`5c173449`) beside this
+branch. Both builds had a DEBUG counter in `show_crafters`, removed afterwards. The final build, without the
+counter, was played again in both modes (held and grids). The last build, with heads drawn each frame, was played
+with the named head in both modes and the wrench clicks on the server. The server results matched single player. No panics.
+
+| Case | Main | This branch |
+|---|---|---|
+| Held: healing potion, red leather tunic, head of profile id `[1,2,3,4]`, banner with three patterns, apple | Water bottle, undyed tunic, Steve, blank banner, apple | Each as in hand; apple the same |
+| Held: head of profile name "Notch" | Steve | The unresolved face, then Notch's once the skin loaded, as in hand and placed |
+| Grid exporting and crafting: tunic + dye, patterned + blank banner, head + gunpowder + dye, 2 planks, 8 arrows round a lingering healing potion | The same plain look; tipped arrows blue | Each as in hand; star and tipped arrows in their colours; planks the same |
+| Chests after crafting | Dyed tunic, patterned banner, creeper star, 4 sticks, 8 healing arrows | The same |
+| Server, a named wrench in the slot: a plain wrench, then the named one | The crafter turns, the slot keeps it; then it is taken back | The same |
+
+The 5x5 wall (each column points down, the bottom row on to the last crafter, at 4 rpm, started by a redstone pulse),
+single player, two rounds each. These are all 100-tick windows except the one the wall was built in. Both builds
+looked at and wrote the same number of crafters.
+
+| Wall | Main (µs per 100 ticks) | This branch |
+|---|---|---|
+| Idle, apples / potions, tunics, banners | 2,096 to 5,943 / 3,588 to 4,999 | 693 to 968 / 1,630 to 2,089 |
+| Working, apples / potions, tunics, banners | 25,074 to 31,203 / 32,827 to 51,656 | 3,793 to 6,695 / 3,989 to 6,452 |
+
+Before the cache, the branch took 57,520 to 74,305 µs for the working wall of stacks. Looking at the working wall of
+stacks, the client's CPU per frame (`bench`, 2 x 8 s, frame rate capped at 30) was 3.5 to 5.1 ms on main and 2.8 to
+3.2 ms on this branch; the noise between rounds is as large. Not measured: a wall of heads drawn each frame.
+
+`check.sh data` passed (SDK check, fmt, clippy for the mod, the engine and the fuzzer, and all tests). The new crafter
+tests fail without the change (whole stacks shown; an unchanged crafter not written again).
+
 ## Riding deployers turn their look with the contraption (branch `fix/riding-deployer-look`, #1129), in game on Dev `814d486`
 
 A debug log on main (`a80b326f`) showed a down-facing deployer's yaw at 0 at every bearing angle, on every cart and through

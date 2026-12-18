@@ -21,7 +21,7 @@ use crate::glue::states;
 use crate::platform::{
     BlockEntityDataReceivedEvent, BlockEntityDataSource, BlockEntityDrawContext, BlockEntityPart,
     BlockKey, BlockPart, BlockSoundTypeIdentity, ClientHost, Compound, Identifier,
-    ItemDisplayContext, Registrar, SoundSource, Tag,
+    ItemDisplayContext, ItemStack, Registrar, SoundSource, Tag,
 };
 use create_engine::client::{self as parts, Model};
 use create_engine::kinetics::Dir;
@@ -83,10 +83,12 @@ pub fn register(r: &mut dyn Registrar) {
 pub fn animated(block: Block, entity: crate::platform::BlockEntityDataView<'_>) -> bool {
     match block {
         Block::MechanicalPress | Block::Deployer | Block::BlazeBurner => true,
-        // A crafter's grid moves while it exports or crafts.
+        // A crafter's grid moves while it exports or crafts; a head it shows takes its skin
+        // once the game has fetched it.
         Block::MechanicalCrafter => matches!(
             entity.nbt().get(&super::crafter::CRAFTER_KEY.into()),
             Some(Tag::Compound(c)) if matches!(c.get(&"P".into()), Some(Tag::Int(3 | 5)))
+                || super::grid_stacks::shows_profile(c)
         ),
         Block::MechanicalSaw => matches!(
             entity.nbt().get(&super::saw::SAW_KEY.into()),
@@ -715,10 +717,7 @@ fn draw_crafter(
                 _ => 0,
             },
             matches!(c.get(&"C".into()), Some(Tag::Byte(1))),
-            match c.get(&"I".into()) {
-                Some(Tag::String(s)) => s.to_string().ok(),
-                _ => None,
-            },
+            super::grid_stacks::shown_stack(host, c.get(&"N".into()), c.get(&"I".into())),
         ),
         _ => (0, false, None),
     };
@@ -770,7 +769,7 @@ fn draw_crafter(
     } else {
         posed(draw, "part_crafter_arrow");
     }
-    crafter_items(host, draw, facing, pointing, phase, item.as_deref(), nbt);
+    crafter_items(host, draw, facing, pointing, phase, item.as_ref(), nbt);
 }
 
 /// `MechanicalCrafterRenderer.renderItems`: the grid at work, else the item in its slot.
@@ -780,7 +779,7 @@ fn crafter_items(
     facing: Dir,
     pointing: &str,
     phase: i32,
-    item: Option<&str>,
+    item: Option<&ItemStack>,
     nbt: &Compound,
 ) {
     const IDLE: i32 = 0;
@@ -788,7 +787,7 @@ fn crafter_items(
         draw_crafter_grid(host, draw, facing, pointing, phase, nbt);
         return;
     }
-    if let Some(stack) = item.and_then(|i| stacks::stack(host, i, 1)) {
+    if let Some(stack) = item {
         let f = facing.offset().map(|v| v as f32 * 0.58 + 0.5);
         draw.push();
         draw.translate(f);
@@ -796,27 +795,9 @@ fn crafter_items(
         draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing), [0.0; 3]);
         draw.translate([0.0, 0.0, -1.0 / 256.0]);
         draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        draw.item(stack, ItemDisplayContext::Fixed, None, 0);
         draw.pop();
     }
-}
-
-/// The cells of a crafter's grid its block entity data holds under `key` of `CRAFTER_KEY`.
-fn crafter_cells(c: &Compound, key: &str) -> Vec<((i32, i32), String)> {
-    let Some(Tag::List(list)) = c.get(&key.into()) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|t| {
-            let Tag::Compound(e) = t else { return None };
-            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::String(id))) =
-                (e.get(&"x".into()), e.get(&"y".into()), e.get(&"id".into()))
-            else {
-                return None;
-            };
-            Some(((*x, *y), id.to_string().ok()?))
-        })
-        .collect()
 }
 
 /// `MechanicalCrafterRenderer.renderSafe`/`renderItems` past `IDLE`: the grid's items on the
@@ -863,11 +844,11 @@ fn draw_crafter_grid(
     draw.translate(vec);
     draw.scale([0.5; 3]);
     draw.rotate_about([0.0, 1.0, 0.0], horizontal_angle(facing), [0.0; 3]);
-    let mut items = crafter_cells(c, "G");
+    let mut items = super::grid_stacks::shown_grid(host, c.get(&"G".into()));
     let mut distance = 0.5f32;
     draw.push();
     if phase == CRAFTING {
-        items = crafter_cells(c, "B");
+        items = super::grid_stacks::shown_grid(host, c.get(&"B".into()));
         let progress = ((2000.0 - count_down + speed * partial) / 1000.0).clamp(0.0, 1.0);
         let early = (progress * 2.0).clamp(0.0, 1.0);
         let late = (progress * 2.0 - 1.0).clamp(0.0, 1.0);
@@ -894,18 +875,15 @@ fn draw_crafter_grid(
     } else {
         0
     };
-    for ((x, y), id) in &items {
+    for ((x, y), stack) in &items {
         if only_first && (*x != 0 || *y != 0) {
             continue;
         }
-        let Some(stack) = stacks::stack(host, id, 1) else {
-            continue;
-        };
         draw.push();
         draw.translate([*x as f32 * distance, *y as f32 * distance, 0.0]);
         draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
         draw.translate([0.0, 0.0, (x + y * 3 + offset * 9) as f32 / 1024.0]);
-        draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
+        draw.item(stack, ItemDisplayContext::Fixed, None, 0);
         draw.pop();
     }
     draw.pop();
@@ -916,13 +894,10 @@ fn draw_crafter_grid(
         draw.rotate_about([0.0, 0.0, 1.0], early * 2.0 * 360.0, [0.0; 3]);
         draw.scale([early * 1.125; 3]);
         draw.scale([1.0 + (1.0 - late) * 0.125; 3]);
-        for ((x, y), id) in crafter_cells(c, "G") {
+        for ((x, y), stack) in super::grid_stacks::shown_grid(host, c.get(&"G".into())) {
             if x != 0 || y != 0 {
                 continue;
             }
-            let Some(stack) = stacks::stack(host, &id, 1) else {
-                continue;
-            };
             draw.push();
             draw.rotate_about([0.0, 1.0, 0.0], 180.0, [0.0; 3]);
             draw.item(&stack, ItemDisplayContext::Fixed, None, 0);
