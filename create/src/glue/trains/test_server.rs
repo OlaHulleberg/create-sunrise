@@ -2222,7 +2222,8 @@ impl KeysHost for TestServer {
             Identifier::parse(registry).ok()?,
             Identifier::parse(id).ok()?,
         );
-        (!id.starts_with("made:")).then_some(entry)
+        let gone = id == "minecraft:hide_additional_tooltip";
+        (!gone && !id.starts_with("made:")).then_some(entry)
     }
     fn item_keys(&self) -> Vec<ItemKey> {
         self.item_keys.clone()

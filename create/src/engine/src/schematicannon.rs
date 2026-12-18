@@ -207,6 +207,8 @@ pub struct Entry {
     /// `BlockHelper.prepareBlockEntityData` keeps the schematic's block entity data for the
     /// state: a block tagged `create:safe_nbt` (all of it) or a copycat (`writeSafe`).
     pub safe_nbt: bool,
+    /// The block costs `requirement`'s item with its own components ([`CannonWorld::price`]).
+    pub own_stack: bool,
 }
 
 /// A belt segment as the printer reads it: its facing (a horizontal offset), slope and part,
@@ -311,6 +313,8 @@ pub struct Printer {
     /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`:
     /// a track's curves), by where it is placed.
     pub required: std::collections::HashMap<[i32; 3], Requirement>,
+    /// The game's version that wrote the template's data.
+    pub data_version: Option<i32>,
 }
 
 /// An item the data of a printed block or entity puts in it, which the print takes besides its own.
@@ -335,7 +339,7 @@ impl Held {
     pub fn stack(&self) -> Option<&Packed> {
         match &self.like {
             Like::Item => None,
-            Like::Exact(stack) | Like::Partial(stack) => Some(stack),
+            Like::Exact(stack) | Like::Partial(stack) | Like::Ominous(stack) => Some(stack),
         }
     }
 }
@@ -350,6 +354,9 @@ pub enum Like {
     /// `PartialStrictNbtStackRequirement`: as `Exact`, however a filter is set or whatever a
     /// clipboard says.
     Partial(Packed),
+    /// An older file's ominous banner: this one, a raid captain's, or as an outpost's is now, the
+    /// same without its hidden tooltip.
+    Ominous(Packed),
 }
 
 /// A stack as the game reads it.
@@ -539,6 +546,7 @@ impl Printer {
             data: Default::default(),
             held: Default::default(),
             required: Default::default(),
+            data_version: s.data_version,
         };
         // The anchor is supplied separately from the parsed template. A box that overflows
         // world coordinates cannot be placed; use the same empty path as a refused file.
@@ -936,6 +944,10 @@ pub trait CannonWorld {
     /// `SchematicItem.loadSchematic` and the template placed (an unreadable file is an empty
     /// schematic).
     fn load(&mut self, data: &SchematicData) -> Loaded;
+    /// Puts what the block at `rel` costs with its own components into `printer.required`, and the
+    /// data it is printed with into `printer.data`: once, for an [`Entry::own_stack`] about to be
+    /// printed, as a file may hold thousands.
+    fn price(&mut self, printer: &mut Printer, rel: [i32; 3], entry: &Entry);
     fn loaded(&mut self, pos: [i32; 3]) -> bool;
     fn spot(&mut self, pos: [i32; 3]) -> Spot;
     /// `grabItemsFromAttachedInventories` of a consumed item.
@@ -1489,10 +1501,12 @@ impl Cannon {
         } else {
             None
         };
+        let placed = entity.is_some() || self.should_place_at(w, target, entry);
+        if placed && entity.is_none() && entry.own_stack && !l.printer.required.contains_key(&rel) {
+            w.price(&mut l.printer, rel, entry);
+        }
         let requirement = entity.map_or_else(|| l.printer.requirement(rel, entry), |e| &e.0);
-        if *requirement == Requirement::Invalid
-            || (entity.is_none() && !self.should_place_at(w, target, entry))
-        {
+        if !placed || *requirement == Requirement::Invalid {
             self.status = Status::Searching;
             return true;
         }
@@ -1970,6 +1984,7 @@ mod tests {
             other: None,
             belt: None,
             safe_nbt: false,
+            own_stack: false,
         }
     }
 
@@ -1986,6 +2001,7 @@ mod tests {
             other: None,
             belt: None,
             safe_nbt: false,
+            own_stack: false,
         }
     }
 
@@ -2295,6 +2311,8 @@ mod tests {
         entries: Vec<Entry>,
         entities: Vec<(Requirement, PlacedEntity)>,
         placed_entities: Vec<PlacedEntity>,
+        priced: Vec<[i32; 3]>,
+        price: Requirement,
         loads: u32,
         fired: Vec<u64>,
         now: u64,
@@ -2346,6 +2364,12 @@ mod tests {
                 entries: self.entries.clone(),
                 air: air(),
             }
+        }
+        fn price(&mut self, printer: &mut Printer, rel: [i32; 3], _: &Entry) {
+            self.priced.push(rel);
+            printer.required.insert(rel, self.price.clone());
+            let data = Nbt::Int(self.priced.len() as i32);
+            printer.data.insert(rel, Packed::new(&data));
         }
         fn loaded(&mut self, _: [i32; 3]) -> bool {
             true
@@ -2424,6 +2448,8 @@ mod tests {
             entries: vec![entry(5, false)],
             entities: Vec::new(),
             placed_entities: Vec::new(),
+            priced: Vec::new(),
+            price: Requirement::Invalid,
             loads: 0,
             fired: Vec::new(),
             now: 0,
@@ -2585,6 +2611,49 @@ mod tests {
         let (c, _) = shoot(0);
         assert!(c.flying.is_empty());
         assert!(c.missing.unwrap().stack().is_some());
+    }
+
+    /// A file may hold thousands of banners, each with its own components.
+    #[test]
+    fn a_block_costing_its_own_stack_is_priced_once_when_it_is_about_to_be_printed() {
+        let own = Entry {
+            own_stack: true,
+            safe_nbt: true,
+            ..entry(5, false)
+        };
+        let mut f = fake(3);
+        f.entries = vec![own];
+        f.items.clear();
+        f.blocks.insert([10, 0, 0], 5);
+        f.price = Requirement::Stacks(vec![Held {
+            like: Like::Exact(Packed::new(&saved("item5", 1, &[]))),
+            ..Held::any("item5", 1)
+        }]);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        run(&mut c, &mut f, 1, 5);
+        assert_eq!((c.blocks_to_place, c.checklist.required["item5"]), (2, 2));
+        assert_eq!(f.priced, Vec::<[i32; 3]>::new());
+        c.configure(6, Configure::Play);
+        run(&mut c, &mut f, 6, 60);
+        assert_eq!(c.status, Status::MissingBlock);
+        assert_eq!(f.priced, [[1, 0, 0]]);
+        f.items.insert("item5".to_owned(), 2);
+        c.tick(80, &mut f);
+        assert_eq!(c.flying[0].data, Some(Packed::new(&Nbt::Int(1))));
+        run(&mut c, &mut f, 81, 400);
+        assert_eq!((c.status, f.items["item5"]), (Status::Finished, 0));
+        assert_eq!(f.priced, [[1, 0, 0], [2, 0, 0]]);
+
+        let mut f = fake(1);
+        f.entries = vec![Entry {
+            own_stack: true,
+            ..entry(5, false)
+        }];
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 60);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 0));
     }
 
     #[test]

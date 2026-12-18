@@ -450,13 +450,14 @@ fn held_item(host: &dyn Host, block: Block, data: &Compound) -> Option<Held> {
 }
 
 /// A banner's or clipboard's `data` from a file of `version` as its block has it here, so it costs
-/// what is printed: brought up to this game's, without components this game doesn't know.
+/// what is printed: brought up to this game's, without components this game doesn't know. Whether
+/// it is a banner whose tooltip an older file hid, too.
 pub(super) fn own_data(
     host: &dyn Host,
     clipboard: bool,
     version: Option<i32>,
     data: &Nbt,
-) -> Option<Nbt> {
+) -> Option<(Nbt, bool)> {
     let Tag::Compound(mut data) = super::body::to_game(data) else {
         return None;
     };
@@ -480,7 +481,7 @@ pub(super) fn own_data(
                 all.insert(NAME.into(), text);
             }
         }
-        return Some(super::body::to_engine(&Tag::Compound(data)));
+        return Some((super::body::to_engine(&Tag::Compound(data)), false));
     }
     data.insert("id".into(), Tag::String("minecraft:banner".into()));
     let hidden = compound(data.get(&"components".into()))
@@ -492,7 +493,7 @@ pub(super) fn own_data(
         // The upgrade hides only what is among the components, which the patterns here aren't.
         if hidden {
             let patterns = Tag::List(vec![Tag::String("minecraft:banner_patterns".into())]);
-            all.entry("minecraft:tooltip_display".into())
+            all.entry(TOOLTIP.into())
                 .or_insert_with(|| Tag::compound([("hidden_components", patterns)]));
         }
     }
@@ -501,10 +502,11 @@ pub(super) fn own_data(
     if let Some(text @ Tag::String(_)) = text(host, new, old) {
         data.insert("CustomName".into(), text);
     }
-    Some(super::body::to_engine(&Tag::Compound(data)))
+    Some((super::body::to_engine(&Tag::Compound(data)), hidden))
 }
 
 const NAME: &str = "minecraft:custom_name";
+const TOOLTIP: &str = "minecraft:tooltip_display";
 
 fn known(host: &dyn Host, component: &str) -> bool {
     let component = component.trim_start_matches('!');
@@ -527,12 +529,13 @@ fn text(host: &dyn Host, new: Option<Tag>, old: Option<Tag>) -> Option<Tag> {
 }
 
 /// What the printed banner or clipboard `item` with `data` costs, as it is when it goes
-/// (`ItemRequirement.defaultOf`, `ClipboardBlock.getRequiredItems`). None for components the game
-/// doesn't read.
+/// (`ItemRequirement.defaultOf`, `ClipboardBlock.getRequiredItems`); `hidden` as [`own_data`] gives
+/// it. None for components the game doesn't read.
 pub(super) fn own_stack(
     host: &dyn Host,
     item: &str,
     clipboard: bool,
+    hidden: bool,
     data: Option<&Nbt>,
 ) -> Option<Held> {
     let stack = if clipboard {
@@ -550,10 +553,10 @@ pub(super) fn own_stack(
     Some(Held {
         item: item.to_owned(),
         count: 1,
-        like: if clipboard {
-            Like::Partial(stack)
-        } else {
-            Like::Exact(stack)
+        like: match (clipboard, hidden) {
+            (true, _) => Like::Partial(stack),
+            (_, true) => Like::Ominous(stack),
+            _ => Like::Exact(stack),
         },
     })
 }
@@ -564,6 +567,7 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
         Any,
         None,
         Exact(ItemStack),
+        Ominous(ItemStack, Compound),
         Partial(&'static [&'static str], (Option<u32>, Compound)),
     }
     let stack = |s: &Packed| match super::body::to_game(&s.unpack()) {
@@ -573,6 +577,11 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
     let wanted = match like {
         Like::Item => Wanted::Any,
         Like::Exact(s) => stack(s).map_or(Wanted::None, Wanted::Exact),
+        Like::Ominous(s) => stack(s).map_or(Wanted::None, |s| {
+            let mut shown = patch(&s).cloned().unwrap_or_default();
+            shown.remove(&TOOLTIP.into());
+            Wanted::Ominous(s, shown)
+        }),
         Like::Partial(s) => stack(s).map_or(Wanted::None, |s| {
             let ignored: &[&str] = match s.item().name(host).as_str() {
                 "create:clipboard" => &[clipboard::CONTENT_KEY],
@@ -586,6 +595,11 @@ pub(super) fn pays(host: &dyn Host, like: &Like) -> impl Fn(&ItemStack) -> bool 
         Wanted::None => false,
         Wanted::Exact(wanted) => {
             wanted.damage_component() == stack.damage_component() && patch(wanted) == patch(stack)
+        }
+        Wanted::Ominous(hidden, shown) => {
+            let own = patch(stack);
+            hidden.damage_component() == stack.damage_component()
+                && (own == patch(hidden) || own == Some(shown))
         }
         Wanted::Partial(ignored, wanted) => *wanted == without(stack, ignored),
     }

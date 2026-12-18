@@ -1030,6 +1030,9 @@ impl CannonWorld for World<'_, '_> {
     fn load(&mut self, data: &SchematicData) -> Loaded {
         load(self.lv, data, Access::Ordinary)
     }
+    fn price(&mut self, printer: &mut Printer, rel: [i32; 3], entry: &Entry) {
+        price(&*self.lv.host, printer, rel, entry);
+    }
     fn loaded(&mut self, pos: [i32; 3]) -> bool {
         loaded_at(self.lv, pos)
     }
@@ -1461,6 +1464,7 @@ fn entry(lv: &ServerLevel<'_>, p: &PaletteState, rotation: Rotation, mirror: Mir
         other,
         belt,
         safe_nbt: state.is_some_and(|s| safe_nbt(host, s)),
+        own_stack: state.is_some_and(|s| own_stack(host, s)),
     }
 }
 
@@ -1517,6 +1521,16 @@ fn safe_nbt(host: &dyn Host, state: BlockState) -> bool {
             matches!(block, Block::CopycatPanel | Block::CopycatStep)
                 || (saved_data::partly_safe(block) && state.block() == states::key(block))
         })
+}
+
+/// A banner or clipboard, which costs one with its block's components
+/// (`ItemRequirement.defaultOf`, `ClipboardBlock.getRequiredItems`).
+fn own_stack(host: &dyn Host, state: BlockState) -> bool {
+    is_clipboard(state) || crate::glue::contraptions::in_tag(host, state, "minecraft:banners")
+}
+
+fn is_clipboard(state: BlockState) -> bool {
+    states::id(state).and_then(block_of) == Some(Block::Clipboard)
 }
 
 /// The states whose block entity data a print reads: a belt's for its casing.
@@ -1646,7 +1660,6 @@ fn printer_of(
     let mut printer = Printer::load(structure, anchor, turn.1, turn.0);
     printer.held = held_items(lv, &printer, entries);
     count_panels(&mut printer, entries);
-    own_stacks(lv, &mut printer, entries, structure.data_version);
     track_curves(&mut printer, entries);
     printer
 }
@@ -1729,43 +1742,27 @@ fn count_panels(printer: &mut Printer, entries: &[Entry]) {
     printer.required.extend(costs);
 }
 
-/// What the banners and clipboards `printer` prints cost: the item with the components each has.
-fn own_stacks(
-    lv: &ServerLevel<'_>,
-    printer: &mut Printer,
-    entries: &[Entry],
-    version: Option<i32>,
-) {
-    let host: &dyn Host = &*lv.host;
-    let kinds: Vec<Option<(&str, bool)>> = entries
-        .iter()
-        .map(|e| {
-            let (item, _) = e.requirement.first_stack()?;
-            let state = interned(e.state)?;
-            let clipboard = states::id(state).and_then(block_of) == Some(Block::Clipboard);
-            let banner = crate::glue::contraptions::in_tag(host, state, "minecraft:banners");
-            (clipboard || banner).then_some((item, clipboard))
-        })
-        .collect();
-    let own: Vec<_> = printer
-        .positions()
-        .filter_map(|(rel, i)| Some((rel, i, (*kinds.get(i as usize)?)?)))
-        .collect();
-    for (rel, i, (item, clipboard)) in own {
-        if let Some(data) = printer.data.get_mut(&rel)
-            && let Some(own) = saved_data::own_data(host, clipboard, version, &data.unpack())
-        {
-            *data = Packed::new(&own);
-        }
-        let data = printer.block_data(rel, &entries[i as usize]);
-        let data = data.map(|d| d.unpack());
-        let stack = saved_data::own_stack(host, item, clipboard, data.as_ref()).or_else(|| {
-            printer.data.remove(&rel);
-            saved_data::own_stack(host, item, clipboard, None)
-        });
-        let cost = stack.map_or(Requirement::Invalid, |s| Requirement::Stacks(vec![s]));
-        printer.required.insert(rel, cost);
-    }
+/// [`CannonWorld::price`]: what the banner or clipboard `printer` prints at `rel` costs, its data
+/// brought up to this game's.
+fn price(host: &dyn Host, printer: &mut Printer, rel: [i32; 3], entry: &Entry) {
+    let (Some(state), Some((item, _))) = (interned(entry.state), entry.requirement.first_stack())
+    else {
+        return;
+    };
+    let clipboard = is_clipboard(state);
+    let (data, hidden) = match printer.block_data(rel, entry).map(|data| data.unpack()) {
+        Some(data) => saved_data::own_data(host, clipboard, printer.data_version, &data)
+            .map_or((Some(data), false), |(own, hidden)| (Some(own), hidden)),
+        None => (None, false),
+    };
+    let stack = saved_data::own_stack(host, item, clipboard, hidden, data.as_ref());
+    match data.filter(|_| stack.is_some()) {
+        Some(data) => printer.data.insert(rel, Packed::new(&data)),
+        None => printer.data.remove(&rel),
+    };
+    let stack = stack.or_else(|| saved_data::own_stack(host, item, clipboard, false, None));
+    let cost = stack.map_or(Requirement::Invalid, |s| Requirement::Stacks(vec![s]));
+    printer.required.insert(rel, cost);
 }
 
 /// What the blocks `printer` prints with their data hold.
@@ -1848,16 +1845,16 @@ fn send_aim(lv: &mut ServerLevel<'_>, c: &Cannon) {
         c.default_yaw.to_bits() as i32,
     ];
     let missing = c.missing.as_ref().map(missing_tag);
-    let data = Compound::from([
-        (AIM.into(), Tag::IntArray(aim)),
-        (
-            MISSING.into(),
-            missing.unwrap_or_else(|| Tag::String("".into())),
-        ),
-        (WAITING.into(), Tag::String(c.status.name().into())),
-    ]);
+    let missing = missing.unwrap_or_else(|| Tag::String("".into()));
+    // Written whole: a merge would keep the components of the item it replaces.
+    let Some(mut data) = be.data(&*lv.host) else {
+        return;
+    };
+    data.insert(AIM.into(), Tag::IntArray(aim));
+    data.insert(MISSING.into(), missing);
+    data.insert(WAITING.into(), Tag::String(c.status.name().into()));
     OWN_WRITE.set(true);
-    let _ = be.merge_data(&mut *lv.host, data);
+    let _ = be.replace_data(&mut *lv.host, data);
     OWN_WRITE.set(false);
 }
 
@@ -3036,6 +3033,9 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         if entry.ignore {
             continue;
         }
+        if entry.own_stack {
+            w.price(&mut printer, rel, entry);
+        }
         let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
         match belt_to {
             Some(to) => w.place_belt(target, state, to, &casings),
@@ -3721,6 +3721,7 @@ mod hardening_tests {
                                             other: None,
                                             belt: None,
                                             safe_nbt: safe_nbt(&*lv.host, state),
+                                            own_stack: own_stack(&*lv.host, state),
                                         }
                                     })
                                     .collect();
@@ -3787,6 +3788,7 @@ mod hardening_tests {
     const FUNNEL: &str =
         "create:brass_funnel[extracting=false,facing=north,powered=false,waterlogged=false]";
     const LINK: &str = "create:redstone_link[facing=up,powered=false,receiver=false]";
+    const CANNON: &str = "create:schematicannon";
     const LEVER: &str = "create:analog_lever[face=floor,facing=north]";
     const REPEATER: &str =
         "create:pulse_repeater[facing=north,inverted=false,powered=false,powering=false]";
@@ -4218,6 +4220,7 @@ mod hardening_tests {
                         other: None,
                         belt: None,
                         safe_nbt: safe_nbt(&*lv.host, state),
+                        own_stack: own_stack(&*lv.host, state),
                     }];
                     let turn = (Mirror::None, Rotation::None);
                     let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
@@ -4339,6 +4342,19 @@ mod hardening_tests {
                     ("components", Tag::compound([("made:up", Tag::Int(1))])),
                     ("patterns", patterns.clone()),
                 ]);
+                let empty = || Tag::Compound(Compound::default());
+                let captain = nbt(&[
+                    (
+                        "components",
+                        Tag::compound([("minecraft:hide_additional_tooltip", empty())]),
+                    ),
+                    ("patterns", patterns.clone()),
+                ]);
+                let hidden = |component: &str| {
+                    let all = Tag::List(vec![string(component)]);
+                    let display = Tag::compound([("hidden_components", all)]);
+                    ("minecraft:tooltip_display", display)
+                };
                 let only = |t: Tag| Some(nbt(&[("ClipboardItem", t)]));
                 let bare = nbt(&[("components", Tag::Compound(Compound::default()))]);
                 let blocks = [
@@ -4352,10 +4368,11 @@ mod hardening_tests {
                     (0, named("\"Old\"")),
                     (0, named("123")),
                     (1, Some(unknown)),
+                    (0, Some(captain)),
                 ];
                 let mut structure = Structure {
                     data_version: Some(3955),
-                    size: [10, 1, 1],
+                    size: [11, 1, 1],
                     palette: [STANDING, WALL, BOARD]
                         .map(|state| {
                             let (name, props) = states::split(state);
@@ -4394,13 +4411,18 @@ mod hardening_tests {
                             other: None,
                             belt: None,
                             safe_nbt: safe_nbt(&s, state),
+                            own_stack: own_stack(&s, state),
                         }
                     });
                     let lv = s.level();
                     let turn = (Mirror::None, Rotation::None);
-                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
-                    std::array::from_fn::<_, 10, _>(|x| {
-                        match printer.required.get(&[x as i32, 0, 0]) {
+                    let mut printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    assert!(printer.required.is_empty());
+                    std::array::from_fn::<_, 11, _>(|x| {
+                        let rel = [x as i32, 0, 0];
+                        let entry = &entries[printer.at(rel).unwrap() as usize];
+                        price(&*lv.host, &mut printer, rel, entry);
+                        match printer.required.get(&rel) {
                             Some(Requirement::Stacks(held)) => held[0].clone(),
                             other => panic!("{x}: {other:?}"),
                         }
@@ -4416,6 +4438,8 @@ mod hardening_tests {
                     board(vec![written("editing")]),
                     banner(vec![("minecraft:custom_name", string("Old"))]),
                     banner(vec![("minecraft:custom_name", string("123"))]),
+                    banner(vec![creeper(), hidden("minecraft:banner_patterns")]),
+                    banner(vec![creeper(), hidden("minecraft:rarity")]),
                 ];
                 let pay = [
                     &[0][..],
@@ -4428,6 +4452,7 @@ mod hardening_tests {
                     &[7],
                     &[8],
                     &[2],
+                    &[2, 9],
                 ];
                 for (x, (cost, wanted)) in costs.iter().zip(pay).enumerate() {
                     let pays = saved_data::pays(&s, &cost.like);
@@ -4450,6 +4475,50 @@ mod hardening_tests {
                 let old = missing_of(Some(&string("create:shaft")));
                 assert_eq!(old, Some(cn::Held::any("create:shaft", 1)));
                 assert_eq!(missing_of(Some(&string(""))), None);
+            },
+        );
+    }
+
+    #[test]
+    fn a_cannon_s_clients_are_told_of_each_missing_item_alone() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_s_clients_are_told_of_each_missing_item_alone",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(CANNON, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    s.place(pos, CANNON);
+                    s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                    s.entity_data.insert(pos, nbt(&[("kept", Tag::Int(1))]));
+                    let name =
+                        Tag::compound([("minecraft:custom_name", Tag::String("Old".into()))]);
+                    let sword = Tag::compound([
+                        ("id", Tag::String("minecraft:iron_sword".into())),
+                        ("count", Tag::Int(1)),
+                        ("components", name),
+                    ]);
+                    let shovel = Tag::compound([
+                        ("id", Tag::String("minecraft:iron_shovel".into())),
+                        ("count", Tag::Int(1)),
+                    ]);
+                    let mut c = Cannon::new(pos, Options::default());
+                    for item in [sword, shovel] {
+                        c.missing = missing_of(Some(&item));
+                        send_aim(&mut s.level(), &c);
+                        let data = &s.entity_data[&pos];
+                        assert_eq!(data.get(&MISSING.into()), Some(&item));
+                        assert_eq!(data.get(&"kept".into()), Some(&Tag::Int(1)));
+                    }
+                    c.missing = None;
+                    send_aim(&mut s.level(), &c);
+                    let none = Some(&Tag::String("".into()));
+                    assert_eq!(s.entity_data[&pos].get(&MISSING.into()), none);
+                });
             },
         );
     }
