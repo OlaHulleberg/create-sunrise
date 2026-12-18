@@ -85,6 +85,9 @@ pub struct Railway {
     /// The last train id given out ([`Railway::next_id`]), kept with the railway so an id is
     /// never reused, even after its train is taken apart.
     pub last_train_id: u32,
+    /// Per-world salt and monotonic counter for generating durable [`TrainOnTrack::key`] values.
+    pub train_key_salt: u64,
+    pub last_train_key: u64,
 }
 
 impl Railway {
@@ -146,6 +149,35 @@ impl Railway {
     pub fn next_id(&mut self) -> u32 {
         self.last_train_id = self.last_train_id.wrapping_add(1);
         self.last_train_id
+    }
+
+    /// Generates a fresh, non-zero durable train key distinct from every train currently in the
+    /// railway. `salt` comes from the glue (the level's random) the first time a key is made; it is
+    /// persisted with `last_train_key` so keys remain distinct across reloads as well.
+    pub fn next_key(&mut self, salt: u64) -> u128 {
+        if self.train_key_salt == 0 {
+            // Avoid 0 so a persisted salt is always distinguishable from unset.
+            self.train_key_salt = if salt == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                salt
+            };
+        }
+        loop {
+            self.last_train_key = self.last_train_key.wrapping_add(1);
+            if self.last_train_key == 0 {
+                self.last_train_key = 1;
+            }
+            // Mix salt and sequence into a non-zero 128-bit key (v4-style layout).
+            let hi =
+                self.train_key_salt ^ (self.last_train_key.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let lo = self.last_train_key.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+                ^ self.train_key_salt.rotate_left(27);
+            let key = (u128::from(hi) << 64) | u128::from(lo);
+            if key != 0 && !self.trains.iter().any(|t| t.key == key) {
+                return key;
+            }
+        }
     }
 
     /// Whether a level's `curves` are not the revision the graph was built from.
@@ -601,7 +633,7 @@ mod tests {
         r.trains[i].train.remember(&r.net);
         let saved = r.trains[i].clone();
         r.trains.clear();
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         r.ensure(std::iter::once((0, &l_curves())));
         let t = &r.trains[0].train;
         assert!(t.bound);
@@ -809,7 +841,7 @@ mod tests {
         saved.train.points.clear();
         saved.train.presence.clear();
         r.trains.clear();
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         ensure(&mut r);
         assert_eq!(stands(&r, 0, 0), stood);
         assert_eq!(r.present_in(0).count(), 1);
@@ -920,7 +952,7 @@ mod tests {
             *d = Dimensional::across(d.dim, d.pivot);
         }
         let saved = r.trains.remove(a);
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         ensure(&mut r);
         assert_eq!([0, 1].map(|dim| stands(&r, 0, dim)), stood);
     }

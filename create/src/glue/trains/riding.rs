@@ -1099,6 +1099,7 @@ pub(super) mod tests {
         use create_engine::trains::{CarriageShape, Dimensional, Train, TrainOnTrack};
         TrainOnTrack {
             id,
+            key: u128::from(id),
             train: Train {
                 points: Vec::new(),
                 bogeys: Vec::new(),
