@@ -43,7 +43,40 @@ looked at and wrote the same number of crafters.
 
 Before the cache, the branch took 57,520 to 74,305 µs for the working wall of stacks. Looking at the working wall of
 stacks, the client's CPU per frame (`bench`, 2 x 8 s, frame rate capped at 30) was 3.5 to 5.1 ms on main and 2.8 to
-3.2 ms on this branch; the noise between rounds is as large. Not measured: a wall of heads drawn each frame.
+3.2 ms on this branch; the noise between rounds is as large. A review measured walls of 25
+idle crafters on `6d86334f`: heads cost about 0.45 ms more CPU a frame than apples (3.0 to 3.1 against 2.6 ms), with the
+GPU the same.
+
+**Large stacks and forgotten crafters.** Two crafters at 4 rpm dye a shulker box of 27 written books (0.8 MB of item
+NBT). Client CPU per frame in single player, `bench` in 4 s windows, frame rate capped at 30 to 40:
+
+| | Main (`2f383da9`) | Before these changes | This branch |
+|---|---|---|---|
+| Plain shulker box, whole craft | 2.4 to 3.1 ms | 2.5 to 2.9 ms | 2.8 to 4.2 ms (4.7 before the items went in) |
+| Large one, exporting | 2.9 to 3.4 ms | 10.2 to 11.4 ms (review) | 2.4 to 2.7 ms |
+| Large one, crafting | 2.6 to 3.7 ms | 37 to 46 ms (review) | 4.4 to 6.4 ms |
+| Large one, idle in the slot, crosshair on it / beside it | 3.6 to 3.8 ms / not run | 19 to 23 / 2.6 ms | 5.1 to 5.5 / 2.5 to 2.7 ms |
+
+DEBUG timers, removed afterwards, gave three causes; decoding each frame was the smallest:
+
+- Six reads for the block under the crosshair copied all its data, about 11 times a frame. Those for table cloths,
+  frogports, valve handles and failed assemblies now look at the block first. One copy is left, for the speed in the
+  overlay, about 2.5 ms here (API_GAPS.md).
+- Each `draw.item` of the large stack took about 4 ms. A stack with over 4 KiB of components is now resolved once
+  (`prepare_item`), except one with a player profile.
+- The grid before crafting was sent beside the result. As in Create, the client now keeps the grid it had. One that loads
+  the crafter in mid-craft draws no ingredients, only the result.
+
+The server's two caches (the third is gone with the sent grid) dropped a crafter only if it was looked at again. They
+now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters to 0 after
+breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
+
+Played in single player and on a dedicated server with a client in survival throughout: the cases above, a healing
+potion swapped for swiftness and back, a click with another potion (kept in hand, not drunk, the slot unchanged) and
+with an empty hand (taken out), a chunk reloaded in mid-craft (the right result), and the large shulker exporting,
+crafting and coming out blue (8 pages a book on the server, 30 in single player). Single player only: a bearing's failed
+assembly and a frogport's nameplate still show. No panics. Not played: a shop's overlay and a valve handle's value box
+after the change, and a resource reload with a large stack in view.
 
 `check.sh data` passed (SDK check, fmt, clippy for the mod, the engine and the fuzzer, and all tests). The new crafter
 tests fail without the change (whole stacks shown; an unchanged crafter not written again).
