@@ -91,7 +91,7 @@ Checks on this worktree off `origin/main` `ad206aa9` merged with `917067c2` (Lin
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1206 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1209 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
 | `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1847 + 1 passed |
 | `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
@@ -116,6 +116,13 @@ logging `trains()` and `schedule::entries()` changes; probe output is in `schedu
   while the unknown instruction stayed; clicking remove X on an entry holding an unknown condition removed that entry.
   Changing a destination carrying an unknown condition into Rename kept the condition visible on the entry
   (`review-sp-rename-after.png`) and preserved it in the NBT.
+- **Second review fixes:** marker entries in Java's format (Rename/Throttle with no `Conditions` list) load, run and
+  round-trip without adding the list; built-in conditions on marker entries stay hidden while an unknown condition keeps
+  them visible; train key salt comes from OS-randomized `RandomState` rather than the world seed; and
+  `give_schedule` uses `items::place_back` so a blocked conductor in creative with a full inventory throws the
+  schedule at the player instead of deleting it. Covered by unit tests (`marker_entries_without_a_conditions_list_run_and_round_trip`,
+  `marker_entries_ignore_saved_conditions_but_still_show_them`,
+  `a_blocked_schedule_is_thrown_at_a_creative_player_with_a_full_inventory`, `train_key_salts_are_fresh_and_nonzero`).
 - **Station auto-schedule, pause and detailed reads:** dropped a schedule item with the same unknown parts on Alpha
   station; the standing train (`id=1`, `key=95f43717-7b47-313a-cf78-2d0464baffcc`) took it as an auto-schedule and paused
   at `PreTransit` (`paused=true`) without moving. The probe's `schedule::entries` read showed built-ins with

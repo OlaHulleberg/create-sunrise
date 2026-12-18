@@ -632,7 +632,14 @@ pub fn schedule_to_nbt(s: &Schedule) -> Compound {
                     .collect(),
             ));
         }
-        entry.insert("Conditions".into(), Tag::List(groups));
+        // Java omits `Conditions` for Rename/Throttle entries that have none.
+        let marker = matches!(
+            e.instruction,
+            Instruction::Rename(_) | Instruction::Throttle(_)
+        );
+        if !marker || !e.conditions.is_empty() {
+            entry.insert("Conditions".into(), Tag::List(groups));
+        }
         entries.push(Tag::Compound(entry));
     }
     let mut c = Compound::new();
@@ -656,27 +663,20 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
         _ => String::new(),
     };
     let mut entries = Vec::new();
+    let raw_entry = |tag: &Tag| Entry {
+        instruction: Instruction::Addon(Part {
+            raw: tag_bytes(tag),
+            raw_kind: RawKind::Entry,
+            ..Part::default()
+        }),
+        conditions: Vec::new(),
+    };
     if let Some(Tag::List(list)) = c.get(&"Entries".into()) {
-        for e in list {
-            let malformed = match e {
-                Tag::Compound(c) => {
-                    !matches!(c.get(&"Instruction".into()), Some(Tag::Compound(_)))
-                        || !matches!(c.get(&"Conditions".into()), Some(Tag::List(_)))
-                }
-                _ => true,
-            };
-            if malformed {
-                entries.push(Entry {
-                    instruction: Instruction::Addon(Part {
-                        raw: tag_bytes(e),
-                        raw_kind: RawKind::Entry,
-                        ..Part::default()
-                    }),
-                    conditions: Vec::new(),
-                });
+        for tag in list {
+            let Tag::Compound(e) = tag else {
+                entries.push(raw_entry(tag));
                 continue;
-            }
-            let Tag::Compound(e) = e else { unreachable!() };
+            };
             let instruction = match e.get(&"Instruction".into()) {
                 Some(Tag::Compound(p)) => match p.get(&"Data".into()) {
                     Some(Tag::Compound(d)) => match builtin_id(p).as_deref() {
@@ -689,11 +689,24 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
                     },
                     _ => Instruction::Addon(part_from_tag(&Tag::Compound(p.clone()))),
                 },
-                Some(tag) => Instruction::Addon(part_from_tag(tag)),
-                None => Instruction::Addon(Part::default()),
+                _ => {
+                    entries.push(raw_entry(tag));
+                    continue;
+                }
             };
+            let conditions_tag = e.get(&"Conditions".into());
+            let malformed_conditions = match conditions_tag {
+                Some(Tag::List(_)) => false,
+                Some(_) => true,
+                // Java omits the list for instructions that take no conditions.
+                None => instruction.supports_conditions(),
+            };
+            if malformed_conditions {
+                entries.push(raw_entry(tag));
+                continue;
+            }
             let mut conditions = Vec::new();
-            if let Some(Tag::List(groups)) = e.get(&"Conditions".into()) {
+            if let Some(Tag::List(groups)) = conditions_tag {
                 for g in groups {
                     match g {
                         Tag::List(items) => {
@@ -2056,6 +2069,66 @@ mod tests {
         let back_stations = stations_of(Some(&stations_to_nbt(&[station])));
         assert_eq!(back_stations.len(), 1);
         assert_eq!(back_stations[0].auto_schedule, Some(s));
+    }
+
+    #[test]
+    fn marker_entries_without_a_conditions_list_run_and_round_trip() {
+        let rename = Compound::from([(
+            "Instruction".into(),
+            Tag::Compound(Compound::from([
+                ("Id".into(), Tag::String("create:rename".into())),
+                (
+                    "Data".into(),
+                    Tag::Compound(Compound::from([(
+                        "Text".into(),
+                        Tag::String("Express".into()),
+                    )])),
+                ),
+            ])),
+        )]);
+        let throttle = Compound::from([(
+            "Instruction".into(),
+            Tag::Compound(Compound::from([
+                ("Id".into(), Tag::String("create:throttle".into())),
+                (
+                    "Data".into(),
+                    Tag::Compound(Compound::from([("Value".into(), Tag::Int(50))])),
+                ),
+            ])),
+        )]);
+        let raw = Compound::from([
+            (
+                "Entries".into(),
+                Tag::List(vec![Tag::Compound(rename), Tag::Compound(throttle)]),
+            ),
+            ("Cyclic".into(), Tag::Byte(1)),
+            ("Progress".into(), Tag::Int(0)),
+        ]);
+        let loaded = schedule_from_nbt(&raw);
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(
+            loaded.entries[0].instruction,
+            Instruction::Rename("Express".into())
+        );
+        assert_eq!(loaded.entries[1].instruction, Instruction::Throttle(50));
+        assert!(loaded.entries[0].conditions.is_empty());
+        assert!(loaded.entries[1].conditions.is_empty());
+        assert!(loaded.entries[0].runnable());
+        assert!(loaded.entries[1].runnable());
+        assert!(!loaded.entries[0].shows_conditions());
+        assert!(!loaded.entries[1].shows_conditions());
+
+        let saved = schedule_to_nbt(&loaded);
+        let Tag::List(entries) = saved.get(&"Entries".into()).unwrap() else {
+            panic!("missing Entries");
+        };
+        for entry in entries {
+            let Tag::Compound(entry) = entry else {
+                panic!("entry not compound");
+            };
+            assert_eq!(entry.get(&"Conditions".into()), None);
+        }
+        assert_eq!(schedule_from_nbt(&saved), loaded);
     }
 
     #[test]

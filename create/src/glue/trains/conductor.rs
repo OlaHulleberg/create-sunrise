@@ -423,7 +423,7 @@ fn pickup_sound(host: &mut dyn ServerHost, player: PlayerRef) {
 /// `playItemPickup`'s sound.
 pub fn give_schedule(host: &mut dyn ServerHost, player: PlayerRef, s: &Schedule) {
     if let Some(stack) = schedule_stack(&*host, s) {
-        items::give_back(host, player, stack);
+        items::place_back(host, player, stack);
     }
     pickup_sound(host, player);
 }
@@ -1072,6 +1072,79 @@ mod tests {
                     let hand = hand.expect("the schedule is handed back");
                     assert_eq!(schedule_of(&hand), Some(blocked));
                     assert_eq!(train().0, None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_blocked_schedule_is_thrown_at_a_creative_player_with_a_full_inventory() {
+        use create_engine::schedule::{Entry, Instruction};
+        isolated_assembly(
+            "glue::trains::conductor::tests::a_blocked_schedule_is_thrown_at_a_creative_player_with_a_full_inventory",
+            || {
+                let (mut s, mut world) = server();
+                burner_train(
+                    &s,
+                    &mut world,
+                    &[([0, 0, 0], LIT), ([1, 0, 0], CONTROLS[0])],
+                );
+                s.join(7);
+                s.standing.push((7, [1.0, 64.0, 2.0]));
+                let blocked = Schedule {
+                    entries: vec![Entry {
+                        instruction: Instruction::Addon(create_engine::schedule::Part::new(
+                            "railways:waypoint",
+                            Vec::new(),
+                        )),
+                        conditions: Vec::new(),
+                    }],
+                    cyclic: true,
+                    saved_progress: 0,
+                };
+                with_test_world(world, || {
+                    assert!(set_schedule(3, blocked, false));
+                    with_world(|w| w.railway.trains[0].runtime.paused = true);
+                    let diamond = s.stack_of("minecraft:diamond", 64);
+                    s.set_game_mode(7, crate::platform::GameMode::Creative);
+                    let slots = &mut s.fake.players.get_mut(7).unwrap().slots;
+                    *slots = (0..36).map(|i| (i, diamond.clone())).collect();
+                    s.dropped.clear();
+                    let result = {
+                        let mut click = |local, stack: Option<&crate::platform::ItemStack>| {
+                            s.act(7, stack);
+                            s.action_bars.clear();
+                            s.sounds.clear();
+                            let at = Target {
+                                train: 3,
+                                car: 0,
+                                local,
+                            };
+                            let wrench =
+                                stack.is_some_and(|k| k.item().name(&s) == "create:wrench");
+                            super::super::controls::click(&mut s.level(), 7, at, wrench);
+                            let player = s.fake.players.get(7).unwrap();
+                            let said = format!("{:?}", s.action_bars);
+                            let key = said
+                                .split("create.schedule.")
+                                .nth(1)
+                                .map_or("", |k| k.split('"').next().unwrap())
+                                .to_owned();
+                            let sound = s.sounds.last().cloned();
+                            let hand = player.slots.get(&(player.selected_slot as i32));
+                            (key, sound.unwrap_or_default(), hand.cloned())
+                        };
+                        click([0, 0, 0], Some(&diamond))
+                    };
+                    let (key, sound, hand) = result;
+                    assert_eq!(key, "cannot_run");
+                    assert_eq!(sound, "minecraft:entity.item.pickup");
+                    assert_eq!(hand, Some(diamond));
+                    assert_eq!(s.dropped, [([0.0, 0.0, 0.0], 1)]);
+                    assert_eq!(
+                        with_world(|w| w.railway.trains[0].schedule.clone()),
+                        Some(None)
+                    );
                 });
             },
         );

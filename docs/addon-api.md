@@ -642,8 +642,8 @@ verbatim (including any `Version` or extra siblings, or malformed `Id`/`Data`/co
 for parts built in code. Their `PartView.available` is `false`. A train pauses before executing or evaluating any
 entry whose instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it
 keeps condition progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
-shows saved condition columns even on marker entries, and unknown parts can only be removed deliberately, never
-silently dropped, mutated or forged. Create Java instead coerces an unknown instruction to a blank
+shows condition columns on marker entries only when one of their conditions is unknown, and unknown parts can only be
+removed deliberately, never silently dropped, mutated or forged. Create Java instead coerces an unknown instruction to a blank
 destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Slice 1 does not
 yet register executable addon parts or waits, so every addon part is unavailable; dynamic editor controls, metadata
 entries, navigation/waypoint routing and timed effects are also left for later slices. Key durable addon state such as

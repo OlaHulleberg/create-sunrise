@@ -672,7 +672,7 @@ fn commit_assembly(
     train.at_station = Some(place);
     // `CarriageContraption.assemble` counts the burners beside controls once.
     let block_conductors = super::conductor::block_conductors(&*lv.host, &cars, heading);
-    let key_salt = super::fresh_train_key_salt(lv);
+    let key_salt = super::fresh_train_key_salt();
     if with_world(|w| {
         let r = &mut w.railway;
         // `lastDisassembledTrainName`.

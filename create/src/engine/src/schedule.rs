@@ -477,10 +477,15 @@ impl Entry {
     }
 
     /// Whether the entry has condition columns to display: an instruction that takes conditions,
-    /// or any saved columns (an addon or malformed entry, or conditions left on a marker entry),
-    /// so unknown parts are never hidden from the editor.
+    /// or any entry whose conditions include an unknown part (so unknown parts are never hidden
+    /// from the editor).
     pub fn shows_conditions(&self) -> bool {
-        self.instruction.supports_conditions() || !self.conditions.is_empty()
+        self.instruction.supports_conditions()
+            || self
+                .conditions
+                .iter()
+                .flatten()
+                .any(|c| c.addon().is_some())
     }
 
     /// Every opaque addon part in this entry: instruction first, then conditions column by column.
@@ -1835,7 +1840,7 @@ mod tests {
             saved_progress: 0,
         };
         assert!(!s_inst.entries[0].runnable());
-        assert!(s_inst.entries[0].shows_conditions());
+        assert!(!s_inst.entries[0].shows_conditions());
         assert_eq!(stay_duration(&s_inst, 0), INVALID);
         let mut r = Runtime::for_schedule(&s_inst, false);
         assert!(r.probes_wanted(&s_inst).is_empty());
@@ -1919,6 +1924,29 @@ mod tests {
         assert_eq!(r.current, 1);
         assert_eq!(r.title, "Marker");
         assert!(!r.paused);
+
+        // Built-in conditions on a marker instruction stay hidden, as in Java/main; an unknown
+        // condition keeps them visible.
+        let hidden = Entry {
+            instruction: Instruction::Throttle(50),
+            conditions: vec![vec![Condition::Delay {
+                value: 5,
+                unit: TimeUnit::Seconds,
+            }]],
+        };
+        assert!(hidden.runnable());
+        assert!(!hidden.shows_conditions());
+        let visible = Entry {
+            instruction: Instruction::Rename("Marker".into()),
+            conditions: vec![vec![
+                Condition::Delay {
+                    value: 5,
+                    unit: TimeUnit::Seconds,
+                },
+                Condition::Addon(addon_part("railways:loaded", &[1])),
+            ]],
+        };
+        assert!(visible.shows_conditions());
     }
 
     #[test]

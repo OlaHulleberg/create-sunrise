@@ -85,7 +85,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let migrated_keys = saved_trains.iter().any(|(t, _, _)| t.key == 0);
     let levels = saved::structure_levels(&data);
-    let key_salt = super::fresh_train_key_salt(lv);
+    let key_salt = super::fresh_train_key_salt();
     let ids = with_world(|w| {
         saved::structure_from_nbt(w, &levels, &data);
         put_trains(w, saved_trains, key_salt)
