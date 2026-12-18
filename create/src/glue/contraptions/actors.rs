@@ -27,6 +27,7 @@ use crate::platform::{
 use create_engine::Block;
 use create_engine::actors::{self, Actor, Carried, Effect, Kind};
 use create_engine::block_use;
+use create_engine::deployer::Carrier;
 use create_engine::glue::{self, Glue};
 use create_engine::kinetics::Dir;
 use create_engine::pos::{checked_add, saturating_sub};
@@ -3665,14 +3666,18 @@ thread_local! {
     static EXEMPT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
     /// The actors ticking ride a cart or a train (`MountedContraption`, `CarriageContraption`).
     static ON_VEHICLE: Cell<bool> = const { Cell::new(false) };
+    /// What carries the actors ticking, for a deployer's look.
+    static CARRIER: Cell<Carrier> = const { Cell::new(Carrier::Controlled) };
 }
 
-/// Runs `f` for the actors of a structure on a cart or a train, with `ids` left alone by them
-/// (`isPassengerOfSameVehicle`, the carrying cart).
-pub fn on_vehicle<R>(ids: &[u32], f: impl FnOnce() -> R) -> R {
+/// Runs `f` for the actors of a structure on a cart or a train (`carrier`), with `ids` left alone
+/// by them (`isPassengerOfSameVehicle`, the carrying cart).
+pub fn on_vehicle<R>(ids: &[u32], carrier: Carrier, f: impl FnOnce() -> R) -> R {
     EXEMPT.with_borrow_mut(|e| e.extend_from_slice(ids));
     let was = ON_VEHICLE.replace(true);
+    let carried_by = CARRIER.replace(carrier);
     let r = f();
+    CARRIER.set(carried_by);
     ON_VEHICLE.set(was);
     EXEMPT.with_borrow_mut(|e| e.truncate(e.len().saturating_sub(ids.len())));
     r
@@ -3942,7 +3947,7 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
             let items: Vec<u32> = lv.items_in(lo, hi).iter().map(|i| i.entity.id()).collect();
             (lo, hi, lv.block_state(pos), items)
         });
-        d.yaw = create_engine::deployer::riding_yaw(facing);
+        d.yaw = create_engine::deployer::riding_yaw(a.facing, &a.turns, CARRIER.get());
         other =
             crate::glue::processing::activate_deployer(lv, origin, facing, &mut d, a.breaker_id);
         // `tryDisposeOfExcess`: the fake player's inventory past its hand.

@@ -388,7 +388,10 @@ fn tick_cart_actors(lv: &mut ServerLevel<'_>, nc: &Cart, on: &mut OnCart) {
         // The block data the cart keeps (its deployers' hands, its tanks) is lent the same way.
         actors::storage_from_nbt(lv, key, on.held.as_ref());
         // `damageEntities` leaves the cart carrying the structure alone.
-        let stalled = actors::on_vehicle(&[nc.entity.id()], || {
+        let carrier = create_engine::deployer::Carrier::Cart {
+            initial: on.m.initial,
+        };
+        let stalled = actors::on_vehicle(&[nc.entity.id()], carrier, || {
             actors::tick_posed_actors(lv, key, &mut on.carried, pivot, &turns)
         });
         on.carried.stalled = stalled;
