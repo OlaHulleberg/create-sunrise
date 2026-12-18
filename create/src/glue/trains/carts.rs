@@ -758,6 +758,8 @@ struct State {
     /// The carts each level holds still (`StallData.tick`), by entity, and how they were turned
     /// when it began.
     pinned: HashMap<usize, HashMap<u32, Option<[f32; 2]>>>,
+    /// The level ticking now ([`hold_stalled`]), whose held carts [`held_move`] stops.
+    ticking: Option<usize>,
     /// The server is stopping: its levels' carts all leave without being removed
     /// (`server_stopping`).
     closing: bool,
@@ -3707,7 +3709,8 @@ fn pin_stalled(lv: &mut ServerLevel<'_>, carts: &HashMap<u128, Cart>, riders: &[
 /// `StallData.tick` (`CapabilityMinecartController.entityTick`, before the cart's tick), once
 /// before the level `dim`'s entities tick: the carts it holds still stand, turned as they were.
 pub(crate) fn hold_stalled(host: &mut dyn ServerHost, dim: usize) {
-    let pins: Vec<(u32, Option<[f32; 2]>)> = CARTS.with_borrow(|c| {
+    let pins: Vec<(u32, Option<[f32; 2]>)> = CARTS.with_borrow_mut(|c| {
+        c.ticking = Some(dim);
         c.pinned
             .get(&dim)
             .map(|p| p.iter().map(|(id, turn)| (*id, *turn)).collect())
@@ -3735,10 +3738,14 @@ pub(crate) fn held_move(side: LoopSide, event: &mut EntityMoveEvent<'_>) -> Flow
     Flow::Cancel
 }
 
-/// Whether the cart `entity` is held still.
+/// Whether the cart `entity` of the level ticking now is held still.
 fn holds(entity: u32) -> bool {
-    CARTS
-        .with_borrow(|c| !c.pinned.is_empty() && c.pinned.values().any(|p| p.contains_key(&entity)))
+    CARTS.with_borrow(|c| {
+        !c.pinned.is_empty()
+            && c.ticking
+                .and_then(|dim| c.pinned.get(&dim))
+                .is_some_and(|p| p.contains_key(&entity))
+    })
 }
 
 /// The level as `coupling::hard_step` moves two coupled carts.
@@ -5010,11 +5017,14 @@ mod tests {
             assert_eq!(s.motions.last().map(|(_, m)| *m), Some([0.0; 3]));
             // Pushed since, it stands again before its own tick.
             pin_stalled(&mut s.level(), &here, &[]);
-            assert!(holds(near.entity.id()) && !holds(far.entity.id()));
             s.motions.clear();
             let dim = s.level().dim;
             hold_stalled(&mut s, dim);
             assert_eq!(s.motions, [(near.entity, [0.0; 3])]);
+            assert!(holds(near.entity.id()) && !holds(far.entity.id()));
+            // Another level ticking holds none of this one's carts.
+            hold_stalled(&mut s, dim + 1);
+            assert!(!holds(near.entity.id()));
             // The coupling goes: it rolls on at the motion it had.
             CARTS.with_borrow_mut(|c| {
                 c.couplings.killed(far.uuid);
@@ -5045,6 +5055,8 @@ mod tests {
             let here = HashMap::from([(near.uuid, near.clone())]);
             tick_couplings(&mut s.level(), &here, &[]);
             pin_stalled(&mut s.level(), &here, &[]);
+            let dim = s.level().dim;
+            hold_stalled(&mut s, dim);
             assert!(holds(near.entity.id()));
             killed_cart(&mut s.level(), far.uuid, far.pos);
             killed_cart(&mut s.level(), near.uuid, near.pos);
