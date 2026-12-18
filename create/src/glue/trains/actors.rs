@@ -118,7 +118,10 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
         }
         let (at, turns) = frame.actor_pose();
         let storage = super::cargo::key(train, car);
-        let s = actors::on_vehicle(&[], || {
+        let carrier = create_engine::deployer::Carrier::Carriage {
+            heading: frame.heading,
+        };
+        let s = actors::on_vehicle(&[], carrier, || {
             actors::tick_posed_actors(lv, storage, &mut carried, at, &turns)
         });
         carried.stalled = s;
