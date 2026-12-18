@@ -9,6 +9,30 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riding deployers turn their look with the contraption (branch `fix/riding-deployer-look`, #1129), in game on Dev `814d486`
+
+A debug log on main (`a80b326f`) showed a down-facing deployer's yaw at 0 at every bearing angle, on every cart and through
+a train's bend. Now its look is `DeployerMovementBehaviour.activate`'s: the facing turned with the contraption, or, within
+a degree of straight up or down, (0, 0, 1) turned by the cart's initial yaw (a carriage's plus 90) and then with the
+contraption. Played in single player and on a dedicated server with a joined survival client, main beside this branch;
+the server results matched single player line for line on each build. No panics.
+
+| Case | Main | This branch |
+|---|---|---|
+| Bearing, four down deployers (furnace, stairs, track, chest), each quarter turn | Furnace and chest north, stairs south, track `zo`, all round | Furnace and chest face out from the bearing, stairs in, track radial |
+| Bearing, a horizontal deployer (control) | Furnaces face the bearing | The same, block for block |
+| Carts going east, west, south, north (most blocks; the cart turns at its ends) | All as on the bearing at 0 | Furnace east, west, north, south; stairs and track along the cart's yaw |
+| Train, straight run west, round a bend, then north | All as on the bearing at 0 | Furnace and chest west, stairs east, track `xo`; through the bend between; then as main |
+
+What Java gives was reasoned from its code, not run: catnip's `VecHelper.rotate` (as the port's `turn_vec`) and
+`yawFromVector`, transcribed separately in the tests, for every quarter turn and a cart and a carriage between. Only
+the yaw is settled: facings that follow the look (furnace, chest, stairs, a track laid straight down) match Java. Not
+ported: Java hands the replaced (level) look to `DeployerHandler.activate` as its extension vector, so its ray runs
+sideways at the deployer's height and the item is used on the visited block with a side face and a hit point two blocks
+up. By that reading Java's stairs come out top-half (both builds here give bottom), and against a solid visited block
+Java places beside it, not above. Java also sets the pitch from the turned facing. The plays above ran on the build with
+the debug line, before formatting; horizontal deployers were played on the bearing only, with furnaces.
+
 ## A held linked controller (branch `fix/held-controller`, #1083), in game on Dev `814d486`
 
 The controller in hand is now drawn as `LinkedControllerItemRenderer` draws it, by a special item model
