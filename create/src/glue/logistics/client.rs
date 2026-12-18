@@ -6,7 +6,6 @@
 
 use super::super::kept::Kept;
 use super::super::states;
-use super::BELT_COLOR;
 use super::items::stack_of;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -84,8 +83,6 @@ struct Client {
     /// The standalone models drawn with the terrain's sprites, resolved when models are baked
     /// (`Logistics::models_baked`): a riding block's renderer has no host to resolve them with.
     models: HashMap<&'static str, crate::platform::ModelRef>,
-    /// Belt segments drawn dyed, by position: what a click with water predicts.
-    dyed: std::collections::HashSet<[i32; 3]>,
     /// Flaps swinging back to rest, by block and side (`flaps::FUNNEL` for a funnel's): where
     /// they were a tick ago and are now (`LerpedFloat` chasing 0 at 0.05, exponentially).
     flaps: HashMap<([i32; 3], u8), (f32, f32)>,
@@ -114,7 +111,6 @@ pub fn reset_logistics() {
         c.segments.clear();
         c.riders.clear();
         c.speeds.clear();
-        c.dyed.clear();
         c.flaps.clear();
         c.flapped.clear();
     });
@@ -472,10 +468,8 @@ pub fn animated(
     }
 }
 
-/// The client's prediction of a click a logistics block takes as the server will: water on a
-/// dyed belt washes it (`BeltBlock.useItemOn`), so the bucket is not emptied on the client's
-/// word; a click on a filter slot (`ValueSettingsInputHandler` cancels it on both sides), so the
-/// other hand is not used after it.
+/// A click on a filter slot (`ValueSettingsInputHandler` cancels it on both sides), so the other
+/// hand is not used after it.
 pub fn predict_click(
     host: &mut dyn ClientHost,
     event: &mut crate::platform::RightClickBlockEvent<'_>,
@@ -501,20 +495,6 @@ pub fn predict_click(
             .stack
             .is_none_or(|s| s.item().name(&*host) != "create:clipboard")
     {
-        *event.cancellation_result = crate::platform::InteractionResult::Success;
-        return crate::platform::Flow::Cancel;
-    }
-    if block != Block::Belt {
-        return crate::platform::Flow::Continue;
-    }
-    // A water bucket or a water bottle (a potion named with its contents).
-    let id = click.stack.map(|s| super::items::key_of(&*host, s));
-    let water = matches!(
-        id.as_deref(),
-        Some("minecraft:water_bucket" | "minecraft:potion|minecraft:water")
-    );
-    let dyed = CLIENT.with_borrow(|c| c.dyed.contains(&click.pos));
-    if water && dyed {
         *event.cancellation_result = crate::platform::InteractionResult::Success;
         return crate::platform::Flow::Cancel;
     }
@@ -1364,14 +1344,7 @@ impl LogisticsEntity {
             .map(|c| [0, 1, 2].map(|k| (c.position[k] - f64::from(pos[k])) as f32));
         match block {
             Block::Belt => {
-                let color = belt_color(event.entity.nbt());
-                CLIENT.with_borrow_mut(|c| {
-                    if color.is_some() {
-                        c.dyed.insert(pos);
-                    } else {
-                        c.dyed.remove(&pos);
-                    }
-                });
+                let color = super::belt::color_in(event.entity.nbt());
                 // `BeltVisual.collectCrumblingInstances`, and the casing a cased belt's model has.
                 draw.crumbling(true);
                 draw_segment(draw, block, &info, pos, speeds, color.as_deref());
@@ -1403,15 +1376,6 @@ impl LogisticsEntity {
     }
 }
 
-/// A belt segment's dye (`BeltBlockEntity.color`), from its block entity data.
-fn belt_color(nbt: &Compound) -> Option<String> {
-    match nbt.get(&BELT_COLOR.into()) {
-        Some(Tag::String(c)) => Some(c.to_string_lossy().to_string()),
-        _ => None,
-    }
-    .filter(|c| !c.is_empty())
-}
-
 /// A belt segment riding a moving structure, still: `BeltRenderer`'s halves and pulley in its
 /// dye, and the casing of a `cased` one (`BeltModel`), from its block entity data `nbt`.
 fn draw_riding_belt(
@@ -1427,7 +1391,7 @@ fn draw_riding_belt(
         info,
         pos,
         [0.0; 2],
-        belt_color(nbt).as_deref(),
+        super::belt::color_in(nbt).as_deref(),
     );
     if cased && let Some(seg) = info.belt {
         draw_casing(draw, &seg, nbt);
@@ -1836,6 +1800,11 @@ pub(super) const ARM_BODY: [&str; 2] = [
     "create:block/mechanical_arm/lower_body",
     "create:block/mechanical_arm/upper_body",
 ];
+
+/// Whether this client sees the arm at `pos` hold something.
+pub(super) fn arm_holds(pos: [i32; 3]) -> bool {
+    CLIENT.with_borrow(|c| c.arms.get(&pos).is_some_and(|a| a.shown.held.is_some()))
+}
 
 /// Whether this client sees goggles on the arm at `pos`.
 pub(super) fn arm_goggles(pos: [i32; 3]) -> bool {

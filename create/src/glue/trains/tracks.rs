@@ -663,10 +663,7 @@ fn paver(
 ) -> Option<Paver> {
     let stack = items::held(host, player, crate::platform::Hand::Off)?;
     let id = stack.item().name(host);
-    if matches!(
-        id.as_str(),
-        "create:wooden_bracket" | "create:metal_bracket"
-    ) {
+    if crate::glue::decor::is_bracket_item(&id) {
         return None;
     }
     let block = host.item_block(stack.item())?;

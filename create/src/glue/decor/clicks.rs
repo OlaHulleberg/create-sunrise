@@ -79,7 +79,9 @@ impl crate::platform::BlockPart for DecorBlock {
     ) -> Option<InteractionResult> {
         let host = match host {
             crate::platform::HostSide::Server(host) => host,
-            crate::platform::HostSide::Client(host) => return predict_item_on(host, event),
+            crate::platform::HostSide::Client(host) => {
+                return predict_item_on(host, event.state, event.click);
+            }
         };
         use_item(host, event.state, event.click)
     }
@@ -182,21 +184,25 @@ pub(crate) fn use_item(
         }
         Block::CreativeCrate => use_crate(&mut lv, player, click),
         Block::ItemHatch => use_hatch(&mut lv, player, click, info.facing?, back),
-        // `GirderBlock.useItemOn` with a shaft: an encased shaft.
+        // `GirderBlock.useItemOn` with a shaft: an encased shaft of the girder's family.
         Block::MetalGirder => {
             let stack = click.stack?;
-            // The placement helper (`GirderPlacementHelper`).
-            if stack.item().name(&*lv.host) == "create:metal_girder" {
+            // The placement helper (`GirderPlacementHelper`): the girder's own family's item.
+            if girders::helps(&stack.item().name(&*lv.host), state) {
                 return girders::helper(&mut lv, player, click);
             }
             if stack.item().name(&*lv.host) != "create:shaft" {
                 return None;
             }
             let clicked = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+            let Some(next) = girders::encased_state(&lv, state, clicked) else {
+                // A girder of a family that is off handles the shaft as a no-op, taking none.
+                return Some(InteractionResult::Success);
+            };
             if !use_one(&mut *lv.host, player, click.hand) {
                 return None;
             }
-            girders::encase(&mut lv, click.pos, state, clicked);
+            girders::encase(&mut lv, click.pos, next);
             Some(InteractionResult::Success)
         }
         _ => None,
@@ -206,15 +212,16 @@ pub(crate) fn use_item(
 /// The client's answer to a click on one of `DecorBlock`'s blocks, where Create's `useItemOn`
 /// does not wait for the server: a placard's (`PlacardBlock.useItemOn`: not sneaking), an item
 /// hatch's (`ItemHatchBlock.useItemOn`) and a girder's shaft (`GirderBlock.useItemOn`)
-/// are `SUCCESS`, a clipboard has none (`ClipboardBlock.useWithoutItem` follows). The girder's
-/// wrench and placement helper (`GirderWrenchBehavior`, Catnip's `PlacementOffset.placeInWorld`)
-/// and the crate are left to the template.
-fn predict_item_on(
+/// are `SUCCESS`, as is a click on a creative crate's filter slot; a clipboard has none
+/// (`ClipboardBlock.useWithoutItem` follows). The girder's wrench and placement helper
+/// (`GirderWrenchBehavior`, Catnip's `PlacementOffset.placeInWorld`) are left to the template.
+pub(crate) fn predict_item_on(
     host: &mut dyn crate::platform::ClientHost,
-    event: &UseItemOnEvent<'_>,
+    state: crate::platform::BlockState,
+    click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
-    let click = event.click;
-    match super::create_block(&*host, event.state)? {
+    let block = super::create_block(&*host, state).or_else(|| states::aliased(state));
+    match block? {
         Block::Placard => {
             let player = host.player(click.player)?;
             Some(if sneaking(&*host, player) {
@@ -225,6 +232,14 @@ fn predict_item_on(
         }
         Block::Clipboard => Some(InteractionResult::TryWithEmptyHand),
         Block::ItemHatch => Some(InteractionResult::Success),
+        Block::CreativeCrate => {
+            let player = host.player(click.player)?;
+            let held = click.stack.map(|s| s.item().name(&*host));
+            (may_use_value_box(&*host, player, click)
+                && held.as_deref() != Some("create:wrench")
+                && create_engine::board::reaches(Some(decor::CRATE_SLOT), Some(local(click))))
+            .then_some(InteractionResult::Success)
+        }
         Block::MetalGirder => (click.stack?.item().name(&*host) == "create:shaft")
             .then_some(InteractionResult::Success),
         _ => None,
@@ -371,12 +386,16 @@ fn ring_desk_bell(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// `ValueSettingsInputHandler` may use a value box: a player who may build, not sneaking, not
 /// holding a clipboard.
-fn may_use_value_box(lv: &ServerLevel<'_>, player: PlayerRef, click: &BlockClick<'_>) -> bool {
-    player.may_build(&*lv.host) == Some(true)
-        && !sneaking(&*lv.host, player)
+fn may_use_value_box(
+    host: &dyn crate::platform::Host,
+    player: PlayerRef,
+    click: &BlockClick<'_>,
+) -> bool {
+    player.may_build(host) == Some(true)
+        && !sneaking(host, player)
         && click
             .stack
-            .is_none_or(|s| s.item().name(&*lv.host) != "create:clipboard")
+            .is_none_or(|s| s.item().name(host) != "create:clipboard")
 }
 
 /// `FilteringBehaviour.canShortInteract` refusing what is held: a fake player's click is the
@@ -393,7 +412,7 @@ fn use_crate(
     click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let at = crate::glue::aim(&*lv.host, player, click);
-    if !may_use_value_box(lv, player, click)
+    if !may_use_value_box(&*lv.host, player, click)
         || !create_engine::board::reaches(Some(decor::CRATE_SLOT), at)
     {
         return None;
@@ -615,7 +634,7 @@ impl crate::platform::BlockPart for TableCloth {
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
         let crate::platform::HostSide::Server(host) = host else {
-            return None;
+            return predict_cloth(event.click);
         };
         if event.click.stack.is_none() {
             return Some(InteractionResult::TryWithEmptyHand);
@@ -629,10 +648,19 @@ impl crate::platform::BlockPart for TableCloth {
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
         let crate::platform::HostSide::Server(host) = host else {
-            return None;
+            return Some(InteractionResult::Pass);
         };
         use_cloth(host, event.click, event.state)
     }
+}
+
+/// `TableClothBlock.useItemOn` on the client (`block_use::table_cloth`).
+fn predict_cloth(click: &BlockClick<'_>) -> Option<InteractionResult> {
+    let answer = create_engine::block_use::table_cloth(click.hit.face == [0, -1, 0]);
+    Some(answer.map_or(
+        InteractionResult::TryWithEmptyHand,
+        crate::glue::click_result,
+    ))
 }
 
 /// Not from below, by a player who may build: a cloth item (not sneaking) goes on the nearest
@@ -733,7 +761,7 @@ pub(crate) fn helper_target(
         // `s -> s`: the cloth's own state.
         return cloth_target(lv, pos, point).map(|at| (at, Vec::new()));
     }
-    if is_sail(block) && (item == "create:white_sail" || item == "create:sail_frame") {
+    if is_sail(block) && create_engine::block_use::sail_item(item) {
         let facing = info.facing?;
         return sail_target(lv, pos, point, facing).map(|at| {
             (
@@ -761,11 +789,21 @@ impl crate::platform::BlockPart for Sail {
         host: crate::platform::HostSide,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        let crate::platform::HostSide::Server(host) = host else {
-            return None;
-        };
         let click = event.click;
         let stack = click.stack?;
+        let host = match host {
+            crate::platform::HostSide::Server(host) => host,
+            crate::platform::HostSide::Client(host) => {
+                let player = host.player(click.player)?;
+                return create_engine::block_use::sail(
+                    player.may_build(&*host) == Some(true),
+                    sneaking(&*host, player),
+                    &stack.item().name(&*host),
+                    super::create_block(&*host, event.state)? == Block::SailFrame,
+                )
+                .map(crate::glue::click_result);
+            }
+        };
         let item = stack.item();
         let id = item.name(&*host);
         let mut dimension = String::new();
@@ -777,7 +815,7 @@ impl crate::platform::BlockPart for Sail {
             .and_then(block_of)?;
         let facing = info.facing?;
         let hit = local(click).map(|v| v - 0.5);
-        let helped = id == "create:white_sail" || id == "create:sail_frame";
+        let helped = create_engine::block_use::sail_item(&id);
         if helped && !sneaking(&*lv.host, player) && player.may_build(&*lv.host) == Some(true) {
             let free = sail_target(&lv, pos, click.hit.point, facing);
             let facing_name = super::super::kinetics::dir_name(facing);
@@ -911,7 +949,7 @@ mod deployer_tests {
                         s,
                         (uuid, crate::platform::Hand::Main),
                         (POS, Dir::North.offset()),
-                        false,
+                        decor::BracketBlock::Metal,
                     );
                     assert!(with(0, |d| d.brackets.contains_key(&POS)));
                     assert_eq!(s.carried(uuid), [("create:metal_bracket".to_owned(), 1)]);
@@ -1075,7 +1113,7 @@ mod deployer_tests {
                 let uses: &[BlockUse] = &[|h, _, c| super::super::brackets::unbracket(h, c)];
                 for uuid in [PLAYER, FAKE] {
                     let b = decor::Bracket {
-                        wooden: true,
+                        block: decor::BracketBlock::Wooden,
                         facing: Dir::Up,
                         along_first: true,
                         kind: decor::BracketKind::Shaft,

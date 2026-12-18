@@ -4,7 +4,31 @@
 
 use crate::bezier::{Curve, Vec3};
 use crate::block_entity::SmartBlockEntity;
+use crate::schematic::{Mirror, Rotation};
 use std::collections::HashMap;
+
+/// `TrackBlock.getRequiredItems`: the track's own `item`, one more for every two sleeper
+/// segments of each curve drawn from it (`getTrackItemCost`), and twice that in metal girders
+/// for a curve laid with them, each in stacks of up to 64.
+pub fn required_items(item: &str, curves: &[Saved]) -> Vec<(String, u32)> {
+    let mut tracks = 1;
+    let mut girders = 0;
+    for c in curves {
+        let cost = (c.curve().segments as u32).div_ceil(2);
+        tracks += cost;
+        if c.girder {
+            girders += cost * 2;
+        }
+    }
+    let mut out = Vec::new();
+    for (item, mut n) in [(item, tracks), ("create:metal_girder", girders)] {
+        while n > 0 {
+            out.push((item.to_owned(), n.min(64)));
+            n = n.saturating_sub(64);
+        }
+    }
+    out
+}
 
 /// One end's view of a curve: the track block at its other end and the curve from here.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +71,61 @@ impl Saved {
             }
         }
         self
+    }
+
+    /// `BezierConnection.secondary`: the curve as the track at its other end holds it.
+    pub fn secondary(self) -> Self {
+        let swap = |[a, b]: [Vec3; 2]| [b, a];
+        Saved {
+            from: self.to,
+            to: self.from,
+            starts: swap(self.starts),
+            axes: swap(self.axes),
+            normals: swap(self.normals),
+            girder: self.girder,
+        }
+    }
+
+    /// `TrackBlockEntity.transform` for a schematic's print (`StructureTransform` about Y,
+    /// mirrored first): the curve turned about its first track, each start then on the graph's
+    /// grid (`TrackNodeLocation`).
+    pub fn transformed(self, mirror: Mirror, rotation: Rotation) -> Self {
+        let turn = |v: Vec3| {
+            let to = |x: f64, z: f64| [x, v[1], z];
+            let [x, z] = match mirror {
+                Mirror::LeftRight => [v[0], -v[2]],
+                Mirror::FrontBack => [-v[0], v[2]],
+                Mirror::None => [v[0], v[2]],
+            };
+            match rotation {
+                Rotation::Clockwise90 => to(-z, x),
+                Rotation::Clockwise180 => to(-x, -z),
+                Rotation::Counterclockwise90 => to(z, -x),
+                Rotation::None => to(x, z),
+            }
+        };
+        let half = |v: f64| (v * 2.0 + 0.5).floor() / 2.0;
+        let node = |v: Vec3| [half(v[0]), v[1].floor(), half(v[2])];
+        let centre = self.from.map(|v| f64::from(v) + 0.5);
+        let start = turn(std::array::from_fn(|i| self.starts[0][i] - centre[i]));
+        let start: Vec3 = std::array::from_fn(|i| start[i] + centre[i]);
+        let along = turn(std::array::from_fn(|i| {
+            self.starts[1][i] - self.starts[0][i]
+        }));
+        let to = turn(std::array::from_fn(|i| {
+            f64::from(self.to[i].wrapping_sub(self.from[i]))
+        }));
+        Saved {
+            from: self.from,
+            to: std::array::from_fn(|i| self.from[i].wrapping_add(to[i].round() as i32)),
+            starts: [
+                node(start),
+                node(std::array::from_fn(|i| start[i] + along[i])),
+            ],
+            axes: self.axes.map(turn),
+            normals: self.normals.map(turn),
+            girder: self.girder,
+        }
     }
 
     /// The numbers in a row: 6 ints, then 18 floats.
@@ -389,6 +468,93 @@ mod tests {
             normals: [UP, UP],
             girder: false,
         }
+    }
+
+    /// The curve of a quarter turn laid by hand, as the game saved it.
+    fn laid() -> Saved {
+        Saved {
+            from: [0, 120, 0],
+            to: [8, 120, 8],
+            starts: [[1.0, 120.0, 0.5], [8.5, 120.0, 8.0]],
+            axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            normals: [UP, UP],
+            girder: false,
+        }
+    }
+
+    #[test]
+    fn a_printed_curve_turns_and_mirrors_with_its_tracks() {
+        use crate::schematic::{transform, transform_vec};
+        let c = laid().read_at([3, 64, -5]);
+        let rel = |v: Vec3| std::array::from_fn(|i| v[i] - f64::from(c.from[i]));
+        let close = |a: Vec3, b: Vec3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-9);
+        for mirror in Mirror::ALL {
+            for rotation in Rotation::ALL {
+                let t = c.transformed(mirror, rotation);
+                let at = format!("{mirror:?} {rotation:?}");
+                let to = std::array::from_fn(|i| c.to[i] - c.from[i]);
+                let to = transform(to, mirror, rotation, [0; 3]);
+                assert_eq!(
+                    (t.from, t.to),
+                    (c.from, std::array::from_fn(|i| c.from[i] + to[i])),
+                    "{at}"
+                );
+                // Each start stays where it was on its block, the block turned as the template's.
+                let place = |v: Vec3| {
+                    let p = transform_vec(rel(v), mirror, rotation, [0; 3]);
+                    std::array::from_fn(|i| p[i] + f64::from(c.from[i]))
+                };
+                for i in 0..2 {
+                    assert!(close(t.starts[i], place(c.starts[i])), "{at} start {i}");
+                    let ahead = std::array::from_fn(|k| c.starts[i][k] + c.axes[i][k]);
+                    let axis = std::array::from_fn(|k| place(ahead)[k] - place(c.starts[i])[k]);
+                    assert!(close(t.axes[i], axis), "{at} axis {i}");
+                    assert!(close(t.normals[i], UP), "{at} normal {i}");
+                }
+                assert!((t.curve().length - c.curve().length).abs() < 1e-9, "{at}");
+            }
+        }
+        assert_eq!(c.transformed(Mirror::None, Rotation::None), c);
+    }
+
+    #[test]
+    fn a_curve_s_other_end_holds_it_reversed() {
+        let s = laid().secondary();
+        assert_eq!((s.from, s.to), ([8, 120, 8], [0, 120, 0]));
+        assert_eq!(s.starts, [[8.5, 120.0, 8.0], [1.0, 120.0, 0.5]]);
+        assert_eq!(s.axes, [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0]]);
+        assert_eq!(s.secondary(), laid());
+    }
+
+    #[test]
+    fn a_printed_track_costs_the_tracks_of_its_curves_and_their_girders() {
+        let track = |n| ("create:track".to_owned(), n);
+        let girder = |n| ("create:metal_girder".to_owned(), n);
+        let segments = laid().curve().segments as u32;
+        let cost = segments.div_ceil(2);
+        assert!(cost > 1, "{segments} segments");
+        assert_eq!(required_items("create:track", &[]), vec![track(1)]);
+        assert_eq!(
+            required_items("create:track", &[laid()]),
+            vec![track(1 + cost)]
+        );
+        let girders = Saved {
+            girder: true,
+            ..laid()
+        };
+        let both = [laid(), girders];
+        let want = vec![track(1 + 2 * cost), girder(2 * cost)];
+        assert_eq!(required_items("create:track", &both), want);
+        // In stacks of 64.
+        let many = vec![girders; 64 / cost as usize + 1];
+        let n = many.len() as u32 * cost;
+        let got = required_items("create:track", &many);
+        let rest = |n: u32| [64, n % 64];
+        let want = [
+            rest(n + 1).map(track).to_vec(),
+            [64, 64, (2 * n) % 64].map(girder).to_vec(),
+        ];
+        assert_eq!(got, want.concat(), "{n}");
     }
 
     #[test]

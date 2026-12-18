@@ -5,6 +5,7 @@
 //! puts the result into what it points at, or throws everything out.
 
 use crate::kinetics::{Axis, Dir};
+use crate::processing::can_be_automated;
 
 /// Catnip's `Pointing`, with its `xRotation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -558,9 +559,45 @@ pub fn axis(facing: Dir) -> Axis {
     facing.axis()
 }
 
+/// `maxFireworkIngredientsInCrafter` at its default (`CRecipes`): the port reads no server config.
+pub const MAX_FIREWORK_INGREDIENTS: usize = 9;
+
+/// `RecipeGridHandler.isRecipeAllowed`: whether a crafter may use the crafting recipe `id` the
+/// grid matched, `items` its filled cells. A firework rocket of more ingredients than allowed is
+/// refused, as is a recipe for hands only.
+pub fn crafting_allowed(
+    id: &str,
+    firework_rocket: bool,
+    items: usize,
+    max_firework: usize,
+) -> bool {
+    !(firework_rocket && items > max_firework) && can_be_automated(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crafter_skips_hand_only_recipes_and_fireworks_of_too_many_ingredients() {
+        let max = MAX_FIREWORK_INGREDIENTS;
+        assert!(crafting_allowed("minecraft:stick", false, 2, max));
+        assert!(!crafting_allowed("x:stick_manual_only", false, 2, max));
+        assert!(crafting_allowed(
+            "minecraft:firework_rocket",
+            true,
+            max,
+            max
+        ));
+        assert!(!crafting_allowed(
+            "minecraft:firework_rocket",
+            true,
+            max + 1,
+            max
+        ));
+        assert!(!crafting_allowed("minecraft:firework_rocket", true, 4, 3));
+        assert!(crafting_allowed("minecraft:stick", false, 4, 3));
+    }
 
     #[test]
     fn crafters_lazy_tick_fires_every_twenty_one_ticks() {

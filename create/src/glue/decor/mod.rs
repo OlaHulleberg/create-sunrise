@@ -34,6 +34,8 @@ mod brackets;
 mod carried;
 pub(crate) mod clicks;
 pub(crate) use clicks::picked_clipboard;
+#[cfg(test)]
+pub(crate) use clicks::predict_item_on;
 pub(crate) mod cloth;
 mod copper;
 mod crates;
@@ -404,6 +406,7 @@ impl Subsystem for Decor {
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        girders::forget_families();
         for block in [Block::MetalGirder, Block::MetalGirderEncasedShaft] {
             states::block_part(r, block, girders::GirderPart);
         }
@@ -446,6 +449,11 @@ impl Subsystem for Decor {
         });
         bells::register(r);
         souls::register(r);
+    }
+
+    fn world_opened(&self, host: &mut dyn ServerHost) {
+        girders::check();
+        brackets::check(&*host);
     }
 
     fn world_closed(&self) {
@@ -632,6 +640,9 @@ impl Subsystem for Decor {
         }
     }
 }
+
+pub(crate) use brackets::{BracketTaken, add_bracket, is_bracket_item, is_registered_bracket};
+pub(crate) use girders::add_family as add_girder_family;
 
 /// `ItemHatchBlockEntity.filtering`: the filter of the hatch at `pos`, if one.
 pub(crate) fn hatch_filter(dim: usize, pos: [i32; 3]) -> Option<create_engine::filter::Filter> {
