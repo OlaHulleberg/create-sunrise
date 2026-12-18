@@ -410,6 +410,9 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// Every subsystem is told of a write as it is made, as the game does in a player's action;
+    /// otherwise only `Kinetics` is.
+    pub(in crate::glue) tells_all: bool,
     /// The writes whose neighbours are asked for their shape (`BlockPart::update_shape`) once the
     /// held notices are out: the game asks then of the mod's own writes, not inside them.
     held_shapes: Vec<([i32; 3], BlockState)>,
@@ -560,6 +563,7 @@ impl TestServer {
             keep_entities_of_same_block: false,
             break_effects: Vec::new(),
             held_notices: None,
+            tells_all: false,
             held_shapes: Vec::new(),
             reshaped: 0,
             standing: Vec::new(),
@@ -1092,6 +1096,20 @@ impl TestServer {
             .unwrap_or(InteractionResult::Pass)
     }
 
+    /// A left click of player `uuid`, holding `stack`, on `face` of the block at `pos`
+    /// (`Hooks::left_click_block`): whether the mod took it.
+    pub(in crate::glue) fn left_click(
+        &mut self,
+        uuid: u128,
+        stack: Option<&ItemStack>,
+        (pos, face): ([i32; 3], create_engine::kinetics::Dir),
+    ) -> bool {
+        self.act(uuid, stack);
+        let (state, mut cancelled) = (self.blocks[&pos], false);
+        crate::platform::dispatch_left_click_block(self, pos, face.offset(), state, &mut cancelled);
+        cancelled
+    }
+
     /// Player `uuid` drops all they carry.
     pub(in crate::glue) fn empty(&mut self, uuid: u128) {
         self.fake.players.get_mut(uuid).unwrap().slots.clear();
@@ -1183,6 +1201,9 @@ impl TestServer {
                     new_state,
                 }),
             },
+            None if self.tells_all => {
+                crate::glue::block_changed(self.dim, pos, old, new, flags);
+            }
             None => {
                 use crate::glue::subsystem::Subsystem as _;
                 crate::glue::kinetics::Kinetics.block_changed(self.dim, pos, old, new, flags);
