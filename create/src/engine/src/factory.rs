@@ -145,6 +145,36 @@ pub fn hits_slot(face: Face, facing: Dir, slot: u8, local: [f64; 3]) -> bool {
     d.sqrt() < 0.25
 }
 
+/// The panel a gauge placed by a click on `clicked`, against its `face`, at `point` adds to a
+/// gauge already there (`FactoryPanelBlock.canBeReplaced`, then `getStateForPlacement`). The
+/// placement goes where `BlockPlaceContext` puts it: the clicked block when it can be replaced
+/// (a gauge whose pointed quarter is free; `clicked_replaceable` for any other block), else the
+/// block beside it on that face. `gauge` gives the face and facing of a gauge at a block, `active`
+/// whether one of its quarters holds a panel. None: no gauge there, or the quarter is taken.
+pub fn panel_placed_beside(
+    clicked: [i32; 3],
+    face: [i32; 3],
+    point: [f64; 3],
+    clicked_replaceable: bool,
+    gauge: impl Fn([i32; 3]) -> Option<(Face, Dir)>,
+    active: impl Fn([i32; 3], u8) -> bool,
+) -> Option<([i32; 3], u8)> {
+    let free = |at: [i32; 3]| {
+        let (f, facing) = gauge(at)?;
+        let local = [0, 1, 2].map(|i| point[i] - f64::from(at[i]));
+        let slot = targeted_slot(f, facing, local);
+        (!active(at, slot)).then_some((at, slot))
+    };
+    if gauge(clicked).is_some() {
+        if let Some(added) = free(clicked) {
+            return Some(added);
+        }
+    } else if clicked_replaceable {
+        return None;
+    }
+    free([0, 1, 2].map(|i| clicked[i] + face[i]))
+}
+
 /// `FactoryPanelBlockEntity.getShape`'s box of one panel: `[x0, y0, z0, x1, y1, z1]` in the
 /// block.
 pub fn panel_box(face: Face, facing: Dir, slot: u8) -> [f64; 6] {
@@ -438,6 +468,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_gauge_placed_beside_a_gauge_fills_the_quarter_pointed_at() {
+        let at = [0, 64, 0];
+        let floor = [0, 63, 0];
+        let up = [0, 1, 0];
+        let gauge = |p: [i32; 3]| (p == at).then_some((Face::Floor, Dir::North));
+        let taken = |slot: u8| move |p: [i32; 3], s: u8| p == at && s == slot;
+        // The top of the floor under each quarter: that quarter, while it is free.
+        for s in SLOTS {
+            let c = slot_center(Face::Floor, Dir::North, s);
+            let point = [c[0], 64.0, c[2]];
+            let placed = panel_placed_beside(floor, up, point, false, gauge, taken(9));
+            assert_eq!(placed, Some((at, s)));
+            let placed = panel_placed_beside(floor, up, point, false, gauge, taken(s));
+            assert_eq!(placed, None);
+        }
+        // Grass under it would be replaced itself: the gauge above is not asked.
+        let point = [0.25, 64.0, 0.25];
+        assert_eq!(
+            panel_placed_beside(floor, up, point, true, gauge, taken(9)),
+            None
+        );
+        // No gauge beside: nothing.
+        assert_eq!(
+            panel_placed_beside(floor, up, point, false, |_| None, taken(9)),
+            None
+        );
+        // The gauge itself clicked (a sneaking click): its free quarter; a taken one goes to the
+        // block beside it, where there is no gauge.
+        let c = slot_center(Face::Floor, Dir::North, 1);
+        let on_gauge = [c[0], 64.0 + c[1], c[2]];
+        assert_eq!(
+            panel_placed_beside(at, up, on_gauge, false, gauge, taken(9)),
+            Some((at, 1))
+        );
+        assert_eq!(
+            panel_placed_beside(at, up, on_gauge, false, gauge, taken(1)),
+            None
+        );
+        // A wall gauge, its wall's face clicked beside it.
+        let wall = |p: [i32; 3]| (p == at).then_some((Face::Wall, Dir::South));
+        let c = slot_center(Face::Wall, Dir::South, 2);
+        let point = [c[0], 64.0 + c[1], 0.0];
+        assert_eq!(
+            panel_placed_beside([0, 64, -1], [0, 0, 1], point, false, wall, taken(9)),
+            Some((at, 2))
+        );
     }
 
     #[test]

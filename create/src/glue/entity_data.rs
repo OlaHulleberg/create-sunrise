@@ -334,6 +334,7 @@ pub fn note_clock(lv: &ServerLevel<'_>) {
 pub fn merged(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
     let fields = own_fields(SUBSYSTEMS, block, data);
     forget_loaded(lv.level, pos);
+    loaded_held(lv.level, pos, block);
     PLACED.with_borrow_mut(|p| p.insert((lv.level, pos)));
     PENDING.with_borrow_mut(|p| p.push((lv.level, pos, Record { block, fields }, true)));
 }
@@ -427,6 +428,7 @@ pub fn load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], legacy: bool) {
             }
         }
         super::logistics::show_saved_filter(lv, pos, record.block, &record.fields);
+        super::logistics::show_slot_filter(lv, pos, record.block);
         RECORDS.with_borrow_mut(|r| r.insert((level, pos), record));
     }
     let held: Vec<[i32; 3]> = HELD.with_borrow_mut(|h| {
