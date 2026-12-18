@@ -78,27 +78,51 @@ impl TimeUnit {
 /// for it (its network NBT); empty for none.
 pub type Stack = Vec<u8>;
 
+/// Where an opaque [`Part`]'s raw NBT tag belongs when it was read from a save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RawKind {
+    /// An instruction or condition part compound (or a malformed non-compound part tag).
+    #[default]
+    Part,
+    /// A whole condition column whose saved tag was not a list.
+    Column,
+    /// A whole schedule entry whose saved tag was not a compound.
+    Entry,
+}
+
 /// A schedule part (instruction or wait condition) not executed by Create's built-in rules: an
 /// addon's part, a part from a newer version, or a malformed saved part. Kept intact across items,
 /// stations, the railway and the editor. A train pauses before running any entry that holds one
 /// (see [`Entry::runnable`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default)]
 pub struct Part {
-    /// Full id as supplied (`Id`, e.g. `"railways:loaded"`); empty when missing.
+    /// Full id as supplied (`Id`, e.g. `"railways:loaded"`); empty when missing or not a string.
     pub id: String,
-    /// Payload schema version (`Version`); 0 when absent or out of `0..=65535`.
-    pub version: u16,
-    /// Opaque serialized `Data` compound (glue's network NBT bytes; empty for an empty compound).
+    /// Opaque serialized `Data` compound bytes (empty when missing, malformed or empty).
     pub data: Vec<u8>,
-    /// Opaque serialized extra sibling fields on the part compound (excluding `Id`, `Version`,
-    /// `Data`); empty in the common case.
-    pub extra: Vec<u8>,
+    /// Opaque serialized original NBT tag exactly as read from a save; empty for a part built in
+    /// code, which is written as `{Id, Data}` without a version sibling.
+    pub raw: Vec<u8>,
+    /// Where `raw` belongs when it is not a normal instruction/condition part.
+    pub raw_kind: RawKind,
 }
 
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.data == other.data && self.raw_kind == other.raw_kind
+    }
+}
+
+impl Eq for Part {}
+
 impl Part {
-    /// Total serialized payload bytes kept by this part (`data` + `extra`).
-    pub fn payload_bytes(&self) -> usize {
-        self.data.len() + self.extra.len()
+    /// A part built in code, written as `{Id, Data}`.
+    pub fn new(id: impl Into<String>, data: Vec<u8>) -> Part {
+        Part {
+            id: id.into(),
+            data,
+            ..Part::default()
+        }
     }
 }
 
@@ -438,24 +462,25 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Whether a train may run this entry: its instruction and every condition in every column
-    /// are executable by the port. Any unknown or unavailable part pauses the train before the
-    /// entry starts or is waited on, so no column wins merely because another column's condition
-    /// is missing.
+    /// Whether a train may run this entry: its instruction is executable by the port and, when
+    /// that instruction takes conditions, every condition in every column is executable too.
+    /// Any unknown or unavailable part pauses the train before the entry starts or is waited on,
+    /// so no column wins merely because another column's condition is missing.
     pub fn runnable(&self) -> bool {
         self.instruction.addon().is_none()
-            && self
-                .conditions
-                .iter()
-                .flatten()
-                .all(|c| c.addon().is_none())
+            && (!self.instruction.supports_conditions()
+                || self
+                    .conditions
+                    .iter()
+                    .flatten()
+                    .all(|c| c.addon().is_none()))
     }
 
-    /// Whether the entry has condition columns to display: a station instruction, or an addon
-    /// instruction that carried saved condition columns.
+    /// Whether the entry has condition columns to display: an instruction that takes conditions,
+    /// or any saved columns (an addon or malformed entry, or conditions left on a marker entry),
+    /// so unknown parts are never hidden from the editor.
     pub fn shows_conditions(&self) -> bool {
-        self.instruction.supports_conditions()
-            || (self.instruction.addon().is_some() && !self.conditions.is_empty())
+        self.instruction.supports_conditions() || !self.conditions.is_empty()
     }
 
     /// Every opaque addon part in this entry: instruction first, then conditions column by column.
@@ -481,11 +506,6 @@ impl Schedule {
     /// Every opaque addon part across all entries.
     pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
         self.entries.iter().flat_map(Entry::addon_parts)
-    }
-
-    /// Total serialized addon payload bytes across all entries.
-    pub fn addon_payload_bytes(&self) -> usize {
-        self.addon_parts().map(Part::payload_bytes).sum()
     }
 }
 
@@ -539,26 +559,6 @@ pub enum Order {
 pub struct Probes {
     pub measures: Vec<((usize, usize), i32)>,
     pub packages: Option<(Vec<Place>, bool)>,
-    /// Where the runtime stood when these probes were collected ([`Runtime::stamp`]). If the
-    /// schedule revision, entry, phase or any column's current row changed before the tick runs,
-    /// these answers are stale and discarded. `None` (default in direct unit tests) is accepted.
-    pub stamp: Option<Stamp>,
-}
-
-/// Snapshot of a runtime's position for rejecting stale probe answers: schedule revision, entry,
-/// phase and each condition column's current row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Stamp {
-    pub revision: u64,
-    pub entry: usize,
-    pub state: State,
-    pub rows: Vec<usize>,
-}
-
-static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-fn next_revision() -> u64 {
-    REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Probes {
@@ -605,9 +605,6 @@ pub struct Runtime {
     pub predictions: Vec<i32>,
     /// `displayLinkUpdateRequested`: the station's display links should refresh.
     pub display_update: bool,
-    /// Monotonic revision of the schedule this runtime is executing (assigned by
-    /// [`Runtime::for_schedule`] and bumped on edits); never persisted, used for [`Stamp`].
-    pub revision: u64,
 }
 
 /// `ScheduleRuntime.TBD` and `INVALID`: a transit time not known yet, and a time that cannot
@@ -649,45 +646,7 @@ impl Runtime {
             auto,
             predictions: vec![TBD; schedule.entries.len()],
             display_update: true,
-            revision: next_revision(),
             ..Runtime::default()
-        }
-    }
-
-    /// Where this runtime currently stands, for [`Probes::stamp`].
-    pub fn stamp(&self) -> Stamp {
-        Stamp {
-            revision: self.revision,
-            entry: self.current,
-            state: self.state,
-            rows: self.progress.iter().map(|p| p.0).collect(),
-        }
-    }
-
-    /// Updates runtime state after an in-place schedule edit: bumps `revision` so any in-flight
-    /// probe answers are discarded, and resets condition progress for the current entry if its
-    /// instruction or conditions changed (keeping progress when the current entry is untouched).
-    pub fn on_schedule_edited(&mut self, old: &Schedule, new: &Schedule) {
-        self.revision = next_revision();
-        if new.entries.is_empty() {
-            self.current = 0;
-            self.state = State::PreTransit;
-            self.progress.clear();
-            self.predictions.clear();
-            return;
-        }
-        if self.predictions.len() != new.entries.len() {
-            self.predictions = vec![TBD; new.entries.len()];
-        }
-        if self.current >= new.entries.len() {
-            self.current = 0;
-            self.state = State::PreTransit;
-            self.progress.clear();
-            return;
-        }
-        let changed = old.entries.get(self.current) != new.entries.get(self.current);
-        if changed && self.state == State::PostTransit {
-            self.progress = vec![(0, 0); new.entries[self.current].conditions.len()];
         }
     }
 
@@ -845,10 +804,6 @@ impl Runtime {
         }
         if navigating {
             self.ticks_in_transit = self.ticks_in_transit.saturating_add(1);
-            return Order::Nothing;
-        }
-        // Discard stale probe answers if schedule revision, entry, phase or row changed.
-        if probes.stamp.as_ref().is_some_and(|s| *s != self.stamp()) {
             return Order::Nothing;
         }
         if self.end_reached(schedule) {
@@ -1748,13 +1703,8 @@ mod tests {
         assert_eq!(r.predict(&s2, &at).len(), 1, "no stay is known after A");
     }
 
-    fn addon_part(id: &str, version: u16, data: &[u8]) -> Part {
-        Part {
-            id: id.to_owned(),
-            version,
-            data: data.to_vec(),
-            extra: Vec::new(),
-        }
+    fn addon_part(id: &str, data: &[u8]) -> Part {
+        Part::new(id, data.to_vec())
     }
 
     #[test]
@@ -1863,7 +1813,6 @@ mod tests {
         assert!(r.probes_wanted(&s).is_empty());
         let met = Probes {
             measures: vec![((0, 0), 1)],
-            stamp: Some(r.stamp()),
             ..Probes::default()
         };
         r.tick(&s, false, idle(0), &met);
@@ -1877,7 +1826,7 @@ mod tests {
         let s_inst = Schedule {
             entries: vec![
                 Entry {
-                    instruction: Instruction::Addon(addon_part("railways:waypoint", 1, &[1, 2])),
+                    instruction: Instruction::Addon(addon_part("railways:waypoint", &[1, 2])),
                     conditions: vec![vec![Condition::Powered]],
                 },
                 Entry::station("B", delay(5)),
@@ -1911,7 +1860,7 @@ mod tests {
                             value: 0,
                             unit: TimeUnit::Ticks,
                         }],
-                        vec![Condition::Addon(addon_part("railways:loaded", 2, &[9]))],
+                        vec![Condition::Addon(addon_part("railways:loaded", &[9]))],
                     ],
                 ),
                 Entry::station("Beta", delay(5)),
@@ -1950,6 +1899,29 @@ mod tests {
     }
 
     #[test]
+    fn marker_entries_ignore_saved_conditions_but_still_show_them() {
+        let s = Schedule {
+            entries: vec![
+                Entry {
+                    instruction: Instruction::Rename("Marker".into()),
+                    conditions: vec![vec![Condition::Addon(addon_part("railways:loaded", &[1]))]],
+                },
+                Entry::station("Beta", delay(5)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert!(s.entries[0].runnable());
+        assert!(s.entries[0].shows_conditions());
+        assert!(!s.entries[1].shows_conditions() || s.entries[1].runnable());
+        let mut r = Runtime::for_schedule(&s, false);
+        assert_eq!(r.tick(&s, false, idle(0), &none()), Order::Nothing);
+        assert_eq!(r.current, 1);
+        assert_eq!(r.title, "Marker");
+        assert!(!r.paused);
+    }
+
+    #[test]
     fn cyclic_marker_only_loop_is_bounded_per_tick() {
         let s = Schedule {
             entries: vec![
@@ -1976,83 +1948,5 @@ mod tests {
         assert!(!r.paused);
         // Predictions on a marker-only cyclic schedule also terminate with no ETA invented.
         assert!(r.predict(&s, &Whereabouts::default()).is_empty());
-    }
-
-    #[test]
-    fn stale_probe_answers_are_discarded_when_stamp_mismatches() {
-        let s = Schedule {
-            entries: vec![Entry::station(
-                "A",
-                vec![vec![Condition::Unloaded, Condition::Powered]],
-            )],
-            cyclic: true,
-            saved_progress: 0,
-        };
-        let mut r = Runtime::for_schedule(&s, false);
-        r.already_there(&s);
-        let good = r.stamp();
-        let make = |stamp: Stamp| Probes {
-            measures: vec![((0, 0), 1)],
-            stamp: Some(stamp),
-            ..Probes::default()
-        };
-
-        // Wrong revision, wrong entry, wrong phase, wrong row -> all discarded.
-        for bad in [
-            Stamp {
-                revision: good.revision + 1,
-                ..good.clone()
-            },
-            Stamp {
-                entry: 1,
-                ..good.clone()
-            },
-            Stamp {
-                state: State::PreTransit,
-                ..good.clone()
-            },
-            Stamp {
-                rows: vec![1],
-                ..good.clone()
-            },
-        ] {
-            r.tick(&s, false, idle(0), &make(bad));
-            assert_eq!(r.progress, vec![(0, 0)], "stale stamp must be discarded");
-        }
-
-        // Matching stamp is accepted.
-        r.tick(&s, false, idle(0), &make(good));
-        assert_eq!(r.progress, vec![(1, 0)]);
-    }
-
-    #[test]
-    fn schedule_edit_bumps_revision_and_resets_only_affected_progress() {
-        let s1 = Schedule {
-            entries: vec![Entry::station("A", delay(5)), Entry::station("B", delay(5))],
-            cyclic: true,
-            saved_progress: 0,
-        };
-        let mut r = Runtime::for_schedule(&s1, false);
-        r.already_there(&s1);
-        r.progress = vec![(0, 42)];
-        let rev0 = r.revision;
-
-        // Editing entry 1 (not current entry 0) keeps entry 0's progress but bumps revision.
-        let mut s2 = s1.clone();
-        s2.entries[1] = Entry::station("C", delay(3));
-        r.on_schedule_edited(&s1, &s2);
-        assert_ne!(r.revision, rev0);
-        assert_eq!(r.progress, vec![(0, 42)]);
-
-        // Editing current entry 0 resets its condition progress and bumps revision again.
-        let rev1 = r.revision;
-        let mut s3 = s2.clone();
-        s3.entries[0] = Entry::station(
-            "A",
-            vec![vec![Condition::Powered], vec![Condition::Unloaded]],
-        );
-        r.on_schedule_edited(&s2, &s3);
-        assert_ne!(r.revision, rev1);
-        assert_eq!(r.progress, vec![(0, 0), (0, 0)]);
     }
 }

@@ -41,6 +41,15 @@ fn deny(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     say(host, player, key);
 }
 
+/// Whether `t`'s current schedule entry has an unavailable part and cannot run.
+fn blocked_entry(t: &TrainOnTrack) -> bool {
+    t.schedule.as_ref().is_some_and(|s| {
+        s.entries
+            .get(t.runtime.current)
+            .is_some_and(|e| !e.runnable())
+    })
+}
+
 /// `ScheduleRuntime.setSchedule`: the train runs `schedule` from its saved progress; a station's
 /// is an auto-schedule.
 pub fn set_schedule(train: u32, schedule: Schedule, auto: bool) -> bool {
@@ -229,7 +238,14 @@ pub fn interact(
             .trains
             .iter()
             .find(|t| t.id == seat.train)
-            .map(|t| (t.schedule.is_some(), t.runtime.paused, t.runtime.completed))
+            .map(|t| {
+                (
+                    t.schedule.is_some(),
+                    t.runtime.paused,
+                    t.runtime.completed,
+                    blocked_entry(t),
+                )
+            })
     })
     .flatten()?;
     if let Some(stack) = holding {
@@ -255,9 +271,14 @@ pub fn interact(
     if event.hand == Hand::Off || !has_schedule.0 || !conductor {
         return None;
     }
-    let (_, paused, completed) = has_schedule;
+    let (_, paused, completed, blocked) = has_schedule;
     if paused && !completed {
-        run_on(host, player, seat.train);
+        if blocked {
+            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            give_back_schedule(host, player, seat.train);
+        } else {
+            run_on(host, player, seat.train);
+        }
         return Some(InteractionResult::SuccessServer);
     }
     if event.stack.is_some_and(|s| s.count() > 0) {
@@ -330,6 +351,7 @@ pub(super) fn click_block(
         Some(t.schedule.is_some().then_some(OnTrain {
             paused: t.runtime.paused,
             completed: t.runtime.completed,
+            blocked: blocked_entry(t),
         }))
     })
     .flatten()?;
@@ -348,6 +370,10 @@ pub(super) fn click_block(
             deny(host, player, "create.schedule.non_controlling_seat");
         }
         ConductorClick::Continue => run_on(host, player, at.train),
+        ConductorClick::Unrunnable => {
+            deny(host, player, crate::glue::lang::SCHEDULE_CANNOT_RUN);
+            give_back_schedule(host, player, at.train);
+        }
         ConductorClick::RemoveWithEmptyHand => {
             deny(host, player, "create.schedule.remove_with_empty_hand");
         }
@@ -900,6 +926,7 @@ mod tests {
 
     #[test]
     fn a_click_on_a_trains_burner_hands_it_the_schedule_and_takes_it_back() {
+        use create_engine::schedule::{Entry, Instruction};
         isolated_assembly(
             "glue::trains::conductor::tests::a_click_on_a_trains_burner_hands_it_the_schedule_and_takes_it_back",
             || {
@@ -1019,6 +1046,31 @@ mod tests {
                             None
                         )
                     );
+                    assert_eq!(train().0, None);
+
+                    // Paused on an entry that cannot run: say why and hand the schedule back
+                    // instead of claiming it resumed.
+                    let blocked = Schedule {
+                        entries: vec![Entry {
+                            instruction: Instruction::Addon(create_engine::schedule::Part::new(
+                                "railways:waypoint",
+                                Vec::new(),
+                            )),
+                            conditions: Vec::new(),
+                        }],
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    assert_eq!(
+                        click(b, Some(&with_schedule(&blank, &blocked))),
+                        told("applied_to_train", confirm, None)
+                    );
+                    set(&|r| r.paused = true);
+                    let (key, sound, hand) = click(b, None);
+                    assert_eq!(key, "cannot_run");
+                    assert_eq!(sound, "minecraft:entity.item.pickup");
+                    let hand = hand.expect("the schedule is handed back");
+                    assert_eq!(schedule_of(&hand), Some(blocked));
                     assert_eq!(train().0, None);
                 });
             },

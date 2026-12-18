@@ -271,10 +271,8 @@ pub mod schedule {
     #[non_exhaustive]
     pub struct PartView {
         /// Full namespaced id (e.g. `"create:destination"`, `"railways:loaded"`), or empty when
-        /// absent in a malformed save.
+        /// absent or not a string in a malformed save.
         pub id: String,
-        /// Payload schema version (`0` for built-in Create parts or unversioned saves).
-        pub version: u16,
         /// Owned copy of the part's definition `Data` compound.
         pub data: Compound,
         /// Whether this part's definition is currently available to the port's runtime.
@@ -305,11 +303,10 @@ pub mod schedule {
                 .entries
                 .iter()
                 .map(|e| {
-                    let (id, version, data, available) =
+                    let (id, data, available) =
                         crate::glue::trains::saved::instruction_view(&e.instruction);
                     let instruction = PartView {
                         id,
-                        version,
                         data,
                         available,
                     };
@@ -319,11 +316,10 @@ pub mod schedule {
                         .map(|col| {
                             col.iter()
                                 .map(|c| {
-                                    let (id, version, data, available) =
+                                    let (id, data, available) =
                                         crate::glue::trains::saved::condition_view(c);
                                     PartView {
                                         id,
-                                        version,
                                         data,
                                         available,
                                     }
@@ -714,21 +710,17 @@ mod tests {
                                     value: 5,
                                     unit: TimeUnit::Seconds,
                                 }],
-                                vec![Condition::Addon(s::Part {
-                                    id: "railways:loaded".into(),
-                                    version: 2,
-                                    data: compound_to_bytes(&data),
-                                    extra: Vec::new(),
-                                })],
+                                vec![Condition::Addon(s::Part::new(
+                                    "railways:loaded",
+                                    compound_to_bytes(&data),
+                                ))],
                             ],
                         ),
                         s::Entry {
-                            instruction: s::Instruction::Addon(s::Part {
-                                id: "railways:waypoint".into(),
-                                version: 1,
-                                data: compound_to_bytes(&data),
-                                extra: Vec::new(),
-                            }),
+                            instruction: s::Instruction::Addon(s::Part::new(
+                                "railways:waypoint",
+                                compound_to_bytes(&data),
+                            )),
                             conditions: Vec::new(),
                         },
                     ],
@@ -765,7 +757,6 @@ mod tests {
             let views = schedule::entries(42).unwrap();
             assert_eq!(views.len(), 2);
             assert_eq!(views[0].instruction.id, "create:destination");
-            assert_eq!(views[0].instruction.version, 0);
             assert!(views[0].instruction.available);
             assert_eq!(
                 views[0].instruction.data.get(&"Text".into()),
@@ -775,7 +766,6 @@ mod tests {
             assert_eq!(views[0].conditions[0][0].id, "create:delay");
             assert!(views[0].conditions[0][0].available);
             assert_eq!(views[0].conditions[1][0].id, "railways:loaded");
-            assert_eq!(views[0].conditions[1][0].version, 2);
             assert!(!views[0].conditions[1][0].available);
             assert_eq!(
                 views[0].conditions[1][0].data.get(&"mode".into()),
@@ -783,7 +773,6 @@ mod tests {
             );
 
             assert_eq!(views[1].instruction.id, "railways:waypoint");
-            assert_eq!(views[1].instruction.version, 1);
             assert!(!views[1].instruction.available);
             assert_eq!(
                 views[1].instruction.data.get(&"mode".into()),

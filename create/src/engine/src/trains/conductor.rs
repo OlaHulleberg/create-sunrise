@@ -16,6 +16,8 @@ pub enum InHand {
 pub struct OnTrain {
     pub paused: bool,
     pub completed: bool,
+    /// The current schedule entry has an unknown/unavailable part and cannot run.
+    pub blocked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum ConductorClick {
     NotInControl,
     /// The schedule, paused by a driver, runs on.
     Continue,
+    /// The current entry cannot run: say why and hand the schedule back.
+    Unrunnable,
     RemoveWithEmptyHand,
     /// The schedule comes off the train into the hand.
     TakeBack,
@@ -44,6 +48,7 @@ pub fn conductor_click(
         return ConductorClick::NotInControl;
     }
     match (on_train, hand) {
+        (Some(s), _) if s.paused && !s.completed && s.blocked => ConductorClick::Unrunnable,
         (Some(s), _) if s.paused && !s.completed => ConductorClick::Continue,
         (Some(_), InHand::Nothing) => ConductorClick::TakeBack,
         (Some(_), _) => ConductorClick::RemoveWithEmptyHand,
@@ -68,13 +73,25 @@ mod tests {
             InHand::Schedule(Some(0)),
             InHand::Schedule(Some(2)),
         ];
-        let train = |paused, completed| Some(OnTrain { paused, completed });
+        let train = |paused, completed| {
+            Some(OnTrain {
+                paused,
+                completed,
+                blocked: false,
+            })
+        };
+        let blocked = Some(OnTrain {
+            paused: true,
+            completed: false,
+            blocked: true,
+        });
         for (on_train, want) in [
             (
                 None,
                 [C::Nothing, C::Nothing, C::Pass, C::NoStops, C::HandOver],
             ),
             (train(true, false), [C::Continue; 5]),
+            (blocked, [C::Unrunnable; 5]),
             (
                 train(false, false),
                 [

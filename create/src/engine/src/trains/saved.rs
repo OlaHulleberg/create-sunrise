@@ -60,12 +60,12 @@ impl Railway {
     /// Trains saved: each gets a fresh live id, keeps its saved durable key (or receives one once
     /// if migrating from a legacy save without a key), and is found on the graph when it is next
     /// built.
-    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
+    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>, salt: u64) -> Vec<u32> {
         let mut ids = Vec::new();
         for mut t in saved {
             t.id = self.next_id();
             if t.key == 0 {
-                t.key = self.next_key();
+                t.key = self.next_key(salt);
             }
             t.train.bound = false;
             t.fresh = true;

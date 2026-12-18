@@ -344,6 +344,20 @@ pub fn action_bar(host: &mut dyn ServerHost, player: PlayerRef, line: Text) {
     let _ = player.action_bar(host, line);
 }
 
+/// A fresh random salt from the level for generating durable train keys (the engine itself draws
+/// no randomness).
+pub(crate) fn fresh_train_key_salt(lv: &mut super::server::ServerLevel<'_>) -> u64 {
+    let salt = lv
+        .level
+        .with_random(&mut *lv.host, |r| r.next_long())
+        .unwrap_or(0) as u64;
+    if salt == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        salt
+    }
+}
+
 /// Whether they are a spectator or in creative.
 pub fn player_mode(host: &dyn Host, player: PlayerRef) -> (bool, bool) {
     (

@@ -134,7 +134,6 @@ impl Subsystem for Trains {
         super::conductor::forget();
         super::relocate::forget();
         super::station_screen::forget();
-        super::schedule_screen::clear_sessions();
         super::station_draw::forget();
         super::tracking::forget();
         super::structure_renderer::forget();
@@ -211,8 +210,9 @@ impl Subsystem for Trains {
         if trains.is_empty() && names.is_empty() && curves.is_empty() {
             return;
         }
+        let key_salt = super::fresh_train_key_salt(lv);
         let held = with_world(|w| {
-            let held = railway_data::put_trains(w, trains);
+            let held = railway_data::put_trains(w, trains, key_salt);
             w.railway.load_stations(dim, names);
             for c in curves {
                 w.dims[dim].track_curves.add(c);
@@ -1039,7 +1039,6 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
         u32,
         usize,
         Option<Place>,
-        create_engine::schedule::Stamp,
         Vec<((usize, usize), Condition)>,
         Option<create_engine::schedule::Instruction>,
     );
@@ -1059,24 +1058,14 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                     .filter_map(|(g, r)| Some(((g, r), entry.conditions.get(g)?.get(r)?.clone())))
                     .collect();
                 let packages = packages.then(|| entry.instruction.clone());
-                Some((
-                    t.id,
-                    t.cars.len(),
-                    t.train.at_station,
-                    t.runtime.stamp(),
-                    conditions,
-                    packages,
-                ))
+                Some((t.id, t.cars.len(), t.train.at_station, conditions, packages))
             })
             .collect()
     })
     .unwrap_or_default();
     let mut out = Vec::new();
-    for (id, cars, station, stamp, conditions, packages) in wanted {
-        let mut p = Probes {
-            stamp: Some(stamp),
-            ..Probes::default()
-        };
+    for (id, cars, station, conditions, packages) in wanted {
+        let mut p = Probes::default();
         let needs_items = packages.is_some()
             || conditions
                 .iter()

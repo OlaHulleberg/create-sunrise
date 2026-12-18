@@ -7,7 +7,7 @@ use crate::platform::{Compound, Host, Tag};
 use create_engine::graph::NodeAt;
 use create_engine::network::{NodeKey, Place, SignalType, Target};
 use create_engine::schedule::{
-    Condition, Entry, Instruction, Op, Part, Runtime, Schedule, Stack, State, TimeUnit,
+    Condition, Entry, Instruction, Op, Part, RawKind, Runtime, Schedule, Stack, State, TimeUnit,
 };
 use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
@@ -416,36 +416,79 @@ fn builtin_condition_data(condition: &Condition) -> Option<(&'static str, Compou
     Some((id, d))
 }
 
-/// Owned definition view `(id, version, data, available)` for an instruction, used by
+/// Owned definition view `(id, data, available)` for an instruction, used by
 /// `create::api::trains::schedule::entries`.
-pub(crate) fn instruction_view(instruction: &Instruction) -> (String, u16, Compound, bool) {
+pub(crate) fn instruction_view(instruction: &Instruction) -> (String, Compound, bool) {
     match builtin_instruction_data(instruction) {
-        Some((id, data)) => (format!("create:{id}"), 0, data, true),
+        Some((id, data)) => (format!("create:{id}"), data, true),
         None => match instruction {
-            Instruction::Addon(p) => (p.id.clone(), p.version, compound_from_bytes(&p.data), false),
+            Instruction::Addon(p) => (p.id.clone(), compound_from_bytes(&p.data), false),
             _ => unreachable!(),
         },
     }
 }
 
-/// Owned definition view `(id, version, data, available)` for a wait condition, used by
+/// Owned definition view `(id, data, available)` for a wait condition, used by
 /// `create::api::trains::schedule::entries`.
-pub(crate) fn condition_view(condition: &Condition) -> (String, u16, Compound, bool) {
+pub(crate) fn condition_view(condition: &Condition) -> (String, Compound, bool) {
     match builtin_condition_data(condition) {
-        Some((id, data)) => (format!("create:{id}"), 0, data, true),
+        Some((id, data)) => (format!("create:{id}"), data, true),
         None => match condition {
-            Condition::Addon(p) => (p.id.clone(), p.version, compound_from_bytes(&p.data), false),
+            Condition::Addon(p) => (p.id.clone(), compound_from_bytes(&p.data), false),
             _ => unreachable!(),
         },
     }
 }
 
-fn addon_part_to_tag(p: &Part) -> Tag {
-    let mut c = compound_from_bytes(&p.extra);
+fn tag_bytes(t: &Tag) -> Vec<u8> {
+    t.to_network_bytes().unwrap_or_default()
+}
+
+fn tag_from_bytes(b: &[u8]) -> Option<Tag> {
+    if b.is_empty() {
+        return None;
+    }
+    Tag::from_network_bytes(b, None).ok().map(|(t, _)| t)
+}
+
+/// The NBT tag written for an opaque part: its original tag verbatim when read from a save, else
+/// `{Id, Data}` built in code (Create writes no `Version` sibling).
+pub(crate) fn part_tag(p: &Part) -> Tag {
+    if let Some(t) = tag_from_bytes(&p.raw) {
+        return t;
+    }
+    let mut c = Compound::new();
     c.insert("Id".into(), Tag::String(p.id.as_str().into()));
-    c.insert("Version".into(), Tag::Int(i32::from(p.version)));
     c.insert("Data".into(), Tag::Compound(compound_from_bytes(&p.data)));
     Tag::Compound(c)
+}
+
+/// Whether two opaque parts are the same saved compound (ignoring map key order) and slot kind.
+pub(crate) fn same_part(a: &Part, b: &Part) -> bool {
+    a.raw_kind == b.raw_kind && part_tag(a) == part_tag(b)
+}
+
+fn part_from_tag(t: &Tag) -> Part {
+    let (id, data) = match t {
+        Tag::Compound(p) => {
+            let id = match p.get(&"Id".into()) {
+                Some(Tag::String(s)) => s.to_string_lossy(),
+                _ => String::new(),
+            };
+            let data = match p.get(&"Data".into()) {
+                Some(Tag::Compound(d)) => compound_to_bytes(d),
+                _ => Vec::new(),
+            };
+            (id, data)
+        }
+        _ => (String::new(), Vec::new()),
+    };
+    Part {
+        id,
+        data,
+        raw: tag_bytes(t),
+        raw_kind: RawKind::Part,
+    }
 }
 
 fn version_of(p: &Compound) -> Option<u16> {
@@ -458,34 +501,90 @@ fn version_of(p: &Compound) -> Option<u16> {
     }
 }
 
-fn part_from_compound(p: &Compound) -> Part {
-    let id = match p.get(&"Id".into()) {
+/// The built-in id of a compound part, when it is a readable Create built-in: `Id` is a
+/// `create:` string, `Data` is a compound, and there is no unreadable/nonzero `Version` sibling.
+fn builtin_id(p: &Compound) -> Option<String> {
+    if p.get(&"Version".into()).is_some() && version_of(p) != Some(0) {
+        return None;
+    }
+    if !matches!(p.get(&"Data".into()), Some(Tag::Compound(_))) {
+        return None;
+    }
+    let Tag::String(s) = p.get(&"Id".into())? else {
+        return None;
+    };
+    let raw = s.to_string_lossy();
+    raw.strip_prefix("create:").map(str::to_owned)
+}
+
+fn condition_from_tag(t: &Tag) -> Condition {
+    let Tag::Compound(p) = t else {
+        return Condition::Addon(part_from_tag(t));
+    };
+    let d = match p.get(&"Data".into()) {
+        Some(Tag::Compound(d)) => d,
+        _ => return Condition::Addon(part_from_tag(t)),
+    };
+    let int = |k: &str| match d.get(&k.into()) {
+        Some(Tag::Int(i)) => *i,
+        Some(Tag::Byte(b)) => i32::from(*b),
+        _ => 0,
+    };
+    let text = |k: &str| match d.get(&k.into()) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
-    let version = version_of(p).unwrap_or(0);
-    let data = match p.get(&"Data".into()) {
-        Some(Tag::Compound(d)) => compound_to_bytes(d),
-        _ => Vec::new(),
-    };
-    let mut extra = Compound::new();
-    for (k, v) in p.iter() {
-        let name = k.to_string_lossy();
-        if !matches!(name.as_str(), "Id" | "Version" | "Data") {
-            extra.insert(k.clone(), v.clone());
+    let unit = TimeUnit::from_ordinal(int("TimeUnit"));
+    match builtin_id(p).as_deref() {
+        Some("delay") => Condition::Delay {
+            value: int("Value"),
+            unit,
+        },
+        Some("idle") => Condition::Idle {
+            value: int("Value"),
+            unit,
+        },
+        Some("time_of_day") => Condition::TimeOfDay {
+            hour: int("Hour"),
+            minute: int("Minute"),
+            rotation: int("Rotation"),
+        },
+        Some("player_count") => Condition::PlayerCount {
+            count: int("Count"),
+            exact: int("Exact") != 0,
+        },
+        Some("item_threshold") => Condition::ItemThreshold {
+            op: Op::from_ordinal(int("Operator") % 3),
+            threshold: text("Threshold").trim().parse().unwrap_or(0),
+            stacks: int("Measure") == 1,
+            item: stack_of_tag(d.get(&"Item".into())),
+        },
+        Some("fluid_threshold") => Condition::FluidThreshold {
+            op: Op::from_ordinal(int("Operator") % 3),
+            threshold: text("Threshold").trim().parse().unwrap_or(0),
+            item: stack_of_tag(d.get(&"Bucket".into())),
+        },
+        Some("redstone_link") => {
+            let mut freq = [Stack::new(), Stack::new()];
+            if let Some(Tag::List(l)) = d.get(&"Frequency".into()) {
+                for (f, t) in freq.iter_mut().zip(l) {
+                    *f = stack_of_tag(Some(t));
+                }
+            }
+            Condition::RedstoneLink {
+                freq,
+                inverted: int("Inverted") == 1,
+            }
         }
-    }
-    Part {
-        id,
-        version,
-        data,
-        extra: compound_to_bytes(&extra),
+        Some("unloaded") => Condition::Unloaded,
+        Some("powered") => Condition::Powered,
+        _ => Condition::Addon(part_from_tag(t)),
     }
 }
 
 /// A schedule as Create writes it (`Schedule.write`): `Entries`, each with its `Instruction`
-/// and `Conditions` (groups of `{Id, Data}` for built-ins, `{Id, Version, Data, ...}` for addon
-/// or unknown parts), `Cyclic` and `Progress`. Built-in bytes are preserved unchanged.
+/// and `Conditions` (groups of `{Id, Data}` for built-ins; opaque parts keep their original saved
+/// compound verbatim), `Cyclic` and `Progress`. Built-in bytes are preserved unchanged.
 pub fn schedule_to_nbt(s: &Schedule) -> Compound {
     let builtin_part = |id: &str, data: Compound| {
         let mut c = Compound::new();
@@ -498,32 +597,41 @@ pub fn schedule_to_nbt(s: &Schedule) -> Compound {
     };
     let mut entries = Vec::new();
     for e in &s.entries {
+        if let Instruction::Addon(p) = &e.instruction
+            && p.raw_kind == RawKind::Entry
+        {
+            entries.push(part_tag(p));
+            continue;
+        }
         let instruction_tag = match builtin_instruction_data(&e.instruction) {
             Some((id, data)) => builtin_part(id, data),
             None => match &e.instruction {
-                Instruction::Addon(p) => addon_part_to_tag(p),
+                Instruction::Addon(p) => part_tag(p),
                 _ => unreachable!(),
             },
         };
         let mut entry = Compound::new();
         entry.insert("Instruction".into(), instruction_tag);
-        let groups = e
-            .conditions
-            .iter()
-            .map(|g| {
-                Tag::List(
-                    g.iter()
-                        .map(|c| match builtin_condition_data(c) {
-                            Some((id, d)) => builtin_part(id, d),
-                            None => match c {
-                                Condition::Addon(p) => addon_part_to_tag(p),
-                                _ => unreachable!(),
-                            },
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
+        let mut groups = Vec::new();
+        for g in &e.conditions {
+            if let [Condition::Addon(p)] = g.as_slice()
+                && p.raw_kind == RawKind::Column
+            {
+                groups.push(part_tag(p));
+                continue;
+            }
+            groups.push(Tag::List(
+                g.iter()
+                    .map(|c| match builtin_condition_data(c) {
+                        Some((id, d)) => builtin_part(id, d),
+                        None => match c {
+                            Condition::Addon(p) => part_tag(p),
+                            _ => unreachable!(),
+                        },
+                    })
+                    .collect(),
+            ));
+        }
         entry.insert("Conditions".into(), Tag::List(groups));
         entries.push(Tag::Compound(entry));
     }
@@ -534,8 +642,9 @@ pub fn schedule_to_nbt(s: &Schedule) -> Compound {
     c
 }
 
-/// A schedule as [`schedule_to_nbt`] wrote it. Unknown, addon, versioned or malformed parts are
-/// kept intact as [`Instruction::Addon`] / [`Condition::Addon`] rather than dropped or coerced.
+/// A schedule as [`schedule_to_nbt`] wrote it. Unknown, addon, versioned or malformed parts and
+/// columns are kept intact as [`Instruction::Addon`] / [`Condition::Addon`] rather than dropped
+/// or coerced.
 pub fn schedule_from_nbt(c: &Compound) -> Schedule {
     let int = |c: &Compound, k: &str| match c.get(&k.into()) {
         Some(Tag::Int(i)) => *i,
@@ -546,108 +655,58 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
-    let builtin_id = |p: &Compound| -> Option<String> {
-        // Built-in Create parts carry no Version (or Version 0). Any nonzero Version is kept
-        // opaque as an addon/unknown part so newer schema versions are never silently coerced.
-        if p.get(&"Version".into()).is_some() && version_of(p) != Some(0) {
-            return None;
-        }
-        let Some(Tag::String(s)) = p.get(&"Id".into()) else {
-            return None;
-        };
-        let raw = s.to_string_lossy();
-        raw.strip_prefix("create:").map(str::to_owned)
-    };
     let mut entries = Vec::new();
     if let Some(Tag::List(list)) = c.get(&"Entries".into()) {
         for e in list {
-            let Tag::Compound(e) = e else {
+            let malformed = match e {
+                Tag::Compound(c) => {
+                    !matches!(c.get(&"Instruction".into()), Some(Tag::Compound(_)))
+                        || !matches!(c.get(&"Conditions".into()), Some(Tag::List(_)))
+                }
+                _ => true,
+            };
+            if malformed {
                 entries.push(Entry {
-                    instruction: Instruction::Addon(Part::default()),
+                    instruction: Instruction::Addon(Part {
+                        raw: tag_bytes(e),
+                        raw_kind: RawKind::Entry,
+                        ..Part::default()
+                    }),
                     conditions: Vec::new(),
                 });
                 continue;
-            };
+            }
+            let Tag::Compound(e) = e else { unreachable!() };
             let instruction = match e.get(&"Instruction".into()) {
-                Some(Tag::Compound(p)) => {
-                    let d = match p.get(&"Data".into()) {
-                        Some(Tag::Compound(d)) => d.clone(),
-                        _ => Compound::new(),
-                    };
-                    match builtin_id(p).as_deref() {
-                        Some("destination") => Instruction::Destination(text(&d, "Text")),
+                Some(Tag::Compound(p)) => match p.get(&"Data".into()) {
+                    Some(Tag::Compound(d)) => match builtin_id(p).as_deref() {
+                        Some("destination") => Instruction::Destination(text(d, "Text")),
                         Some("package_delivery") => Instruction::DeliverPackages,
-                        Some("package_retrieval") => Instruction::FetchPackages(text(&d, "Text")),
-                        Some("rename") => Instruction::Rename(text(&d, "Text")),
-                        Some("throttle") => Instruction::Throttle(int(&d, "Value").clamp(5, 100)),
-                        _ => Instruction::Addon(part_from_compound(p)),
-                    }
-                }
-                _ => Instruction::Addon(Part::default()),
+                        Some("package_retrieval") => Instruction::FetchPackages(text(d, "Text")),
+                        Some("rename") => Instruction::Rename(text(d, "Text")),
+                        Some("throttle") => Instruction::Throttle(int(d, "Value").clamp(5, 100)),
+                        _ => Instruction::Addon(part_from_tag(&Tag::Compound(p.clone()))),
+                    },
+                    _ => Instruction::Addon(part_from_tag(&Tag::Compound(p.clone()))),
+                },
+                Some(tag) => Instruction::Addon(part_from_tag(tag)),
+                None => Instruction::Addon(Part::default()),
             };
             let mut conditions = Vec::new();
             if let Some(Tag::List(groups)) = e.get(&"Conditions".into()) {
                 for g in groups {
-                    let Tag::List(g) = g else { continue };
-                    let group: Vec<Condition> = g
-                        .iter()
-                        .map(|t| {
-                            let Tag::Compound(p) = t else {
-                                return Condition::Addon(Part::default());
-                            };
-                            let d = match p.get(&"Data".into()) {
-                                Some(Tag::Compound(d)) => d.clone(),
-                                _ => Compound::new(),
-                            };
-                            let unit = TimeUnit::from_ordinal(int(&d, "TimeUnit"));
-                            match builtin_id(p).as_deref() {
-                                Some("delay") => Condition::Delay {
-                                    value: int(&d, "Value"),
-                                    unit,
-                                },
-                                Some("idle") => Condition::Idle {
-                                    value: int(&d, "Value"),
-                                    unit,
-                                },
-                                Some("time_of_day") => Condition::TimeOfDay {
-                                    hour: int(&d, "Hour"),
-                                    minute: int(&d, "Minute"),
-                                    rotation: int(&d, "Rotation"),
-                                },
-                                Some("player_count") => Condition::PlayerCount {
-                                    count: int(&d, "Count"),
-                                    exact: int(&d, "Exact") != 0,
-                                },
-                                Some("item_threshold") => Condition::ItemThreshold {
-                                    op: Op::from_ordinal(int(&d, "Operator") % 3),
-                                    threshold: text(&d, "Threshold").trim().parse().unwrap_or(0),
-                                    stacks: int(&d, "Measure") == 1,
-                                    item: stack_of_tag(d.get(&"Item".into())),
-                                },
-                                Some("fluid_threshold") => Condition::FluidThreshold {
-                                    op: Op::from_ordinal(int(&d, "Operator") % 3),
-                                    threshold: text(&d, "Threshold").trim().parse().unwrap_or(0),
-                                    item: stack_of_tag(d.get(&"Bucket".into())),
-                                },
-                                Some("redstone_link") => {
-                                    let mut freq = [Stack::new(), Stack::new()];
-                                    if let Some(Tag::List(l)) = d.get(&"Frequency".into()) {
-                                        for (f, t) in freq.iter_mut().zip(l) {
-                                            *f = stack_of_tag(Some(t));
-                                        }
-                                    }
-                                    Condition::RedstoneLink {
-                                        freq,
-                                        inverted: int(&d, "Inverted") == 1,
-                                    }
-                                }
-                                Some("unloaded") => Condition::Unloaded,
-                                Some("powered") => Condition::Powered,
-                                _ => Condition::Addon(part_from_compound(p)),
-                            }
-                        })
-                        .collect();
-                    conditions.push(group);
+                    match g {
+                        Tag::List(items) => {
+                            conditions.push(items.iter().map(condition_from_tag).collect());
+                        }
+                        other => {
+                            conditions.push(vec![Condition::Addon(Part {
+                                raw: tag_bytes(other),
+                                raw_kind: RawKind::Column,
+                                ..Part::default()
+                            })]);
+                        }
+                    }
                 }
             }
             entries.push(Entry {
@@ -1859,39 +1918,46 @@ mod tests {
     #[test]
     fn addon_and_unknown_schedule_parts_round_trip_without_altering_builtins() {
         use super::{compound_from_bytes, compound_to_bytes, stations_of, stations_to_nbt};
-        use create_engine::schedule::Part;
+        use create_engine::schedule::{Part, RawKind};
 
         let mut custom_data = Compound::new();
         custom_data.insert("section".into(), Tag::String("express".into()));
         custom_data.insert("priority".into(), Tag::Int(7));
         let mut extra_sibling = Compound::new();
         extra_sibling.insert("VendorFlag".into(), Tag::Byte(1));
-
+        let mut inst_compound = extra_sibling.clone();
+        inst_compound.insert(
+            "Id".into(),
+            Tag::String("railways:waypoint_destination".into()),
+        );
+        inst_compound.insert("Version".into(), Tag::Int(3));
+        inst_compound.insert("Data".into(), Tag::Compound(custom_data.clone()));
         let addon_inst = Part {
             id: "railways:waypoint_destination".into(),
-            version: 3,
             data: compound_to_bytes(&custom_data),
-            extra: compound_to_bytes(&extra_sibling),
+            raw: Tag::Compound(inst_compound).to_network_bytes().unwrap(),
+            raw_kind: RawKind::Part,
         };
-        let addon_cond = Part {
-            id: "railways:loaded".into(),
-            version: 1,
-            data: compound_to_bytes(&Compound::from([("radius".into(), Tag::Int(2))])),
-            extra: Vec::new(),
-        };
-        // Namespaced collision check: `myaddon:destination` is NOT `create:destination`, and
-        // `create:destination` with Version > 0 is kept opaque rather than coerced.
-        let namespaced_dest = Part {
-            id: "myaddon:destination".into(),
-            version: 1,
-            data: compound_to_bytes(&Compound::from([("Text".into(), Tag::String("X".into()))])),
-            extra: Vec::new(),
-        };
+        let addon_cond = Part::new(
+            "railways:loaded",
+            compound_to_bytes(&Compound::from([("radius".into(), Tag::Int(2))])),
+        );
+        let namespaced_dest = Part::new(
+            "myaddon:destination",
+            compound_to_bytes(&Compound::from([("Text".into(), Tag::String("X".into()))])),
+        );
+        let mut future_compound = Compound::new();
+        future_compound.insert("Id".into(), Tag::String("create:destination".into()));
+        future_compound.insert("Version".into(), Tag::Int(2));
+        future_compound.insert(
+            "Data".into(),
+            Tag::Compound(Compound::from([("Text".into(), Tag::String("Y".into()))])),
+        );
         let future_create = Part {
             id: "create:destination".into(),
-            version: 2,
             data: compound_to_bytes(&Compound::from([("Text".into(), Tag::String("Y".into()))])),
-            extra: Vec::new(),
+            raw: Tag::Compound(future_compound).to_network_bytes().unwrap(),
+            raw_kind: RawKind::Part,
         };
 
         let s = Schedule {
@@ -1940,7 +2006,19 @@ mod tests {
         );
         assert_eq!(i0.get(&"Version".into()), None);
 
-        // Addon part writes Id as supplied, sibling Version, Data compound, and extra siblings.
+        // A part built in code writes Id and Data, with no Version sibling.
+        let Tag::List(c0) = e0.get(&"Conditions".into()).unwrap() else {
+            panic!("conditions 0 not list");
+        };
+        let Tag::List(g1) = &c0[1] else {
+            panic!("condition column 1 not list");
+        };
+        let Tag::Compound(cond) = &g1[0] else {
+            panic!("addon condition not compound");
+        };
+        assert_eq!(cond.get(&"Version".into()), None);
+
+        // Addon part writes its original compound verbatim (Version and extra siblings kept).
         let Tag::Compound(e1) = &entries[1] else {
             panic!("entry 1 not compound");
         };
@@ -1981,6 +2059,142 @@ mod tests {
     }
 
     #[test]
+    fn malformed_and_versioned_parts_round_trip_verbatim_without_versions() {
+        use create_engine::schedule::RawKind;
+
+        let part_compound = |id: Tag, version: Option<Tag>, data: Tag| {
+            let mut c = Compound::new();
+            c.insert("Id".into(), id);
+            if let Some(v) = version {
+                c.insert("Version".into(), v);
+            }
+            c.insert("Data".into(), data);
+            c.insert("VendorFlag".into(), Tag::Byte(1));
+            Tag::Compound(c)
+        };
+        let dest_data = Tag::Compound(Compound::from([("Text".into(), Tag::String("X".into()))]));
+        let future_int = part_compound(
+            Tag::String("create:destination".into()),
+            Some(Tag::Int(70_000)),
+            dest_data.clone(),
+        );
+        let future_string = part_compound(
+            Tag::String("create:destination".into()),
+            Some(Tag::String("2.0".into())),
+            dest_data.clone(),
+        );
+        let bad_id_and_data =
+            part_compound(Tag::Int(7), None, Tag::String("not a compound".into()));
+        let no_version_addon = part_compound(
+            Tag::String("railways:loaded".into()),
+            None,
+            Tag::Compound(Compound::from([("radius".into(), Tag::Int(2))])),
+        );
+        let column_not_list = Tag::Int(5);
+        let column_with_non_compound = Tag::List(vec![Tag::String("raw".into())]);
+        let entry_not_compound = Tag::Int(9);
+
+        let mut entries = Vec::new();
+        for inst in [future_int, future_string, bad_id_and_data, no_version_addon] {
+            let mut e = Compound::new();
+            e.insert("Instruction".into(), inst);
+            e.insert("Conditions".into(), Tag::List(Vec::new()));
+            entries.push(Tag::Compound(e));
+        }
+        let mut e = Compound::new();
+        e.insert(
+            "Instruction".into(),
+            part_compound(Tag::String("create:destination".into()), None, dest_data),
+        );
+        e.insert(
+            "Conditions".into(),
+            Tag::List(vec![
+                column_not_list.clone(),
+                column_with_non_compound.clone(),
+            ]),
+        );
+        entries.push(Tag::Compound(e));
+        entries.push(entry_not_compound.clone());
+        let mut raw = Compound::new();
+        raw.insert("Entries".into(), Tag::List(entries.clone()));
+        raw.insert("Cyclic".into(), Tag::Byte(1));
+        raw.insert("Progress".into(), Tag::Int(0));
+
+        let loaded = schedule_from_nbt(&raw);
+        assert!(matches!(
+            loaded.entries[0].instruction,
+            Instruction::Addon(_)
+        ));
+        assert!(matches!(
+            loaded.entries[1].instruction,
+            Instruction::Addon(_)
+        ));
+        assert!(matches!(
+            loaded.entries[2].instruction,
+            Instruction::Addon(_)
+        ));
+        assert!(matches!(
+            loaded.entries[3].instruction,
+            Instruction::Addon(_)
+        ));
+        assert_eq!(
+            loaded.entries[4].conditions[0][0].addon().unwrap().raw_kind,
+            RawKind::Column
+        );
+        assert_eq!(
+            loaded.entries[4].conditions[1][0].addon().unwrap().raw_kind,
+            RawKind::Part
+        );
+        assert_eq!(loaded.entries[5].conditions.len(), 0);
+        if let Instruction::Addon(p) = &loaded.entries[5].instruction {
+            assert_eq!(p.raw_kind, RawKind::Entry);
+        } else {
+            panic!("expected raw entry");
+        }
+
+        let saved = schedule_to_nbt(&loaded);
+        let Tag::List(saved_entries) = saved.get(&"Entries".into()).unwrap() else {
+            panic!("missing Entries");
+        };
+        assert_eq!(saved_entries.len(), entries.len());
+        // Every raw part, malformed column and malformed entry is written back exactly, and no
+        // synthetic Version appears on the unversioned addon.
+        assert_eq!(saved_entries[0], entries[0]);
+        assert_eq!(saved_entries[1], entries[1]);
+        assert_eq!(saved_entries[2], entries[2]);
+        assert_eq!(saved_entries[3], entries[3]);
+        let Tag::Compound(e4) = &saved_entries[4] else {
+            panic!("entry 4 not compound");
+        };
+        assert_eq!(
+            e4.get(&"Conditions".into()),
+            Some(&Tag::List(vec![
+                column_not_list.clone(),
+                column_with_non_compound.clone()
+            ]))
+        );
+        assert_eq!(saved_entries[5], entry_not_compound);
+        let Tag::Compound(e3) = &saved_entries[3] else {
+            panic!("entry 3 not compound");
+        };
+        let Tag::Compound(i3) = e3.get(&"Instruction".into()).unwrap() else {
+            panic!("instruction 3 not compound");
+        };
+        assert_eq!(i3.get(&"Version".into()), None);
+
+        // A future create:destination stays unknown on reload instead of becoming a built-in.
+        let reloaded = schedule_from_nbt(&saved);
+        assert!(matches!(
+            reloaded.entries[0].instruction,
+            Instruction::Addon(_)
+        ));
+        assert!(matches!(
+            reloaded.entries[1].instruction,
+            Instruction::Addon(_)
+        ));
+    }
+
+    #[test]
     fn remove_reinstall_keeps_unknown_schedule_paused_and_preserves_progress_and_key() {
         use create_engine::schedule::{Inputs, Part, Probes, State};
 
@@ -2000,12 +2214,7 @@ mod tests {
                                     value: 10,
                                     unit: TimeUnit::Seconds,
                                 }],
-                                vec![Condition::Addon(Part {
-                                    id: "railways:loaded".into(),
-                                    version: 1,
-                                    data: Vec::new(),
-                                    extra: Vec::new(),
-                                })],
+                                vec![Condition::Addon(Part::new("railways:loaded", Vec::new()))],
                             ],
                         )],
                         cyclic: true,

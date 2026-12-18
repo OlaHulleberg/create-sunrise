@@ -85,9 +85,10 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let saved_trains = saved::trains_from_nbt(&*lv.host, 0, &data);
     let migrated_keys = saved_trains.iter().any(|(t, _, _)| t.key == 0);
     let levels = saved::structure_levels(&data);
+    let key_salt = super::fresh_train_key_salt(lv);
     let ids = with_world(|w| {
         saved::structure_from_nbt(w, &levels, &data);
-        put_trains(w, saved_trains)
+        put_trains(w, saved_trains, key_salt)
     })
     .unwrap_or_default();
     if migrated_keys {
@@ -106,6 +107,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
 pub fn put_trains(
     w: &mut create_engine::world::CreateWorld,
     saved: Vec<(TrainOnTrack, saved::Riders, Option<Tag>)>,
+    salt: u64,
 ) -> Vec<(u32, Option<Tag>)> {
     let mut homes = Vec::with_capacity(saved.len());
     let mut held = Vec::with_capacity(saved.len());
@@ -115,7 +117,7 @@ pub fn put_trains(
         held.push((riders, cargo));
         trains.push(train);
     }
-    let ids = w.load_trains(trains);
+    let ids = w.load_trains(trains, salt);
     let mut cargo = Vec::with_capacity(ids.len());
     for ((id, home), (riders, held)) in ids.into_iter().zip(homes).zip(held) {
         riding::riders_loaded(home, id, riders);
@@ -193,7 +195,7 @@ pub(in crate::glue) mod tests {
                 .expect("on the track");
             train.speed = speed;
             let id = w.railway.next_id();
-            let key = w.railway.next_key();
+            let key = w.railway.next_key(0x1234_5678_9abc_def0);
             w.railway.trains.push(TrainOnTrack {
                 id,
                 key,
@@ -347,7 +349,7 @@ pub(in crate::glue) mod tests {
                     assert_ne!(id2, id1, "live u32 id still advances on reload");
 
                     // A newly assembled train gets a distinct durable key.
-                    let key3 = with_world(|w| w.railway.next_key()).unwrap();
+                    let key3 = with_world(|w| w.railway.next_key(0x1234_5678_9abc_def0)).unwrap();
                     assert_ne!(key3, 0);
                     assert_ne!(key3, key1);
                 });

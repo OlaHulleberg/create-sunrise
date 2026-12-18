@@ -64,7 +64,7 @@ pub(super) fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usiz
     let on: Vec<Place> = under.iter().map(|p| at(*p)).collect();
     let train = Train::on_bogeys(&r.net, &on, front).expect("on the track");
     let id = r.next_id();
-    let key = r.next_key();
+    let key = r.next_key(0x1234_5678_9abc_def0);
     r.trains.push(TrainOnTrack {
         id,
         key,

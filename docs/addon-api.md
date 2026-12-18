@@ -624,7 +624,8 @@ an edge point.
 `Train` carries `id` (a live `u32` handle, never reused while the world runs, nor after a reload: the counter is saved
 with the railway; a train is given a new one as the railway loads), `key` (`TrainKey`, durable identity persisted
 across reloads and generated once for legacy saves — key durable addon state such as departure history by `key`, not
-`id`), `name` (empty when unnamed), `derailed`, `speed`
+`id`; a world taken back to an older build that does not save train keys and then reopened here gives its trains new
+keys), `name` (empty when unnamed), `derailed`, `speed`
 (blocks/tick along the track, `0.0` if non-finite), `schedule`, `station` (`None` when off the track or crashed), and
 `destination` (`None` when off the track or crashed). `Schedule` carries `entries` (each with `instruction`, including
 `Instruction::Addon { id }` for non-built-in instructions, a running average of `transit` ticks, and delay-only `dwell`
@@ -632,13 +633,17 @@ ticks; `dwell` and `waited` remain `None` for entries with unavailable parts), `
 `entries.len()` for one tick before wrapping or pausing), `phase` (`BeforeTransit`, `InTransit`, `AfterTransit`),
 `waited` (while it waits at the current entry, the ticks of that entry's `dwell` already waited, kept across a reload
 as Create keeps them, so `dwell - waited` is left), `paused`, and `title`. `schedule::entries(train_id)` returns owned
-`EntryView { instruction: PartView, conditions: Vec<Vec<PartView>> }` copies (`PartView { id, version, data, available }`)
+`EntryView { instruction: PartView, conditions: Vec<Vec<PartView>> }` copies (`PartView { id, data, available }`)
 without touching `trains()`'s lightweight summary cost. All exported types are `#[non_exhaustive]`.
 
-Unknown, addon, versioned or malformed schedule instructions and conditions are kept losslessly across items, station
-auto-schedules, the railway save and the schedule screen; their `PartView.available` is `false`. A train pauses before
-executing or evaluating any entry holding an unavailable part, keeping its condition progress and never resuming by
-itself; `dwell` and `waited` are `None` for such entries. Create Java instead coerces an unknown instruction to a blank
+Unknown, addon, versioned or malformed schedule instructions, conditions, columns and entries are kept losslessly
+across items, station auto-schedules, the railway save and the schedule screen: each part keeps its original compound
+verbatim (including any `Version` or extra siblings, or malformed `Id`/`Data`/column tags), and no `Version` is written
+for parts built in code. Their `PartView.available` is `false`. A train pauses before executing or evaluating any
+entry whose instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it
+keeps condition progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
+shows saved condition columns even on marker entries, and unknown parts can only be removed deliberately, never
+silently dropped, mutated or forged. Create Java instead coerces an unknown instruction to a blank
 destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Slice 1 does not
 yet register executable addon parts or waits, so every addon part is unavailable; dynamic editor controls, metadata
 entries, navigation/waypoint routing and timed effects are also left for later slices. Key durable addon state such as

@@ -152,16 +152,10 @@ impl Railway {
     }
 
     /// Generates a fresh, non-zero durable train key distinct from every train currently in the
-    /// railway. Persisted via `train_key_salt` and `last_train_key` so keys remain distinct across
-    /// reloads as well.
-    pub fn next_key(&mut self) -> u128 {
+    /// railway. `salt` comes from the glue (the level's random) the first time a key is made; it is
+    /// persisted with `last_train_key` so keys remain distinct across reloads as well.
+    pub fn next_key(&mut self, salt: u64) -> u128 {
         if self.train_key_salt == 0 {
-            use std::collections::hash_map::RandomState;
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = RandomState::new().build_hasher();
-            h.write_u32(self.last_train_id);
-            h.write_usize(self.trains.len());
-            let salt = h.finish();
             // Avoid 0 so a persisted salt is always distinguishable from unset.
             self.train_key_salt = if salt == 0 {
                 0x9E37_79B9_7F4A_7C15
@@ -639,7 +633,7 @@ mod tests {
         r.trains[i].train.remember(&r.net);
         let saved = r.trains[i].clone();
         r.trains.clear();
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         r.ensure(std::iter::once((0, &l_curves())));
         let t = &r.trains[0].train;
         assert!(t.bound);
@@ -847,7 +841,7 @@ mod tests {
         saved.train.points.clear();
         saved.train.presence.clear();
         r.trains.clear();
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         ensure(&mut r);
         assert_eq!(stands(&r, 0, 0), stood);
         assert_eq!(r.present_in(0).count(), 1);
@@ -958,7 +952,7 @@ mod tests {
             *d = Dimensional::across(d.dim, d.pivot);
         }
         let saved = r.trains.remove(a);
-        r.load_trains(vec![saved]);
+        r.load_trains(vec![saved], 0x1234_5678_9abc_def0);
         ensure(&mut r);
         assert_eq!([0, 1].map(|dim| stands(&r, 0, dim)), stood);
     }
