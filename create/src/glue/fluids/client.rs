@@ -204,6 +204,18 @@ impl BlockEntityPart for FluidEntity {
                 super::flows::client_pipe_tick(event.subject.host(), pos, flows);
                 info
             }
+            Some((Block::Spout, _)) => {
+                let pouring = event
+                    .subject
+                    .with_view(|v| super::spouted::pouring(v.nbt()))
+                    .flatten();
+                if let Some((start, fluid)) = pouring {
+                    let host = event.subject.host();
+                    let now = level.game_time(&*host).unwrap_or(0);
+                    crate::glue::processing::fx::spout_drip(host, pos, now - start, fluid);
+                }
+                return;
+            }
             Some((
                 Block::FluidPipe
                 | Block::EncasedFluidPipe

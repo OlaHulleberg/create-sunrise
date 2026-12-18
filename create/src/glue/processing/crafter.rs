@@ -588,20 +588,60 @@ fn column(p: [i32; 3]) -> (i32, i32) {
 
 /// A crafter's grid: each cell's place and stack.
 type Grid = Vec<Cell>;
-/// A phase as told: the phase, the game time it began at and its `countDown` then.
-type Told = (Phase, i64, i32);
+/// A crafter's phase as told: the game time it was told at, its `countDown` then and what a tick
+/// takes off it (`getCountDownSpeed`).
+#[derive(Clone, Copy, PartialEq)]
+struct Told {
+    phase: Phase,
+    at: i64,
+    count_down: i32,
+    step: i32,
+}
 
 /// The key of a crafter's block entity data its clients draw it from: `P`, its phase; `C`,
 /// whether it is covered; `I`, the item in its slot, and `N`, its item NBT when it has
-/// components; `G`, its grid (`grid_stacks::shown_grid_tag`); `S` and `D`, when its phase began
-/// and its `countDown` then. As in Create, a client keeps the grid it was last shown when the phase
-/// turns to crafting (`groupedItemsBeforeCraft`); one that wasn't shown the grid that was crafted
-/// is sent it once as `B`, with that update.
+/// components; `G`, its grid (`grid_stacks::shown_grid_tag`); `S`, `D` and `V`, the game time it
+/// was told at, its `countDown` then and what a tick takes off it. As in Create, a client keeps
+/// the grid it was last shown when the phase turns to crafting (`groupedItemsBeforeCraft`); one
+/// that wasn't shown the grid that was crafted is sent it once as `B`, with that update.
 pub const CRAFTER_KEY: &str = "Crafter";
 
+/// A crafter's countdown as its clients were told it (`CRAFTER_KEY`'s `S`, `D` and `V`).
+#[derive(Clone, Copy)]
+pub(super) struct Clock {
+    at: Option<i64>,
+    count_down: i32,
+    step: i32,
+}
+
+impl Clock {
+    pub(super) fn of(c: &crate::platform::Compound) -> Self {
+        use crate::platform::Tag;
+        let int = |k: &str| match c.get(&k.into()) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        Self {
+            at: match c.get(&"S".into()) {
+                Some(Tag::Long(t)) => Some(*t),
+                _ => None,
+            },
+            count_down: int("D"),
+            step: int("V"),
+        }
+    }
+
+    /// The `countDown` a client shows at `now`, and what a tick takes off it.
+    pub(super) fn shown(self, now: i64) -> (i32, i32) {
+        let ticks = self.at.map_or(0, |at| now - at);
+        let count_down = crafter::shown_count_down(self.count_down, self.step, ticks);
+        (count_down, self.step)
+    }
+}
+
 thread_local! {
-    /// Each crafter's phase as its clients were told, with the game time and `countDown` it
-    /// began at, from which they run its countdown on.
+    /// Each crafter's phase as its clients were told, from which they run its countdown on: told
+    /// again when the phase or the speed changes.
     static TOLD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Told>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// The grid each crafter held as it began to craft, until its clients are told it crafts.
@@ -636,9 +676,7 @@ fn forget(dim: usize, pos: [i32; 3]) {
 #[derive(PartialEq)]
 struct Shown {
     entity: crate::platform::BlockEntityRef,
-    phase: Phase,
-    began: i64,
-    count_down: i32,
+    told: Told,
     covered: bool,
     grid: Grid,
     slot: Option<ItemStack>,
@@ -652,9 +690,10 @@ impl Shown {
         use crate::platform::Tag;
         let mut c = crate::platform::Compound::from([
             ("G".into(), grid_stacks::shown_grid_tag(&self.grid)),
-            ("S".into(), Tag::Long(self.began)),
-            ("D".into(), Tag::Int(self.count_down)),
-            ("P".into(), Tag::Int(self.phase as i32)),
+            ("S".into(), Tag::Long(self.told.at)),
+            ("D".into(), Tag::Int(self.told.count_down)),
+            ("V".into(), Tag::Int(self.told.step)),
+            ("P".into(), Tag::Int(self.told.phase as i32)),
             ("C".into(), Tag::Byte(i8::from(self.covered))),
         ]);
         if let Some(before) = &self.before {
@@ -698,12 +737,16 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             .unwrap_or_default();
         let phase = crafter.phase;
         let now = lv.game_time();
-        let (_, began, count_down) = TOLD.with_borrow_mut(|t| {
-            let e = t
-                .entry((dim, pos))
-                .or_insert((phase, now, crafter.count_down));
-            if e.0 != phase {
-                *e = (phase, now, crafter.count_down);
+        let new = Told {
+            phase,
+            at: now,
+            count_down: crafter.count_down,
+            step: crafter::count_down_speed(lv.speed(pos)),
+        };
+        let told = TOLD.with_borrow_mut(|t| {
+            let e = t.entry((dim, pos)).or_insert(new);
+            if (e.phase, e.step) != (new.phase, new.step) {
+                *e = new;
             }
             *e
         });
@@ -715,14 +758,12 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
         let before = before.filter(|grid| {
             phase == Phase::Crafting
                 && last.as_ref().is_none_or(|l| {
-                    l.entity != entity || l.phase == Phase::Crafting || l.grid != *grid
+                    l.entity != entity || l.told.phase == Phase::Crafting || l.grid != *grid
                 })
         });
         let shown = Shown {
             entity,
-            phase,
-            began,
-            count_down,
+            told,
             covered: crafter_covered(dim, pos),
             grid: crafter.grid,
             slot: lv.slot(pos, 0),
@@ -1654,6 +1695,56 @@ mod tests {
             assert_ne!(s.level().speed(p), 0.0, "{p:?}");
         }
         chain
+    }
+
+    /// Its clients run a craft's countdown on from what they were told: power cut or put back
+    /// midway, they are told again, so a stopped one stands where it is.
+    #[test]
+    fn a_crafter_s_clients_are_told_its_countdown_when_its_speed_changes() {
+        run(
+            "a_crafter_s_clients_are_told_its_countdown_when_its_speed_changes",
+            |s| {
+                turning_chain(s);
+                let kind = crate::glue::kinetics::kind().unwrap();
+                s.with_entity(POS, CRAFTER, kind, Compound::new());
+                with_world(|w| {
+                    let d = &mut w.dims[0];
+                    let c = d.crafters.entry(POS).or_default();
+                    c.phase = Phase::Crafting;
+                    c.count_down = 2000;
+                    d.crafting = vec![POS];
+                });
+                let shown = |s: &mut TestServer| {
+                    show_crafters(&mut s.level());
+                    match &s.entity_data[&POS][&CRAFTER_KEY.into()] {
+                        Tag::Compound(c) => Clock::of(c).shown(s.game_time).0,
+                        _ => unreachable!(),
+                    }
+                };
+                let turn = |s: &mut TestServer, ticks: i64| {
+                    for _ in 0..ticks {
+                        s.game_time += 1;
+                        crafter_work(&mut s.level(), POS);
+                    }
+                };
+                let kept = || with_world(|w| w.dims[0].crafters[&POS].count_down).unwrap();
+                assert_eq!(shown(s), 2000);
+                turn(s, 70);
+                assert_eq!((kept(), shown(s)), (2000 - 70 * 16, 2000 - 70 * 16));
+                for (rpm, ticks) in [(0, 100), (32, 5)] {
+                    with_world(|w| {
+                        w.read_motor_setting(0, [1, 64, -1], rpm);
+                        w.tick(0, &mut Vec::new());
+                    });
+                    assert_eq!(s.level().speed(POS).abs(), rpm as f32);
+                    for _ in 0..ticks {
+                        turn(s, 1);
+                        assert_eq!(shown(s), kept(), "{rpm} rpm");
+                    }
+                }
+                assert_eq!(kept(), 2000 - 70 * 16 - 5 * 32);
+            },
+        );
     }
 
     /// Three sticks up a column make an iron sword.

@@ -55,6 +55,7 @@ pub(crate) mod heaters;
 mod lava;
 pub(crate) mod machines;
 mod open_end;
+pub(crate) use flows::fluid_crumb;
 pub(crate) use open_end::drink_potion;
 pub(crate) mod pipes;
 mod place;

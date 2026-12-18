@@ -448,6 +448,10 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) acted: Vec<(u128, u128)>,
     /// The players the level has (`online_players`).
     pub(in crate::glue) online: Vec<u128>,
+    /// The chunks a player has in view, for those a test gave some; the others see every chunk.
+    pub(in crate::glue) views: HashMap<u128, Vec<[i32; 2]>>,
+    /// The particles added on it as a client: which, and where.
+    pub(in crate::glue) thrown: Vec<(crate::platform::ParticleOptions, [f64; 3])>,
     /// What `create:net` sent: to whom, the channel and the bytes.
     pub(in crate::glue) sent: Vec<(u128, String, Vec<u8>)>,
     /// Every player's persistent data.
@@ -573,6 +577,8 @@ impl TestServer {
             clip: None,
             acted: Vec::new(),
             online: Vec::new(),
+            views: HashMap::new(),
+            thrown: Vec::new(),
             sent: Vec::new(),
             player_data: Compound::new(),
             action_bars: Vec::new(),
@@ -1411,6 +1417,10 @@ impl RecipesHost for TestServer {
 impl ConfigHost for TestServer {
     fn dist(&self) -> crate::platform::Dist {
         crate::platform::Dist::Client
+    }
+
+    fn dimension(&self) -> &'static str {
+        "minecraft:overworld"
     }
 }
 
@@ -2527,6 +2537,44 @@ impl LevelChunksBackend for TestServer {
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
         (MIN_Y..MIN_Y + HEIGHT).contains(&pos[1])
             && !self.unloaded.contains(&[pos[0] >> 4, pos[2] >> 4])
+    }
+
+    fn chunk_visit_watchers(
+        &self,
+        chunk: crate::platform::ChunkRef,
+        visit: &mut dyn FnMut(PlayerRef) -> ControlFlow<()>,
+    ) -> Result<ControlFlow<()>, LevelReadError> {
+        let sees = |uuid| {
+            self.views
+                .get(uuid)
+                .is_none_or(|v| v.contains(&chunk.pos()))
+        };
+        Ok(self
+            .online
+            .iter()
+            .filter(|uuid| sees(uuid))
+            .filter_map(|uuid| PlayersHost::player(self, *uuid))
+            .try_for_each(visit))
+    }
+}
+
+/// Its client has no player.
+impl crate::platform::prelude::MenusClientHost for TestServer {
+    fn local_player(&self) -> Option<PlayerRef> {
+        None
+    }
+}
+
+/// Its client's particles are kept for the test; the rest of its effects do nothing.
+impl crate::platform::prelude::EffectsClientHost for TestServer {
+    fn add_particle(
+        &mut self,
+        options: &crate::platform::ParticleOptions,
+        at: [f64; 3],
+        _: [f64; 3],
+    ) -> bool {
+        self.thrown.push((options.clone(), at));
+        true
     }
 }
 
