@@ -119,11 +119,13 @@ pub mod footing;
 pub(crate) mod interface;
 mod landed_on;
 pub(super) mod lifts;
+pub(crate) use lifts::hanging_rope;
 pub(crate) mod mounted_menu;
 pub(crate) use mounted_menu::open as open_carried;
 pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
 pub(crate) mod recorded;
+pub(crate) mod ropes;
 pub mod seats;
 pub(crate) mod superglue;
 
@@ -184,6 +186,10 @@ impl Subsystem for Contraptions {
         actors::register(r);
         superglue::register(r);
         mounted_menu::register(r);
+    }
+
+    fn world_opened(&self, host: &mut dyn crate::platform::ServerHost) {
+        ropes::world_opened(&*host);
     }
 
     fn world_closed(&self) {
@@ -1624,6 +1630,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     if is_passable_name(Some(&name)) {
         return None;
     }
+    let class = class_name(state, &name);
     let facts = server_facts(lv, p, state);
     let sail_facing = sail_facing(&name, &props);
     let sticker = sticker_facing(lv, p, &name, &props);
@@ -1640,31 +1647,30 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         glued: actors::glued_at(lv.dim, p),
         sticker,
         necessary: movement_checks::necessary(&name, &props, &facts),
-        movable: movement_checks::allowed(&name, &props, &facts),
+        movable: movement_checks::allowed(class, &props, &facts),
         push_only: facts.push_reaction == Some(PushReaction::PushOnly),
         chassis,
-        attached: movement_checks::attached(class_name(state, &name), &props)
+        attached: movement_checks::attached(class, &props)
             | addon::attached(&name, &props)
             | joined_sides(lv.dim, p, &name, state),
-        unsupportive: movement_checks::unsupportive(class_name(state, &name), &props, || {
-            facts.tags.brittle
-        }),
+        unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
         belt: create_info(num(state)).and_then(|(_, i)| i.belt),
     })
 }
 
 /// The name `BlockMovementChecks`' class rules read for the block of `state` named `name`.
-/// Another mod's harvester, plough or roller is an `AttachedActorBlock`, and its whistle is a
-/// `WhistleBlock`, as upstream's subclasses are (`instanceof`). The rules that take Create's
-/// block alone (`AllBlocks.MECHANICAL_DRILL.has` in `isNotSupportiveFallback`) read its own
-/// name, so another mod's drill pushes what it faces, as upstream. Only Create's own roller is
-/// exempt (`AllBlocks.MECHANICAL_ROLLER.has`), so another mod's roller reads as a harvester
-/// here.
+/// Another mod's harvester, plough or roller is an `AttachedActorBlock`, its whistle is a
+/// `WhistleBlock` and its rope pulley is a `RopePulleyBlock`, as upstream's subclasses are
+/// (`instanceof`). The rules that take Create's block alone (`AllBlocks.MECHANICAL_DRILL.has` in
+/// `isNotSupportiveFallback`) read its own name, so another mod's drill pushes what it faces, as
+/// upstream. Only Create's own roller is exempt (`AllBlocks.MECHANICAL_ROLLER.has`), so another
+/// mod's roller reads as a harvester here.
 pub(crate) fn class_name(state: BlockState, name: &str) -> &str {
     match states::aliased(state) {
         Some(Block::MechanicalHarvester | Block::MechanicalRoller) => "create:mechanical_harvester",
         Some(Block::MechanicalPlough) => "create:mechanical_plough",
         Some(Block::SteamWhistle) => "create:steam_whistle",
+        Some(Block::RopePulley) => "create:rope_pulley",
         _ => name,
     }
 }
