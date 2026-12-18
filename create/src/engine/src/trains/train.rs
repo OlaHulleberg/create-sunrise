@@ -601,6 +601,9 @@ pub type CarBlocks = Vec<([i32; 3], u32)>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrainOnTrack {
     pub id: u32,
+    /// Durable identity of this train (`Train.id`), persisted across reloads. `0` marks a legacy
+    /// train that has not been assigned one yet (assigned once on load by [`Railway::load_trains`]).
+    pub key: u128,
     pub train: Train,
     pub cars: Vec<CarBlocks>,
     pub heading: [i32; 2],
@@ -636,6 +639,7 @@ impl TrainOnTrack {
         let cars = vec![Vec::new(); train.carriages.len()];
         Self {
             id,
+            key: u128::from(id),
             train,
             cars,
             heading: [1, 0],

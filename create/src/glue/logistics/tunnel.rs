@@ -572,10 +572,12 @@ pub fn show_tunnel_filters(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         })
         .collect();
     if let Some(e) = lv.host.block_entity(lv.level, pos) {
-        let data = crate::platform::Compound::from([(
-            SIDE_FILTERS.into(),
-            crate::platform::Tag::List(ids),
-        )]);
+        let ids = crate::platform::Tag::List(ids);
+        let shown = e.data(&*lv.host);
+        if shown.and_then(|d| d.get(&SIDE_FILTERS.into()).cloned()) == Some(ids.clone()) {
+            return;
+        }
+        let data = crate::platform::Compound::from([(SIDE_FILTERS.into(), ids)]);
         let _ = e.merge_data(&mut *lv.host, data);
     }
 }

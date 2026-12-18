@@ -590,7 +590,7 @@ fn column(p: [i32; 3]) -> (i32, i32) {
 type Grid = Vec<Cell>;
 /// A crafter's phase as told: the game time it was told at, its `countDown` then and what a tick
 /// takes off it (`getCountDownSpeed`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Told {
     phase: Phase,
     at: i64,
@@ -599,33 +599,56 @@ struct Told {
 }
 
 /// The key of a crafter's block entity data its clients draw it from: `P`, its phase; `C`,
-/// whether it is covered; `I`, the item in its slot; `S`, `D` and `V`, the game time it was told
-/// at, its `countDown` then and what a tick takes off it.
+/// whether it is covered; `I`, the item in its slot, and `N`, its item NBT when it has
+/// components; `G`, its grid (`grid_stacks::shown_grid_tag`); `S`, `D` and `V`, the game time it
+/// was told at, its `countDown` then and what a tick takes off it. As in Create, a client keeps
+/// the grid it was last shown when the phase turns to crafting (`groupedItemsBeforeCraft`); one
+/// that wasn't shown the grid that was crafted is sent it once as `B`, with that update.
 pub const CRAFTER_KEY: &str = "Crafter";
 
-/// The `countDown` a client shows at `now`, and what a tick takes off it, from a crafter's
-/// `CRAFTER_KEY` (`S`, `D`, `V`).
-pub(super) fn shown_count_down(c: &crate::platform::Compound, now: i64) -> (i32, i32) {
-    use crate::platform::Tag;
-    let int = |k: &str| match c.get(&k.into()) {
-        Some(Tag::Int(v)) => *v,
-        _ => 0,
-    };
-    let at = match c.get(&"S".into()) {
-        Some(Tag::Long(t)) => *t,
-        _ => now,
-    };
-    let step = int("V");
-    (crafter::shown_count_down(int("D"), step, now - at), step)
+/// A crafter's countdown as its clients were told it (`CRAFTER_KEY`'s `S`, `D` and `V`).
+#[derive(Clone, Copy)]
+pub(super) struct Clock {
+    at: Option<i64>,
+    count_down: i32,
+    step: i32,
+}
+
+impl Clock {
+    pub(super) fn of(c: &crate::platform::Compound) -> Self {
+        use crate::platform::Tag;
+        let int = |k: &str| match c.get(&k.into()) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        Self {
+            at: match c.get(&"S".into()) {
+                Some(Tag::Long(t)) => Some(*t),
+                _ => None,
+            },
+            count_down: int("D"),
+            step: int("V"),
+        }
+    }
+
+    /// The `countDown` a client shows at `now`, and what a tick takes off it.
+    pub(super) fn shown(self, now: i64) -> (i32, i32) {
+        let ticks = self.at.map_or(0, |at| now - at);
+        let count_down = crafter::shown_count_down(self.count_down, self.step, ticks);
+        (count_down, self.step)
+    }
 }
 
 thread_local! {
-    /// The grid each crafting crafter held before it crafted (`groupedItemsBeforeCraft`).
-    static BEFORE_CRAFT: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Grid>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
     /// Each crafter's phase as its clients were told, from which they run its countdown on: told
     /// again when the phase or the speed changes.
     static TOLD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Told>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The grid each crafter held as it began to craft, until its clients are told it crafts.
+    static CRAFTED: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Grid>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// What each crafter's clients were last shown.
+    static SHOWN: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Shown>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     /// Crafters a player clicked, or looked at or at work in their turn, by dimension: what
     /// they show may have changed.
@@ -635,12 +658,62 @@ thread_local! {
 
 /// Forgets what was kept for the world.
 pub fn clear() {
-    BEFORE_CRAFT.with_borrow_mut(std::collections::HashMap::clear);
     TOLD.with_borrow_mut(std::collections::HashMap::clear);
+    SHOWN.with_borrow_mut(std::collections::HashMap::clear);
+    CRAFTED.with_borrow_mut(std::collections::HashMap::clear);
+}
+
+/// Forgets what was kept of the crafter that was at `pos`.
+fn forget(dim: usize, pos: [i32; 3]) {
+    TOLD.with_borrow_mut(|t| t.remove(&(dim, pos)));
+    SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+    CRAFTED.with_borrow_mut(|c| c.remove(&(dim, pos)));
+}
+
+/// What a crafter's clients were last shown (`CRAFTER_KEY`), and by which block entity: one
+/// replaced or reloaded is another and is shown anew. A crafter shown again as it was is
+/// neither encoded nor compared with its block entity's data.
+#[derive(PartialEq)]
+struct Shown {
+    entity: crate::platform::BlockEntityRef,
+    told: Told,
+    covered: bool,
+    grid: Grid,
+    slot: Option<ItemStack>,
+    /// The grid it crafted, when its clients weren't shown it.
+    before: Option<Grid>,
+}
+
+impl Shown {
+    /// `CRAFTER_KEY`'s value.
+    fn tag(&self, host: &dyn crate::platform::Host) -> crate::platform::Compound {
+        use crate::platform::Tag;
+        let mut c = crate::platform::Compound::from([
+            ("G".into(), grid_stacks::shown_grid_tag(&self.grid)),
+            ("S".into(), Tag::Long(self.told.at)),
+            ("D".into(), Tag::Int(self.told.count_down)),
+            ("V".into(), Tag::Int(self.told.step)),
+            ("P".into(), Tag::Int(self.told.phase as i32)),
+            ("C".into(), Tag::Byte(i8::from(self.covered))),
+        ]);
+        if let Some(before) = &self.before {
+            c.insert("B".into(), grid_stacks::shown_grid_tag(before));
+        }
+        if let Some(stack) = &self.slot {
+            c.insert(
+                "I".into(),
+                Tag::String(stacks::id(host, stack).as_str().into()),
+            );
+            if let Some(item) = grid_stacks::shown_item(host, stack) {
+                c.insert("N".into(), Tag::Compound(item));
+            }
+        }
+        c
+    }
 }
 
 /// After the level's block entities ticked: the crafters looked at or at work tell their
-/// clients what they show (`CRAFTER_KEY`).
+/// clients what they show (`CRAFTER_KEY`), when it changed ([`Shown`]).
 pub fn show_crafters(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut touched = with_world(|w| w.dims[dim].crafting.clone()).unwrap_or_default();
@@ -656,6 +729,7 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
     touched.dedup();
     for pos in touched {
         if crafter_at(lv, pos).is_none() {
+            forget(dim, pos);
             continue;
         }
         let crafter = with_world(|w| w.dims[dim].crafters.get(&pos).cloned())
@@ -676,52 +750,48 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             }
             *e
         });
-        if phase != Phase::Crafting {
-            BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
-        }
-        // What clients draw: each cell's item.
-        let grid_tag = |grid: &[Cell]| {
-            crate::platform::Tag::List(
-                grid.iter()
-                    .map(|((x, y), cell)| {
-                        crate::platform::Tag::Compound(crate::platform::Compound::from([
-                            ("x".into(), crate::platform::Tag::Int(*x)),
-                            ("y".into(), crate::platform::Tag::Int(*y)),
-                            (
-                                "id".into(),
-                                crate::platform::Tag::String(cell.id.as_str().into()),
-                            ),
-                        ]))
-                    })
-                    .collect(),
-            )
+        let Some(entity) = crate::glue::fluids::shown_entity(lv, pos) else {
+            continue;
         };
-        let before = BEFORE_CRAFT
-            .with_borrow(|b| b.get(&(dim, pos)).cloned())
-            .unwrap_or_default();
-        let mut c = crate::platform::Compound::from([
-            ("G".into(), grid_tag(&crafter.grid)),
-            ("B".into(), grid_tag(&before)),
-            ("S".into(), crate::platform::Tag::Long(told.at)),
-            ("D".into(), crate::platform::Tag::Int(told.count_down)),
-            ("V".into(), crate::platform::Tag::Int(told.step)),
-            ("P".into(), crate::platform::Tag::Int(phase as i32)),
-            (
-                "C".into(),
-                crate::platform::Tag::Byte(i8::from(crafter_covered(dim, pos))),
-            ),
-        ]);
-        if let Some(item) = crafter_slot(lv, pos) {
-            c.insert(
-                "I".into(),
-                crate::platform::Tag::String(item.as_str().into()),
-            );
+        let last = SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
+        let before = CRAFTED.with_borrow(|c| c.get(&(dim, pos)).cloned());
+        let before = before.filter(|grid| {
+            phase == Phase::Crafting
+                && last.as_ref().is_none_or(|l| {
+                    l.entity != entity || l.told.phase == Phase::Crafting || l.grid != *grid
+                })
+        });
+        let shown = Shown {
+            entity,
+            told,
+            covered: crafter_covered(dim, pos),
+            grid: crafter.grid,
+            slot: lv.slot(pos, 0),
+            before,
+        };
+        if last.as_ref() == Some(&shown) {
+            SHOWN.with_borrow_mut(|s| s.insert((dim, pos), shown));
+            continue;
         }
-        super::basin::set_shown(
-            lv,
-            pos,
-            &[(CRAFTER_KEY, Some(crate::platform::Tag::Compound(c)))],
-        );
+        // Only the grid it crafted, sent by now, leaves its data: nothing to send.
+        let quiet = last.is_some_and(|mut l| l.before.take().is_some() && l == shown);
+        let tag = crate::platform::Tag::Compound(shown.tag(&*lv.host));
+        let Some(mut data) = entity.data(&*lv.host) else {
+            continue;
+        };
+        if data.get(&CRAFTER_KEY.into()) != Some(&tag) {
+            data.insert(CRAFTER_KEY.into(), tag);
+            let replaced = if quiet {
+                entity.replace_data_quiet(&mut *lv.host, data)
+            } else {
+                entity.replace_data(&mut *lv.host, data)
+            };
+            if replaced.is_err() {
+                continue;
+            }
+        }
+        CRAFTED.with_borrow_mut(|c| c.remove(&(dim, pos)));
+        SHOWN.with_borrow_mut(|s| s.insert((dim, pos), shown));
     }
 }
 
@@ -782,21 +852,28 @@ pub(crate) fn crafter_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 
 /// The ingredients of crafters that went, dropped where they stood, and the grids of the
 /// crafters of their chains (`ejectWholeGrid`), thrown out in front of them (`eject`); those
-/// tell their clients they are idle again.
+/// tell their clients they are idle again. What was kept of those that went is forgotten.
 pub fn drop_removed(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let (drops, ejected) = with_world(|w| {
+    let (drops, ejected, removed) = with_world(|w| {
         let d = &mut w.dims[dim];
-        if d.crafter_drops.is_empty() && d.crafter_ejected.is_empty() {
-            (Vec::new(), Vec::new())
+        if d.crafter_drops.is_empty()
+            && d.crafter_ejected.is_empty()
+            && d.crafter_removed.is_empty()
+        {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
             (
                 std::mem::take(&mut d.crafter_drops),
                 std::mem::take(&mut d.crafter_ejected),
+                std::mem::take(&mut d.crafter_removed),
             )
         }
     })
     .unwrap_or_default();
+    for p in removed {
+        forget(dim, p);
+    }
     SHOW.with_borrow_mut(|s| s.extend(ejected.into_iter().map(|p| (dim, p))));
     for (p, cell) in drops {
         // One still standing throws out in front of it, as `eject` does; one gone, where it was.
@@ -937,8 +1014,7 @@ fn crafter_work(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 .and_then(|out| grid_stacks::cell_of(&*lv.host, &out));
             match (made, containers) {
                 (Some(result), Some(containers)) => {
-                    // `groupedItemsBeforeCraft`, which its clients draw shrinking away.
-                    BEFORE_CRAFT.with_borrow_mut(|b| b.insert((dim, pos), c.grid.clone()));
+                    CRAFTED.with_borrow_mut(|b| b.insert((dim, pos), c.grid));
                     with_world(|w| {
                         if let Some(x) = w.dims[dim].crafters.get_mut(&pos) {
                             x.grid = crafter::crafted(result, containers);
@@ -1212,6 +1288,134 @@ mod tests {
                 assert!(s.level().slot(POS, 0).is_none());
             },
         );
+    }
+
+    /// Its clients are shown the whole stack in its slot and its grid (Create sends its
+    /// `Inventory` and `GroupedItems`), not its grid before it crafted; a plain cell by its id
+    /// alone.
+    #[test]
+    fn clients_are_shown_whole_stacks() {
+        run("clients_are_shown_whole_stacks", |s| {
+            s.entity_data.insert(POS, Compound::new());
+            let t = tank(s, "Tank", 900);
+            s.put_slot(POS, 0, Some(t.clone()));
+            let (whole, stick) = (cell(s, &t), cell(s, &s.stack(STICK, 1)));
+            with_world(|w| {
+                let d = &mut w.dims[0];
+                let c = d.crafters.entry(POS).or_default();
+                c.grid = vec![((0, 0), whole.clone()), ((1, 0), stick)];
+                c.phase = Phase::Crafting;
+                d.crafting.push(POS);
+            });
+            show_crafters(&mut s.level());
+            let Some(Tag::Compound(c)) = s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+            else {
+                panic!("not shown: {:?}", s.entity_data[&POS]);
+            };
+            let slot = grid_stacks::shown_stack(s, c.get(&"N".into()), c.get(&"I".into()));
+            assert!(same(&slot.unwrap(), &t));
+            let g = grid_stacks::shown_grid(s, c.get(&"G".into()));
+            assert_eq!(
+                g.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+                [(0, 0), (1, 0)]
+            );
+            assert!(same(&g[0].1, &t));
+            assert!(same(&g[1].1, &s.stack(STICK, 1)));
+            assert!(!c.contains_key(&"B".into()));
+            let Some(Tag::List(cells)) = c.get(&"G".into()) else {
+                panic!()
+            };
+            assert!(matches!(&cells[1], Tag::Compound(e) if !e.contains_key(&"item".into())));
+            // A plain stack in the slot: its id alone.
+            s.put_slot(POS, 0, Some(s.stack(STICK, 1)));
+            SHOW.with_borrow_mut(|v| v.push((0, POS)));
+            show_crafters(&mut s.level());
+            let Some(Tag::Compound(c)) = s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+            else {
+                panic!()
+            };
+            assert!(!c.contains_key(&"N".into()));
+            assert_eq!(c.get(&"I".into()), Some(&Tag::String(STICK.into())));
+        });
+    }
+
+    /// A crafter shown again as it was is neither encoded nor written again; another block
+    /// entity in its place (replaced, or its chunk reloaded) is shown anew.
+    #[test]
+    fn a_crafter_is_shown_again_only_when_it_or_its_block_entity_changed() {
+        run(
+            "a_crafter_is_shown_again_only_when_it_or_its_block_entity_changed",
+            |s| {
+                fn show(s: &mut TestServer) -> Option<Tag> {
+                    SHOW.with_borrow_mut(|v| v.push((0, POS)));
+                    show_crafters(&mut s.level());
+                    s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
+                }
+                s.entity_data.insert(POS, Compound::new());
+                let t = tank(s, "Tank", 900);
+                s.put_slot(POS, 0, Some(t.clone()));
+                let first = show(s);
+                assert!(first.is_some());
+                s.entity_data
+                    .get_mut(&POS)
+                    .unwrap()
+                    .insert(CRAFTER_KEY.into(), Tag::Int(0));
+                assert_eq!(show(s), Some(Tag::Int(0)));
+                s.remove_entity(POS);
+                s.container(POS, CRAFTER, 1);
+                s.put_slot(POS, 0, Some(t));
+                s.entity_data.insert(POS, Compound::new());
+                assert_eq!(show(s), first);
+            },
+        );
+    }
+
+    /// What was kept of a crafter (shown, told) is forgotten when it breaks, when a moving
+    /// structure takes it, and when its chunk unloads.
+    #[test]
+    fn what_was_kept_of_a_crafter_that_went_is_forgotten() {
+        run("what_was_kept_of_a_crafter_that_went_is_forgotten", |s| {
+            let kept = || {
+                [
+                    SHOWN.with_borrow(|m| m.contains_key(&(0, POS))),
+                    TOLD.with_borrow(|m| m.contains_key(&(0, POS))),
+                    CRAFTED.with_borrow(|m| m.contains_key(&(0, POS))),
+                ]
+            };
+            let crafter_state = crate::glue::states::id(s.state(CRAFTER)).unwrap();
+            let shown = |s: &mut TestServer| {
+                s.entity_data.insert(POS, Compound::new());
+                let t = tank(s, "Tank", 900);
+                s.put_slot(POS, 0, Some(t));
+                with_world(|w| {
+                    let d = &mut w.dims[0];
+                    d.crafters.entry(POS).or_default().phase = Phase::Crafting;
+                    d.crafting.push(POS);
+                });
+                show_crafters(&mut s.level());
+                CRAFTED.with_borrow_mut(|c| c.insert((0, POS), Vec::new()));
+                assert_eq!(kept(), [true; 3]);
+            };
+            shown(s);
+            s.place(POS, "minecraft:air");
+            with_world(|w| w.apply_block_change(0, POS, crafter_state, 0, false));
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 3]);
+            s.container(POS, CRAFTER, 1);
+            shown(s);
+            super::super::carried::carry_out(
+                &s.level(),
+                POS,
+                create_engine::Block::MechanicalCrafter,
+                &mut Compound::new(),
+            );
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 3]);
+            shown(s);
+            with_world(|w| w.column_unloaded(0, POS[0] >> 4, POS[2] >> 4));
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 3]);
+        });
     }
 
     #[test]
@@ -1513,7 +1717,7 @@ mod tests {
                 let shown = |s: &mut TestServer| {
                     show_crafters(&mut s.level());
                     match &s.entity_data[&POS][&CRAFTER_KEY.into()] {
-                        Tag::Compound(c) => shown_count_down(c, s.game_time).0,
+                        Tag::Compound(c) => Clock::of(c).shown(s.game_time).0,
                         _ => unreachable!(),
                     }
                 };
@@ -1579,6 +1783,116 @@ mod tests {
                 crafter_work(&mut s.level(), p);
             }
         }
+    }
+
+    /// What clients are sent of a crafter in one tick: its phase, how many items its grid holds,
+    /// and how many the grid it crafted held, when that is sent.
+    type Sent = (i32, usize, Option<usize>);
+
+    /// Works the crafters `order` a tick at a time, in that order, until the last is done
+    /// crafting; what clients were sent of `of`, each time.
+    fn sent_of(s: &mut TestServer, order: &[[i32; 3]], of: [i32; 3]) -> Vec<Sent> {
+        let mut sent = Vec::new();
+        for _ in 0..20 {
+            s.game_time += 1;
+            s.data_sent.clear();
+            if phase_at(of) == Some(Phase::Crafting) {
+                // Crafting takes many ticks: one of them, then all the rest.
+                crafter_work(&mut s.level(), of);
+            } else {
+                work_all(s, order);
+            }
+            show_crafters(&mut s.level());
+            let Tag::Compound(c) = &s.entity_data[&of][&CRAFTER_KEY.into()] else {
+                unreachable!()
+            };
+            let len = |k: &str| match c.get(&k.into()) {
+                Some(Tag::List(l)) => Some(l.len()),
+                _ => None,
+            };
+            let Some(Tag::Int(phase)) = c.get(&"P".into()) else {
+                unreachable!()
+            };
+            if s.data_sent.contains(&of) {
+                sent.push((*phase, len("G").unwrap(), len("B")));
+            } else {
+                assert_eq!(len("B"), None, "kept in its data");
+            }
+        }
+        sent
+    }
+
+    /// Whatever order the crafters tick in, the last one's clients learn the whole grid it
+    /// crafted: as its grid before it crafts or, when it was handed the grid and crafted it in one
+    /// tick, with the update that says it crafts, once, and then no longer in its data.
+    #[test]
+    fn the_grid_a_crafter_crafts_reaches_its_clients_in_any_tick_order() {
+        run(
+            "the_grid_a_crafter_crafts_reaches_its_clients_in_any_tick_order",
+            |s| {
+                let chain = turning_chain(s);
+                let last = chain[2];
+                recipes_of(vec![three_sticks(s)]);
+                let stick = cell(s, &s.stack(STICK, 1));
+                let (crafting, assembling) = (Phase::Crafting as i32, Phase::Assembling as i32);
+                for reversed in [false, true] {
+                    clear();
+                    for p in chain {
+                        s.entity_data.insert(p, Compound::new());
+                    }
+                    with_world(|w| {
+                        let d = &mut w.dims[0];
+                        for p in chain {
+                            let c = d.crafters.entry(p).or_default();
+                            c.grid = vec![((0, 0), stick.clone())];
+                            c.phase = if p == POS {
+                                Phase::Assembling
+                            } else {
+                                Phase::Accepting
+                            };
+                        }
+                        d.crafting = chain.to_vec();
+                    });
+                    show_crafters(&mut s.level());
+                    let mut order = chain;
+                    if reversed {
+                        order.reverse();
+                    }
+                    let sent = sent_of(s, &order, last);
+                    let expected: &[Sent] = if reversed {
+                        &[(assembling, 3, None), (crafting, 1, None)]
+                    } else {
+                        &[(crafting, 1, Some(3))]
+                    };
+                    assert_eq!(sent, expected, "reversed: {reversed}");
+                }
+            },
+        );
+    }
+
+    /// A crafter alone goes from idle to crafting in one tick: its clients are sent its grid.
+    #[test]
+    fn a_crafter_alone_sends_the_grid_it_crafts() {
+        run("a_crafter_alone_sends_the_grid_it_crafts", |s| {
+            s.entity_data.insert(POS, Compound::new());
+            SHOW.with_borrow_mut(|v| v.push((0, POS)));
+            show_crafters(&mut s.level());
+            recipes_of(vec![MechanicalRecipe {
+                shape: crafter::Shaped::parse(
+                    &["A"],
+                    |c| (c == 'A').then(|| vec![STICK.to_owned()]),
+                    false,
+                    (IRON_SWORD.into(), 1),
+                    None,
+                )
+                .unwrap(),
+                result: s.stack(IRON_SWORD, 1),
+            }]);
+            let stick = cell(s, &s.stack(STICK, 1));
+            assembling(vec![((0, 0), stick)]);
+            let sent = sent_of(s, &[POS], POS);
+            assert_eq!(sent, [(Phase::Crafting as i32, 1, Some(1))]);
+        });
     }
 
     /// Breaking the middle of three crafters as the first hands its grid over throws out the

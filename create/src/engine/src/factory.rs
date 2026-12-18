@@ -175,6 +175,12 @@ pub fn panel_placed_beside(
     free([0, 1, 2].map(|i| clicked[i] + face[i]))
 }
 
+/// `BlockState.canBeReplaced(BlockPlaceContext)` with a gauge in hand, for a block the game calls
+/// `replaceable`: of snow (`SnowLayerBlock.canBeReplaced`) only a single layer.
+pub fn replaced_by_gauge(replaceable: bool, snow_layers: Option<&str>) -> bool {
+    replaceable && snow_layers.is_none_or(|n| n == "1")
+}
+
 /// `FactoryPanelBlockEntity.getShape`'s box of one panel: `[x0, y0, z0, x1, y1, z1]` in the
 /// block.
 pub fn panel_box(face: Face, facing: Dir, slot: u8) -> [f64; 6] {
@@ -517,6 +523,15 @@ mod tests {
             panel_placed_beside([0, 64, -1], [0, 0, 1], point, false, wall, taken(9)),
             Some((at, 2))
         );
+    }
+
+    #[test]
+    fn only_a_single_layer_of_snow_gives_way_to_a_gauge() {
+        assert!(replaced_by_gauge(true, None) && !replaced_by_gauge(false, None));
+        assert!(replaced_by_gauge(true, Some("1")));
+        for layers in 2..=8 {
+            assert!(!replaced_by_gauge(true, Some(&layers.to_string())));
+        }
     }
 
     #[test]

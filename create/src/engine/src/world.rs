@@ -416,6 +416,9 @@ pub struct Dimension {
     pub crafter_drops: Vec<([i32; 3], crate::crafter::Stack)>,
     /// Crafters a broken crafter's chain threw out and left idle, for their clients to be told.
     pub crafter_ejected: Vec<[i32; 3]>,
+    /// Crafters that went (broken, carried away or unloaded with their chunk), for what was
+    /// kept of them to be forgotten.
+    pub crafter_removed: Vec<[i32; 3]>,
     /// Crafters joined with the wrench (`ConnectedInput`), saved with their chunk; one alone
     /// has no entry.
     pub crafter_inputs: crate::crafter_input::Inputs,
@@ -2933,6 +2936,7 @@ impl CreateWorld {
         }
         if let Some(c) = d.crafters.remove(&pos) {
             d.crafting.retain(|p| *p != pos);
+            d.crafter_removed.push(pos);
             // Its work was saved with its block: the column is saved again without it, so a
             // crafter placed here later starts empty.
             d.unsaved.push(column);
@@ -3346,7 +3350,14 @@ impl CreateWorld {
                 .retain(|p| (p.0[0] >> 4, p.0[2] >> 4) != (cx, cz));
             d.deployers
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
-            d.crafters.retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            let removed = &mut d.crafter_removed;
+            d.crafters.retain(|p, _| {
+                let keep = (p[0] >> 4, p[2] >> 4) != (cx, cz);
+                if !keep {
+                    removed.push(*p);
+                }
+                keep
+            });
             d.crafter_inputs
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.crafter_covers
@@ -6427,9 +6438,9 @@ impl CreateWorld {
         out
     }
 
-    /// Trains saved: each gets a fresh id.
-    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>) -> Vec<u32> {
-        self.railway.load_trains(saved)
+    /// Trains saved: each gets a fresh id, and legacy trains without a key get one using `salt`.
+    pub fn load_trains(&mut self, saved: Vec<TrainOnTrack>, salt: u64) -> Vec<u32> {
+        self.railway.load_trains(saved, salt)
     }
 
     /// FluidTankBlockEntity.read state staged until each column member is found.
@@ -18653,6 +18664,7 @@ mod tests {
         let mut ejected = d.crafter_ejected.clone();
         ejected.sort();
         assert_eq!(ejected, [a, c]);
+        assert_eq!(d.crafter_removed, [b]);
         let mut unsaved = w.take_unsaved(0);
         unsaved.sort();
         unsaved.dedup();

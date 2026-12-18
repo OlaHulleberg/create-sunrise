@@ -87,13 +87,17 @@ pub(super) fn reset() {
     KEPT.with_borrow_mut(HashMap::clear);
 }
 
-/// A client tick: the block under the crosshair, for the nameplates.
+/// A client tick: the frogport under the crosshair, for the nameplates.
 pub(super) fn client_tick(host: &dyn ClientHost) {
     let hovered = match host.crosshair_target() {
         Some(crate::platform::CrosshairTarget::Block { pos, .. }) => Some([pos.x, pos.y, pos.z]),
         _ => None,
     };
-    HOVERED.set(hovered);
+    let frogport = |p: &[i32; 3]| {
+        crate::glue::redstone::client_block_of(host, *p)
+            == Some(create_engine::Block::PackageFrogport)
+    };
+    HOVERED.set(hovered.filter(frogport));
     if let Some(t) = host.level(host.dimension()).and_then(|l| l.game_time(host)) {
         NOW.set(t);
     }

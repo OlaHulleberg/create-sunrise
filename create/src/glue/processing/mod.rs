@@ -47,7 +47,7 @@ pub(crate) mod fx;
 pub(crate) use filtering::filter_at as machine_filter;
 mod millstone;
 mod operator;
-mod persist;
+pub(crate) mod persist;
 mod press;
 pub mod recipes;
 pub(crate) mod saw;
@@ -1205,8 +1205,8 @@ impl BlockPart for BurnerPlacement {
 }
 
 /// `MechanicalCrafterBlock.useItemOn` on the client: its answer from what the crafter's update
-/// tag shows (`crafter::CRAFTER_KEY`: phase, cover and slot item), the same clicks the server's
-/// `use_crafter` takes. The slot's item is compared by id, as the tag carries no components.
+/// tag shows (`crafter::CRAFTER_KEY`: phase, cover and slot stack), the same clicks the server's
+/// `use_crafter` takes.
 fn predict_crafter(
     host: &mut dyn ClientHost,
     event: &crate::platform::UseItemOnEvent<'_>,
@@ -1224,10 +1224,7 @@ fn predict_crafter(
                 _ => 0,
             },
             matches!(c.get(&"C".into()), Some(crate::platform::Tag::Byte(1))),
-            match c.get(&"I".into()) {
-                Some(crate::platform::Tag::String(s)) => s.to_string().ok(),
-                _ => None,
-            },
+            grid_stacks::shown_stack(&*host, c.get(&"N".into()), c.get(&"I".into())),
         ),
         _ => (0, false, None),
     };
@@ -1245,7 +1242,11 @@ fn predict_crafter(
     } else if slot.is_none() {
         covered && !wrenched
     } else {
-        is_hand || held == slot
+        is_hand
+            || click
+                .stack
+                .zip(slot.as_ref())
+                .is_some_and(|(h, s)| h.same_item(s) && h.same_components(s))
     };
     taken.then_some(crate::platform::InteractionResult::Success)
 }

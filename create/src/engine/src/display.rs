@@ -813,7 +813,9 @@ pub fn train_status(
         Condition::Unloaded => status("unloaded", &[]),
         // `CargoThresholdCondition.getWaitingStatus`: empty without a display snapshot of the
         // cargo, which the runtime does not keep for display links.
-        Condition::FluidThreshold { .. } | Condition::ItemThreshold { .. } => String::new(),
+        Condition::FluidThreshold { .. }
+        | Condition::ItemThreshold { .. }
+        | Condition::Addon(_) => String::new(),
         // TimeOfDayCondition.getWaitingStatus.
         Condition::TimeOfDay {
             hour,

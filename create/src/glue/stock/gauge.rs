@@ -38,7 +38,6 @@ use super::{
 };
 use crate::glue::interaction::values::may_use_value_box;
 use crate::glue::names::Named as _;
-use crate::platform::HostBlockStates as _;
 use crate::platform::{
     Compound, Hand, InteractionResult, ItemStack, PlayerRef, ServerHost, SoundSource, Tag, Text,
 };
@@ -669,7 +668,7 @@ pub(super) fn placed_beside(
     let dim = lv.dim;
     let replaceable = lv
         .block_state(pos)
-        .is_some_and(|s| lv.host.block_states().replaceable(s) == Some(true));
+        .is_some_and(|s| super::replaced_by_gauge(&*lv.host, s));
     let pp = fx::panel_placed_beside(
         pos,
         face,
@@ -1493,15 +1492,43 @@ pub(super) fn save(
         .collect()
 }
 
+/// `FactoryPanelBehaviour.writeSafe` of the panels of a saved `list`, one to a slot: the item, its
+/// amount, the network and the address, with no connection, recipe, promise or state.
+pub(super) fn printed(list: &[Tag]) -> Vec<Tag> {
+    SLOTS
+        .into_iter()
+        .filter_map(|slot| {
+            let panel = list.iter().find_map(|t| match t {
+                Tag::Compound(c) if slot_of(c) == slot => Some(c),
+                _ => None,
+            })?;
+            let settings = super::ints(panel.get(&"Settings".into()));
+            let at = |i: usize| settings.get(i).copied().unwrap_or(0);
+            let mut out = Compound::from([
+                ("Slot".into(), Tag::Byte(slot as i8)),
+                ("Settings".into(), Tag::IntArray(vec![at(0), at(1), 1, -1])),
+            ]);
+            for key in ["Freq", "RecipeAddress", "Filter"] {
+                out.extend(panel.get(&key.into()).map(|v| (key.into(), v.clone())));
+            }
+            Some(Tag::Compound(out))
+        })
+        .collect()
+}
+
+fn slot_of(panel: &Compound) -> u8 {
+    match panel.get(&"Slot".into()) {
+        Some(Tag::Byte(b)) => (*b as u8).min(3),
+        // A gauge saved before its panels: its one panel bottom left.
+        _ => 2,
+    }
+}
+
 pub(super) fn load(host: &dyn crate::platform::Host, n: &mut Net, now: u64, list: &[Compound]) {
     use super::{ints, pos_of, text};
     for c in list {
         let Some(pos) = pos_of(c) else { continue };
-        let slot = match c.get(&"Slot".into()) {
-            Some(Tag::Byte(b)) => (*b as u8).min(3),
-            // A gauge saved before its panels: its one panel bottom left.
-            _ => 2,
-        };
+        let slot = slot_of(c);
         let net = st::network_from_ints(&ints(c.get(&"Freq".into()))).unwrap_or(0);
         let mut g = Panel::new(net);
         let s = ints(c.get(&"Settings".into()));

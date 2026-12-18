@@ -344,10 +344,37 @@ pub fn action_bar(host: &mut dyn ServerHost, player: PlayerRef, line: Text) {
     let _ = player.action_bar(host, line);
 }
 
+/// A fresh random salt for durable train keys, independent of the world's seed (the engine
+/// itself draws no randomness).
+pub(crate) fn fresh_train_key_salt() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    let salt = h.finish();
+    if salt == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        salt
+    }
+}
+
 /// Whether they are a spectator or in creative.
 pub fn player_mode(host: &dyn Host, player: PlayerRef) -> (bool, bool) {
     (
         player.is_spectator(host).unwrap_or(false),
         player.is_creative(host).unwrap_or(false),
     )
+}
+
+#[cfg(test)]
+mod key_salt_tests {
+    #[test]
+    fn train_key_salts_are_fresh_and_nonzero() {
+        let a = super::fresh_train_key_salt();
+        let b = super::fresh_train_key_salt();
+        assert_ne!(a, 0);
+        assert_ne!(b, 0);
+        assert_ne!(a, b);
+    }
 }

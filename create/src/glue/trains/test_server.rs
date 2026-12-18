@@ -391,6 +391,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) criteria: Vec<(u128, String)>,
     /// The saved data of each Create block entity in the fake level.
     pub(in crate::glue) entity_data: HashMap<[i32; 3], Compound>,
+    /// Where block entity data was replaced and sent to clients, in order.
+    pub(in crate::glue) data_sent: Vec<[i32; 3]>,
     entity_kinds: HashMap<[i32; 3], crate::platform::BlockEntityTypeKey>,
     /// The blocks that stand with a block entity of their own, as they are written too
     /// ([`Self::with_entity`]).
@@ -438,6 +440,8 @@ pub(in crate::glue) struct TestServer {
     dim: usize,
     /// The fake players made, by UUID, and the name each was first made with.
     fakes: HashMap<u128, String>,
+    /// The blocks an adventure player's item can be placed on (`can_place_on`).
+    pub(in crate::glue) places_on: Vec<[i32; 3]>,
     /// Every player sneaks (`isShiftKeyDown`).
     pub(in crate::glue) sneaking: bool,
     /// What a ray meets in the level (`BlockGetter.clip`); None: unreadable.
@@ -548,6 +552,7 @@ impl TestServer {
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
+            data_sent: Vec::new(),
             entity_kinds: HashMap::new(),
             entity_blocks: HashMap::new(),
             containers: HashSet::new(),
@@ -570,6 +575,7 @@ impl TestServer {
             signals: HashSet::new(),
             dim: 0,
             fakes: HashMap::new(),
+            places_on: Vec::new(),
             sneaking: false,
             clip: None,
             acted: Vec::new(),
@@ -1332,6 +1338,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         living,
         minecarts,
         player_fakes,
+        player_interaction,
         player_inventory,
         player_modes,
         player_session,
@@ -2430,13 +2437,11 @@ impl BlockEntitiesBackendMut for TestServer {
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        let pos = entity.fields().position;
-        let Some(saved) = self.entity_data.get_mut(&pos) else {
-            return Err(crate::platform::BlockEntityError::Stale);
-        };
-        *saved = data.clone();
-        self.load_entity(pos, &data);
-        Ok(true)
+        let replaced = self.block_entity_replace_data_quiet(entity, data);
+        if replaced.is_ok() {
+            self.data_sent.push(entity.fields().position);
+        }
+        replaced
     }
 
     fn block_entity_replace_data_quiet(
@@ -2444,7 +2449,13 @@ impl BlockEntitiesBackendMut for TestServer {
         entity: BlockEntityRef,
         data: Compound,
     ) -> Result<bool, crate::platform::BlockEntityError> {
-        self.block_entity_replace_data(entity, data)
+        let pos = entity.fields().position;
+        let Some(saved) = self.entity_data.get_mut(&pos) else {
+            return Err(crate::platform::BlockEntityError::Stale);
+        };
+        *saved = data.clone();
+        self.load_entity(pos, &data);
+        Ok(true)
     }
 }
 
@@ -3325,6 +3336,29 @@ impl PlayerModesBackend for TestServer {
 
     fn player_is_secondary_use_active(&self, _: PlayerRef) -> Option<bool> {
         Some(self.sneaking)
+    }
+}
+
+impl crate::platform::prelude::PlayerInteractionBackend for TestServer {
+    /// An adventure player's item goes on the blocks `places_on` has.
+    fn player_may_use_item_at(
+        &self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        face: crate::platform::BlockFace,
+        _: &ItemStack,
+    ) -> Option<bool> {
+        let back = match face {
+            crate::platform::BlockFace::Down => [0, 1, 0],
+            crate::platform::BlockFace::Up => [0, -1, 0],
+            crate::platform::BlockFace::North => [0, 0, 1],
+            crate::platform::BlockFace::South => [0, 0, -1],
+            crate::platform::BlockFace::West => [1, 0, 0],
+            crate::platform::BlockFace::East => [-1, 0, 0],
+            _ => return None,
+        };
+        let on = [0, 1, 2].map(|i| pos[i] + back[i]);
+        Some(PlayerModesBackend::player_may_build(self, player)? || self.places_on.contains(&on))
     }
 }
 

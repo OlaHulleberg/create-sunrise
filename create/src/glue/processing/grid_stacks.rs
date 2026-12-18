@@ -10,6 +10,7 @@ use create_engine::crafter::Stack;
 const ID: &str = "id";
 const COUNT: &str = "count";
 const COMPONENTS: &str = "components";
+const PROFILE: &str = "minecraft:profile";
 
 /// `stack` as a grid cell keeps it; None when its count doesn't fit a cell or its item NBT
 /// can't be written (then a stack with components can't be kept whole, and stays out).
@@ -114,6 +115,78 @@ pub fn grid_from_tag(tag: Option<&Tag>) -> Vec<((i32, i32), Stack)> {
     }
 }
 
+/// A grid cell as its clients are shown it: `x`, `y` and `id`, and the `item` NBT only for a
+/// stack with components, so a plain grid is shown in the same bytes as before stacks were.
+fn shown_cell_tag((x, y): (i32, i32), cell: &Stack) -> Tag {
+    let mut c = Compound::from([
+        ("x".into(), Tag::Int(x)),
+        ("y".into(), Tag::Int(y)),
+        (ID.into(), Tag::String(cell.id.as_str().into())),
+    ]);
+    if cell.data.is_some() {
+        c.insert("item".into(), Tag::Compound(item_of(cell)));
+    }
+    Tag::Compound(c)
+}
+
+/// A grid as its clients are shown it ([`shown_cell_tag`]), in its order.
+pub fn shown_grid_tag(grid: &[((i32, i32), Stack)]) -> Tag {
+    Tag::List(grid.iter().map(|(at, s)| shown_cell_tag(*at, s)).collect())
+}
+
+/// The item NBT a client is shown of a slot's `stack`: None for a plain one, whose id is enough.
+pub fn shown_item(host: &dyn Host, stack: &ItemStack) -> Option<Compound> {
+    let nbt = stack.to_nbt(host)?;
+    matches!(nbt.get(&COMPONENTS.into()), Some(Tag::Compound(c)) if !c.is_empty()).then_some(nbt)
+}
+
+/// The stack a client draws of a slot or cell shown as `item` NBT ([`shown_item`],
+/// [`shown_cell_tag`]), else (or when the game won't read it) of item `id` alone.
+pub fn shown_stack(host: &dyn Host, item: Option<&Tag>, id: Option<&Tag>) -> Option<ItemStack> {
+    if let Some(Tag::Compound(item)) = item
+        && let Some(stack) = ItemStack::from_nbt(host, item)
+    {
+        return Some(stack);
+    }
+    let Some(Tag::String(id)) = id else {
+        return None;
+    };
+    super::stacks::stack(host, &id.to_string().ok()?, 1)
+}
+
+/// The cells of a grid shown as [`shown_grid_tag`] shows it, as the stacks a client draws.
+pub fn shown_grid(host: &dyn Host, tag: Option<&Tag>) -> Vec<((i32, i32), ItemStack)> {
+    let Some(Tag::List(list)) = tag else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|t| {
+            let Tag::Compound(e) = t else { return None };
+            let (Some(Tag::Int(x)), Some(Tag::Int(y))) = (e.get(&"x".into()), e.get(&"y".into()))
+            else {
+                return None;
+            };
+            let stack = shown_stack(host, e.get(&"item".into()), e.get(&ID.into()))?;
+            Some(((*x, *y), stack))
+        })
+        .collect()
+}
+
+/// Whether a crafter's shown tag (`N`, and `G`'s cells) holds a stack with a player profile
+/// (`minecraft:profile`), whose skin the game may fetch after it is first drawn.
+pub fn shows_profile(shown: &Compound) -> bool {
+    let has = |item: Option<&Tag>| {
+        matches!(item, Some(Tag::Compound(i)) if matches!(
+            i.get(&COMPONENTS.into()),
+            Some(Tag::Compound(c)) if c.contains_key(&PROFILE.into())
+        ))
+    };
+    has(shown.get(&"N".into()))
+        || matches!(shown.get(&"G".into()), Some(Tag::List(cells)) if cells.iter().any(
+            |t| matches!(t, Tag::Compound(e) if has(e.get(&"item".into())))
+        ))
+}
+
 /// `copy_from`: what `source` itself holds laid over `result` (`result.applyComponents(source
 /// .getComponents())` in Jetpack's `CopyComponentsMechanicalCraftingRecipe`): each component
 /// value of the source's own replaces the result's of the same key, whole (a compound is not
@@ -197,6 +270,86 @@ mod tests {
         // An undamaged one is another stack.
         let plain = cell_of(&h, &stack(&h, "minecraft:diamond_sword", 1)).unwrap();
         assert!(!plain.same_kind(&cell));
+    }
+
+    #[test]
+    fn a_shown_grid_draws_each_stack_whole_and_a_plain_one_by_id() {
+        let h = host();
+        let mut sword = with(
+            stack(&h, "minecraft:diamond_sword", 1),
+            &[("minecraft:custom_name", Tag::String("Edge".into()))],
+        );
+        sword.set_damage(3);
+        let stick = stack(&h, "minecraft:stick", 4);
+        let grid = vec![
+            ((0, 0), cell_of(&h, &sword).unwrap()),
+            ((1, -1), cell_of(&h, &stick).unwrap()),
+        ];
+        let tag = shown_grid_tag(&grid);
+        let Tag::List(cells) = &tag else { panic!() };
+        // The plain cell is shown as before stacks were kept: x, y and id.
+        assert_eq!(
+            cells[1],
+            Tag::Compound(Compound::from([
+                ("x".into(), Tag::Int(1)),
+                ("y".into(), Tag::Int(-1)),
+                ("id".into(), Tag::String("minecraft:stick".into())),
+            ]))
+        );
+        let shown = shown_grid(&h, Some(&tag));
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].0, (0, 0));
+        assert!(shown[0].1.same_item(&sword) && shown[0].1.same_components(&sword));
+        assert_eq!(shown[0].1.damage(), 3);
+        assert_eq!(shown[1], ((1, -1), stack(&h, "minecraft:stick", 1)));
+        // A slot: a plain stack is no item NBT; one with components is, and comes back.
+        assert_eq!(shown_item(&h, &stick), None);
+        let item = shown_item(&h, &sword).map(Tag::Compound);
+        let id = Tag::String("minecraft:diamond_sword".into());
+        let back = shown_stack(&h, item.as_ref(), Some(&id)).unwrap();
+        assert!(back.same_item(&sword) && back.same_components(&sword) && back.damage() == 3);
+        // Item NBT the game won't read falls back to the id.
+        let bad = Tag::Compound(Compound::from([(
+            "id".into(),
+            Tag::String("x:none".into()),
+        )]));
+        assert_eq!(
+            shown_stack(&h, Some(&bad), Some(&id)),
+            Some(stack(&h, "minecraft:diamond_sword", 1))
+        );
+    }
+
+    #[test]
+    fn a_shown_head_with_a_profile_is_told_apart() {
+        let item = |components: Compound| {
+            Tag::Compound(Compound::from([
+                ("id".into(), Tag::String("minecraft:player_head".into())),
+                ("components".into(), Tag::Compound(components)),
+            ]))
+        };
+        let profile = Compound::from([(
+            "minecraft:profile".into(),
+            Tag::Compound(Compound::from([(
+                "name".into(),
+                Tag::String("Notch".into()),
+            )])),
+        )]);
+        let named = Compound::from([("minecraft:custom_name".into(), Tag::String("Head".into()))]);
+        assert!(shows_profile(&Compound::from([(
+            "N".into(),
+            item(profile.clone())
+        )])));
+        assert!(!shows_profile(&Compound::from([("N".into(), item(named))])));
+        let cell = Tag::Compound(Compound::from([
+            ("x".into(), Tag::Int(0)),
+            ("y".into(), Tag::Int(0)),
+            ("item".into(), item(profile)),
+        ]));
+        assert!(shows_profile(&Compound::from([(
+            "G".into(),
+            Tag::List(vec![cell])
+        )])));
+        assert!(!shows_profile(&Compound::new()));
     }
 
     /// A stack whose item NBT can be held but not written as bytes: a name past the 65,535
