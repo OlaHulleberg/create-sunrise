@@ -623,7 +623,7 @@ fn item_key(host: &dyn ClientHost, id: &str) -> Option<crate::platform::ItemKey>
 }
 
 /// The item of the block at `pos` this client shows (`getCloneItemStack`, by name): a nixie
-/// tube of any colour is the orange one's, and a dyed sail, which has none, the white one's.
+/// tube of any colour is the orange one's.
 fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::ItemKey> {
     let state = host.level(host.dimension())?.block_state(host, pos)?;
     let text = host.block_state_string(state)?;
@@ -631,17 +631,12 @@ fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::I
     if name == "minecraft:air" {
         return None;
     }
-    item_key(host, shown_item(name))
-}
-
-fn shown_item(block: &str) -> &str {
-    if block.ends_with("nixie_tube") {
+    let name = if name.ends_with("nixie_tube") {
         "create:nixie_tube"
-    } else if block.starts_with("create:") && block.ends_with("_sail") {
-        "create:white_sail"
     } else {
-        block
-    }
+        name
+    };
+    item_key(host, name)
 }
 
 /// Milliseconds for the text cursor's blink.
@@ -847,19 +842,6 @@ pub(super) fn screen_closing(host: &dyn ClientHost, screen: &ScreenView<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_dyed_block_is_shown_by_the_item_it_has() {
-        for (block, item) in [
-            ("create:red_sail", "create:white_sail"),
-            ("create:white_sail", "create:white_sail"),
-            ("create:red_nixie_tube", "create:nixie_tube"),
-            ("create:sail_frame", "create:sail_frame"),
-            ("other:red_sail", "other:red_sail"),
-        ] {
-            assert_eq!(shown_item(block), item);
-        }
-    }
 
     #[test]
     fn settings_cross_the_wire() {

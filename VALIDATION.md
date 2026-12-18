@@ -66,7 +66,7 @@ Left as it was: the rest of the cannon's status, its fuel bar and progress don't
 in the block entity's menu data slots, which read back right after the write and were empty at the next tick. Written
 again then, they stayed.
 
-### After the review: load times, the missing item, ominous banners and the display link
+### After the review: load times, the missing item and ominous banners
 
 Pricing every banner and clipboard as the file loaded stopped the server. Timed in game, that was 80 to 93% of the
 loading tick with 4,000 to 16,000 of them, nearly all of it in the game's data fixers (30 to 110 us a block). The cannon
@@ -90,8 +90,10 @@ Longest wait for an answer from the game while it loads a file, in ms: lowest to
 | Armour stand: a named Sharpness V sword, then a plain shovel, both missing | the screen asks for a shovel with the sword's name and enchantment | asks for a plain shovel, and goes on when it comes |
 | A 1.21.1 file's ominous banner, with an outpost's own banner there | waits | prints; breaks into a raid captain's, the same but for its hidden tooltip |
 | The same with a raid captain's | prints | prints |
-| A display link's screen on a red sail | the barrier (main, with its red sail item: that; single player only) | a white sail |
 | The banner and clipboard table above | - | the same results |
+
+A display link's screen on a dyed sail shows the barrier, as `DisplayLinkScreen` does for a block without an item of its own
+(main, with its red sail item, showed that). Create itself wasn't run.
 
 Left: a missing item of about 100 KB of small tags still slows the cannon's screen (40 to 8 frames a second). Reading it
 once instead of every frame didn't help, so that was taken out again.
@@ -100,7 +102,7 @@ The "before" of the two ominous rows is from the review of the same commit. The 
 drop on the ground in three of its six rounds, a red one once and a white one twice. Counted with the player's inventory
 as well, in both modes, each of twelve broken or mined sails gave one white sail.
 
-With main merged in after #1185 and #1162, all checks of the first table pass: 1246 tests in `create/`, 1892 in the
+With main merged in after #1185 and #1162, all checks of the first table pass: 1245 tests in `create/`, 1892 in the
 engine, 76 in `tools/create-data/` and 173 in `tools/create-fuzz/rust/`. Seven parts of the change taken out one at a time
 each fail a test. The load times were taken before those two came in.
 
