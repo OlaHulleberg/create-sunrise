@@ -1701,6 +1701,7 @@ mod addon_basin_tests {
             sequenced: Vec::new(),
             mechanical_crafting: Vec::new(),
             polishing: Book::default(),
+            firework_rockets: Vec::new(),
         });
     }
 

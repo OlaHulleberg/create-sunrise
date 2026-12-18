@@ -106,6 +106,12 @@ pub fn roll(recipe: &Recipe, rng: &mut Rng) -> Vec<(String, u8)> {
         .collect()
 }
 
+/// `AllRecipeTypes.CAN_BE_AUTOMATED`: a recipe whose id ends in `_manual_only` is crafted by
+/// hand only.
+pub fn can_be_automated(id: &str) -> bool {
+    !id.ends_with("_manual_only")
+}
+
 /// A slot: an item and its count, with the item's stack limit.
 pub type Slot = Option<(String, u8)>;
 

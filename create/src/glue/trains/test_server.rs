@@ -364,6 +364,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) not_ticking: HashSet<[i32; 2]>,
     /// `EntityRef::set_persistent` answers `Ok(false)`, as for a handle that does not resolve.
     pub(super) refuse_persistent: bool,
+    /// What every crafting grid matches: the recipe's id and the item it makes, one.
+    pub(in crate::glue) crafting: Option<(&'static str, &'static str)>,
     /// The level is parked while another is in place, as every level but the overworld is at a
     /// world save: it is not in place, and its entities' passengers and data cannot be read.
     pub(in crate::glue) parked: bool,
@@ -526,6 +528,7 @@ impl TestServer {
             summons: Vec::new(),
             not_ticking: HashSet::new(),
             refuse_persistent: false,
+            crafting: None,
             parked: false,
             nether: false,
             frozen: false,
@@ -2313,10 +2316,16 @@ impl LevelDatapacksBackend for TestServer {
     fn level_recipe_for(
         &self,
         _: LevelRef,
-        _: &Identifier,
+        kind: &Identifier,
         _: &crate::platform::RecipeInput,
     ) -> Result<Option<crate::platform::RecipeMatch>, crate::platform::RecipeLookupError> {
-        Ok(None)
+        let made = self
+            .crafting
+            .filter(|_| kind.as_str() == "minecraft:crafting");
+        Ok(made.map(|(id, item)| {
+            let id = Identifier::parse(id).unwrap();
+            crate::platform::RecipeMatch::new(id, self.stack(item, 1), Vec::new(), 0.0, 0)
+        }))
     }
 }
 
