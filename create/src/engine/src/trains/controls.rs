@@ -301,7 +301,7 @@ mod tests {
         let id = r.trains[a].id;
         assert!(r.start_controlling(id));
         // 9/18 (`TrainHUD.onScroll` steps): half the speed by hand (`cappedTopSpeed`).
-        r.trains[a].train.throttle = crate::train_hud::throttle(9);
+        r.trains[a].train.throttle = 0.5;
         let (mut d, mut events) = (Driving::default(), Vec::new());
         for _ in 0..200 {
             r.control(id, 1 << FORWARD, false, &mut d);
