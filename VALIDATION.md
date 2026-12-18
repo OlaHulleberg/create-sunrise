@@ -100,25 +100,32 @@ Replay through the engine, starts 0.05 apart:
 | 1216 rides down at the front ends and edges, the same: lost | 24 | 20 | 20 |
 
 Left:
-- **Riders can still be lost.** Besides the rare starts above, a client clock that stands still for 2 to 9 ticks on the way down and then catches
-  up costs more riders at the ends than on main: 110 of 7040 replayed rides, 21 on main, about 350 in the first version. Going up it is the
-  same as on main.
+- **Riders can still be lost** when the client's clock jumps several ticks at once. Going down at the ends, with clocks recorded at 20, 25 and
+  40 fps and with hitches, 433 of 73,656 replayed rides were lost, 371 on main; main also threw 69% of them into the air, this 11%. Going up
+  at carriage 2's rear end it was 83 of 16,632, none on main. In 128 such rides a build in game nobody was lost. (An earlier replay, with a
+  clock that stands still for 2 to 9 ticks, lost 110 of 7040, main 21; no logged ride had such a clock.)
 - **Who walks near carriage 2's rear end going up** is lost more often: 616 of 816 replayed walks, 569 on main. The new rule for what another
   carriage already moved does it. Keeping main's rule except while sinking saves about half of the difference over all walks, but loses
   more who stand at the ends going down (470 of 4650, now 441, main 444), so it was left out.
 - At a crest the next carriage's end still pushes who stands at the very end one to three blocks along, as `collideEntities` pushes by its
   source. Create itself was not run.
 - Who stands past 6.5 at carriage 3's rear end, over its last block, still comes onto the next carriage's end, without a jump.
-- Going up at the rear ends a rider moves up to 0.8 along, and at carriage 2 as far to the side; 0.3 at most on main.
+- Going up at the rear ends a rider moves up to 1.0 along (0.3 on main), and at 6.4 to 6.5 on carriage 2 also 0.9 to 1.8 to the side (0.35 at
+  most on main). In 10 rides up from up to 1.2 off the middle nobody was pushed off.
 - The server, and so other players, see a rider going down about 0.35 blocks low in the deck (mostly 0.02 on main), at worst 0.9
   (0.7 on main).
-- Not played: 100 ms delay with this version, two players pushing each other, gantries and bearings, Create itself.
+- Not played: two players pushing each other, a vehicle the player sits in, gantries and bearings, Create itself.
+
+The second review played it with 100 ms of delay each way on a server, 4 rides at each of 6 spots, down and up, and main beside it: nobody fell
+off; going down 13 of 24 ended over half a block back on main, none now. Jumping onto a block worked in 6 of 6 rides on both, and 5 of 5
+stayed on a ladder going down, where on main all 5 fell off and died. At the very side of carriage 2's rear end (1.2) 1 of 2 fell off and
+died going down, on main 2 of 2.
 
 | Where | Check | Result |
 |---|---|---|
 | `create/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, SDK check | Pass |
-| `create/` | `cargo +1.99.1 test --locked` | Pass, 1200 tests |
-| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1847 tests (5 new; the jump, the ladder and the rear end fail without their rule) |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1229 tests |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1857 tests (5 new; the jump, the ladder and the rear end fail without their rule) |
 | `tools/create-data`, `tools/create-fuzz/rust` | `cargo +1.99.1 test` | Pass |
 
 ## Every printed filter, and three gauge differences (branch `fix/printed-filters`, #1156), in game on Dev `814d486`
