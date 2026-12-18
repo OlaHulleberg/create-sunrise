@@ -2016,10 +2016,9 @@ fn use_packager(
     let hand = click.stack.map(|s| body::item_id(&*lv.host, s));
     let linked = stock::link_of(&lv, pos).is_some();
     if hand.as_deref().is_some_and(|h| {
-        matches!(
-            h,
-            "create:wrench" | "create:package_frogport" | "create:factory_gauge"
-        ) || (h == "create:stock_link" && !linked)
+        matches!(h, "create:package_frogport" | "create:factory_gauge")
+            || crate::glue::items::is_wrench_id(h)
+            || (h == "create:stock_link" && !linked)
     }) {
         return Some(InteractionResult::TryWithEmptyHand);
     }
@@ -2126,10 +2125,11 @@ fn predict_package(
     }
     let (_, props) = crate::glue::contraptions::state_name_props(&*host, event.state)?;
     let linked = props.iter().any(|(k, v)| k == "linked" && v == "true");
-    let passes = matches!(
-        held.as_deref(),
-        Some("create:wrench" | "create:factory_gauge" | "create:package_frogport")
-    ) || (held.as_deref() == Some("create:stock_link") && !linked);
+    let passes = held.as_deref().is_some_and(|h| {
+        matches!(h, "create:factory_gauge" | "create:package_frogport")
+            || crate::glue::items::is_wrench_id(h)
+            || (h == "create:stock_link" && !linked)
+    });
     Some(if passes {
         InteractionResult::TryWithEmptyHand
     } else {
@@ -2145,7 +2145,7 @@ fn predict_frogport(
     held: Option<&str>,
 ) -> Option<InteractionResult> {
     let player = host.player(click.player)?;
-    if matches!(held, Some("create:wrench" | "create:package_frogport"))
+    if held.is_some_and(|h| h == "create:package_frogport" || crate::glue::items::is_wrench_id(h))
         || super::items::sneaking(&*host, player)
     {
         return None;
@@ -2282,10 +2282,9 @@ impl BlockPart for PackageBlock {
         if b == Block::PackageFrogport {
             let held = event.click.stack.map(|s| s.item().name(&*host));
             // The wrench and the frogport's own item (choosing a target) pass.
-            if matches!(
-                held.as_deref(),
-                Some("create:wrench" | "create:package_frogport")
-            ) {
+            if held.as_deref().is_some_and(|h| {
+                h == "create:package_frogport" || crate::glue::items::is_wrench_id(h)
+            }) {
                 return None;
             }
             return use_port(host, event.click).map(|r| match r {

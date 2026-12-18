@@ -58,6 +58,53 @@ Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engi
 the cart's fix, which does not touch them. Main was played on the server only on the bends, through the portal, on the bearing and the
 cart and leaving and joining; the click in all three views was compared in single player.
 
+## Addon API: addon wrench items (branch `feat/api-wrench`), in game on Dev `814d486`
+
+`create::api::wrench` registers another mod's item as Create's wrench (`WrenchItem`). `register_wrench`
+attaches Create's wrench `ItemPart` on both sides and records the id; `is_wrench(item)` and
+`is_wrench_stack(host, stack)` answer for `create:wrench` and registered addon ids. Malformed ids and
+`create:`/`minecraft:` ids are refused; registering the same id twice in one registration pass is a no-op.
+Every held-wrench check in the glue now asks that predicate, including the engine's `block_use`, `board`
+and `item_use_overrides` checks (the glue maps an addon wrench to Create's wrench at those calls), so
+addon wrenches turn Create pump/wrenchable blocks, dismantle and pick up blocks, turn controllers and
+rails, split/case belts, and are recognized by copycats, pipes, brackets, girders, funnels, tunnels,
+hatches, links, value boxes, deployers, crafter edges, stations, packages, contraptions, seats and trains.
+The rotation menu is not in this port yet (#893), including for `create:wrench`; `WrenchEventHandler`'s
+`c:tools/wrench` fallback is also not ported. Both are documented in `docs/addon-wrench.md`, and
+`docs/addon-api.md` links the new page.
+
+Checks on this worktree off `origin/main` `d0048486` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1232 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1862 + 1 passed |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `test --locked` | Pass; 76 passed |
+
+Single player, world `WrenchSP` opened in creative then switched to survival for the pickup case, on
+native image `native-814d486-b0848a18d1ae` built with this worktree's `create/` and a temporary
+`wrenchprobe` mod (not committed) declaring `wrenchprobe:brass_wrench` and registering it with
+`register_wrench`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) again=Ok(()) invalid=Err(InvalidId { id:
+  "bad" }) reserved=Err(ReservedNamespace { item: "create:wrench" }) minecraft=Err(ReservedNamespace {
+  item: "minecraft:stick" }) is_wrench=true create=true`.
+- **Turning:** in a stone test rig at y=120, holding `wrenchprobe:brass_wrench` and right-clicking
+  `create:mechanical_pump[facing=north,waterlogged=false]` on its west face changed it to
+  `create:mechanical_pump[facing=south,waterlogged=false]`; with `minecraft:stick` held the same click left
+  it `facing=north`.
+- **Dismantling:** in survival, sneak-right-clicking `create:shaft[axis=x,waterlogged=false]` with the addon
+  wrench changed the block to `minecraft:air` and added `create:shaft` x1 to the inventory.
+- **Held-wrench check outside the item hook:** clicking a placed `create:track_station` with the addon wrench
+  left `screen: "playing"` (the click passed to the wrench); with an empty hand the same click opened the
+  station screen (`screen: "mod"`), and `close` returned to `playing`.
+
+Not tested in game: a dedicated server, client-side prediction for every wrench-clicked block, redstone
+links/value boxes, contraptions and trains, the radial menu, or `./run.sh fuzz check`. Only the Rust checks
+above ran; `./run.sh fuzz check` against a running server was not run.
+
 ## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
 
 Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall

@@ -207,15 +207,23 @@ impl crate::platform::BlockPart for Gearshift {
                 let own = crate::glue::client_state(&*host, event.state);
                 let shaft =
                     create_engine::place::Neighbours(&|_| own).has_shaft_towards(click.pos, face);
-                return block_use::sequencer(held.as_deref(), kinetic(&held), shaft)
-                    .map(crate::glue::click_result);
+                return block_use::sequencer(
+                    crate::glue::items::wrench::engine_held(held.as_deref()),
+                    kinetic(&held),
+                    shaft,
+                )
+                .map(crate::glue::click_result);
             }
         };
         let held = click.stack.map(|s| s.item().name(&*host));
         let player = crate::glue::clicker(&*host, click)?;
         let dim = level_index(click.dimension.key().id())?;
         let shaft = with_world(|w| w.has_shaft_towards(dim, click.pos, face)) == Some(true);
-        block_use::sequencer(held.as_deref(), kinetic(&held), shaft)?;
+        block_use::sequencer(
+            crate::glue::items::wrench::engine_held(held.as_deref()),
+            kinetic(&held),
+            shaft,
+        )?;
         let dim = level_index(click.dimension.key().id())?;
         let list = with_world(|w| w.sequencer_instructions(dim, click.pos)).flatten()?;
         let mut message = click.pos.to_vec();

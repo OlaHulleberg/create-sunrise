@@ -956,7 +956,11 @@ pub fn use_smart_chute(lv: &mut ServerLevel<'_>, pos: [i32; 3], click: &BlockCli
     };
     let local = crate::glue::aim(&*lv.host, p, click);
     let slot = create_engine::chute::filter_slot(side);
-    match board::filter_click(slot, local, held_id.as_deref()) {
+    match board::filter_click(
+        slot,
+        local,
+        crate::glue::items::wrench::engine_held(held_id.as_deref()),
+    ) {
         FilterClick::Miss => return false,
         FilterClick::Keep => return true,
         FilterClick::Set => {}

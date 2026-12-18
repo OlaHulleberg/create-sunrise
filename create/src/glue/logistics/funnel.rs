@@ -67,7 +67,11 @@ pub fn use_funnel_filter(
     };
     let slot = create_engine::funnel::filter_slot(f.facing, f.belt, side);
     let local = crate::glue::aim(&*lv.host, p, click);
-    match board::filter_click(slot, local, held.as_deref()) {
+    match board::filter_click(
+        slot,
+        local,
+        crate::glue::items::wrench::engine_held(held.as_deref()),
+    ) {
         FilterClick::Miss => return false,
         FilterClick::Keep => return true,
         FilterClick::Set => {}

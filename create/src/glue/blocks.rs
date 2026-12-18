@@ -296,7 +296,7 @@ pub(crate) fn use_valve_handle(
     if player.may_build(&*lv.host) != Some(true) {
         return None;
     }
-    if back && item == Some("create:wrench") {
+    if back && super::items::is_wrench_opt(item) {
         return None;
     }
     if let Some(to) = item

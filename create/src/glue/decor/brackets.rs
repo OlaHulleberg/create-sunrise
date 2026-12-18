@@ -351,7 +351,7 @@ pub(super) fn unbracket(
     click: &crate::platform::BlockClick<'_>,
 ) -> Option<InteractionResult> {
     let stack = click.stack?;
-    if stack.item().name(&*host) != "create:wrench" {
+    if !crate::glue::items::is_wrench_stack(&*host, Some(stack)) {
         return None;
     }
     let player = crate::glue::clicker(&*host, click)?;

@@ -2043,7 +2043,10 @@ impl BlockPart for ContactPart {
                     return None;
                 };
                 let held = event.click.stack.map(|s| s.item().name(&*host));
-                return block_use::elevator_contact(held.as_deref()).map(crate::glue::click_result);
+                return block_use::elevator_contact(crate::glue::items::wrench::engine_held(
+                    held.as_deref(),
+                ))
+                .map(crate::glue::click_result);
             }
         };
         use_contact(host, event.state, event.click)
@@ -2101,7 +2104,7 @@ pub(in crate::glue) fn use_contact(
         return None;
     };
     let c = clicker(&*host, click);
-    block_use::elevator_contact(c.held.as_deref())?;
+    block_use::elevator_contact(crate::glue::items::wrench::engine_held(c.held.as_deref()))?;
     let player = c.player?;
     let pos = click.pos;
     in_click_level(host, click, |lv| {
