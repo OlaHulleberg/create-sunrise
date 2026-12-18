@@ -350,13 +350,13 @@ refused (`InvalidId`, `ReservedNamespace`), duplicate registrations return `Dupl
 with another role return `ConflictingRole`. The API does not add manual casing, right-click
 refill/uncasing, models or recipes, which stay with the addon. Docs are in `docs/addon-api.md`.
 
-Checks on this worktree off `origin/main` `545046fd` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+Checks on this worktree off `origin/main` `715dd936` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`):
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1240 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
-| `create/src/engine` | `test --locked` | Pass; 1875 + 1 passed |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1250 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1890 + 1 passed |
 | `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
 | `tools/create-data/` | `test --locked` | Pass; 76 passed |
 
