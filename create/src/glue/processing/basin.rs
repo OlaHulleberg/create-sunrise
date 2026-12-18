@@ -129,6 +129,9 @@ pub const ITEMS_KEY: &str = "BasinItems";
 pub const MIXER_KEY: &str = "Mixer";
 /// A blaze burner's blaze wears goggles (`BlazeBurnerBlockEntity.goggles`).
 pub const GOGGLES_KEY: &str = "Goggles";
+/// A blaze burner is creative (`BlazeBurnerBlockEntity.isCreative`), for its clients: the saved
+/// `isCreative` is not sent to them.
+pub const CREATIVE_KEY: &str = "BurnerCreative";
 
 /// A running mixer's running ticks as its clients were last told, and the game time then.
 type Told = (i32, i64);
@@ -1128,6 +1131,16 @@ pub(crate) fn api_apply_recipe(
 pub fn tick_burners(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let mut shown = Vec::new();
+    // Their clients are told whether they are creative (`set_shown`).
+    let told = with_world(|w| std::mem::take(&mut w.dims[dim].burners_told)).unwrap_or_default();
+    for pos in told {
+        let Some(creative) =
+            with_world(|w| w.dims[dim].burners.get(&pos).map(|b| b.creative.is_some())).flatten()
+        else {
+            continue;
+        };
+        set_shown(lv, pos, &[(CREATIVE_KEY, creative.then_some(Tag::Byte(1)))]);
+    }
     // A burner whose block changed (set by a command, turned by a structure) or that read new
     // data: one without fuel calls `updateBlockState` in its next tick, so it smoulders. A
     // creative one (`if (isCreative) return;`) keeps what its block shows, and so does one with
@@ -1312,15 +1325,8 @@ pub fn feed_burner(
         if simulate {
             return Some(None);
         }
-        let heat = with_world(|w| {
-            let next = w.dims[dim]
-                .burners
-                .get_mut(&pos)?
-                .creative_fuel(info.heat.unwrap_or(Heat::Smouldering));
-            w.mark_unsaved(dim, pos);
-            Some(next)
-        })
-        .flatten()?;
+        let shown = info.heat.unwrap_or(Heat::Smouldering);
+        let heat = with_world(|w| w.creative_burner_fuel(dim, pos, shown)).flatten()?;
         lv.set_property(
             pos,
             "blaze",
@@ -1409,7 +1415,9 @@ pub(super) fn predict_burner(
     let goggles = data
         .as_ref()
         .is_some_and(|d| d.get(&GOGGLES_KEY.into()) == Some(&Tag::Byte(1)));
-    let creative = data.as_ref().is_some_and(super::persist::creative_burner);
+    let creative = data
+        .as_ref()
+        .is_some_and(|d| d.get(&CREATIVE_KEY.into()) == Some(&Tag::Byte(1)));
     let keeper = Dir::ALL
         .into_iter()
         .filter(|d| d.axis() != create_engine::kinetics::Axis::Y)
@@ -1564,6 +1572,52 @@ mod shown_tests {
                     crate::glue::processing::Processing.entity_gone(0, POS);
                     show_mixer(&mut s.level(), POS, &resting);
                     assert!(!shown(&s));
+                });
+            },
+        );
+    }
+
+    /// A burner's clients are told whether it is creative, which its saved `isCreative` doesn't
+    /// tell them: once it reads data (a saved world, a command) or takes a creative blaze cake.
+    #[test]
+    fn a_creative_burner_tells_its_clients() {
+        isolated_assembly(
+            "glue::processing::basin::shown_tests::a_creative_burner_tells_its_clients",
+            || {
+                const POS: [i32; 3] = [4, 64, 4];
+                const BURNER: &str = "create:blaze_burner[blaze=kindled,facing=north]";
+                let cake = "create:creative_blaze_cake";
+                let (mut s, world) = TestServer::with_create(&[(BURNER, 0)], &[cake]);
+                with_test_world(world, || {
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(POS, BURNER, kind, Compound::new());
+                    let state = crate::glue::states::id(s.state(BURNER)).unwrap();
+                    with_world(|w| w.apply_block_change(0, POS, 0, state, false));
+                    let shown =
+                        |s: &TestServer| s.entity_data[&POS].get(&CREATIVE_KEY.into()).cloned();
+                    let load = |s: &mut TestServer, creative: i8| {
+                        let tag = Compound::from([("isCreative".into(), Tag::Byte(creative))]);
+                        let lv = &mut s.level();
+                        crate::glue::processing::Processing.load_entity(
+                            lv,
+                            POS,
+                            Block::BlazeBurner,
+                            &tag,
+                        );
+                        tick_burners(lv);
+                    };
+                    tick_burners(&mut s.level());
+                    assert_eq!(shown(&s), None);
+                    load(&mut s, 1);
+                    assert_eq!(shown(&s), Some(Tag::Byte(1)));
+                    load(&mut s, 0);
+                    assert_eq!(shown(&s), None);
+
+                    let stack = s.stack(cake, 1);
+                    let lv = &mut s.level();
+                    assert_eq!(feed_burner(lv, POS, &stack, true, false), Some(None));
+                    tick_burners(lv);
+                    assert_eq!(shown(&s), Some(Tag::Byte(1)));
                 });
             },
         );

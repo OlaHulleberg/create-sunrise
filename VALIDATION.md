@@ -36,6 +36,23 @@ every click. Both modes are single player and a dedicated server with a joined c
 
 Not played: a factory gauge, which a command cannot place with a panel on it.
 
+A creative burner (after a creative blaze cake) lets fuel clicks through, as Create's `tryUpdateFuel` does. Its clients never
+had `isCreative`: an update tag carries only synced keys, and `isCreative` is saved only. A DEBUG log showed the client's data
+empty after the cake, after a chunk unload and reload, after a world reload and for a client that joined later, while the
+server's held `isCreative: 1`. The server now also writes `BurnerCreative` for its clients when a burner is placed, loaded,
+reads data or takes the cake. Played on the head of this change, in survival, in both modes; the second client is on the server only:
+
+| Burner | Click | Before this change | Now (client and server agree on every count) |
+|---|---|---|---|
+| Creative | lava bucket | stays full | poured, a bucket left |
+| Creative | coal, stone in the off hand | nothing | coal kept, stone placed |
+| Creative | blaze cake; another creative cake | not taken; heat cycles | the same |
+| Creative, after a world reload | lava bucket; coal and off-hand stone; blaze cake | as above | poured; stone placed; not taken |
+| Creative, by a second client joined after the cake | lava bucket; coal and off-hand stone | not played | poured; stone placed |
+| Creative, in a world saved before this change (server) | lava bucket; coal and off-hand stone; blaze cake | not played | poured; stone placed; not taken |
+| Ordinary (control) | lava, coal, blaze cake, coal block | taken as fuel | the same |
+| Ordinary (control) | creative blaze cake | kept, the burner creative | the same |
+
 ## The sounds and particles of running trains (branch `fix/train-sounds`, #877), in game on Dev `814d486`
 
 Cause: `CarriageSounds`, `CarriageParticles` and `ArrivalSoundQueue` were never ported, so a train rolled, braked and stopped in

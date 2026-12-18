@@ -395,6 +395,7 @@ impl Subsystem for Processing {
             basin::FLUIDS_KEYS_KEY,
             basin::MIXER_KEY,
             basin::GOGGLES_KEY,
+            basin::CREATIVE_KEY,
             crafter::CRAFTER_KEY,
             saw::SAW_KEY,
             spoutput::VISUALIZED_KEY,
