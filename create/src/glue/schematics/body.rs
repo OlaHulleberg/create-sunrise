@@ -454,8 +454,11 @@ pub fn set_schematic_data(stack: &mut ItemStack, data: &SchematicData) {
 }
 
 /// `Block.asItem` (`Item.BY_BLOCK`): the item placing the block; a wall variant's
-/// (`wall_torch`, `oak_wall_sign`) is its standing block's item.
+/// (`wall_torch`, `oak_wall_sign`) is its standing block's item. None where Create has none.
 pub fn item_for_block(host: &dyn Host, block: &str) -> Option<String> {
+    if create_engine::block_item::item_is_ours(block) {
+        return None;
+    }
     let item = |name: &str| {
         let key = host.block_key(name)?;
         let item = host.block_item(key)?;
