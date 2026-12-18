@@ -357,6 +357,34 @@ pub struct Body {
     pub rail: Option<RailShape>,
 }
 
+/// `MinecartSim2020.canAddMotion`: a furnace cart only while it has no push; any other cart
+/// only while nothing holds it still (`MinecartController.isStalled`).
+pub fn can_add_motion(furnace: bool, push: [f64; 3], stalled: bool) -> bool {
+    if furnace {
+        return push[0].abs() < 1.0e-5 && push[2].abs() < 1.0e-5;
+    }
+    !stalled
+}
+
+/// `MinecartController.setStalled` for one of a cart's two stalls (`StallData`), `held`: the
+/// coupling's (internal) or its contraption's (external); `other` is whether the other one holds
+/// the cart. Held, the cart keeps in `held` the motion it had and stands (`StallData.tick`, each
+/// tick); let go, it goes on at that motion, unless the other still holds it, and the motion is
+/// dropped. The motion to give the cart, if any.
+pub fn set_stalled(
+    held: &mut Option<[f64; 3]>,
+    stall: bool,
+    other: bool,
+    motion: [f64; 3],
+) -> Option<[f64; 3]> {
+    if stall {
+        held.get_or_insert(motion);
+        return Some([0.0; 3]);
+    }
+    let kept = held.take()?;
+    (!other).then_some(kept)
+}
+
 /// `MinecartSim2020.predictNextPositionOf`.
 pub fn predict(pos: [f64; 3], motion: [f64; 3]) -> [f64; 3] {
     add(pos, clamp(motion, 1.0))
@@ -789,6 +817,40 @@ impl Drawn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_cart_stands_and_goes_on_at_the_motion_it_had() {
+        let mut held = None;
+        assert_eq!(set_stalled(&mut held, false, false, [0.4, 0.0, 0.0]), None);
+        // Held: it stands, each tick, and keeps the motion it first had.
+        assert_eq!(
+            set_stalled(&mut held, true, false, [0.4, 0.0, 0.1]),
+            Some([0.0; 3])
+        );
+        assert_eq!(
+            set_stalled(&mut held, true, false, [0.0; 3]),
+            Some([0.0; 3])
+        );
+        assert_eq!(held, Some([0.4, 0.0, 0.1]));
+        // Let go: that motion back.
+        assert_eq!(
+            set_stalled(&mut held, false, false, [0.0; 3]),
+            Some([0.4, 0.0, 0.1])
+        );
+        assert_eq!(held, None);
+        // Let go while the other stall holds it: it stays put, and the motion is dropped.
+        set_stalled(&mut held, true, false, [0.3, 0.0, 0.0]);
+        assert_eq!(set_stalled(&mut held, false, true, [0.0; 3]), None);
+        assert_eq!(held, None);
+    }
+
+    #[test]
+    fn only_a_free_cart_or_a_furnace_without_push_can_add_motion() {
+        assert!(can_add_motion(false, [0.0; 3], false));
+        assert!(!can_add_motion(false, [0.0; 3], true));
+        assert!(can_add_motion(true, [0.0; 3], true));
+        assert!(!can_add_motion(true, [1.0, 0.0, 0.0], false));
+    }
 
     struct Level<F> {
         rails: F,
