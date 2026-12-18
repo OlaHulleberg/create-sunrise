@@ -270,6 +270,16 @@ API, and remove it once the API has it and the port uses it.
   tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
   [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). sunrise-org/sunrise#7565 (closed as done; not in Dev `814d486` yet).
 
+- **`minecraft:selected` by identity, and the off hand's slot in a screen**: while a linked controller is on, Create
+  draws it lit in the hotbar slot of the stack in hand, and in the off hand's slot when the main hand holds no
+  controller. The port's item definition asks `minecraft:selected` in `gui`, and the selected slot lights. On Dev
+  `814d486` that property is true for any stack equal to the selected one: an identical controller elsewhere in the
+  hotbar lights too, a different one doesn't (seen in game). Vanilla's `IsSelected` and Create's test
+  (`stack == mc.player.getMainHandItem()`) compare identity. Nothing tells a draw in a screen that its stack is the
+  off hand's: the special model renderer gets `display` `Gui`, no `holder` (a debug log in game) and the stack's
+  item and components, so the off hand's slot stays plain. Create uses: an identity test in `ItemDisplayContext.GUI`
+  ([`LinkedControllerItemRenderer.java:116-121`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/link/controller/LinkedControllerItemRenderer.java#L116-L121)). sunrise-org/sunrise#8357 (`selected` by identity), sunrise-org/sunrise#8358 (the off hand's slot).
+
 ## Blocks and world
 
 - **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
