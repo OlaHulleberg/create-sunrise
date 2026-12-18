@@ -1299,6 +1299,16 @@ pub fn use_burner(
     if let Some(r) = leftover {
         lv.give(player, r);
     }
+    // `spawnParticleBurst` on the clicking player's client, as its own click fuels the burner.
+    if overflow {
+        use create_engine::machine_fx::{CHANNEL, Told, encode};
+        let soul = lv
+            .info(pos)
+            .and_then(|(_, i)| i.heat)
+            .is_some_and(|h| h >= Heat::Seething);
+        let m = encode(&Told::Burst { pos, soul });
+        crate::glue::net::send_to_player(lv.host, player, CHANNEL, &m);
+    }
     true
 }
 
@@ -2725,6 +2735,113 @@ mod addon_basin_tests {
                     let sheet = sheet.unwrap();
                     assert_eq!((sheet.item.as_str(), sheet.count), (IRON_SHEET, 1));
                     assert!(with_world(|w| w.dims[0].presses[&PRESS_POS].finished).unwrap());
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    /// `MillstoneBlockEntity.spawnParticles` on a client: its clients are told the input it mills
+    /// while its outputs have room, and nothing once it holds none.
+    #[test]
+    fn a_millstone_tells_its_clients_what_it_mills() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_millstone_tells_its_clients_what_it_mills",
+            || {
+                use super::super::millstone::{MILL_KEY, millstone_turn};
+                const MILL: &str = "create:millstone";
+                const UP: &str = "create:creative_motor[facing=up]";
+                const WHEAT: &str = "minecraft:wheat";
+                const FLOUR: &str = "create:wheat_flour";
+                let mill = [2, 66, 1];
+                let (mut s, world) =
+                    TestServer::with_create(&[(MILL, 0), (UP, 1)], &[WHEAT, FLOUR]);
+                with_test_world(world, || {
+                    crate::glue::ensure_column(&mut *s.level().host, "minecraft:overworld", [0, 0]);
+                    for (pos, name) in [([2, 65, 1], UP), (mill, MILL)] {
+                        let state = s.state(name);
+                        assert!(s.level().set_state(pos, state, update_all()));
+                    }
+                    s.container(mill, MILL, 10);
+                    let kind = crate::glue::kinetics::kind().unwrap();
+                    s.with_entity(mill, MILL, kind, Compound::new());
+                    crate::glue::kinetics::Kinetics.level_tick(&mut s.level());
+                    with_world(|w| {
+                        let mut turns = w.block_entity_ticks(0, 0);
+                        while turns.next(w).is_some() {}
+                        w.dims[0].millstones.entry(mill).or_default();
+                    })
+                    .unwrap();
+                    crate::glue::kinetics::Solve.level_tick(&mut s.level());
+                    assert_ne!(s.level().speed(mill), 0.0, "the motor turns the millstone");
+                    s.set_recipes(
+                        "create:milling",
+                        &[(
+                            "create:milling/wheat",
+                            json!({"ingredients": [{"item": WHEAT}], "results": [{"id": FLOUR}], "processing_time": 150}),
+                        )],
+                    );
+                    crate::glue::processing::Processing.tags_updated(&s);
+                    let shown = |s: &TestServer| {
+                        s.entity_data
+                            .get(&mill)
+                            .and_then(|d| d.get(&MILL_KEY.into()).cloned())
+                    };
+                    let wheat = s.stack(WHEAT, 4);
+                    s.put_slot(mill, 0, Some(wheat));
+                    millstone_turn(&mut s.level(), mill);
+                    assert_eq!(shown(&s), Some(Tag::String(WHEAT.into())));
+                    s.put_slot(mill, 0, None);
+                    millstone_turn(&mut s.level(), mill);
+                    assert_eq!(shown(&s), None);
+                    recipes::clear();
+                });
+            },
+        );
+    }
+
+    /// `PressingBehaviour`'s `ParticleItems`: the players are told what a belt press pressed.
+    #[test]
+    fn a_belt_press_tells_the_players_what_it_pressed() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_belt_press_tells_the_players_what_it_pressed",
+            || {
+                use super::super::press::press_on_belt;
+                use create_engine::machine_fx::{CHANNEL, Told, decode};
+                let (mut s, world) = TestServer::with_create(&[(PRESS, 0)], &[IRON, IRON_SHEET]);
+                with_test_world(world, || {
+                    setup_press(&mut s);
+                    set_pressing(&mut s);
+                    crate::glue::processing::Processing.tags_updated(&s);
+                    s.join(1);
+                    s.online.push(1);
+                    let mut item = Item::new(IRON, 1, 0, false);
+                    press_on_belt(&mut s.level(), BASIN_POS, &mut item, false);
+                    let mut done = false;
+                    for _ in 0..=create_engine::press::CYCLE + 2 {
+                        if !done {
+                            done = matches!(
+                                press_on_belt(&mut s.level(), BASIN_POS, &mut item, true),
+                                Some(Process::Convert { .. })
+                            );
+                        }
+                        step_press(&mut s);
+                    }
+                    assert!(done, "the press pressed the ingot");
+                    let told: Vec<_> = s
+                        .sent
+                        .iter()
+                        .filter(|(to, ch, _)| *to == 1 && ch == CHANNEL)
+                        .filter_map(|(_, _, data)| decode(data))
+                        .collect();
+                    assert_eq!(
+                        told,
+                        [Told::Press {
+                            pos: PRESS_POS,
+                            mode: Mode::Belt,
+                            items: vec![IRON.to_owned()]
+                        }]
+                    );
                     recipes::clear();
                 });
             },

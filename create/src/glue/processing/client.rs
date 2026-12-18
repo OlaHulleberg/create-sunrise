@@ -399,8 +399,8 @@ fn client_press_step(p: &press::Press, speed: f32, waiting: bool) -> i32 {
 /// `tick` at the speed its block entity shows.
 pub fn tick(host: &mut dyn ClientHost) {
     TICKS.set(TICKS.get() + 1);
-    super::burner_draw::tick(&*host);
-    mixing_noises(&*host);
+    super::burner_draw::tick(host);
+    mixing_noises(host);
     let running: Vec<([i32; 3], press::Press, bool)> =
         PRESSES.with_borrow(|c| c.iter().map(|(k, v)| (*k, v.0, v.1)).collect());
     for (pos, mut p, waiting) in running {
@@ -456,6 +456,7 @@ impl BlockEntityPart for MachineDraw {
 
     fn block_entity_data_received(&self, event: &mut BlockEntityDataReceivedEvent<'_>) {
         told_sounds(event);
+        super::fx::told(event);
     }
 
     fn on_chunk_unloaded(
@@ -466,6 +467,7 @@ impl BlockEntityPart for MachineDraw {
         if let crate::platform::HostSide::Client(_) = host {
             SAW_APPLIED.with_borrow_mut(|m| m.remove(&event.pos));
             MIXING.with_borrow_mut(|m| m.remove(&event.pos));
+            super::fx::forget(event.pos);
         }
     }
 }
@@ -1248,6 +1250,7 @@ fn told_sounds(event: &mut BlockEntityDataReceivedEvent<'_>) {
         let host = event.subject.host();
         let wood = wood_item(host, &item);
         play_at(host, pos, create_engine::saw::cut_sound(wood));
+        super::fx::saw_cut(pos, &item);
     }
 }
 
@@ -1267,7 +1270,7 @@ fn mixing_of(nbt: &Compound) -> Option<Mixing> {
 }
 
 /// `MechanicalMixerBlockEntity.tickAudio` of each running mixer.
-fn mixing_noises(host: &dyn ClientHost) {
+fn mixing_noises(host: &mut dyn ClientHost) {
     if !kinetics::client_entities_tick() || MIXING.with_borrow(HashMap::is_empty) {
         return;
     }
@@ -1290,7 +1293,26 @@ fn mixing_noises(host: &dyn ClientHost) {
         let ticks = create_engine::basin::shown_ticks(m.ticks, now - m.at);
         let sounds = create_engine::basin::mixing_sound(ticks, m.speed, now as u64);
         play_at(host, pos, sounds);
+        if ticks == 20 {
+            spill(host, level, pos, m.speed);
+        }
     }
+}
+
+/// `MechanicalMixerBlockEntity.renderParticles` at the bottom of its cycle: crumbs of what the
+/// basin two below holds.
+fn spill(host: &mut dyn ClientHost, level: crate::platform::LevelRef, pos: [i32; 3], speed: f32) {
+    let basin = [pos[0], pos[1] - 2, pos[2]];
+    let Some(data) = host.block_entity(level, basin).and_then(|e| e.data(&*host)) else {
+        return;
+    };
+    let items = basin_items(&data);
+    let fluids: Vec<Fluid> = basin_fluids(&data)
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(f, _)| f)
+        .collect();
+    super::fx::mixer(host, pos, speed, &items, &fluids);
 }
 
 /// Whether `item`'s block has `SoundType.WOOD` (`SawBlockEntity.tickAudio`); anything else,

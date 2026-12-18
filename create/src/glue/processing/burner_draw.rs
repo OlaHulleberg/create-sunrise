@@ -106,14 +106,17 @@ fn beside_ticker(host: &dyn ClientHost, pos: [i32; 3]) -> bool {
 
 /// The lazy tick (rate 10) of every burner drawn, which finds a stock ticker beside it
 /// (`lazyTick`), then `tickAnimation` for each: the head turns to the local player while idle, to
-/// its front while it heats something; it sinks under a basin.
-pub fn tick(host: &dyn ClientHost) {
+/// its front while it heats something; it sinks under a basin. Each burns with its particles
+/// (`spawnParticles`).
+pub fn tick(client: &mut dyn ClientHost) {
     let positions: Vec<[i32; 3]> = HEADS.with_borrow(|h| h.keys().copied().collect());
     if positions.is_empty() {
         return;
     }
+    let host: &dyn ClientHost = &*client;
     let level = host.level(host.dimension());
     let player = watched(host);
+    let mut burning = Vec::new();
     for pos in positions {
         let info = level
             .and_then(|l| l.block_state(host, pos))
@@ -146,6 +149,10 @@ pub fn tick(host: &dyn ClientHost) {
             let to = if active { 1.0 } else { 0.0 };
             head.sink += ((to - head.sink) * 0.25).clamp(-0.25, 0.25);
         });
+        burning.push((pos, heat));
+    }
+    for (pos, heat) in burning {
+        super::fx::burner(client, pos, heat);
     }
 }
 

@@ -109,6 +109,7 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     };
     if let (Some(out), Some(_)) = (&filled, &held) {
         crate::glue::advancements::spouted(lv, pos, out);
+        tell_splash(lv, pos, before.fluid.map(|f| f.0));
     }
     match (filled, &sequenced, held, entity) {
         (Some(_), Some((a, progress, _, _)), Some((_, count)), _) => {
@@ -175,6 +176,25 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     put_spout(dim, pos, s, before);
 }
 
+/// `SpoutBlockEntity`'s `sendSplash`: the clients of the spout at `pos` see it splash `fluid`
+/// over what it filled.
+pub(super) fn tell_splash(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    fluid: Option<create_engine::tank::Fluid>,
+) {
+    use create_engine::machine_fx::{CHANNEL, Told, encode};
+    let Some(fluid) = fluid else {
+        return;
+    };
+    let players = lv.players();
+    let m = encode(&Told::Splash {
+        pos,
+        fluid: fluid.key(),
+    });
+    crate::glue::net::send_to_players(lv.host, &players, CHANNEL, &m);
+}
+
 /// The spout at `pos` is `s` again after its belt or depot callback (it was `before`): a fill
 /// started or done is saved (`notifyUpdate`), a tank that changed is read by comparators.
 fn put_spout(dim: usize, pos: [i32; 3], s: spout::Spout, before: spout::Spout) {
@@ -231,6 +251,7 @@ pub(super) fn spout_on_belt(
         OnBelt::Hold => Process::Hold,
         OnBelt::Fill(out) => {
             crate::glue::advancements::spouted(lv, above, &out);
+            tell_splash(lv, above, before.fluid.map(|f| f.0));
             item.fan.clear();
             let outputs = match &sequenced {
                 Some((a, _, _)) => {

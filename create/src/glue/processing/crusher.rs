@@ -51,11 +51,12 @@ pub(crate) fn crusher_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// A controller's block entity key its clients hear its grinding from: `S`, its crushing
-/// speed, and `O`, whether it holds an entity or its input (`tickAudio`).
+/// speed, and `O`, whether it holds an entity or its input (`tickAudio`); and `I`, the input it
+/// crushes with no entity in it, which they throw crumbs of (`spawnParticles`).
 pub const HEARD_KEY: &str = "Crush";
 
-/// A controller's told speed bits and whether it is heard.
-type Told = (u32, bool);
+/// A controller's told speed bits, whether it is heard and what it crushes.
+type Told = (u32, bool, Option<String>);
 
 thread_local! {
     /// What each controller's clients were last told, by dimension and controller.
@@ -71,30 +72,34 @@ pub fn clear_heard() {
 /// background sound of `SoundScapes` needs both.
 fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
-    let Some((audible, speed)) = with_world(|w| {
-        w.dims[dim]
-            .crushers
-            .get(&pos)
-            .map(|(c, speed)| (c.audible(), *speed))
+    let Some((audible, speed, input)) = with_world(|w| {
+        w.dims[dim].crushers.get(&pos).map(|(c, speed)| {
+            let input = c
+                .entity
+                .is_none()
+                .then(|| c.slots.first().map(|s| s.0.clone()));
+            (c.audible(), *speed, input.flatten())
+        })
     })
     .flatten() else {
         HEARD.with_borrow_mut(|h| h.remove(&(dim, pos)));
         return;
     };
-    let value = (speed.to_bits(), audible);
-    if HEARD.with_borrow(|h| h.get(&(dim, pos)).copied()) == Some(value) {
+    let value = (speed.to_bits(), audible, input);
+    if HEARD.with_borrow(|h| h.get(&(dim, pos)) == Some(&value)) {
         return;
     }
     let Some(entity) = lv.host.block_entity(lv.level, pos) else {
         return;
     };
-    let data = Compound::from([(
-        HEARD_KEY.into(),
-        Tag::Compound(Compound::from([
-            ("S".into(), Tag::Float(speed.to_bits())),
-            ("O".into(), Tag::Byte(i8::from(audible))),
-        ])),
-    )]);
+    let mut told = Compound::from([
+        ("S".into(), Tag::Float(speed.to_bits())),
+        ("O".into(), Tag::Byte(i8::from(audible))),
+    ]);
+    if let Some(i) = &value.2 {
+        told.insert("I".into(), Tag::String(i.as_str().into()));
+    }
+    let data = Compound::from([(HEARD_KEY.into(), Tag::Compound(told))]);
     if entity.merge_data(&mut *lv.host, data).is_ok() {
         HEARD.with_borrow_mut(|h| h.insert((dim, pos), value));
     }

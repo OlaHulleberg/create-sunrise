@@ -263,12 +263,21 @@ API, and remove it once the API has it and the port uses it.
   cloth's one-pixel occlusion shape (`AllShapes.TABLE_CLOTH_OCCLUSION`)
   ([`TableClothModel.java:92`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L92), [`TableClothModel.java:104`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/logistics/tableCloth/TableClothModel.java#L104)). sunrise-org/sunrise#8324.
 - **A fluid's still sprite and tint, by fluid** (`IClientFluidTypeExtensions.getStillTexture`, `getTintColor`): pipes,
-  spouts and drains pour and drip no particles for a fluid the port doesn't name (another mod's), since an
+  spouts and mixers pour, drip and splash no particles for a fluid the port doesn't name (another mod's), since an
   `ItemParticleOption` needs the sprite's name. `FluidModel` (`register_fluid_models`) only sets sprites,
   `fluid_box` draws a stack without naming its sprite, `fluid_name` gives only the name, and
   `FluidTypeProperties` has no sprite or tint. Create uses: its fluid particle reads the stack's still texture and
   tint ([`FluidStackParticle.java:43`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L43),
   [`:49`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/particle/FluidStackParticle.java#L49)). sunrise-org/sunrise#7565 (closed as done; not in Dev `814d486` yet).
+
+- **An always-visible particle** (`Level.addAlwaysVisibleParticle`): `ClientHost::add_particle` is `ClientLevel.addParticle`,
+  which goes through the ordinary camera-distance, setting and population limits, and the API has no always-visible
+  variant. So a spout's drips and splash, a pipe's spray and a flint-lit blaze burner's smoke go through the same limits
+  as any particle, where Create asks for the always-visible kind. Create uses:
+  [`SpoutBlockEntity.java:243`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/spout/SpoutBlockEntity.java#L243),
+  [`:257`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/spout/SpoutBlockEntity.java#L257),
+  [`FluidFX.java:73`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/fluids/FluidFX.java#L73),
+  [`LitBlazeBurnerBlock.java:94`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/processing/burner/LitBlazeBurnerBlock.java#L94).
 
 - **`minecraft:selected` by identity, and the off hand's slot in a screen**: while a linked controller is on, Create
   draws it lit in the hotbar slot of the stack in hand, and in the off hand's slot when the main hand holds no

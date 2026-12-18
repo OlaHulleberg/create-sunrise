@@ -9,6 +9,33 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
+
+Main (`ad5ad301`) spawned no particles for any machine in #860. The rules now live in `create_engine::machine_fx`, ported
+from Create's Java: mixer spill (`renderParticles` at running tick 20), millstone, crushing wheels, saw (while it holds an
+item, and the ten crumbs of a finished cut), press (world, belt and basin), blaze burner smoke and flames and its burst
+when fuel goes in, a flint-lit burner's smoke and crackle (`animateTick`), crafter crits and the burst at half time, spout drips and splash, and the belt connector's dust line
+(green or red, as `BeltConnectorHandler`). Clients learn the millstone's and crusher's input from synced keys; presses,
+spout fills and burner fuel are told once over `create:machine_fx`. Data received on a client comes with a read-only
+host, so a saw cut and a crafter hand-over spawn on the next client tick.
+
+Played on a flat room (press, mixer, millstone, crushing wheels, saw, an open kindled burner, a seething burner under a
+basin, spout over a depot, crafter, belt connector held between two shafts), Particles: All, screenshots a few ticks
+apart, in single player and on a dedicated server with a joined survival client, main then branch. Main: no particles on
+any of them. Branch: each throws its particles as Create's code says, on both. Spout drips show in single-player
+screenshots; on the server, spout drips and splashes were confirmed by a debug log (removed) only.
+
+Cost, dedicated server with joined client, two copies of the room working (about 16 machines), three 10 s samples per
+run, two runs per build alternating main and branch: the client's tick phase is about 0.05 to 0.1 ms higher on the
+branch (0.59 to 0.63 ms against 0.68 to 0.71 ms in the steadier run pair), the particles' own cost. Client frame time
+(4.39 and 3.85 ms) and server mspt (4.41 and 3.56) moved within the shared machine's noise. The frame rate sat at the
+cap on both (39.3 and 39.5 fps), so it shows no cost either way. The flint-lit burner's smoke was added after these
+runs: in single player, a regular and a soul flint-lit burner smoke on the branch and not on main.
+
+Not done: other mods' fluids (no sprite, see API_GAPS), always-visible particles (see API_GAPS), Particles: Decreased or
+Minimal, the basin's own fluid particles and the hose pulley splash (not in #860). One-shots go to every player in the
+level, not only those tracking the machine.
+
 ## Printed tracks keep their curves (branch `fix/printed-curves`, #1132), in game on Dev `814d486`
 
 A debug log on main (`5c173449`) showed every printed track's data empty: tracks weren't `partly_safe`, so a print
