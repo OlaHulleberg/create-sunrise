@@ -9,6 +9,88 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: safe schedules, durable TrainKey and detailed schedule reads (branch `feat/api-safe-schedules`), in game on Dev `814d486`
+
+Schedule instructions and wait conditions that Create's built-in rules do not run (an addon's, a newer version's, or a
+malformed saved part) are kept losslessly through items, station auto-schedules, the railway save, NBT and the schedule
+screen instead of being coerced or dropped. A train pauses before executing or evaluating any entry holding one, keeping
+condition progress and never resuming by itself. `create::api::trains` gains a durable `TrainKey` (separate from the live
+`u32` `Train::id`, with one-time migration for legacy saves), `Instruction::Addon { id }`, and owned detailed reads
+`schedule::entries(train_id)` (`EntryView`/`PartView` with `id`, `version`, `data`, `available`). The schedule screen
+renders unknown parts read-only with reason tooltips, blocks lossy/duplicate edits and validates edit sessions, revision,
+payload caps (4 KiB per part, 64 KiB per schedule) and unknown-part preservation server-side.
+
+- **Engine (`create/src/engine/src/schedule.rs`, `display.rs`, `trains/{train,railway,saved}.rs`):** `Part`, opaque
+  `Instruction::Addon`/`Condition::Addon`, `Entry::runnable`/`shows_conditions`/`addon_parts`,
+  `Schedule::addon_parts`/`addon_payload_bytes`, pause before unrunnable entries in any column, saturating timers, probe
+  `Stamp`/`revision`/`on_schedule_edited`, `stay_duration`/`stayed`/`predict` refusing to invent ETAs past unrunnable
+  entries, and `TrainOnTrack::key`/`Railway::next_key` with persisted salt and sequence.
+- **Glue/API (`create/src/api/trains.rs`, `glue/trains/{saved,railway_data,railway,assembly,schedule_screen}.rs`):**
+  lossless schedule NBT codec preserving built-in bytes and addon `Id`/`Version`/`Data`/extra siblings, railway keys and
+  legacy migration, `TrainKey`/`schedule::entries`, detailed schedule views, server edit validation and client read-only
+  placeholders. `docs/addon-api.md` documents the API and slice-1 limits/parity; `VALIDATION.md` records this run.
+- **Deliberately unlike Java:** Create Java coerces an unknown instruction to a blank destination and drops or nulls
+  unknown conditions; this port preserves them and pauses. Durable addon identity uses `TrainKey` instead of Java's
+  persisted `UUID`; `Train::id` stays the existing live `u32` handle. Slice 1 excludes executable addon waits and
+  registration, navigation/waypoint routing, timed effects, dynamic editor controls and metadata entries.
+
+Checks on this worktree off `origin/main` `ad206aa9` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1196 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1832 + 1 passed |
+| `tools/create-fuzz/rust/` | `fmt --check`, `clippy --release --all-targets --locked -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 76 passed |
+
+Single player creative world `SafeSP`, native image `native-814d486-07199a807249` built with this worktree's `create/`
+and a temporary `apiprobe` mod (not committed) logging `trains()` and `schedule::entries()` changes; the probe output is
+in `schedules-sp-final.log`:
+
+- **Schedule item/editor:** gave a `create:schedule` with unknown instruction `railways:waypoint_destination` (`Version:
+  3`, `Data: {route:"north"}`, `VendorFlag: 1b`) and unknown condition `railways:loaded` (`Version: 2`, `Data:
+  {radius:3}`, `VendorFlag: 1b`) plus built-in destination Alpha and delay 5 s. The screen drew both unknown parts as
+  placeholders; clicking either showed `... (vN)` / `Unknown or missing definition (read-only)` and did not open an editor
+  (`schedules-sp-unknown-cond.png`, `schedules-sp-unknown-inst.png`). Clicking an entry's remove X showed `Contains unknown
+  schedule data (read-only)` (`schedules-sp-unknown-remove3.png`). Editing the built-in destination Alpha to Beta and
+  closing kept every unknown field (`Version`, `VendorFlag`, `Data`, column layout) and changed only `Text` to `Beta`;
+  closing without changes left the item NBT unchanged (`schedules-sp-edit-dest*.png`).
+- **Station auto-schedule, pause and detailed reads:** dropped a schedule item with the same unknown parts on Alpha
+  station; the standing train (`id=1`, `key=95f43717-7b47-313a-cf78-2d0464baffcc`) took it as an auto-schedule and paused
+  at `PreTransit` (`paused=true`) without moving. The probe's `schedule::entries` read showed built-ins with
+  `available=true` (`create:destination`, `create:delay`) and addon parts with `available=false` and their owned
+  `Version`/`Data` (`railways:loaded v2`, `railways:waypoint_destination v3`).
+- **Reload and TrainKey:** quit and reopened SafeSP; live id changed `1 -> 2` while the key stayed
+  `95f43717-7b47-313a-cf78-2d0464baffcc`; the unknown schedule parts, `schedule::entries` views and paused state came back
+  (paused by the first tick, no movement over 100 ticks), and the held item still had `Beta` plus the intact unknown
+  parts. A second train assembled at Gamma got `id=3` with distinct key
+  `37adbddc-fa99-b505-0e90-e4b34197d107`.
+
+Dedicated server + remote client (world `safeds`, offline `127.0.0.1:25598`, survival, operator/whitelist `SchedDS`,
+exported with `sunrise-launcher native-build --server-output` with this worktree's `create/` and the temporary probe;
+client native `native-814d486-07199a807249` on Xvfb `:78`, socket `/work/.tmp/opencode/schedules-ds-client.sock`; logs
+`schedules-ds-before-restart-final.log`, `schedules-ds-final-server.log`, `schedules-ds-final-client.log`):
+
+- **Schedule screen:** the same unknown parts drew as placeholders with read-only/reason tooltips and the remove X was
+  blocked (`schedules-ds-screen1.png`, `schedules-ds-unknown-cond.png`, `schedules-ds-unknown-remove.png`). Editing the
+  built-in destination Alpha to Beta and closing produced `Beta` with `Version`, `VendorFlag`, `Data` and both unknown
+  parts intact in `SchedDS`'s held item.
+- **Station auto-schedule and keys:** the train at Alpha took the dropped auto-schedule (`id=1`,
+  `key=573551ce-1bf0-6f5f-047d-97f74aacf4fa`) and paused at `PreTransit`; the probe logged the same detailed built-in
+  and addon `PartView`s. A second train at Gamma got distinct key `f56cdb05-9a2e-eb60-c595-5e406f81da31`.
+- **Server restart and reconnect:** stopped and restarted the server; the client did not auto-reconnect and rejoined
+  with `sunrise-ctl connect 127.0.0.1:25598`. Live ids changed `1 -> 3` and `2 -> 4` while both keys stayed identical;
+  the scheduled train kept its unknown parts, detailed views and paused state by the first tick with no movement over 200
+  ticks, and the held item kept `Beta` and all unknown fields.
+
+Not done or limited:
+
+- `./run.sh fuzz check` was not run; only the Rust checks above ran.
+- Progress preservation at an unrunnable entry and legacy `TrainKey` migration were checked by unit tests (saved runtime
+  progress/reload and zero-key migration), not in game: in slice 1 addon parts are always unavailable, so the train
+  paused before accumulating condition progress. A second simultaneous client was not tried.
+
 ## A minecart contraption stands while its machines work (branch `fix/cart-stalls`, #1126), in game on Dev `814d486`
 
 Cause, logged on main: a cart's actors reported the contraption stalled (`stalled=true`), but nothing held the cart. A deployer

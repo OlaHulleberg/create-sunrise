@@ -78,6 +78,30 @@ impl TimeUnit {
 /// for it (its network NBT); empty for none.
 pub type Stack = Vec<u8>;
 
+/// A schedule part (instruction or wait condition) not executed by Create's built-in rules: an
+/// addon's part, a part from a newer version, or a malformed saved part. Kept intact across items,
+/// stations, the railway and the editor. A train pauses before running any entry that holds one
+/// (see [`Entry::runnable`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Part {
+    /// Full id as supplied (`Id`, e.g. `"railways:loaded"`); empty when missing.
+    pub id: String,
+    /// Payload schema version (`Version`); 0 when absent or out of `0..=65535`.
+    pub version: u16,
+    /// Opaque serialized `Data` compound (glue's network NBT bytes; empty for an empty compound).
+    pub data: Vec<u8>,
+    /// Opaque serialized extra sibling fields on the part compound (excluding `Id`, `Version`,
+    /// `Data`); empty in the common case.
+    pub extra: Vec<u8>,
+}
+
+impl Part {
+    /// Total serialized payload bytes kept by this part (`data` + `extra`).
+    pub fn payload_bytes(&self) -> usize {
+        self.data.len() + self.extra.len()
+    }
+}
+
 /// What an entry does (`Schedule.INSTRUCTION_TYPES`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instruction {
@@ -92,6 +116,8 @@ pub enum Instruction {
     Rename(String),
     /// `ChangeThrottleInstruction`: the top speed in percent, 5 to 100.
     Throttle(i32),
+    /// An instruction not run by Create's built-in rules, kept as saved.
+    Addon(Part),
 }
 
 impl Default for Instruction {
@@ -110,13 +136,23 @@ impl Instruction {
         "throttle",
     ];
 
-    pub fn id(&self) -> &'static str {
+    /// Its id: Create's without the `create:` namespace, an addon part's as saved.
+    pub fn id(&self) -> &str {
         match self {
             Instruction::Destination(_) => "destination",
             Instruction::DeliverPackages => "package_delivery",
             Instruction::FetchPackages(_) => "package_retrieval",
             Instruction::Rename(_) => "rename",
             Instruction::Throttle(_) => "throttle",
+            Instruction::Addon(p) => &p.id,
+        }
+    }
+
+    /// The opaque part kept as saved, when not a built-in instruction.
+    pub fn addon(&self) -> Option<&Part> {
+        match self {
+            Instruction::Addon(p) => Some(p),
+            _ => None,
         }
     }
 
@@ -232,6 +268,8 @@ pub enum Condition {
     Unloaded,
     /// `StationPoweredCondition`: the station block has a redstone signal.
     Powered,
+    /// A wait condition not run by Create's built-in rules, kept as saved.
+    Addon(Part),
 }
 
 impl Condition {
@@ -248,7 +286,8 @@ impl Condition {
         "powered",
     ];
 
-    pub fn id(&self) -> &'static str {
+    /// Its id: Create's without the `create:` namespace, an addon part's as saved.
+    pub fn id(&self) -> &str {
         match self {
             Condition::Delay { .. } => "delay",
             Condition::TimeOfDay { .. } => "time_of_day",
@@ -259,6 +298,15 @@ impl Condition {
             Condition::Idle { .. } => "idle",
             Condition::Unloaded => "unloaded",
             Condition::Powered => "powered",
+            Condition::Addon(p) => &p.id,
+        }
+    }
+
+    /// The opaque part kept as saved, when not a built-in condition.
+    pub fn addon(&self) -> Option<&Part> {
+        match self {
+            Condition::Addon(p) => Some(p),
+            _ => None,
         }
     }
 
@@ -390,12 +438,54 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether a train may run this entry: its instruction and every condition in every column
+    /// are executable by the port. Any unknown or unavailable part pauses the train before the
+    /// entry starts or is waited on, so no column wins merely because another column's condition
+    /// is missing.
+    pub fn runnable(&self) -> bool {
+        self.instruction.addon().is_none()
+            && self
+                .conditions
+                .iter()
+                .flatten()
+                .all(|c| c.addon().is_none())
+    }
+
+    /// Whether the entry has condition columns to display: a station instruction, or an addon
+    /// instruction that carried saved condition columns.
+    pub fn shows_conditions(&self) -> bool {
+        self.instruction.supports_conditions()
+            || (self.instruction.addon().is_some() && !self.conditions.is_empty())
+    }
+
+    /// Every opaque addon part in this entry: instruction first, then conditions column by column.
+    pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
+        self.instruction.addon().into_iter().chain(
+            self.conditions
+                .iter()
+                .flatten()
+                .filter_map(Condition::addon),
+        )
+    }
+
     /// A station entry (`DestinationInstruction`).
     pub fn station(filter: &str, conditions: Vec<Vec<Condition>>) -> Entry {
         Entry {
             instruction: Instruction::Destination(filter.to_owned()),
             conditions,
         }
+    }
+}
+
+impl Schedule {
+    /// Every opaque addon part across all entries.
+    pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
+        self.entries.iter().flat_map(Entry::addon_parts)
+    }
+
+    /// Total serialized addon payload bytes across all entries.
+    pub fn addon_payload_bytes(&self) -> usize {
+        self.addon_parts().map(Part::payload_bytes).sum()
     }
 }
 
@@ -449,6 +539,26 @@ pub enum Order {
 pub struct Probes {
     pub measures: Vec<((usize, usize), i32)>,
     pub packages: Option<(Vec<Place>, bool)>,
+    /// Where the runtime stood when these probes were collected ([`Runtime::stamp`]). If the
+    /// schedule revision, entry, phase or any column's current row changed before the tick runs,
+    /// these answers are stale and discarded. `None` (default in direct unit tests) is accepted.
+    pub stamp: Option<Stamp>,
+}
+
+/// Snapshot of a runtime's position for rejecting stale probe answers: schedule revision, entry,
+/// phase and each condition column's current row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub revision: u64,
+    pub entry: usize,
+    pub state: State,
+    pub rows: Vec<usize>,
+}
+
+static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Probes {
@@ -495,6 +605,9 @@ pub struct Runtime {
     pub predictions: Vec<i32>,
     /// `displayLinkUpdateRequested`: the station's display links should refresh.
     pub display_update: bool,
+    /// Monotonic revision of the schedule this runtime is executing (assigned by
+    /// [`Runtime::for_schedule`] and bumped on edits); never persisted, used for [`Stamp`].
+    pub revision: u64,
 }
 
 /// `ScheduleRuntime.TBD` and `INVALID`: a transit time not known yet, and a time that cannot
@@ -536,7 +649,45 @@ impl Runtime {
             auto,
             predictions: vec![TBD; schedule.entries.len()],
             display_update: true,
+            revision: next_revision(),
             ..Runtime::default()
+        }
+    }
+
+    /// Where this runtime currently stands, for [`Probes::stamp`].
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            revision: self.revision,
+            entry: self.current,
+            state: self.state,
+            rows: self.progress.iter().map(|p| p.0).collect(),
+        }
+    }
+
+    /// Updates runtime state after an in-place schedule edit: bumps `revision` so any in-flight
+    /// probe answers are discarded, and resets condition progress for the current entry if its
+    /// instruction or conditions changed (keeping progress when the current entry is untouched).
+    pub fn on_schedule_edited(&mut self, old: &Schedule, new: &Schedule) {
+        self.revision = next_revision();
+        if new.entries.is_empty() {
+            self.current = 0;
+            self.state = State::PreTransit;
+            self.progress.clear();
+            self.predictions.clear();
+            return;
+        }
+        if self.predictions.len() != new.entries.len() {
+            self.predictions = vec![TBD; new.entries.len()];
+        }
+        if self.current >= new.entries.len() {
+            self.current = 0;
+            self.state = State::PreTransit;
+            self.progress.clear();
+            return;
+        }
+        let changed = old.entries.get(self.current) != new.entries.get(self.current);
+        if changed && self.state == State::PostTransit {
+            self.progress = vec![(0, 0); new.entries[self.current].conditions.len()];
         }
     }
 
@@ -584,6 +735,11 @@ impl Runtime {
             if index == 0 && !schedule.cyclic {
                 break;
             }
+            // An unrunnable entry pauses the train here: no ETA can be predicted at or after it.
+            if !schedule.entries[index].runnable() {
+                time = INVALID;
+                continue;
+            }
             if let Instruction::Rename(t) = &schedule.entries[index].instruction {
                 title.clone_from(t);
                 continue;
@@ -602,9 +758,13 @@ impl Runtime {
         mut time: i32,
         out: &mut Vec<Option<Prediction>>,
     ) -> i32 {
-        let Some(Instruction::Destination(filter)) =
-            schedule.entries.get(index).map(|e| &e.instruction)
-        else {
+        let Some(entry) = schedule.entries.get(index) else {
+            return time;
+        };
+        if !entry.runnable() {
+            return INVALID;
+        }
+        let Instruction::Destination(filter) = &entry.instruction else {
             return time;
         };
         if self.predictions.len() <= self.current {
@@ -684,7 +844,11 @@ impl Runtime {
             return Order::Nothing;
         }
         if navigating {
-            self.ticks_in_transit += 1;
+            self.ticks_in_transit = self.ticks_in_transit.saturating_add(1);
+            return Order::Nothing;
+        }
+        // Discard stale probe answers if schedule revision, entry, phase or row changed.
+        if probes.stamp.as_ref().is_some_and(|s| *s != self.stamp()) {
             return Order::Nothing;
         }
         if self.end_reached(schedule) {
@@ -715,6 +879,9 @@ impl Runtime {
         let Some(entry) = schedule.entries.get(self.current) else {
             return Vec::new();
         };
+        if !entry.runnable() {
+            return Vec::new();
+        }
         entry
             .conditions
             .iter()
@@ -735,7 +902,7 @@ impl Runtime {
             && schedule
                 .entries
                 .get(self.current)
-                .is_some_and(|e| e.instruction.packages())
+                .is_some_and(|e| e.instruction.packages() && e.runnable())
     }
 
     /// `startCurrentInstruction`: a station is looked for; a title or throttle takes effect
@@ -743,6 +910,11 @@ impl Runtime {
     /// (`status.missingConductor`): without one it waits and looks again (`startCooldown`).
     fn start_current(&mut self, schedule: &Schedule, conductor: bool, probes: &Probes) -> Order {
         if self.end_reached(schedule) {
+            return Order::Nothing;
+        }
+        // Pause before executing any entry that holds an unknown/unavailable part.
+        if !schedule.entries[self.current].runnable() {
+            self.paused = true;
             return Order::Nothing;
         }
         let instruction = &schedule.entries[self.current].instruction;
@@ -791,6 +963,8 @@ impl Runtime {
                 self.current += 1;
                 Order::Throttle(*p)
             }
+            // Unrunnable: paused above.
+            Instruction::Addon(_) => Order::Nothing,
         }
     }
 
@@ -858,6 +1032,12 @@ impl Runtime {
     /// entry; each group advances its current condition by one tick.
     fn tick_conditions(&mut self, schedule: &Schedule, inputs: Inputs, probes: &Probes) {
         let entry = &schedule.entries[self.current];
+        // Pause before evaluating conditions if any part in any column is unavailable;
+        // preserve existing condition progress untouched.
+        if !entry.runnable() {
+            self.paused = true;
+            return;
+        }
         if !entry.instruction.supports_conditions() {
             self.state = State::PreTransit;
             self.current += 1;
@@ -891,7 +1071,7 @@ impl Runtime {
                         true
                     } else {
                         self.display_update |= first && timed(*time, total);
-                        *time += 1;
+                        *time = time.saturating_add(1);
                         false
                     }
                 }
@@ -936,12 +1116,14 @@ impl Runtime {
                     let looked = *time % LAZY == 0;
                     let met = looked && op.test(measure, threshold.wrapping_mul(unit));
                     if !met {
-                        *time = if looked { 1 } else { time.wrapping_add(1) };
+                        *time = if looked { 1 } else { time.saturating_add(1) };
                     }
                     met
                 }
                 Condition::RedstoneLink { inverted, .. } => (measure != 0) != *inverted,
                 Condition::Unloaded => measure != 0,
+                // Unrunnable: paused above.
+                Condition::Addon(_) => false,
             };
             if met {
                 *done += 1;
@@ -966,6 +1148,9 @@ pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
     let Some(entry) = schedule.entries.get(index) else {
         return INVALID;
     };
+    if !entry.runnable() {
+        return INVALID;
+    }
     'groups: for group in &entry.conditions {
         let mut total: i32 = 0;
         for c in group {
@@ -989,6 +1174,9 @@ pub fn stayed(schedule: &Schedule, runtime: &Runtime) -> Option<i32> {
         return None;
     }
     let entry = schedule.entries.get(runtime.current)?;
+    if !entry.runnable() {
+        return None;
+    }
     let (g, group) = entry
         .conditions
         .iter()
@@ -1251,7 +1439,7 @@ mod tests {
         // Looked at once at arrival: 5 items, 3000 mB: neither met.
         let at = |items, fluid| Probes {
             measures: vec![((0, 0), items), ((1, 0), fluid)],
-            packages: None,
+            ..Probes::default()
         };
         assert_eq!(r.probes_wanted(&s), vec![(0, 0), (1, 0)]);
         r.tick(&s, false, idle(0), &at(5, 3000));
@@ -1358,7 +1546,7 @@ mod tests {
         r.already_there(&s);
         let m = |v| Probes {
             measures: vec![((0, 0), v), ((0, 1), v)],
-            packages: None,
+            ..Probes::default()
         };
         // A powered network does not meet an inverted link.
         r.tick(&s, false, idle(0), &m(1));
@@ -1394,8 +1582,8 @@ mod tests {
             pos: [1, 2, 3],
         };
         let found = |stations: Vec<Place>, any| Probes {
-            measures: Vec::new(),
             packages: Some((stations, any)),
+            ..Probes::default()
         };
         let mut r = Runtime::new();
         assert!(r.packages_wanted(&s));
@@ -1558,5 +1746,313 @@ mod tests {
             ..Whereabouts::default()
         };
         assert_eq!(r.predict(&s2, &at).len(), 1, "no stay is known after A");
+    }
+
+    fn addon_part(id: &str, version: u16, data: &[u8]) -> Part {
+        Part {
+            id: id.to_owned(),
+            version,
+            data: data.to_vec(),
+            extra: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn two_competing_columns_advance_sequentially_and_reset_timers() {
+        let ticks = |v| Condition::Delay {
+            value: v,
+            unit: TimeUnit::Ticks,
+        };
+        // Column 0: 5 ticks then 5 ticks. Column 1: 2 ticks then 1 tick (wins first).
+        let s = Schedule {
+            entries: vec![
+                Entry::station(
+                    "A",
+                    vec![vec![ticks(5), ticks(5)], vec![ticks(2), ticks(1)]],
+                ),
+                Entry::station("B", delay(1)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        assert_eq!(
+            r.tick(&s, false, idle(0), &none()),
+            Order::Navigate("A".into())
+        );
+        r.already_there(&s);
+        assert_eq!(r.progress, vec![(0, 0), (0, 0)]);
+
+        // Tick 1 & 2: both columns increment time once per tick.
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, 1), (0, 1)]);
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, 2), (0, 2)]);
+        // Tick 3: col 1 row 0 meets (2 >= 2), advances to row 1 and resets timer to 0.
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, 3), (1, 0)]);
+        // Tick 4: col 1 row 1 counts to 1.
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, 4), (1, 1)]);
+        // Tick 5: col 1 row 1 meets (1 >= 1), advances to row 2 (done).
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, 5), (2, 0)]);
+        // Tick 6: col 1 is complete -> entry advances to 1.
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!((r.current, r.state), (1, State::PreTransit));
+    }
+
+    #[test]
+    fn timers_saturate_and_preserve_progress_across_pause_and_reload() {
+        let ticks = |v| Condition::Delay {
+            value: v,
+            unit: TimeUnit::Ticks,
+        };
+        let s = Schedule {
+            entries: vec![Entry::station("A", vec![vec![ticks(i32::MAX)]])],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        r.already_there(&s);
+        r.progress = vec![(0, i32::MAX - 1)];
+        // Pending increments once with saturation (no overflow).
+        r.tick(&s, false, idle(0), &none());
+        assert_eq!(r.progress, vec![(0, i32::MAX)]);
+
+        // Pause freezes progress and suppresses probes; unpausing resumes from the same timer.
+        let s2 = Schedule {
+            entries: vec![Entry::station("A", vec![vec![ticks(4), ticks(2)]])],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r2 = Runtime::for_schedule(&s2, false);
+        r2.already_there(&s2);
+        r2.tick(&s2, false, idle(0), &none());
+        r2.tick(&s2, false, idle(0), &none());
+        assert_eq!(r2.progress, vec![(0, 2)]);
+        r2.paused = true;
+        for _ in 0..5 {
+            assert!(r2.probes_wanted(&s2).is_empty());
+            assert_eq!(r2.tick(&s2, false, idle(0), &none()), Order::Nothing);
+        }
+        assert_eq!(r2.progress, vec![(0, 2)], "pause must not advance or reset");
+        r2.paused = false;
+        r2.tick(&s2, false, idle(0), &none());
+        assert_eq!(r2.progress, vec![(0, 3)]);
+    }
+
+    #[test]
+    fn no_double_evaluation_while_in_transit_paused_or_cooling() {
+        let s = Schedule {
+            entries: vec![Entry::station("A", vec![vec![Condition::Unloaded]])],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        // In transit: no probes wanted, tick only increments ticks_in_transit.
+        r.started();
+        assert!(r.probes_wanted(&s).is_empty());
+        assert!(!r.packages_wanted(&s));
+        assert_eq!(r.tick(&s, true, idle(0), &none()), Order::Nothing);
+        assert_eq!(r.ticks_in_transit, 1);
+
+        // PostTransit with cooldown > 0: no probes wanted, condition not evaluated.
+        r.arrived(&s);
+        r.cooldown = 2;
+        assert!(r.probes_wanted(&s).is_empty());
+        let met = Probes {
+            measures: vec![((0, 0), 1)],
+            stamp: Some(r.stamp()),
+            ..Probes::default()
+        };
+        r.tick(&s, false, idle(0), &met);
+        assert_eq!(r.progress, vec![(0, 0)]);
+        assert_eq!(r.cooldown, 1);
+    }
+
+    #[test]
+    fn unknown_instruction_or_condition_in_any_column_pauses_and_never_invents_eta() {
+        // Unknown instruction pauses before execution.
+        let s_inst = Schedule {
+            entries: vec![
+                Entry {
+                    instruction: Instruction::Addon(addon_part("railways:waypoint", 1, &[1, 2])),
+                    conditions: vec![vec![Condition::Powered]],
+                },
+                Entry::station("B", delay(5)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert!(!s_inst.entries[0].runnable());
+        assert!(s_inst.entries[0].shows_conditions());
+        assert_eq!(stay_duration(&s_inst, 0), INVALID);
+        let mut r = Runtime::for_schedule(&s_inst, false);
+        assert!(r.probes_wanted(&s_inst).is_empty());
+        assert!(!r.packages_wanted(&s_inst));
+        assert_eq!(r.tick(&s_inst, false, idle(0), &none()), Order::Nothing);
+        assert!(r.paused);
+        assert_eq!(r.current, 0);
+        // Even if manually unpaused while still missing, pauses again without advancing.
+        r.paused = false;
+        assert_eq!(r.tick(&s_inst, false, idle(0), &none()), Order::Nothing);
+        assert!(r.paused);
+        assert_eq!(r.current, 0);
+
+        // Built-in destination with a satisfied col 0 (0-tick delay) and an unknown condition in
+        // col 1: must pause BEFORE executing or letting col 0 win!
+        let s_cond = Schedule {
+            entries: vec![
+                Entry::station(
+                    "Alpha",
+                    vec![
+                        vec![Condition::Delay {
+                            value: 0,
+                            unit: TimeUnit::Ticks,
+                        }],
+                        vec![Condition::Addon(addon_part("railways:loaded", 2, &[9]))],
+                    ],
+                ),
+                Entry::station("Beta", delay(5)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert!(!s_cond.entries[0].runnable());
+        assert_eq!(stay_duration(&s_cond, 0), INVALID);
+        let mut r = Runtime::for_schedule(&s_cond, false);
+        assert_eq!(r.tick(&s_cond, false, idle(0), &none()), Order::Nothing);
+        assert!(r.paused);
+        assert_eq!(r.current, 0);
+        // If already in PostTransit (e.g. saved while waiting, addon then removed), pauses and
+        // preserves progress; stayed() is None and predict() never invents an ETA of 0 for Beta.
+        r.paused = false;
+        r.state = State::PostTransit;
+        r.progress = vec![(0, 12), (0, 34)];
+        r.predictions = vec![100, 100];
+        assert_eq!(stayed(&s_cond, &r), None);
+        assert!(r.probes_wanted(&s_cond).is_empty());
+        let preds = r.predict(
+            &s_cond,
+            &Whereabouts {
+                station: Some("Alpha".into()),
+                ..Whereabouts::default()
+            },
+        );
+        // At most the current standing station (Alpha); never invents an ETA for Beta after the
+        // unrunnable entry.
+        assert!(preds.iter().all(|p| p.destination != "Beta"), "{preds:?}");
+        r.tick(&s_cond, false, idle(0), &none());
+        assert!(r.paused);
+        assert_eq!(r.current, 0);
+        assert_eq!(r.progress, vec![(0, 12), (0, 34)]);
+    }
+
+    #[test]
+    fn cyclic_marker_only_loop_is_bounded_per_tick() {
+        let s = Schedule {
+            entries: vec![
+                Entry {
+                    instruction: Instruction::Rename("Loop".into()),
+                    conditions: Vec::new(),
+                },
+                Entry {
+                    instruction: Instruction::Throttle(60),
+                    conditions: Vec::new(),
+                },
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        // Each tick executes at most one marker entry or wraps once.
+        assert_eq!(r.tick(&s, false, idle(0), &none()), Order::Nothing);
+        assert_eq!((r.current, r.title.as_str()), (1, "Loop"));
+        assert_eq!(r.tick(&s, false, idle(0), &none()), Order::Throttle(60));
+        assert_eq!(r.current, 2);
+        assert_eq!(r.tick(&s, false, idle(0), &none()), Order::Nothing);
+        assert_eq!(r.current, 0);
+        assert!(!r.paused);
+        // Predictions on a marker-only cyclic schedule also terminate with no ETA invented.
+        assert!(r.predict(&s, &Whereabouts::default()).is_empty());
+    }
+
+    #[test]
+    fn stale_probe_answers_are_discarded_when_stamp_mismatches() {
+        let s = Schedule {
+            entries: vec![Entry::station(
+                "A",
+                vec![vec![Condition::Unloaded, Condition::Powered]],
+            )],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s, false);
+        r.already_there(&s);
+        let good = r.stamp();
+        let make = |stamp: Stamp| Probes {
+            measures: vec![((0, 0), 1)],
+            stamp: Some(stamp),
+            ..Probes::default()
+        };
+
+        // Wrong revision, wrong entry, wrong phase, wrong row -> all discarded.
+        for bad in [
+            Stamp {
+                revision: good.revision + 1,
+                ..good.clone()
+            },
+            Stamp {
+                entry: 1,
+                ..good.clone()
+            },
+            Stamp {
+                state: State::PreTransit,
+                ..good.clone()
+            },
+            Stamp {
+                rows: vec![1],
+                ..good.clone()
+            },
+        ] {
+            r.tick(&s, false, idle(0), &make(bad));
+            assert_eq!(r.progress, vec![(0, 0)], "stale stamp must be discarded");
+        }
+
+        // Matching stamp is accepted.
+        r.tick(&s, false, idle(0), &make(good));
+        assert_eq!(r.progress, vec![(1, 0)]);
+    }
+
+    #[test]
+    fn schedule_edit_bumps_revision_and_resets_only_affected_progress() {
+        let s1 = Schedule {
+            entries: vec![Entry::station("A", delay(5)), Entry::station("B", delay(5))],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime::for_schedule(&s1, false);
+        r.already_there(&s1);
+        r.progress = vec![(0, 42)];
+        let rev0 = r.revision;
+
+        // Editing entry 1 (not current entry 0) keeps entry 0's progress but bumps revision.
+        let mut s2 = s1.clone();
+        s2.entries[1] = Entry::station("C", delay(3));
+        r.on_schedule_edited(&s1, &s2);
+        assert_ne!(r.revision, rev0);
+        assert_eq!(r.progress, vec![(0, 42)]);
+
+        // Editing current entry 0 resets its condition progress and bumps revision again.
+        let rev1 = r.revision;
+        let mut s3 = s2.clone();
+        s3.entries[0] = Entry::station(
+            "A",
+            vec![vec![Condition::Powered], vec![Condition::Unloaded]],
+        );
+        r.on_schedule_edited(&s2, &s3);
+        assert_ne!(r.revision, rev1);
+        assert_eq!(r.progress, vec![(0, 0), (0, 0)]);
     }
 }

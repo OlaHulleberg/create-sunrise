@@ -4,8 +4,49 @@
 //! loads the railway, or when made from inside one of Create's own callbacks.
 
 use crate::glue::world::{level_id, try_with_world};
+use crate::platform::Compound;
 use create_engine::network::Place;
 use create_engine::schedule::{self as s, INVALID, TBD};
+
+/// Durable identity of a train (`Train.id`), persisted across world reloads.
+///
+/// Unlike [`Train::id`] (a live `u32` handle reassigned on reload), `TrainKey` stays the same for
+/// a train across saves and restarts. Legacy saves without a saved key are assigned one once on
+/// load and persisted on the next save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TrainKey(u128);
+
+impl TrainKey {
+    /// Raw 128-bit value of this key.
+    pub fn as_u128(self) -> u128 {
+        self.0
+    }
+
+    /// Big-endian 16-byte representation, suitable for serialization.
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.0.to_be_bytes()
+    }
+
+    /// Reconstructs a `TrainKey` from its big-endian 16-byte representation.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(u128::from_be_bytes(bytes))
+    }
+}
+
+impl std::fmt::Display for TrainKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let b = self.0;
+        write!(
+            f,
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            (b >> 96) as u32,
+            ((b >> 80) & 0xffff) as u16,
+            ((b >> 64) & 0xffff) as u16,
+            ((b >> 48) & 0xffff) as u16,
+            b & 0xffff_ffff_ffff,
+        )
+    }
+}
 
 /// A train station (`GlobalStation`): its level (`minecraft:overworld`), its block's position
 /// and its name.
@@ -31,6 +72,8 @@ pub enum Instruction {
     Rename(String),
     /// `ChangeThrottleInstruction`: the top speed in percent.
     Throttle(i32),
+    /// An instruction not executed by Create itself (an addon's, a newer version's, or malformed).
+    Addon { id: String },
 }
 
 /// One entry of a schedule.
@@ -84,9 +127,12 @@ pub struct Schedule {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Train {
-    /// Its id in the railway: never reused while the world runs, nor after a reload (the
+    /// Its live handle in the railway: never reused while the world runs, nor after a reload (the
     /// counter is saved with the railway); a train is given a new one as the railway loads.
     pub id: u32,
+    /// Durable identity of this train (`Train.id`), preserved across reloads. Use this (not
+    /// [`Train::id`]) to key persistent addon state such as departure history.
+    pub key: TrainKey,
     /// Its name; empty for one never named (`train.unnamed`).
     pub name: String,
     pub derailed: bool,
@@ -134,6 +180,7 @@ pub fn trains() -> Option<Vec<Train>> {
             .iter()
             .map(|t| Train {
                 id: t.id,
+                key: TrainKey(t.key),
                 name: t.name.clone(),
                 derailed: t.train.off_track(),
                 speed: if t.train.speed.is_finite() {
@@ -168,7 +215,7 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let stop = e.instruction.supports_conditions();
+            let stop = e.instruction.supports_conditions() && e.runnable();
             Entry {
                 instruction: instruction(&e.instruction),
                 transit: stop
@@ -207,6 +254,91 @@ fn instruction(i: &s::Instruction) -> Instruction {
         s::Instruction::FetchPackages(f) => Instruction::FetchPackages(f.clone()),
         s::Instruction::Rename(t) => Instruction::Rename(t.clone()),
         s::Instruction::Throttle(p) => Instruction::Throttle(*p),
+        s::Instruction::Addon(p) => Instruction::Addon { id: p.id.clone() },
+    }
+}
+
+/// Detailed read-only views of a train's schedule entries (`Schedule`, `ScheduleEntry`,
+/// `ScheduleInstruction`, `ScheduleWaitCondition`).
+pub mod schedule {
+    use super::*;
+
+    /// Owned definition view of one schedule instruction or wait condition.
+    ///
+    /// Carries definition data only (`Data` compound as stored); never includes runtime context
+    /// or arbitrary train NBT.
+    #[derive(Clone, Debug, PartialEq)]
+    #[non_exhaustive]
+    pub struct PartView {
+        /// Full namespaced id (e.g. `"create:destination"`, `"railways:loaded"`), or empty when
+        /// absent in a malformed save.
+        pub id: String,
+        /// Payload schema version (`0` for built-in Create parts or unversioned saves).
+        pub version: u16,
+        /// Owned copy of the part's definition `Data` compound.
+        pub data: Compound,
+        /// Whether this part's definition is currently available to the port's runtime.
+        pub available: bool,
+    }
+
+    /// Owned definition view of one schedule entry: its instruction and its condition columns.
+    #[derive(Clone, Debug, PartialEq)]
+    #[non_exhaustive]
+    pub struct EntryView {
+        pub instruction: PartView,
+        pub conditions: Vec<Vec<PartView>>,
+    }
+
+    /// Returns owned definition copies of every entry in the schedule of train `train_id`.
+    ///
+    /// Returns `None` when the railway is unavailable (no world open, before the overworld's first
+    /// tick, or called re-entrantly from a Create callback), when no train with `train_id` exists,
+    /// or when that train has no schedule.
+    pub fn entries(train_id: u32) -> Option<Vec<EntryView>> {
+        if !crate::glue::trains::railway_loaded() {
+            return None;
+        }
+        try_with_world(|w| {
+            let t = w.railway.trains.iter().find(|t| t.id == train_id)?;
+            let sc = t.schedule.as_ref()?;
+            let out = sc
+                .entries
+                .iter()
+                .map(|e| {
+                    let (id, version, data, available) =
+                        crate::glue::trains::saved::instruction_view(&e.instruction);
+                    let instruction = PartView {
+                        id,
+                        version,
+                        data,
+                        available,
+                    };
+                    let conditions = e
+                        .conditions
+                        .iter()
+                        .map(|col| {
+                            col.iter()
+                                .map(|c| {
+                                    let (id, version, data, available) =
+                                        crate::glue::trains::saved::condition_view(c);
+                                    PartView {
+                                        id,
+                                        version,
+                                        data,
+                                        available,
+                                    }
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    EntryView {
+                        instruction,
+                        conditions,
+                    }
+                })
+                .collect();
+            Some(out)
+        })?
     }
 }
 
@@ -553,6 +685,114 @@ mod tests {
                 Some((None, None)),
                 "inside a write"
             );
+            assert_eq!(
+                with_world(|_| schedule::entries(7)),
+                Some(None),
+                "schedule::entries inside a write"
+            );
+        });
+    }
+
+    #[test]
+    fn train_key_and_schedule_entries_expose_owned_definitions_and_addon_parts() {
+        use crate::glue::trains::saved::compound_to_bytes;
+        use crate::platform::Tag;
+
+        with_test_world(world(), || {
+            crate::glue::trains::mark_railway_loaded();
+            with_world(|w| {
+                let mut t = train(42, Some(ALPHA), None);
+                t.key = 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00;
+                let mut data = Compound::new();
+                data.insert("mode".into(), Tag::String("fast".into()));
+                t.schedule = Some(s::Schedule {
+                    entries: vec![
+                        s::Entry::station(
+                            "Alpha",
+                            vec![
+                                vec![Condition::Delay {
+                                    value: 5,
+                                    unit: TimeUnit::Seconds,
+                                }],
+                                vec![Condition::Addon(s::Part {
+                                    id: "railways:loaded".into(),
+                                    version: 2,
+                                    data: compound_to_bytes(&data),
+                                    extra: Vec::new(),
+                                })],
+                            ],
+                        ),
+                        s::Entry {
+                            instruction: s::Instruction::Addon(s::Part {
+                                id: "railways:waypoint".into(),
+                                version: 1,
+                                data: compound_to_bytes(&data),
+                                extra: Vec::new(),
+                            }),
+                            conditions: Vec::new(),
+                        },
+                    ],
+                    cyclic: true,
+                    saved_progress: 0,
+                });
+                t.runtime.current = 0;
+                t.runtime.state = s::State::PostTransit;
+                t.runtime.progress = vec![(0, 10), (0, 5)];
+                w.railway.trains.push(t);
+                // Train with no schedule.
+                w.railway.trains.push(train(99, None, None));
+            });
+
+            // trains() exposes durable TrainKey, Instruction::Addon, and keeps dwell/waited None
+            // for entries with unavailable parts.
+            let list = trains().unwrap();
+            let t42 = list.iter().find(|t| t.id == 42).unwrap();
+            assert_eq!(t42.key.as_u128(), 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00);
+            assert_eq!(TrainKey::from_bytes(t42.key.to_bytes()), t42.key);
+            assert_eq!(t42.key.to_string(), "11223344-5566-7788-99aa-bbccddeeff00");
+            let sc = t42.schedule.as_ref().unwrap();
+            assert_eq!(sc.entries[0].dwell, None);
+            assert_eq!(sc.waited, None);
+            assert_eq!(
+                sc.entries[1].instruction,
+                Instruction::Addon {
+                    id: "railways:waypoint".into()
+                }
+            );
+            assert_eq!(sc.entries[1].dwell, None);
+
+            // schedule::entries returns owned copies of definition data only.
+            let views = schedule::entries(42).unwrap();
+            assert_eq!(views.len(), 2);
+            assert_eq!(views[0].instruction.id, "create:destination");
+            assert_eq!(views[0].instruction.version, 0);
+            assert!(views[0].instruction.available);
+            assert_eq!(
+                views[0].instruction.data.get(&"Text".into()),
+                Some(&Tag::String("Alpha".into()))
+            );
+            assert_eq!(views[0].conditions.len(), 2);
+            assert_eq!(views[0].conditions[0][0].id, "create:delay");
+            assert!(views[0].conditions[0][0].available);
+            assert_eq!(views[0].conditions[1][0].id, "railways:loaded");
+            assert_eq!(views[0].conditions[1][0].version, 2);
+            assert!(!views[0].conditions[1][0].available);
+            assert_eq!(
+                views[0].conditions[1][0].data.get(&"mode".into()),
+                Some(&Tag::String("fast".into()))
+            );
+
+            assert_eq!(views[1].instruction.id, "railways:waypoint");
+            assert_eq!(views[1].instruction.version, 1);
+            assert!(!views[1].instruction.available);
+            assert_eq!(
+                views[1].instruction.data.get(&"mode".into()),
+                Some(&Tag::String("fast".into()))
+            );
+
+            // Absent train or train without a schedule -> None.
+            assert_eq!(schedule::entries(99), None);
+            assert_eq!(schedule::entries(12345), None);
         });
     }
 }

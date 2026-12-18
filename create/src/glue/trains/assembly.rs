@@ -676,8 +676,10 @@ fn commit_assembly(
         let r = &mut w.railway;
         // `lastDisassembledTrainName`.
         let name = r.prev_train_names.remove(&place).unwrap_or_default();
+        let key = r.next_key();
         r.trains.push(TrainOnTrack {
             id,
+            key,
             train,
             cars: cars.clone(),
             heading,

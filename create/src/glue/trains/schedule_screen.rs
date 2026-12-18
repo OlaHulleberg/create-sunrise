@@ -24,8 +24,41 @@ use crate::platform::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ScreenView, ServerHost, Tag, Text, UseItemEvent,
 };
-use create_engine::schedule::{Condition, Entry, Instruction, Op, Schedule, Stack, TimeUnit};
-use std::cell::RefCell;
+use create_engine::schedule::{Condition, Entry, Instruction, Op, Part, Schedule, Stack, TimeUnit};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+/// Maximum serialized payload bytes (`data` + `extra`) accepted per addon part in a proposed
+/// client edit (4 KiB). Existing saves are never truncated.
+pub(crate) const MAX_PART_BYTES: usize = 4 * 1024;
+/// Maximum total serialized addon payload bytes accepted per schedule in a proposed client edit
+/// (64 KiB, well within `create:net`'s 1 MiB body limit). Existing saves are never truncated.
+pub(crate) const MAX_SCHEDULE_ADDON_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug)]
+struct EditSession {
+    slot: u8,
+    revision: u64,
+    original: Schedule,
+}
+
+thread_local! {
+    static EDIT_SESSIONS: RefCell<HashMap<u128, EditSession>> = RefCell::new(HashMap::new());
+    static NEXT_REVISION: Cell<u64> = const { Cell::new(1) };
+}
+
+fn next_edit_revision() -> u64 {
+    NEXT_REVISION.with(|r| {
+        let v = r.get();
+        r.set(v.wrapping_add(1).max(1));
+        v
+    })
+}
+
+/// Clears server-side schedule edit sessions (called on world close / test reset).
+pub fn clear_sessions() {
+    EDIT_SESSIONS.with_borrow_mut(HashMap::clear);
+}
 
 /// Client to server: the schedule written, and the edited part's ghost stacks.
 pub const CHANNEL: &str = "create:schedule_screen";
@@ -115,17 +148,29 @@ fn read_schedule(r: &mut Reader<'_>) -> Option<Schedule> {
     }
 }
 
-/// The hotbar slot of the schedule and the schedule.
-fn encode(slot: u8, s: &Schedule) -> Vec<u8> {
-    let mut out = vec![slot];
+/// The hotbar slot, edit session revision, and schedule.
+fn encode(slot: u8, revision: u64, s: &Schedule) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 8 + 4);
+    out.push(slot);
+    out.extend_from_slice(&revision.to_le_bytes());
     put_schedule(&mut out, s);
     out
 }
 
-fn decode(data: &[u8]) -> Option<(u8, Schedule)> {
+fn decode(data: &[u8]) -> Option<(u8, u64, Schedule)> {
     let mut r = Reader(data);
     let slot = r.u8()?;
-    Some((slot, read_schedule(&mut r)?))
+    if r.0.len() < 8 {
+        return None;
+    }
+    let (rev_bytes, rest) = r.0.split_at(8);
+    r.0 = rest;
+    let revision = u64::from_le_bytes(rev_bytes.try_into().ok()?);
+    let schedule = read_schedule(&mut r)?;
+    if !r.0.is_empty() {
+        return None;
+    }
+    Some((slot, revision, schedule))
 }
 
 /// The first byte of a message that carries the edited part's ghost stacks, where a schedule's
@@ -181,7 +226,23 @@ impl ItemPart for ScheduleItem {
         }
         let slot = player.selected_slot(&*host).unwrap_or(0) as u8;
         let schedule = schedule_of(event.stack).unwrap_or_default();
-        crate::glue::items::filters::open_schedule(host, player, MENU, encode(slot, &schedule));
+        let revision = next_edit_revision();
+        EDIT_SESSIONS.with_borrow_mut(|m| {
+            m.insert(
+                player.uuid(),
+                EditSession {
+                    slot,
+                    revision,
+                    original: schedule.clone(),
+                },
+            );
+        });
+        crate::glue::items::filters::open_schedule(
+            host,
+            player,
+            MENU,
+            encode(slot, revision, &schedule),
+        );
         Some(InteractionResult::SuccessServer)
     }
 
@@ -214,8 +275,41 @@ impl ItemPart for ScheduleItem {
     }
 }
 
-/// `ScheduleEditPacket`: the schedule written onto the schedule in that hotbar slot; or the
-/// edited part's stacks put in the open menu's ghost slots.
+/// Validates a client's proposed schedule edit against the session's original schedule:
+/// - rejects oversized addon payloads atomically (4 KiB per part, 64 KiB per schedule),
+/// - rejects lossy edits that drop or mutate any unknown/unavailable addon part,
+/// - rejects forged/mismatched unknown addon parts not present in the original schedule.
+pub(crate) fn validate_edit(original: &Schedule, proposed: &Schedule) -> bool {
+    if proposed.addon_payload_bytes() > MAX_SCHEDULE_ADDON_BYTES {
+        return false;
+    }
+    if proposed
+        .addon_parts()
+        .any(|p| p.payload_bytes() > MAX_PART_BYTES)
+    {
+        return false;
+    }
+    let mut orig_counts: HashMap<&Part, usize> = HashMap::new();
+    for p in original.addon_parts() {
+        *orig_counts.entry(p).or_insert(0) += 1;
+    }
+    let mut prop_counts: HashMap<&Part, usize> = HashMap::new();
+    for p in proposed.addon_parts() {
+        // Every unknown part in the proposed edit must already exist verbatim in the original.
+        if !orig_counts.contains_key(p) {
+            return false;
+        }
+        *prop_counts.entry(p).or_insert(0) += 1;
+    }
+    // Every unknown part from the original must appear exactly as many times: none dropped,
+    // mutated, forged, or duplicated.
+    orig_counts
+        .into_iter()
+        .all(|(part, count)| prop_counts.get(part).copied() == Some(count))
+}
+
+/// `ScheduleEditPacket`: validates session ownership, revision, payload size caps, and lossless
+/// unknown-part preservation before writing the schedule onto the held schedule item.
 pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     if data.first() == Some(&GHOSTS) {
         if let Some(stacks) = decode_ghosts(&*host, data) {
@@ -223,27 +317,52 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         }
         return;
     }
-    let Some((slot, schedule)) = decode(data) else {
+    let Some((slot, revision, mut schedule)) = decode(data) else {
         return;
     };
-    let slot = u32::from(slot);
-    if slot >= 9 {
+    let slot_u32 = u32::from(slot);
+    if slot_u32 >= 9 {
         return;
     }
+    let original = EDIT_SESSIONS.with_borrow(|m| {
+        m.get(&player.uuid())
+            .filter(|s| s.slot == slot && s.revision == revision)
+            .map(|s| s.original.clone())
+    });
+    let Some(original) = original else {
+        return;
+    };
     let stack = player
         .inventory_slots(&*host)
         .unwrap_or_default()
         .into_iter()
-        .find(|(i, _)| *i == slot)
+        .find(|(i, _)| *i == slot_u32)
         .map(|(_, s)| s);
-    if let Some(stack) = stack
-        && stack.item().name(&*host) == "create:schedule"
-    {
-        let written = with_schedule(&stack, &schedule);
-        if let Err(e) = player.set_inventory_slot(host, slot, Some(written)) {
-            crate::create_log!("[create] the schedule could not be kept: {e:?}");
-        }
+    let Some(stack) = stack.filter(|s| s.item().name(&*host) == "create:schedule") else {
+        return;
+    };
+    let current = schedule_of(&stack).unwrap_or_default();
+    if current != original {
+        return;
     }
+    if !validate_edit(&original, &schedule) {
+        return;
+    }
+    if schedule.saved_progress >= schedule.entries.len() {
+        schedule.saved_progress = 0;
+    }
+    let written = with_schedule(&stack, &schedule);
+    if let Err(e) = player.set_inventory_slot(host, slot_u32, Some(written)) {
+        crate::create_log!("[create] the schedule could not be kept: {e:?}");
+        return;
+    }
+    EDIT_SESSIONS.with_borrow_mut(|m| {
+        if let Some(s) = m.get_mut(&player.uuid())
+            && s.revision == revision
+        {
+            s.original = schedule;
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -289,6 +408,7 @@ struct Editing {
 struct Open {
     schedule: Schedule,
     slot: u8,
+    revision: u64,
     scroll: f32,
     /// Each entry's condition columns scrolled across (`horizontalScrolls`): the column index
     /// shown first, chased, as (previous tick, now, target).
@@ -320,11 +440,12 @@ pub(crate) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let (slot, schedule) = decode(open.extra)?;
+    let (slot, revision, schedule) = decode(open.extra)?;
     OPEN.with_borrow_mut(|o| {
         *o = Some(Open {
             schedule,
             slot,
+            revision,
             scroll: 0.0,
             columns: Vec::new(),
             editing: None,
@@ -380,6 +501,11 @@ impl MenuPart for ScheduleMenu {
         host: &mut dyn crate::platform::ServerHost,
         event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
+        if let Some(player) = event.player {
+            EDIT_SESSIONS.with_borrow_mut(|m| {
+                m.remove(&player.uuid());
+            });
+        }
         crate::glue::items::filters::menu_removed(host, event);
     }
 
@@ -571,6 +697,23 @@ fn digital(host: &dyn ClientHost, hour: i32, minute: i32) -> String {
     )
 }
 
+fn unknown_label(p: &Part) -> String {
+    if p.id.is_empty() {
+        "(unknown)".to_owned()
+    } else {
+        p.id.clone()
+    }
+}
+
+fn unknown_reason(p: &Part) -> Vec<String> {
+    let head = if p.version > 0 {
+        format!("{} (v{})", unknown_label(p), p.version)
+    } else {
+        unknown_label(p)
+    };
+    vec![head, "Unknown or missing definition (read-only)".to_owned()]
+}
+
 /// `getSummary`: the item drawn in a field and its text.
 fn summary(host: &dyn ClientHost, f: &Field) -> (Option<ItemStack>, String) {
     let named = |id: &str| stack_named(host, id);
@@ -588,6 +731,7 @@ fn summary(host: &dyn ClientHost, f: &Field) -> (Option<ItemStack>, String) {
         ),
         Field::Instruction(Instruction::Rename(t)) => (named("minecraft:name_tag"), t.clone()),
         Field::Instruction(Instruction::Throttle(v)) => (named("create:controls"), format!("{v}%")),
+        Field::Instruction(Instruction::Addon(p)) => (None, unknown_label(p)),
         Field::Condition(c) => match *c {
             // `CargoThresholdCondition.getSummary`: the item, the operator and the threshold
             // with its unit.
@@ -654,6 +798,7 @@ fn summary(host: &dyn ClientHost, f: &Field) -> (Option<ItemStack>, String) {
                 ),
             ),
             Condition::Powered => (None, tr(host, "create.schedule.condition.powered", &[])),
+            Condition::Addon(ref p) => (None, unknown_label(p)),
         },
     }
 }
@@ -697,7 +842,7 @@ fn render_input(
 fn card_height(e: &Entry) -> f32 {
     let rows = e.conditions.iter().map(Vec::len).max().unwrap_or(0) as f32;
     CARD_HEADER
-        + if e.instruction.supports_conditions() {
+        + if e.shows_conditions() {
             24.0 + rows * 18.0
         } else {
             4.0
@@ -911,7 +1056,7 @@ fn draw_schedule(
                 );
                 y_offset += 10.0;
             }
-            if !e.instruction.supports_conditions() {
+            if !e.shows_conditions() {
                 continue;
             }
             // The conditions, scrolled across and cut to the card (`enableScissor(leftPos + 43,
@@ -1030,7 +1175,7 @@ fn draw_entry(
     let e = &s.entries[i];
     let h = card_height(e);
     let (x, y) = (at[0], at[1]);
-    let conditions = e.instruction.supports_conditions();
+    let conditions = e.shows_conditions();
     stretched(draw, CARD_LIGHT, [x, y + 1.0, CARD_WIDTH, h - 2.0]);
     stretched(draw, CARD_LIGHT, [x + 1.0, y, CARD_WIDTH - 2.0, h]);
     stretched(
@@ -1113,18 +1258,22 @@ fn draw_conditions(
                 w,
             );
         }
-        sprite(
-            draw,
-            SHEET,
-            CONDITION_APPEND,
-            [
-                x + x_offset + ((w - 10.0) / 2.0).floor(),
-                y + 29.0 + g.len() as f32 * 18.0,
-            ],
-        );
+        if e.instruction.supports_conditions() {
+            sprite(
+                draw,
+                SHEET,
+                CONDITION_APPEND,
+                [
+                    x + x_offset + ((w - 10.0) / 2.0).floor(),
+                    y + 29.0 + g.len() as f32 * 18.0,
+                ],
+            );
+        }
         x_offset += w + 10.0;
     }
-    sprite(draw, SHEET, CONDITION_NEW, [x + x_offset - 3.0, y + 29.0]);
+    if e.instruction.supports_conditions() {
+        sprite(draw, SHEET, CONDITION_NEW, [x + x_offset - 3.0, y + 29.0]);
+    }
     // Shadows at the card's edges when the columns don't fit across it (the gradients turned
     // a quarter: dark at the left edge and at the right).
     if x_offset + 16.0 > CARD_WIDTH - 26.0 {
@@ -1183,6 +1332,9 @@ fn action(
         let text_w = host.text_width(&crate::platform::Text::literal(sum.1.as_str())) as f32;
         let field = (text_w + 20.0 + 16.0).max(100.0);
         if x > 25.0 && x <= 25.0 + field && y > 4.0 && y <= 20.0 {
+            if let Some(p) = e.instruction.addon() {
+                return Some(unknown_reason(p));
+            }
             push(Change::Edit(Target::Instruction(i)), 0);
             return Some(vec![
                 tr(
@@ -1196,10 +1348,20 @@ fn action(
         }
         if x > 180.0 && x <= 192.0 {
             if y > 0.0 && y <= 14.0 {
+                if !e.runnable() {
+                    return Some(vec![
+                        "Contains unknown schedule data (read-only)".to_owned(),
+                    ]);
+                }
                 push(Change::Remove(i), 0);
                 return Some(vec![tr(host, "create.gui.schedule.remove_entry", &[])]);
             }
             if y > h - 14.0 {
+                if !e.runnable() {
+                    return Some(vec![
+                        "Contains unknown schedule data (read-only)".to_owned(),
+                    ]);
+                }
                 push(Change::Duplicate(i), 0);
                 return Some(vec![tr(host, "create.gui.schedule.duplicate", &[])]);
             }
@@ -1227,7 +1389,7 @@ fn action(
                 return Some(Vec::new());
             }
         }
-        if !e.instruction.supports_conditions() {
+        if !e.shows_conditions() {
             return None;
         }
         x -= 18.0;
@@ -1248,8 +1410,11 @@ fn action(
             let row = (y / 18.0).floor() as i32;
             if row >= 0 && (row as usize) < g.len() {
                 let row = row as usize;
-                let can_remove = g.len() > 1 || e.conditions.len() > 1;
                 let c = &g[row];
+                if let Some(p) = c.addon() {
+                    return Some(unknown_reason(p));
+                }
+                let can_remove = g.len() > 1 || e.conditions.len() > 1;
                 let mut lines = vec![tr(host, "create.schedule.condition_type", &[])];
                 lines.extend(title_lines(host, c));
                 lines.push(String::new());
@@ -1269,7 +1434,12 @@ fn action(
                 return Some(lines);
             }
             let n = g.len() as f32;
-            if y > 18.0 * n && y <= 18.0 * n + 10.0 && x >= w / 2.0 - 5.0 && x < w / 2.0 + 5.0 {
+            if e.instruction.supports_conditions()
+                && y > 18.0 * n
+                && y <= 18.0 * n + 10.0
+                && x >= w / 2.0 - 5.0
+                && x < w / 2.0 + 5.0
+            {
                 push(
                     Change::Edit(Target::AppendCondition { entry: i, col: j }),
                     0,
@@ -1278,7 +1448,7 @@ fn action(
             }
             return None;
         }
-        if x < 0.0 || x > 15.0 || y > 20.0 {
+        if !e.instruction.supports_conditions() || x < 0.0 || x > 15.0 || y > 20.0 {
             return None;
         }
         push(Change::Edit(Target::NewGroup { entry: i }), 0);
@@ -1391,6 +1561,7 @@ fn title_lines(host: &dyn ClientHost, c: &Condition) -> Vec<String> {
                 format!(" #2 {}", freq_name(&freq[1])),
             ]
         }
+        Condition::Addon(p) => unknown_reason(p),
         _ => vec![tr(
             host,
             &format!("create.schedule.condition.{}", c.id()),
@@ -1688,7 +1859,9 @@ fn inputs(f: &Field) -> Vec<(f32, f32, Input)> {
             ),
             (36.0, 85.0, Input::Select(&PLAYER_COUNT)),
         ],
-        Field::Condition(Condition::Powered) => Vec::new(),
+        Field::Condition(Condition::Powered)
+        | Field::Instruction(Instruction::Addon(_))
+        | Field::Condition(Condition::Addon(_)) => Vec::new(),
     }
 }
 
@@ -2304,7 +2477,7 @@ pub fn screen_mouse_pressed(
     });
     if close && let Some(open) = OPEN.with_borrow_mut(Option::take) {
         LATER.with_borrow_mut(|l| {
-            l.0.push(encode(open.slot, &open.schedule));
+            l.0.push(encode(open.slot, open.revision, &open.schedule));
             l.1 = true;
         });
     }
@@ -2385,7 +2558,7 @@ pub fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        LATER.with_borrow_mut(|l| l.0.push(encode(open.slot, &open.schedule)));
+        LATER.with_borrow_mut(|l| l.0.push(encode(open.slot, open.revision, &open.schedule)));
     }
 }
 
@@ -2426,7 +2599,7 @@ mod tests {
             cyclic: true,
             saved_progress: 1,
         };
-        assert_eq!(decode(&encode(3, &s)), Some((3, s)));
+        assert_eq!(decode(&encode(3, 7, &s)), Some((3, 7, s)));
     }
 
     #[test]
@@ -2438,7 +2611,7 @@ mod tests {
             cyclic: true,
             saved_progress: 0,
         };
-        let extra = encode(3, &s);
+        let extra = encode(3, 9, &s);
         let host = crate::platform::testing::FakeHost::new();
         assert!(open_screen(&host, opening(MENU, &extra)).is_some());
         OPEN.with_borrow_mut(|o| o.as_mut().unwrap().schedule.cyclic = false);
@@ -2446,6 +2619,233 @@ mod tests {
         let (sent, _) = LATER.take();
         let edited = Schedule { cyclic: false, ..s };
         assert_eq!(sent.len(), 1);
-        assert_eq!(decode(&sent[0]), Some((3, edited)));
+        assert_eq!(decode(&sent[0]), Some((3, 9, edited)));
+    }
+
+    #[test]
+    fn unknown_parts_round_trip_on_items_wire_and_reject_lossy_or_oversized_edits() {
+        use crate::glue::trains::saved::compound_to_bytes;
+        let inst_data = compound_to_bytes(&Compound::from([(
+            "route".into(),
+            Tag::String("north".into()),
+        )]));
+        let cond_data = compound_to_bytes(&Compound::from([("radius".into(), Tag::Int(3))]));
+        let addon_inst = Part {
+            id: "railways:waypoint".into(),
+            version: 2,
+            data: inst_data,
+            extra: Vec::new(),
+        };
+        let addon_cond = Part {
+            id: "railways:loaded".into(),
+            version: 1,
+            data: cond_data,
+            extra: Vec::new(),
+        };
+        let original = Schedule {
+            entries: vec![
+                Entry::station(
+                    "Alpha",
+                    vec![
+                        vec![Condition::Delay {
+                            value: 5,
+                            unit: TimeUnit::Seconds,
+                        }],
+                        vec![Condition::Addon(addon_cond.clone())],
+                    ],
+                ),
+                Entry {
+                    instruction: Instruction::Addon(addon_inst.clone()),
+                    conditions: Vec::new(),
+                },
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+
+        // Wire round-trip preserves unknown parts and rejects malformed/trailing bytes.
+        let bytes = encode(2, 42, &original);
+        assert_eq!(decode(&bytes), Some((2, 42, original.clone())));
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(decode(&trailing), None);
+
+        // Editing a built-in field while keeping unknown parts intact is allowed.
+        let mut safe_edit = original.clone();
+        safe_edit.entries[0].instruction = Instruction::Destination("Beta".into());
+        assert!(validate_edit(&original, &safe_edit));
+
+        // Dropping an unknown entry or condition is a lossy edit -> refused.
+        let mut dropped_entry = original.clone();
+        dropped_entry.entries.pop();
+        assert!(!validate_edit(&original, &dropped_entry));
+
+        let mut dropped_cond = original.clone();
+        dropped_cond.entries[0].conditions.pop();
+        assert!(!validate_edit(&original, &dropped_cond));
+
+        // Mutating an unknown part's version/data -> refused.
+        let mut mutated = original.clone();
+        mutated.entries[1].instruction = Instruction::Addon(Part {
+            version: 9,
+            ..addon_inst.clone()
+        });
+        assert!(!validate_edit(&original, &mutated));
+
+        // Duplicating an unknown part -> refused.
+        let mut duplicated = original.clone();
+        duplicated.entries[0]
+            .conditions
+            .push(vec![Condition::Addon(addon_cond.clone())]);
+        assert!(!validate_edit(&original, &duplicated));
+
+        // Client registry mismatch: client introduces an unknown part not in original -> refused.
+        let mut forged = original.clone();
+        forged.entries.push(Entry {
+            instruction: Instruction::Addon(Part {
+                id: "other:custom".into(),
+                version: 1,
+                data: Vec::new(),
+                extra: Vec::new(),
+            }),
+            conditions: Vec::new(),
+        });
+        assert!(!validate_edit(&original, &forged));
+
+        // Oversized part (> 4 KiB) or oversized schedule (> 64 KiB) -> refused atomically.
+        let huge_part = Part {
+            id: "other:huge".into(),
+            version: 1,
+            data: vec![0u8; MAX_PART_BYTES + 1],
+            extra: Vec::new(),
+        };
+        let oversized_part = Schedule {
+            entries: vec![Entry {
+                instruction: Instruction::Addon(huge_part),
+                conditions: Vec::new(),
+            }],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert!(!validate_edit(&oversized_part, &oversized_part));
+
+        let chunk_part = Part {
+            id: "other:chunk".into(),
+            version: 1,
+            data: vec![0u8; MAX_PART_BYTES],
+            extra: Vec::new(),
+        };
+        let oversized_schedule = Schedule {
+            entries: (0..17)
+                .map(|_| Entry {
+                    instruction: Instruction::Addon(chunk_part.clone()),
+                    conditions: Vec::new(),
+                })
+                .collect(),
+            cyclic: true,
+            saved_progress: 0,
+        };
+        assert!(oversized_schedule.addon_payload_bytes() > MAX_SCHEDULE_ADDON_BYTES);
+        assert!(!validate_edit(&oversized_schedule, &oversized_schedule));
+    }
+
+    #[test]
+    fn schedule_item_and_server_validation_block_malformed_and_lossy_client_messages() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use crate::platform::ItemStack;
+
+        isolated_assembly(
+            "glue::trains::schedule_screen::tests::schedule_item_and_server_validation_block_malformed_and_lossy_client_messages",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    clear_sessions();
+                    s.fake.join(1, 1);
+                    let player = (&s as &dyn ServerHost).player(1).unwrap();
+                    let sched_item = (&s as &dyn ServerHost)
+                        .item_key(&crate::platform::Identifier::parse("create:schedule").unwrap())
+                        .unwrap();
+                    let addon_part = Part {
+                        id: "railways:loaded".into(),
+                        version: 1,
+                        data: crate::glue::trains::saved::compound_to_bytes(&Compound::from([(
+                            "radius".into(),
+                            Tag::Int(4),
+                        )])),
+                        extra: Vec::new(),
+                    };
+                    let original = Schedule {
+                        entries: vec![Entry::station(
+                            "Alpha",
+                            vec![vec![Condition::Addon(addon_part)]],
+                        )],
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    let stack = with_schedule(&ItemStack::of(sched_item), &original);
+                    // Item round-trip preserves unknown parts.
+                    assert_eq!(schedule_of(&stack), Some(original.clone()));
+                    player.set_inventory_slot(&mut s, 0, Some(stack)).unwrap();
+
+                    // Start an edit session at slot 0.
+                    let rev = next_edit_revision();
+                    EDIT_SESSIONS.with_borrow_mut(|m| {
+                        m.insert(
+                            player.uuid(),
+                            EditSession {
+                                slot: 0,
+                                revision: rev,
+                                original: original.clone(),
+                            },
+                        );
+                    });
+
+                    // Wrong revision -> rejected.
+                    let mut safe = original.clone();
+                    safe.entries[0].instruction = Instruction::Destination("Beta".into());
+                    client_message(&mut s, player, &encode(0, rev + 1, &safe));
+                    let held = player.inventory_slots(&s).unwrap()[0].1.clone();
+                    assert_eq!(schedule_of(&held), Some(original.clone()));
+
+                    // Lossy edit (dropping unknown condition) with right revision -> rejected.
+                    let lossy = Schedule {
+                        entries: vec![Entry::station("Beta", Vec::new())],
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    client_message(&mut s, player, &encode(0, rev, &lossy));
+                    let held = player.inventory_slots(&s).unwrap()[0].1.clone();
+                    assert_eq!(schedule_of(&held), Some(original.clone()));
+
+                    // Malformed bytes -> rejected.
+                    client_message(&mut s, player, &[0, 1, 2, 3]);
+                    let held = player.inventory_slots(&s).unwrap()[0].1.clone();
+                    assert_eq!(schedule_of(&held), Some(original.clone()));
+
+                    // Valid lossless edit with matching revision -> accepted!
+                    client_message(&mut s, player, &encode(0, rev, &safe));
+                    let held = player.inventory_slots(&s).unwrap()[0].1.clone();
+                    assert_eq!(schedule_of(&held), Some(safe));
+                    clear_sessions();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn unknown_part_is_read_only_with_reason_in_screen() {
+        let p = Part {
+            id: "railways:loaded".into(),
+            version: 2,
+            data: Vec::new(),
+            extra: Vec::new(),
+        };
+        let reason = unknown_reason(&p);
+        assert_eq!(reason[0], "railways:loaded (v2)");
+        assert!(reason[1].contains("read-only"));
+        let empty = Part::default();
+        assert_eq!(unknown_reason(&empty)[0], "(unknown)");
     }
 }
