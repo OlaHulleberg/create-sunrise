@@ -9,6 +9,57 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
+
+Cause, each logged in game on a dedicated server whose link a proxy holds up:
+
+- **The client's train left its track.** Between messages a client knew three steps of a train and repeated the last, its turn
+  included. In a stall of 1.6 s the engine's test trains came up to 15 blocks off their track. Create's client has the whole railway
+  (`TrackGraphSync`) and keeps its trains on it (`CarriageSyncData.approach`).
+- **What a stall held up was taken one by one** as it came. The oldest could be over 40 ticks late, and then put the train back there.
+- **The server's footing for a floating player barred their way back** down a slope: it lay ahead of them along the level, across the
+  way their moves went. The server refused those each time, without a word in its log, until the client gave up.
+
+Now the server also sends the track ahead of a train (`create:train_way`, in the mod's own payload), only where it isn't straight on or
+the train stops there, for at least the next 45 ticks. The client has the train run on along it: braking to a stop at a station or a red signal,
+standing where the known track ends, and straight on through a portal. Of the motions that come between two ticks only the newest counts.
+The footing isn't laid ahead where a structure goes down there.
+
+Survival, 20 health, four carriages, standing in the middle of two carriages (3) and at an end (-1, 6.2), up and down the same line. "Off" is
+not on the train at the end, dead included; "moved" is over half a block from where the ride began; "hurt" is the rides with less than 20
+health at any time. Load 1 to 9 on 14 cores. Rides: 8 a case and build.
+
+| Stall begins, dedicated server | Main: off, moved, hurt | Now: off, moved, hurt |
+|---|---|---|
+| 1.6 s of every 4 s | 7, 1, 7 | 0, 3, 2 |
+| One of 1.6 s, level | 0, 1, 0 | 0, 1, 0 |
+| One of 1.6 s, curve | 0, 1, 0 | 0, 2, 0 |
+| One of 1.6 s, first slope | 2, 6, 3 | 0, 3, 0 |
+| One of 1.6 s, second slope | 1, 6, 3 | 0, 4, 1 |
+| One of 1.6 s, before the station | 0, 3, 1 | 0, 1, 0 |
+| 1.0 s of every 3 s | 1, 5, 2 | 0, 4, 0 |
+| One of 1.0 s, level | 0, 1, 0 | 0, 1, 0 |
+| One of 1.0 s, curve | 1, 1, 0 | 0, 1, 0 |
+| One of 1.0 s, first slope | 0, 6, 4 | 0, 3, 0 |
+| One of 1.0 s, second slope | 1, 4, 2 | 0, 3, 0 |
+| One of 1.0 s, before the station | 0, 2, 0 | 0, 1, 0 |
+| 1.6 s of every 4 s, 100 ms each way | 6, 2, 5 | 0, 3, 1 |
+| One of 1.6 s, first slope, 100 ms each way | 2, 3, 3 | 0, 4, 0 |
+| One of 1.6 s, second slope, 100 ms each way | 4, 2, 3 | 0, 4, 1 |
+| All | 25, 44, 33 of 120 | 0, 38, 5 of 120 |
+
+Without stalls, off and moved / rides: main 0, 3 / 16 and now 0, 2 / 16; with 100 ms each way 0, 1 / 8 both; in single player 0, 1 / 8 both.
+
+A carriage's step from tick to tick changes by 0.014 blocks in the median now and 0.007 to 0.010 on main, by 0.10 to 0.12 and 0.10 to 0.14 in the
+99th percentile, and by 0.24 and 0.47 at most: the median is a little worse, the jolts aren't.
+Sent to the client in a ride: 3,237 KB up and 3,041 down now, 3,232 and 3,068 on main. In the engine the track ahead adds about 1.2 % to what a train's motions take.
+
+Most who "moved" stood at an end: they slide by up to 3.3 blocks in a stall and 0.9 without one (on main up to 17 and 1.3).
+
+Only in engine tests, not played: a stall at a red signal, at a portal, at a junction and behind a train that runs with its back ahead.
+Not covered: a train that turns round, derails or gets another destination during a stall goes on as the client knew it until the
+next message puts it right. Not run: a real network, stalls over 1.6 s, more than one player.
+
 ## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
 
 Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall
@@ -2773,7 +2824,7 @@ structure along (`ContraptionCollider.java:280-311`).
 Left: who hears nothing for over 2 seconds may still be run over. A guest in a LAN world gets no footing, as nobody is kicked there.
 
 **After a review (second round).** The numbers above for stalls are for a level, straight track. Stalls on slopes and curves still lose riders
-(#1052): the client's train runs straight on until it hears where the track went. The changes since then, each traced in game first:
+(#1052; no longer, see "Riders stay on when the connection stalls"): the client's train runs straight on until it hears where the track went. The changes since then, each traced in game first:
 
 - **The way back could go on for ever.** A client that stood still for 2.2 s or more had told of places over 9 blocks apart, found none in
   reach and hung in the air until the server kicked it. Its way back now has a place every few blocks, and it gives up if it isn't back

@@ -1,6 +1,7 @@
 //! The train and its tick (`Train`, `Train.tick`, `Train.getNavigationPenalty`): its wheel points on the
 //! graph, its speed, what it was assembled facing and its schedule.
 
+use super::ahead::WaySent;
 use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
 use super::controls::Manual;
 use super::dimensional::Dimensional;
@@ -611,6 +612,7 @@ pub struct TrainOnTrack {
     pub idle: i32,
     /// For the glue: what clients were last told of it, and whether they must get its blocks.
     pub sent: Sent,
+    pub way: WaySent,
     pub fresh: bool,
     /// Its name (`Train.name`; empty: `train.unnamed`) and icon (`TrainIconType`: 0
     /// traditional, 1 electric, 2 modern).
@@ -645,6 +647,7 @@ impl TrainOnTrack {
             runtime: Runtime::new(),
             idle: 0,
             sent: Default::default(),
+            way: Default::default(),
             fresh: true,
             name: String::new(),
             icon: 0,

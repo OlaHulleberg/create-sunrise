@@ -365,6 +365,15 @@ impl Structure<'_> {
         [0, 1, 2].map(|i| (local[i] - self.shift[i] + 0.5).floor() as i32)
     }
 
+    /// Whether it goes down within a footing's length ahead of a player at `at`, whom one `takes` along.
+    /// Its boxes `reach` so far.
+    pub fn goes_down_ahead(&self, at: V, takes: V, reach: f64) -> bool {
+        let [x, _, z] = sub(self.at, at);
+        self.at[1] - self.before.0[1] < -LEVEL
+            && x * takes[0] + z * takes[2] > 0.0
+            && x.hypot(z) < ALLOWED + reach
+    }
+
     /// `getContactPointMotion`: how far the structure's last tick moves its point that stood at
     /// `p`: its turn about where it stood, then its move.
     pub fn contact_point_motion(&self, p: V) -> V {
@@ -566,6 +575,8 @@ pub struct Afloat {
     silent: u32,
     longest: u32,
     ago: u32,
+    /// The ticks since a structure went down ahead of them.
+    level: u32,
 }
 
 /// How long the moves of a player on a structure may be held up on their way to the server.
@@ -575,6 +586,10 @@ const HELD_UP: u32 = 40;
 /// How long a rider may be on their way back to the structure ([`Trail`]). The server sees them hang
 /// in the air where it let them go to, and would count that also while it hears nothing more.
 const WAY_BACK: u32 = 200;
+
+/// How long after a structure went down ahead of a player their way there is taken for a slope: a
+/// stall, and their way back.
+const LEVEL_AGAIN: u32 = 2 * HELD_UP;
 
 /// How long a player must have been on a structure to ride it. One it runs over is in it sooner.
 const RIDES: u32 = 10;
@@ -592,6 +607,7 @@ impl Afloat {
             silent: 0,
             longest: 0,
             ago: 0,
+            level: LEVEL_AGAIN,
         }
     }
 
@@ -638,7 +654,8 @@ impl Afloat {
     /// Moves that were held up come at once, after ticks without any, and bring them as far along as
     /// the structure went meanwhile, or as the server allows. It may hear nothing more for seconds
     /// then, and counts on from the last it heard. So the footing lies there as well, except in the
-    /// way of the bodies of `others`, whose clients know nothing of it.
+    /// way of the bodies of `others`, whose clients know nothing of it, and down a slope: there it would
+    /// be in their own way, not under it.
     pub fn footing(&self, others: &[Aabb]) -> Vec<Aabb> {
         let most = |i: usize, way: f64| {
             let moves = self.moves.iter().map(|m| m[i] * way);
@@ -656,7 +673,8 @@ impl Afloat {
         )];
         let [x, y, z] = self.takes;
         let speed = x.hypot(z);
-        if self.longest > 0 && speed > LEVEL {
+        let level = y > -LEVEL && self.level >= LEVEL_AGAIN;
+        if self.longest > 0 && speed > LEVEL && level {
             let farthest = if y.abs() < LEVEL {
                 ALLOWED
             } else {
@@ -684,6 +702,15 @@ impl Afloat {
             footing.extend((0..pieces as u32).map(piece).filter(free));
         }
         footing
+    }
+
+    /// Whether a structure goes `down` ahead of them this tick ([`Structure::goes_down_ahead`]).
+    pub fn sees(&mut self, down: bool) {
+        self.level = if down {
+            0
+        } else {
+            self.level.saturating_add(1)
+        };
     }
 
     /// A tick on, at `at`, on a structure that `takes` them along if one holds them up: whether they
@@ -2075,6 +2102,48 @@ mod tests {
             hears(&mut on, way, [1; 100]);
             assert!(!lies_under(&on, &[], along(&on, 2.5)), "back for a while");
         }
+    }
+
+    #[test]
+    fn a_footing_is_not_in_the_way_of_a_rider_put_back_on_a_slope() {
+        let mut s = still(&plain);
+        (s.at, s.before.0) = ([8.5, 60.0, 0.5], [8.0, 60.4, 0.5]);
+        for (way, level) in [
+            ([0.6, -0.4, 0.0], 0),
+            ([0.6, 0.4, 0.0], 0),
+            ([0.0, -0.2, -0.8], 0),
+            ([0.8, -0.2, 0.0], 5),
+        ] {
+            let mut on = Afloat::at([0.5, 64.0, 0.5]);
+            let goes = |t: i32| add(on.at, [f64::from(t) * way[0], 0.0, f64::from(t) * way[2]]);
+            let ahead = goes(level);
+            on.sees(level > 0 && s.goes_down_ahead(on.at, way, 5.0));
+            let takes = if level > 0 {
+                [way[0], 0.0, way[2]]
+            } else {
+                way
+            };
+            hears(&mut on, takes, [0; 40]);
+            (0..40).for_each(|_| on.sees(false));
+            for ticks in 1..=12 {
+                let [x, y, z] = add(ahead, way.map(|v| v * f64::from(ticks)));
+                let body = [x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3];
+                let hit = |f: &Aabb| (0..3).all(|i| f[i] < body[i + 3] && f[i + 3] > body[i]);
+                assert!(!on.footing(&[]).iter().any(hit), "{ticks} along {way:?}");
+            }
+            assert!(lies_under(&on, &[], on.at));
+        }
+        let at = [0.5, 64.0, 0.5];
+        assert!(!s.goes_down_ahead(at, [-0.8, 0.0, 0.0], 5.0), "behind them");
+        assert!(
+            !s.goes_down_ahead([-9.0, 64.0, 0.5], [0.8, 0.0, 0.0], 5.0),
+            "far ahead"
+        );
+        s.before.0[1] = 60.0;
+        assert!(
+            !s.goes_down_ahead(at, [0.8, 0.0, 0.0], 5.0),
+            "along the level"
+        );
     }
 
     #[test]

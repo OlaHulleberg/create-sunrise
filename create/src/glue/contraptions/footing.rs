@@ -106,6 +106,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
                 held,
                 bore,
                 takes,
+                down,
             }) = stands(lv, player.entity(), structures)
             else {
                 continue;
@@ -127,6 +128,7 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
                 continue;
             }
             let placed = on.footing.take();
+            on.afloat.sees(down);
             if on.afloat.needs_footing(at, takes) && kicks {
                 let others = bodies.iter().filter(|b| b.0 != key.1);
                 let others: Vec<_> = others.map(|b| b.1).collect();
@@ -142,14 +144,15 @@ pub fn tick(lv: &mut ServerLevel<'_>, structures: &[Placing]) {
     }
 }
 
-/// Where a player is, their box, whether a structure holds them up there and bears them, and where
-/// it takes them.
+/// Where a player is, their box, whether a structure holds them up there and bears them, where it
+/// takes them, and whether one goes down ahead of them there.
 struct Stands {
     at: [f64; 3],
     bounds: Aabb,
     held: bool,
     bore: bool,
     takes: Option<[f64; 3]>,
+    down: bool,
 }
 
 /// Whether a player `at` needs no ground: they fly, swim or climb.
@@ -190,12 +193,17 @@ fn stands(lv: &ServerLevel<'_>, player: EntityRef, structures: &[Placing]) -> Op
     let takes = near.iter().map(|s| s.contact_point_motion(at));
     let takes = takes.max_by(|a, b| a[1].total_cmp(&b[1]));
     let held = !near.is_empty();
+    let down = takes.is_some_and(|takes| {
+        (structures.iter().filter(|p| p.held.is_none()))
+            .any(|p| (p.standing(&|_| None)).goes_down_ahead(at, takes, p.shape.reach))
+    });
     Some(Stands {
         at,
         bounds,
         held,
         bore: near.iter().any(|s| s.bears(bounds)),
         takes,
+        down,
     })
 }
 

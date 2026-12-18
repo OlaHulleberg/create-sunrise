@@ -75,6 +75,7 @@ pub(super) fn assemble(r: &mut Railway, under: &[[i32; 3]], front: Vec3) -> usiz
         runtime: Runtime::new(),
         idle: 0,
         sent: Default::default(),
+        way: Default::default(),
         fresh: true,
         name: String::new(),
         icon: 0,

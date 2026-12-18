@@ -688,6 +688,7 @@ fn commit_assembly(
             runtime: Runtime::new(),
             idle: 0,
             sent: Default::default(),
+            way: Default::default(),
             fresh: true,
             name,
             icon: 0,
