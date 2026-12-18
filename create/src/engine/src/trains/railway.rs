@@ -213,6 +213,7 @@ impl Railway {
         }
         for t in &mut self.trains {
             t.train.remember(&self.net);
+            t.way.forget();
         }
         let mut stations: Vec<Place> = self.stations.keys().copied().collect();
         stations.sort_unstable();
@@ -784,7 +785,7 @@ mod tests {
         assemble(&mut r, &[[50, 64, 0]], EAST);
         r.trains[a].train.speed = 1.0;
         let mut events = Vec::new();
-        let mut drawn = Drawn::new(poses(&r, a, 0)[0].unwrap(), 0.0);
+        let mut drawn = Drawn::new(poses(&r, a, 0)[0].unwrap(), 0.0, None);
         let (mut since, mut sends, mut standing) = (0.0, 0, 0);
         for tick in 1..400 {
             r.tick(&mut events);
@@ -793,10 +794,10 @@ mod tests {
             if due {
                 let m = r.trains[a].motion(&r.net, tick, false, 0);
                 r.trains[a].sent(tick, &m);
-                drawn.correct(m.cars[0].unwrap().pose, 0.0);
+                drawn.correct(m.cars[0].unwrap().pose, 0.0, None, None);
                 since = 0.0;
             }
-            drawn.tick(since);
+            drawn.tick(since, None);
             if r.trains[a].train.crashed {
                 sends += i32::from(due);
                 standing += 1;

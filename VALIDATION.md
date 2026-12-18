@@ -9,6 +9,68 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
+
+Cause, each logged in game on a dedicated server whose link a proxy holds up:
+
+- **The client's train left its track.** Between messages a client knew three steps of a train and repeated the last, its turn
+  included. Create's client has the whole railway (`TrackGraphSync`) and keeps its trains on it (`CarriageSyncData.approach`).
+- **What a stall held up was taken one by one** as it came. The oldest could be over 40 ticks late, and then put the train back there.
+- **The server's footing for a floating player barred their way back** down a slope: it lay ahead of them along the level, across the
+  way their moves went. The server refused those each time, without a word in its log, until the client gave up.
+
+Now the server also sends the track ahead of a train (`create:train_way`), only where it isn't straight on or the train stops there, for at
+least the next 110 ticks. The client has the train run on along it once its messages are 5 ticks late: braking to a stop it knows of, standing
+where the known track ends, and straight on through a portal. Of the motions that come between two ticks only the newest counts. The footing
+isn't laid ahead where a structure goes down there.
+
+Survival, 20 health, four carriages, standing in the middle of two carriages (3) and at an end (-1, 6.2), up and down the same line. "Off" is
+not on the train at the end, dead included; "moved" is over half a block from where the ride began; "hurt" is the rides with less than 20
+health at any time. 8 rides a case and build, load 0.6 to 9.7 on 14 cores. Main is `d0048486`, "now" `12f4aa74`.
+
+| Stall begins, dedicated server | Main: off, moved, hurt | Now: off, moved, hurt |
+|---|---|---|
+| 1.6 s of every 4 s | 7, 1, 7 | 0, 3, 1 |
+| One of 1.6 s, level | 0, 1, 0 | 0, 2, 0 |
+| One of 1.6 s, curve | 0, 1, 0 | 0, 1, 0 |
+| One of 1.6 s, first slope | 2, 6, 3 | 0, 4, 0 |
+| One of 1.6 s, second slope | 1, 6, 3 | 0, 4, 1 |
+| One of 1.6 s, before the station | 0, 3, 1 | 0, 2, 0 |
+| 1.0 s of every 3 s | 1, 5, 2 | 1, 3, 0 |
+| One of 1.0 s, level | 0, 1, 0 | 0, 2, 0 |
+| One of 1.0 s, curve | 1, 1, 0 | 0, 1, 0 |
+| One of 1.0 s, first slope | 0, 6, 4 | 0, 3, 0 |
+| One of 1.0 s, second slope | 1, 4, 2 | 0, 3, 0 |
+| One of 1.0 s, before the station | 0, 2, 0 | 0, 2, 0 |
+| 1.6 s of every 4 s, 100 ms each way | 6, 2, 5 | 0, 1, 2 |
+| One of 1.6 s, first slope, 100 ms each way | 2, 3, 3 | 0, 3, 0 |
+| One of 1.6 s, second slope, 100 ms each way | 4, 2, 3 | 0, 4, 1 |
+| All | 25, 44, 33 of 120 | 1, 38, 5 of 120 |
+
+**A carriage's end isn't safe.** The one lost stood 0.8 blocks from it, with stalls of 1.0 s every 3 s. In the review the same place with 1.6 s every 4 s
+lost 2 of 10 riders, against 9 of 10 on main. Riders there slide by up to 4.1 blocks in a stall, on main up to 17.
+
+Longer stalls of 2.5, 3.2 and 4.4 s on the slopes going down, 16 rides each: 15 off on main, four of them dead, and 0 now. Nobody was kicked.
+
+The last change sends the track further ahead (110 ticks, before 45) and tells who comes to a train that it has no way. On that build, dedicated server:
+
+- 24 rides with stalls of 1.6 s every 4 s, one of 3 s and one of 5 s on the curve and the first slope, and one of 3 s before the station: 0 off, 4 hurt, lowest 11.
+- A train that waited at a red signal, seen again by a player who had been away, the signal green: before, it braked there and jumped
+  (steps of 1.10 to 1.76 blocks at 1.40). Now they are 1.32 to 1.40.
+- One ride each, main against now: stopping at a red signal in a stall of 3 s, off and on. The train given a new schedule at its station in a stall of 6 s,
+  off and on. Taken apart there in the stall, off and on its blocks.
+- **Still lost, as on main:** a stall of 5 s that begins before the train is near enough to a red signal to brake for it (as in Create, the server looks no
+  further), and the track taken from under a train at speed. Both stop the train over 32 blocks from where the client has it.
+
+Without stalls nobody was off on either: 16 rides, 8 with 100 ms each way and 8 in single player; 16 and 4 more on the last build.
+A train runs as evenly as on main `a946bd43`, played in turn with the last build, 24 short sessions at load 0.8 to 2.5. A bogey's step changes from tick to tick by, in the
+mean, 0.0144 blocks going up and 0.0197 down, 0.0143 and 0.0196 on main; with 100 ms each way 0.0143 and 0.0197, 0.0142 and 0.0202 on main. The worst change is 0.34, 0.39 on main.
+The median goes by the lead a client's clock starts with, on both. In 9,680 ticks without a stall the way was not used once.
+Server to client in a ride: 3,238 KB on the way up and 3,041 down, 3,247 and 3,106 on main. In the engine the ways add 0.9 to 1.4 % to what a train's motions take.
+
+Not run: a real network, an old client with a new server, a train that turns round in a stall, the tables again on the last build.
+In the review (`12f4aa74`): two players on one train, junction, broken track, hand-driven, seated, and lifts, gantries, pulleys, pistons and bearings in stalls.
+
 ## Dyed sails keep their item, and the cannon skips them (branch `fix/keep-sail-items`, #1189), in game on Dev `814d486`
 
 0.2.3 declared an item for the 15 dyed sails, which Create's `DYED_SAILS` have not. The change below took it out, and a player from

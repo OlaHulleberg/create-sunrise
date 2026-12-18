@@ -9,11 +9,12 @@ use crate::platform::HostBlockStates as _;
 use crate::platform::{BlockState, ClientHost};
 use create_engine::train_controls::{Frame, Target, ray_trace};
 use create_engine::trains::{
-    BogeySize, Clock, Drawn, LocalRange, Motion, Rolling, Stance, block_coord, has_room,
+    BogeySize, Clock, Course, Drawn, LocalRange, Motion, On, Part, Pose, Rolling, Stance, Way,
+    block_coord, has_room,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A train a client knows: each carriage's blocks (as assembled, from its leading bogey, in the
 /// server's numbering), the way it faced then, where each carriage is in this client's level
@@ -33,6 +34,13 @@ struct ClientTrain {
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
     clock: Clock,
+    /// Its newest motion, taken at the next tick.
+    heard: Option<Motion>,
+    /// The track ahead, whether it came since the last tick, and where on it the train was as of its
+    /// motion.
+    way: Option<Arc<Way>>,
+    way_new: bool,
+    course: Option<Course>,
     /// `hasSchedule`.
     scheduled: bool,
     /// Which carriages an actor holds (`isStalled`).
@@ -64,6 +72,7 @@ pub fn tick(host: &mut dyn ClientHost) {
     let frozen = |r: crate::platform::ClientTickRate| r.frozen && r.frozen_ticks_to_run <= 0;
     let stands = host.is_paused() || host.tick_rate().is_some_and(frozen);
     for t in trains().values_mut() {
+        t.settle();
         if !stands {
             t.clock.tick();
         }
@@ -87,46 +96,105 @@ fn forward(f: &Frame) -> [f64; 3] {
     f.axes()[2]
 }
 
+fn on(course: Option<&Course>, part: Option<Part>) -> On<'_> {
+    Some((course?, part?))
+}
+
+/// Carriage `c` on the bogeys `shapes` has it on.
+fn carriage(shapes: &[(u8, bool)], c: usize) -> Option<Part> {
+    let (first, two) = *shapes.get(c)?;
+    Some(Part::Carriage(usize::from(first), two))
+}
+
 impl ClientTrain {
+    /// The motion and the way that came since the last tick: of the motions that a stalled connection
+    /// brings at once only the newest says where the train is.
+    fn settle(&mut self) {
+        let way_new = std::mem::take(&mut self.way_new);
+        if let Some(m) = self.heard.take() {
+            self.take(m);
+        } else if way_new {
+            self.take_way();
+        }
+    }
+
     fn step(&mut self) {
         let elapsed = self.clock.elapsed();
-        for (car, _) in self.cars_at.iter_mut().flatten() {
-            car.tick(elapsed);
+        let course = self.course.as_ref();
+        for (c, car) in self.cars_at.iter_mut().enumerate() {
+            if let Some((car, _)) = car {
+                car.tick(elapsed, on(course, carriage(&self.shapes, c)));
+            }
         }
-        for (_, bogey) in self.bogeys.iter_mut().flatten() {
-            bogey.tick(elapsed);
+        for (b, bogey) in self.bogeys.iter_mut().enumerate() {
+            if let Some((_, bogey)) = bogey {
+                bogey.tick(elapsed, on(course, Some(Part::Bogey(b))));
+            }
         }
     }
 
     fn take(&mut self, m: Motion) {
-        let moving = |d: &Drawn| d.per_tick() != [0.0; 3];
+        let moving = |d: &Drawn| d.pose().steps[0].by != [0.0; 3];
         let moves = self.cars_at.iter().flatten().any(|(d, _)| moving(d));
         self.clock.hear(m.tick, moves);
         let elapsed = self.clock.elapsed();
-        let next = |was: Option<Drawn>, pose| match was {
+        let poses: Vec<Option<Pose>> = m.bogeys.iter().map(|b| b.map(|b| b.pose)).collect();
+        let course = self.course(&poses);
+        let from = std::mem::replace(&mut self.course, course);
+        let (from, to) = (from.as_ref(), self.course.as_ref());
+        let next = |was: Option<Drawn>, pose, was_part, part| match was {
             Some(mut d) => {
-                d.correct(pose, elapsed);
+                d.correct(pose, elapsed, on(from, was_part), on(to, part));
                 d
             }
-            None => Drawn::new(pose, elapsed),
+            None => Drawn::new(pose, elapsed, on(to, part)),
         };
         self.cars_at.resize(m.cars.len(), None);
         self.stalled = (m.cars.iter())
             .map(|c| c.as_ref().is_some_and(|c| c.stalled))
             .collect();
-        for (slot, car) in self.cars_at.iter_mut().zip(m.cars) {
-            *slot = car.map(|c| (next(slot.map(|s| s.0), c.pose), c.range));
+        for (i, (slot, car)) in self.cars_at.iter_mut().zip(m.cars).enumerate() {
+            let (was, part) = (carriage(&self.shapes, i), carriage(&m.shapes, i));
+            *slot = car.map(|c| (next(slot.map(|s| s.0), c.pose, was, part), c.range));
         }
         self.shown = (m.bogeys.iter())
             .map(|b| b.is_some_and(|b| b.shown))
             .collect();
         self.bogeys.resize(m.bogeys.len(), None);
-        for (slot, bogey) in self.bogeys.iter_mut().zip(m.bogeys) {
-            *slot = bogey.map(|b| (b.size, next(slot.map(|s| s.1), b.pose)));
+        for (i, (slot, bogey)) in self.bogeys.iter_mut().zip(m.bogeys).enumerate() {
+            let part = Some(Part::Bogey(i));
+            *slot = bogey.map(|b| (b.size, next(slot.map(|s| s.1), b.pose, part, part)));
         }
         self.wheels.resize(self.bogeys.len(), [0.0; 2]);
         self.shapes = m.shapes;
         self.scheduled = m.scheduled;
+    }
+
+    /// Its course on the way it has, with its `bogeys` as its last message has them.
+    fn course(&self, bogeys: &[Option<Pose>]) -> Option<Course> {
+        Course::new(self.way.as_ref()?, self.heading, bogeys)
+    }
+
+    /// Told of the track ahead, the train goes on along it from where it is.
+    fn take_way(&mut self) {
+        let poses: Vec<Option<Pose>> = (self.bogeys.iter())
+            .map(|b| b.as_ref().map(|(_, d)| *d.pose()))
+            .collect();
+        let course = self.course(&poses);
+        let from = std::mem::replace(&mut self.course, course);
+        let (from, to) = (from.as_ref(), self.course.as_ref());
+        for (c, car) in self.cars_at.iter_mut().enumerate() {
+            if let Some((car, _)) = car {
+                let part = carriage(&self.shapes, c);
+                car.redirect(on(from, part), on(to, part));
+            }
+        }
+        for (b, bogey) in self.bogeys.iter_mut().enumerate() {
+            if let Some((_, bogey)) = bogey {
+                let part = Some(Part::Bogey(b));
+                bogey.redirect(on(from, part), on(to, part));
+            }
+        }
     }
 
     /// Carriage `car` in this tick, none while it is not in this client's level.
@@ -219,6 +287,10 @@ pub fn trains_from_server(d: &[u8]) {
             spacing: Vec::new(),
             wheels: Vec::new(),
             clock: Clock::new(m.tick),
+            heard: None,
+            way: None,
+            way_new: false,
+            course: None,
             scheduled: m.scheduled,
             stalled: Vec::new(),
         });
@@ -227,7 +299,22 @@ pub fn trains_from_server(d: &[u8]) {
         t.spacing = std::mem::take(&mut m.spacing);
     }
     if let Some(t) = trains.get_mut(&m.id) {
-        t.take(m);
+        if t.cars_at.is_empty() {
+            t.take(m);
+        } else {
+            t.heard = Some(m);
+        }
+    }
+}
+
+/// The track ahead of a train.
+pub fn way_from_server(d: &[u8]) {
+    let Some(way) = Way::decode(d) else {
+        return;
+    };
+    if let Some(t) = trains().get_mut(&way.id) {
+        t.way = (!way.is_none()).then(|| Arc::new(way));
+        t.way_new = true;
     }
 }
 
@@ -463,6 +550,10 @@ mod tests {
             spacing: Vec::new(),
             wheels: Vec::new(),
             clock: Clock::new(tick),
+            heard: None,
+            way: None,
+            way_new: false,
+            course: None,
         }
     }
 
@@ -479,7 +570,7 @@ mod tests {
             ..Pose::default()
         };
         ClientTrain {
-            bogeys: vec![Some((BogeySize::Small, Drawn::new(pose, 0.0)))],
+            bogeys: vec![Some((BogeySize::Small, Drawn::new(pose, 0.0, None)))],
             wheels: vec![[0.0; 2]],
             ..train(0)
         }
@@ -512,10 +603,13 @@ mod tests {
             yaw: 90.0,
             ..Pose::default()
         };
-        let bogey = |x| Some((BogeySize::Small, Drawn::new(pose(x), 0.0)));
+        let bogey = |x| Some((BogeySize::Small, Drawn::new(pose(x), 0.0, None)));
         let mut t = ClientTrain {
             stalled: vec![false, true],
-            cars_at: vec![None, Some((Drawn::new(pose(12.0), 0.0), LocalRange::WHOLE))],
+            cars_at: vec![
+                None,
+                Some((Drawn::new(pose(12.0), 0.0, None), LocalRange::WHOLE)),
+            ],
             bogeys: vec![bogey(0.0), bogey(14.0), bogey(10.0)],
             shapes: vec![(0, false), (1, true)],
             ..train(0)
@@ -590,6 +684,53 @@ mod tests {
         assert_eq!(trailing.wheel, -20.0);
     }
 
+    #[test]
+    fn of_the_motions_a_stall_held_up_only_the_newest_moves_a_train() {
+        let id = 0x00C0_FFEF;
+        let message = |tick: u32, blocks| {
+            let pose = Pose {
+                at: [f64::from(tick), 64.0, 0.0],
+                steps: along([1.0, 0.0, 0.0]),
+                ..Pose::default()
+            };
+            Motion {
+                id,
+                tick,
+                heading: [1, 0],
+                cars: vec![Some(CarPose {
+                    pose,
+                    range: LocalRange::WHOLE,
+                    stalled: false,
+                })],
+                bogeys: vec![None],
+                shapes: vec![(0, false)],
+                blocks,
+                spacing: Vec::new(),
+                scheduled: false,
+            }
+            .encode()
+        };
+        let tick = || {
+            let mut trains = trains();
+            let t = trains.get_mut(&id).unwrap();
+            t.settle();
+            t.clock.tick();
+            t.step();
+            t.cars_at[0].unwrap().0.at(1.0).at[0]
+        };
+        trains_from_server(&message(0, Some(vec![Vec::new()])));
+        for n in 1..=50 {
+            assert_eq!(tick(), f64::from(n));
+        }
+        (3..=48).for_each(|n| trains_from_server(&message(n, None)));
+        let after: Vec<f64> = (0..4).map(|_| tick()).collect();
+        trains().remove(&id);
+        assert!(
+            after.is_sorted() && after[0] > 50.0 && after[3] < 54.1,
+            "{after:?}"
+        );
+    }
+
     /// A server may name any number of trains; those known keep going, and so does the one ridden.
     #[test]
     fn trains_over_the_room_are_not_kept_and_known_ones_still_move() {
@@ -630,8 +771,9 @@ mod tests {
                     (t.len(), blocks)
                 };
                 let of = |id: u32| {
-                    let t = trains();
-                    let t = t.get(&id)?;
+                    let mut t = trains();
+                    let t = t.get_mut(&id)?;
+                    t.settle();
                     let at = t.cars_at[0].map(|c| c.0.at(1.0).at[0]);
                     Some((t.cars[0].len(), at))
                 };

@@ -610,6 +610,7 @@ mod tests {
             runtime: Runtime::new(),
             idle: 0,
             sent: Default::default(),
+            way: Default::default(),
             fresh: true,
             name: String::new(),
             icon: 0,

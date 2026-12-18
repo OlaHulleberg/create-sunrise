@@ -21,7 +21,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::network::Place;
-use create_engine::trains::{Crash, Event, Motion, SignalState};
+use create_engine::trains::{Crash, Event, Motion, SignalState, WAY_TICKS, Way};
 use std::cell::{Cell, RefCell};
 
 /// Create's channel for a train's motion (`create_engine::trains::Motion`).
@@ -30,6 +30,9 @@ pub const TRAIN_CHANNEL: &str = create_engine::trains::CHANNEL;
 /// The states a train's blocks name that are not Create's, before the train's blocks reach a
 /// client: each id, then its state as `/setblock` writes it.
 pub const STATES_CHANNEL: &str = "create:train_states";
+
+/// The track ahead of a train (`create_engine::trains::Way`), behind the motion it goes on from.
+pub const WAY_CHANNEL: &str = create_engine::trains::WAY_CHANNEL;
 
 /// States are numbered from 1 as they are first met on a train (`super::car_id`), so this is also the
 /// most a client keeps: vanilla has 35,723 states in all.
@@ -383,6 +386,7 @@ impl Subsystem for Trains {
         match channel {
             TRAIN_CHANNEL => super::client::trains_from_server(data),
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
+            WAY_CHANNEL => super::client::way_from_server(data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
             super::station_map::CHANNEL => super::station_map::from_server(data),
@@ -701,12 +705,14 @@ fn send_trains_to(
             if to_all {
                 t.sent(tick, &m);
             }
-            out.push((m, tracking, others));
+            // Who hears of every move is told of the way as it changes.
+            let way = (full || !to_all).then(|| t.way_told(&r.net, dim));
+            out.push((m, way, tracking, others));
         }
         out
     })
     .unwrap_or_default();
-    for (m, tracking, others) in motions {
+    for (m, way, tracking, others) in motions {
         if let Some(cars) = &m.blocks {
             let names = state_names(&*lv.host, cars);
             if !names.is_empty() {
@@ -719,6 +725,18 @@ fn send_trains_to(
         } else {
             send_where(lv, &tracking, &m);
         }
+        if let Some(way) = way {
+            net::send_to_players(lv.host, &tracking, WAY_CHANNEL, &way.encode());
+        }
+    }
+}
+
+/// Sends the trains' ways in the level to the players who track them.
+fn send_ways<'a>(lv: &mut ServerLevel<'_>, ways: impl Iterator<Item = &'a Way>) {
+    let players = lv.players();
+    for way in ways {
+        let (tracking, _) = super::tracking::split(lv.dim, way.id, &players);
+        net::send_to_players(lv.host, &tracking, WAY_CHANNEL, &way.encode());
     }
 }
 
@@ -854,6 +872,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
     let mut observed = Vec::new();
     let mut crashes = Vec::new();
     let mut signal_types = Vec::new();
+    let mut ways: Vec<(usize, Way)> = Vec::new();
     let (due, fresh, left, lights) = with_world(|w| {
         if w.ensure_railway() || !w.railway.trains.is_empty() {
             railway_data::mark_unsaved();
@@ -914,6 +933,10 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
             list.sort_unstable();
             list.dedup();
         }
+        if tick.is_multiple_of(WAY_TICKS) {
+            let r = &mut w.railway;
+            ways.extend(r.trains.iter_mut().filter_map(|t| t.way_due(&r.net)));
+        }
         (due, fresh, left, lights)
     })
     .unwrap_or_default();
@@ -928,7 +951,8 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         keep_last(&mut c.signal_types, signal_types, |p| *p);
         c.crashes.clone_from(&crashes);
     });
-    if fresh.is_empty() && due.is_empty() && left.is_empty() && crashes.is_empty() {
+    let quiet = fresh.is_empty() && due.is_empty() && left.is_empty() && crashes.is_empty();
+    if quiet && ways.is_empty() {
         return;
     }
     for dim in 0..levels {
@@ -944,6 +968,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
                 send_trains(&mut at, &ids, full);
             }
         }
+        send_ways(&mut at, ways.iter().filter(|w| w.0 == dim).map(|(_, w)| w));
         for &(_, id) in left.iter().filter(|l| l.0 == dim) {
             send_train_clear(&mut at, id);
         }
@@ -1534,6 +1559,43 @@ mod tests {
                         last = moved;
                     }
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn who_comes_to_a_train_with_no_way_is_told_it_has_none() {
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::super::tracking;
+        use super::WAY_CHANNEL;
+        use crate::glue::world::with_test_world;
+        use create_engine::network::Place;
+        use create_engine::track::TrackShape;
+        use create_engine::trains::{Train, TrainOnTrack, Way};
+        isolated_assembly(
+            "glue::trains::railway::tests::who_comes_to_a_train_with_no_way_is_told_it_has_none",
+            || {
+                let (mut s, mut world) = TestServer::with_create(&[], &[]);
+                let at = |x| Place {
+                    dim: 0,
+                    pos: [x, 64, 0],
+                };
+                (0..9).for_each(|x| world.railway.set_track(at(x), TrackShape::Xo));
+                world.ensure_railway();
+                let train = Train::on_bogeys(&world.railway.net, &[at(4)], [1.0, 0.0, 0.0]);
+                (world.railway.trains).push(TrainOnTrack::new(3, train.unwrap()));
+                s.join(1);
+                with_test_world(world, || {
+                    s.online = vec![1];
+                    s.server_tick(true, &[OVERWORLD]);
+                    s.sent.clear();
+                    tracking::came(&mut s, 1, (0, 3), 10);
+                });
+                let ways: Vec<_> = (s.sent.iter().filter(|m| m.1 == WAY_CHANNEL))
+                    .map(|m| Way::decode(&m.2).unwrap())
+                    .collect();
+                assert_eq!(ways.len(), 1);
+                assert!(ways[0].is_none() && ways[0].id == 3);
             },
         );
     }

@@ -1009,6 +1009,7 @@ pub fn trains_from_nbt(
                 runtime,
                 idle: 0,
                 sent: Default::default(),
+                way: Default::default(),
                 fresh: true,
                 name: match c.get(&"name".into()) {
                     Some(Tag::String(n)) => n.to_string_lossy(),
@@ -1528,6 +1529,7 @@ mod tests {
             runtime: Runtime::new(),
             idle: 0,
             sent: Default::default(),
+            way: Default::default(),
             fresh: true,
             name: String::new(),
             icon: 0,
