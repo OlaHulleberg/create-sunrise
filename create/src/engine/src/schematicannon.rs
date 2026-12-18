@@ -453,13 +453,13 @@ pub fn casing_of(nbt: Option<&crate::schematic::Nbt>) -> u8 {
 }
 
 impl Printer {
-    /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
-    /// keeps it (`Entry::safe_nbt`).
     /// What the block at `rel` costs (`getCurrentRequirement`).
     pub fn requirement<'a>(&'a self, rel: [i32; 3], entry: &'a Entry) -> &'a Requirement {
         self.required.get(&rel).unwrap_or(&entry.requirement)
     }
 
+    /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
+    /// keeps it (`Entry::safe_nbt`).
     pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
         entry
             .safe_nbt
