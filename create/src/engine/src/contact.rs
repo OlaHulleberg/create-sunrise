@@ -1289,6 +1289,18 @@ pub fn set_off(start: &Structure<'_>, ago: i64, ground: V, body: &mut Body) -> O
 /// a slope the collider has them jump as well.
 const FARTHEST_STEP: f64 = 0.3;
 
+/// What goes by less in a tick stands still: the rounding on a level track comes to about 1.0e-10.
+const STILL: f64 = 1.0e-5;
+
+/// Whether a client's player meets a structure after all the others around them, `held` being that it
+/// was the last to touch them a tick ago, and `step` how far it goes in this one. Where a slope levels
+/// out the end of the next carriage comes over the one going down and takes who stands there with it;
+/// met last, their own has the last word. Create meets them in no set order. One going up doesn't
+/// wait: there it lets more of them fall off.
+pub fn meets_last(held: bool, step: V) -> bool {
+    held && step[1] < -STILL
+}
+
 /// A client's tick of a structure on a body no collider of the host's holds: the body goes where
 /// its place on the structure went since the client's last tick, but for the structure's own motion
 /// in this one if that is small, a player is kept from clipping, and then [`ride`]. One on a sinking
@@ -1317,7 +1329,7 @@ pub fn carry(
     };
     // The collider calls it touched from farther off, and who jumps isn't taken along.
     let steps_away = stood.touching && x.hypot(z) > FARTHEST_STEP && was.carries(body.bounds);
-    let falls_along = steps_away && step[1] < 0.0;
+    let falls_along = steps_away && step[1] < -STILL;
     if falls_along {
         let up = was.fallen_into(body);
         body.shift(sweep(body.bounds, [0.0, up, 0.0]));
@@ -1337,7 +1349,7 @@ pub fn carry(
             ..*s
         };
         let by = skipped.contact_point_motion(body.position);
-        if by.iter().any(|v| v.abs() > 1.0e-5) {
+        if by.iter().any(|v| v.abs() > STILL) {
             body.shift(sweep(body.bounds, by));
         }
     }
@@ -1349,7 +1361,11 @@ pub fn carry(
         }
     }
     let mut ridden = ride_on(s, body, taken, sweep);
-    if let Some(r) = ridden.as_mut().filter(|r| falls_along && r.on_ground) {
+    // Who touches a block's side is on the ground as well, also as they jump.
+    if let Some(r) = ridden
+        .as_mut()
+        .filter(|r| falls_along && r.on_ground && r.velocity[1] <= 0.0)
+    {
         r.velocity[1] = step[1];
     }
     ridden.or_else(|| {
@@ -2855,6 +2871,82 @@ mod tests {
         }
     }
 
+    /// How high over the deck of a carriage going down a slope a player gets, who walks at what is
+    /// beside them from the start and jumps after five ticks.
+    fn jumps_going_down(
+        boxes: &[Aabb],
+        surface: &dyn Fn([i32; 3]) -> Option<Surface>,
+        start: V,
+    ) -> f64 {
+        let tilt = -22.0_f64.to_radians();
+        let (sin, cos) = (tilt / 2.0).sin_cos();
+        let pose = |t: u32| {
+            let gone = f64::from(t) * 0.6;
+            let at = [gone * tilt.cos(), gone * tilt.sin(), 0.0];
+            (at, [0.0, 0.0, sin, cos])
+        };
+        let at = |t: u32| Structure {
+            boxes,
+            at: pose(t + 1).0,
+            rotation: pose(t + 1).1,
+            before: pose(t),
+            shift: [0.0; 3],
+            surface,
+        };
+        let mut b = Walker::at(
+            Structure {
+                at: [0.0; 3],
+                ..at(0)
+            }
+            .point_at(start),
+        )
+        .body;
+        let (mut touching, mut highest) = (true, 0.0_f64);
+        for t in 0..12 {
+            b.velocity[2] = 0.12;
+            if t == 5 {
+                b.velocity[1] = f64::from(0.42_f32);
+            }
+            b.moved = b.velocity;
+            b.shift(b.moved);
+            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+            let s = at(t);
+            let mut on = Stood {
+                left: pose(t),
+                touching,
+                height: None,
+                taken: [0.0; 3],
+            };
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d);
+            touching = r.is_some_and(|r| r.surface);
+            if let Some(r) = r {
+                b.shift(sub(r.position, b.position));
+                b.velocity = r.velocity;
+            }
+            highest = highest.max(s.place_of(b.position)[1] - 0.5);
+        }
+        highest
+    }
+
+    /// Touching a block's side counts as standing.
+    #[test]
+    fn a_player_jumps_onto_a_block_of_a_carriage_going_down() {
+        let boxes = [WIDE[0], [-3.0, 0.5, 0.5, 3.0, 1.5, 1.5]];
+        let up = jumps_going_down(&boxes, &plain, [0.0, 0.62, 0.0]);
+        assert!(up > 1.0, "{up}");
+    }
+
+    #[test]
+    fn a_player_climbs_a_ladder_of_a_carriage_going_down() {
+        let boxes = [WIDE[0], [0.5, 0.5, 1.3125, 1.5, 3.5, 1.5]];
+        let rungs = |[x, y, z]: [i32; 3]| {
+            let on = x == 1 && (1..=3).contains(&y) && z == 1;
+            on.then(|| ladder([0, 1, 0])).flatten()
+        };
+        let up = jumps_going_down(&boxes, &rungs, [1.0, 0.62, 1.0]);
+        assert!(up > 0.8, "{up}");
+    }
+
     /// `contraptionMotion.y`, whatever another carriage did to them first.
     #[test]
     fn a_carriage_gives_a_player_its_own_speed_not_what_is_missing() {
@@ -2878,6 +2970,87 @@ mod tests {
         };
         let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
         assert!((r.velocity[1] + 0.1).abs() < 1.0e-9, "{:?}", r.velocity);
+    }
+
+    /// How far along the first of two carriages a player gets who stands at `x` on it, while the train
+    /// goes down a slope and onto the level. `waits` is whether a carriage comes after the other.
+    fn ends_up(x: f64, waits: fn(bool, V) -> bool) -> f64 {
+        let (slope, radius) = (30.0_f64.to_radians(), 10.0);
+        let track = |way: f64| {
+            let left = (slope - way / radius).clamp(0.0, slope);
+            let before = way.min(0.0);
+            let after = (way - radius * slope).max(0.0);
+            [
+                before * slope.cos() + radius * (slope.sin() - left.sin()) + after,
+                -before * slope.sin() - radius * (left.cos() - slope.cos()),
+                0.0,
+            ]
+        };
+        let pose = |t: u32, car: usize| {
+            let way = f64::from(t) * 0.7 - 30.0 + 9.0 * car as f64;
+            let [at, to] = [way, way + 5.0].map(track);
+            let (sin, cos) = ((to[1] - at[1]).atan2(to[0] - at[0]) / 2.0).sin_cos();
+            (at, [0.0, 0.0, sin, cos])
+        };
+        let carriage = |t: u32, car: usize| Structure {
+            boxes: &[[-1.5, 0.5, -1.5, 7.5, 1.5, 1.5]],
+            at: pose(t + 1, car).0,
+            rotation: pose(t + 1, car).1,
+            before: pose(t, car),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let start = Structure {
+            at: pose(0, 0).0,
+            rotation: pose(0, 0).1,
+            ..carriage(0, 0)
+        };
+        let mut b = Walker::at(start.point_at([x, 1.7, 0.0])).body;
+        let (mut touching, mut held) = ([true, false], Some(0));
+        for t in 0..80 {
+            b.velocity = [0.0, (b.velocity[1] - 0.08) * 0.98, 0.0];
+            b.moved = b.velocity;
+            b.shift(b.moved);
+            let (mut taken, was) = ([0.0; 3], held.take());
+            let mut order = [0, 1];
+            let step = sub(pose(t + 1, 0).0, pose(t, 0).0);
+            if waits(was == Some(0), step) {
+                order = [1, 0];
+            }
+            for car in order {
+                let mut on = Stood {
+                    left: pose(t, car),
+                    touching: touching[car],
+                    height: None,
+                    taken,
+                };
+                let from = b.position;
+                let r = carry(&carriage(t, car), &mut b, &mut on, &mut |_, d| d);
+                touching[car] = r.is_some_and(|r| r.surface);
+                if let Some(r) = r {
+                    b.shift(sub(r.position, b.position));
+                    b.velocity = r.velocity;
+                    taken = add(taken, sub(b.position, from));
+                }
+                if touching[car] {
+                    held = Some(car);
+                }
+            }
+        }
+        carriage(79, 0).place_of(b.position)[0]
+    }
+
+    /// Where the slope levels out, the next carriage's end comes over the end of the one they are on.
+    #[test]
+    fn a_player_at_the_end_ahead_stays_on_a_carriage_that_comes_off_a_slope() {
+        for x in [3.0, 6.0, 6.8, 7.0] {
+            let end = ends_up(x, meets_last);
+            assert!((end - x).abs() < 0.1, "{x}: {end}");
+        }
+        // In the order of the train it takes them along.
+        let end = ends_up(6.8, |_, _| false);
+        assert!(end > 7.5, "{end}");
+        assert!(!meets_last(true, [0.7, -1.0e-10, 0.0]) && !meets_last(true, [0.7, 0.3, 0.0]));
     }
 
     /// Where two carriages of a train meet, both touch who stands there.

@@ -576,6 +576,9 @@ thread_local! {
     /// The client's: where its player, or the vehicle they sit in, last stood on the ground, with
     /// its id and the tick.
     static GROUND: Cell<Option<(u32, [f64; 3], i64)>> = const { Cell::new(None) };
+    /// The client's: the carrier of the last structure to touch its player, or the vehicle they sit
+    /// in, in the last tick.
+    static HELD: Cell<Option<u32>> = const { Cell::new(None) };
     /// The client's: its player's vehicle near a structure, and the velocity it had after the last
     /// tick.
     static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
@@ -1247,7 +1250,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let near: Vec<(EntityRef, Source)> = ids
+    let mut near: Vec<(EntityRef, Source)> = ids
         .into_iter()
         .filter_map(|(id, source)| Some((host.entity(id)?, source)))
         .filter(|(c, _)| {
@@ -1268,6 +1271,15 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         GROUND.set(Some((own.id(), at, now)));
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
+    let held = HELD.take();
+    let last = near.iter().position(|(c, source)| {
+        let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
+        let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
+        step.is_some_and(|step| contact::meets_last(held == Some(c.id()), step))
+    });
+    if let Some(i) = last {
+        near[i..].rotate_left(1);
+    }
     let mut stood = STOOD.take();
     let mut seen = HashMap::new();
     let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
@@ -1400,6 +1412,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 (0..3).for_each(|i| taken[i] += r.position[i] - from[i]);
                 if r.surface {
                     touching.insert(e.id(), 0);
+                    if e == own {
+                        HELD.set(Some(carrier.id()));
+                    }
                 }
                 if mine && r.on_ground && translating {
                     height = Some(r.position[1] - at[1]);
@@ -1528,6 +1543,7 @@ pub fn client_reset() {
     KINDS.with_borrow_mut(|k| *k = None);
     STOOD.with_borrow_mut(HashMap::clear);
     GROUND.set(None);
+    HELD.set(None);
     LEFT.set(None);
     TRAIL.take();
     SEAT.set(None);
