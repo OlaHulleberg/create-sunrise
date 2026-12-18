@@ -182,7 +182,7 @@ pub fn click(
     let held = click.stack.map(|s| super::stacks::id(&*lv.host, s));
     if held
         .as_deref()
-        .is_some_and(|h| matches!(h, "create:wrench" | "create:mechanical_arm"))
+        .is_some_and(|h| h == "create:mechanical_arm" || crate::glue::items::is_wrench_id(h))
     {
         return false;
     }

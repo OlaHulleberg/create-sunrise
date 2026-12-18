@@ -120,6 +120,7 @@ pub mod schematic_java;
 pub mod schematic_upload;
 pub mod schematicannon;
 pub mod seat;
+pub mod seated_view;
 pub mod sequenced;
 pub mod sequencer;
 pub mod server_speed;

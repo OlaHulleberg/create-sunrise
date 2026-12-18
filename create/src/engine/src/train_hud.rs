@@ -14,8 +14,8 @@ pub const TEXTURE: &str = "create:gui/widgets";
 /// Catnip's placement indicator sheet (`PlacementClient.textured`): 16 frames of 16 x 16 down a
 /// 16 x 256 texture, one per 22.5 degrees.
 pub const ARROW_TEXTURE: &str = "create:gui/placement_indicator";
-/// Throttle steps (`TrainHUD.onScroll`: 1/18 a notch, from 1/18 to 1).
-pub const THROTTLE_STEPS: u8 = 18;
+/// A notch of the wheel, and the least it sets (`TrainHUD.onScroll`: from 1/18 to 1).
+pub const THROTTLE_NOTCH: f32 = 1.0 / 18.0;
 /// `TrainPromptPacket.handle`: ticks a prompt stays without another.
 pub const PROMPT_KEEP_ALIVE: u8 = 30;
 /// `CarriageContraptionEntity.hudPacketCooldown` and `TrainHUD.hudPacketCooldown`: ticks
@@ -44,6 +44,14 @@ pub struct Lerped {
 }
 
 impl Lerped {
+    /// `startWithValue(value)`.
+    pub fn resting(value: f32) -> Lerped {
+        Lerped {
+            previous: value,
+            value,
+        }
+    }
+
     /// `chase(target, speed, EXP)` then `tickChaser`, which lands on the target once within
     /// `Mth.equal` (1e-5).
     pub fn chase(&mut self, target: f32, speed: f32) {
@@ -103,8 +111,8 @@ impl Hud {
 
     /// `TrainHUD.tick` with the prompt's width in GUI pixels while it has one (None once its
     /// keep-alive ran out: the glue lets its text go). Returns the throttle to send the server
-    /// (`TrainHUDUpdatePacket.Serverbound`), in steps of 1/18, every 5 ticks until it agrees.
-    pub fn tick(&mut self, prompt_width: Option<f32>) -> Option<u8> {
+    /// (`TrainHUDUpdatePacket.Serverbound`), every 5 ticks until it agrees.
+    pub fn tick(&mut self, prompt_width: Option<f32>) -> Option<f32> {
         self.keep_alive = self.keep_alive.saturating_sub(1);
         let prompt = prompt_width.filter(|_| self.keep_alive > 0);
         self.prompt_size
@@ -121,7 +129,7 @@ impl Hud {
         }
         if self.cooldown == 0 {
             self.cooldown = PACKET_COOLDOWN;
-            return Some(steps(edited));
+            return Some(edited);
         }
         self.cooldown -= 1;
         None
@@ -135,21 +143,9 @@ impl Hud {
     /// `TrainHUD.onScroll`: a notch of the wheel moves the throttle by 1/18, between 1/18 and 1.
     pub fn scroll(&mut self, delta: f32) {
         let previous = self.edited.unwrap_or(self.throttle);
-        let notch = if delta > 0.0 { 1.0 } else { -1.0 } / 18.0;
-        self.edited = Some((previous + notch).clamp(1.0 / 18.0, 1.0));
+        let notch = THROTTLE_NOTCH.copysign(if delta > 0.0 { 1.0 } else { -1.0 });
+        self.edited = Some((previous + notch).clamp(THROTTLE_NOTCH, 1.0));
     }
-}
-
-/// A throttle in 1/18 steps (1 to 18).
-pub fn steps(throttle: f32) -> u8 {
-    (throttle * f32::from(THROTTLE_STEPS))
-        .round()
-        .clamp(1.0, f32::from(THROTTLE_STEPS)) as u8
-}
-
-/// The throttle of `steps` 1/18 steps.
-pub fn throttle(steps: u8) -> f64 {
-    f64::from(steps.clamp(1, THROTTLE_STEPS)) / f64::from(THROTTLE_STEPS)
 }
 
 /// What the HUD draws: texture parts at GUI rectangles (x, y, width, height), and the prompt's
@@ -278,20 +274,35 @@ mod tests {
         assert_eq!(h.edited, Some(1.0));
         h.scroll(-1.0);
         h.scroll(-1.0);
-        assert_eq!(h.edited.map(steps), Some(16));
+        let set = h.edited.unwrap();
+        assert!((set - 16.0 / 18.0).abs() < 1.0e-6, "{set}");
         // Sent after the cooldown (5 ticks), then every 5 more until the server says so.
-        let sent: Vec<Option<u8>> = (0..12).map(|_| h.tick(None)).collect();
+        let sent: Vec<Option<f32>> = (0..12).map(|_| h.tick(None)).collect();
         assert_eq!(sent.iter().flatten().count(), 2);
-        assert_eq!(sent[5], Some(16));
-        assert_eq!(sent[11], Some(16));
-        h.throttle = throttle(16) as f32;
+        assert_eq!(sent[5], Some(set));
+        assert_eq!(sent[11], Some(set));
+        h.throttle = set;
         assert_eq!(h.tick(None), None);
         assert_eq!(h.edited, None);
         // Never below 1/18.
         for _ in 0..40 {
             h.scroll(-1.0);
         }
-        assert_eq!(h.edited.map(steps), Some(1));
+        assert_eq!(h.edited, Some(THROTTLE_NOTCH));
+    }
+
+    #[test]
+    fn a_schedule_s_throttle_is_shown_and_scrolled_from_as_it_is() {
+        let mut h = Hud {
+            throttle: 0.2,
+            ..Hud::default()
+        };
+        for _ in 0..60 {
+            h.tick(None);
+        }
+        assert!((h.shown_throttle.get(1.0) - 0.2).abs() < 1.0e-6);
+        h.scroll(1.0);
+        assert!((h.edited.unwrap() - (0.2 + 1.0 / 18.0)).abs() < 1.0e-6);
     }
 
     #[test]

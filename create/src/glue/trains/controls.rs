@@ -15,7 +15,6 @@ use super::super::states;
 use super::super::subsystem::Subsystem;
 use super::super::world::with_world;
 use super::client;
-use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
@@ -177,7 +176,7 @@ fn interaction(host: &mut dyn ClientHost, event: &mut InteractionKeyMappingTrigg
     let wrench = player
         .selected_slot(&*host)
         .and_then(|slot| player.inventory(&*host)?.into_iter().nth(slot))
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+        .is_some_and(|s| crate::glue::items::is_wrench_stack(&*host, Some(&s)));
     let click = ToServer::Click { target: at, wrench };
     net::send_to_server(host, tc::CHANNEL, &click.encode());
     event.cancelled = true;
@@ -216,7 +215,7 @@ fn net_from_server(host: &mut dyn ClientHost, data: &[u8]) {
         Some(ToClient::Hud { speed, throttle }) => {
             HUD.with_borrow_mut(|h| {
                 h.speed = speed;
-                h.throttle = th::throttle(throttle) as f32;
+                h.throttle = throttle;
             });
             Vec::new()
         }
@@ -292,8 +291,8 @@ fn client_tick(host: &mut dyn ClientHost) {
         }
         send
     });
-    if let (Some(steps), Some(target)) = (throttle, DRIVER.with_borrow(|d| d.controls)) {
-        packets.push(ToServer::Throttle { target, steps });
+    if let (Some(throttle), Some(target)) = (throttle, DRIVER.with_borrow(|d| d.controls)) {
+        packets.push(ToServer::Throttle { target, throttle });
     }
     let controls = DRIVER.with_borrow(|d| d.controls);
     if let Some(target) = controls {
@@ -435,11 +434,11 @@ fn net_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
         }
         ToServer::Input { target, stop, .. } if stop => stop_controlling(host, target),
         // `TrainHUDUpdatePacket.Serverbound.handle`: the train's throttle.
-        ToServer::Throttle { target, steps } => {
+        ToServer::Throttle { target, throttle } => {
             with_world(|w| {
                 let r = &mut w.railway;
                 if let Some(t) = r.trains.iter_mut().find(|t| t.id == target.train) {
-                    t.train.throttle = th::throttle(steps);
+                    t.train.throttle = f64::from(throttle);
                 }
             });
         }
@@ -676,7 +675,7 @@ pub fn after_trains(lv: &mut ServerLevel<'_>) {
             let t = w.railway.trains.iter().find(|t| t.id == train)?;
             let top = create_engine::trains::TOP_SPEED * create_engine::trains::MANUAL_SPEED;
             let speed = (t.train.speed.abs() / top) as f32;
-            Some((speed, th::steps(t.train.throttle as f32)))
+            Some((speed, t.train.throttle as f32))
         })
         .flatten() else {
             continue;
@@ -832,7 +831,7 @@ mod tests {
         local: [0, 1, 0],
     };
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, PartialEq)]
     enum Effect {
         Packet(ToServer),
         Mapping(String, bool),

@@ -115,6 +115,7 @@ pub(crate) use controls::drivers;
 pub use railway::Trains;
 pub use riding::seats_of;
 pub(crate) use structure::turned_state;
+pub(crate) use structure_renderer::cart_facing;
 pub(crate) use tracks::{player_logged_out, signal_state_of};
 
 use super::states;
@@ -180,6 +181,16 @@ pub(crate) fn observed_train_name(
         })
     })
     .flatten()
+}
+
+/// How carriage `car` of train `train` stands on a client at `partial` into the frames after its
+/// last tick.
+pub(crate) fn carriage_frame(
+    train: u32,
+    car: usize,
+    partial: f32,
+) -> Option<create_engine::train_controls::Frame> {
+    Some(client::carriage_now(train, car, partial)?.frame)
 }
 
 /// The block states carriages and cart contraptions carry, as the engine numbers them: Create's

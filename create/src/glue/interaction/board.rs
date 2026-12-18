@@ -2,7 +2,7 @@
 //! board it opens (`ValueSettingsScreen`), the mouse wheel over a board, and the
 //! values the server told.
 
-use super::super::items::{self, Item};
+use super::super::items;
 use super::super::kept::Kept;
 use super::super::kinetics;
 use super::super::net;
@@ -168,10 +168,8 @@ fn filter_board_hit(
     use crate::glue::logistics::amount;
     let player = host.local_player()?;
     let bypass = items::held(host, player, Hand::Main).is_some_and(|s| {
-        matches!(
-            s.item().name(host).as_str(),
-            "create:wrench" | "create:mechanical_arm"
-        )
+        let name = s.item().name(host);
+        name == "create:mechanical_arm" || items::is_wrench_id(&name)
     });
     if bypass {
         return None;
@@ -467,7 +465,7 @@ fn mapping_down(host: &dyn ClientHost, name: &str) -> bool {
 
 /// Whether the client's player holds the wrench in the main hand.
 pub(super) fn holds_wrench(host: &dyn ClientHost, player: PlayerRef) -> bool {
-    items::is(items::held(host, player, Hand::Main).as_ref(), Item::Wrench)
+    items::is_wrench_stack(host, items::held(host, player, Hand::Main).as_ref())
 }
 
 /// `ValueSettingsClient.tick` and the board's release (`ValueSettingsScreen.saveAndClose`): a

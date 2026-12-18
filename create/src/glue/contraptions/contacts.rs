@@ -470,22 +470,23 @@ pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
     }
 }
 
-/// Whether `stand`, as this client has it, is a seat on a train's carriage.
-pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
-    let Some((_, _, carriers, _, seats)) = keys() else {
-        return false;
-    };
+/// The carrier of the structure whose seat `stand` is, as this client has it, and what draws it.
+pub fn seat_of(host: &mut dyn ClientHost, stand: u32) -> Option<(u32, Source)> {
+    let (_, _, carriers, _, seats) = keys()?;
     let carriers = carriers
         .get_existing(&mut *host, Holder::Level, |v| v.map(|c| c.0.clone()))
         .ok()
         .flatten()
         .unwrap_or_default();
-    (carriers.iter())
-        .filter(|(_, source)| matches!(source, Source::Carriage(..)))
-        .any(|(id, _)| {
-            let on = |v: Option<&Seats>| v.is_some_and(|v| v.0.iter().any(|s| s.stand == stand));
-            seats.get_existing(&mut *host, Holder::Entity(*id), on) == Ok(true)
-        })
+    carriers.into_iter().find(|(id, _)| {
+        let on = |v: Option<&Seats>| v.is_some_and(|v| v.0.iter().any(|s| s.stand == stand));
+        seats.get_existing(&mut *host, Holder::Entity(*id), on) == Ok(true)
+    })
+}
+
+/// Whether `stand`, as this client has it, is a seat on a train's carriage.
+pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
+    matches!(seat_of(host, stand), Some((_, Source::Carriage(..))))
 }
 
 /// Tells clients which `seats` of `carrier`'s structure are in use.
@@ -576,6 +577,9 @@ thread_local! {
     /// The client's: where its player, or the vehicle they sit in, last stood on the ground, with
     /// its id and the tick.
     static GROUND: Cell<Option<(u32, [f64; 3], i64)>> = const { Cell::new(None) };
+    /// The client's: the carrier of the last structure to touch its player, or the vehicle they sit
+    /// in, in the last tick.
+    static HELD: Cell<Option<u32>> = const { Cell::new(None) };
     /// The client's: its player's vehicle near a structure, and the velocity it had after the last
     /// tick.
     static LEFT: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
@@ -1247,7 +1251,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let near: Vec<(EntityRef, Source)> = ids
+    let mut near: Vec<(EntityRef, Source)> = ids
         .into_iter()
         .filter_map(|(id, source)| Some((host.entity(id)?, source)))
         .filter(|(c, _)| {
@@ -1268,6 +1272,15 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         GROUND.set(Some((own.id(), at, now)));
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
+    let held = HELD.take();
+    let last = near.iter().position(|(c, source)| {
+        let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
+        let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
+        step.is_some_and(|step| contact::meets_last(held == Some(c.id()), step))
+    });
+    if let Some(i) = last {
+        near[i..].rotate_left(1);
+    }
     let mut stood = STOOD.take();
     let mut seen = HashMap::new();
     let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
@@ -1400,6 +1413,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                 (0..3).for_each(|i| taken[i] += r.position[i] - from[i]);
                 if r.surface {
                     touching.insert(e.id(), 0);
+                    if e == own {
+                        HELD.set(Some(carrier.id()));
+                    }
                 }
                 if mine && r.on_ground && translating {
                     height = Some(r.position[1] - at[1]);
@@ -1528,6 +1544,7 @@ pub fn client_reset() {
     KINDS.with_borrow_mut(|k| *k = None);
     STOOD.with_borrow_mut(HashMap::clear);
     GROUND.set(None);
+    HELD.set(None);
     LEFT.set(None);
     TRAIL.take();
     SEAT.set(None);

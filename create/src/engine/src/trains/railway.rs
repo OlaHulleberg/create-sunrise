@@ -393,7 +393,7 @@ impl Railway {
                 .tick(&schedule, t.train.nav.is_some(), inputs, &probes);
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
-                t.train.throttle = f64::from(p.clamp(5, 100)) / 100.0;
+                t.train.throttle = f64::from(p.clamp(5, 100) as f32 / 100.0);
             }
             if let Order::Navigate(filter) = &order {
                 let targets = self.matching(filter);

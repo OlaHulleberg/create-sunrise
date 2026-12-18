@@ -106,6 +106,300 @@ behaviour. Left: a queued break isn't saved, so if the server stops between a br
 rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. As on main, a
 structure that takes an extended pulley still leaves its rope standing: `Contraption.movePulley` isn't ported.
 
+## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
+
+Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.
+Sitting on a carriage, a turning bearing or a cart's structure, the player's own look turns with it; a carriage also tips it on
+slopes: up and down looking along the train, the other way round looking back, not at all looking aside. Only a seat on a carriage
+moves the third-person camera, to 3 times as far. Who stands at the controls gets neither, as in Create. `rotateWhenSeated` and
+`mountedZoomMultiplier` are constants at Create's defaults, like the mod's other client settings.
+
+Played in single player and on a dedicated server with a joined client, main's build and this one, with the look, the structure's
+turn and the camera's distance logged each frame (logs not in the change) and the pictures opened:
+
+| Seated | Main | Now |
+|---|---|---|
+| First person, a 90° bend and a 32° slope | The look stays, so it ends 90° off the train | Off the train by 0.0° from start to end; tips 32° |
+| From behind, the bend the other way | The same; the camera 4 blocks off | Turns along; 12 blocks off |
+| From the front | The same; 4 blocks | Turns along; 12 blocks |
+| Looking 90° aside | Stays | Turns along, does not tip |
+| Moving the mouse on the way | Turns by the mouse | By the mouse and the bend; 20 moves at a standstill turn 45°, as on main |
+| Portal and back (both straight) | 4 blocks | The look stays through it; the camera comes in by up to 1.4 blocks while the player changes seats |
+| A bearing at 16 rpm | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| A cart's structure on a ring of rails with a hump | Stays | Within 0.0001° of its turn each frame; 4 blocks |
+| Standing up and sitting down again | 4 blocks | Back to 4 and out to 12; the look does not jump |
+| Leaving and joining again | 4 blocks | Single player: still seated, the look stays and the camera moves out again. Server: stood up, as on main; sits down again |
+| Driving, standing | 4 blocks | 4 blocks |
+
+The command, typed on the server and run in single player: 5 gives 20 blocks, `reset` 4, 0.5 is refused with vanilla's message, and 1000
+stops at 1024, the farthest the API takes. `/create debuginfo` still reaches the server.
+
+Two faults found on the way, both fixed here:
+- Out of first person a click on a structure was aimed from the camera, not the eyes, so nobody could sit down on a train in
+  either third-person view. On main both failed; now both work.
+- A cart's turn came from the server between two frames of one tick, so on a bend the turn the view followed went 18° on
+  and 6° back, over and over; the drawing read the same one. A client tick now takes it up once, for both: no frame went back.
+
+Different from Create:
+- Create turns the player by a bearing's or cart's whole turn each tick and lets the game ease it. The API's `set_local_rotation`
+  moves the last tick's look too, so the turn is taken between the ticks.
+- `/create u` and `/c`, Create's short forms, are not there, as for the mod's other commands.
+
+As in Create, the look jumps by the turn when a structure on two coupled carts goes onto a slope (`getRotationState` has its turn in
+`secondYRotation` there). Only the unit test covers that; it was not played. Also not played: a bend or slope in a portal, clocks and
+other contraptions that hold no turn about up, and the cart's turn on a server with a poor connection. The bearing is drawn by the
+level's clock, which the server set back by half a tick every 60 ticks in single player; the view goes back 2.4° with it.
+
+Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,231 and 1,874), `create-data`'s tests and
+`create-fuzz`'s Rust checks all pass. Each rule was broken once in turn (12), and a test failed each time. The train rides were played before
+the cart's fix, which does not touch them. Main was played on the server only on the bends, through the portal, on the bearing and the
+cart and leaving and joining; the click in all three views was compared in single player.
+
+## Addon API: addon wrench items (branch `feat/api-wrench`), in game on Dev `814d486`
+
+`create::api::wrench` registers another mod's item as Create's wrench (`WrenchItem`). `register_wrench`
+attaches Create's wrench `ItemPart` on both sides and records the id; `is_wrench(item)` and
+`is_wrench_stack(host, stack)` answer for `create:wrench` and registered addon ids. Malformed ids and
+`create:`/`minecraft:` ids are refused; registering the same id twice in one registration pass is a no-op.
+The glue's held-wrench checks now ask that predicate, including the engine's `block_use`, `board`
+and `item_use_overrides` checks (the glue maps an addon wrench to Create's wrench at those calls), so
+addon wrenches turn Create pump/wrenchable blocks, dismantle and pick up blocks, turn controllers and
+rails, split/case belts, and are recognized by copycats, pipes, brackets, girders, funnels, tunnels,
+hatches, links, value boxes, deployers, crafter edges, stations, packages, contraptions, seats and trains.
+The two chain-conveyor checks (`packages/frog_target.rs` and `packages/riding.rs`) still check Create's
+`c:tools/wrench` item tag, as Java does, so a registered wrench must also be in that tag to ride a chain
+or take one off. Unlike Java, where `AllItems.WRENCH.isIn` leaves an addon `WrenchItem` subclass as
+an ordinary item in filter slots, deployers and station screens, a registered wrench here passes them
+like Create's own; that broader behavior is deliberate. The rotation menu is not in this port yet (#893), including for `create:wrench`;
+`WrenchEventHandler`'s `c:tools/wrench` fallback is also not ported, so a tag-only item without
+`register_wrench` does not yet act as a wrench on blocks (a gap on `main` too). Both are documented in
+`docs/addon-wrench.md`, and `docs/addon-api.md` links the new page.
+
+Checks on this worktree off `origin/main` `459ad3ae` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1233 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `test --locked` | Pass; 1874 + 1 passed |
+| `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `test --locked` | Pass; 76 passed |
+
+Single player, world `WrenchSP` opened in creative then switched to survival for the pickup case, on
+native image `native-814d486-b0848a18d1ae` built with this worktree's `create/` and a temporary
+`wrenchprobe` mod (not committed) declaring `wrenchprobe:brass_wrench` and registering it with
+`register_wrench`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) again=Ok(()) invalid=Err(InvalidId { id:
+  "bad" }) reserved=Err(ReservedNamespace { item: "create:wrench" }) minecraft=Err(ReservedNamespace {
+  item: "minecraft:stick" }) is_wrench=true create=true`.
+- **Turning:** in a stone test rig at y=120, holding `wrenchprobe:brass_wrench` and right-clicking
+  `create:mechanical_pump[facing=north,waterlogged=false]` on its west face changed it to
+  `create:mechanical_pump[facing=south,waterlogged=false]`; with `minecraft:stick` held the same click left
+  it `facing=north`.
+- **Dismantling:** in survival, sneak-right-clicking `create:shaft[axis=x,waterlogged=false]` with the addon
+  wrench changed the block to `minecraft:air` and added `create:shaft` x1 to the inventory.
+- **Held-wrench check outside the item hook:** clicking a placed `create:track_station` with the addon wrench
+  left `screen: "playing"` (the click passed to the wrench); with an empty hand the same click opened the
+  station screen (`screen: "mod"`), and `close` returned to `playing`.
+
+Review pass on this head (the reviewer's run, in survival, single player and a dedicated server with a
+joined client): a registered wrench played next to Create's own behaved the same on blocks, belts, pipes,
+filters, value boxes, links, gauges, packagers, deployers, crafters, minecarts, train relocation and moving
+structures; nothing was lost or doubled, and client and server always agreed. Not separately exercised in
+game: the radial rotation menu (absent here, #893), the tag-only-without-registration case (known gap on
+`main`), and `./run.sh fuzz check`. `./run.sh fuzz check` against a running server was not run; only the
+Rust checks above ran.
+
+## Riders at a carriage's end stay on it down a slope (branch `fix/carriage-riders`, #1081), in game on Dev `814d486`
+
+Cause, from logged rides replayed through the engine: the client carries a rider down with their carriage but left them almost no fall
+speed. Create gives them the carriage's (`entityMotion.y = contraptionMotion.y` in `ContraptionCollider`), so there they fall with it.
+At the top of a slope the end of the carriage behind, still level, moves the rider along the train first. Without that fall they
+were then too high over their own, sloping deck to be found on it, and were stepped up onto the other carriage and thrown.
+Also, the speed a carriage gave them lacked what another had moved them in the same tick, which could send them up. Both
+follow Create now. Moving a rider only by what another carriage left to do (#1050) stays, and is the port's own.
+
+Two more rules since the review:
+- The carriage's fall never replaces a rise, so a rider beside a block can jump, as in Create, where only a push against the motion does.
+- Going down, the carriage that touched the rider last is met after the others. Where the slope levels out, the next one's end otherwise
+  takes over who stands at the rear end. Create visits contraptions in no set order (a `HashMap`), so this is the port's own choice.
+
+Survival, 20 health, no effects; four carriages, the whole track with its slopes and its bends on the flat, this build and main
+at the same time. "Server" is a dedicated one with a joined client. Blocks along the train from start to end of a ride spent standing
+(+ is to the carriage's rear end, 0 is under 0.06), one number a ride. Other games ran on the machine, so some rides had a stuttering client.
+
+| Going down, standing at | Main: single player | Server | Now: single player | Server |
+|---|---|---|---|---|
+| Carriage 2, -1.2 | -2.8, -2.8 | -2.8, -3.0 | +2.5, +2.6 | +2.8, +2.5 |
+| Carriage 2, -1 | -2.6, -2.6 | -2.9, -2.6 | +2.1, -1.3 | +2.3, +2.5 |
+| Carriage 2, -0.6 | -6.8, -2.5 | -2.5, -2.5 | +1.7, +2.1 | +1.9, +1.9 |
+| Carriage 2, -0.4 | -6.5, -2.7 | -4.2, -3.3 | +1.8, +1.6 | +1.6, -2.9 |
+| Carriage 2, 0.3 | -6.2, -0.8 | -0.8, -3.3 | +0.9, +1.0 | +1.0, +0.9 |
+| Carriage 2, 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 6.3 | -0.9, -1.0 | -1.6, -1.6 | 0, 0 | 0, 0 |
+| Carriage 2, 6.4 | -1.6, -1.6 | -2.1, -14.7 | 0, 0 | 0, -2.6 |
+| Carriage 3, -1 | -3.3, -3.5 | -2.2, -3.0 | +1.7, +0.8 | +1.3, +1.3 |
+| Carriage 3, 0.3 | 0, 0 | 0, -5.5 | -0.3, -0.5 | 0, -0.5 |
+| Carriage 3, 6.1 | -1.6, -2.1 | -0.6, -3.2 | 0, 0 | 0, 0 |
+| Carriage 3, 6.4 | -1.2, -1.2 | -1.1, -1.1 | 0, 0 | 0, 0 |
+| Carriage 3, 6.5 | -1.9, -1.9 | -1.9, -1.1 | 0, 0 | +3.9, +3.6 |
+| Carriage 3, 6.6 | -2.2, -2.2 | -2.2, -2.2 | +3.9, +3.8 | +2.9, +2.7 |
+| Carriage 3, 6.8 | -1.2, -1.1 | -1.9, -1.4 | +3.6, +3.4 | +3.8, +3.4 |
+| Carriage 3, 7 | -1.5, -1.8 | -1.8, -2.1 | +2.3, +3.5 | +3.0, +3.2 |
+| Carriage 3, 7.2 | -1.6, -1.6 | -2.3, -2.5 | +3.0, +3.3 | +3.0, +2.1 |
+
+Of those 68 rides a build, 61 ended over half a block back on main and 3 now; 29 were in the air for over 0.1 s on main and none now.
+Nobody fell off or was hurt.
+
+| Going up, standing at | Main: single player | Server | Now: single player | Server |
+|---|---|---|---|---|
+| Carriage 2, -1 (10 rides each) | +2.3 to +2.4 | +2.1 to +2.8 | +2.3 to +2.4 | +1.9 to +2.4; +15.2 |
+| Carriage 2, -0.6 (10 rides each) | -2.1 to +2.0; +10.9, +5.8 | -2.5 to +2.1; +5.8 | -3.1 to +0.7 | -3.0 to +0.2; +9.1, +3.7 |
+| Carriage 2, 0.3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 2, 6.3 | 0, 0 | 0, 0 | -0.7, -0.6 | -0.7, -0.7 |
+| Carriage 3, -1 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 3, 0.3 | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| Carriage 3, 6.5 | -0.3, -0.3 | -0.3, off | -0.8, -0.8 | -0.8, off |
+
+- **The long drifts going up** are main's as well. At carriage 2's very edge the carriage behind tosses the rider, and where they come down
+  depends on the tick. With logging, two rides at -0.6 on a server, one by main's rules and one by the first version of this branch,
+  went the same way to 0.01 for 14 ticks, to +5.8. Main's farthest, with logging, was +20.6 in three tosses, the second as the client's
+  clock jumped; this branch's is +15.2. At -0.6 the rider now mostly stays on the end of the carriage behind (-3), where main often tossed
+  them forward.
+- **"Off"**: one ride at carriage 3's rear end, on both builds at the same moment, with the machine overloaded.
+- **Jumping** at a block on the slope, with logging, 6 rides each: by the first version of this branch nobody got off the deck; now and on
+  main all did. Some then walked off the side, as the script held forward too long: 2 of those 6 now and none on main, and without
+  logging 2 of 4 on each.
+- **A ladder** in the middle of a carriage going down, 3 rides in single player and 3 on a server: now all climb it and stay on, one with 3
+  damage. On main all six fell off: their carriage loses them for a tick in front of it, so they fall behind and walk past. With logging the
+  first version climbed it as well, so only the unit test shows the ladder jump it lost.
+- **Walking to and fro** the whole way, always in the world's x, so over the side in some bends: going up 23 of 52 walkers were lost now and
+  11 on main, going down 18 and 13. Nearly all stepped over the side on level track, where the rules are the same for who stands on one
+  carriage only. With the same keys at the same ticks in the replay, from the middle of carriage 2, it is 499 and 492 of 816 going up and 295
+  each going down. So there it is when the keys came, but see "Left".
+- A few steps on the slope, a **jump** on it, stepping off and on at a station, 0.6 to 1.4 s after it sets off and as it arrives: as on main.
+  Who jumps at full speed is left behind on both.
+- **Two players** on a server, 7 rides a build: nobody fell off now; on main one fell off and died going up. One player lost 2 health on each build.
+- **Server warnings**: "moved too quickly" once on each build, "moved wrongly" once now. Nobody was kicked.
+- **Rope pulley** (32 and 128 rpm), **elevator** and **piston** (32 rpm) going down, standing, walking and jumping, in single player and
+  on a server, with items, and pigs on the first two: as on main, also the 3 damage for jumping on the fast pulley.
+
+The review of the first version played it down at carriage 2 (0.3, -1.2, -1.0, -0.6, -0.4, 3, 6.3 and 6.4) and carriage 3 (0.3, -1.0, 6.1 to
+7.2), walks and jumps, the station with two clients, and the lifts in single player only. It found the lost jump, carriage 2's rear end moving
+(+2.0 to +3.4, left out of the table here) and drifts of +6.7 and +15.7 going up, where this file said at most 2.4.
+
+Replay through the engine, starts 0.05 apart:
+
+| | Main | First version | Now |
+|---|---|---|---|
+| 120 rides down at the rear ends: stay where they stood | 37 | 47 | 79 |
+| In the air over 2 ticks | 75 | 13 | 11 |
+| Lost from the train | 0 | 2 | 0 |
+| 152 rides down at the front ends and edges: lost | 1 | 2 | 2 |
+| 960 rides down at the rear ends (starts 0.00625 apart): lost | 0 | 17 | 1 |
+| 1216 rides down at the front ends and edges, the same: lost | 24 | 20 | 20 |
+
+Left:
+- **Riders can still be lost** when the client's clock jumps several ticks at once. Going down at the ends, with clocks recorded at 20, 25 and
+  40 fps and with hitches, 433 of 73,656 replayed rides were lost, 371 on main; main also threw 69% of them into the air, this 11%. Going up
+  at carriage 2's rear end it was 83 of 16,632, none on main. In 128 such rides a build in game nobody was lost. (An earlier replay, with a
+  clock that stands still for 2 to 9 ticks, lost 110 of 7040, main 21; no logged ride had such a clock.)
+- **Who walks near carriage 2's rear end going up** is lost more often: 616 of 816 replayed walks, 569 on main. The new rule for what another
+  carriage already moved does it. Keeping main's rule except while sinking saves about half of the difference over all walks, but loses
+  more who stand at the ends going down (470 of 4650, now 441, main 444), so it was left out.
+- At a crest the next carriage's end still pushes who stands at the very end one to three blocks along, as `collideEntities` pushes by its
+  source. Create itself was not run.
+- Who stands past 6.5 at carriage 3's rear end, over its last block, still comes onto the next carriage's end, without a jump.
+- Going up at the rear ends a rider moves up to 1.0 along (0.3 on main), and at 6.4 to 6.5 on carriage 2 also 0.9 to 1.8 to the side (0.35 at
+  most on main). In 10 rides up from up to 1.2 off the middle nobody was pushed off.
+- The server, and so other players, see a rider going down about 0.35 blocks low in the deck (mostly 0.02 on main), at worst 0.9
+  (0.7 on main).
+- Not played: two players pushing each other, a vehicle the player sits in, gantries and bearings, Create itself.
+
+The second review played it with 100 ms of delay each way on a server, 4 rides at each of 6 spots, down and up, and main beside it: nobody fell
+off; going down 13 of 24 ended over half a block back on main, none now. Jumping onto a block worked in 6 of 6 rides on both, and 5 of 5
+stayed on a ladder going down, where on main all 5 fell off and died. At the very side of carriage 2's rear end (1.2) 1 of 2 fell off and
+died going down, on main 2 of 2.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `fmt --check`, `clippy --all-targets --locked -- -D warnings`, SDK check | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1229 tests |
+| `create/` | `cargo +1.99.1 test --locked -p create-engine` | Pass, 1857 tests (5 new; the jump, the ladder and the rear end fail without their rule) |
+| `tools/create-data`, `tools/create-fuzz/rust` | `cargo +1.99.1 test` | Pass |
+
+## Blocks that cost the cannon other items than their own (branch `fix/print-belt-funnels`, #1169), in game on Dev `814d486`
+
+Cause. Of the blocks whose `getRequiredItems` asks for other items than the block's own, the cannon knew only the bogeys
+and belts. A block without an item of its own (belt funnels, glass and encased pipes, coloured nixie tubes, girders with
+a shaft, lecterns with a controller) was skipped without a word. One with an item was charged that item. Now each asks
+for what Create's asks for, read from the state that gets placed.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1230 tests |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1853 tests |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The three tests for it fail with only the bogeys known, as on main.
+
+Played on main (`0c5a08fd`) and the fix, in single player and on a dedicated server with a joined client, with the same
+result in both modes. A cannon printed files in Create's layout from barrels, in survival, with no creative crate. The 16
+belt funnels are brass in four shapes (retracted, extended, pushing, pulling) with no filter, a plain item and a filter
+item, and andesite in the same four shapes.
+
+| Check | Main | Fix |
+|---|---|---|
+| 16 funnels, their belts already standing | none printed, nothing charged | all as in the file, for 16 funnels and 4 filter items |
+| The same with belts and barrels in the same file | belts and barrels only | all, also after a reload |
+| Each broken | - | gives its funnel, and its filter item if it had one |
+| At work on moving belts with coal and stone | - | all 16 move items the way their shape does; filters let only coal through |
+| A funnel at the foot of a rising belt, in the same file | no funnel | stands on the belt; Create prints belt funnels last |
+| A funnel printed with nothing under it, the belt printed there afterwards, or a depot set there | - | ends up on the belt or depot, with its filter |
+| The same with another block changed beside it | - | becomes the plain funnel with its filter, as `BeltFunnelBlock.updateShape` |
+| All 16 with their belts, turned by 90 degrees and mirrored | - | all there, turned with the file, for the same items |
+| No funnel, or no filter item, in the barrels | finishes without it | waits for it and prints once it is there; left out with "skip missing" |
+| Cart assembler, three rail types | costs the assembler, and gives a free rail when broken | costs both |
+| Encased shafts and cogwheels, elevator contact | waits for the encased block or contact itself | costs the shaft, cogwheel or redstone contact |
+| Glass and encased pipe, red nixie tube, girder with shaft, lectern with controller | skipped | printed for what Create asks |
+| Blaze burner without a blaze | costs a burner with one | costs an empty one |
+| Each of those broken | - | gives what it cost |
+
+Screenshots of the funnels were looked at in both modes. The cannon was started with `/create_debug`, and the blocks were
+broken with `setblock ... destroy`. The belts' motors and items came from commands.
+
+Not played: the other dyes, the detector and activator rail, the large bogey, belt funnels of
+other mods, and breaking by hand.
+
+## A schedule's throttle (branch `fix/schedule-throttle`, #1168), in game on Dev `814d486`
+
+A schedule's Throttle set the train's throttle, but the train driving itself never read it. Now it does as in
+`Navigation.tick`: after the last ten blocks' approach, which stays on the full top speed, and before the curves' speed.
+The train HUD is also sent the throttle itself, as in `TrainHUDUpdatePacket`, and no longer the nearest 1/18.
+
+Played in single player and on a dedicated server with a joined client, main beside this branch: one schedule over 130
+blocks of straight track, a quarter curve and 56 straight blocks, the world saved and reloaded in the 20% leg. Single
+player and server agreed within a tick's change of speed (blocks a tick, the highest of 200 to 670 readings a leg).
+
+| Case | Main | This branch |
+|---|---|---|
+| 20% leg, straight and curve | 1.12 and 0.75 | 0.28 and 0.28, also right after the reload |
+| 50% leg, back the other way | 1.13 and 0.75 | 0.70 and 0.70 |
+| 100% leg | 1.12 and 0.75 | 1.12 and 0.75 |
+| Where it stops | At the station every time | The same, within 0.02 blocks |
+| By hand at full throttle | 1.05 | 1.05 |
+| By hand after a 20% leg | 0.21, the HUD at 22% | 0.21, the HUD at 20% |
+| Then one notch of the wheel up | 0.292 | 0.268 (20% and 1/18) |
+
+On main's server most of the 20% leg passed while the client was joining again, so its speeds there are from single player.
+The curve was told by the distance left, so its 0.75 is likely the train still braking toward the limit of 0.70. Engine tests cover 20%, 50%, 80% and 100%,
+the curve and the last ten blocks. Not played: several carriages, signals, a slope, and space held to approach a station
+by hand or a schedule run after the wheel set the throttle, which both follow it now too, as in Java.
+
 ## Every printed filter, and three gauge differences (branch `fix/printed-filters`, #1156), in game on Dev `814d486`
 
 Causes. The cannon only kept the block entity data of blocks on a short list, and most filtered blocks were not on it. A
