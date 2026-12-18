@@ -12,11 +12,14 @@ use super::belt::{belt_color, belt_segment, eject_item, segment_at};
 use super::items;
 use crate::glue::items::{Slot, debit};
 use crate::glue::owned::OwnedInventory as _;
-use crate::platform::{HostBlockStates, PlayerRef, SoundSource, StateConstraint};
+use crate::platform::{
+    ClientHost, Host, HostBlockStates, ItemStack, LevelRef, PlayerRef, SoundSource, StateConstraint,
+};
 use create_engine::Block;
 use create_engine::belt::{Inventory, Item, Part, Segment};
-use create_engine::belt_connector::MAX_LENGTH;
-use create_engine::kinetics::{Axis, Dir};
+use create_engine::belt_slicer::{self, Clicked, Connector, Past, Wrench};
+use create_engine::block_use::Answer;
+use create_engine::kinetics::Dir;
 use create_engine::pos::{saturating_add as add, saturating_sub as sub};
 
 /// A boolean property of the block at `pos`.
@@ -92,15 +95,19 @@ fn sound(lv: &mut ServerLevel<'_>, pos: [i32; 3], sound: &str, volume: f32, pitc
     );
 }
 
-/// Takes one belt connector and `shafts` shafts from a survival player's inventory
-/// (`useWrench`'s search), all or nothing.
-fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> bool {
-    let slots: Vec<(u32, crate::platform::ItemStack, String)> = player
-        .inventory_slots(&*lv.host)
+/// The belt connector and `shafts` shafts in `player`'s inventory that splitting a belt takes
+/// in survival (`useWrench`'s search); None without all of them.
+fn split_cost(
+    host: &dyn Host,
+    player: PlayerRef,
+    shafts: u32,
+) -> Option<Vec<(Slot, ItemStack, u32)>> {
+    let slots: Vec<(u32, ItemStack, String)> = player
+        .inventory_slots(host)
         .unwrap_or_default()
         .into_iter()
         .map(|(i, s)| {
-            let id = items::id_of(&*lv.host, &s);
+            let id = items::id_of(host, &s);
             (i, s, id)
         })
         .collect();
@@ -113,11 +120,9 @@ fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> 
         .filter(|(_, _, id)| id == "create:shaft")
         .map(|(_, s, _)| s.count())
         .sum();
-    let Some((ci, cs)) = connector else {
-        return false;
-    };
+    let (ci, cs) = connector?;
     if have < shafts {
-        return false;
+        return None;
     }
     let mut plan = vec![(Slot::Inventory(ci), cs, 1)];
     let mut left = shafts;
@@ -132,42 +137,140 @@ fn take_split_cost(lv: &mut ServerLevel<'_>, player: PlayerRef, shafts: u32) -> 
         left -= n;
         plan.push((Slot::Inventory(i), s, n));
     }
-    debit(&mut *lv.host, player, plan).is_some()
+    Some(plan)
+}
+
+/// The cell past the clicked end of a belt, whose segment `seg` at `pos` is.
+fn past_end(pos: [i32; 3], seg: &Segment) -> [i32; 3] {
+    if seg.part == Part::Start {
+        sub(pos, seg.vector())
+    } else {
+        add(pos, seg.vector())
+    }
+}
+
+/// How long the belt of the segment at `pos` is.
+fn belt_length(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<i32> {
+    with_world(|w| {
+        let d = &w.dims[lv.dim];
+        Some(d.belts.get(d.belt_of.get(&pos)?)?.chain.len() as i32)
+    })
+    .flatten()
+}
+
+fn clicked_belt(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Clicked> {
+    let (_, index, segment) = belt_segment(lv, pos)?;
+    Some(Clicked {
+        segment,
+        cased: flag(lv, pos, "casing"),
+        index,
+        length: belt_length(lv, pos)?,
+    })
+}
+
+/// A belt as a client's level shows it: its blocks, whose chain is the belt.
+pub(super) struct ShownBelt<'a> {
+    pub host: &'a dyn ClientHost,
+    pub level: LevelRef,
+    pub pos: [i32; 3],
+    pub segment: Segment,
+}
+
+impl ShownBelt<'_> {
+    fn segment_at(&self, pos: [i32; 3]) -> Option<Segment> {
+        crate::glue::cracks::block_at(self.host, self.level, pos).and_then(|(_, i)| i.belt)
+    }
+
+    /// `BeltHelper.getControllerBE` and the belt's chain from it; empty without one.
+    pub fn chain(&self, pos: [i32; 3]) -> Vec<[i32; 3]> {
+        create_engine::cracks::belt_chain(pos, &|p| self.segment_at(p))
+    }
+
+    fn clicked(&self) -> Option<Clicked> {
+        let chain = self.chain(self.pos);
+        let state = self.level.block_state(self.host, self.pos)?;
+        Some(Clicked {
+            segment: self.segment,
+            cased: state
+                .property(&self.host.block_states(), "casing")
+                .ok()
+                .flatten()
+                == Some("true"),
+            index: chain.iter().position(|p| *p == self.pos)? as i32,
+            length: chain.len() as i32,
+        })
+    }
+
+    /// [`use_wrench`]'s answer on the client.
+    pub fn wrench(&self, player: PlayerRef, face: Dir, hit: [f64; 3]) -> Option<Answer> {
+        let v = self.segment.vector();
+        let used = belt_slicer::wrench(&self.clicked()?, face, hit, |after| {
+            self.segment_at(if after {
+                add(self.pos, v)
+            } else {
+                sub(self.pos, v)
+            })
+        });
+        match used {
+            Wrench::Pass => None,
+            Wrench::Fail => Some(Answer::Fail),
+            Wrench::Shorten => Some(Answer::Success),
+            Wrench::Split { shafts, .. } => {
+                let pays = crate::glue::items::creative(self.host, player)
+                    || split_cost(self.host, player, shafts).is_some();
+                Some(if pays { Answer::Success } else { Answer::Fail })
+            }
+        }
+    }
+
+    /// [`use_connector`]'s answer on the client.
+    pub fn connector(&self, hit: [f64; 3]) -> Option<Answer> {
+        let used = belt_slicer::connector(&self.clicked()?, hit, || {
+            let next = past_end(self.pos, &self.segment);
+            let state = self.level.block_state(self.host, next);
+            if state.is_none_or(|s| self.host.block_states().replaceable(s) != Some(false)) {
+                return Past::Free;
+            }
+            match self.segment_at(next) {
+                Some(other) if !self.chain(next).is_empty() => {
+                    Past::Belt(other, self.chain(next).len() as i32)
+                }
+                _ => Past::Other,
+            }
+        });
+        match used {
+            Connector::Pass => None,
+            Connector::Fail => Some(Answer::Fail),
+            Connector::Extend | Connector::Merge => Some(Answer::Success),
+        }
+    }
 }
 
 /// `BeltSlicer.useWrench` on the belt segment at `pos`, clicked on `face` at `hit` (from the
 /// block's centre). None passes the click on to the wrench (`onWrenched`: a casing or pulley
-/// comes off); Some when the slicer answered it (true: the belt changed).
+/// comes off).
 pub fn use_wrench(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
     face: Dir,
     hit: [f64; 3],
-) -> Option<bool> {
-    let (_, index, seg) = belt_segment(lv, pos)?;
-    if flag(lv, pos, "casing") && face != Dir::Up {
-        return None;
-    }
-    if seg.part == Part::Pulley && face.axis() != Axis::Y {
-        return None;
-    }
+) -> Option<Answer> {
+    let belt = clicked_belt(lv, pos)?;
+    let Clicked {
+        segment: seg,
+        index,
+        length,
+        ..
+    } = belt;
     let dim = lv.dim;
-    let length = with_world(|w| {
-        let d = &w.dims[dim];
-        d.belts
-            .get(d.belt_of.get(&pos)?)
-            .map(|b| b.chain.len() as i32)
-    })
-    .flatten()?;
-    if length == 2 {
-        return Some(false);
-    }
     let creative = crate::glue::items::creative(&*lv.host, player);
     let v = seg.vector();
+    let beside = |after: bool| if after { add(pos, v) } else { sub(pos, v) };
+    let used = belt_slicer::wrench(&belt, face, hit, |after| segment_at(lv, beside(after)));
 
     // Shorten from an end.
-    if seg.hovering_end(hit) {
+    if used == Wrench::Shorten {
         let clicked = lv.block_state(pos);
         // `BeltSlicer.java:86-93`: `detachKinetics`, `invalidateItemHandler` and
         // `beltLength = 0` on every segment of the belt; the belt is gone until its segments
@@ -236,34 +339,25 @@ pub fn use_wrench(
                 )
             });
         }
-        return Some(true);
+        return Some(Answer::Success);
     }
 
     // Split in two.
-    let toward_positive: f64 = (0..3).map(|i| hit[i] * f64::from(v[i])).sum();
-    let toward_positive = toward_positive > 0.0;
-    let next = if toward_positive {
-        add(pos, v)
-    } else {
-        sub(pos, v)
+    let (toward_positive, shafts) = match used {
+        Wrench::Split {
+            toward_positive,
+            shafts,
+        } => (toward_positive, shafts),
+        Wrench::Pass => return None,
+        Wrench::Fail | Wrench::Shorten => return Some(Answer::Fail),
     };
-    if index == 0 || index == 1 && !toward_positive {
-        return Some(false);
-    }
-    if index == length - 1 || index == length - 2 && toward_positive {
-        return Some(false);
-    }
+    let next = beside(toward_positive);
     let next_seg = segment_at(lv, next)?;
     if !creative {
-        let mut shafts = 0;
-        if !seg.has_pulley() {
-            shafts += 1;
-        }
-        if next_seg.part == Part::Middle {
-            shafts += 1;
-        }
-        if !take_split_cost(lv, player, shafts) {
-            return Some(false);
+        let paid = split_cost(&*lv.host, player, shafts)
+            .and_then(|plan| debit(&mut *lv.host, player, plan));
+        if paid.is_none() {
+            return Some(Answer::Fail);
         }
     }
     let (controller, taken) = with_world(|w| w.take_belt(dim, pos)).flatten()?;
@@ -310,63 +404,43 @@ pub fn use_wrench(
         w.reform_belt(dim, controller, kept, taken.passengers);
         w.reform_belt(dim, new_controller, fresh, Default::default());
     });
-    Some(true)
+    Some(Answer::Success)
 }
 
 /// `BeltSlicer.useConnector` on the belt segment at `pos` clicked at `hit` (from the block's
-/// centre): None when it is no click on the belt's end (the connector is used as an item);
-/// Some when the slicer answered it (true: the belt changed).
+/// centre): None when it is no click on the belt's end (the connector is used as an item).
 pub fn use_connector(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
     hit: [f64; 3],
-) -> Option<bool> {
-    let (_, _, seg) = belt_segment(lv, pos)?;
+) -> Option<Answer> {
+    let belt = clicked_belt(lv, pos)?;
+    let Clicked {
+        segment: seg,
+        length,
+        ..
+    } = belt;
     let dim = lv.dim;
-    let (clicked_controller, length) = with_world(|w| {
-        let d = &w.dims[dim];
-        let c = *d.belt_of.get(&pos)?;
-        let b = d.belts.get(&c)?;
-        Some((c, b.chain.len() as i32))
-    })
-    .flatten()?;
-    if length == MAX_LENGTH {
-        return Some(false);
-    }
-    if !seg.hovering_end(hit) {
-        return None;
-    }
+    let clicked_controller = with_world(|w| w.dims[dim].belt_of.get(&pos).copied()).flatten()?;
     let creative = crate::glue::items::creative(&*lv.host, player);
-    let v = seg.vector();
-    let next = if seg.part == Part::Start {
-        sub(pos, v)
-    } else {
-        add(pos, v)
-    };
+    let next = past_end(pos, &seg);
     let color = belt_color(lv, pos);
-    let next_state = lv.block_state(next);
-    let replaceable =
-        next_state.is_none_or(|s| lv.host.block_states().replaceable(s) != Some(false));
-    if !replaceable {
-        // Join the belt there.
-        let other = segment_at(lv, next)?;
-        if !seg.compatible(&other) {
-            return Some(false);
+    let other = segment_at(lv, next).zip(belt_length(lv, next));
+    let used = belt_slicer::connector(&belt, hit, || {
+        let state = lv.block_state(next);
+        if state.is_none_or(|s| lv.host.block_states().replaceable(s) != Some(false)) {
+            return Past::Free;
         }
-        let other_length = with_world(|w| {
-            let d = &w.dims[dim];
-            d.belts
-                .get(d.belt_of.get(&next)?)
-                .map(|b| b.chain.len() as i32)
-        })
-        .flatten();
-        let Some(other_length) = other_length else {
-            return Some(false);
-        };
-        if other_length + length > MAX_LENGTH {
-            return Some(false);
-        }
+        other.map_or(Past::Other, |(other, length)| Past::Belt(other, length))
+    });
+    match used {
+        Connector::Pass => return None,
+        Connector::Fail => return Some(Answer::Fail),
+        Connector::Extend | Connector::Merge => {}
+    }
+    if used == Connector::Merge {
+        let (other, other_length) = other?;
         // `BeltSlicer.java:290-306`: each of the other belt's segments, in chain order,
         // `detachKinetics`, `invalidateItemHandler`, `beltLength = 0`, takes the clicked belt's
         // colour, and turns to face the same way when it faced the other (`world.setBlock`,
@@ -451,7 +525,7 @@ pub fn use_connector(
             }
             with_world(|w| w.belt_add_items(dim, their_controller, mine));
         }
-        return Some(true);
+        return Some(Answer::Success);
     }
     // Lengthen it at this end.
     let (_, mut taken) = with_world(|w| w.take_belt(dim, pos)).flatten()?;
@@ -487,7 +561,7 @@ pub fn use_connector(
         let controller = taken.chain[0];
         with_world(|w| w.reform_belt(dim, controller, taken.items, taken.passengers));
     }
-    Some(true)
+    Some(Answer::Success)
 }
 
 /// A new segment `seg` at `pos`, uncased (`state.setValue(CASING, false)` placed there).

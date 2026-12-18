@@ -39,6 +39,50 @@ Not tried: girders under a printed curve (unit test only), a creative print, a f
 Checks: the SDK check, `fmt`, `clippy` and the tests of `create/` (1159 + 4), the engine (1807 + 1), `tools/create-data`
 (76) and `tools/create-fuzz` (173 + 1) pass. The new tests fail with their part of the fix taken out.
 
+## Clicks answered by the client as by the server (branch `fix/click-prediction`, #1117), in game on Dev `814d486`
+
+A click on a Create block that uses the held item without placing it has to be answered on the client too, or the client places
+the held block for itself and shows one fewer than the server holds. Belts, sails, table cloths, blaze burners, a deployer's
+front, a creative crate's slot, the arm and honeycomb on copper were not answered; now the rules Create's Java has for its
+client are shared by both sides. A click that places through a placement helper is left to the server when it told the client
+that block's target. Two answers of the server changed to Create's: a connector fails when a solid block other than a belt is past
+the belt's end, and a sneaking click with something in hand places a block on a deployer instead of filling its hand.
+
+Played in survival on f8dde1db (this code on main 39d42b70), the count in both hands compared between client and server after
+every click. Both modes are single player and a dedicated server with a joined client.
+
+| What was clicked | Modes | main 5666c4c4 | This branch |
+|---|---|---|---|
+| 276 pairs of block and item: shafts, cogs, pipes, girders, copycats, brackets, seats, belts, sails, valve handles, tanks, toolboxes, crates | both | a casing on a belt shows 15 for 16, the rest the same | the same count |
+| Steam whistle, nixie tube, cart assembler, redstone link, stockpile switch, content observer, scaffolding, large water wheel, item hatch | both; main on the server only | the same count | the same count |
+| A stone in the creative crate's slot; a sail, sail frame or table cloth with no room to place | both; main's cloth on the server only | 15 for 16; 13, 13 and 14 for 16 | the same count |
+| A block in the off hand and the main hand's item used on a belt, sail, cloth, burner, deployer's front, crate or copper | both | the off hand's block was used as well | not used, but where Create's Java lets it be |
+| The same for all 293 pairs | single player | not all tried | as above; 15 clicks missed the block |
+| A sneaking click with 16 stone on a deployer's front | both; main on the server only | its hand took all 16 | one placed, 15 left on both sides |
+| A casing of an addon (a test mod's own, on `create::api`) on a belt; before the rebase, on 5666c4c4 | both | not tried | the same count |
+| Refused by `spawn-protection` | server | wrong for a casing or shaft on a belt, a shaft on a shaft, sail, cloth, crate | the same count |
+| Refused by `spawn-protection`: stone on stone, the game's own | server | 15 for 16 | 15 for 16, see API_GAPS.md |
+| Five quick clicks with a shaft, sail or display board on its like | both | the client is up to 2 behind while clicking, the same count within a second | the same as main |
+
+Not played: a factory gauge, which a command cannot place with a panel on it.
+
+A creative burner (after a creative blaze cake) lets fuel clicks through, as Create's `tryUpdateFuel` does. Its clients never
+had `isCreative`: an update tag carries only synced keys, and `isCreative` is saved only. A DEBUG log showed the client's data
+empty after the cake, after a chunk unload and reload, after a world reload and for a client that joined later, while the
+server's held `isCreative: 1`. The server now also writes `BurnerCreative` for its clients when a burner is placed, loaded,
+reads data or takes the cake. Played on the head of this change, in survival, in both modes; the second client is on the server only:
+
+| Burner | Click | Before this change | Now (client and server agree on every count) |
+|---|---|---|---|
+| Creative | lava bucket | stays full | poured, a bucket left |
+| Creative | coal, stone in the off hand | nothing | coal kept, stone placed |
+| Creative | blaze cake; another creative cake | not taken; heat cycles | the same |
+| Creative, after a world reload | lava bucket; coal and off-hand stone; blaze cake | as above | poured; stone placed; not taken |
+| Creative, by a second client joined after the cake | lava bucket; coal and off-hand stone | not played | poured; stone placed |
+| Creative, in a world saved before this change (server) | lava bucket; coal and off-hand stone; blaze cake | not played | poured; stone placed; not taken |
+| Ordinary (control) | lava, coal, blaze cake, coal block | taken as fuel | the same |
+| Ordinary (control) | creative blaze cake | kept, the burner creative | the same |
+
 ## Riding deployers turn their look with the contraption (branch `fix/riding-deployer-look`, #1129), in game on Dev `814d486`
 
 A debug log on main (`a80b326f`) showed a down-facing deployer's yaw at 0 at every bearing angle, on every cart and through
@@ -557,7 +601,7 @@ the server from the Nether only.
 | Running factory area moved by a function in 4 slices, or its copy moved whole | as above | 262 gold, 9 filters, 12000 mB |
 | 2x2x2 tank with 20000 mB, a part or all of it to the same place in the other level | not run | Never more than 20000 mB when moved |
 
-A curve laid by a schematic: see "Printed tracks keep their curves" above.
+A curve laid by a schematic was not printed again; a unit test shows its first end may come first.
 
 ### A running factory over another one
 
@@ -580,6 +624,8 @@ doesn't name where it came from.
 With #1124, breaking one crafter throws out its whole chain's grids. One that `/clone … move` takes away doesn't: the copies
 have the grids (Java's `isMoving`), and without that 3 wheat in a working chain became 6. A `strict` write over a part of a
 working chain leaves the rest waiting.
+
+A printed schematic has no curve, on main too (#1132): the unit test above is all that shows a curve's print order.
 
 Not tried: a frogport aimed at a conveyor (unit test only), and blocks of addons.
 
