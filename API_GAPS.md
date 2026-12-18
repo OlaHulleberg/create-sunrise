@@ -16,7 +16,7 @@ API, and remove it once the API has it and the port uses it.
 
 - **Reading one key of a block entity's data**: `BlockEntityRef::data` copies all of it. The overlay of the block under
   the crosshair reads its speed each frame, so looking at a mechanical crafter that holds a shulker box of 27 long
-  books (0.8 MB) costs about 2.5 ms a frame. A borrowed view, as the draw and data-received events lend, or a read by
+  books (0.8 MB) costs about 2.5 ms a frame, and 3 to 6 ms as it crafts. A borrowed view, as the draw and data-received events lend, or a read by
   key would do. Asked in [sunrise#8369](https://github.com/sunrise-org/sunrise/issues/8369).
 
 ## Entities and movement

@@ -69,8 +69,8 @@ DEBUG timers, removed afterwards, gave three causes; decoding each frame was the
   server sends that grid once, with the update that says it crafts. Only a client that loads the crafter in mid-craft
   draws no ingredients, as in Create.
 
-The server's two lasting caches (a crafted grid is kept only until it is sent) dropped a crafter only if it was looked at again. They
-now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters to 0 after
+The server's two lasting caches (a crafted grid is kept only until it is sent) dropped a crafter only if it was looked
+at again. They now drop it when it breaks, is carried off or unloads. DEBUG counts, the same in both modes: 24 crafters to 0 after
 breaking them, 1 to 0 while a bearing carried one, 3 to 0 with the chunk unloaded.
 
 Played in single player and on a dedicated server with a client in survival throughout: the cases above, a healing
@@ -78,7 +78,32 @@ potion swapped for swiftness and back, a click with another potion (kept in hand
 with an empty hand (taken out), a chunk reloaded in mid-craft (the right result), and the large shulker exporting,
 crafting and coming out blue (8 pages a book on the server, 30 in single player). Single player only: a bearing's failed
 assembly and a frogport's nameplate still show. No panics. Not played: a shop's overlay and a valve handle's value box
-after the change, and a resource reload with a large stack in view.
+after the change.
+
+**Every ingredient in both tick orders**, with `fix/machine-particles` merged in. A review found ingredients missing when
+the last crafter ticks after the one that feeds it, and all of them gone when that took over 10 s. The client now keeps
+the stacks of a crafter at work until it is idle, broken or unloaded, and prepares them again after a resource reload.
+Played in survival with full health, single player and a dedicated server with a joined client, the same in both:
+
+- Tunic + dye in four two-crafter chains (up and down, the last crafter placed first or last) at 4 and 32 rpm, planks
+  straight after, and dye again looked at late: both ingredients in all. Main's pictures (before its particles) show the same.
+- A shulker box of 27 books being dyed, in both placement orders: box and dye show, and it comes out blue with its books.
+- Power cut at 1,744 to 1,752 of 2,000: the picture stands for 17 s and throws crits. Cut at 760 to 776: it stands and
+  throws none. With power back each goes on and ends. A whole craft throws its crits in the first half, then ten crumbs once.
+- F3+T in mid-craft with the power cut, tunic and large shulker: the ingredients are still there, and it goes on.
+- The grids with a patterned banner, a head, and arrows round a healing potion, as they craft.
+
+Single player, a build with DEBUG lines (removed): the grid came once a craft to the crafter that ticks last and to one
+crafting alone, and never to the one that ticks first. Of 4 prepared stacks none was left 12 s after the crafters were
+broken in mid-craft, nor after their chunk unloaded or the player left for the Nether; after F3+T there were 4 again.
+
+Client CPU per frame of the large shulker crafting, single player, 30 fps cap: 5.6 to 9.0 ms with the crosshair on the
+crafter against 2.6 to 3.5 ms on main (`917067c2`), two rounds each. In a run of its own under more load, 8.3 and 10.5 ms
+with the crosshair on it, 3.7 and 4.2 ms beside it: the rest is the overlay's copy of its data (API_GAPS.md), which
+holds the box twice when the grid before was sent. Exporting is as on main (2.6 to 2.7 against 2.6 to 3.3 ms).
+
+The tests for both tick orders, a crafter alone, 400 ticks between accepting and crafting and a resource reload
+were seen to fail without the fix.
 
 `check.sh data` passed (SDK check, fmt, clippy for the mod, the engine and the fuzzer, and all tests). The new crafter
 tests fail without the change (whole stacks shown; an unchanged crafter not written again).
