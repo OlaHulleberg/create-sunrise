@@ -90,6 +90,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 // Taken before its block goes, so its grid rides rather than drops.
                 if let Some(c) = d.crafters.remove(&pos) {
                     d.crafting.retain(|p| *p != pos);
+                    d.crafter_removed.push(pos);
                     if c.phase != crafter::Phase::Idle || c.count_down != 0 || !c.grid.is_empty() {
                         out.insert(
                             CRAFTING.into(),

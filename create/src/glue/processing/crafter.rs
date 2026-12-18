@@ -593,14 +593,12 @@ type Told = (Phase, i64, i32);
 
 /// The key of a crafter's block entity data its clients draw it from: `P`, its phase; `C`,
 /// whether it is covered; `I`, the item in its slot, and `N`, its item NBT when it has
-/// components; `G` and `B`, its grid and its grid before it crafted
-/// (`grid_stacks::shown_grid_tag`); `S` and `D`, when its phase began and its `countDown` then.
+/// components; `G`, its grid (`grid_stacks::shown_grid_tag`); `S` and `D`, when its phase began
+/// and its `countDown` then. As in Create, its grid before it crafted is not sent: a client keeps
+/// the grid it last drew when the phase turns to crafting (`groupedItemsBeforeCraft`).
 pub const CRAFTER_KEY: &str = "Crafter";
 
 thread_local! {
-    /// The grid each crafting crafter held before it crafted (`groupedItemsBeforeCraft`).
-    static BEFORE_CRAFT: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Grid>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
     /// Each crafter's phase as its clients were told, with the game time and `countDown` it
     /// began at, from which they run its countdown on.
     static TOLD: std::cell::RefCell<std::collections::HashMap<(usize, [i32; 3]), Told>> =
@@ -616,14 +614,12 @@ thread_local! {
 
 /// Forgets what was kept for the world.
 pub fn clear() {
-    BEFORE_CRAFT.with_borrow_mut(std::collections::HashMap::clear);
     TOLD.with_borrow_mut(std::collections::HashMap::clear);
     SHOWN.with_borrow_mut(std::collections::HashMap::clear);
 }
 
 /// Forgets what was kept of the crafter that was at `pos`.
 fn forget(dim: usize, pos: [i32; 3]) {
-    BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
     TOLD.with_borrow_mut(|t| t.remove(&(dim, pos)));
     SHOWN.with_borrow_mut(|s| s.remove(&(dim, pos)));
 }
@@ -639,7 +635,6 @@ struct Shown {
     count_down: i32,
     covered: bool,
     grid: Grid,
-    before: Grid,
     slot: Option<ItemStack>,
 }
 
@@ -649,7 +644,6 @@ impl Shown {
         use crate::platform::Tag;
         let mut c = crate::platform::Compound::from([
             ("G".into(), grid_stacks::shown_grid_tag(&self.grid)),
-            ("B".into(), grid_stacks::shown_grid_tag(&self.before)),
             ("S".into(), Tag::Long(self.began)),
             ("D".into(), Tag::Int(self.count_down)),
             ("P".into(), Tag::Int(self.phase as i32)),
@@ -702,12 +696,6 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             }
             *e
         });
-        if phase != Phase::Crafting {
-            BEFORE_CRAFT.with_borrow_mut(|b| b.remove(&(dim, pos)));
-        }
-        let before = BEFORE_CRAFT
-            .with_borrow(|b| b.get(&(dim, pos)).cloned())
-            .unwrap_or_default();
         let Some(entity) = crate::glue::fluids::shown_entity(lv, pos) else {
             continue;
         };
@@ -718,7 +706,6 @@ pub fn show_crafters(lv: &mut ServerLevel<'_>) {
             count_down,
             covered: crafter_covered(dim, pos),
             grid: crafter.grid,
-            before,
             slot: lv.slot(pos, 0),
         };
         if SHOWN.with_borrow(|s| s.get(&(dim, pos)) == Some(&shown)) {
@@ -957,8 +944,6 @@ fn crafter_work(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 .and_then(|out| grid_stacks::cell_of(&*lv.host, &out));
             match (made, containers) {
                 (Some(result), Some(containers)) => {
-                    // `groupedItemsBeforeCraft`, which its clients draw shrinking away.
-                    BEFORE_CRAFT.with_borrow_mut(|b| b.insert((dim, pos), c.grid.clone()));
                     with_world(|w| {
                         if let Some(x) = w.dims[dim].crafters.get_mut(&pos) {
                             x.grid = crafter::crafted(result, containers);
@@ -1234,8 +1219,9 @@ mod tests {
         );
     }
 
-    /// Its clients are shown the whole stack in its slot, its grid and its grid before it
-    /// crafted (Create sends its `Inventory` and `GroupedItems`); a plain cell by its id alone.
+    /// Its clients are shown the whole stack in its slot and its grid (Create sends its
+    /// `Inventory` and `GroupedItems`), not its grid before it crafted; a plain cell by its id
+    /// alone.
     #[test]
     fn clients_are_shown_whole_stacks() {
         run("clients_are_shown_whole_stacks", |s| {
@@ -1250,7 +1236,6 @@ mod tests {
                 c.phase = Phase::Crafting;
                 d.crafting.push(POS);
             });
-            BEFORE_CRAFT.with_borrow_mut(|b| b.insert((0, POS), vec![((0, 1), whole)]));
             show_crafters(&mut s.level());
             let Some(Tag::Compound(c)) = s.entity_data[&POS].get(&CRAFTER_KEY.into()).cloned()
             else {
@@ -1265,9 +1250,7 @@ mod tests {
             );
             assert!(same(&g[0].1, &t));
             assert!(same(&g[1].1, &s.stack(STICK, 1)));
-            let b = grid_stacks::shown_grid(s, c.get(&"B".into()));
-            assert_eq!(b.len(), 1);
-            assert!(b[0].0 == (0, 1) && same(&b[0].1, &t));
+            assert!(!c.contains_key(&"B".into()));
             let Some(Tag::List(cells)) = c.get(&"G".into()) else {
                 panic!()
             };
@@ -1316,8 +1299,8 @@ mod tests {
         );
     }
 
-    /// What was kept of a crafter (shown, told, its grid before it crafted) is forgotten when it
-    /// breaks or is carried away, and when its chunk unloads.
+    /// What was kept of a crafter (shown, told) is forgotten when it breaks, when a moving
+    /// structure takes it, and when its chunk unloads.
     #[test]
     fn what_was_kept_of_a_crafter_that_went_is_forgotten() {
         run("what_was_kept_of_a_crafter_that_went_is_forgotten", |s| {
@@ -1325,34 +1308,40 @@ mod tests {
                 [
                     SHOWN.with_borrow(|m| m.contains_key(&(0, POS))),
                     TOLD.with_borrow(|m| m.contains_key(&(0, POS))),
-                    BEFORE_CRAFT.with_borrow(|m| m.contains_key(&(0, POS))),
                 ]
             };
             let crafter_state = crate::glue::states::id(s.state(CRAFTER)).unwrap();
             let shown = |s: &mut TestServer| {
                 s.entity_data.insert(POS, Compound::new());
                 let t = tank(s, "Tank", 900);
-                s.put_slot(POS, 0, Some(t.clone()));
-                let whole = cell(s, &t);
+                s.put_slot(POS, 0, Some(t));
                 with_world(|w| {
                     let d = &mut w.dims[0];
                     d.crafters.entry(POS).or_default().phase = Phase::Crafting;
                     d.crafting.push(POS);
                 });
-                BEFORE_CRAFT.with_borrow_mut(|b| b.insert((0, POS), vec![((0, 0), whole)]));
                 show_crafters(&mut s.level());
-                assert_eq!(kept(), [true; 3]);
+                assert_eq!(kept(), [true; 2]);
             };
             shown(s);
             s.place(POS, "minecraft:air");
             with_world(|w| w.apply_block_change(0, POS, crafter_state, 0, false));
             drop_removed(&mut s.level());
-            assert_eq!(kept(), [false; 3]);
+            assert_eq!(kept(), [false; 2]);
             s.container(POS, CRAFTER, 1);
+            shown(s);
+            super::super::carried::carry_out(
+                &s.level(),
+                POS,
+                create_engine::Block::MechanicalCrafter,
+                &mut Compound::new(),
+            );
+            drop_removed(&mut s.level());
+            assert_eq!(kept(), [false; 2]);
             shown(s);
             with_world(|w| w.column_unloaded(0, POS[0] >> 4, POS[2] >> 4));
             drop_removed(&mut s.level());
-            assert_eq!(kept(), [false; 3]);
+            assert_eq!(kept(), [false; 2]);
         });
     }
 
