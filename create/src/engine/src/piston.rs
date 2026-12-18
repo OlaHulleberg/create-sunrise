@@ -77,9 +77,11 @@ pub fn collect(
         loop {
             let next = add(at, facing, 1);
             match cell(next) {
-                // Only the scan behind a retracted piston accepts an encased pole; the poles
-                // in front of an extended piston are stock extension poles (`PistonContraption`).
-                PoleCell::Pole(a) if a == facing.axis() => {
+                // An occupied encased pole aligned with the piston's axis joins the line in
+                // front too, so an extended piston whose pole was cased retracts whole.
+                PoleCell::Pole(a) | PoleCell::EncasedPole { axis: a, empty: false }
+                    if a == facing.axis() =>
+                {
                     at = next;
                     poles.push((at, false));
                     front += 1;
@@ -717,6 +719,35 @@ mod tests {
                     axis: Axis::Y,
                     empty: false,
                 },
+                _ => PoleCell::Other,
+            }),
+            Err(Refused::NoPistonPoles)
+        );
+    }
+
+    #[test]
+    fn an_extended_piston_collects_an_occupied_encased_pole_in_front() {
+        // Extended piston at origin facing east: an occupied X-axis encased sleeve at [1, 0, 0]
+        // and its head at [2, 0, 0].
+        let c = collect([0, 0, 0], Dir::East, true, |p| match p {
+            [1, 0, 0] => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: false,
+            },
+            [2, 0, 0] => PoleCell::Head(Dir::East),
+            _ => PoleCell::Other,
+        })
+        .unwrap();
+        assert_eq!((c.range, c.progress), (2, 2));
+        assert_eq!(c.poles.len(), 3);
+        // An empty sleeve in front stops the scan instead of counting as a pole.
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, true, |p| match p {
+                [1, 0, 0] => PoleCell::EncasedPole {
+                    axis: Axis::X,
+                    empty: true,
+                },
+                [2, 0, 0] => PoleCell::Head(Dir::East),
                 _ => PoleCell::Other,
             }),
             Err(Refused::NoPistonPoles)

@@ -446,6 +446,7 @@ pub fn register_part(
     claimable(block)?;
     if crate::glue::addon_parts::is_forwarder(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
+        || crate::glue::contraptions::poles::is_registered(block)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),
@@ -491,6 +492,7 @@ pub fn register_forwarder(
     if (crate::glue::addon_parts::is_registered_id(block)
         && !crate::glue::addon_parts::is_forwarder(block))
         || crate::glue::contraptions::ropes::is_rope_part(block)
+        || crate::glue::contraptions::poles::is_registered(block)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),

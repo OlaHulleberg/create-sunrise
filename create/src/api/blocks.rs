@@ -250,6 +250,7 @@ pub fn acts_as_with(
         || crate::glue::fluids::spouting::is_registered_id(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::ropes::is_pulley_kind(kind)
+        || crate::glue::contraptions::poles::is_registered(block)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -615,16 +616,21 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
 ///
 /// Call on both sides during mod registration (`Hooks::register`), after declaring `block`:
 ///
-/// - When `empty=false` and `facing`'s axis matches a mechanical piston behind it, Create treats
-///   the cell as an extension pole during piston assembly and leaves the sleeve behind with
-///   `empty=true` instead of replacing it with air.
+/// - When `empty=false` and `facing`'s axis matches a mechanical piston, Create treats the cell
+///   as an extension pole in the piston's line, behind or in front of its base, during piston
+///   assembly and leaves the sleeve behind with `empty=true` instead of replacing it with air.
 /// - When a moving piston pole returns to a cell holding a registered encased pole with
 ///   `empty=true` on the same axis, Create refills the sleeve in place (`empty=false`) rather than
-///   colliding with or overwriting it. Collision checks pass through an empty aligned sleeve.
+///   colliding with or overwriting it. Collision checks pass only an aligned piston extension
+///   pole into an empty aligned sleeve; a piston head, pushed block or gantry load is stopped.
 /// - Replacing the sleeve with another block while the piston is moving prevents refill without
 ///   overwriting the replacement block.
-/// - Breaking a mechanical piston, its head or an extension pole follows Create's break rules and
-///   recognizes registered encased poles as extension poles, empty sleeves included.
+/// - Breaking a mechanical piston, its head or an extension pole (pistons at rest) follows
+///   Create's break rules and recognizes registered encased poles as extension poles, empty
+///   sleeves included. The rules run from `BlockPart::on_destroyed_by_player`, once the break is
+///   allowed, so a cancelled break leaves the line standing.
+/// - The block is checked when a world opens: it must declare every `facing` and `empty` state,
+///   else it is off in that world (an ordinary block) and the game's log says why.
 ///
 /// Casing the sleeve, refilling it by hand and its drops and model belong to the addon.
 pub fn register_encased_pole(r: &mut dyn Registrar, block: &str) -> Result<(), FamilyError> {

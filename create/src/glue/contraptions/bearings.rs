@@ -10,8 +10,8 @@ use super::{
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult, Registrar,
-    ServerHost, Tag, UseItemOnEvent,
+    BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult,
+    OnDestroyedByPlayerEvent, Registrar, ServerHost, Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::Carried;
@@ -57,7 +57,12 @@ pub(super) fn register(r: &mut dyn Registrar) {
     super::super::states::block_part(r, Block::WindmillBearing, WindmillPart);
     super::super::states::block_part(r, Block::MechanicalBearing, MechanicalBearingPart);
     super::super::states::block_part(r, Block::GantryCarriage, CarriagePart);
-    for b in [Block::MechanicalPiston, Block::StickyMechanicalPiston] {
+    for b in [
+        Block::MechanicalPiston,
+        Block::StickyMechanicalPiston,
+        Block::MechanicalPistonHead,
+        Block::PistonExtensionPole,
+    ] {
         super::super::states::block_part(r, b, PistonPart);
     }
     let _ = ITEM_SLIME.set(r.particle_key("minecraft:item_slime"));
@@ -234,7 +239,11 @@ fn glued_props(
 /// `MechanicalPistonBlock.useItemOn`: an empty hand assembles the piston at its next turn
 /// (`assembleNextTick`), and a slime ball on the front of a retracted piston makes it sticky,
 /// with the slime's sound and one ball used outside creative. A deployer's click is the same.
-struct PistonPart;
+///
+/// Also attached to Create's piston heads and extension poles and to other mods' registered
+/// encased poles for their `playerWillDestroy` break rules, run through
+/// `BlockPart::on_destroyed_by_player` once the break is allowed.
+pub(super) struct PistonPart;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for PistonPart {
@@ -251,6 +260,18 @@ impl BlockPart for PistonPart {
                 in_click_level(host, click, |lv| use_piston(lv, &c, click))?
             }
         }
+    }
+
+    /// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy`
+    /// and `PistonExtensionPoleBlock.playerWillDestroy`: a broken piston, head or extension pole
+    /// takes the rest of its piston line with it and retracts the base left standing.
+    fn on_destroyed_by_player(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut OnDestroyedByPlayerEvent<'_>,
+    ) -> Option<bool> {
+        broken(host, event.player, event.pos);
+        None
     }
 }
 
@@ -1381,18 +1402,26 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
 
 /// Whether gantry `g`, moving `v` a tick along its shaft, meets the world where it is
 /// (`isCollidingWithWorld`, as a piston's structure does).
-fn gantry_collides(lv: &ServerLevel<'_>, g: &create_engine::gantry::Moving, v: f32) -> bool {
+pub(super) fn gantry_collides(
+    lv: &ServerLevel<'_>,
+    g: &create_engine::gantry::Moving,
+    v: f32,
+) -> bool {
     use create_engine::piston::{colliders, entered_cells};
     let dir = if v > 0.0 {
         g.shaft_facing
     } else {
         g.shaft_facing.opposite()
     };
+    let pole_offsets = super::poles::aligned_pole_offsets(&g.blocks, dir.axis());
     let leading = colliders(&g.blocks, dir);
     entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !super::poles::is_empty_sleeve_at(lv, cell, dir.axis())
+            // Only an aligned piston extension pole passes an empty aligned encased sleeve.
+            let pole = pole_offsets.contains(&local)
+                && super::poles::is_empty_sleeve_at(lv, cell, dir.axis());
+            !pole
                 && !lv.moved_through(cell)
                 && !actors::breaker_clears(lv, g.start, &g.carried, local, cell)
         })
@@ -1442,11 +1471,11 @@ pub(super) fn piston_world(
 }
 
 /// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy` and
-/// `PistonExtensionPoleBlock.playerWillDestroy` for the block at `pos` before the player's break
-/// removes it. A registered encased pole counts as an extension pole here whether occupied or
-/// empty (`MechanicalPistonBlock.isExtensionPole`).
-pub(super) fn broken(host: &mut dyn ServerHost, pos: [i32; 3]) {
-    let Some(player) = host.players().acting_player() else {
+/// `PistonExtensionPoleBlock.playerWillDestroy` for the block at `pos` when `player` breaks it.
+/// A registered encased pole counts as an extension pole here whether occupied or empty
+/// (`MechanicalPistonBlock.isExtensionPole`).
+pub(super) fn broken(host: &mut dyn ServerHost, player: u128, pos: [i32; 3]) {
+    let Some(player) = host.player(player) else {
         return;
     };
     let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
@@ -1748,7 +1777,7 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
 /// Whether piston `pos`'s structure, moved on a tick at `rpm`, meets the world
 /// (`ContraptionCollider.isCollidingWithWorld`): a cell its leading blocks enter holds a block
 /// with a collision shape that can't be replaced, and that no breaker there can break.
-fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -> bool {
+pub(super) fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -> bool {
     use create_engine::piston::{colliders, entered_cells};
     let dim = lv.dim;
     let Some(m) = with_world(|w| w.dims[dim].pistons.get(&pos).cloned()).flatten() else {
@@ -1760,11 +1789,15 @@ fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -
     }
     let dir = if v > 0.0 { facing } else { facing.opposite() };
     let to = m.offset + v;
+    let pole_offsets = super::poles::aligned_pole_offsets(&m.blocks, dir.axis());
     let leading = colliders(&m.blocks, dir);
     entered_cells(m.anchor, facing, to, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !super::poles::is_empty_sleeve_at(lv, cell, dir.axis())
+            // Only an aligned piston extension pole passes an empty aligned encased sleeve.
+            let pole = pole_offsets.contains(&local)
+                && super::poles::is_empty_sleeve_at(lv, cell, dir.axis());
+            !pole
                 && !lv.moved_through(cell)
                 && !actors::breaker_clears(lv, pos, &m.carried, local, cell)
         })

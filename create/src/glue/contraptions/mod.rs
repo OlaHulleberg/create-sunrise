@@ -192,6 +192,7 @@ impl Subsystem for Contraptions {
     }
 
     fn world_opened(&self, host: &mut dyn crate::platform::ServerHost) {
+        poles::check(&*host);
         ropes::world_opened(&*host);
     }
 
@@ -202,20 +203,6 @@ impl Subsystem for Contraptions {
         superglue::forget();
         mounted_menu::forget();
         carried::forget();
-    }
-
-    /// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy`
-    /// and `PistonExtensionPoleBlock.playerWillDestroy`: a broken piston, head or extension pole
-    /// takes the rest of its piston line with it and retracts the base left standing.
-    fn break_block(
-        &self,
-        host: &mut dyn ServerHost,
-        event: &mut crate::platform::BreakBlockEvent<'_>,
-    ) -> Flow {
-        if !event.cancelled {
-            bearings::broken(host, event.pos);
-        }
-        Flow::Continue
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
@@ -1358,12 +1345,14 @@ pub(super) fn collides_at_start(
     dir: Dir,
     blocks: &[([i32; 3], u32)],
 ) -> bool {
+    let pole_offsets = poles::aligned_pole_offsets(blocks, dir.axis());
     create_engine::piston::start_cells(anchor, dir, blocks)
         .into_iter()
         .any(|(cell, local)| {
-            // An empty encased sleeve aligned with the movement lets the structure enter
+            // Only an aligned piston extension pole passes an empty aligned encased sleeve
             // (`ContraptionCollider.isCollidingWithWorld` with an empty collider).
-            let sleeve = poles::is_empty_sleeve_at(lv, cell, dir.axis());
+            let sleeve =
+                pole_offsets.contains(&local) && poles::is_empty_sleeve_at(lv, cell, dir.axis());
             !lv.is_loaded(cell)
                 || (!sleeve
                     && lv.block_name(cell).as_deref() != Some("minecraft:cocoa")

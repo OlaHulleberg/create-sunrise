@@ -131,7 +131,9 @@ fn register(id: &str, entity: bool, behaviour: Behaviour) -> Result<(), Register
             target: id.to_owned(),
         });
     }
-    if crate::glue::contraptions::ropes::is_rope_part(id) {
+    if crate::glue::contraptions::ropes::is_rope_part(id)
+        || crate::glue::contraptions::poles::is_registered(id)
+    {
         return Err(RegisterSpoutingError::ConflictingRole {
             target: id.to_owned(),
         });
