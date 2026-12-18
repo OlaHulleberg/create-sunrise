@@ -11,6 +11,25 @@ use std::collections::BTreeMap;
 /// ([`PaletteState::saved`](crate::schematic::PaletteState::saved)).
 pub fn adopt(block: Block, data: &mut Nbt) {
     let (key, value) = match block {
+        Block::ItemHatch => ("HatchFilter", compound(data, FILTER)),
+        Block::CreativeCrate => ("Supply", filter_id(data)),
+        Block::SmartFluidPipe => {
+            let pipe = filter_id(data).map(|id| Nbt::compound([("Item", id)]));
+            ("SmartPipe", pipe)
+        }
+        Block::BrassTunnel => {
+            let mode = scroll(data).map(|mode| Nbt::compound([("SelectionMode", mode)]));
+            ("BrassTunnel", mode)
+        }
+        // `DeployerBlockEntity.writeSafe`'s `Mode`, where the port keeps it.
+        Block::Deployer => {
+            let mode = data.get("Mode").and_then(Nbt::text);
+            let values = mode.map(|m| vec![0, 0, 0, 0, i32::from(m == "PUNCH"), 0, 0]);
+            let state = values.map(|v| Nbt::compound([("Values", Nbt::IntArray(v))]));
+            ("DeployerState", state)
+        }
+        Block::FactoryGauge => ("GaugePanels", panels(data)),
+        Block::StockpileSwitch => return whole_amounts(data),
         // `PlacardBlockEntity.write`, `CopycatBlockEntity.write`.
         Block::Placard => ("PlacardItem", compound(data, "Item")),
         Block::CopycatPanel | Block::CopycatStep => ("CopycatItem", compound(data, "Item")),
@@ -32,6 +51,52 @@ pub fn adopt(block: Block, data: &mut Nbt) {
     if let (Nbt::Compound(c), Some(value)) = (data, value) {
         c.entry(key.to_owned()).or_insert(value);
     }
+}
+
+const FILTER: &str = "Filter";
+
+/// The item of `FilteringBehaviour.write`'s `Filter`, for a block the port keeps no more of.
+fn filter_id(data: &Nbt) -> Option<Nbt> {
+    let id = data.get(FILTER)?.get("id")?.text()?;
+    Some(Nbt::String(id.to_owned()))
+}
+
+/// `ThresholdSwitchBlockEntity.writeCommon` writes its whole amounts as floats.
+fn whole_amounts(data: &mut Nbt) {
+    let Nbt::Compound(c) = data else { return };
+    for key in ["OnAboveAmount", "OffBelowAmount"] {
+        if let Some(v) = c.get_mut(key)
+            && let Nbt::Float(bits) = v
+        {
+            *v = Nbt::Int(f32::from_bits(*bits) as i32);
+        }
+    }
+}
+
+/// `FactoryPanelBehaviour.writeSafe`: each active panel's settings, under its slot's name.
+fn panels(data: &Nbt) -> Option<Nbt> {
+    let slots = ["top_left", "top_right", "bottom_left", "bottom_right"];
+    let panels: Vec<Nbt> = slots
+        .into_iter()
+        .zip(0..)
+        .filter_map(|(name, slot)| {
+            let panel = data.get(name)?;
+            if !matches!(panel, Nbt::Compound(c) if !c.is_empty()) {
+                return None;
+            }
+            let int = |key: &str| panel.get(key).and_then(Nbt::int).unwrap_or(0);
+            let settings = vec![int("FilterAmount"), int("UpTo"), 1, -1];
+            let mut out = vec![
+                ("Slot", Nbt::Byte(slot)),
+                ("Settings", Nbt::IntArray(settings)),
+            ];
+            for key in ["Freq", "RecipeAddress", FILTER] {
+                out.extend(panel.get(key).map(|v| (key, v.clone())));
+            }
+            Some(Nbt::compound(out))
+        })
+        .collect();
+    (!panels.is_empty()).then_some(Nbt::List(panels))
 }
 
 fn compound(data: &Nbt, key: &str) -> Option<Nbt> {
@@ -194,6 +259,79 @@ mod tests {
         let mut motor = Nbt::compound([("ScrollValue", Nbt::Int(5))]);
         adopt(Block::CreativeMotor, &mut motor);
         assert_eq!(motor, Nbt::compound([("ScrollValue", Nbt::Int(5))]));
+    }
+
+    #[test]
+    fn javas_filters_and_their_blocks_settings_are_read() {
+        let adopted = |block, key: &str, fields: Vec<(&str, Nbt)>| {
+            let mut data = Nbt::compound(fields);
+            adopt(block, &mut data);
+            data.get(key).cloned()
+        };
+        let filter = || Nbt::compound([("id", text("minecraft:coal")), ("count", Nbt::Int(1))]);
+        let with_filter = || vec![(FILTER, filter())];
+        assert_eq!(
+            adopted(Block::ItemHatch, "HatchFilter", with_filter()),
+            Some(filter())
+        );
+        assert_eq!(
+            adopted(Block::CreativeCrate, "Supply", with_filter()),
+            Some(text("minecraft:coal"))
+        );
+        assert_eq!(
+            adopted(Block::SmartFluidPipe, "SmartPipe", with_filter()),
+            Some(Nbt::compound([("Item", text("minecraft:coal"))]))
+        );
+        let none = vec![(FILTER, Nbt::compound([]))];
+        assert_eq!(adopted(Block::CreativeCrate, "Supply", none), None);
+        assert_eq!(
+            adopted(
+                Block::BrassTunnel,
+                "BrassTunnel",
+                vec![("ScrollValue", Nbt::Int(4))]
+            ),
+            Some(Nbt::compound([("SelectionMode", Nbt::Int(4))]))
+        );
+        for (mode, index) in [("PUNCH", 1), ("USE", 0)] {
+            let values = Nbt::IntArray(vec![0, 0, 0, 0, index, 0, 0]);
+            assert_eq!(
+                adopted(Block::Deployer, "DeployerState", vec![("Mode", text(mode))]),
+                Some(Nbt::compound([("Values", values)]))
+            );
+        }
+        for amount in [Nbt::Float(96f32.to_bits()), Nbt::Int(96)] {
+            let data = vec![("OnAboveAmount", amount)];
+            assert_eq!(
+                adopted(Block::StockpileSwitch, "OnAboveAmount", data),
+                Some(Nbt::Int(96))
+            );
+        }
+    }
+
+    #[test]
+    fn javas_gauge_panels_are_read_by_slot_without_their_connections() {
+        let net = Nbt::IntArray(vec![1, 2, 3, 4]);
+        let filter = Nbt::compound([("id", text("minecraft:coal")), ("count", Nbt::Int(1))]);
+        let panel = Nbt::compound([
+            (FILTER, filter.clone()),
+            ("FilterAmount", Nbt::Int(5)),
+            ("UpTo", Nbt::Byte(1)),
+            ("Freq", net.clone()),
+            ("RecipeAddress", text("home")),
+            ("RecipeOutput", Nbt::Int(9)),
+            ("Craft", Nbt::List(vec![])),
+            ("TargetedBy", Nbt::List(vec![])),
+        ]);
+        let mut data = Nbt::compound([("bottom_left", panel), ("top_left", Nbt::compound([]))]);
+        adopt(Block::FactoryGauge, &mut data);
+        let read = Nbt::compound([
+            ("Slot", Nbt::Byte(2)),
+            ("Settings", Nbt::IntArray(vec![5, 1, 1, -1])),
+            ("Freq", net),
+            ("RecipeAddress", text("home")),
+            (FILTER, filter),
+        ]);
+        assert_eq!(data.get("GaugePanels"), Some(&Nbt::List(vec![read])));
     }
 
     #[test]

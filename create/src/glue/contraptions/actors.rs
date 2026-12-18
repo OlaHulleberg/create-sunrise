@@ -920,7 +920,7 @@ pub(super) fn settings_load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Bloc
     let filter = tag.get(&FILTER.into());
     let flag = |k: &str| matches!(tag.get(&k.into()), Some(Tag::Byte(b)) if *b != 0);
     match block {
-        Block::ContraptionControls if tag.contains_key(&DISABLED.into()) => {
+        Block::ContraptionControls if filter.is_some() || tag.contains_key(&DISABLED.into()) => {
             let controls = actors::Controls {
                 filter: filter.and_then(filter_text),
                 disabled: flag(DISABLED),

@@ -9,6 +9,60 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Every printed filter, and three gauge differences (branch `fix/printed-filters`, #1156), in game on Dev `814d486`
+
+Causes. The cannon only kept the block entity data of blocks on a short list, and most filtered blocks were not on it. A
+print now keeps the filter of every block that saves one, by the key it is saved under (`FilteringBehaviour.isSafeNBT`),
+and trims what else lies in the same data, so no contents are printed. Factory gauges print their panels and cost one
+gauge for each. A gauge used while sneaking skipped Create's refusal; adventure mode asked only whether the player may
+build; layered snow always counted as replaceable.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1218 tests |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1846 tests |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The tests for it fail with their part taken out: the filters kept, the trimming, the sides of a tunnel, the gauges'
+cost, a tunnel's filters on show, the controls without `Disabled`, the gauge item's use, the snow rule and the reading
+of Create's keys.
+
+Played in single player and on a dedicated server with a joined client, main (`56311813`, the same code as `7608b1d6`)
+and the fix, with the same result on both; the fix once more on top of #1149, the same again. One schematic file in Create's own layout was used for all runs: 15 kinds of
+filtered block, each with a plain item, with no filter, and (13 of them) with a filter item with settings. The basin,
+saw, chute, deployer and tunnel in it also had items, fluids or progress saved. A cannon printed it in survival from
+barrels, with no creative crate.
+
+| Check | Main | Fix |
+|---|---|---|
+| Filter on smart chute, deployer, saw, basin, smart pipe, content observer, threshold switch, contraption controls, item hatch, creative crate, brass tunnel (both sides), factory gauge | none | as in the file, with its amount, "exactly" and filter settings; after a reload too |
+| Brass funnel, roller, track observer | as in the file | the same |
+| Blocks with no filter in the file | none | none |
+| Items, fluids and progress in the file | not printed | not printed |
+| Filter items used for 12 blocks and a tunnel's two sides | 2 (funnel and track observer) | 14 |
+| Gauges used for a gauge of two panels, one of one, one of none | 3; all gone once printed | 3: two, one and none, and the one with no panels goes |
+| Printed smart chute (diamond, exactly 7) between barrels of 20 stone and 20 diamonds | passes all | 14 diamonds |
+| Printed deployer (diamond, punching) under a hopper of stone and diamonds | takes stone; its mode is lost | takes diamonds only; still punching |
+| Printed saw (stone bricks), five stones | a different recipe each time | 5 stone bricks |
+| Printed basin (snow block) under a press, snowballs and clay balls | makes both blocks | makes the snow block only |
+| The same four with a filter denying stone, snow blocks, stone bricks, cobblestone and its slab | as with no filter (a shorter list) | none of those passed, held or made |
+| The print saved with a quill and printed again | - | all 45 blocks the same as the first |
+| Survival, sneaking, an untuned gauge on a bare floor | placed | refused, "Tune to a stock link before placing" |
+| Adventure, `can_place_on` naming the floor, a free quarter beside a gauge | nothing | adds a panel |
+| The same naming the gauge, another block, or nothing | nothing | nothing |
+| Two quarters clicked on snow of 2, 4 and 8 layers | 1 panel | 2 panels, on the snow |
+| Two quarters clicked on snow of 1 layer | 2 panels, the snow replaced | the same |
+
+Screenshots of the prints show the filters on main missing and on the fix in place, but for the item hatch: none is seen
+on it from outside, nor on one whose filter was set through its data; its data has the filter. The cannon was started
+with `/create_debug`. On the fix all of it ran in survival; on main the machines at work ran in creative.
+
+Not played: the creative print tool, a print turned or mirrored, belt funnels, andesite funnels and table cloths (which
+print no filter), the other printed filters at work, and taking a printed filter out by hand. The set of blocks that
+print a filter is pinned by a test over all blocks.
+
 ## Crafters draw whole stacks (branch `fix/crafter-stacks`, #1127), in game on Dev `814d486`
 
 Clients were told only the item id of a crafter's slot and grid. Now the `Crafter` tag carries the item NBT of a stack
@@ -135,7 +189,7 @@ Played in single player and on a dedicated server with a joined client, main (`9
 | Sneaking, a free quarter of the floor | nothing | adds one |
 | An untuned gauge, a free quarter | no panel, "Tune to a stock link before placing" | the same |
 | Adventure mode, a free quarter | no panel; the click goes on to the item's use, which clears its network | the same |
-| Sneaking, an untuned gauge on a bare floor | placed, on a new network; Create refuses it | the same, not changed here |
+| Sneaking, an untuned gauge on a bare floor | placed, on a new network; Create refuses it | the same; done in #1156 |
 | One of four panels mined | - | 3 left, 1 gauge on the ground; a floor click fills the quarter again |
 | A brass funnel (diamond), roller (stone) and track observer (coal) saved to a schematic and printed by a cannon | filter kept, no `FilterShown`; the funnel's slot is drawn empty | `FilterShown` as on the ones set by hand; screenshots of both look alike |
 | A funnel with no filter, printed | none | none |
@@ -146,9 +200,8 @@ roller's and the observer's came from a clipboard.
 The review played both builds again: a deployer holding a tuned gauge and pressing the floor fills a free quarter too. On
 snow of two or more layers a gauge still takes one panel, as on main (#1156).
 
-Not played: printing with the creative print tool, another mod's block acting as a gauge. Create also prints the filters
-of smart chutes, deployers, saws, basins and other filtered blocks; the port prints none of those four's yet, with or
-without this change (played), nor the others' (read in both sources). That is #1156 too.
+Not played: printing with the creative print tool, another mod's block acting as a gauge. The filters of the other
+blocks, and the gauges on snow, came with #1156.
 
 ## Machines throw particles while they work (branch `fix/machine-particles`, #860), in game on Dev `814d486`
 

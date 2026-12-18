@@ -1513,11 +1513,10 @@ fn shaft_axis(slope: cn::BeltSlope, facing: [i32; 3]) -> &'static str {
 /// `prepareBlockEntityData`'s blocks: `AllBlockTags.SAFE_NBT`, or one with a `writeSafe`.
 fn safe_nbt(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true)
-        || saved_data::partly_safe(state.block())
-        || matches!(
-            states::id(state).and_then(block_of),
-            Some(Block::CopycatPanel | Block::CopycatStep)
-        )
+        || states::id(state).and_then(block_of).is_some_and(|block| {
+            matches!(block, Block::CopycatPanel | Block::CopycatStep)
+                || (saved_data::partly_safe(block) && state.block() == states::key(block))
+        })
 }
 
 /// The states whose block entity data a print reads: a belt's for its casing.
@@ -1646,6 +1645,7 @@ fn printer_of(
     }
     let mut printer = Printer::load(structure, anchor, turn.1, turn.0);
     printer.held = held_items(lv, &printer, entries);
+    count_panels(&mut printer, entries);
     track_curves(&mut printer, entries);
     printer
 }
@@ -1701,12 +1701,39 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
     }
 }
 
+/// What the factory gauges `printer` prints cost: their panels, and nothing for one without any,
+/// which goes as it does in Create (`FactoryPanelBlockEntity.lazyTick`).
+fn count_panels(printer: &mut Printer, entries: &[Entry]) {
+    let costs: Vec<_> = printer
+        .positions()
+        .filter_map(|(rel, i)| {
+            let e = entries.get(i as usize)?;
+            let block = states::id(interned(e.state)?).and_then(block_of);
+            let (item, _) = e.requirement.first_stack()?;
+            (block == Some(Block::FactoryGauge)).then_some(())?;
+            let data = printer
+                .block_data(rel, e)
+                .map(|d| body::to_game(&d.unpack()));
+            let panels = match &data {
+                Some(Tag::Compound(data)) => saved_data::panels(data) as u32,
+                _ => 0,
+            };
+            let cost = match panels {
+                0 => Requirement::Empty,
+                n => Requirement::Items(vec![(item.to_owned(), n)]),
+            };
+            Some((rel, cost))
+        })
+        .collect();
+    printer.required.extend(costs);
+}
+
 /// What the blocks `printer` prints with their data hold.
 fn held_items(
     lv: &ServerLevel<'_>,
     printer: &Printer,
     entries: &[Entry],
-) -> HashMap<[i32; 3], cn::Held> {
+) -> HashMap<[i32; 3], Vec<cn::Held>> {
     printer
         .data
         .iter()
@@ -1718,7 +1745,7 @@ fn held_items(
             let Tag::Compound(data) = body::to_game(&data.unpack()) else {
                 return None;
             };
-            Some((*rel, saved_data::held(&*lv.host, block, &data)?))
+            Some((*rel, saved_data::held(&*lv.host, block, &data)))
         })
         .collect()
 }
@@ -3666,6 +3693,55 @@ mod hardening_tests {
     const BEARING: &str = crate::glue::trains::test_server::BEARING_UP;
     const CHASSIS: &str = crate::glue::trains::test_server::LINEAR_CHASSIS_X;
 
+    const CHUTE: &str = "create:smart_chute[powered=false]";
+    const DEPLOYER: &str = "create:deployer[axis_along_first=true,facing=north]";
+    const SAW: &str = "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]";
+    const BASIN: &str = "create:basin[facing=down]";
+    const PIPE: &str = "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+    const TUNNEL: &str = "create:brass_tunnel[axis=z,shape=straight]";
+    const WATCHER: &str = "create:content_observer[facing=north,powered=false,target=wall]";
+    const SWITCH: &str = "create:stockpile_switch[facing=north,level=0,target=wall]";
+    const CONTROLS: &str =
+        "create:contraption_controls[facing=north,open=false,virtual=false,waterlogged=false]";
+    const HATCH: &str = "create:item_hatch[facing=north,open=false,waterlogged=false]";
+    const CRATE: &str = "create:creative_crate";
+    const RAIL: &str = "create:track_observer[powered=false,waterlogged=false]";
+    const ROLLER: &str = crate::glue::trains::test_server::ROLLER;
+    const GAUGE: &str =
+        "create:factory_gauge[face=floor,facing=north,powered=false,waterlogged=false]";
+    const FILTERED: [&str; 13] = [
+        CHUTE, DEPLOYER, SAW, BASIN, PIPE, TUNNEL, WATCHER, SWITCH, CONTROLS, HATCH, CRATE, RAIL,
+        FUNNEL,
+    ];
+
+    /// A Java file's fields of the block of `state`, its filter `filter`, as the port reads them.
+    fn filtered(state: &str, filter: Tag, more: &[(&str, Tag)]) -> Compound {
+        let mut fields = nbt(more);
+        if state == TUNNEL {
+            let side = |n| Tag::compound([("Side", Tag::Int(n)), ("Filter", filter.clone())]);
+            let south = create_engine::kinetics::Dir::South.index();
+            fields.insert("Filters".into(), Tag::List(vec![side(south)]));
+        } else {
+            fields.insert("Filter".into(), filter);
+        }
+        java(state, &fields)
+    }
+
+    fn written(data: &Compound) -> String {
+        format!("{:?}", engine(data))
+    }
+
+    fn java(state: &str, fields: &Compound) -> Compound {
+        let (name, _) = states::split(state);
+        let block = Block::from_name(name.strip_prefix("create:").unwrap()).unwrap();
+        let mut data = engine(fields);
+        create_engine::schematic_java::adopt(block, &mut data);
+        match body::to_game(&data) {
+            Tag::Compound(data) => data,
+            _ => unreachable!(),
+        }
+    }
+
     fn nbt(text: &[(&str, Tag)]) -> Compound {
         text.iter().map(|(k, v)| ((*k).into(), v.clone())).collect()
     }
@@ -3685,16 +3761,27 @@ mod hardening_tests {
         isolated_assembly(
             &format!("glue::schematics::hardening_tests::{test}"),
             || {
-                let placed = [FUNNEL, LINK, LEVER, REPEATER, PLACARD, CLIPBOARD, TANK];
+                let placed = [LINK, LEVER, REPEATER, PLACARD, CLIPBOARD, TANK, GAUGE]
+                    .into_iter()
+                    .chain(FILTERED);
+                let placed: Vec<_> = placed.map(|state| (state, 0)).collect();
                 let (mut s, world) = TestServer::with_extra_states(
                     &[],
-                    &placed.map(|state| (state, 0)),
+                    &placed,
                     crate::glue::kinetics::register_kinetics,
                 );
-                for state in placed
-                    .into_iter()
-                    .chain([BEARING, CHASSIS, "minecraft:stone"])
-                {
+                for state in [
+                    FUNNEL,
+                    LINK,
+                    LEVER,
+                    REPEATER,
+                    PLACARD,
+                    CLIPBOARD,
+                    TANK,
+                    BEARING,
+                    CHASSIS,
+                    "minecraft:stone",
+                ] {
                     s.tag_block("create:safe_nbt", state);
                 }
                 let mut x = 0;
@@ -3786,6 +3873,314 @@ mod hardening_tests {
         });
     }
 
+    /// Each filter kept under the port's key, a filter item charged for, and nothing else.
+    #[test]
+    fn every_filtered_block_prints_its_filter_and_is_charged_for_it() {
+        printing(
+            "every_filtered_block_prints_its_filter_and_is_charged_for_it",
+            |print| {
+                for state in FILTERED {
+                    for id in ["minecraft:diamond", "create:filter"] {
+                        let saved = print(state, &filtered(state, item(id, 1), &[]));
+                        let text = written(&saved);
+                        assert!(text.contains(id), "{state} {id}: {text}");
+                    }
+                    let none = filtered(state, Tag::Compound(Compound::new()), &[]);
+                    let text = written(&print(state, &none));
+                    assert!(!text.contains("minecraft:"), "{state}: {text}");
+                }
+                let amount = [("FilterAmount", Tag::Int(7)), ("UpTo", Tag::Byte(0))];
+                let saved = print(CHUTE, &filtered(CHUTE, item("minecraft:coal", 1), &amount));
+                assert!(
+                    amount
+                        .iter()
+                        .all(|(k, v)| saved.get(&(*k).into()) == Some(v))
+                );
+            },
+        );
+    }
+
+    /// `writeSafe` writes no contents: a file that has them (Java's whole `write`, or the port's
+    /// own data) prints none.
+    #[test]
+    fn a_filtered_block_prints_empty_with_its_settings() {
+        printing("a_filtered_block_prints_empty_with_its_settings", |print| {
+            let gem = || item("minecraft:emerald", 64);
+            let list = || Tag::List(vec![gem()]);
+            let tank = || {
+                let fluid = [
+                    ("FluidName", Tag::String("minecraft:lava".into())),
+                    ("Amount", Tag::Int(1000)),
+                ];
+                Tag::List(vec![Tag::compound(fluid)])
+            };
+            let mut contents: Vec<(&str, Tag)> = vec![
+                ("Inventory", Tag::compound([("Items", list())])),
+                ("InputItems", Tag::compound([("Items", list())])),
+                ("OutputItems", Tag::compound([("Items", list())])),
+                ("Overflow", list()),
+                ("HeldItem", gem()),
+                ("StackToDistribute", gem()),
+                ("Items", list()),
+                ("ItemPosition", Tag::Float(1f32.to_bits())),
+                ("Item", gem()),
+                ("TurnOff", Tag::Int(9)),
+                ("CurrentAmount", Tag::Int(9)),
+                ("Powered", Tag::Byte(1)),
+                ("Disabled", Tag::Byte(1)),
+                (
+                    "BasinTanks",
+                    Tag::compound([("Input", tank()), ("Output", tank())]),
+                ),
+                (
+                    "DeployerState",
+                    Tag::compound([
+                        ("Values", Tag::IntArray(vec![1, 500, 0, 64, 1, 1, 3])),
+                        ("HeldItem", Tag::String("minecraft:emerald".into())),
+                        ("Inventory", list()),
+                    ]),
+                ),
+                (
+                    "BrassTunnel",
+                    Tag::compound([
+                        ("SelectionMode", Tag::Int(4)),
+                        ("Item", Tag::String("minecraft:emerald".into())),
+                        ("Count", Tag::Int(64)),
+                        ("DistributionProgress", Tag::Int(5)),
+                    ]),
+                ),
+            ];
+            contents.extend(crate::glue::SUBSYSTEMS.iter().flat_map(|s| {
+                let keys = s.saved_keys(Block::MechanicalSaw).iter();
+                keys.filter(|k| !["Filter", "FilterAmount", "UpTo", "Owner"].contains(k))
+                    .map(|k| (*k, Tag::compound([("Items", list()), ("items", list())])))
+            }));
+            for state in FILTERED {
+                let saved = print(
+                    state,
+                    &filtered(state, item("minecraft:coal", 1), &contents),
+                );
+                let text = written(&saved);
+                assert!(text.contains("minecraft:coal"), "{state}: {text}");
+                for none in ["emerald", "lava", "Overflow", "BasinTanks"] {
+                    assert!(!text.contains(none), "{state} {none}: {text}");
+                }
+                for key in ["TurnOff", "CurrentAmount", "Powered", "Disabled"] {
+                    let zero = match saved.get(&key.into()) {
+                        None => true,
+                        Some(Tag::Byte(v)) => *v == 0,
+                        Some(Tag::Int(v)) => *v <= 0,
+                        Some(_) => false,
+                    };
+                    assert!(zero, "{state} {key}: {text}");
+                }
+                let part = |outer: &str, key: &str| match saved.get(&outer.into()) {
+                    Some(Tag::Compound(c)) => c.get(&key.into()).cloned(),
+                    _ => None,
+                };
+                match state {
+                    TUNNEL => {
+                        assert_eq!(part("BrassTunnel", "SelectionMode"), Some(Tag::Int(4)))
+                    }
+                    DEPLOYER => assert_eq!(
+                        part("DeployerState", "Values"),
+                        Some(Tag::IntArray(vec![0, 0, 0, 0, 1, 0, 0]))
+                    ),
+                    _ => {}
+                }
+            }
+            let switch = [
+                ("OnAboveAmount", Tag::Float(96f32.to_bits())),
+                ("OffBelowAmount", Tag::Float(32f32.to_bits())),
+                ("Inverted", Tag::Byte(1)),
+            ];
+            let saved = print(SWITCH, &java(SWITCH, &nbt(&switch)));
+            for (key, value) in [
+                ("OnAboveAmount", Tag::Int(96)),
+                ("OffBelowAmount", Tag::Int(32)),
+                ("Inverted", Tag::Byte(1)),
+            ] {
+                assert_eq!(saved.get(&key.into()), Some(&value), "{key}");
+            }
+            let punch = nbt(&[("Mode", Tag::String("PUNCH".into()))]);
+            let text = written(&print(DEPLOYER, &java(DEPLOYER, &punch)));
+            assert!(text.contains("[0, 0, 0, 0, 1, 0, 0]"), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_printed_gauge_keeps_its_panels_and_costs_a_gauge_for_each() {
+        printing(
+            "a_printed_gauge_keeps_its_panels_and_costs_a_gauge_for_each",
+            |print| {
+                let panel = |count| {
+                    Tag::compound([
+                        ("Filter", item("minecraft:coal", 1)),
+                        ("FilterAmount", Tag::Int(count)),
+                        ("UpTo", Tag::Byte(1)),
+                        ("Freq", Tag::IntArray(vec![0, 0, 0, 5])),
+                        ("RecipeAddress", Tag::String("home".into())),
+                        ("RecipeOutput", Tag::Int(9)),
+                        ("Craft", Tag::List(vec![item("minecraft:emerald", 64)])),
+                        ("Promises", Tag::List(vec![item("minecraft:emerald", 64)])),
+                    ])
+                };
+                let file = nbt(&[("top_left", panel(3)), ("bottom_right", panel(8))]);
+                let data = java(GAUGE, &file);
+                assert_eq!(saved_data::panels(&data), 2);
+                assert_eq!(saved_data::panels(&Compound::new()), 0);
+                // Two panels in one quarter are one, and paid for as one.
+                let mut twice = data.clone();
+                if let Some(Tag::List(l)) = twice.get_mut(&"GaugePanels".into()) {
+                    l.extend(l.clone());
+                }
+                assert_eq!(saved_data::panels(&twice), 2);
+                for data in [data, twice] {
+                    let saved = print(GAUGE, &data);
+                    let Some(Tag::List(panels)) = saved.get(&"GaugePanels".into()) else {
+                        panic!("no panels: {saved:?}")
+                    };
+                    let read: Vec<_> = panels
+                        .iter()
+                        .map(|p| match p {
+                            Tag::Compound(c) => (
+                                c.get(&"Slot".into()).cloned(),
+                                c.get(&"Settings".into()).cloned(),
+                                c.get(&"Freq".into()).cloned(),
+                                c.contains_key(&"Promises".into()),
+                            ),
+                            _ => unreachable!(),
+                        })
+                        .collect();
+                    let one = |slot, count| {
+                        (
+                            Some(Tag::Byte(slot)),
+                            Some(Tag::IntArray(vec![count, 1, 1, -1, 0, 0, 0, 0])),
+                            Some(Tag::IntArray(vec![0, 0, 0, 5])),
+                            false,
+                        )
+                    };
+                    assert_eq!(read, [one(0, 3), one(3, 8)]);
+                    assert!(!written(&saved).contains("emerald"));
+                }
+            },
+        );
+    }
+
+    /// `FactoryPanelBehaviour.getRequiredItems`, as the printer charges it.
+    #[test]
+    fn a_cannon_is_charged_a_gauge_for_each_printed_panel() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_cannon_is_charged_a_gauge_for_each_printed_panel",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(GAUGE, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let panel = || Tag::compound([("Freq", Tag::IntArray(vec![0, 0, 0, 5]))]);
+                let files = [
+                    Some(nbt(&[("top_left", panel()), ("bottom_right", panel())])),
+                    Some(nbt(&[("bottom_left", panel())])),
+                    Some(Compound::new()),
+                    None,
+                ];
+                let blocks = files.iter().enumerate().map(|(x, data)| sch::BlockInfo {
+                    pos: [x as i32, 0, 0],
+                    state: 0,
+                    nbt: data.as_ref().map(engine),
+                });
+                let gauge = PaletteState::new("create:factory_gauge".into(), Default::default());
+                let mut structure = Structure {
+                    data_version: None,
+                    size: [4, 1, 1],
+                    palette: vec![gauge.unwrap()],
+                    blocks: blocks.collect(),
+                    entities: Vec::new(),
+                };
+                crate::glue::world::with_test_world(world, || {
+                    let state = s.state(GAUGE);
+                    let lv = s.level();
+                    let gauges = |n| Requirement::Items(vec![("create:factory_gauge".into(), n)]);
+                    let entries = [Entry {
+                        state: intern(state),
+                        placed: intern(state),
+                        air: false,
+                        plain_air: false,
+                        conductor: false,
+                        requirement: gauges(1),
+                        ignore: false,
+                        defer: false,
+                        other: None,
+                        belt: None,
+                        safe_nbt: safe_nbt(&*lv.host, state),
+                    }];
+                    let turn = (Mirror::None, Rotation::None);
+                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    let cost = [0, 1, 2, 3].map(|x| printer.required.get(&[x, 0, 0]).cloned());
+                    let none = || Some(Requirement::Empty);
+                    assert_eq!(cost, [Some(gauges(2)), Some(gauges(1)), none(), none()]);
+                });
+            },
+        );
+    }
+
+    /// `SidedFilteringBehaviour.read` and `getRequiredItems`: a tunnel takes the filters of its
+    /// open sides, and costs each of them.
+    #[test]
+    fn a_printed_tunnel_is_charged_for_each_open_side() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_tunnel_is_charged_for_each_open_side",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(TUNNEL, 0)],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                crate::glue::world::with_test_world(world, || {
+                    use create_engine::kinetics::Dir;
+                    let side = |d: Dir, id: &str| {
+                        Tag::compound([("Side", Tag::Int(d.index())), ("Filter", item(id, 1))])
+                    };
+                    let state = s.state(TUNNEL);
+                    let lv = s.level();
+                    let turn = (Mirror::None, Rotation::None);
+                    let held = |sides: Vec<Tag>| {
+                        let mut data = engine(&nbt(&[("Filters", Tag::List(sides))]));
+                        saved_data::adopt(
+                            &lv,
+                            Block::BrassTunnel,
+                            state,
+                            [0, 64, 0],
+                            turn,
+                            &mut data,
+                        );
+                        let Tag::Compound(data) = body::to_game(&data) else {
+                            unreachable!()
+                        };
+                        let held = saved_data::held(&*lv.host, Block::BrassTunnel, &data);
+                        let held = held.into_iter().map(|h| (h.item, h.count));
+                        held.collect::<Vec<_>>()
+                    };
+                    let one = |id: &str, n| (id.to_owned(), n);
+                    let (filter, package) = ("create:filter", "create:package_filter");
+                    let both = vec![side(Dir::North, filter), side(Dir::South, filter)];
+                    assert_eq!(held(both), [one(filter, 2)]);
+                    let mixed = vec![side(Dir::North, filter), side(Dir::South, package)];
+                    assert_eq!(held(mixed), [one(filter, 1), one(package, 1)]);
+                    let shut = vec![side(Dir::East, filter), side(Dir::Up, filter)];
+                    assert_eq!(held(shut), []);
+                    let twice = vec![side(Dir::North, filter), side(Dir::North, package)];
+                    assert_eq!(held(twice), [one(filter, 1)]);
+                    let plain = vec![side(Dir::North, "minecraft:diamond")];
+                    assert_eq!(held(plain), []);
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_printed_copycat_keeps_its_material_and_another_mods_block_its_own_keys() {
         let field = |k: &str| (k.into(), Tag::Int(1));
@@ -3811,40 +4206,50 @@ mod hardening_tests {
         );
     }
 
-    /// A printed brass funnel or roller shows the filter it printed with, as one set by hand does.
+    /// A printed block shows the filter it printed with, as one set by hand does.
     #[test]
     fn a_printed_filter_is_shown() {
         use crate::glue::logistics::FILTER_SHOWN;
-        use crate::glue::trains::test_server::{ROLLER, TestServer, isolated_assembly};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         use crate::glue::world::with_test_world;
         isolated_assembly(
             "glue::schematics::hardening_tests::a_printed_filter_is_shown",
             || {
+                let shown: Vec<_> = FILTERED.into_iter().chain([ROLLER]).collect();
                 let (mut s, world) = TestServer::with_extra_states(
                     &[],
-                    &[(FUNNEL, 0), (ROLLER, 0)],
+                    &shown.iter().map(|s| (*s, 0)).collect::<Vec<_>>(),
                     crate::glue::kinetics::register_kinetics,
                 );
                 s.tag_block("create:safe_nbt", FUNNEL);
                 with_test_world(world, || {
-                    for (x, state) in [(1, FUNNEL), (2, ROLLER)] {
+                    // The pipe's and the hatch's reach their clients in a level's tick.
+                    let shown = shown.into_iter().filter(|s| ![PIPE, HATCH].contains(s));
+                    for (x, state) in (1..).zip(shown) {
                         let pos = [x, 64, 0];
                         s.place(pos, state);
                         s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
                         s.entity_data.insert(pos, Compound::new());
-                        let data = nbt(&[
-                            ("Filter", item("minecraft:diamond", 1)),
-                            ("ScrollValue", Tag::Int(0)),
-                        ]);
+                        let mode = if state == ROLLER {
+                            vec![("ScrollValue", Tag::Int(0))]
+                        } else {
+                            Vec::new()
+                        };
+                        let data = filtered(state, item("minecraft:diamond", 1), &mode);
                         let block_state = s.state(state);
                         let mut lv = s.level();
                         merge_block_data(&mut lv, pos, block_state, &engine(&data));
                         crate::glue::entity_data::load(&mut lv, [0, 0], false);
-                        assert_eq!(
-                            s.entity_data[&pos].get(&FILTER_SHOWN.into()),
-                            Some(&Tag::String("minecraft:diamond".into())),
-                            "{state}"
-                        );
+                        let gem = Tag::String("minecraft:diamond".into());
+                        let data = &s.entity_data[&pos];
+                        if state == TUNNEL {
+                            let Some(Tag::List(sides)) = data.get(&"SideFilters".into()) else {
+                                panic!("no side filters: {data:?}")
+                            };
+                            assert_eq!(sides.iter().filter(|t| **t == gem).count(), 1);
+                        } else {
+                            assert_eq!(data.get(&FILTER_SHOWN.into()), Some(&gem), "{state}");
+                        }
                     }
                 });
             },
@@ -4077,9 +4482,12 @@ mod hardening_tests {
                         unreachable!()
                     };
                     let held = saved_data::held(&*lv.host, block, &c);
-                    assert_eq!(held.is_some(), c.contains_key(&"CopycatMaterial".into()));
+                    assert_eq!(!held.is_empty(), c.contains_key(&"CopycatMaterial".into()));
                     let text = data.get("CopycatMaterial").and_then(sch::Nbt::text);
-                    (held.map(|h| h.item), text.map(str::to_owned))
+                    (
+                        held.into_iter().next().map(|h| h.item),
+                        text.map(str::to_owned),
+                    )
                 };
                 let java = |name: &str, axis: &str| {
                     let props = Tag::compound([("axis", Tag::String(axis.into()))]);
@@ -4191,7 +4599,11 @@ mod hardening_tests {
                     Tag::Compound(c) => ItemStack::from_nbt(&s, c).unwrap(),
                     _ => unreachable!(),
                 };
-                let held = |b, k, t: &Tag| saved_data::held(&s, b, &nbt(&[(k, t.clone())]));
+                let held = |b, k, t: &Tag| {
+                    let mut held = saved_data::held(&s, b, &nbt(&[(k, t.clone())]));
+                    assert!(held.len() < 2);
+                    held.pop()
+                };
                 let pays = |h: &cn::Held, t: &Tag| saved_data::pays(&s, &h.like)(&stack(t));
 
                 let plain = named("minecraft:diamond", &[], None);

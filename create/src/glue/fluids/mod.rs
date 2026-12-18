@@ -62,7 +62,7 @@ mod place;
 pub(crate) mod plumbing;
 mod reach;
 pub(crate) mod rims;
-mod saved;
+pub(crate) mod saved;
 mod spouted;
 pub(crate) mod spouting;
 

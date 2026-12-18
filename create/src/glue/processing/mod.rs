@@ -47,7 +47,7 @@ pub(crate) mod fx;
 pub(crate) use filtering::filter_at as machine_filter;
 mod millstone;
 mod operator;
-mod persist;
+pub(crate) mod persist;
 mod press;
 pub mod recipes;
 pub(crate) mod saw;

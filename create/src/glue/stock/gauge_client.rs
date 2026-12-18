@@ -220,7 +220,7 @@ pub(super) fn placed_beside(
     };
     let replaceable = level
         .block_state(host, pos)
-        .is_some_and(|s| host.block_states().replaceable(s) == Some(true));
+        .is_some_and(|s| super::replaced_by_gauge(host, s));
     fx::panel_placed_beside(
         pos,
         face,
