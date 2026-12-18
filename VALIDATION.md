@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Blocks that cost the cannon other items than their own (branch `fix/print-belt-funnels`, #1169), in game on Dev `814d486`
+
+Cause. Of the blocks whose `getRequiredItems` asks for other items than the block's own, the cannon knew only the bogeys
+and belts. A block without an item of its own (belt funnels, glass and encased pipes, coloured nixie tubes, girders with
+a shaft, lecterns with a controller) was skipped without a word. One with an item was charged that item. Now each asks
+for what Create's asks for, read from the state that gets placed.
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `cargo sunrise-mod check` | Pass |
+| `create/` | `cargo +1.99.1 test --locked` | Pass, 1230 tests |
+| `create/src/engine` | `test --locked -p create-engine` and its fmt and clippy | Pass, 1853 tests |
+| `tools/create-data/` | `test --locked` | Pass, 76 tests |
+| `tools/create-fuzz/rust/` | fmt, clippy `--release --all-targets -- -D warnings`, `test --release` | Pass, 173 tests |
+
+The three tests for it fail with only the bogeys known, as on main.
+
+Played on main (`0c5a08fd`) and the fix, in single player and on a dedicated server with a joined client, with the same
+result in both modes. A cannon printed files in Create's layout from barrels, in survival, with no creative crate. The 16
+belt funnels are brass in four shapes (retracted, extended, pushing, pulling) with no filter, a plain item and a filter
+item, and andesite in the same four shapes.
+
+| Check | Main | Fix |
+|---|---|---|
+| 16 funnels, their belts already standing | none printed, nothing charged | all as in the file, for 16 funnels and 4 filter items |
+| The same with belts and barrels in the same file | belts and barrels only | all, also after a reload |
+| Each broken | - | gives its funnel, and its filter item if it had one |
+| At work on moving belts with coal and stone | - | all 16 move items the way their shape does; filters let only coal through |
+| A funnel at the foot of a rising belt, in the same file | no funnel | stands on the belt; Create prints belt funnels last |
+| A funnel printed with nothing under it, the belt printed there afterwards, or a depot set there | - | ends up on the belt or depot, with its filter |
+| The same with another block changed beside it | - | becomes the plain funnel with its filter, as `BeltFunnelBlock.updateShape` |
+| All 16 with their belts, turned by 90 degrees and mirrored | - | all there, turned with the file, for the same items |
+| No funnel, or no filter item, in the barrels | finishes without it | waits for it and prints once it is there; left out with "skip missing" |
+| Cart assembler, three rail types | costs the assembler, and gives a free rail when broken | costs both |
+| Encased shafts and cogwheels, elevator contact | waits for the encased block or contact itself | costs the shaft, cogwheel or redstone contact |
+| Glass and encased pipe, red nixie tube, girder with shaft, lectern with controller | skipped | printed for what Create asks |
+| Blaze burner without a blaze | costs a burner with one | costs an empty one |
+| Each of those broken | - | gives what it cost |
+
+Screenshots of the funnels were looked at in both modes. The cannon was started with `/create_debug`, and the blocks were
+broken with `setblock ... destroy`. The belts' motors and items came from commands.
+
+Not played: the other dyes, the detector and activator rail, the large bogey, belt funnels of
+other mods, and breaking by hand.
+
 ## A schedule's throttle (branch `fix/schedule-throttle`, #1168), in game on Dev `814d486`
 
 A schedule's Throttle set the train's throttle, but the train driving itself never read it. Now it does as in
