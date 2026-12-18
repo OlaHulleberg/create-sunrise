@@ -1291,6 +1291,7 @@ pub(in crate::glue) fn use_observer(
 
 /// `TrackBlockEntity.read`, then `validateConnections` for a track that was `placed`: its curves
 /// need a track at their other end. That of a track loaded with its chunk may not be loaded yet.
+/// A printed track's copy of a curve drawn from the other end (`Primary` false) joins it there.
 fn load_track(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -1302,17 +1303,26 @@ fn load_track(
         return;
     }
     let dim = lv.dim;
-    let curves: Vec<_> = saved::curves_of(tag.get(&CONNECTIONS.into()))
+    let track = |p| {
+        lv.info(p)
+            .is_some_and(|(b, _)| b == create_engine::Block::Track)
+    };
+    let listed = tag.get(&CONNECTIONS.into());
+    let mut curves: Vec<_> = saved::curves_of(listed)
         .into_iter()
         .filter_map(|c| {
             let here = c.read_at(pos);
-            let track = |p| {
-                lv.info(p)
-                    .is_some_and(|(b, _)| b == create_engine::Block::Track)
-            };
             (!placed && c.from == pos || track(here.to)).then_some(here)
         })
         .collect();
+    // A curve printed from its other end: that track holds it once both are there.
+    curves.extend(
+        saved::secondaries_of(listed)
+            .into_iter()
+            .map(|c| c.read_at(pos))
+            .filter(|c| track(c.to))
+            .map(create_engine::track_curves::Saved::secondary),
+    );
     let bound = match (
         tag.get(&BOUND_LOCATION.into()),
         tag.get(&BOUND_DIMENSION.into()),
