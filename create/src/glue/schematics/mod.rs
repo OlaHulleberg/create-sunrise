@@ -1604,6 +1604,30 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         entities.push((requirement, placed));
         true
     });
+    let printer = printer_of(
+        lv,
+        &mut structure,
+        &entries,
+        anchor,
+        (data.mirror, data.rotation),
+    );
+    Loaded {
+        printer,
+        entries,
+        entities,
+        air: entry(lv, &PaletteState::air(), Rotation::None, Mirror::None),
+    }
+}
+
+/// The printer of `structure` turned and placed at `anchor`, its blocks' data read as the print
+/// gives it (`SchematicPrinter.loadSchematic`).
+fn printer_of(
+    lv: &ServerLevel<'_>,
+    structure: &mut Structure,
+    entries: &[Entry],
+    anchor: [i32; 3],
+    turn: (Mirror, Rotation),
+) -> Printer {
     for b in &mut structure.blocks {
         let Some(nbt) = &mut b.nbt else { continue };
         let Some(state) = entries
@@ -1613,7 +1637,6 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         else {
             continue;
         };
-        let turn = (data.mirror, data.rotation);
         let at = sch::transform(b.pos, turn.0, turn.1, [0; 3]);
         if let Some(block) = states::id(state).and_then(block_of)
             && state.block() == states::key(block)
@@ -1621,13 +1644,60 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
             saved_data::adopt(lv, block, state, saturating_add(anchor, at), turn, nbt);
         }
     }
-    let mut printer = Printer::load(&structure, anchor, data.rotation, data.mirror);
-    printer.held = held_items(lv, &printer, &entries);
-    Loaded {
-        printer,
-        entries,
-        entities,
-        air: entry(lv, &PaletteState::air(), Rotation::None, Mirror::None),
+    let mut printer = Printer::load(structure, anchor, turn.1, turn.0);
+    printer.held = held_items(lv, &printer, entries);
+    track_curves(&mut printer, entries);
+    printer
+}
+
+/// The curves of the tracks `printer` prints: each also at its other end's track, as Java's file
+/// holds it at both (`writeTurns`), and the tracks each costs (`TrackBlock.getRequiredItems`).
+fn track_curves(printer: &mut Printer, entries: &[Entry]) {
+    let track = |printer: &Printer, rel: [i32; 3]| {
+        let e = entries
+            .get(printer.at(rel)? as usize)
+            .filter(|e| e.safe_nbt)?;
+        (states::id(interned(e.state)?).and_then(block_of) == Some(Block::Track)).then_some(e)
+    };
+    let mut drawn = Vec::new();
+    for (rel, data) in &printer.data {
+        let Some(e) = track(printer, *rel) else {
+            continue;
+        };
+        let curves = data.unpack().get("Connections").map(body::to_game);
+        let curves = crate::glue::trains::saved::curves_of(curves.as_ref());
+        if curves.is_empty() {
+            continue;
+        }
+        let cost = e.requirement.first_stack().map(|(item, _)| {
+            Requirement::Items(create_engine::track_curves::required_items(item, &curves))
+        });
+        drawn.push((*rel, cost, curves));
+    }
+    for (rel, cost, curves) in drawn {
+        if let Some(cost) = cost {
+            printer.required.insert(rel, cost);
+        }
+        for c in curves {
+            let other: [i32; 3] = std::array::from_fn(|i| c.to[i].wrapping_sub(printer.anchor[i]));
+            if track(printer, other).is_none() {
+                continue;
+            }
+            let mut data = match printer.data.get(&other).map(Packed::unpack) {
+                Some(sch::Nbt::Compound(d)) => d,
+                _ => Default::default(),
+            };
+            let mut list = match data.remove("Connections") {
+                Some(sch::Nbt::List(l)) => l,
+                _ => Vec::new(),
+            };
+            let copy = crate::glue::trains::saved::secondary_to_nbt(&c);
+            list.push(body::to_engine(&copy));
+            data.insert("Connections".to_owned(), sch::Nbt::List(list));
+            printer
+                .data
+                .insert(other, Packed::new(&sch::Nbt::Compound(data)));
+        }
     }
 }
 
@@ -2841,7 +2911,7 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
             None => w.place_data(
                 target,
                 state,
-                entry.requirement.first_stack(),
+                printer.requirement(rel, entry).first_stack(),
                 printer.block_data(rel, entry).as_ref(),
             ),
         }
@@ -3426,6 +3496,160 @@ mod hardening_tests {
                 });
                 let kept = Compound::from([("ScrollValue".into(), Tag::Int(77))]);
                 assert_eq!(s.entity_data[&pos], kept);
+            },
+        );
+    }
+
+    /// A curve laid by hand, saved with its tracks and printed elsewhere, turned and mirrored,
+    /// either end first: the first end's copy waits for the other end, whose own copy joins
+    /// them (`validateConnections`); the first end is charged its curve's tracks.
+    #[test]
+    fn a_printed_curve_joins_its_tracks_turned_and_mirrored_either_end_first() {
+        use crate::glue::trains::saved::curves_to_nbt;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::schematic::BlockInfo;
+        use create_engine::track_curves::Saved;
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_curve_joins_its_tracks_turned_and_mirrored_either_end_first",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[],
+                    crate::glue::kinetics::register_kinetics,
+                );
+                let up = [0.0, 1.0, 0.0];
+                let laid = Saved {
+                    from: [40, 64, 40],
+                    to: [48, 64, 48],
+                    starts: [[41.0, 64.0, 40.5], [48.5, 64.0, 48.0]],
+                    axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                    normals: [up, up],
+                    girder: false,
+                };
+                let track = |shape: &str| {
+                    let props = [("shape", shape), ("turn", "true"), ("waterlogged", "false")];
+                    let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
+                    PaletteState::new("create:track".into(), props.into()).unwrap()
+                };
+                let curve = body::to_engine(&curves_to_nbt(&[laid]));
+                let structure = Structure {
+                    data_version: None,
+                    size: [9, 1, 9],
+                    palette: vec![track("xo"), track("zo")],
+                    blocks: vec![
+                        BlockInfo {
+                            pos: [0, 0, 0],
+                            state: 0,
+                            nbt: Some(sch::Nbt::compound([("Connections", curve)])),
+                        },
+                        BlockInfo {
+                            pos: [8, 0, 8],
+                            state: 1,
+                            nbt: None,
+                        },
+                    ],
+                    entities: Vec::new(),
+                };
+                let anchor = [16, 64, 16];
+                let cost = (laid.curve().segments as u32).div_ceil(2);
+                with_test_world(world, || {
+                    for mirror in Mirror::ALL {
+                        for rotation in Rotation::ALL {
+                            for first in [0, 1] {
+                                let case = format!("{mirror:?} {rotation:?} end {first} first");
+                                let rels =
+                                    [[0; 3], sch::transform([8, 0, 8], mirror, rotation, [0; 3])];
+                                let ends = rels.map(|r| saturating_add(anchor, r));
+                                with_world(|w| w.dims[0] = Default::default());
+                                for pos in ends {
+                                    s.place(pos, AIR);
+                                }
+                                // `entry`, but for the conduction this game can't tell.
+                                let entries: Vec<Entry> = structure
+                                    .palette
+                                    .iter()
+                                    .map(|p| {
+                                        let (name, props) =
+                                            p.transformed(mirror, rotation).into_parts();
+                                        let props: Vec<_> =
+                                            props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                                        let state =
+                                            s.state(&format!("{name}[{}]", props.join(",")));
+                                        let lv = s.level();
+                                        let requirement =
+                                            Requirement::Items(vec![("create:track".into(), 1)]);
+                                        Entry {
+                                            state: intern(state),
+                                            placed: intern(state),
+                                            air: false,
+                                            plain_air: false,
+                                            conductor: false,
+                                            requirement,
+                                            ignore: false,
+                                            defer: false,
+                                            other: None,
+                                            belt: None,
+                                            safe_nbt: safe_nbt(&*lv.host, state),
+                                        }
+                                    })
+                                    .collect();
+                                let lv = s.level();
+                                let mut copy = structure.clone();
+                                let printer = printer_of(
+                                    &lv,
+                                    &mut copy,
+                                    &entries,
+                                    anchor,
+                                    (mirror, rotation),
+                                );
+                                let paid =
+                                    Requirement::Items(vec![("create:track".into(), 1 + cost)]);
+                                assert_eq!(printer.required.get(&rels[0]), Some(&paid), "{case}");
+                                assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                                let joined = || {
+                                    with_world(|w| {
+                                        let c = &w.dims[0].track_curves;
+                                        let drawn = c.drawn_from(ends[0]);
+                                        (c.connected(ends[1], ends[0]), drawn.first().map(|c| c.to))
+                                    })
+                                    .unwrap()
+                                };
+                                for (n, i) in [first, 1 - first].into_iter().enumerate() {
+                                    let (rel, pos) = (rels[i], ends[i]);
+                                    let e = &entries[printer.at(rel).unwrap() as usize];
+                                    let state = interned(e.state).unwrap();
+                                    let name = s.level().host.block_state_string(state).unwrap();
+                                    let old = s.level().block(pos);
+                                    s.place(pos, &name);
+                                    let new = s.level().block(pos);
+                                    crate::glue::block_changed(
+                                        0,
+                                        pos,
+                                        old,
+                                        new,
+                                        crate::glue::server::update_all(),
+                                    );
+                                    s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                                    s.entity_data.insert(pos, Compound::new());
+                                    let data = printer.block_data(rel, e).unwrap().unpack();
+                                    merge_block_data(&mut s.level(), pos, state, &data);
+                                    crate::glue::entity_data::load(
+                                        &mut s.level(),
+                                        [pos[0] >> 4, pos[2] >> 4],
+                                        false,
+                                    );
+                                    let want = if n == 0 {
+                                        (false, None)
+                                    } else {
+                                        (true, Some(ends[1]))
+                                    };
+                                    assert_eq!(joined(), want, "{case}: {n} printed");
+                                }
+                            }
+                        }
+                    }
+                });
             },
         );
     }
