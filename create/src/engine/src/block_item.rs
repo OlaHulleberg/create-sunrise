@@ -32,6 +32,11 @@ pub fn loot<'a>(
     })
 }
 
+/// Whether Create's `block` has an item here only so that old worlds keep theirs (`DYED_SAILS`).
+pub fn item_is_ours(block: &str) -> bool {
+    loot(block, |_| None) == Some(&["create:white_sail"])
+}
+
 /// How many of its own item any block drops by its state's properties: one half of a door, a
 /// tall plant (the lower) or a bed (the head) drops for both, a double slab drops two, and candles,
 /// sea pickles and petals as many as stand there.
@@ -142,6 +147,20 @@ mod tests {
         ] {
             assert_eq!(picked(block, |_| None, None), Some(item), "{block}");
             assert_eq!(loot(block, |_| None), Some(&[item][..]), "{block}");
+        }
+    }
+
+    #[test]
+    fn only_dyed_sails_have_an_item_create_lacks() {
+        assert!(item_is_ours("create:red_sail") && item_is_ours("create:light_gray_sail"));
+        for block in [
+            "create:white_sail",
+            "create:sail_frame",
+            "create:red_seat",
+            "other:red_sail",
+            "minecraft:stone",
+        ] {
+            assert!(!item_is_ours(block), "{block}");
         }
     }
 

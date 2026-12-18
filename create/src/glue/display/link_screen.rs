@@ -628,7 +628,7 @@ fn block_item(host: &dyn ClientHost, pos: [i32; 3]) -> Option<crate::platform::I
     let state = host.level(host.dimension())?.block_state(host, pos)?;
     let text = host.block_state_string(state)?;
     let name = text.split('[').next()?;
-    if name == "minecraft:air" {
+    if name == "minecraft:air" || create_engine::block_item::item_is_ours(name) {
         return None;
     }
     let name = if name.ends_with("nixie_tube") {

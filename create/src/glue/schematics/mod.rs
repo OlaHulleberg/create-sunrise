@@ -4244,10 +4244,20 @@ mod hardening_tests {
         const EMPTY: &str = "create:blaze_burner[blaze=none,facing=north]";
         const LIT: &str = "create:blaze_burner[blaze=kindled,facing=north]";
         const POWERED: &str = "create:powered_shaft[axis=x]";
+        const SAIL: &str = "create:red_sail[facing=north]";
         isolated_assembly(
             "glue::schematics::hardening_tests::a_print_costs_what_the_block_s_own_requirement_asks_for",
             || {
-                let states = [BELT_FUNNEL, ASSEMBLER, SHAFT, LECTERN, EMPTY, LIT, POWERED];
+                let states = [
+                    BELT_FUNNEL,
+                    ASSEMBLER,
+                    SHAFT,
+                    LECTERN,
+                    EMPTY,
+                    LIT,
+                    POWERED,
+                    SAIL,
+                ];
                 let (mut s, _world) = TestServer::with_extra_states(
                     &[],
                     &states.map(|state| (state, u16::from(state == LIT))),
@@ -4257,6 +4267,7 @@ mod hardening_tests {
                 let burner = crate::platform::prelude::ItemsHost::item_key(&s, &burner).unwrap();
                 // The burner's own item, which this game has none for.
                 s.block_items.push((s.state(LIT).block(), burner));
+                s.block_items.push((s.state(SAIL).block(), burner));
                 let cost = |state: &str| {
                     let name = states::split(state).0;
                     let need = Need::Item {
@@ -4281,6 +4292,8 @@ mod hardening_tests {
                 assert_eq!(cost(EMPTY), items(&["create:empty_blaze_burner"]));
                 assert_eq!(cost(LIT), items(&["minecraft:coal"]));
                 assert_eq!(cost(POWERED), Requirement::Invalid);
+                // Its item is this port's own.
+                assert_eq!(cost(SAIL), Requirement::Invalid);
             },
         );
     }
