@@ -228,6 +228,30 @@ impl Orientation {
     }
 }
 
+/// How a client has a contraption turned: `yaw` and `pitch` at its last tick and at this one.
+/// Create's own entity turns in the client's tick; here the server's word may come between two
+/// frames of one tick, and counts from the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClientTurn {
+    pub yaw: [f32; 2],
+    pub pitch: [f32; 2],
+}
+
+impl ClientTurn {
+    pub fn at(yaw: f32, pitch: f32) -> ClientTurn {
+        ClientTurn {
+            yaw: [yaw; 2],
+            pitch: [pitch; 2],
+        }
+    }
+
+    /// A client tick, with the turn last heard of.
+    pub fn tick(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = [self.yaw[1], yaw];
+        self.pitch = [self.pitch[1], pitch];
+    }
+}
+
 /// `OrientedContraptionEntity.updateOrientation` for a contraption on one cart (not on a
 /// coupling): one its actors held still last tick (`wasStalled`) keeps the way it faces;
 /// otherwise, unless its rotation is locked, it turns toward the cart's motion
@@ -496,6 +520,21 @@ impl StorageSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_heard_of_late_in_a_tick_does_not_jump() {
+        let mut turn = ClientTurn::at(350.0, 4.0);
+        let mut last = 350.0;
+        for tick in 1..=20 {
+            turn.tick(350.0 + 12.0 * tick as f32, 4.0);
+            for partial in [0.0, 0.5, 1.0] {
+                let [(_, yaw), (_, pitch), _] = view_turns(turn.yaw, turn.pitch, 0.0, partial);
+                assert_eq!(pitch, 4.0);
+                assert!((-yaw - last - 12.0 * 0.5 * f32::from(partial > 0.0)).abs() < 1.0e-3);
+                last = -yaw;
+            }
+        }
+    }
 
     #[test]
     fn yaw_counts_as_directions_do() {

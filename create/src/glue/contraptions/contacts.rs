@@ -470,22 +470,23 @@ pub fn forget(host: &mut dyn ServerHost, carrier: EntityRef) {
     }
 }
 
-/// Whether `stand`, as this client has it, is a seat on a train's carriage.
-pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
-    let Some((_, _, carriers, _, seats)) = keys() else {
-        return false;
-    };
+/// The carrier of the structure whose seat `stand` is, as this client has it, and what draws it.
+pub fn seat_of(host: &mut dyn ClientHost, stand: u32) -> Option<(u32, Source)> {
+    let (_, _, carriers, _, seats) = keys()?;
     let carriers = carriers
         .get_existing(&mut *host, Holder::Level, |v| v.map(|c| c.0.clone()))
         .ok()
         .flatten()
         .unwrap_or_default();
-    (carriers.iter())
-        .filter(|(_, source)| matches!(source, Source::Carriage(..)))
-        .any(|(id, _)| {
-            let on = |v: Option<&Seats>| v.is_some_and(|v| v.0.iter().any(|s| s.stand == stand));
-            seats.get_existing(&mut *host, Holder::Entity(*id), on) == Ok(true)
-        })
+    carriers.into_iter().find(|(id, _)| {
+        let on = |v: Option<&Seats>| v.is_some_and(|v| v.0.iter().any(|s| s.stand == stand));
+        seats.get_existing(&mut *host, Holder::Entity(*id), on) == Ok(true)
+    })
+}
+
+/// Whether `stand`, as this client has it, is a seat on a train's carriage.
+pub fn on_carriage_seat(host: &mut dyn ClientHost, stand: u32) -> bool {
+    matches!(seat_of(host, stand), Some((_, Source::Carriage(..))))
 }
 
 /// Tells clients which `seats` of `carrier`'s structure are in use.
