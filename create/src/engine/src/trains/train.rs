@@ -58,8 +58,8 @@ pub struct Train {
     pub announce: super::Announce,
     pub at_station: Option<Place>,
     pub manual: Option<Manual>,
-    /// The share of its top speed a driver may take (`throttle`, set by the HUD's wheel in
-    /// 1/18 steps; 1 at first).
+    /// The share of its top speed it may take (`throttle`: set by a schedule, or by the HUD's
+    /// wheel in 1/18 steps; 1 at first).
     pub throttle: f64,
     /// The signals (a block of each) whose sections it holds past a cross signal until it enters
     /// them (`reservedSignalBlocks`).
@@ -540,15 +540,13 @@ impl Train {
             if target < 10.0 && self.speed * dir > max_approach {
                 self.speed += (max_approach - self.speed.abs()) * 0.5 * dir;
             } else {
-                let turn_top = TOP_SPEED.min(TURN_TOP_SPEED);
-                let mut target_speed = if target > braking {
-                    TOP_SPEED * dir
-                } else {
-                    0.0
-                };
+                // `topSpeed *= train.throttle`, after the approach's full top speed.
+                let top = TOP_SPEED * self.throttle;
+                let turn_top = top.min(TURN_TOP_SPEED);
+                let mut target_speed = if target > braking { top * dir } else { 0.0 };
                 if let Some(curve) = seen.curve {
                     let slowing = braking - turn_top * turn_top / (2.0 * ACCELERATION);
-                    let turn = if curve > slowing { TOP_SPEED } else { turn_top } * dir;
+                    let turn = if curve > slowing { top } else { turn_top } * dir;
                     if turn.abs() < target_speed.abs() {
                         target_speed = turn;
                     }
@@ -852,6 +850,106 @@ mod tests {
         assert!((440..520).contains(&ticks), "{ticks}");
         let front = r.trains[i].train.points[0].at(&r.net.graph);
         assert!((front[0] - 410.5).abs() < 0.5, "{front:?}");
+    }
+
+    /// The speed, the distance left and whether the front is on a curve, each tick of a scheduled
+    /// trip to `to` at `percent`; it must arrive there.
+    fn scheduled_trip(r: &mut Railway, i: usize, to: Place, percent: i32) -> Vec<(f64, f64, bool)> {
+        use crate::schedule::{Entry, Instruction};
+        r.stations.insert(to, "To".into());
+        r.trains[i].schedule = Some(Schedule {
+            entries: vec![
+                Entry {
+                    instruction: Instruction::Throttle(percent),
+                    conditions: Vec::new(),
+                },
+                Entry::station("To", Vec::new()),
+            ],
+            cyclic: false,
+            saved_progress: 0,
+        });
+        let (mut events, mut seen) = (Vec::new(), Vec::new());
+        loop {
+            r.tick(&mut events);
+            let t = &r.trains[i].train;
+            if let Some(nav) = &t.nav {
+                let turn = r.net.graph.edges[t.points[0].edge].turn.is_some();
+                seen.push((t.speed, nav.distance, turn));
+            }
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                assert_eq!(t.at_station, Some(to));
+                assert_eq!(t.throttle, f64::from(percent as f32 / 100.0));
+                return seen;
+            }
+            assert!(seen.len() < 4000, "never arrived");
+        }
+    }
+
+    #[test]
+    fn a_schedule_s_throttle_caps_the_speed_on_the_straight() {
+        for percent in [20, 50, 100] {
+            let mut r = straight(500);
+            let to = at([410, 64, 1]);
+            r.add_station(to);
+            r.ensure(std::iter::once((0, &Curves::default())));
+            let i = assemble(&mut r, &[[9, 64, 0]], [1.0, 0.0, 0.0]);
+            let trip = scheduled_trip(&mut r, i, to, percent);
+            let capped = TOP_SPEED * r.trains[i].train.throttle;
+            let top = trip.iter().fold(0.0f64, |m, t| m.max(t.0));
+            assert!((top - capped).abs() < 1e-9, "{percent}%: {top}");
+            let front = r.trains[i].train.points[0].at(&r.net.graph);
+            assert!((front[0] - 410.5).abs() < 0.5, "{percent}%: {front:?}");
+        }
+    }
+
+    #[test]
+    fn the_throttle_does_not_scale_the_last_ten_blocks_approach() {
+        // `Navigation.tick` takes the approach's speed from the full top speed: at 20% the train
+        // holds its speed past the tenth block until it brakes, 5.2 blocks out.
+        let mut r = straight(200);
+        let to = at([150, 64, 1]);
+        r.add_station(to);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let i = assemble(&mut r, &[[9, 64, 0]], [1.0, 0.0, 0.0]);
+        let trip = scheduled_trip(&mut r, i, to, 20);
+        let capped = TOP_SPEED * r.trains[i].train.throttle;
+        let near: Vec<f64> = trip
+            .iter()
+            .filter(|t| (6.0..9.0).contains(&t.1))
+            .map(|t| t.0)
+            .collect();
+        assert!(near.len() > 5);
+        assert!(near.iter().all(|v| (v - capped).abs() < 1e-9), "{near:?}");
+    }
+
+    #[test]
+    fn a_curve_takes_the_lower_of_the_throttle_and_the_turning_speed() {
+        for percent in [20, 50, 80, 100] {
+            let mut r = l_shape();
+            for x in -240..-40 {
+                r.set_track(at([x, 64, 0]), TrackShape::Xo);
+            }
+            let to = at([11, 64, 40]);
+            r.add_station(to);
+            let curves = l_curves();
+            r.ensure(std::iter::once((0, &curves)));
+            let i = assemble(&mut r, &[[-230, 64, 0]], [1.0, 0.0, 0.0]);
+            let trip = scheduled_trip(&mut r, i, to, percent);
+            let capped = TOP_SPEED * r.trains[i].train.throttle;
+            let top = |turn| {
+                trip.iter()
+                    .filter(|t| t.2 == turn)
+                    .fold(0.0f64, |m, t| m.max(t.0))
+            };
+            assert!(top(false) <= capped + 1e-9, "{percent}%: {}", top(false));
+            assert!(top(false) > 0.9 * capped.min(1.2), "{}", top(false));
+            let turning = capped.min(TURN_TOP_SPEED);
+            assert!(
+                (top(true) - turning).abs() <= ACCELERATION + 1e-9,
+                "{percent}%: {}",
+                top(true)
+            );
+        }
     }
 
     #[test]

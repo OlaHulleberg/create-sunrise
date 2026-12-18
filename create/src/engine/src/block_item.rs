@@ -1,7 +1,7 @@
 //! What the blocks drop that Create gives a loot other than their own item (`.loot(..)` in
 //! `AllBlocks` and `BuilderTransformers`, `GearboxBlock.getDrops`), and what they
 //! are picked as (`Block.getCloneItemStack`) and cost a schematicannon
-//! (`AbstractBogeyBlock.getRequiredItems`).
+//! (`SpecialBlockItemRequirement.getRequiredItems`).
 
 /// The items Create's `block` drops, one of each, its state's properties read with `prop`; None
 /// for a block that drops its own item, or nothing when it has none.
@@ -81,14 +81,47 @@ pub fn picked<'a>(
     })
 }
 
-/// The item a schematicannon needs to print the block (`ItemRequirement`): a bogey's
-/// `getRequiredItems` asks for one. The others give none here; Create's lectern controller asks
-/// for a lectern and a linked controller.
-pub fn schematic_requirement(block: &str) -> Option<&'static str> {
-    match block {
-        "create:large_bogey" | "create:small_bogey" => picked(block, |_| None, None),
-        _ => None,
-    }
+/// The items a schematicannon needs to print Create's `block`, its state's properties read with
+/// `prop`, where `getRequiredItems` doesn't ask for the block's own item; None where it does, or
+/// where Create gives the block none.
+pub fn schematic_requirement<'a>(
+    block: &str,
+    prop: impl Fn(&str) -> Option<&'a str>,
+) -> Option<&'static [&'static str]> {
+    use crate::cart::RailType;
+    Some(match block.strip_prefix("create:")? {
+        "belt" => match prop("part") {
+            Some("middle") => &[],
+            Some("start") => &["create:shaft", "create:belt_connector"],
+            _ => &["create:shaft"],
+        },
+        "cart_assembler" => match prop("rail_type").and_then(RailType::read) {
+            Some(RailType::Regular) => &["minecraft:rail", "create:cart_assembler"],
+            Some(RailType::DetectorRail) => &["minecraft:detector_rail", "create:cart_assembler"],
+            Some(RailType::ActivatorRail) => &["minecraft:activator_rail", "create:cart_assembler"],
+            Some(RailType::ControllerRail) => &["create:controller_rail", "create:cart_assembler"],
+            Some(RailType::PoweredRail) | None => {
+                &["minecraft:powered_rail", "create:cart_assembler"]
+            }
+        },
+        "lectern_controller" => &["minecraft:lectern", "create:linked_controller"],
+        "metal_girder_encased_shaft" => &["create:shaft", "create:metal_girder"],
+        "large_bogey"
+        | "small_bogey"
+        | "andesite_belt_funnel"
+        | "brass_belt_funnel"
+        | "glass_fluid_pipe"
+        | "encased_fluid_pipe"
+        | "elevator_contact"
+        | "blaze_burner" => loot(block, prop)?,
+        name if name.starts_with("andesite_encased_")
+            || name.starts_with("brass_encased_")
+            || name.ends_with("_nixie_tube") =>
+        {
+            loot(block, prop)?
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -239,17 +272,125 @@ mod tests {
         assert!(other > 40, "{other}");
     }
 
+    /// Every `getRequiredItems` in Create that asks for other items than the block's own.
     #[test]
-    fn only_a_bogey_costs_an_item_to_a_schematicannon() {
-        assert_eq!(
-            schematic_requirement("create:large_bogey"),
-            Some("create:railway_casing")
+    fn a_schematicannon_asks_for_what_create_asks_for() {
+        type Case = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            Option<&'static [&'static str]>,
         );
-        assert_eq!(
-            schematic_requirement("create:small_bogey"),
-            Some("create:railway_casing")
-        );
-        assert_eq!(schematic_requirement("create:lit_blaze_burner"), None);
-        assert_eq!(schematic_requirement("create:mechanical_piston_head"), None);
+        let cases: &[Case] = &[
+            ("large_bogey", &[], Some(&["create:railway_casing"])),
+            ("small_bogey", &[], Some(&["create:railway_casing"])),
+            (
+                "andesite_belt_funnel",
+                &[("shape", "extended")],
+                Some(&["create:andesite_funnel"]),
+            ),
+            ("brass_belt_funnel", &[], Some(&["create:brass_funnel"])),
+            ("andesite_funnel", &[], None),
+            ("glass_fluid_pipe", &[], Some(&["create:fluid_pipe"])),
+            ("encased_fluid_pipe", &[], Some(&["create:fluid_pipe"])),
+            ("elevator_contact", &[], Some(&["create:redstone_contact"])),
+            ("andesite_encased_shaft", &[], Some(&["create:shaft"])),
+            ("brass_encased_shaft", &[], Some(&["create:shaft"])),
+            ("andesite_encased_cogwheel", &[], Some(&["create:cogwheel"])),
+            ("brass_encased_cogwheel", &[], Some(&["create:cogwheel"])),
+            (
+                "andesite_encased_large_cogwheel",
+                &[],
+                Some(&["create:large_cogwheel"]),
+            ),
+            (
+                "brass_encased_large_cogwheel",
+                &[],
+                Some(&["create:large_cogwheel"]),
+            ),
+            (
+                "metal_girder_encased_shaft",
+                &[],
+                Some(&["create:shaft", "create:metal_girder"]),
+            ),
+            ("light_blue_nixie_tube", &[], Some(&["create:nixie_tube"])),
+            ("nixie_tube", &[], None),
+            (
+                "blaze_burner",
+                &[("blaze", "none")],
+                Some(&["create:empty_blaze_burner"]),
+            ),
+            ("blaze_burner", &[("blaze", "smouldering")], None),
+            (
+                "lectern_controller",
+                &[],
+                Some(&["minecraft:lectern", "create:linked_controller"]),
+            ),
+            (
+                "belt",
+                &[("part", "start")],
+                Some(&["create:shaft", "create:belt_connector"]),
+            ),
+            ("belt", &[("part", "middle")], Some(&[])),
+            ("belt", &[("part", "end")], Some(&["create:shaft"])),
+            ("belt", &[("part", "pulley")], Some(&["create:shaft"])),
+            // No `getRequiredItems` of their own, and no item: Create skips them.
+            ("lit_blaze_burner", &[], None),
+            ("mechanical_piston_head", &[], None),
+            ("powered_shaft", &[], None),
+            ("steam_whistle_extension", &[], None),
+            ("water_wheel_structure", &[], None),
+            ("rope", &[], None),
+            // Create asks for a gearbox, which drops a vertical one.
+            ("gearbox", &[("axis", "x")], None),
+            ("red_sail", &[], None),
+        ];
+        for (name, props, items) in cases {
+            let prop = |k: &str| props.iter().find(|(p, _)| *p == k).map(|(_, v)| *v);
+            let block = format!("create:{name}");
+            assert_eq!(schematic_requirement(&block, prop), *items, "{block}");
+        }
+        assert_eq!(schematic_requirement("minecraft:stone", |_| None), None);
+        for rail in crate::cart::RailType::ALL {
+            assert_eq!(
+                schematic_requirement("create:cart_assembler", |k| {
+                    (k == "rail_type").then(|| rail.name())
+                }),
+                Some(&[rail.item(), "create:cart_assembler"][..])
+            );
+        }
+    }
+
+    /// A print that costs less than breaking it gives would make items.
+    #[test]
+    fn a_print_costs_what_its_block_drops() {
+        let mut other = 0;
+        for block in crate::Block::ALL {
+            let name = format!("create:{}", block.name());
+            for blaze in ["none", "kindled"] {
+                let prop = |k: &str| (k == "blaze").then_some(blaze);
+                // These drop more than their table: a belt by its part, an assembler its rail, a
+                // lectern its controller.
+                if matches!(
+                    block,
+                    crate::Block::Belt
+                        | crate::Block::CartAssembler
+                        | crate::Block::LecternController
+                ) {
+                    continue;
+                }
+                let Some(cost) = schematic_requirement(&name, prop) else {
+                    continue;
+                };
+                let sorted = |items: &[&'static str]| {
+                    let mut items = items.to_vec();
+                    items.sort_unstable();
+                    items
+                };
+                let drops = loot(&name, prop).unwrap();
+                assert_eq!(sorted(cost), sorted(drops), "{name}");
+                other += 1;
+            }
+        }
+        assert!(other > 40, "{other}");
     }
 }
