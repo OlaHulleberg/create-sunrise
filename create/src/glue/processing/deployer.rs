@@ -1790,7 +1790,7 @@ pub fn use_deployer(
     let host = &*lv.host;
     if click
         .stack
-        .is_some_and(|h| stacks::id(host, h) == "create:wrench")
+        .is_some_and(|h| crate::glue::items::is_wrench_id(&stacks::id(host, h)))
     {
         return false;
     }

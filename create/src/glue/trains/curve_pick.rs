@@ -276,10 +276,9 @@ pub fn interaction_key(
                 event.swing_hand = true;
                 return Flow::Cancel;
             }
-            let wrench = crate::platform::Identifier::parse("create:wrench")
-                .ok()
-                .and_then(|id| host.item_key(&id));
-            if wrench == Some(item) && player.entity().is_shift_key_down(&*host) == Some(true) {
+            if crate::glue::items::is_wrench_stack(&*host, Some(&stack))
+                && player.entity().is_shift_key_down(&*host) == Some(true)
+            {
                 take_up(host, &found, true);
                 reset_dig(host);
                 event.swing_hand = true;

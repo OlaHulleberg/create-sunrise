@@ -39,10 +39,10 @@ mod tooltip;
 mod worldshaper;
 mod worldshaper_screen;
 pub(crate) mod wrench;
+pub(crate) use wrench::{is_wrench_id, is_wrench_opt, is_wrench_stack};
 
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
-use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::subsystem::CommandCall;
@@ -317,6 +317,7 @@ pub struct Items;
 
 impl Subsystem for Items {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        wrench::reset_attached();
         symmetry::register(r);
         belt_connector::register(r);
         let _ = sandpaper::ITEM_PARTICLE.set(r.particle_key("minecraft:item"));
@@ -753,7 +754,7 @@ fn wrench_hits_minecart(host: &mut dyn ServerHost, event: &AttackEntityEvent<'_>
     let wrench = host
         .living(player.entity())
         .and_then(|l| l.hand_item(&*host, Hand::Main))
-        .is_some_and(|s| s.item().name(&*host) == "create:wrench");
+        .is_some_and(|s| wrench::is_wrench_stack(&*host, Some(&s)));
     if !wrench {
         return;
     }

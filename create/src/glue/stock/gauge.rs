@@ -791,7 +791,7 @@ pub(super) fn right_click(
     if at.is_none() {
         let wrench = click
             .stack
-            .is_some_and(|s| s.item().name(&*lv.host) == "create:wrench");
+            .is_some_and(|s| crate::glue::items::is_wrench_stack(&*lv.host, Some(s)));
         short_interact(&mut lv, player, click.hand, pp, wrench);
     } else if empty && click.hand == Hand::Main {
         short_interact(&mut lv, player, click.hand, pp, false);

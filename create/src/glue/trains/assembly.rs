@@ -39,7 +39,7 @@ fn predict_station(
     let held = click.stack.map(|s| s.item().name(&*host));
     block_use::station(
         crate::glue::items::sneaking(&*host, player),
-        held.as_deref(),
+        crate::glue::items::wrench::engine_held(held.as_deref()),
     )
     .map(crate::glue::click_result)
 }
@@ -56,7 +56,7 @@ pub(in crate::glue) fn click_station(
     let held = click.stack.map(|s| s.item().name(&*host));
     block_use::station(
         crate::glue::items::sneaking(&*host, player),
-        held.as_deref(),
+        crate::glue::items::wrench::engine_held(held.as_deref()),
     )?;
     let dimension = click.dimension.key().id().to_owned();
     if let Some(id) = held {
