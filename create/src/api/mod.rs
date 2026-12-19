@@ -10,6 +10,7 @@ pub mod basin;
 pub mod blocks;
 pub mod boiler;
 pub mod contraptions;
+pub mod display;
 pub mod fan;
 pub mod goggles;
 pub mod kinetics;

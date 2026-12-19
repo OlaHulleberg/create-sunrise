@@ -2206,6 +2206,21 @@ impl ItemsHost for TestServer {
 
 /// Unstyled text alone.
 impl TextHost for TestServer {
+    fn text_string(&self, text: &Text) -> String {
+        use crate::platform::text::TextContent;
+        let mut out = match &text.content {
+            TextContent::Literal(s) => s.clone(),
+            TextContent::Translatable { key, fallback, .. } => {
+                fallback.clone().unwrap_or_else(|| key.clone())
+            }
+            _ => String::new(),
+        };
+        for child in &text.children {
+            out.push_str(&self.text_string(child));
+        }
+        out
+    }
+
     fn text_from_nbt(&self, tag: &Tag) -> Result<Option<Text>, TextFormError> {
         Ok(match tag {
             Tag::String(text) => Some(Text::literal(text.to_string_lossy())),
