@@ -22,7 +22,8 @@ running server was not. Earlier in-game results below are historical, from the b
 - **Protect block entities** didn't know Create's own blocks: the game says they have no block entity. So a restart also printed a belt that had
   landed again when it lay the other way round than in the file. The cannon now leaves Create's block entities alone too, unless told to replace them.
 - **Other than Create, from its Java:** a creative crate given to a waiting cannon supplies the block it waits for, where Create leaves that block
-  out. A cannon whose awaited block is set by hand, or no longer wanted in its mode, goes on, where Create searches forever. Stop clears "target not
+  out. A cannon whose awaited block is set by hand, or no longer wanted in its mode, goes on and doesn't come back to it, where Create
+  stays and prints it once the spot is free again. Stop clears "target not
   loaded", so the next print doesn't take the block beside it in "replace with empty".
 
 Survival, single player and a dedicated server with a joined client, the same results on both; blocks, entities and items in the chest counted.
@@ -50,8 +51,12 @@ progress.
 
 `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 19 parts of the change taken out, a test fails.
 
-Not played: Create itself, read only; a target not loaded in single player; two loads within the same second, or a save in a cannon's first ticks
-(tests only); sloped and vertical belts in the air at a restart.
+The review played it again, main against the branch, single player and server: 17 belts (flat, sloped, vertical, sideways, both ways, cased, long)
+printed, stopped and restarted, and loaded while waiting, 85 of 85 whole and paid once on both (main 56 and 48); 15 cannons through every kind of
+wait, five quick loads and damaged places, all right on both; "protect block entities" as Create's in all modes.
+
+Known: a cannon out of gunpowder that gets some after a load but before its schematic is read again is paused and ready, and Play starts over
+(engine test). Not played: Create itself, read only; a world from 0.2.3; a schematic file deleted or uploaded again; a crash instead of a stop.
 
 ## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
 
