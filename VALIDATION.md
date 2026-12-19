@@ -104,6 +104,38 @@ still loses its held item, as on main (#1222).
 
 Not played: Create itself, read only.
 
+## Addon API: railway edge points (branch `feat/api-edge-points`), in game on Dev `814d486`
+
+`create::api::trains::points::register_point(r, block, kind, callback)` registers an addon block as a track observer-like
+edge point; `callback(&PointQuery)` reads state properties by name (`property("enabled")`) and block entity data and
+returns `Option<PointSpec { penalty, directional }>`; `refresh(host, level, pos)` asks again and `bound(level, pos)`
+reports whether it stands on the graph. Points stay on the graph while unloaded, save their block id/cost/pick and
+first-bound precedence with the railway, keep their place from later points, turn picks with moving structures, and
+rebind on the next railway tick on an otherwise idle line. Full semantics and limits are in `docs/addon-edge-points.md`
+and `docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `397eff54` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test --locked`
+(1338 tests + 4 doctests, 6 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (1965 + 1); fuzz fmt, clippy,
+tests (173 + 1); data fmt, clippy, tests (76) and `registry --check` (3674 data overlays, 726 verified item definitions,
+451 visual assets). New tests cover registration refusals/duplicates, overlap and role conflicts, directional and
+non-directional crossings, saturation, `PointQuery` properties, refresh errors, saved point rows and removed-addon
+filtering, unloaded persistence, first-bound precedence over runtime and restart, structure turning, idle-line binding,
+new costs without rerouting, next-search costs, track loss, observer conflict and chunk unload. Deliberately breaking
+the directional parity, overlap check, dirty-on-cost update, saturating addition, chunk-unload persistence, held
+precedence, structure turning or idle build each failed a test.
+
+In game, single player world `EdgePointsSP` with temporary `edgeprobe` mods (not committed): registration errors, air
+refresh `NotRegistered`, placement/refresh binding, cost change in place without rerouting, non-directional cost behind
+the train steering it ahead (`Beta`) versus `Alpha`, directional west/east behavior, no ghost cost after block removal,
+support-track loss/restore, Create observer overlap refusal/rebind, and callback `None`/restore. On image
+`native-814d486-4ff2e19613c2` a `PointQuery` callback saw `property("facing") == Some("north")` with empty first data,
+`bound` changed from `Some(false)` to `Some(true)` on the next tick without `refresh`, `refresh` applied cost 500, and
+`bound` stayed `Some(true)` after `forceload remove` released the column. No server errors.
+
+Not tested in game: curved target picks (engine-tested), a full save/reload without the addon and dedicated server
+(glue-tested), adding a lower-sorting point on a live world (unit-tested), or turning a point with an actual bearing
+(carried-tests only). `./run.sh fuzz check` against a running server was not run.
+
 ## Addon API: schedule wait conditions (branch `feat/api-schedule-conditions`), in game on Dev `814d486`
 
 `create::api::trains::schedule::register_condition(id, callback)` runs a saved addon wait condition (`tickCompletion`)
