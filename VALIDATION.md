@@ -59,6 +59,9 @@ shafts with a carriage, a double chest with items) on each carrier, every block 
 | A running windmill | its sails go back where they stood, the bearing rides | the same |
 | Trains assembled and saved by main, with a piston and poles, a gantry, a windmill, a second bogey | rode with what lay under them | land whole; assembled again the piston's poles and the windmill's block ride, the train with the second bogey is refused |
 
+A windmill bearing with obsidian in front of it, on a cart and on a train, in survival in both modes: both are refused and say so (the assembler's goggles
+text, the station's screen with the carriage's number), naming obsidian and its place. With the obsidian gone both assemble and the message goes.
+
 Left out: Create gives a mechanical bearing on a cart, or on a bearing with the same axis, a contraption of its own that stays upright. The port has none, so what
 such a bearing holds stays where it is, as before. A running windmill's sails don't ride and start again (`disassembleForMovement`).
 
