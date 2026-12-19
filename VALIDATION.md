@@ -57,6 +57,56 @@ The table's other columns were ridden on the release branch's commit, which has 
 Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
 a walk to the rear on its own, more than one player.
 
+## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
+
+The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
+written book of 45 full pages passes that. The game then refuses the block's data, or its whole chunk.
+
+- **Saved**: a name too long for an NBT string (over 65,535 bytes, half of that when not plain ASCII) is saved as the item's own compound; a shorter one stays the
+  string it was, as a belt's data is made every tick its items move and 0.2.3 reads it. Strings of any length are read, so older worlds load.
+- **Sent**: a name of up to 8 KB (1 KB for arms and ejectors) goes out as before. A longer one loses the biggest components no picture shows, then, if that
+  isn't enough, the biggest of the others; a potion keeps its colour. Names on one belt share its message, so no item is left out of it.
+- **Kept**: names, crafter cells and deployers' stacks were read back under a packet's NBT quota (2 MiB as the game counts). A shulker box of 27 such books
+  passes it, and was lost.
+- **Drains** drew a stack by its id, so a dyed, enchanted or named one wasn't drawn. Now it is.
+
+Played on a dedicated server with two joined clients, and in single player. Clicks by hand were in survival, building and flying about in creative; health
+stayed full. A book of 45 full pages (one item over 65,535 bytes), a shulker box of 27 of them and a toolbox of them in each machine; then rejoined, a
+second client, and a restart. "Main" is `3c8984bf`.
+
+| On the server | Main | Now |
+|---|---|---|
+| Item drain | its chunk reaches nobody who joins; after a restart the item is gone | drawn and whole |
+| Chute | its chunk reaches nobody who joins, also after restarts; the item is still there | whole |
+| Crafter holding the shulker box | as the chute | whole |
+| Belt, also under a funnel or tunnel; mechanical arm | drawn as nothing; gone after a restart | whole |
+| Ejector, deployer holding the shulker box | refused; lost | whole |
+| A package holding a book on a drain, belt or arm, or in a chute | as those machines; the chute's is gone too | whole |
+| Depot, also under a spout or fan; packager; a hopper-fed basin and millstone; a saw (it takes no such item) | whole | whole |
+| A drain, belt, arm or chute moved by a piston (chest, depot, crafter and toolbox were fine) | who joins never sees it land | whole |
+
+In single player the owner's own chunk came back after rejoining with a drain, without the item; the chute's didn't. Now nothing is missing in either mode
+and the log is clean.
+
+- **A world from main** with dyed, enchanted, potion, banner, trimmed and named items in eight machines opened with every item in place.
+- **Pictures** of those items, main beside this branch, on depots, belts, drains, arms, chutes, crafters and deployers: equal, but for the drains, which
+  now draw them. A deployer draws a dyed chestplate undyed on both. Inside a tunnel the item can't be seen.
+- **A world from this branch in 0.2.3**: those items stay. A name over 65,535 bytes on a drain, belt, tunnel or arm is lost there, and a chute holding one blocks its
+  chunk again. A 14-page book (a 22 KB name) in nine machines came through whole.
+- **Cost** (measured with strings up to 8 KB, the same form for these short names), server CPU a tick with about 950 named
+  stacks on belts, two runs each in turn: 12.7 and 13.0 ms on main, 12.5 and 12.2 ms now. Ten saves: about 1 s on both.
+  Very large items cost more than in 0.2.3, which lost them: 4 shulker boxes of 27 such books moving on a belt take 58 to 64 ms a tick against 36 to 38, 12
+  take 175 against 101, and 18 single books 11.4 to 12.1 against 8.3 to 9.4. Standing belts cost the same.
+- **A server world from 0.2.3** whose two chutes' chunks reached nobody: opened with this branch both arrive, with the book and the shulker box whole. What an
+  older version already saved without its item (the drains') can't be brought back.
+
+`check.sh` passed. Each place has a test with an item over 64 KB, and each fails without its part of the change (21 parts taken out in turn). Not
+played: main in single player with the shulker box and the toolbox, and Create itself, read only.
+
+The independent review played a train with a long book in seven machines, driven, restarted under way and taken apart at another station (7 of 7 whole),
+deployers moving backwards, forwards and sideways, and pipe, crate and roller filters with long items, all whole. It found that vanilla blocks with such
+items, moved by a piston, kept their chunk from who joined under way (nine shelves with 27 books, none lost), because the block itself was taken for an item.
+
 ## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
 
 The structure of a bearing, windmill, clockwork bearing, rope pulley or elevator that went while it moved waited in
@@ -263,6 +313,38 @@ still loses its held item, as on main (#1222).
 `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
 
 Not played: Create itself, read only.
+
+## Addon API: railway edge points (branch `feat/api-edge-points`), in game on Dev `814d486`
+
+`create::api::trains::points::register_point(r, block, kind, callback)` registers an addon block as a track observer-like
+edge point; `callback(&PointQuery)` reads state properties by name (`property("enabled")`) and block entity data and
+returns `Option<PointSpec { penalty, directional }>`; `refresh(host, level, pos)` asks again and `bound(level, pos)`
+reports whether it stands on the graph. Points stay on the graph while unloaded, save their block id/cost/pick and
+first-bound precedence with the railway, keep their place from later points, turn picks with moving structures, and
+rebind on the next railway tick on an otherwise idle line. Full semantics and limits are in `docs/addon-edge-points.md`
+and `docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `397eff54` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test --locked`
+(1338 tests + 4 doctests, 6 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (1965 + 1); fuzz fmt, clippy,
+tests (173 + 1); data fmt, clippy, tests (76) and `registry --check` (3674 data overlays, 726 verified item definitions,
+451 visual assets). New tests cover registration refusals/duplicates, overlap and role conflicts, directional and
+non-directional crossings, saturation, `PointQuery` properties, refresh errors, saved point rows and removed-addon
+filtering, unloaded persistence, first-bound precedence over runtime and restart, structure turning, idle-line binding,
+new costs without rerouting, next-search costs, track loss, observer conflict and chunk unload. Deliberately breaking
+the directional parity, overlap check, dirty-on-cost update, saturating addition, chunk-unload persistence, held
+precedence, structure turning or idle build each failed a test.
+
+In game, single player world `EdgePointsSP` with temporary `edgeprobe` mods (not committed): registration errors, air
+refresh `NotRegistered`, placement/refresh binding, cost change in place without rerouting, non-directional cost behind
+the train steering it ahead (`Beta`) versus `Alpha`, directional west/east behavior, no ghost cost after block removal,
+support-track loss/restore, Create observer overlap refusal/rebind, and callback `None`/restore. On image
+`native-814d486-4ff2e19613c2` a `PointQuery` callback saw `property("facing") == Some("north")` with empty first data,
+`bound` changed from `Some(false)` to `Some(true)` on the next tick without `refresh`, `refresh` applied cost 500, and
+`bound` stayed `Some(true)` after `forceload remove` released the column. No server errors.
+
+Not tested in game: curved target picks (engine-tested), a full save/reload without the addon and dedicated server
+(glue-tested), adding a lower-sorting point on a live world (unit-tested), or turning a point with an actual bearing
+(carried-tests only). `./run.sh fuzz check` against a running server was not run.
 
 ## Addon API: schedule wait conditions (branch `feat/api-schedule-conditions`), in game on Dev `814d486`
 

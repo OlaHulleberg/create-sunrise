@@ -16,7 +16,10 @@
 //! runs past it; a signal stands for the trains running the way the player looked, and a station
 //! takes the trains running that way (`canApproachFrom`). One with no pick of its own (placed by
 //! a command, or saved before it kept one) binds to the track beside it: a signal or observer for
-//! the trains that have it on their right, a station for trains either way.
+//! the trains that have it on their right, a station for trains either way. Another mod's edge
+//! points (`create::api::trains::points`) bind as track observers do, after Create's, and only
+//! where a track observer picked with the item could stand; each adds its cost to route searches
+//! that cross it.
 
 use crate::bezier::{Curve, Vec3};
 use crate::graph::{Graph, Point};
@@ -239,14 +242,74 @@ pub struct Network {
     pub signals: Vec<Boundary>,
     /// Each bound signal block's boundary and side.
     signal_sides: HashMap<Place, (usize, usize)>,
-    /// Track observers bound to the graph: their block and where on the piece's even edge.
-    pub observers: Vec<(Place, Location)>,
+    /// Track observers bound to the graph, Create's own and addons' edge points
+    /// (`create::api::trains::points`): their block, where on the piece's even edge, and the
+    /// way their target faces.
+    pub observers: Vec<ObserverPoint>,
+    /// The cost of each addon edge point bound to this graph, by its block: only bound points
+    /// have one.
+    edge_penalties: HashMap<Place, PointPenalty>,
     /// Per edge, what stands on it, by how far along it.
     pub marks: Vec<Vec<(f64, Mark)>>,
     /// Signal sections: each piece of track's first slot (its stretches between signals are
     /// consecutive slots), and each slot's section.
     slot_base: Vec<usize>,
     section_of: Vec<usize>,
+}
+
+/// A track observer on the graph (`TrackObserver`), Create's own or an addon's edge point: its
+/// block (`owner`), where it stands on its piece's even edge (`at`), and whether the edge its
+/// target faces along (the trains it looks at run along: `target_location`) is that even edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObserverPoint {
+    pub owner: Place,
+    pub at: Location,
+    pub even_forward: bool,
+}
+
+/// What an addon edge point costs a route search that crosses it: `penalty` (saturating at
+/// `i32::MAX`), charged both ways, or with `directional` only along the way its target faces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointPenalty {
+    pub penalty: u32,
+    pub directional: bool,
+}
+
+impl Network {
+    /// Sets (`Some`) or clears (`None`) the cost of the addon edge point at `owner` on this
+    /// graph, in place: the next route search sees it. Only [`Network::bind_points`] binds a
+    /// point; a cost set for a block bound as no observer here is never charged.
+    pub fn set_point_penalty(&mut self, owner: Place, penalty: Option<PointPenalty>) {
+        match penalty {
+            Some(p) => {
+                self.edge_penalties.insert(owner, p);
+            }
+            None => {
+                self.edge_penalties.remove(&owner);
+            }
+        }
+    }
+
+    /// Whether the addon edge point at `owner` is bound on this graph (and so has a cost).
+    pub fn has_point(&self, owner: Place) -> bool {
+        self.edge_penalties.contains_key(&owner)
+    }
+
+    /// The cost a route search running along `edge` adds crossing observer `index`: 0 for one of
+    /// Create's own or one with no cost, 0 for a directional point crossed against the way its
+    /// target faces, else its penalty saturated to `i32::MAX`.
+    pub fn observer_penalty(&self, index: usize, edge: usize) -> i32 {
+        let Some(o) = self.observers.get(index) else {
+            return 0;
+        };
+        let Some(p) = self.edge_penalties.get(&o.owner) else {
+            return 0;
+        };
+        if p.directional && edge.is_multiple_of(2) != o.even_forward {
+            return 0;
+        }
+        i32::try_from(p.penalty).unwrap_or(i32::MAX)
+    }
 }
 
 /// The straight track a station or signal looks at (`TrackTargetingBehaviour`, as this port
@@ -560,14 +623,53 @@ impl Network {
                 continue;
             };
             self.bound.insert(pos, target);
-            let at = self.even(loc);
-            let mark = Mark::Observer(self.observers.len());
-            self.observers.push((pos, at));
-            self.mark(at, mark);
+            self.observe(pos, loc);
         }
         for m in &mut self.marks {
             m.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
+    }
+
+    /// Addon edge points (`create::api::trains::points`), each a track observer of its own after
+    /// Create's are bound: on its pick, or with none the track beside it, as a track observer
+    /// binds, each charging its cost. In the order given (the railway's: those bound before
+    /// first, then by place), each binds only where a track observer picked with the item could
+    /// go (`overlap`): never on a junction, nor within 0.75 of a station, signal, track observer
+    /// or edge point bound before it. Those refused stand on no track.
+    pub fn bind_points(
+        &mut self,
+        tracks: &HashMap<Place, TrackShape>,
+        points: &[(Place, PointPenalty)],
+        targets: &HashMap<Place, Target>,
+    ) {
+        for &(pos, penalty) in points {
+            let own = targets.get(&pos).copied();
+            let Some((target, loc)) = self.bind(tracks, pos, own, PointKind::Observer) else {
+                continue;
+            };
+            if self.overlap(tracks, pos.dim, &target, PointKind::Observer) != Overlap::Valid {
+                continue;
+            }
+            self.bound.insert(pos, target);
+            self.observe(pos, loc);
+            self.edge_penalties.insert(pos, penalty);
+        }
+        for m in &mut self.marks {
+            m.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+
+    /// The observer at `pos` standing at `loc` (the edge its target faces along): on the piece's
+    /// even edge, marked both ways.
+    fn observe(&mut self, pos: Place, loc: Location) {
+        let at = self.even(loc);
+        let mark = Mark::Observer(self.observers.len());
+        self.observers.push(ObserverPoint {
+            owner: pos,
+            at,
+            even_forward: loc.edge.is_multiple_of(2),
+        });
+        self.mark(at, mark);
     }
 
     /// `loc` on its piece's even edge.
@@ -606,11 +708,7 @@ impl Network {
                         let way = self.facing(self.even(loc).edge, track, pos);
                         let axis = shape.axes()[0];
                         let toward = f64::from(way[0]) * axis[0] + f64::from(way[1]) * axis[2];
-                        if kind == PointKind::Signal {
-                            toward < 0.0
-                        } else {
-                            toward > 0.0
-                        }
+                        toward < 0.0
                     }
                 };
                 Target {

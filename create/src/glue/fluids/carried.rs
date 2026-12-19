@@ -5,7 +5,7 @@
 //! (`Offset`, `Tank`). (A fluid tank's contents ride with its tank: `contraptions::actors`.)
 
 use super::machines::stack_of;
-use super::saved::{HOSE, hose_of, hose_to_tag};
+use super::saved::{HOSE, held_to_tag, hose_of, hose_to_tag};
 use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
@@ -61,16 +61,9 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 if let Some(dr) = d.drains.remove(&pos) {
                     put_tank(out, DRAIN, dr.fluid);
                     if let Some(h) = dr.held {
-                        out.insert(
-                            DRAIN_ITEM.into(),
-                            Tag::Compound(Compound::from([
-                                ("Item".into(), Tag::String(h.item.as_str().into())),
-                                ("Count".into(), Tag::Int(i32::from(h.count))),
-                                ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
-                                ("From".into(), Tag::Int(h.from.index())),
-                                ("ProcessingTicks".into(), Tag::Int(dr.processing)),
-                            ])),
-                        );
+                        let mut c = held_to_tag(&h);
+                        c.insert("ProcessingTicks".into(), Tag::Int(dr.processing));
+                        out.insert(DRAIN_ITEM.into(), Tag::Compound(c));
                     }
                 }
             }
