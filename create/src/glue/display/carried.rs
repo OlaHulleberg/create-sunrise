@@ -12,7 +12,7 @@ use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
-use create_engine::display::{Config, Source, is_nixie};
+use create_engine::display::{Config, is_nixie};
 
 const NIXIE: &str = "NixieText";
 const NIXIE_INDEX: &str = "NixieIndex";
@@ -81,7 +81,7 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             out.insert(
                 LINK_TEXTS.into(),
                 Tag::List(vec![
-                    Tag::String(l.source.map_or("", Source::id).into()),
+                    Tag::String(super::saved_source(&l).into()),
                     Tag::String(c.label.as_str().into()),
                 ]),
             );
@@ -187,10 +187,12 @@ pub(super) fn carry_in(
         Some(Tag::IntArray(g)) => super::panels_of(g),
         _ => Vec::new(),
     };
+    let (source, addon_source) = super::read_saved_source(&text(0));
     let link = super::link_of(
         turn.vec([ox, oy, oz]),
         line,
-        Source::from_id(&text(0)),
+        source,
+        addon_source,
         Config {
             label: text(1),
             directional,
