@@ -342,30 +342,37 @@ An occupied pole aligned with a piston's axis joins the piston's extension line 
 front of an extended piston's base); assembly leaves the sleeve in place with `empty=true` and
 carries the stock pole in the moving structure. A returning pole landing on an empty aligned
 sleeve (`empty=true`) refills it in place (`empty=false`) instead of placing a stock pole.
-Collision checks pass only an aligned extension pole through an empty aligned sleeve, so a piston
-head, pushed block or gantry load is stopped by it. Replacing the sleeve while the pole is away
-skips refill, and the ordinary landing rules apply. Breaking a mechanical piston, its head or an
-extension pole (for pistons at rest only; taking a moving piston away is not covered here and is
-tracked separately in #1188) now follows Create's break rules, recognizing registered encased
-poles as extension poles (empty sleeves included), destroying the line's other blocks or
-retracting the base as Create does; the rules run from `BlockPart::on_destroyed_by_player`, once
-the break is allowed, so a cancelled break leaves the line standing. Ids outside the addon's
-namespace are refused (`InvalidId`, `ReservedNamespace`), duplicate registrations return
-`Duplicate`, and blocks with another role conflict in either registration order
-(`ConflictingRole`). When a world opens, a registered pole missing any `facing` or `empty` state
-is switched off in that world and the game's log says why. The API does not add manual casing,
-right-click refill/uncasing, models or recipes, which stay with the addon. Docs are in
-`docs/addon-api.md`; the Bits n' Bobs notice is in `THIRD_PARTY_NOTICES.md`.
+Collision checks for leading blocks pass only an aligned extension pole through an empty aligned
+sleeve, so a leading head, pushed block or gantry load is stopped by it; other structure cells or
+landings can still land in an empty sleeve and destroy it, as `docs/addon-api.md` lists. Replacing
+the sleeve while the pole is away skips refill, and the ordinary landing rules apply. Breaking a
+mechanical piston, its head or an extension pole (for pistons at rest only; taking a moving piston
+away is not covered here and is tracked separately in #1188) now follows Create's break rules,
+recognizing registered encased poles as extension poles (empty sleeves included), destroying the
+line's other blocks or retracting the base as Create does; the rules run from
+`BlockPart::on_destroyed_by_player`, once the break is allowed, so a cancelled break leaves the
+line standing. Ids outside the addon's namespace are refused (`InvalidId`, `ReservedNamespace`),
+duplicate registrations return `Duplicate`, and blocks with another role conflict in either
+registration order (`ConflictingRole`). When a world opens, a registered pole missing any
+`facing` or `empty` state is switched off in that world and the game's log says why.
+`aligned_pole_offsets` returns an empty set when no encased pole is registered. The API does not
+add manual casing, right-click refill/uncasing, models or recipes, which stay with the addon. Docs
+are in `docs/addon-api.md`; the Bits n' Bobs notice is in `THIRD_PARTY_NOTICES.md` and
+`create/NOTICE.md`, including its copyright line.
 
-Checks on this worktree off `origin/main` `a946bd43` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+Checks on this worktree off `origin/main` `fcbed620` (Linux x86_64, Rust 1.99.1; Sunrise Dev
 `814d486a73389a36d02a4e5b1e04e43edd13a439`):
 
 | Where | Check | Result |
 |---|---|---|
-| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1259 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
-| `create/src/engine` | `test --locked` | Pass; 1895 + 1 passed |
-| `tools/create-fuzz/rust/` | `test --release --locked` | Pass; 173 + 1 passed |
-| `tools/create-data/` | `test --locked` | Pass; 76 passed |
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1262 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1908 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `check --locked`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+The single-player run below is from the previous head before the last docs, notice and
+empty-offset changes (which don't change gameplay behaviour); no new in-game run was made after
+them.
 
 Single player, world `PoleReviewSP`, native image `native-814d486-4d6f064c142b` built with this
 worktree's `create/` and a temporary `poleprobe` mod (not committed) declaring
