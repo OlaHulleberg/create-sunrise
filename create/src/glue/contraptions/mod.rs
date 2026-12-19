@@ -149,7 +149,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 pub use super::kinetics::dir_name;
-pub(crate) use bearings::{bearing_wrenched, put_back_removed};
+pub(crate) use bearings::bearing_wrenched;
 pub(crate) use lifts::{contact_floor, contact_wrenched};
 
 pub struct Contraptions;
@@ -407,7 +407,7 @@ impl Subsystem for Contraptions {
         bearings::tick_bearing_actors(lv);
         bearings::tick_gantries(lv);
         bearings::gantry_carriages_survive(lv);
-        bearings::tick_windmills(lv);
+        bearings::show_windmill_changes(lv);
         actors::tick_stickers(lv);
         bearings::tick_pistons(lv);
         actors::tick_mounted(lv);
@@ -647,6 +647,13 @@ fn saved_limit(c: &Compound) -> Option<f32> {
     }
 }
 
+/// Whether the structure of the anchor at `pos` is out of the world ([`Dimension::anchor_moves`]).
+///
+/// [`Dimension::anchor_moves`]: create_engine::world::Dimension::anchor_moves
+fn anchor_moves(dim: usize, pos: [i32; 3]) -> bool {
+    with_world(|w| w.dims[dim].anchor_moves(pos)).unwrap_or(false)
+}
+
 /// Whether the gantry shaft at `pos` was just placed or loaded and has no speed until its
 /// network's first solve: a gantry on it waits for it (Create's block entity loads with its
 /// speed, and goes on).
@@ -862,12 +869,40 @@ fn is_passable_name(name: Option<&str>) -> bool {
     })
 }
 
-/// The world is saved before the next turn of a level where a piston went as it moved: its
-/// structure goes back first, as it is in no block entity any more.
-pub(crate) fn save_removed(host: &mut dyn ServerHost) {
+/// `remove()` → `disassemble()` of the bearings, pistons, pulleys and elevators that went while
+/// they moved, whatever took them: their structures go back, in the order the anchors went. One
+/// whose anchor a landing breaks goes back with them.
+pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
+    use create_engine::world::Structure;
+    let dim = lv.dim;
+    let Some(most) = with_world(|w| w.dims[dim].landings()).flatten() else {
+        return;
+    };
+    for _ in 0..most {
+        let removed = with_world(|w| std::mem::take(&mut w.dims[dim].removed_anchors));
+        let removed = removed.unwrap_or_default();
+        if removed.is_empty() {
+            return;
+        }
+        for r in removed {
+            match r.structure {
+                Structure::Piston(m) => bearings::land_removed_piston(lv, r.pos, m, &r.written),
+                Structure::Bearing(facing, w) => {
+                    bearings::land_removed(lv, r.pos, facing, w, &r.written);
+                }
+                Structure::Lift(held) => lifts::land_removed(lv, r.pos, &held, &r.written),
+            }
+        }
+    }
+}
+
+/// Before the world is saved: the structure of an anchor that went as it moved goes back, as it
+/// is in no block entity any more, and the moving gantries are written where they started, in
+/// columns that may have gone since.
+pub(crate) fn save_moving(host: &mut dyn ServerHost) {
     let waiting = with_world(|w| {
         let dims = w.dims.iter().enumerate();
-        dims.filter(|(_, d)| !d.removed_pistons.is_empty())
+        dims.filter(|(_, d)| !d.removed_anchors.is_empty() || !d.gantries.is_empty())
             .map(|(dim, _)| dim)
             .collect::<Vec<_>>()
     });
@@ -878,7 +913,12 @@ pub(crate) fn save_removed(host: &mut dyn ServerHost) {
         let Some(mut lv) = ServerLevel::new(host, &id) else {
             continue;
         };
+        // No block can be written in another level than the server is in: there it waits on.
+        if !lv.level.in_place(&*lv.host) {
+            continue;
+        }
         put_back_removed(&mut lv);
+        bearings::keep_gantries(&mut lv);
         super::persist::publish(&mut lv);
     }
 }
@@ -1041,6 +1081,45 @@ pub(crate) fn brittle(
 /// (`PulleyBlockEntity.disassemble`).
 pub(crate) fn unbreakable(host: &dyn Host, state: BlockState) -> bool {
     host.block_states().destroy_speed(state) == Some(-1.0)
+}
+
+/// The columns of `cells`, loaded: `Level.setBlock` loads the chunk it writes to.
+fn load_columns(lv: &mut ServerLevel<'_>, cells: &[Cell]) {
+    for (p, _) in cells {
+        if !lv.is_loaded(*p) {
+            let _ = lv.level.load_chunk(&mut *lv.host, [p[0] >> 4, p[2] >> 4]);
+        }
+    }
+}
+
+/// `cells` without those something stands in that was `written` since their structure's anchor
+/// went: Java had them land before that write, so here they drop.
+fn not_written_over(
+    lv: &mut ServerLevel<'_>,
+    cells: &[Cell],
+    written: &HashSet<[i32; 3]>,
+) -> Vec<Cell> {
+    let mut rest = Vec::with_capacity(cells.len());
+    for &(p, state) in cells {
+        if !written.contains(&p) || passable(lv, p) {
+            rest.push((p, state));
+        } else if let Some(state) = unnum(state) {
+            lv.drop_block(p, state);
+        }
+    }
+    rest
+}
+
+/// [`put_back_blocks`] of a structure whose anchor went, or stopped it with nothing `written`
+/// since, its columns loaded first.
+fn put_back_over(
+    lv: &mut ServerLevel<'_>,
+    blocks: &[Cell],
+    written: &HashSet<[i32; 3]>,
+) -> HashSet<[i32; 3]> {
+    load_columns(lv, blocks);
+    let rest = not_written_over(lv, blocks, written);
+    put_back_blocks(lv, &rest)
 }
 
 /// Puts `blocks` (world positions) back (`Contraption.addBlocksToWorld`) with the flags the
@@ -2027,6 +2106,8 @@ mod carried_parts_tests;
 mod carried_tests;
 #[cfg(test)]
 mod filter_tests;
+#[cfg(test)]
+mod removed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

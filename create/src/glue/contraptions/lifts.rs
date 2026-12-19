@@ -41,7 +41,7 @@ use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::Held;
 use create_engine::pos::saturating_sub;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// An elevator column's floors.
 type Floors = Vec<create_engine::elevator::Floor>;
@@ -134,24 +134,25 @@ fn theoretical(dim: usize, pos: [i32; 3]) -> f32 {
 }
 
 /// Blocks a structure took go back: each where it was, or dropped where something else took
-/// its place (`Contraption.addBlocksToWorld`). The cells written, the only ones whose carried
-/// contents go back.
+/// its place (`Contraption.addBlocksToWorld`); a cell `written` since its anchor went is left as
+/// it is. The cells its blocks went back to, the only ones whose carried contents go back.
 fn lift_put_back(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
-) -> std::collections::HashSet<[i32; 3]> {
+    written: &HashSet<[i32; 3]>,
+) -> HashSet<[i32; 3]> {
     let place = |o| add(origin, o);
-    let planned: std::collections::HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
+    let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, key, place, |p| planned.contains(&p));
-    let written = super::put_back_blocks(lv, blocks);
+    let landed = super::put_back_over(lv, blocks, written);
     // A clock's hour and minute hands are two structures.
     let placed = Pose::translated(origin.map(f64::from));
     for n in 0..2 {
         colliders::lift_riders(lv, Owner::Anchor(key, n), placed);
     }
-    written
+    landed
 }
 
 /// `Block.UPDATE_CLIENTS | Block.UPDATE_MOVE_BY_PISTON`: how a rope pulley's rope and magnet are
@@ -348,7 +349,7 @@ impl ServerLevel<'_> {
     }
 }
 
-/// Structures whose block broke, rope pulleys' actors, elevators and contacts. Nothing runs while
+/// Rope pulleys' actors, elevators and contacts. Nothing runs while
 /// none of them has anything to do. Clocks and pulleys move at their own turns ([`turn_hands`],
 /// [`move_pulley`]).
 pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
@@ -363,8 +364,7 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
         } else {
             Vec::new()
         };
-        let busy = !(l.orphans.is_empty()
-            && l.pulleys.is_empty()
+        let busy = !(l.pulleys.is_empty()
             && l.travelling.is_empty()
             && l.elevators.is_empty()
             && l.contact_checks.is_empty()
@@ -381,40 +381,47 @@ pub(super) fn tick_lifts(lv: &mut ServerLevel<'_>) {
     if !busy {
         return;
     }
-    let orphans =
-        with_world(|w| std::mem::take(&mut w.dims[dim].lifts.orphans)).unwrap_or_default();
-    for (pos, held) in orphans {
-        let origin = match &held {
-            Held::Pulley(p) => p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range)),
-            Held::Elevator(e) => e.placed_at(),
-            // A clock's hands go back turned to 0, where they started.
-            Held::Clock(_) => pos,
-        };
-        let sound_at = match &held {
-            Held::Pulley(_) | Held::Elevator(_) => origin,
-            Held::Clock(c) => add(pos, c.facing.offset()),
-        };
-        if !matches!(&held, Held::Pulley(p) if p.blocks.is_empty()) {
-            super::contraption_sound(lv, sound_at, false);
-        }
-        let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
-        // What rode with it (its storage too, kept apart from its actors) goes back.
-        let mut carried = PULLEY_CARRIED
-            .with_borrow_mut(|c| c.remove(&(dim, pos)))
-            .unwrap_or_default();
-        actors::release(lv, pos, origin, &mut carried, |p| written.contains(&p));
-        ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
-        CLOCK_SHOWN.with_borrow_mut(|m| m.remove(&(dim, pos)));
-        VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
-        FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
-        draw::hide(lv, pos);
-        mark_unsaved(lv, pos);
-    }
     tick_elevators(lv);
     tick_contacts(lv);
     contact_names(lv);
     show_changes(lv);
     tick_pulley_actors(lv);
+}
+
+/// `remove()` of a clockwork bearing, rope pulley or elevator pulley that went while its
+/// structure was out: it goes back where it is (a pulley hangs no rope: `shouldCreateRopes`).
+pub(super) fn land_removed(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    held: &Held,
+    written: &HashSet<[i32; 3]>,
+) {
+    let dim = lv.dim;
+    let origin = match held {
+        Held::Pulley(p) => p.placed_at(create_engine::pulley::grid_offset(p.offset, p.range)),
+        Held::Elevator(e) => e.placed_at(),
+        // A clock's hands go back turned to 0, where they started.
+        Held::Clock(_) => pos,
+    };
+    let sound_at = match held {
+        Held::Pulley(_) | Held::Elevator(_) => origin,
+        Held::Clock(c) => add(pos, c.facing.offset()),
+    };
+    if !matches!(held, Held::Pulley(p) if p.blocks.is_empty()) {
+        super::contraption_sound(lv, sound_at, false);
+    }
+    let landed = lift_put_back(lv, pos, origin, &held.put_back(pos), written);
+    // What rode with it (its storage too, kept apart from its actors) goes back.
+    let mut carried = PULLEY_CARRIED
+        .with_borrow_mut(|c| c.remove(&(dim, pos)))
+        .unwrap_or_default();
+    actors::release(lv, pos, origin, &mut carried, |p| landed.contains(&p));
+    ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    CLOCK_SHOWN.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    FLOORS_SENT.with_borrow_mut(|m| m.remove(&(dim, pos)));
+    draw::hide(lv, pos);
+    mark_unsaved(lv, pos);
 }
 
 /// The clocks, pulleys and elevators that changed, to their clients; those that move this tick are
@@ -660,7 +667,7 @@ pub(super) fn disassemble_clock(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // `AbstractContraptionEntity.disassemble` sounds from the hour hand's anchor.
     super::contraption_sound(lv, add(pos, c.facing.offset()), false);
     let held = Held::Clock(c);
-    let written = lift_put_back(lv, pos, pos, &held.put_back(pos));
+    let written = lift_put_back(lv, pos, pos, &held.put_back(pos), &HashSet::new());
     actors::release_storage(lv, pos, |o| add(pos, o), |p| written.contains(&p));
     // The hands turned back to 0: their glue and controls go back where they were.
     if let Some(mut carried) = PULLEY_CARRIED.with_borrow_mut(|c| c.remove(&(dim, pos))) {
@@ -934,7 +941,7 @@ fn stop_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], grid: i32) {
         super::contraption_sound(lv, origin, false);
     }
     let held = Held::Pulley(p);
-    let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
+    let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // What rode with it goes back with its blocks (`disassemble`).
     let mut carried = PULLEY_CARRIED
         .with_borrow_mut(|c| c.remove(&(dim, pos)))
@@ -1752,7 +1759,7 @@ fn disassemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     ELEVATOR_MOVED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     VISITED.with_borrow_mut(|m| m.remove(&(dim, pos)));
     let held = Held::Elevator(e);
-    let written = lift_put_back(lv, pos, origin, &held.put_back(pos));
+    let written = lift_put_back(lv, pos, origin, &held.put_back(pos), &HashSet::new());
     // Whatever it carried goes back, even a structure with no actors, controls or glue: its
     // storage and what the engine kept for its blocks always ride (`release`).
     let mut carried = PULLEY_CARRIED
@@ -2484,6 +2491,9 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             crate::create_log!("[create] skipped a damaged saved lift in a column");
             continue;
         };
+        if super::anchor_moves(dim, pos) {
+            continue;
+        }
         actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
         if c.contains_key(&"moved".into()) {
             ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));

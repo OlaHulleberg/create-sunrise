@@ -641,7 +641,7 @@ mod tests {
                         place(&mut s, piston, AIR);
                         let wrote = |s: &mut TestServer, p: [i32; 3], name| {
                             place(s, p, name);
-                            with_world(|w| w.removed_piston_written(0, p));
+                            with_world(|w| w.removed_anchor_written(0, p));
                         };
                         if written {
                             wrote(&mut s, [-2, 64, 0], STONE);

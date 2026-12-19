@@ -11,8 +11,8 @@ API, and remove it once the API has it and the port uses it.
   other than the ticking one (a write from the server tick's end answered `Unavailable`; `portal_destination` only reads
   and builds nothing). `AllPortalTracks.fromPortal` finds the exit and lays the far track in one call. The port finds
   the exit at the server tick's end and lets the far level's own tick lay its end (the exit's chunk is forced meanwhile,
-  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's. Nothing asked
-  upstream: the difference is those few ticks.
+  as vanilla's portal ticket keeps it ticking), so a link takes a few ticks more than Create's. The
+  difference is those few ticks; sunrise#8413 asks for the write.
 
 - **Reading one key of a block entity's data**: `BlockEntityRef::data` copies all of it. The overlay of the block under
   the crosshair reads its speed each frame, so looking at a mechanical crafter that holds a shulker box of 27 long
@@ -310,6 +310,15 @@ API, and remove it once the API has it and the port uses it.
   they went at once and are put back by those writes. Create uses: `Level.destroyBlock` from `onRemove`
   ([`PulleyBlock.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyBlock.java#L52)).
   sunrise#5286.
+- **A write to another level as the world is saved**: `world_save_start` runs in one level, and a write to any other is
+  refused. A bearing, piston, pulley or elevator that goes while it moves has its structure put back at its level's next
+  turn, or in a save before it. In a level the server isn't in, the structure waits on after that save; if the game stops
+  before that level has another turn, its blocks and what they carry are lost. That takes a removal and a stop within a
+  tick, or a removal in a level that no longer ticks. A gantry moving in any level but the one in
+  place at the save or stop is saved as it was when its start's column last went, if that column isn't loaded: its data is
+  a chunk attachment, which reaches only the level in place. Create uses: `BlockEntity.remove`, which puts it back inside the
+  removing write ([`MechanicalBearingBlockEntity.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/bearing/MechanicalBearingBlockEntity.java#L70)).
+  sunrise#8413.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
   `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading

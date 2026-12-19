@@ -1,6 +1,6 @@
 //! One dimension's clockwork bearings, rope pulleys and elevators: the running ones, what waits
 //! for the next tick (`assembleNextTick`), the elevator columns and their contacts, structures
-//! loaded until their block is back, and structures whose block broke. Nothing
+//! loaded until their block is back. Nothing
 //! here runs per tick for a block with nothing to do.
 
 use crate::Block;
@@ -152,8 +152,7 @@ pub struct Lifts {
     /// activation (Create re-checks a contact only when the block it faces changes); redstone
     /// contacts a moving contact powers, until it leaves them.
     pub contact_held: HashSet<[i32; 3]>,
-    /// Structures whose block broke, to put back; blocks clients must see again.
-    pub orphans: Vec<([i32; 3], Held)>,
+    /// Blocks clients must see again.
     pub changes: Vec<[i32; 3]>,
     saved: HashMap<[i32; 3], Held>,
     /// Elevator contacts' names and settings; the columns whose names are to be made up
@@ -218,16 +217,14 @@ impl Lifts {
     }
 
     /// A block changed from `old` to `new` (another block, or gone): what it held out of the
-    /// world goes back (`remove` → `disassemble`); a contact leaves its column.
+    /// world, to go back (`remove` → `disassemble`); a contact leaves its column.
     pub fn changed(
         &mut self,
         pos: [i32; 3],
         old: Option<(Block, &StateInfo)>,
         new: Option<(Block, &StateInfo)>,
-    ) {
-        let Some((was, info)) = old else {
-            return;
-        };
+    ) -> Option<Held> {
+        let (was, info) = old?;
         if new.map(|(b, _)| b) == Some(was) {
             if was == Block::ElevatorContact {
                 let facing = new.and_then(|(_, i)| i.facing);
@@ -237,7 +234,7 @@ impl Lifts {
                     self.leave_column(pos, f);
                 }
             }
-            return;
+            return None;
         }
         let held = match was {
             Block::ClockworkBearing => self.clocks.remove(&pos).map(Held::Clock),
@@ -259,10 +256,10 @@ impl Lifts {
             }
             _ => None,
         };
-        if let Some(h) = held {
-            self.orphans.push((pos, h));
+        if held.is_some() {
             self.changes.push(pos);
         }
+        held
     }
 
     /// What the contact at `pos` holds, taken away.
@@ -499,11 +496,10 @@ mod tests {
         l.placed([0, 10, 0], Block::RopePulley, &StateInfo::default());
         assert_eq!(l.pulleys.get(&[0, 10, 0]), Some(&p));
         let info = StateInfo::default();
-        l.changed([0, 10, 0], Some((Block::RopePulley, &info)), None);
+        let held = l.changed([0, 10, 0], Some((Block::RopePulley, &info)), None);
         assert!(l.pulleys.is_empty());
-        let (at, held) = &l.orphans[0];
-        assert_eq!(*at, [0, 10, 0]);
-        assert_eq!(held.put_back(*at), vec![([0, 5, 0], 9)]);
+        let back = held.map(|h| h.put_back([0, 10, 0]));
+        assert_eq!(back, Some(vec![([0, 5, 0], 9)]));
     }
 
     #[test]
