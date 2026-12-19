@@ -1073,6 +1073,9 @@ fn put_back_turned(
     let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, turn, |p| planned.contains(&p));
     let landed = put_back_over(lv, &turned, written);
+    if axis != Axis::Y && contraption::clockwise_turns(quarter) != 0 {
+        super::ropes::tipped(lv, &turned);
+    }
     let placed = Pose::turned(bearing, axis, f64::from(quarter));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
     actors::release_storage(lv, bearing, turn, |p| landed.contains(&p));
@@ -1901,7 +1904,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         super::poles::is_stock_pole_aligned(state, facing.axis())
             .then(|| super::poles::empty_sleeve_state(lv, p, facing.axis()))
             .flatten()
-            .unwrap_or(air)
+            .unwrap_or_else(|| super::emptied(lv, p, air))
     });
     super::drop_refused_for(
         lv,

@@ -2165,6 +2165,11 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         if block == Block::SequencedGearshift {
             super::super::sequencer::loaded(&*lv.host, lv.dim, p, entity);
         }
+        // One turned over lost its rope; one an older version picked up left it where it was.
+        if block == Block::RopePulley {
+            let hangs = super::lifts::hanging_rope(lv, p);
+            super::draw::set_pulley_rest(lv, p, hangs);
+        }
     }
 
     fn restore_slots(

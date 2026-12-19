@@ -3750,11 +3750,9 @@ mod family_tests {
                         game_tick(&mut s);
                         assert_eq!(column(&s, 69, 65), [rope, rope, wet, magnet, STONE]);
                         let air = s.state(AIR);
-                        for y in [68, 70] {
-                            let moved = update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
-                            assert!(s.level().set_state(at(y), air, moved));
-                            game_tick(&mut s);
-                        }
+                        let moved = update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
+                        assert!(s.level().set_state(at(68), air, moved));
+                        game_tick(&mut s);
                         assert_eq!(column(&s, 69, 65), [rope, AIR, wet, magnet, STONE]);
                         assert_eq!(s.destroyed, []);
 
@@ -3940,6 +3938,118 @@ mod family_tests {
                             assert_eq!(column(&s, 69, 66), left, "{grid} through {loose:?}");
                             assert_eq!(left_at, rest, "{grid} through {loose:?}");
                         }
+                    }
+                });
+            },
+        );
+    }
+
+    /// The pulley at [`PULLEY`] with `cells` under it, its data saying `rest`.
+    fn stand(s: &mut TestServer, pulley: &str, cells: &[&str], rest: i32) {
+        for y in 55..=69 {
+            player_puts(s, y, AIR);
+        }
+        for (y, name) in (0..=69).rev().zip(cells) {
+            player_puts(s, y, name);
+        }
+        player_puts(s, 70, pulley);
+        s.stand_entity(PULLEY);
+        let data = Compound::from([("PulleyRest".into(), Tag::Int(rest))]);
+        s.entity_data.insert(PULLEY, data);
+        game_tick(s);
+        s.destroyed.clear();
+    }
+
+    /// What a search from the pulley finds, as offsets from it.
+    fn gathered(
+        s: &mut TestServer,
+    ) -> Result<Vec<([i32; 3], u32)>, create_engine::contraption::Refused> {
+        let lv = s.level();
+        let found = |p| crate::glue::contraptions::found(&lv, p);
+        create_engine::contraption::gather_from(PULLEY, PULLEY, |_| false, found).map(|g| g.0)
+    }
+
+    /// `Contraption.movePulley` and `removeBlocksFromWorld`: a structure takes a pulley with its
+    /// rope and the block under it, and leaves the water a wet rope hung in. Nothing breaks, of
+    /// Create's brittle ropes nor of an addon's that aren't in the tag.
+    #[test]
+    fn a_structure_takes_a_lowered_pulley_with_its_rope() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_structure_takes_a_lowered_pulley_with_its_rope",
+            || {
+                let (mut s, world) = server();
+                s.tag_block("create:brittle", "create:rope");
+                s.tag_block("create:brittle", "create:pulley_magnet");
+                with_test_world(world, || {
+                    for [pulley, rope, wet, magnet] in HUNG {
+                        stand(&mut s, pulley, &[rope, wet, rope, magnet, STONE], 4);
+                        let blocks = gathered(&mut s).unwrap();
+                        assert_eq!(blocks.len(), 6, "{pulley}");
+                        let air = s.state(AIR);
+                        let refused = super::super::take_blocks(
+                            &mut s.level(),
+                            PULLEY,
+                            &blocks,
+                            air,
+                            &Default::default(),
+                        );
+                        assert!(refused.is_empty());
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 70, 65), [AIR, AIR, WATER, AIR, AIR, AIR]);
+                        assert_eq!(s.destroyed, []);
+                    }
+                });
+            },
+        );
+    }
+
+    /// `PulleyBlock.onRemove`: a pulley that goes without its rope breaks it, moved or not.
+    #[test]
+    fn a_pulley_taken_without_its_rope_breaks_it() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_pulley_taken_without_its_rope_breaks_it",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for [pulley, rope, _, magnet] in HUNG {
+                        stand(&mut s, pulley, &[rope, rope, magnet, STONE], 3);
+                        let block = super::super::num(s.state(pulley));
+                        let air = s.state(AIR);
+                        super::super::take_blocks(
+                            &mut s.level(),
+                            PULLEY,
+                            &[([0; 3], block)],
+                            air,
+                            &Default::default(),
+                        );
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 70, 66), [AIR, AIR, AIR, AIR, STONE]);
+                    }
+                });
+            },
+        );
+    }
+
+    /// `Contraption.addBlocksToWorld` with a `verticalRotation`: ropes break where they land,
+    /// after breaking what stood there.
+    #[test]
+    fn ropes_tipped_over_break_where_they_land() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::ropes_tipped_over_break_where_they_land",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    for [pulley, rope, _, magnet] in HUNG {
+                        stand(&mut s, AIR, &[AIR, STONE], 0);
+                        let [p, r, m] =
+                            [pulley, rope, magnet].map(|n| super::super::num(s.state(n)));
+                        let cells = [(at(68), r), (at(69), m), (PULLEY, p)];
+                        let landed = super::super::put_back_blocks(&mut s.level(), &cells);
+                        assert_eq!(landed.len(), 3);
+                        assert_eq!(column(&s, 70, 68), [pulley, magnet, rope]);
+                        ropes::tipped(&mut s.level(), &cells);
+                        game_tick(&mut s);
+                        assert_eq!(column(&s, 70, 68), [pulley, AIR, AIR]);
                     }
                 });
             },
