@@ -21,7 +21,7 @@ Survival, 20 health, no resistance, a train of four carriages, the same starts o
 
 | Rides lost (died) | 0.2.3 | `a946bd43` | Fix | Main with the fix |
 |---|---|---|---|---|
-| Down, 84 starts, single player | 4 of 84 | 41 of 84 (30) | 4 of 84 (4) | - |
+| Down, 84 starts, single player | 4 of 84 (1) | 41 of 84 (30) | 4 of 84 (4) | - |
 | Down, 24 starts, single player | 4 of 24 (1) | 12 of 24 (8) | 0 of 24 | 1 of 24 |
 | Down, the same starts, server | 0 of 24 | 8 of 24 (7) | 3 of 24 (2) | 1 of 24 (1) |
 | Down, one start, single player | 0 of 12 | 9 of 12 (7) | 0 of 12 | 0 of 12 |
@@ -30,16 +30,31 @@ Survival, 20 health, no resistance, a train of four carriages, the same starts o
 | Up, the same starts, server | 11 of 24 | 11 of 24 | 12 of 24 | - |
 | Down, to a ladder and up it, both modes | 10 of 10 | 1 of 10 | 10 of 10 | - |
 
-Down, the fix loses as many as 0.2.3 (7 and 8 of 156), but 6 of them died and 1 on 0.2.3. 0.2.3's rules, started two ticks into the walk,
-take the player the same way to the same drop in all of them, so they aren't lost by what is kept of #1159. **As on 0.2.3:** climbing a ladder on the way down
+Down, the fix of the walk alone lost as many as 0.2.3 (7 and 8 of 156), but 6 of them died and 2 on 0.2.3. Five of 0.2.3's eight were
+never struck. The drop is 0.2.3's own; what came after it was not: see the next table. **As on 0.2.3:** climbing a ladder on the way down
 fails, and most who walk uphill are lost.
+
+**Who falls between two carriages.** Since #1096 (`f4dee8bd`) the ground ended a player's ride also within the train's reach, so the carriage behind
+struck who fell in front of it. 0.2.3 spared them for as long as it took them along. They are spared again; who was just let off a seat onto the
+ground beside the train still isn't, which is what #1096 was for. Create strikes whoever stands on the ground and isn't on the carriage: sparing them is the port's.
+
+Each build left the same player at the same 24 places in the gap, at the same point of the way down, 12 with a key held and 12 without (put there by a test build):
+
+| 24 drops a mode: struck (died) | 0.2.3 | Walk fix alone | With #1096's line put back | Both fixes | Main with both |
+|---|---|---|---|---|---|
+| Single player | 6 (4) | 12 (8) | 6 (5) | 5 (4) | 6 (5) |
+| Server | 5 (2) | 11 (8) | 4 (2) | 6 (3) | 3 (2) |
+
+By the server's log that rule alone spared the player in 11 of 48 drops on 0.2.3, in none with the walk fix alone and in 14 with both. With both fixes the 24 starts down lost 1 in
+single player and 1 on a server (0 died), on main 0 and 2 (1 died). Sitting, standing up at speed and sitting down at speed: 72 of 72 rides on the
+train and unhurt. A seated player teleported onto the track 12 and 16 blocks ahead is struck in 8 of 8, as on 0.2.3.
 
 Level on the three builds, in both modes: standing at the middle and the ends of carriages (28 rides each, none off), jumping on the slopes and at a block, seats, and standing,
 walking and jumping on an elevator, a gantry, a piston pushing sideways and up, a bearing and a rope pulley. The fix does nothing on these platforms: it takes two structures
 at once, or one that sinks and goes over 0.3 blocks a tick sideways.
 
 The table's other columns were ridden on the release branch's commit, which has the same code; main alone was not ridden again. Checks: `cargo sunrise-mod check`, formatting, clippy, and the tests of the mod (1262), the engine (1910), `create-data` (76) and `create-fuzz` (173).
-Each of the three parts in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
+Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
 a walk to the rear on its own, more than one player.
 
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
