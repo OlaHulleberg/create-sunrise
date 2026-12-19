@@ -46,7 +46,7 @@ fn blocked_entry(t: &TrainOnTrack) -> bool {
     t.schedule.as_ref().is_some_and(|s| {
         s.entries
             .get(t.runtime.current)
-            .is_some_and(|e| !e.runnable())
+            .is_some_and(|e| !e.runnable_with(crate::api::trains::schedule::condition_registered))
     })
 }
 
@@ -1072,6 +1072,36 @@ mod tests {
                     let hand = hand.expect("the schedule is handed back");
                     assert_eq!(schedule_of(&hand), Some(blocked));
                     assert_eq!(train().0, None);
+
+                    // A registered addon condition can run: a train its driver paused on an
+                    // entry holding one goes on with its schedule instead of handing it back.
+                    use crate::api::trains::schedule::{
+                        ConditionContext, Wait, register_condition,
+                    };
+                    fn wait(_: &ConditionContext<'_>, _: &crate::platform::Compound) -> Wait {
+                        Wait::Pending
+                    }
+                    register_condition("conductor_test:wait", wait).unwrap();
+                    let waits = Schedule {
+                        entries: vec![Entry::station(
+                            "Alpha",
+                            vec![vec![create_engine::schedule::Condition::Addon(
+                                create_engine::schedule::Part::new(
+                                    "conductor_test:wait",
+                                    Vec::new(),
+                                ),
+                            )]],
+                        )],
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    assert_eq!(
+                        click(b, Some(&with_schedule(&blank, &waits))),
+                        told("applied_to_train", confirm, None)
+                    );
+                    set(&|r| r.paused = true);
+                    assert_eq!(click(b, None), told("continued", confirm, None));
+                    assert_eq!(train(), (Some(waits), false, 0));
                 });
             },
         );

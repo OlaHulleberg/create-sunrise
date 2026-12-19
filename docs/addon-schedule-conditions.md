@@ -1,0 +1,114 @@
+# Schedule wait conditions (`create::api::trains::schedule`)
+
+From the release after `6.0.11-0.2.4`. Use `create::api::trains::schedule::register_condition` to
+make an addon's train schedule wait condition run (`Schedule.CONDITION_TYPES`,
+`ScheduleWaitCondition.tickCompletion`). A train that waits at a station on a registered condition
+asks the callback each tick, as Create asks its own conditions, and leaves when its column is met.
+
+| Item | What it is | Create anchor |
+|---|---|---|
+| `register_condition(id, callback)` | Registers `callback` for saved conditions whose `Id` is `id`; `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` |
+| `ConditionFn` | `fn(&ConditionContext<'_>, &Compound) -> Wait` | `ScheduleWaitCondition.tickCompletion` |
+| `Wait` | `Pending` or `Complete` | `tickCompletion`'s `boolean` |
+| `ConditionContext` | `train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking` | The `Level` and `Train` given to `tickCompletion` |
+| `RegisterError` | `InvalidId` or `ReservedNamespace` | |
+| `entries(train_id)` | `PartView.available` is `true` for a registered condition | `Schedule.entries` |
+
+## Registration
+
+Call `register_condition` from `Hooks::register`. Only the server asks the callback, so calling it
+on both sides does no harm. The callback gets the condition's saved `Data` compound and decides
+from it:
+
+```rust
+use create::api::trains::schedule::{ConditionContext, Wait, register_condition};
+use mod_api::{Compound, Tag};
+
+/// Waits at least `Ticks` ticks, then until the station's chunk ticks entities.
+fn loaded_after(ctx: &ConditionContext<'_>, data: &Compound) -> Wait {
+    let wanted = match data.get(&"Ticks".into()) {
+        Some(Tag::Int(n)) => (*n).max(0) as u32,
+        _ => 0,
+    };
+    // `None` only away from a station; `Some(false)` while the chunk is unloaded or not ticking.
+    match ctx.station_entity_ticking {
+        Some(true) if ctx.elapsed_ticks >= wanted => Wait::Complete,
+        _ => Wait::Pending,
+    }
+}
+
+// Inside Hooks::register:
+register_condition("example:loaded_after", loaded_after)?;
+```
+
+A schedule holds the condition as Create saves any condition, `{Id: "example:loaded_after",
+Data: {Ticks: 200}}`. The schedule screen keeps such a condition but can't add one, as no editor
+is generated for addon conditions yet, so schedules holding it are made outside the screen (a
+schedule item given with its data by a command, for example).
+
+## When it is asked
+
+- On the server, during the railway's tick (from the overworld), for each train standing at an
+  entry whose instruction takes conditions and that is waiting on it (`POST_TRANSIT`). Within a
+  column, conditions are met in order, so only the condition at the head of each column is asked.
+  Create's `tickConditions` moves on at the first column already met, so columns after it are not
+  asked that tick.
+- Never while the train is paused, travelling, before it leaves, cooling down after a failed
+  departure, or on an entry that holds an unregistered part.
+- Once a tick for each such column, before the railway ticks, and its answer is used that tick.
+
+## What the answers do
+
+- `Wait::Pending`: not met yet. The train stays where it is, the column's timer grows by one tick
+  (saturating), and the next tick's `elapsed_ticks` is one more. As with Create's own conditions,
+  an empty-handed click on the train's conductor still takes its schedule back.
+- `Wait::Complete`: met. The column moves on to its next condition, whose timer starts at zero; the
+  train leaves once one column has met all its conditions, as Create's do. A column that completes
+  keeps its progress whatever the other columns answer that tick.
+
+## The context
+
+- `train_id` is the live `Train::id`, reassigned on reload; `key` is the train's durable
+  `TrainKey`, as `Train::key`. Key saved addon state (departure history, for example) by `key`.
+- `entry` is the index of the schedule entry being waited at.
+- `station` is the station the train stands at (dimension, position and name), or `None`.
+- `day_time` is the overworld's day time, as Create passes the overworld to `tickCompletion`.
+- `elapsed_ticks` is how many ticks this condition has answered `Pending` since its column reached
+  it, before this evaluation. It is saved with the train, so it survives a pause and a reload.
+- `station_entity_ticking` says whether the station's position ticks entities in its own
+  dimension (`isPositionEntityTicking`), read as Create's `Unloaded` condition reads it and without
+  loading the chunk. It is `Some(false)` when the chunk is unloaded or doesn't tick entities, in
+  any dimension, and `None` only when the train stands at no station.
+
+## Unregistered conditions
+
+A saved condition whose id is not registered stays in the schedule as it was saved, `Data` and all
+(on schedule items, station auto-schedules, the railway save and in the schedule screen). Its
+`PartView.available` is `false`. A train pauses before it starts or waits at an entry holding one,
+keeps every column's progress and never resumes by itself. The driver's click hands such a
+schedule back and says it can't run. Install the addon that registers the id, then set the train
+going again: the wait goes on with the progress it had. A registered condition reads `available:
+true` in `schedule::entries`, and the train's `dwell`, `waited` and arrival predictions are worked
+out as for an entry of Create's own conditions (from its columns made only of delays).
+
+## Contracts
+
+- The callback is a plain function pointer that must be pure: it reads only its context and
+  `Data`. It is asked while the railway is held, so `create::api::trains` reads made from it answer
+  `None`. It must not change the world.
+- The callback must not panic. A panic switches off Create's level tick for the rest of the
+  session, so every train stops, not only the one waiting on it.
+- Nothing is loaded for it: no chunk is loaded to answer `station_entity_ticking`, and no
+  callback is asked for a train that isn't waiting.
+- Re-registering an id replaces its callback, for trains already waiting too. Ids in `create:`
+  or `minecraft:` and malformed ids are refused.
+
+## Limits compared with Create
+
+Create's `ScheduleWaitCondition` also draws its editor row, its status line on the train and on
+display boards (`getWaitingStatus`), and keeps a mutable per-column context tag. Here addon
+conditions have no editor controls, labels or status text, and no context tag: the timer
+`elapsed_ticks` is all a condition keeps between ticks, besides what the addon keys by `key`.
+Addon instructions (`ScheduleInstruction`), navigation and waypoints, metadata entries and timed
+effects (a redstone pulse, for example) are not exposed; an entry with an addon instruction still
+pauses its train.
