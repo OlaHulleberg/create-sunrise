@@ -28,6 +28,60 @@ pub(super) fn run(
     });
 }
 
+/// Refuses every break.
+struct Refuser;
+
+#[crate::platform::__subscriptions]
+impl crate::platform::Hooks for Refuser {
+    fn break_block(
+        &self,
+        _: &mut dyn crate::platform::ServerHost,
+        _: &mut crate::platform::BreakBlockEvent<'_>,
+    ) -> crate::platform::Flow {
+        crate::platform::Flow::Cancel
+    }
+}
+
+/// [`run`] beside another mod that refuses every break.
+pub(super) fn run_refused(
+    test: &str,
+    states: &'static [(&'static str, u16)],
+    items: &'static [&'static str],
+    f: impl FnOnce(&mut TestServer),
+) {
+    isolated_assembly(test, || {
+        let refuser = crate::platform::ModEntry::new("refuser", Box::new(Refuser));
+        let (mut s, world) = TestServer::with_create_and_addon(states, items, Some(refuser));
+        with_test_world(world, || {
+            s.join(PLAYER);
+            f(&mut s);
+        });
+    });
+}
+
+/// Player `uuid` uses a wrench, sneaking, on [`POS`] from the north.
+pub(super) fn sneak_wrench(s: &mut TestServer, uuid: u128) {
+    let wrench = s.stack(WRENCH, 1);
+    s.sneaking = true;
+    s.act(uuid, Some(&wrench));
+    let (pos, face, point) = middle(Dir::North);
+    let mut result = None;
+    crate::platform::dispatch_use_on(
+        crate::platform::HostSide::Server(s),
+        crate::platform::__private::UseOnCall {
+            stack: &wrench,
+            pos,
+            face: face.offset(),
+            hand: crate::platform::Hand::Main,
+            hit: crate::platform::BlockHit::new(point, face.offset(), false),
+            player: uuid,
+            player_entity_id: 0,
+            result: &mut result,
+        },
+    );
+    assert_eq!(result, Some(crate::platform::InteractionResult::Success));
+}
+
 pub(super) fn place(s: &mut TestServer, pos: [i32; 3], name: &str) {
     let state = s.state(name);
     let flags = crate::glue::server::update_all();

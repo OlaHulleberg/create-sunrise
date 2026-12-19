@@ -71,7 +71,7 @@ pub(crate) use belt::{
 };
 pub(crate) use casing::{Taken as CasingTaken, add as add_casing};
 // `BeltBlock.getDrops`, wherever a segment drops.
-pub(crate) use belt::{pulley_drop, register_drops as register_belt_drops};
+pub(crate) use belt::{register_drops as register_belt_drops, shaft_item};
 pub(crate) use funnel::{export_up, funnel_at, funnel_passes};
 pub(crate) use items::{random_angle, upright};
 pub(crate) use tunnel::set_brass_mode;
@@ -194,25 +194,6 @@ impl Subsystem for Logistics {
         out: &mut Compound,
     ) {
         carried::carry_out(lv, pos, block, out);
-    }
-
-    /// A belt segment broken with its block entity drops its pulley's shaft too
-    /// (`BeltBlock.getDrops`).
-    fn block_drops(
-        &self,
-        _level: &dyn crate::platform::LevelHost,
-        event: &mut crate::platform::BlockDropsEvent<'_>,
-    ) -> Flow {
-        if event.block_entity.is_none() && event.block_entity_data.is_none() {
-            return Flow::Continue;
-        }
-        let pos = [event.pos.x, event.pos.y, event.pos.z];
-        if let Some(drop) = pulley_drop(event.state, pos)
-            && let Err(error) = event.drops.push(drop)
-        {
-            crate::create_log!("[create] the belt's shaft drop was refused: {error:?}");
-        }
-        Flow::Continue
     }
 
     fn carry_in(

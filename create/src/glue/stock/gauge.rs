@@ -1183,7 +1183,10 @@ pub(super) fn sneak_wrenched(
     let local = [0, 1, 2].map(|i| point[i] - f64::from(pos[i]));
     let slot = fx::targeted_slot(face, facing, local);
     let dim = lv.dim;
-    if !with(dim, |n| remove_panel(n, (pos, slot))) {
+    if !with(dim, |n| n.gauges.contains_key(&(pos, slot)))
+        || items::wrench::refused(lv, player, pos)
+        || !with(dim, |n| remove_panel(n, (pos, slot)))
+    {
         return true;
     }
     if !items::creative(&*lv.host, player)

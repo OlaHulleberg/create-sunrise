@@ -1096,22 +1096,6 @@ impl Subsystem for Carts {
         };
         interact_entity(host, event)
     }
-
-    /// `CartAssemblerBlock.getDrops`: a broken assembler's drops include its rail. Any break that
-    /// reaches the drops (a player's, a piston's, water's) gets it, and a cancelled break gets none.
-    fn block_drops(
-        &self,
-        _level: &dyn crate::platform::LevelHost,
-        event: &mut crate::platform::BlockDropsEvent<'_>,
-    ) -> Flow {
-        let pos = [event.pos.x, event.pos.y, event.pos.z];
-        if let Some(drop) = assembler_rail_drop(event.state, pos)
-            && let Err(error) = event.drops.push(drop)
-        {
-            crate::create_log!("[create] the assembler's rail drop was refused: {error:?}");
-        }
-        Flow::Continue
-    }
 }
 
 /// `ControllerRailBlock.onWrenched`: the controller rail at `pos` turned by the wrench
@@ -1282,24 +1266,10 @@ fn assembler(state: u32) -> Option<create_engine::parts::StateInfo> {
     .flatten()
 }
 
-/// The one `kind` rail an assembler broken at `pos` drops, popped from its centre.
-fn rail_drop(kind: RailType, pos: [i32; 3]) -> Option<crate::platform::ItemDrop> {
+/// The `kind` rail an assembler broken drops.
+pub(crate) fn rail_item(kind: RailType) -> Option<ItemStack> {
     let index = RailType::ALL.iter().position(|k| *k == kind)?;
-    let item = *RAIL_ITEMS.get()?.get(index)?;
-    let [x, y, z] = pos.map(|v| f64::from(v) + 0.5);
-    Some(crate::platform::ItemDrop::new(
-        ItemStack::of(item),
-        [x, y, z],
-        [0.0, 0.2, 0.0],
-        10,
-    ))
-}
-
-/// The rail drop of `state` when it is a cart assembler (its `rail_type`, a powered rail for a
-/// state that has none, as everywhere else in this module).
-fn assembler_rail_drop(state: BlockState, pos: [i32; 3]) -> Option<crate::platform::ItemDrop> {
-    let info = states::id(state).and_then(assembler)?;
-    rail_drop(info.rail_type.unwrap_or(RailType::PoweredRail), pos)
+    Some(ItemStack::of(*RAIL_ITEMS.get()?.get(index)?))
 }
 
 /// One of item `id`.
@@ -5576,38 +5546,9 @@ mod tests {
                 let keys = rail_keys();
                 RAIL_ITEMS.get_or_init(|| keys);
                 for (kind, key) in RailType::ALL.into_iter().zip(keys) {
-                    let drop = rail_drop(kind, [3, 64, -2]).unwrap();
-                    assert_eq!(drop.stack.item(), key, "{kind:?}");
-                    assert_eq!(drop.stack.count(), 1);
-                    assert_eq!(drop.position, [3.5, 64.5, -1.5]);
-                    assert_eq!(drop.pickup_delay, 10);
+                    let rail = rail_item(kind).unwrap();
+                    assert_eq!((rail.item(), rail.count()), (key, 1), "{kind:?}");
                 }
-            },
-        );
-    }
-
-    #[test]
-    fn only_an_assembler_state_has_a_rail_drop() {
-        isolated_assembly(
-            "glue::trains::carts::tests::only_an_assembler_state_has_a_rail_drop",
-            || {
-                let keys = rail_keys();
-                RAIL_ITEMS.get_or_init(|| keys);
-                let (s, world) = TestServer::with_carts(&[], register_attachments);
-                with_test_world(world, || {
-                    let state = s.state(ASSEMBLER);
-                    let kind = states::id(state)
-                        .and_then(assembler)
-                        .unwrap()
-                        .rail_type
-                        .unwrap_or(RailType::PoweredRail);
-                    let index = RailType::ALL.iter().position(|k| *k == kind).unwrap();
-                    let drop = assembler_rail_drop(state, ASSEMBLER_POS).unwrap();
-                    assert_eq!(drop.stack.item(), keys[index]);
-                    assert_eq!(drop.stack.count(), 1);
-                    assert!(assembler_rail_drop(s.state(STONE), ASSEMBLER_POS).is_none());
-                    assert!(assembler_rail_drop(s.state(AIR), ASSEMBLER_POS).is_none());
-                });
             },
         );
     }

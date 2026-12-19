@@ -375,6 +375,11 @@ impl Subsystem for Equipment {
         {
             return Flow::Continue;
         }
+        if !lv.destroy_block(pos, false) {
+            let _ = living.set_equipment(lv.host, EquipmentSlot::Chest, None);
+            *event.cancellation_result = crate::platform::InteractionResult::Fail;
+            return Flow::Cancel;
+        }
         let at = pos.map(|v| f64::from(v) + 0.5);
         lv.level.play_sound(
             &mut *lv.host,
@@ -385,7 +390,6 @@ impl Subsystem for Equipment {
             1.0,
             None,
         );
-        lv.destroy_block(pos, false);
         *event.cancellation_result = crate::platform::InteractionResult::Success;
         Flow::Cancel
     }
@@ -1811,5 +1815,40 @@ mod backtank_tests {
         assert!(!resists_fire(Some(&of("#minecraft:is_fall"))));
         assert!(!resists_fire(Some(&Tag::Compound(Compound::new()))));
         assert!(!resists_fire(Some(&Tag::Int(1))));
+    }
+}
+
+#[cfg(test)]
+mod backtank_click_tests {
+    use super::*;
+    use crate::glue::deployer_clicks::{PLAYER, POS, middle, place, run};
+    use crate::platform::prelude::LivingHost as _;
+    use create_engine::kinetics::Dir;
+
+    /// `BacktankBlock.useItemOn` gives the backtank and takes the block: both, or neither.
+    #[test]
+    fn a_backtank_the_world_keeps_is_not_worn() {
+        const TANK: &str = "create:copper_backtank[facing=north,waterlogged=false]";
+        run(
+            "glue::equipment::backtank_click_tests::a_backtank_the_world_keeps_is_not_worn",
+            &[(TANK, 0)],
+            &[],
+            |s| {
+                place(s, POS, TANK);
+                for refused in [true, false] {
+                    s.refuse.clear();
+                    if refused {
+                        s.refuse.insert(POS);
+                    }
+                    s.act(PLAYER, None);
+                    s.click(PLAYER, None, middle(Dir::North), &[]);
+                    let player = crate::glue::player_of(s, PLAYER).unwrap().entity();
+                    let living = s.living(player).unwrap();
+                    let worn = living.equipment(&*s, EquipmentSlot::Chest);
+                    assert_eq!(worn.is_some(), !refused);
+                    assert_eq!(s.blocks[&POS] == s.state(TANK), refused);
+                }
+            },
+        );
     }
 }

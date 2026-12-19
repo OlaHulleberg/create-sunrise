@@ -9,6 +9,57 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
+
+Where Create adds to a block's loot (`getDrops`: a belt end's shaft, an assembler's rail, a clipboard with its pages, a programmed cloth), the
+port did it in one hook that explosions and the wrench don't reach. Now `glue/drops.rs` does it for every way a block goes, by the rules in
+`engine/drops.rs`.
+
+43 cases of blocks that hold something or drop more than themselves, against 14 ways of going: `/setblock` to stone and to air, `/fill`,
+`destroy`, TNT, a vanilla piston, the support gone, water, a drill, a deployer with a pickaxe, a player's pickaxe and a sneaking wrench, each in
+survival and creative. The stacks in the inventory, on the ground and in the deployer were counted, on main (`f337888c`) and the branch, in single
+player and on a dedicated server with a joined client. Rows that differ are below; the rest lost and doubled nothing on either. Packages (which drop
+as entities) and a brass tunnel's stack were counted on the branch only. Single player was swept before the belt's one connector was added, and its
+belts again after; the cloth was fixed last and only its row played again. Some stacks missed one count because they flew past it or were being picked up: the deployer (80 of 80 with the whole area
+counted) and the ticker, cloth, hatch and bracket (66 of 66) kept everything when repeated. An item drain's stack had rolled off
+before most of the sweep's breaks; broken 0.1 and 0.2 s after it was placed, the drain dropped it 24 times of 24. A drain that `/setblock` places
+with a stack and another command breaks in the same tick mostly loses it, on main too.
+
+| Row | Create (Java) | Main | Now |
+|---|---|---|---|
+| Belt, TNT | one connector, a shaft for each pulley | a connector for each segment, no shaft | as Create |
+| Belt, `/fill ... destroy` | the same | a connector for each segment | as Create |
+| Belt end, wrench | connector and shaft | no shaft | as Create |
+| Cart assembler, TNT | assembler and rail | no rail | as Create |
+| Programmed cloth, wrench | keeps its program | a plain cloth | as Create |
+| Clipboard, deployer | into the deployer | on the ground | as Create |
+| Clipboard, wrench in creative | nothing | given | as Create |
+| Clipboard, toolbox, placard, left click in creative | only breaks; a placard's item drops | given | as Create |
+| Crafter, `/setblock` and `/fill` | its item, grid and cover drop | nothing | grid and cover; its own item is lost (`API_GAPS.md`) |
+| Deployer, the same | its held, leftover and overflow items drop | nothing | held and leftover; the overflow is lost (`API_GAPS.md`) |
+| Gauge with 3 panels, the same | 2 gauges | nothing | 2 |
+| Ejector's resting stack, the same | drops | nothing | nothing (`API_GAPS.md`) |
+| Crushing wheel controller, the same | nothing: `clearContent` empties it | nothing | nothing |
+| Table cloth with items, the same | nothing: `clearContent` empties it | its items | as Create (18 of 18, and `/clone ... move` 6 of 6 left them in the copy only) |
+
+An explosion that lets drops decay (`tnt_explosion_drop_decay`) takes shafts and rails as it does other loot, and never a clipboard: 60 blasts left
+11 rails of 60 and all 60 clipboards; with the rule off, all.
+
+Where a break is refused, a wrench gives no block, and a gauge keeps its panels, a toolbox what it holds, and a backtank isn't worn. The wrench still takes a
+copycat's item and a conveyor's chains first, as they are no break. The review played adventure mode and spawn protection on the server, nine blocks, by
+wrench and left click: all stay whole and nothing is given. A mod that refuses a break is covered by tests only, and so are a tunnel's side filters and a
+station's schedule under `/setblock`.
+
+The review also played, in both modes: `/clone` with and without `move`, replacing a block by itself in another state, block drops off, creeper, wither skull
+and crystal, full blocks riding a contraption and then broken, belts wrenched at each end and in the middle, a chain conveyor and an ejector's stacks in
+flight. Nothing doubled. It found one fault, from smart pipes holding their filter item since #1212: `/clone ... move` left the filter in the copy and
+on the ground, and `/setblock` dropped it. `clearContent` empties that slot in Create, and now here; played again in both modes. A `/clone` of another block over a deployer
+still loses its held item, as on main (#1222).
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
+
+Not played: Create itself, read only.
+
 ## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
 
 - **Fluids (#1201).** A plain stack's fluid was looked up once, as the filter was made, among the fluids Create had met and the recipes there were

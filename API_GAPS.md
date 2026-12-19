@@ -348,6 +348,13 @@ API, and remove it once the API has it and the port uses it.
   without slots would drop. A block entity's `set_keep_contents(true)` can't be read back either, so another mod's block
   that keeps its slots from dropping drops them here. Create uses: `world.destroyBlock` before `world.setBlock`
   ([`Contraption.java:1148`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1148)). sunrise-org/sunrise#8349.
+- **What a block entity held when a command sets another block over it**: `/setblock` and `/fill` skip
+  `pre_remove_side_effects`, and at `block_changed` the old block entity is gone already (Dev `814d486`: its handle and
+  data read as nothing). Create's crafter, ejector and deployer are no `Clearable`, or clear their filter only, so they
+  drop the rest as they go. The port drops what its own engine keeps of it (a crafter's grid and cover, a deployer's
+  held and leftover items, an ejector's stacks in flight). What lies in the host's slots is lost: a crafter's own item,
+  an ejector's resting stack and a deployer's overflow. The old block entity lent to `block_changed`, or a removal
+  event that tells the side effects are skipped, would close this. Nearest request: sunrise-org/sunrise#8349.
 - **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
   mod's `block_entity_save_additional` adds (Dev `814d486`). So the port also writes every block entity's fields into the
   game's data whenever they change (`entity_data::keep_copy`), at some 2 µs a tick for each working machine. What only
