@@ -619,10 +619,12 @@ variant without every such state is off in that world (it acts as an ordinary bl
 - **Returning poles:** when a moving piston pole lands on an empty encased pole on the same axis, Create refills it
   in place (`empty=false`) instead of placing a stock pole.
 - **Nothing else goes through a sleeve:** the piston's own poles pass an empty aligned sleeve, as they pass through
-  its base; its head, the blocks it carries (a stock pole among them) and whatever a gantry, pulley or other
-  contraption moves stop in front of it. So with a sleeve in front of it a piston goes back only until its head
+  its base; its head, the blocks it carries (a stock pole among them) and whatever a gantry or pulley moves stop
+  in front of it. So with a sleeve in front of it a piston goes back only until its head
   meets the sleeve: it comes to rest there, still `extended` with a pole in the sleeve, and goes out again from
-  there. With the head right at the sleeve it doesn't start to go back. No block is lost, dropped or doubled, and the
+  there. With the head right at the sleeve it doesn't start to go back, so a fully extended piston whose pole next to the
+  head is cased moves neither way until that sleeve is uncased or a stock pole takes its place. A bearing's arm isn't
+  stopped by blocks in Create either: where it lands on a sleeve, the sleeve breaks and drops. No block is lost, dropped or doubled, and the
   line breaks as one, as with Create's own poles. Bits n' Bobs' `ContraptionColliderMixin` lets any contraption block
   into an empty aligned sleeve instead.
 - **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block

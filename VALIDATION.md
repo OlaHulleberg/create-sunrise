@@ -354,7 +354,7 @@ full health without resistance. Every item on the ground and in the inventory wa
 | A deployer breaks a moving piston | Poles and head stay | 6 poles |
 | A vanilla piston pushes a pole out of a line, or a piston or pole beside a moving one | No pole lost | The same |
 | A structure template loaded over a line at rest | The template's line, which runs on | The same |
-| A template or `/fill` over a moving line | Poles and head stay between what was written | What was written before the piston went is broken by the landing and drops, what was written after it stays; all 6 poles drop |
+| A template or `/fill` over a moving line | Poles and head stay between what was written | What was written before the piston went is broken by the landing and drops, what was written after it stays; all 6 poles drop. Air written over a carried stone's cell doesn't clear the stone, as it would in Create |
 | `/setblock` and `stop` (or Save and Quit) at once, three times | Line stands after reopening | 6 poles after reopening |
 | Removed by `/setblock` with the piston's column loaded but not ticking and the next one, which its front is in, not loaded; also with all of it let go at once | Line stands | The stones are back in the other column, the line broken; 6 poles |
 | A sleeve line (`O`) of 6 mined or removed as it moves | Poles and head stay | 6 poles and 6 sleeves |
@@ -372,6 +372,9 @@ east and up), three strokes each, and stopped halfway:
 
 The rest of the encased pole cases from #1186 (moving out and back, changed and mined sleeves, two pistons sharing one,
 gantries, saving and reopening halfway, unloading) were run again. Each kept its poles and sleeves.
+
+The review played main against the branch again on a server with a joined client (north, east, up and down), and a smaller set in
+single player: nothing lost or doubled. A bearing's arm that lands on an empty sleeve breaks it, and the sleeve drops.
 
 The deployer rows, the vanilla piston rows, the unloaded column and the sleeves in front were run on the final build. The
 others ran on the build just before the deployers' fix, which only changes how the breaking player is found. The unloaded

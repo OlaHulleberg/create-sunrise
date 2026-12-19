@@ -622,8 +622,9 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
 /// - When a moving piston pole returns to a cell holding a registered encased pole with
 ///   `empty=true` on the same axis, Create refills the sleeve in place (`empty=false`) rather than
 ///   overwriting it. Only the piston's own poles pass an empty aligned sleeve: its head, what it
-///   carries and any other contraption's blocks stop in front of it. A piston with a sleeve in
-///   front goes back until its head meets the sleeve and rests there, `extended`.
+///   carries and what a gantry or pulley moves stop in front of it. A piston with a sleeve in
+///   front goes back until its head meets the sleeve and rests there, `extended`; with the
+///   sleeve right behind its head and fully extended it moves neither way.
 /// - Replacing the sleeve with another block while the piston is moving prevents refill without
 ///   overwriting the replacement block.
 /// - Breaking a mechanical piston, its head or an extension pole follows Create's break rules and
