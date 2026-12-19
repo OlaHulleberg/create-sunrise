@@ -33,9 +33,12 @@ before and after:
 | Three pulleys on one structure; a block glued beside the rope; a rope in water | ropes stay | ropes ride, the glued block and the water stay |
 | Carrier destroyed on the way; saved and restarted on the way | as above | nothing lost or doubled |
 | Turned over by a horizontal bearing | rope stays behind | rope breaks where it lands, as in Create |
+| A rope landing through a diamond block, dirt and grass; a carried torch landing on a block | not comparable: the rope stays | the rope breaks them and they drop; the torch drops |
 
-Structures crossed chunk borders in these scenes. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
-0.2.3 left behind stays where it is. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
+In these scenes the ropes were hung by command. All six carriers, both kinds tipped over, the restart and the driven train were played again with pulleys
+that had let their own rope down with a motor: same results, and the pulley's saved rest is the rope's length, or 0 once tipped. No train was
+destroyed on its way. Structures crossed chunk borders. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
+0.2.3 left behind stays where it is, and a pulley that 0.2.3 itself put down elsewhere is still drawn with the rope it lost until it is used. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
 Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
 pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
 
