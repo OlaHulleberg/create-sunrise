@@ -425,6 +425,83 @@ run.
 
 ---
 
+## Addon API: basin contents, raw addon recipe JSON and recipe predicates (branch `feat/api-basin-r2`), in game on Dev `814d486`
+
+`create::api::basin` adds three helpers for addon basin machines:
+
+- `contents(host, level, pos)` takes `&dyn ServerHost` like `is_basin`, `can_continue` and
+  `heat_level`, so a recipe predicate can call it. It returns `BasinContents` with the non-empty
+  input and output item slots and input and output tanks as `FluidStack`s (with potion contents and
+  bottle components, ready for `CompiledFilter::test_fluid`). Empty slots and tanks are left out;
+  results waiting in a sideways basin's spout buffers are not in the basin and not in the snapshot.
+- `recipe_json(recipe_type, recipe_id)` returns the raw JSON text of a loaded addon basin recipe
+  under its own addon recipe type (asking by `create:compacting` for an addon press recipe gives
+  `None`). Raw JSON is stored only for recipes the last reload actually read as basin recipes.
+- `register_recipe_predicate(recipe_type, predicate)` registers one predicate per addon recipe
+  type (a second call replaces the first; invalid or `create:`/`minecraft:` ids are refused). The
+  `RecipeCheck` gives `host`, `level`, basin `pos`, the `BasinRecipe` under its own addon type and
+  its raw JSON. The predicate belongs to the recipe's own type wherever it is found: Create's press
+  asks it when looking for a recipe, when checking whether to restart and when applying at the
+  bottom of its stroke, and `matching_recipes`, `recipe_matches` and `apply_recipe` ask it whether
+  the recipe is queried by its own type or by `create:compacting`. It is asked last, only after the
+  recipe's ingredients, heat, outputs and (where applicable) filter fit; asking for
+  `create:compacting` no longer bypasses it. `publish` fetches each addon type's recipe list once
+  rather than once per recipe.
+
+Checks on this worktree off `origin/main` `f337888c` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1286 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1930 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::processing::basin::addon_basin_tests::publish_keeps_each_loaded_addon_recipes_json_under_its_own_type`
+covers raw JSON stored through a real recipe publish, a readable recipe beside an unparseable one,
+the recipe in the press book, querying by `create:compacting` giving `None`, and removal on reload.
+`the_press_asks_an_addon_press_types_predicate_last` covers the press refusing to start, refusing
+at the bottom without consuming inputs, running and restarting when allowed, and not asking the
+predicate before ingredients or spout room fit.
+`an_addon_press_recipe_asked_for_as_compacting_keeps_its_own_predicate` covers
+`matching_recipes`, `recipe_matches` and `apply_recipe` under both the own type and
+`create:compacting`, asking last, replacing the predicate, keeping it on refused ids, and calling
+`contents` from inside the predicate.
+`api_contents_reads_inputs_outputs_and_tanks_as_fluid_stacks` covers input and output slots with
+an empty slot omitted, an empty tank omitted, water and a splash potion as `FluidStack`s with
+potion components, and `CompiledFilter::test_fluid` matching them. `docs/addon-basin.md` and
+`docs/addon-api.md` §10 document the new helpers, timing and limits.
+
+Single player, world `BasinR2SPFinal2`, native image `native-814d486-cf243df861df` built from this branch with a
+temporary `basinprobe` mod (not committed) defining a `basinprobe:fermenting` recipe type, two
+recipes (`basinprobe:fermenting/sugar_allow` and `.../sugar_deny`) with a custom `mold` field, and
+a predicate that accepts only `sugar_allow` when `raw_json` contains `basinprobe:bar`, `pos` is
+the basin and `contents(check.host, check.level, check.pos)` succeeds:
+
+- **Registration:** the probe logged `register recipe_type=Ok(()) pred=Ok(()) bad=Err(InvalidId
+  { recipe_type: "bad" }) reserved=Err(ReservedNamespace { recipe_type: "create:basin" })`.
+- **Raw JSON:** with an empty basin, `recipe_json` returned the raw text for both loaded recipes
+  (including `"mold":"basinprobe:bar"`) and `None` for `basinprobe:fermenting/missing`.
+- **Empty basin:** `contents` reported `inputs=[] outputs=[] input_fluids=[] output_fluids=[]`;
+  `matching_recipes` returned `Some([])`, and `recipe_matches` / `apply_recipe` were false for
+  both recipes; the predicate was not asked for any of them (ingredients missing).
+- **Sugar in basin:** after dropping one `minecraft:sugar` onto the basin, `contents` reported
+  `inputs=["minecraft:sugarx1"]`, `matching_recipes` ran the predicate on both matching recipes
+  (the predicate read `contents` through `check.host` and logged `contents_inputs=1
+  contents_fluids=0`) and returned `Some(["basinprobe:fermenting/sugar_allow"])`; `recipe_matches`
+  returned `Some(true)` for `sugar_allow` and `Some(false)` for `sugar_deny`; `apply_recipe`
+  returned `Some(false)` for `sugar_deny` and `Some(true)` for `sugar_allow`, leaving `contents`
+  with `outputs=["minecraft:emeraldx1"]` and no input items.
+- **Errors:** no probe errors or panics appeared.
+
+Not tested in game: fluid/potion snapshots in `contents` (covered by the unit test), the press
+predicate paths (covered by the unit tests), a predicate that changes across a reload, or a
+dedicated server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server
+was not run.
+
+---
+
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
 
 Cause, each logged in game on a dedicated server whose link a proxy holds up:
