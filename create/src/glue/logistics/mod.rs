@@ -56,6 +56,7 @@ pub(crate) mod flaps;
 pub(crate) mod funnel;
 mod handlers;
 pub(crate) mod items;
+pub(crate) mod names;
 pub(crate) mod placement;
 mod slicer;
 pub(crate) mod tunnel;
@@ -1743,7 +1744,7 @@ fn belt_to_tag(inv: &create_engine::belt::Inventory) -> Compound {
                     } else {
                         i.item.as_str()
                     };
-                    Tag::String(id.into())
+                    names::saved(id)
                 })
                 .collect(),
         ),
@@ -1836,9 +1837,8 @@ fn belt_from_tag(b: &Compound) -> Option<create_engine::belt::Inventory> {
         .iter()
         .zip(ids)
         .map(|(n, id)| {
-            let Tag::String(id) = id else { return None };
             let mut item = create_engine::belt::Item::from_saved(
-                id.to_string_lossy(),
+                names::read(Some(id))?,
                 n[3],
                 n[2],
                 false,
@@ -1961,7 +1961,7 @@ fn brass_entry_to_tag(b: &create_engine::tunnel::SavedBrass) -> Compound {
         }
     }
     if let Some((item, n)) = &b.stack {
-        c.insert("Item".into(), Tag::String(item.as_str().into()));
+        c.insert("Item".into(), names::saved(item));
         c.insert("Count".into(), Tag::Int(i32::from(*n)));
     }
     c
@@ -2002,10 +2002,7 @@ fn brass_entry_from_tag(c: &Compound) -> create_engine::tunnel::SavedBrass {
         _ => default,
     };
     let flag = |k: &str| matches!(c.get(&k.into()), Some(Tag::Byte(v)) if *v != 0);
-    let item = match c.get(&"Item".into()) {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => String::new(),
-    };
+    let item = names::read(c.get(&"Item".into())).unwrap_or_default();
     let n = int("Count", 0).clamp(0, 64) as u8;
     let entered_from = match c.get(&"StackEnteredFrom".into()) {
         Some(Tag::Int(v)) => Dir::from_index(*v),
@@ -2162,6 +2159,23 @@ mod belt_save_tests {
             ]),
         );
         assert_eq!(belt_from_tag(&tag), Some(inv));
+    }
+
+    #[test]
+    fn a_long_item_on_a_belt_or_in_a_tunnel_is_saved_whole() {
+        use crate::glue::logistics::names::testing::{book, written};
+        let items = vec![
+            Item::new(book(), 1, 0, false),
+            Item::new("minecraft:iron_ingot", 3, 90, false),
+        ];
+        let inv = Inventory::from_saved(items, true);
+        assert_eq!(belt_from_tag(&written(&belt_to_tag(&inv))), Some(inv));
+        let brass = create_engine::tunnel::SavedBrass {
+            stack: Some((book(), 1)),
+            ..brass_entry_from_tag(&Compound::new())
+        };
+        let back = brass_entry_from_tag(&written(&brass_entry_to_tag(&brass)));
+        assert_eq!(back.stack, brass.stack);
     }
 
     #[test]

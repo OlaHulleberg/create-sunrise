@@ -346,7 +346,7 @@ fn write_formed_belt(
         segment: belt.segment,
         length: u16::try_from(belt.chain.len()).unwrap_or(u16::MAX),
         ending: create_engine::belt::Ending::Eject,
-        items: belt.items.clone(),
+        items: super::names::shown_belt(belt.items.clone()),
     };
     if let Some(bytes) = create_engine::belt::encode(&[shown]).into_iter().next() {
         out.insert(BELT_SHOWN.into(), Tag::ByteArray(bytes));
