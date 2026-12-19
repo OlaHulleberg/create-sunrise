@@ -112,8 +112,8 @@ const TABLE_MENU: &str = "create:schematic_table";
 const AIM: &str = "Aim";
 /// The key beside it for the item it waits for (`missingItem`), an empty text for none.
 const MISSING: &str = "MissingItem";
-/// The key beside it for the cannon's status meanwhile.
-const WAITING: &str = "WaitingStatus";
+/// The key beside it for what else its screen shows (`screens::cannon_data`).
+const SCREEN: &str = "Screen";
 /// The custom data under which a cannon's item keeps its options (`SCHEMATICANNON_OPTIONS`).
 const OPTIONS_KEY: &str = "create:schematicannon_options";
 
@@ -122,8 +122,8 @@ fn place_flags() -> BlockUpdateFlags {
     BlockUpdateFlags::CLIENTS | BlockUpdateFlags::KNOWN_SHAPE
 }
 
-/// A cannon's aim, and its missing item with its status meanwhile.
-type Shown = (Option<[i32; 3]>, Option<(cn::Held, cn::Status)>);
+/// What a cannon's clients are told of it: its aim, its missing item and the rest of its screen.
+type Shown = (Option<[i32; 3]>, Option<cn::Held>, Vec<i32>);
 
 /// A level's cannons and when each wants its next tick.
 #[derive(Default)]
@@ -131,10 +131,8 @@ struct Dim {
     cannons: HashMap<[i32; 3], Cannon>,
     wakes: BTreeSet<(u64, [i32; 3])>,
     wake_of: HashMap<[i32; 3], u64>,
-    /// The aim and the missing item last given to clients.
+    /// What was last given to clients.
     sent: HashMap<[i32; 3], Shown>,
-    /// What the cannon's screen was last given (its menu data slots).
-    sent_data: HashMap<[i32; 3], Vec<i32>>,
 }
 
 impl Dim {
@@ -152,7 +150,6 @@ impl Dim {
         self.cannons.remove(&pos);
         self.unwake(pos);
         self.sent.remove(&pos);
-        self.sent_data.remove(&pos);
     }
     fn unwake(&mut self, pos: [i32; 3]) {
         if let Some(old) = self.wake_of.remove(&pos) {
@@ -1813,25 +1810,26 @@ fn missing_of(tag: Option<&Tag>) -> Option<cn::Held> {
     Some(held)
 }
 
-/// What the cannon at `pos` waits for, as this client was told.
-fn missing_stack(host: &dyn ClientHost, pos: Option<[i32; 3]>) -> Option<(ItemStack, cn::Status)> {
-    let level = host.level(host.dimension())?;
-    let data = host.block_entity(level, pos?)?.data(host)?;
-    match data.get(&MISSING.into())? {
-        Tag::Compound(stack) => {
-            let status = cn::Status::parse(&text(data.get(&WAITING.into())));
-            Some((
-                ItemStack::from_nbt(host, stack)?,
-                status.unwrap_or_default(),
-            ))
-        }
+/// What the screen of the cannon at `pos` shows, as this client was told: `screens::cannon_data`
+/// and the item it waits for.
+fn cannon_shown(host: &dyn ClientHost, pos: Option<[i32; 3]>) -> (Vec<i32>, Option<ItemStack>) {
+    let data = (|| {
+        let level = host.level(host.dimension())?;
+        host.block_entity(level, pos?)?.data(host)
+    })();
+    let Some(data) = data else {
+        return (Vec::new(), None);
+    };
+    let missing = match data.get(&MISSING.into()) {
+        Some(Tag::Compound(stack)) => ItemStack::from_nbt(host, stack),
         _ => None,
-    }
+    };
+    (ints(data.get(&SCREEN.into())), missing)
 }
 
-/// Where the cannon at `pos` aims and what it waits for, for its clients: into its block
-/// entity's data.
-fn send_aim(lv: &mut ServerLevel<'_>, c: &Cannon) {
+/// Where the cannon at `pos` aims and what its screen shows, for its clients: into its block
+/// entity's data, as Create's `write` sends them (`sendUpdate`).
+fn send_shown(lv: &mut ServerLevel<'_>, c: &Cannon) {
     let Some(be) = entity(lv, c.pos) else {
         return;
     };
@@ -1852,29 +1850,10 @@ fn send_aim(lv: &mut ServerLevel<'_>, c: &Cannon) {
     };
     data.insert(AIM.into(), Tag::IntArray(aim));
     data.insert(MISSING.into(), missing);
-    data.insert(WAITING.into(), Tag::String(c.status.name().into()));
+    data.insert(SCREEN.into(), Tag::IntArray(screens::cannon_data(c)));
     OWN_WRITE.set(true);
     let _ = be.replace_data(&mut *lv.host, data);
     OWN_WRITE.set(false);
-}
-
-/// What the cannon's screen shows, into its menu data slots when it changed.
-fn send_screen_data(lv: &mut ServerLevel<'_>, c: &Cannon) {
-    let data = screens::cannon_data(c);
-    let dim = lv.dim;
-    let same = with(dim, |d| d.sent_data.get(&c.pos) == Some(&data));
-    if same {
-        return;
-    }
-    let Some(be) = entity(lv, c.pos) else {
-        return;
-    };
-    OWN_WRITE.set(true);
-    let set = be.set_data_slots(&mut *lv.host, data.clone());
-    OWN_WRITE.set(false);
-    if set.is_ok() {
-        with(dim, |d| d.sent_data.insert(c.pos, data));
-    }
 }
 
 /// `ConfigureSchematicannonPacket` from the cannon's screen.
@@ -1895,15 +1874,13 @@ fn cannon_button(
     let Some(pos) = context.pos else {
         return;
     };
-    let data = with(dim, |d| d.sent_data.get(&pos).cloned()).unwrap_or_default();
-    let option = option.configure(&data);
     let Some(lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
     let now = now(&lv);
     with(dim, |d| {
         if let Some(c) = d.cannons.get_mut(&pos) {
-            c.configure(now, option);
+            c.configure(now, option.configure(c));
             d.wake(pos, now);
         }
     });
@@ -2002,7 +1979,7 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
             TURNS.with_borrow_mut(|t| t.done(&owner, now, start.elapsed(), refused));
         }
         let next = c.next_wake(now);
-        let shown = (c.target(), c.missing.clone().map(|m| (m, c.status)));
+        let shown = (c.target(), c.missing.clone(), screens::cannon_data(&c));
         let changed = with(dim, |d| {
             if let Some(t) = next {
                 d.wake(pos, t);
@@ -2015,9 +1992,8 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         });
         // A cannon just placed or loaded is ticked here and, never sent, sent at rest.
         if changed {
-            send_aim(lv, &c);
+            send_shown(lv, &c);
         }
-        send_screen_data(lv, &c);
         with(dim, |d| d.cannons.insert(pos, c));
         persist::mark_pos_unsaved(dim, pos);
     }
@@ -2067,7 +2043,7 @@ impl BlockEntityPart for SchematicEntity {
         crate::glue::told::update_tag(
             event.pos,
             event.entity.nbt(),
-            [AIM, MISSING, WAITING].into_iter(),
+            [AIM, MISSING, SCREEN].into_iter(),
         )
     }
 
@@ -2164,7 +2140,7 @@ fn quick_move_slot<T, E>(
     Some(remainder)
 }
 
-/// The cannon's screen (`SchematicannonScreen`), over its menu's data slots.
+/// The cannon's screen (`SchematicannonScreen`).
 fn cannon_screen(
     _host: &dyn ClientHost,
     open: crate::platform::MenuScreenOpen<'_>,
@@ -2174,21 +2150,23 @@ fn cannon_screen(
     Some(
         MenuScreen::new(screens::cannon_screen())
             .with_draw(move |host, frame, draw| {
-                let missing = missing_stack(host, pos);
-                screens::draw_cannon(host, draw, frame.data, missing.as_ref(), frame.origin);
+                let (data, missing) = cannon_shown(host, pos);
+                screens::draw_cannon(host, draw, &data, missing.as_ref(), frame.origin);
             })
-            .with_click(|host, frame, right| {
-                (!right).then(|| screens::click_cannon(host, frame.data, frame.at))?
+            .with_click(move |host, frame, right| {
+                (!right)
+                    .then(|| screens::click_cannon(host, &cannon_shown(host, pos).0, frame.at))?
             })
             .with_tooltip(move |host, frame, _slot, lines| {
+                let (data, missing) = cannon_shown(host, pos);
                 if screens::over_missing(frame.at)
-                    && let Some((missing, _)) = missing_stack(host, pos)
+                    && let Some(missing) = missing
                 {
                     let name = super::items::tooltip_lines(host, &missing, false);
                     lines.extend(name.into_iter().map(|line| (line, 0xFFFF_FFFF)));
                     return;
                 }
-                screens::tooltip_cannon(frame.data, frame.at, lines);
+                screens::tooltip_cannon(&data, frame.at, lines);
             }),
     )
 }
@@ -3572,8 +3550,7 @@ mod hardening_tests {
             for pos in [inside, outside] {
                 d.cannons.insert(pos, Cannon::new(pos, Options::default()));
                 d.wake(pos, 1);
-                d.sent.insert(pos, (None, None));
-                d.sent_data.insert(pos, vec![1, 2]);
+                d.sent.insert(pos, (None, None, vec![1, 2]));
             }
         });
 
@@ -3582,10 +3559,9 @@ mod hardening_tests {
         with(0, |d| {
             assert!(!d.cannons.contains_key(&inside));
             assert!(!d.sent.contains_key(&inside));
-            assert!(!d.sent_data.contains_key(&inside));
             assert!(!d.wake_of.contains_key(&inside));
             assert!(d.cannons.contains_key(&outside));
-            assert!(d.sent_data.contains_key(&outside));
+            assert!(d.sent.contains_key(&outside));
         });
     }
 
@@ -4520,15 +4496,20 @@ mod hardening_tests {
                         ("count", Tag::Int(1)),
                     ]);
                     let mut c = Cannon::new(pos, Options::default());
+                    (c.status, c.fuel) = (cn::Status::MissingBlock, 7);
                     for item in [sword, shovel] {
                         c.missing = missing_of(Some(&item));
-                        send_aim(&mut s.level(), &c);
+                        send_shown(&mut s.level(), &c);
                         let data = &s.entity_data[&pos];
                         assert_eq!(data.get(&MISSING.into()), Some(&item));
                         assert_eq!(data.get(&"kept".into()), Some(&Tag::Int(1)));
+                        let screen = Tag::IntArray(screens::cannon_data(&c));
+                        assert_eq!(data.get(&SCREEN.into()), Some(&screen));
+                        let told = crate::glue::told::update_tag(pos, data, [SCREEN].into_iter());
+                        assert_eq!(told.unwrap().get(&SCREEN.into()), Some(&screen));
                     }
                     c.missing = None;
-                    send_aim(&mut s.level(), &c);
+                    send_shown(&mut s.level(), &c);
                     let none = Some(&Tag::String("".into()));
                     assert_eq!(s.entity_data[&pos].get(&MISSING.into()), none);
                 });

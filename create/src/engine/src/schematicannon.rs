@@ -1510,6 +1510,21 @@ impl Cannon {
             self.status = Status::Searching;
             return true;
         }
+        if entity.is_none() {
+            // Loaded again while it waits for an item, the printer stands beside the print. With
+            // "replace with empty" Create clears the block there and goes on; here the block stays.
+            if !l.printer.inside(rel) {
+                self.missing = None;
+                self.state = State::Running;
+                return true;
+            }
+            // A print started over finds blocks still on their way. Create pays for them again.
+            let mut coming = self.flying.iter().filter(|f| f.entity.is_none());
+            if coming.any(|f| f.target == target && f.state == l.launch(rel, target, entry).0) {
+                self.status = Status::Searching;
+                return true;
+            }
+        }
         let held = match l.printer.held.get(&rel) {
             Some(held) if entity.is_none() => held.as_slice(),
             _ => &[],
@@ -3226,6 +3241,54 @@ mod tests {
         c.tick(61, &mut f);
         assert_eq!((c.state, c.status), (State::Paused, Status::Ready));
         assert_eq!(f.loads, 2);
+    }
+
+    #[test]
+    fn a_print_started_over_does_not_pay_for_blocks_on_their_way() {
+        let mut f = fake(3);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        c.configure(1, Configure::Play);
+        c.tick(2, &mut f);
+        assert_eq!((f.fired.len(), c.flying.len()), (1, 1));
+        c.configure(3, Configure::Stop);
+        c.tick(3, &mut f);
+        c.tick(4, &mut f);
+        c.configure(5, Configure::Play);
+        c.cooldown = 0;
+        c.tick(5, &mut f);
+        assert_eq!(c.target(), Some([11, 0, 0]), "the first is on its way");
+        run(&mut c, &mut f, 6, 100);
+        assert_eq!((f.blocks.len(), f.fired.len()), (3, 3));
+        assert_eq!(f.items["item5"], 61);
+    }
+
+    /// Loaded while it waits: `read` keeps `missingItem` and `loadSchematic` starts over, beside
+    /// the print, where `tickPrinter` stays.
+    #[test]
+    fn a_cannon_loaded_while_it_waits_takes_no_block_beside_its_print() {
+        let loaded = |replace_mode, beside: u32| {
+            let mut f = fake(3);
+            f.blocks = HashMap::from([([9, 0, 0], beside), ([10, 0, 0], 5)]);
+            let mut c = Cannon::new([0, 0, 0], Options::default());
+            c.options.replace_mode = replace_mode;
+            (c.state, c.status) = (State::Paused, Status::MissingBlock);
+            (c.fuel, c.blocks_placed) = (9, 1);
+            c.missing = Some(Held::any("item5", 1));
+            for t in 1..=100 {
+                c.tick(t, &mut f);
+            }
+            (c.status, f)
+        };
+        let (status, f) = loaded(REPLACE_EMPTY, 7);
+        assert_eq!((status, f.items["item5"]), (Status::Finished, 62));
+        let there = [9, 10, 11, 12].map(|x| f.blocks.get(&[x, 0, 0]).copied());
+        assert_eq!(there, [Some(7), Some(5), Some(5), Some(5)]);
+        // As Create's: it goes on only after a stop.
+        for (replace_mode, beside) in [(REPLACE_ANY, 7), (REPLACE_EMPTY, 0)] {
+            let (status, f) = loaded(replace_mode, beside);
+            assert_eq!((status, f.items["item5"]), (Status::Searching, 64));
+        }
     }
 
     #[test]

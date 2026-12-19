@@ -9,6 +9,43 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
+
+The screen's cause was logged in game. The others were counted in game and traced in the code; what Create does is read from its Java.
+
+- **Screen always Idle (#1178).** The cannon wrote its menu data slots, then stored its state with `replace_data_quiet` in the same tick,
+  and that empties the slots. So does any data write that changes something. The screen's values now go out in the cannon's update tag, as
+  Create's do. The schematic table's screen also uses the slots; it writes no data during an upload and was right.
+- **Paid twice.** Started over while blocks are in flight (Stop then Play, or Play soon after loading), the cannon paid for those again. By
+  its Java Create does too. Now it goes past them.
+- **A block lost.** Loaded while waiting for an item in "replace with empty", the cannon removed the block one west of its print, with no drop. By
+  its Java Create does too. Now the block stays.
+- **380 of 384 (#1192) is no fault.** The four lie under two blocks from the cannon, where Create never places. Never paused or saved, it is
+  the same 380; with the cannon farther off it is 384.
+- **Left as Create has it (#1177):** otherwise a cannon loaded while waiting stays "searching", with Play too: in the other three modes, and in
+  "replace with empty" when nothing stands one west of the print (that last by a test, not in game). Stop then Play finishes the print.
+
+Survival, single player and a dedicated server with a joined client, the same results on both. "Paid" is items taken from the chest.
+
+| Case | Main: stands, paid | Now: stands, paid |
+|---|---|---|
+| 384 blocks, saved paused, printing, or just after Pause with a block in flight | 384, 384 | 384, 384 |
+| The same beside the cannon, saved paused | 380, 380 | 380, 380 |
+| 21 of mixed kinds (door, bed, banner, chest, shaft and so on), saved midway | 21, each once | 21, each once |
+| 16 blocks, Stop then Play | 16, 17 | 16, 16 |
+| 48 blocks, saved printing, Play before the last shots land | 48, 52 | 48, 48 |
+| Saved waiting, item given | 1 of 4 until Stop, Play | 1 of 4 until Stop, Play |
+| Saved waiting, "replace with empty", a block one west of the print, item given | goes on; the block beside the print is gone | goes on; the block stays |
+| Screen before, during and after a print, and waiting | Idle, no fuel or progress | Ready, Placing, Missing Item, Finished, with fuel and progress |
+
+The screen's play, pause, stop, four modes, skip missing and protect block entities were each pressed; the cannon took them and the screen showed
+them. A world with the cases above saved on main was then opened in this build, in both modes: every print ended as in the "Now" column, but for
+Stop then Play, which main had already charged. `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With each of the three changes taken out, a test fails.
+
+Not played: Create itself, read only; entities in a print across a load (they start over, as
+Create's do); belts in flight at a restart; a second client watching; the screen open right after a load; an upload to its end (watched to
+about half).
+
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
 
 Cause, each logged in game on a dedicated server whose link a proxy holds up:
