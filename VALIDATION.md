@@ -9,6 +9,35 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Deployers and contacts work whichever way they move (branch `fix/actors-move-backwards`, #1226), in game on Dev `814d486`
+
+A riding deployer or redstone contact did nothing while its structure moved away from the way it faces. That rule is the breakers' own in Create
+(`isActive` in the drill's, saw's, plough's and harvester's behaviour, and the roller's stricter one). Deployers and contacts keep the default: they
+work unless turned off. `Actor::active` now says so. Everything that moves goes through it; drawing had the rule only where Create has it.
+
+Played on main (`397eff54`) and the branch, in single player and on a dedicated server with a joined client, in survival at full health. Each
+structure carried deployers punching with a pickaxe, deployers using a stick on levers, one laying cobblestone from the chest aboard, or contacts,
+facing forwards, backwards, sideways, up and down (on the pulley: down, up and two sides).
+
+| What faces backwards | Main | Now |
+|---|---|---|
+| Punching: cart, train both ways, piston, gantry, bearing, pulley, elevator up and down | digs nothing, no wear | digs; one wear a block, each drop once in the chest |
+| Using a stick: cart, train both ways, piston, gantry, bearing | levers stay as they were | levers flip |
+| Laying cobblestone: the same and the pulley, on the way out | none of 6 | 6 of 6, taken from the chest |
+| Contact passing a contact: cart, train both ways, bearing | no pulse | one pulse, dark again once past |
+| Cart digging stone, iron ore and obsidian with a diamond pickaxe | drives past | stands 19 to 21, 61 and 1217 ticks, then goes on |
+| The same, bedrock | drives past | drives past |
+| The block taken away, or changed to stone, after 200 ticks of digging | - | goes on 20 ticks later; digs the stone and goes on |
+| A pickaxe with one use left | - | breaks on the first block; the next is dug with what the chest gives |
+
+The other ways gave the same on both. Elevator floors light on arrival and go dark on leaving on both, and a cart's contact doesn't light them.
+A contact that turned round used to leave the contact it had powered lit for good; a test covers that.
+
+Not played: Create itself, read only. A backwards contact on a piston, gantry or pulley can't meet another, which would have to stand in the
+structure's way. A schematic as a riding deployer's filter prints nothing in either direction (#1173).
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). Three of the four new engine tests fail with the old rule.
+
 ## Creative crates, contraption controls and rollers keep whole filters (branch `fix/filter-settings`, #1164, #1103, #1215), in game on Dev `814d486`
 
 The three blocks kept their filter's item id alone. A list filter came back from a save, a ride or a schematic without its settings, stayed in the
