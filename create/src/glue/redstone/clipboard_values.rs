@@ -212,7 +212,7 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
         Slot::Observer => {
             filter(with_world(|w| w.dims[dim].observer_filters.get(&pos).cloned()).flatten())
         }
-        Slot::Pipe => item(crate::glue::fluids::clicks::smart_pipe_filter(dim, pos)),
+        Slot::Pipe => filter(crate::glue::fluids::clicks::smart_pipe_filter(dim, pos)),
         Slot::Controls | Slot::Roller => item(crate::glue::contraptions::actors::mounted_filter(
             dim,
             pos,
@@ -302,7 +302,7 @@ fn set_filter(
             true
         }
         Slot::Pipe => {
-            crate::glue::fluids::clicks::set_smart_pipe_filter(lv, pos, id);
+            crate::glue::fluids::clicks::set_smart_pipe_filter(lv, pos, f);
             true
         }
         Slot::Controls | Slot::Roller => {
@@ -982,6 +982,53 @@ mod chassis_tests {
                     let tag = write(lv, player, row[0], side).expect("copied");
                     assert!(read(lv, player, row[2], side, &tag));
                     assert_eq!(row.map(|p| chassis::range_at(0, p)), [11, 8, 11]);
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::*;
+    use crate::glue::fluids::clicks::{set_smart_pipe_filter, smart_pipe_filter};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    /// A filter too long for one string is copied and pasted whole, and an empty slot clears
+    /// the one it is pasted on.
+    #[test]
+    fn a_smart_pipe_s_filter_is_copied_to_another() {
+        const PIPE: &str = "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+        isolated_assembly(
+            "glue::redstone::clipboard_values::pipe_tests::a_smart_pipe_s_filter_is_copied_to_another",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(PIPE, 0)],
+                    &["minecraft:written_book", "create:clipboard"],
+                    |_| {},
+                );
+                let book = s.long_book();
+                with_test_world(world, || {
+                    let (from, empty, to) = ([0, 64, 0], [2, 64, 0], [4, 64, 0]);
+                    for pos in [from, empty, to] {
+                        s.container(pos, PIPE, 0);
+                    }
+                    let clipboard = s.stack("create:clipboard", 1);
+                    let filter = filters::filter_of(&s, &book);
+                    let lv = &mut s.level();
+                    set_smart_pipe_filter(lv, from, Some(filter.clone()));
+                    let player = lv.host.fake_player(lv.level, 7, "Player").unwrap();
+                    for (source, has) in [(from, Some(filter)), (empty, None)] {
+                        let tag = write(lv, player, source, Dir::Up).expect("copied");
+                        let held = clipboard::with_copied_values(&*lv.host, &clipboard, tag);
+                        let saved = Tag::Compound(held.to_nbt(&*lv.host).unwrap());
+                        assert!(saved.to_network_bytes().is_ok());
+                        assert!(paste(lv, player, to, Dir::Up, &held));
+                        assert_eq!(smart_pipe_filter(0, to), has);
+                        let now = filter_now(lv, to, Slot::Pipe, Dir::Up);
+                        assert_eq!(now.map(|i| i.is_stackable_with(&book)), has.map(|_| true));
+                    }
                 });
             },
         );

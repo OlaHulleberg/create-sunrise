@@ -48,6 +48,7 @@ pub mod display;
 pub mod door;
 pub mod drain;
 pub mod drill;
+pub mod drops;
 pub mod dye;
 pub mod ejector;
 pub mod elevator;

@@ -416,6 +416,7 @@ impl Subsystem for Decor {
         for block in [Block::MetalGirder, Block::MetalGirderEncasedShaft] {
             states::block_part(r, block, girders::GirderPart);
         }
+        let _ = CLIPBOARD_ITEM.set(r.item_key("create:clipboard"));
         clicks::register(r);
         place::register(r);
         items::register(r);
@@ -585,7 +586,11 @@ impl Subsystem for Decor {
         let here = here.map(|id| block_of(id).map(|x| x.0));
         if here.is_some_and(|b| b != Some(block) && !(bracketed(block) && b.is_some_and(bracketed)))
         {
-            let held = tick::take(lv.dim, pos, block);
+            let mut held = tick::take(lv.dim, pos, block);
+            // Its block's drops didn't have it yet.
+            if let Some(clipboard) = held.clipboard.take() {
+                lv.drop_at(pos, clipboard);
+            }
             tick::drop_held(lv, pos, held);
         }
     }
@@ -697,6 +702,26 @@ pub(crate) fn clipboard_stack(host: &dyn Host) -> Option<ItemStack> {
 pub(crate) fn placed_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
     read(dim, |d| d.clipboards.get(&pos).cloned())
 }
+
+/// `ClipboardBlock.getDrops`: the clipboard at `pos`, or one gone from there since the last tick
+/// (a player's break drops it once the block is gone); a plain one where it has nothing on it.
+/// None while its data is unread: it drops once that is.
+pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
+    let kept = read(dim, |d| {
+        let gone = || {
+            let change = d.changes.iter().rev().find(|c| c.0 == pos)?;
+            change.3.clipboard.as_ref()
+        };
+        d.clipboards.get(&pos).or_else(gone).cloned()
+    });
+    if kept.is_some() || super::entity_data::unread(dim, pos) {
+        return kept;
+    }
+    CLIPBOARD_ITEM.get().copied().map(ItemStack::of)
+}
+
+/// `create:clipboard`, set at registration.
+static CLIPBOARD_ITEM: std::sync::OnceLock<crate::platform::ItemKey> = std::sync::OnceLock::new();
 
 /// `ClipboardEditPacket` on a placed clipboard (`setComponents`, `onEditedBy`): its stack, and
 /// its `written` state following whether it has pages (`updateWrittenState`). False, with the

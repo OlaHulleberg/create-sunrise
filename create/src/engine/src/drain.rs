@@ -287,6 +287,9 @@ mod tests {
             fn keep_alive(&mut self, _: Face) {
                 self.kept += 1;
             }
+            fn filter_passes(&mut self, _: [i32; 3], _: Fluid) -> bool {
+                true
+            }
         }
         let mut world = World {
             drain: Drain::default(),

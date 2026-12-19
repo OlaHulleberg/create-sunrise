@@ -68,6 +68,111 @@ Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `c
 `test` for `create/` (1294 + 4 passed), the engine (1937 + 1), `tools/create-data` (76; its clippy was not run) and
 `tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
 
+## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
+
+Where Create adds to a block's loot (`getDrops`: a belt end's shaft, an assembler's rail, a clipboard with its pages, a programmed cloth), the
+port did it in one hook that explosions and the wrench don't reach. Now `glue/drops.rs` does it for every way a block goes, by the rules in
+`engine/drops.rs`.
+
+43 cases of blocks that hold something or drop more than themselves, against 14 ways of going: `/setblock` to stone and to air, `/fill`,
+`destroy`, TNT, a vanilla piston, the support gone, water, a drill, a deployer with a pickaxe, a player's pickaxe and a sneaking wrench, each in
+survival and creative. The stacks in the inventory, on the ground and in the deployer were counted, on main (`f337888c`) and the branch, in single
+player and on a dedicated server with a joined client. Rows that differ are below; the rest lost and doubled nothing on either. Packages (which drop
+as entities) and a brass tunnel's stack were counted on the branch only. Single player was swept before the belt's one connector was added, and its
+belts again after; the cloth was fixed last and only its row played again. Some stacks missed one count because they flew past it or were being picked up: the deployer (80 of 80 with the whole area
+counted) and the ticker, cloth, hatch and bracket (66 of 66) kept everything when repeated. An item drain's stack had rolled off
+before most of the sweep's breaks; broken 0.1 and 0.2 s after it was placed, the drain dropped it 24 times of 24. A drain that `/setblock` places
+with a stack and another command breaks in the same tick mostly loses it, on main too.
+
+| Row | Create (Java) | Main | Now |
+|---|---|---|---|
+| Belt, TNT | one connector, a shaft for each pulley | a connector for each segment, no shaft | as Create |
+| Belt, `/fill ... destroy` | the same | a connector for each segment | as Create |
+| Belt end, wrench | connector and shaft | no shaft | as Create |
+| Cart assembler, TNT | assembler and rail | no rail | as Create |
+| Programmed cloth, wrench | keeps its program | a plain cloth | as Create |
+| Clipboard, deployer | into the deployer | on the ground | as Create |
+| Clipboard, wrench in creative | nothing | given | as Create |
+| Clipboard, toolbox, placard, left click in creative | only breaks; a placard's item drops | given | as Create |
+| Crafter, `/setblock` and `/fill` | its item, grid and cover drop | nothing | grid and cover; its own item is lost (`API_GAPS.md`) |
+| Deployer, the same | its held, leftover and overflow items drop | nothing | held and leftover; the overflow is lost (`API_GAPS.md`) |
+| Gauge with 3 panels, the same | 2 gauges | nothing | 2 |
+| Ejector's resting stack, the same | drops | nothing | nothing (`API_GAPS.md`) |
+| Crushing wheel controller, the same | nothing: `clearContent` empties it | nothing | nothing |
+| Table cloth with items, the same | nothing: `clearContent` empties it | its items | as Create (18 of 18, and `/clone ... move` 6 of 6 left them in the copy only) |
+
+An explosion that lets drops decay (`tnt_explosion_drop_decay`) takes shafts and rails as it does other loot, and never a clipboard: 60 blasts left
+11 rails of 60 and all 60 clipboards; with the rule off, all.
+
+Where a break is refused, a wrench gives no block, and a gauge keeps its panels, a toolbox what it holds, and a backtank isn't worn. The wrench still takes a
+copycat's item and a conveyor's chains first, as they are no break. The review played adventure mode and spawn protection on the server, nine blocks, by
+wrench and left click: all stay whole and nothing is given. A mod that refuses a break is covered by tests only, and so are a tunnel's side filters and a
+station's schedule under `/setblock`.
+
+The review also played, in both modes: `/clone` with and without `move`, replacing a block by itself in another state, block drops off, creeper, wither skull
+and crystal, full blocks riding a contraption and then broken, belts wrenched at each end and in the middle, a chain conveyor and an ejector's stacks in
+flight. Nothing doubled. It found one fault, from smart pipes holding their filter item since #1212: `/clone ... move` left the filter in the copy and
+on the ground, and `/setblock` dropped it. `clearContent` empties that slot in Create, and now here; played again in both modes. A `/clone` of another block over a deployer
+still loses its held item, as on main (#1222).
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
+
+Not played: Create itself, read only.
+
+## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
+
+- **Fluids (#1201).** A plain stack's fluid was looked up once, as the filter was made, among the fluids Create had met and the recipes there were
+  then. A bucket of another mod, or a honey bottle in a filter loaded before the recipes, stayed without a fluid for good. Now it is found at the first
+  fluid test (potion, then `create:emptying` recipe, then the game's bucket), kept, and asked again only after the recipes are reloaded.
+- **Emptied deny lists (#1202).** The menu saves a list without items as its two settings alone, which were read only beside a list. Now they count.
+- **Smart pipes** had their own copy of the filter: the item's id and one fluid. Every list filter was shut and lost its settings at a save, and the
+  player's filter item stayed in the hand and never dropped. They now hold the filter like every other slot, and take, return and drop the item.
+- **Nested lists** copied everything below them at each step down. They are now read in place: a list 400 deep compiles in 0.7 ms, before in 820 to
+  990 ms; 100 deep in 0.2 to 0.3 ms, before in 52 to 83 ms. A train's cargo condition compiled its filter once for each stack aboard, now once a look.
+- `CompiledFilter::item(host)` gives back the stack (`FilterItemStack.item()`).
+
+Single player and a dedicated server with a joined client, fresh and after a restart; a smart pipe pumping from a creative tank into a tank, and a smart
+observer on the creative tank. A test mod had a world fluid with the game's bucket (oil) and a tank-only fluid with its own `bucket_item` (gas).
+
+| Filter | Main (`f337888c`) | Now |
+|---|---|---|
+| Oil bucket, its fluid never met | pipe shut, also after a restart; with oil met by then, the observer is off after a restart | passes |
+| Gas's own bucket | passes once gas was met; observer off after a restart | passes |
+| Honey bottle on honey, Builder's Tea on tea | pipe passes, observer off | passes |
+| Honey bottle on water, blank filter | shut | shut |
+| Deny list emptied in the filter's screen | pipe shut, brass funnel shut | passes water and items |
+| Allow list with a honey bottle, on honey | pipe shut, observer off | passes |
+| Deny list with a water bucket | pipe shut to honey too | honey passes, water doesn't |
+| Deny list put in a smart pipe in survival, taken back, pipe broken | stays in the hand, nothing back, no drop | leaves the hand, comes back whole, drops whole |
+| A datapack makes the honey bottle empty into water, `/reload`, then without it, `/reload` | pipe stays on honey, observer off | pipe and observer follow both times |
+| Smart pipe with the emptied deny list moved by a piston | settings already lost | lands with its filter whole |
+
+In the deny list rows only the pipe tells about fluids: an observer tests its target's own block item first, as Create's does, and a tank is no water
+bucket. So it is on for the water bucket's deny list whatever the fluid, on main too. The last two rows were played on main in single player only, as was the filter's screen.
+
+The API gave the same answers from the first server tick. 10,000 fluid tests of one filter on the server, its fluid already found, take 1.2 to 2.7 ms
+(main 1.2 to 1.7 ms).
+
+A world saved on main was opened: single items in smart pipes work. A list filter there was saved without its settings, so it comes back blank and shut and
+must be set again; since main left the player the item, breaking that pipe gives a spare blank filter.
+
+`check.sh` passed (SDK check, format, clippy, 1286 mod, 1933 engine, 76 `create-data` and 173 fuzz tests). With any of eleven parts of the change taken out, a
+test fails. `./run.sh fuzz check` against a running server was not run.
+
+**After the review.** The slot's whole item went to clients as one NBT string, which holds 65,535 bytes: a 45-page book in a smart pipe kept its chunk from
+every client. Now its id goes, as from the other slots, and a potion with its contents, or with its colour alone where they pass 1 KB. The item itself is saved,
+carried, copied and printed as NBT, never as one string. Played in single player and on a dedicated server with a joined client: the book, and a list filter
+holding it, put in by a survival click; rejoined and restarted (the chunk arrives, both filters whole, the list given back whole); both on a moving piston,
+rejoined under way, landed and restarted; the list copied with a clipboard and pasted for one filter, also after a restart. A second client got the chunk on the
+server. The slots show the book, a bucket, two potions, the list and nothing. Honey bottle, unmet bucket and emptied deny list again, fresh and restarted.
+`check.sh` passed on the branch with main `ea687321` merged in (1296 mod, 1934 engine, 76 `create-data`, 173 fuzz tests). Each new test fails without the line it guards.
+Not played: a bearing, an older moving structure (a test reads one), a potion too long for a string (a test; a name of 900 letters was played). An item drain still sends and saves the item
+on it as one string, as on main: the book lying on one can't be sent either.
+
+Tests only, not played: a smart pipe dropped by a structure that can't put it down, its filter read from a Java schematic. The basin's recipe filter, the
+train conditions, the clipboard and the Schematicannon were played in the review, both modes. Create itself was read, not run. An item with its own fluid handler that is no bucket still matches no fluid, where Create asks the handler.
+Outside filters, an item drain still doesn't empty another mod's bucket until its fluid is met, on main and here.
+
 ## A waiting Schematicannon keeps its place and leaves no hole, and addon prices without a count limit (branch `fix/cannon-leftovers`, #1203, #1204, #1207), in game on Dev `814d486`
 
 - **Gunpowder before the schematic is read (#1203).** A loaded cannon waits its turn to read its file. It burned powder it was given meanwhile, so

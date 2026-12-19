@@ -68,7 +68,7 @@ impl Run {
                         .plumbing
                         .filters
                         .get(&p)
-                        .map_or(Gate::Open, |filter| filter.gate()),
+                        .map_or(Gate::Open, |_| Gate::Filter),
                 )
             }),
             Block::GlassFluidPipe => i.axis.map_or(Cell::Solid, |a| Cell::Axis(a, Gate::Open)),

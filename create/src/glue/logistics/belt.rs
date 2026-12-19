@@ -853,21 +853,9 @@ pub(crate) fn register_drops(r: &mut dyn crate::platform::Registrar) {
     let _ = SHAFT_ITEM.set(r.item_key("create:shaft"));
 }
 
-/// `BeltBlock.getDrops` (`BeltBlock.java:143-150`) beyond the loot table's connector: the shaft
-/// of a segment broken with its block entity, when it has a pulley (`hasPulley`).
-pub(crate) fn pulley_drop(
-    state: crate::platform::BlockState,
-    pos: [i32; 3],
-) -> Option<crate::platform::ItemDrop> {
-    if !segment_of(state)?.has_pulley() {
-        return None;
-    }
-    Some(crate::platform::ItemDrop::new(
-        ItemStack::of(*SHAFT_ITEM.get()?),
-        pos.map(|v| f64::from(v) + 0.5),
-        [0.0, 0.2, 0.0],
-        10,
-    ))
+/// The shaft a broken pulley drops.
+pub(crate) fn shaft_item() -> Option<ItemStack> {
+    SHAFT_ITEM.get().copied().map(ItemStack::of)
 }
 
 /// `Block.dropResources(state, level, pos, null)` of a belt segment the host would not write

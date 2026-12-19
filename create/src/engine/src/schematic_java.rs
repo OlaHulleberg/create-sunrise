@@ -14,7 +14,7 @@ pub fn adopt(block: Block, data: &mut Nbt) {
         Block::ItemHatch => ("HatchFilter", compound(data, FILTER)),
         Block::CreativeCrate => ("Supply", filter_id(data)),
         Block::SmartFluidPipe => {
-            let pipe = filter_id(data).map(|id| Nbt::compound([("Item", id)]));
+            let pipe = compound(data, FILTER).map(|f| Nbt::compound([("Item", f)]));
             ("SmartPipe", pipe)
         }
         Block::BrassTunnel => {
@@ -295,7 +295,7 @@ mod tests {
         );
         assert_eq!(
             adopted(Block::SmartFluidPipe, "SmartPipe", with_filter()),
-            Some(Nbt::compound([("Item", text("minecraft:coal"))]))
+            Some(Nbt::compound([("Item", filter())]))
         );
         let none = vec![(FILTER, Nbt::compound([]))];
         assert_eq!(adopted(Block::CreativeCrate, "Supply", none), None);

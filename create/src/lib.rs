@@ -87,6 +87,7 @@ impl Hooks for Create {
         {
             states::block_part(r, block, NoWeakPower);
         }
+        glue::drops::register(r);
         glue::net::register(r, SUBSYSTEMS);
         for s in SUBSYSTEMS {
             s.register(r, cx);
@@ -578,7 +579,7 @@ impl Hooks for Create {
         level: &dyn LevelHost,
         event: &mut crate::platform::BlockDropsEvent<'_>,
     ) -> Flow {
-        until_cancel(|s| s.block_drops(level, event))
+        glue::drops::block_drops(level, event)
     }
 
     fn loot_drops(
@@ -586,9 +587,7 @@ impl Hooks for Create {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::LootDropsEvent<'_, '_>,
     ) {
-        for s in SUBSYSTEMS {
-            s.loot_drops(&*host, event);
-        }
+        glue::drops::loot_drops(host, event);
     }
 
     fn entity_interact(

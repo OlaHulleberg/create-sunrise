@@ -324,6 +324,28 @@ pub(crate) fn spill_removed(
     }
 }
 
+/// `DeployerBlockEntity.discardPlayer` of a deployer that a command replaced: its removal effects
+/// didn't run, and its overflow went with the block entity (`API_GAPS.md`).
+fn throw_out(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Dir,
+    gone: &create_engine::deployer::Deployer,
+) {
+    let eyes = create_engine::deployer::fake_position(pos, facing, gone.activated);
+    for st in create_engine::deployer::discarded(gone, Vec::new()) {
+        let Some(stack) = deployer::item_stack(&st, stacks::known_stack) else {
+            continue;
+        };
+        let [power, angle] = lv
+            .level
+            .with_random(&mut *lv.host, |r| [r.next_float(), r.next_float()])
+            .unwrap_or_default();
+        let (at, motion) = create_engine::deployer::thrown_drop(eyes, power, angle);
+        lv.drop_stack(at, motion, stack, THROWN_PICKUP_DELAY as u32);
+    }
+}
+
 pub struct Processing;
 
 impl Subsystem for Processing {
@@ -690,12 +712,19 @@ impl Subsystem for Processing {
     /// themselves work at their own turns in logistics' block-entity walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         // What a removal without side effects (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) left.
-        with_world(|w| {
+        let left = with_world(|w| {
             let d = &mut w.dims[lv.dim];
             d.removed_inventories.clear();
-            d.removed_deployers.clear();
+            let mut removed = std::mem::take(&mut d.removed_deployers);
+            std::mem::take(&mut d.deployers_left)
+                .into_iter()
+                .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
+                .collect::<Vec<_>>()
         });
         THROWN.with_borrow_mut(Vec::clear);
+        for (pos, facing, gone) in left.into_iter().flatten() {
+            throw_out(lv, pos, facing, &gone);
+        }
         deployer::redstone_updates(lv);
         crafter::drop_removed(lv);
         fan::begin_tick(lv);

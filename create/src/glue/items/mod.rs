@@ -240,6 +240,12 @@ pub(crate) fn creative(host: &dyn Host, player: PlayerRef) -> bool {
     player.is_creative(host) == Some(true)
 }
 
+/// Whether `player`'s left click reaches `BlockState.attack`: a creative player breaks the block at
+/// once instead, and one who may not build is refused before (`blockActionRestricted`).
+pub(crate) fn attacks(host: &dyn Host, player: PlayerRef) -> bool {
+    !creative(host, player) && player.may_build(host) != Some(false)
+}
+
 /// `player.displayClientMessage(Component.translatable(key), true)`.
 pub(crate) fn action_bar(host: &mut dyn ServerHost, player: PlayerRef, key: &str) {
     let _ = player.action_bar(host, Text::translate(key, Vec::new()));

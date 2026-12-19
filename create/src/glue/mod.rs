@@ -19,6 +19,7 @@ mod deployer_clicks;
 mod deployer_items;
 pub mod display;
 pub(crate) mod drawn;
+pub(crate) mod drops;
 pub mod entity_data;
 pub mod equipment;
 pub mod fluids;

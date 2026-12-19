@@ -360,6 +360,14 @@ pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
     forget(|l, q, r| q == pos && r.block == block && super::world::level_of(l) == Some(dim));
 }
 
+/// Whether a block entity at `pos` of level `dim` loaded data that nothing read yet.
+pub fn unread(dim: usize, pos: [i32; 3]) -> bool {
+    PENDING.with_borrow(|p| {
+        p.iter()
+            .any(|(l, q, ..)| *q == pos && super::world::level_of(*l) == Some(dim))
+    })
+}
+
 /// The `block` at `pos` of level `dim` is gone: one placed there since saves none of its fields.
 pub fn saved_gone(dim: usize, pos: [i32; 3], block: Block) {
     let Some(level) = super::world::level_handle(dim) else {
@@ -1473,6 +1481,12 @@ mod tests {
 
         fn destroy(&mut self, pos: [i32; 3]) {
             let air = crate::glue::trains::test_server::AIR;
+            // Its block's drops have it (`glue::drops`).
+            if self.block == Block::Clipboard
+                && let Some(stack) = crate::glue::decor::dropped_clipboard(0, pos)
+            {
+                self.s.dropped.push((pos.map(f64::from), stack.count()));
+            }
             self.write(pos, air, crate::glue::server::update_all());
         }
 

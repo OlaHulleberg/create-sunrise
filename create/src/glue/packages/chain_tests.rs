@@ -374,3 +374,28 @@ fn a_loaded_conveyor_keeps_the_chains_whose_other_end_is_still_to_come() {
         },
     );
 }
+
+/// `playerWillDestroy` runs for a player's own break, not for the wrench's question: a conveyor that
+/// stays drops its chains when it is broken later.
+#[test]
+fn a_wrench_s_question_keeps_no_chains() {
+    use crate::glue::deployer_clicks::{PLAYER, place, run};
+    run(
+        "glue::packages::chain_tests::a_wrench_s_question_keeps_no_chains",
+        &[(CREATE, 0)],
+        &[],
+        |s| {
+            place(s, A, CREATE);
+            s.act(PLAYER, None);
+            s.set_game_mode(PLAYER, GameMode::Creative);
+            let host: &mut dyn ServerHost = s;
+            let player = host.players().acting_player().unwrap();
+            let kept = || CHAINS_KEPT.with_borrow(|k| k.contains(&(0, A)));
+            let mut lv = ServerLevel::new(host, "minecraft:overworld").unwrap();
+            assert!(!crate::glue::items::wrench::refused(&mut lv, player, A));
+            assert!(!kept());
+            assert_eq!(player.break_canceled(host, A), Some(false));
+            assert!(kept(), "broken by hand");
+        },
+    );
+}

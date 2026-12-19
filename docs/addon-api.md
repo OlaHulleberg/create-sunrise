@@ -945,8 +945,8 @@ package filters (`create:package_filter`) and plain item stacks, in addon machin
 
 `CompiledFilter::compile(host, stack)` compiles the filter once, to keep and reuse; `test` and
 `test_exact(host, candidate, match_components)` test item stacks, and `test_fluid(host, fluid)` tests a
-whole `FluidStack`, components included, so potions are told apart. `to_nbt` and `from_nbt` save and
-restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
+whole `FluidStack`, components included, so potions are told apart. `item(host)` gives the stack it was
+compiled from, `to_nbt` and `from_nbt` save and restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
 `CompiledFilter::is_filter_item` check Create's filter items. No filter (an empty slot, a `None`) means
 accept everything, as Create's empty filter does. Decide on the server: recipe and creative tab
 attributes are always false on a client.

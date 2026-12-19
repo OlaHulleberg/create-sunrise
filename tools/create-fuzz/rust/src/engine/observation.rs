@@ -35,11 +35,13 @@ impl Run {
                 BlockSnap {
                     fluid_storage: self.fluid_storage(p),
                     fluid_machine: self.fluid_machine(p),
-                    fluid_filter: self.w.dims[0]
-                        .plumbing
-                        .filters
-                        .get(&p)
-                        .map(|f| f.item.clone()),
+                    fluid_filter: self.w.dims[0].plumbing.filters.get(&p).map(|f| {
+                        f.describe()
+                            .split('[')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned()
+                    }),
                     fluid_network: self.fluid_network(p),
                     world_fluid: self.world_fluid_observation(p),
                     payload: self.saved_payload(p),

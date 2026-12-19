@@ -209,6 +209,15 @@ pub(super) fn changed(dim: usize, pos: [i32; 3]) {
     CHANGED.with_borrow_mut(|c| c.push((dim, pos)));
 }
 
+/// `TableClothBlockEntity.clearContent`: what lay on the cloth at `pos` is gone, not dropped.
+pub(super) fn clear_content(dim: usize, pos: [i32; 3]) {
+    cloths(dim, |m| {
+        if let Some(c) = m.get_mut(&pos) {
+            c.items.clear();
+        }
+    });
+}
+
 /// Whether `b` is one of the table cloths.
 pub(crate) fn is_cloth(b: Block) -> bool {
     b.name().ends_with("_table_cloth")
@@ -1202,7 +1211,7 @@ pub(super) fn placed(
 /// `TableClothBlock.getDrops`: the first table cloth among the `drops` of the shop at `pos`,
 /// programmed again (`AutoRequestData.writeToItem`) and glinting, and its place among them. None
 /// for a cloth that is no shop.
-pub(super) fn programmed(
+pub(crate) fn programmed(
     tags: &dyn crate::platform::Tags,
     dim: usize,
     pos: [i32; 3],
@@ -2013,6 +2022,25 @@ fn checkout_overlay(
     }
 }
 
+/// A cloth at `pos` that is a shop of the ticker at `ticker`.
+#[cfg(test)]
+pub(crate) fn test_shop(pos: [i32; 3], ticker: [i32; 3]) {
+    let data = Tag::compound([(TARGET_POS, Tag::IntArray(ticker.to_vec()))]);
+    let shop = Shop {
+        order: Vec::new(),
+        address: "home".to_owned(),
+        ticker,
+        dim: "minecraft:overworld".to_owned(),
+        owner: 0,
+        item_data: data,
+    };
+    let cloth = Cloth {
+        shop: Some(shop),
+        ..Cloth::default()
+    };
+    cloths(0, |m| m.insert(pos, cloth));
+}
+
 #[cfg(test)]
 mod deployer_tests {
     use super::*;
@@ -2049,6 +2077,40 @@ mod deployer_tests {
                     assert!(!may_paste(0, [0, 64, 0], 0xB0B));
                     assert!(as_deployer(Some(OWNER), || may_paste(0, [0, 64, 0], FAKE)));
                 });
+            },
+        );
+    }
+
+    /// `TableClothBlockEntity` is a `Clearable`: set over or moved away, it drops nothing that lay
+    /// on it.
+    #[test]
+    fn a_cloth_set_over_drops_nothing() {
+        use crate::glue::deployer_clicks::{place, run};
+        use crate::platform::BlockUpdateFlags as Flags;
+        const AT: [i32; 3] = [0, 64, 0];
+        const CLOTH: &str = "create:red_table_cloth[entity=true]";
+        run(
+            "glue::stock::shop::deployer_tests::a_cloth_set_over_drops_nothing",
+            &[(CLOTH, 0)],
+            &["minecraft:gold_ingot"],
+            |s| {
+                s.tells_all = true;
+                let cleared = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                for (flags, want) in [
+                    (Flags::NEIGHBORS, 1),
+                    (cleared, 0),
+                    (cleared | Flags::SUPPRESS_DROPS, 0),
+                ] {
+                    place(s, AT, CLOTH);
+                    level_tick(&mut s.level());
+                    let gold = s.stack("minecraft:gold_ingot", 1);
+                    cloths(0, |m| m.entry(AT).or_default().items.push(gold));
+                    s.dropped.clear();
+                    let air = s.state("minecraft:air");
+                    assert!(s.level().set_state(AT, air, flags));
+                    level_tick(&mut s.level());
+                    assert_eq!(s.dropped.len(), want, "{flags:?}");
+                }
             },
         );
     }

@@ -205,8 +205,6 @@ isolated!(
             assert_eq!(s.destroyed.pop(), Some((to, true)));
             assert_eq!(s.block_state_string(s.blocks[&to]).as_deref(), Some(AIR));
             assert_eq!(dropped_at(&s, to), ["create:belt_connector"]);
-            let shaft = crate::glue::logistics::pulley_drop(s.state(name), to);
-            assert_eq!(shaft.is_some(), name != BELT_MIDDLE);
         }
     }
 );
