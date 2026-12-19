@@ -138,7 +138,8 @@ struct BlockData<T = ItemStack> {
     deployer: Option<create_engine::deployer::Deployer>,
     tank: Option<create_engine::tank::Multi>,
     /// The Create block it was, its block entity's data (but what the kinetics and the
-    /// structure's drawing write again), and what the subsystems keep for it.
+    /// structure's drawing write again), and what the subsystems keep for it (for another mod's
+    /// edge point, whose data is `data`, which way its pick pointed).
     block: Option<Block>,
     own: Option<Compound>,
     engine: Option<Compound>,
@@ -1878,6 +1879,15 @@ fn take_block_data(
             let _ = e.replace_data(&mut *lv.host, Compound::new());
             out.data = Some(data);
             out.entity_kind = entity_kind(lv, e);
+            // Another mod's edge point: which way its pick points, as for Create's observers.
+            if lv
+                .block_state(pos)
+                .is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
+            {
+                let mut engine = Compound::new();
+                crate::glue::trains::tracks::carry_pick(dim, pos, &mut engine);
+                out.engine = (!engine.is_empty()).then_some(engine);
+            }
         }
     }
     (!out.is_empty()).then_some(out)
@@ -2126,9 +2136,11 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             saved.retain(|k, _| !crate::glue::kinetics::network_key(&k.to_string_lossy()));
         }
         let done = entity.replace_data(&mut *self.0.host, saved) == Ok(true);
-        // Another mod's part, placed before its data came back, is asked again with it.
+        // Another mod's part or edge point, placed before its data came back, is asked again
+        // with it.
         if done && let Some(pos) = entity.position(&*self.0.host) {
             crate::glue::addon_parts::data_replaced(&*self.0.host, self.0.level, pos);
+            crate::glue::trains::points::data_replaced(&*self.0.host, self.0.level, pos);
         }
         done
     }
@@ -2203,11 +2215,19 @@ fn held_list_drops(
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
     if turn.turns() {
-        for (_, d) in &mut list {
+        for (o, d) in &mut list {
             if let (Some(Block::TrackSignal | Block::TrackObserver), Some(own)) =
                 (d.block, &mut d.own)
             {
                 crate::glue::trains::tracks::turn_pick(own, d.engine.as_ref(), turn);
+            } else if let (None, Some(data)) = (d.block, &mut d.data)
+                && lv
+                    .block_state(place(*o))
+                    .is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
+            {
+                // Another mod's edge point landed: Create turns its pick, which the addon has
+                // no hook for.
+                crate::glue::trains::tracks::turn_pick(data, d.engine.as_ref(), turn);
             }
         }
     }

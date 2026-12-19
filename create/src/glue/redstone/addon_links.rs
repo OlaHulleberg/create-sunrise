@@ -361,7 +361,7 @@ pub enum RegisterLinkError {
     /// kinetic type.
     ActsAsCreate { block: String },
     /// The block or its block entity type is already registered for another addon role (a
-    /// kinetic part or forwarder, or a belt/depot processor).
+    /// kinetic part or forwarder, a belt/depot processor or a railway edge point).
     ConflictingRole { block: String },
     /// The block is already registered as a link with another block entity type.
     AlreadyRegistered { block: String },
@@ -485,6 +485,8 @@ pub fn register_link(
         || crate::glue::processing::addon::process_fn(block).is_some()
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
+        || crate::glue::trains::points::is_registered_id(block)
+        || crate::glue::trains::points::has_type(kind)
     {
         return Err(RegisterLinkError::ConflictingRole {
             block: block.to_owned(),

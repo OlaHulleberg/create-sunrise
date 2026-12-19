@@ -230,6 +230,9 @@ fn signal_penalty(
 
 /// `Navigation.search` from `start` (facing the way it goes) for the first of `targets`
 /// (station indices) it reaches, by distance plus penalties plus the octile distance left.
+/// Penalties add up saturating at `i32::MAX`; an addon edge point's cost is charged once for
+/// each edge the search enters that holds it, the way the edge runs (on the first edge, only
+/// one ahead of `start`).
 pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext) -> Option<Found> {
     let g = &net.graph;
     let initial = start.edge;
@@ -242,14 +245,17 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
         }
         match mark {
             Mark::Signal(b) => {
-                penalty += signal_penalty(net, cx, b, initial, &mut signal_weight)?;
+                let p = signal_penalty(net, cx, b, initial, &mut signal_weight)?;
+                penalty = penalty.saturating_add(p);
             }
-            Mark::Observer(_) => {}
+            Mark::Observer(i) => {
+                penalty = penalty.saturating_add(net.observer_penalty(i, initial));
+            }
             Mark::Station(i) => {
                 let present = cx.present.get(&net.stations[i].0).copied();
                 let own = present == Some(cx.me);
                 if present.is_some() && !own {
-                    penalty += STATION_WITH_TRAIN;
+                    penalty = penalty.saturating_add(STATION_WITH_TRAIN);
                 }
                 if targets.contains(&i) && net.approachable(i, initial) {
                     return Some(Found {
@@ -261,7 +267,7 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
                     });
                 }
                 if !own {
-                    penalty += STATION;
+                    penalty = penalty.saturating_add(STATION);
                 }
             }
         }
@@ -310,31 +316,35 @@ pub fn search(net: &Network, start: Point, targets: &[usize], cx: &SearchContext
         }
         let next: Vec<usize> = g.onward(e);
         'next: for &n in &next {
-            let mut penalty = entry.penalty + cx.penalties.get(&n).copied().unwrap_or(0);
+            let mut penalty = entry
+                .penalty
+                .saturating_add(cx.penalties.get(&n).copied().unwrap_or(0));
             let distance = entry.distance + g.length(n);
             let mut has_destination = false;
             for &(_, mark) in &net.marks[n] {
                 match mark {
                     Mark::Signal(b) => {
                         match signal_penalty(net, cx, b, n, &mut signal_weight) {
-                            Some(p) => penalty += p,
+                            Some(p) => penalty = penalty.saturating_add(p),
                             // `continue Search`: not this way.
                             None => continue 'next,
                         }
                     }
-                    Mark::Observer(_) => {}
+                    Mark::Observer(i) => {
+                        penalty = penalty.saturating_add(net.observer_penalty(i, n));
+                    }
                     Mark::Station(i) => {
                         let present = cx.present.get(&net.stations[i].0).copied();
                         let own = present == Some(cx.me);
                         if present.is_some() && !own {
-                            penalty += STATION_WITH_TRAIN;
+                            penalty = penalty.saturating_add(STATION_WITH_TRAIN);
                         }
                         if targets.contains(&i) && net.approachable(i, n) {
                             has_destination = true;
                             break;
                         }
                         if !own {
-                            penalty += STATION;
+                            penalty = penalty.saturating_add(STATION);
                         }
                     }
                 }

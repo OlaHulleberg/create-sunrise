@@ -77,7 +77,8 @@ pub enum ActsAsError {
     /// Create's block is not one another block may act as yet.
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
-    /// Redstone Link participant or a spouting target, or its block entity type belongs to one.
+    /// Redstone Link participant, a spouting target or a railway edge point, or its block entity
+    /// type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -251,6 +252,8 @@ pub fn acts_as_with(
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::ropes::is_pulley_kind(kind)
         || crate::glue::contraptions::poles::is_registered(block)
+        || crate::glue::trains::points::is_registered_id(block)
+        || crate::glue::trains::points::has_type(kind)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -479,6 +482,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::decor::is_registered_bracket(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
+        || crate::glue::trains::points::is_registered_id(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft

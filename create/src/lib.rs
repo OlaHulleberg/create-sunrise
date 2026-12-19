@@ -222,6 +222,7 @@ impl Hooks for Create {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
+        glue::trains::points::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::poles::changed(level, dim, pos, event.new);
         world::with_world(|w| w.removed_anchor_written(dim, pos));
@@ -237,6 +238,7 @@ impl Hooks for Create {
         }
         glue::addon_parts::placed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::placed(level, dim, pos, event.old, event.new, event.flags);
+        glue::trains::points::placed(level, dim, pos, event.old, event.new, event.flags);
     }
 
     fn fluid_tick(
