@@ -15,9 +15,32 @@ pub const MAX_POLES: i32 = 64;
 pub enum PoleCell {
     /// A piston extension pole along an axis.
     Pole(Axis),
+    /// An addon encased piston extension pole (`create::api::blocks::register_encased_pole`):
+    /// `empty == false` holds a pole along `axis`; `empty == true` is an open sleeve that can
+    /// receive a returning pole along `axis`.
+    EncasedPole {
+        axis: Axis,
+        empty: bool,
+    },
     /// A piston head facing a direction.
     Head(Dir),
     Other,
+}
+
+impl PoleCell {
+    /// Whether this cell carries a piston extension pole behind a piston along `axis`: either a
+    /// stock pole or an occupied, aligned encased pole.
+    pub fn is_pole(self, axis: Axis) -> bool {
+        matches!(
+            self,
+            Self::Pole(a) | Self::EncasedPole { axis: a, empty: false } if a == axis
+        )
+    }
+
+    /// Whether this cell is an empty encased sleeve aligned with `axis`.
+    pub fn is_empty_sleeve(self, axis: Axis) -> bool {
+        matches!(self, Self::EncasedPole { axis: a, empty: true } if a == axis)
+    }
 }
 
 /// What a piston takes when it starts: its head and poles (`poles`, offsets from the anchor),
@@ -54,7 +77,13 @@ pub fn collect(
         loop {
             let next = add(at, facing, 1);
             match cell(next) {
-                PoleCell::Pole(a) if a == facing.axis() => {
+                // An occupied encased pole aligned with the piston's axis joins the line in
+                // front too, so an extended piston whose pole was cased retracts whole.
+                PoleCell::Pole(a)
+                | PoleCell::EncasedPole {
+                    axis: a,
+                    empty: false,
+                } if a == facing.axis() => {
                     at = next;
                     poles.push((at, false));
                     front += 1;
@@ -75,10 +104,7 @@ pub fn collect(
     poles.push((pos, front == 0));
     let mut back = 0;
     let mut end = pos;
-    while let PoleCell::Pole(a) = cell(add(end, facing.opposite(), 1)) {
-        if a != facing.axis() {
-            break;
-        }
+    while cell(add(end, facing.opposite(), 1)).is_pole(facing.axis()) {
         end = add(end, facing.opposite(), 1);
         poles.push((end, false));
         back += 1;
@@ -662,6 +688,71 @@ mod tests {
         assert_eq!(
             gather([1, 0, 0], Dir::East, &[], airlike),
             Ok(vec![([0, 0, 0], 1)])
+        );
+    }
+
+    #[test]
+    fn encased_poles_collect_when_occupied_and_aligned_and_stop_when_empty_or_cross_axis() {
+        // Retracted piston at origin facing east:
+        // [-1, 0, 0] occupied X-axis encased pole, [-2, 0, 0] plain X-axis pole,
+        // [-3, 0, 0] empty X-axis encased sleeve (stops scan), [-4, 0, 0] plain pole behind it.
+        let c = collect([0, 0, 0], Dir::East, false, |p| match p {
+            [-1, 0, 0] => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: false,
+            },
+            [-2, 0, 0] => PoleCell::Pole(Axis::X),
+            [-3, 0, 0] => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: true,
+            },
+            [-4, 0, 0] => PoleCell::Pole(Axis::X),
+            _ => PoleCell::Other,
+        })
+        .unwrap();
+        assert_eq!(c.range, 2);
+        assert_eq!(c.progress, 0);
+        assert_eq!(c.poles.len(), 3);
+
+        // Misaligned occupied encased pole stops the scan.
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, false, |p| match p {
+                [-1, 0, 0] => PoleCell::EncasedPole {
+                    axis: Axis::Y,
+                    empty: false,
+                },
+                _ => PoleCell::Other,
+            }),
+            Err(Refused::NoPistonPoles)
+        );
+    }
+
+    #[test]
+    fn an_extended_piston_collects_an_occupied_encased_pole_in_front() {
+        // Extended piston at origin facing east: an occupied X-axis encased sleeve at [1, 0, 0]
+        // and its head at [2, 0, 0].
+        let c = collect([0, 0, 0], Dir::East, true, |p| match p {
+            [1, 0, 0] => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: false,
+            },
+            [2, 0, 0] => PoleCell::Head(Dir::East),
+            _ => PoleCell::Other,
+        })
+        .unwrap();
+        assert_eq!((c.range, c.progress), (2, 2));
+        assert_eq!(c.poles.len(), 3);
+        // An empty sleeve in front stops the scan instead of counting as a pole.
+        assert_eq!(
+            collect([0, 0, 0], Dir::East, true, |p| match p {
+                [1, 0, 0] => PoleCell::EncasedPole {
+                    axis: Axis::X,
+                    empty: true,
+                },
+                [2, 0, 0] => PoleCell::Head(Dir::East),
+                _ => PoleCell::Other,
+            }),
+            Err(Refused::NoPistonPoles)
         );
     }
 }

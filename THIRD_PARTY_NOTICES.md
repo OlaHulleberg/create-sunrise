@@ -59,3 +59,13 @@ it: the effects' colours and the potions' effects (`create/src/engine/src/potion
 `crates/horizon-client-core/src/potions.rs`), the dye colours of fireworks (`create/src/glue/items/filters.rs`, from
 `crates/horizon-items/src/firework.rs`) and the instant effects' amounts (`create/src/engine/src/open_end.rs`).
 "MIT License, Copyright (c) 2026 Ludovic Marie and the Horizon contributors", with the permission notice above.
+
+## Create: Bits n' Bobs (MIT)
+
+The encased piston extension pole addon API (`create/src/glue/contraptions/poles.rs` and the piston
+extension behavior in `create/src/engine/src/piston.rs` and `create/src/glue/contraptions/bearings.rs`)
+translates the sleeve behavior of Create: Bits n' Bobs' `EncasedPistonExtensionPoleBlock` and its
+`PistonContraption`, `MechanicalPistonBlock` and `ContraptionCollider` mixins. No assets or data from it
+are included. Source: <https://github.com/Industrialists-Of-Create/Create-Bits-n-Bobs>, `mod_license=MIT` in
+`gradle.properties`, authors Cake, Kipti, NormalGuy, Astral and Spydnel. Its licence file gives
+"MIT License, Copyright (c) 2024 Cake, Kipti, NormalGuy, Astral, Spydnel", with the permission notice above.

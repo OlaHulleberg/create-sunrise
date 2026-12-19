@@ -597,6 +597,50 @@ register_rope_pulley(
 - **Not included:** custom pulley speed, arbitrary placement callbacks, wrench conversions between pulley types, or
   hose-pulley fluid mechanics.
 
+### Encased piston extension poles (`register_encased_pole`)
+
+In Java an addon's encased piston pole subclasses `PistonExtensionPoleBlock` and implements `EncasedBlock`, as
+Bits n' Bobs does for its sleeve variants. Call this from `Hooks::register` on **both sides**, once per variant,
+after declaring the block:
+
+```rust
+use create::api::blocks::register_encased_pole;
+register_encased_pole(r, "mymod:brass_encased_pole")?;
+```
+
+The block must declare `facing` (the six directions) and boolean `empty`. This is checked when a world opens: a
+variant without every such state is off in that world (it acts as an ordinary block) and the game's log says why.
+
+- **Extension line:** an occupied, aligned encased pole (`empty=false`, `facing`'s axis matching the piston), behind
+  or in front of a mechanical piston's base, counts as an extension pole when Create forms the piston's pole line
+  (range and `maxPistonPoles`). During assembly Create leaves the sleeve at its cell with `empty=true` and carries a
+  stock `create:piston_extension_pole` in the moving structure, so saving and moving work as for Create's own
+  poles.
+- **Returning poles:** when a moving piston pole lands on an empty encased pole on the same axis, Create refills it
+  in place (`empty=false`) instead of placing a stock pole or destroying it. Collision checks pass only an aligned
+  piston extension pole into an empty aligned sleeve, so a returning pole does not stop on its own sleeve, while a
+  leading piston head, pushed block or gantry load that enters an empty aligned sleeve is stopped by it. Only
+  leading blocks are checked: other cells of a moving structure or a stray landing can still land in an empty
+  sleeve and destroy it (a sticky piston pulling its load back into an emptied front sleeve, a piston stopped on
+  its way in landing its head in its own emptied front sleeve, a stock pole carried as cargo passing through, or
+  a gantry's aligned pole ending its run in a sleeve). Bits n' Bobs' current `ContraptionColliderMixin` lets any
+  contraption block into an empty aligned sleeve instead.
+- **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block
+  replaced it), refill is skipped and the normal landing rules apply, never refilling over the replacement.
+- **Breaking:** Create's piston, piston head and extension pole break rules (for pistons at rest) recognize
+  registered encased poles as extension poles on the piston's axis, empty sleeves included, so breaking one of them
+  destroys or retracts the rest of the line as it does for Create's own poles. The rules run from Create's
+  `BlockPart::on_destroyed_by_player`, once the break is allowed, so a mod cancelling the break leaves the line
+  standing.
+- **Checked:** ids must be namespaced and outside `create:` and `minecraft:` (`FamilyError::InvalidId`,
+  `ReservedNamespace`); registering a block twice is `Duplicate`; a block that already acts as Create's, is a
+  kinetic part, a forwarder, a belt machine, an addon redstone link or spout target, or a girder family, bracket,
+  rope pulley family or encased pole of another registration is `ConflictingRole`, and a registered encased pole
+  is refused by those other addon role registrations too.
+- **Addon's own:** casing a block, refilling an empty sleeve by hand, uncasing/wrenching it and its model, drops
+  and recipes are not done by this API; the addon implements those, as Bits n' Bobs does for its
+  `EncasedPistonExtensionPoleBlock`.
+
 ### Contraption controls' filter (`create::api::contraptions::controlled`)
 
 In Java an addon adds its item to `#create:contraption_controlled` so that contraption controls take it as their

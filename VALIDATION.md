@@ -334,6 +334,93 @@ Not played: adventure mode, and breaks another mod refuses (a refused write is i
 Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
 `create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
 
+## Addon API: encased piston extension poles (branch `feat/api-encased-poles`), in game on Dev `814d486`
+
+`create::api::blocks::register_encased_pole` registers another mod's encased piston pole
+(`EncasedPistonExtensionPoleBlock`), a sleeve block with six-way `facing` and boolean `empty`.
+An occupied pole aligned with a piston's axis joins the piston's extension line (behind it, or in
+front of an extended piston's base); assembly leaves the sleeve in place with `empty=true` and
+carries the stock pole in the moving structure. A returning pole landing on an empty aligned
+sleeve (`empty=true`) refills it in place (`empty=false`) instead of placing a stock pole.
+Collision checks for leading blocks pass only an aligned extension pole through an empty aligned
+sleeve, so a leading head, pushed block or gantry load is stopped by it; other structure cells or
+landings can still land in an empty sleeve and destroy it, as `docs/addon-api.md` lists. Replacing
+the sleeve while the pole is away skips refill, and the ordinary landing rules apply. Breaking a
+mechanical piston, its head or an extension pole (for pistons at rest only; taking a moving piston
+away is not covered here and is tracked separately in #1188) now follows Create's break rules,
+recognizing registered encased poles as extension poles (empty sleeves included), destroying the
+line's other blocks or retracting the base as Create does; the rules run from
+`BlockPart::on_destroyed_by_player`, once the break is allowed, so a cancelled break leaves the
+line standing. Ids outside the addon's namespace are refused (`InvalidId`, `ReservedNamespace`),
+duplicate registrations return `Duplicate`, and blocks with another role conflict in either
+registration order (`ConflictingRole`). When a world opens, a registered pole missing any
+`facing` or `empty` state is switched off in that world and the game's log says why.
+`aligned_pole_offsets` returns an empty set when no encased pole is registered. The API does not
+add manual casing, right-click refill/uncasing, models or recipes, which stay with the addon. Docs
+are in `docs/addon-api.md`; the Bits n' Bobs notice is in `THIRD_PARTY_NOTICES.md` and
+`create/NOTICE.md`, including its copyright line.
+
+Checks on this worktree off `origin/main` `fcbed620` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1262 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1908 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `check --locked`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+The single-player run below is from the previous head before the last docs, notice and
+empty-offset changes (which don't change gameplay behaviour); no new in-game run was made after
+them.
+
+Single player, world `PoleReviewSP`, native image `native-814d486-4d6f064c142b` built with this
+worktree's `create/` and a temporary `poleprobe` mod (not committed) declaring
+`poleprobe:brass_encased_pole[facing=...,empty=...]`, calling `register_encased_pole`, cancelling
+breaks at `[4,131,4]`, and registering `poleprobe:no_empty` with only `facing`:
+
+- **Registration and state check:** the probe log recorded `register ok=Ok(()) again=Err(Duplicate
+  { id: "poleprobe:brass_encased_pole" }) invalid=Err(InvalidId { id: "bad" })
+  reserved=Err(ReservedNamespace { id: "create:piston_extension_pole" }) no_empty=Ok(())
+  forwarder=Err(ConflictingRole { block: "poleprobe:brass_encased_pole" })`. When the world
+  opened, the game logged `create: poleprobe:no_empty can't be an encased piston pole: the game
+  has no state poleprobe:no_empty[empty=false,facing=down]`.
+- **Cancelled break:** a rig at y=131 held an extended east-facing piston at `[4,131,4]`, an
+  occupied sleeve at `[5,131,4]` and its head at `[6,131,4]`. The probe logged `[poleprobe]
+  cancelling break at [4, 131, 4]`; the break attempt left all three blocks standing.
+- **Break rules (pistons at rest):** at y=140, breaking an extended piston base at `[4,140,4]`
+  removed its occupied sleeve `[5,140,4]` and head `[6,140,4]`; breaking the head `[6,140,4]`
+  through the occupied sleeve retracted the base `[4,140,4]` to `retracted` and removed the
+  sleeve `[5,140,4]`; breaking a stock pole `[5,140,4]` between base `[4,140,4]` and head
+  `[6,140,4]` retracted the base and removed the head; and breaking an occupied encased pole
+  `[5,140,4]` in that line retracted the base and removed the head.
+- **Occupied front sleeve retracts whole:** at y=180 an extended east-facing piston at `[4,180,4]`
+  with occupied sleeve `[5,180,4]` and head `[6,180,4]`, powered by a motor added last at
+  `[4,179,4]` facing up, retracted after 120 ticks: the piston was `retracted`, `[5,180,4]` was
+  `poleprobe:brass_encased_pole[empty=true,facing=east]`, the head was air, and stock poles sat at
+  `[3,180,4]` and `[2,180,4]`.
+- **Pushed block stopped by an empty sleeve:** at y=160 a retracted east-facing piston `[4,160,4]`
+  with stock poles behind at `[3,160,4]` and `[2,160,4]` and a stone ahead at `[5,160,4]`, pushed
+  by a motor at `[4,161,4]`, was `moving` after 0.5 s with the stone out of `[5,160,4]`. Placing
+  an empty sleeve at `[6,160,4]` stopped it: after 100 ticks the piston was `retracted`, the stone
+  was back at `[5,160,4]`, the sleeve was still `empty=true`, and `[7,160,4]` was air.
+- **Gantry load stopped by an empty sleeve:** with a shaft from `[10,200,20]` to `[13,200,20]`, a
+  carriage at `[12,201,20]`, a stone at `[12,202,20]` and a motor at `[9,200,20]`, the carriage
+  and stone moved to `[10,201,20]`/`[10,202,20]` when an empty sleeve sat at `[13,202,20]` (behind
+  the move); with an empty sleeve at `[11,202,20]` in front of the stone, after 100 ticks both
+  stayed at `[12,...]`.
+
+A previous single-player run (`PoleSP`, before these review fixes) covered extension/refill/replacement
+on the branch's earlier build: a retracted west-facing piston `(2,131,0)` with an occupied pole
+`(3,131,0)` and stone `(1,131,0)` extended leaving `(3,131,0)` `empty=true` and pushed the stone
+to `(0,131,0)`; reversing refilled `(3,131,0)` to `empty=false`; replacing `(3,141,0)` with air
+before returning landed a stock `create:piston_extension_pole` there instead of an encased sleeve.
+
+Not tested in game: a dedicated server, mid-stroke save/reload, or survival break drops (the
+in-game break checks were creative; the TestServer tests cover survival drop flags). Manual
+casing/refill/wrenching of the sleeve is not part of this API. Only the Rust checks above ran;
+`./run.sh fuzz check` against a running server was not run.
+
 ## A rider's view turns with the train, and the camera moves away (branch `feat/train-camera`, #877), in game on Dev `814d486`
 
 Ported: `ContraptionPlayerPassengerRotation`, `CameraDistanceModifier` with its callers and `/create util camera reset|<multiplier>`.

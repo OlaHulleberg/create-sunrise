@@ -10,8 +10,8 @@ use super::{
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult, Registrar,
-    Tag, UseItemOnEvent,
+    BlockClick, BlockPart, BlockUpdateFlags, ClientHost, Compound, InteractionResult,
+    OnDestroyedByPlayerEvent, Registrar, ServerHost, Tag, UseItemOnEvent,
 };
 use create_engine::Block;
 use create_engine::actors::Carried;
@@ -57,7 +57,12 @@ pub(super) fn register(r: &mut dyn Registrar) {
     super::super::states::block_part(r, Block::WindmillBearing, WindmillPart);
     super::super::states::block_part(r, Block::MechanicalBearing, MechanicalBearingPart);
     super::super::states::block_part(r, Block::GantryCarriage, CarriagePart);
-    for b in [Block::MechanicalPiston, Block::StickyMechanicalPiston] {
+    for b in [
+        Block::MechanicalPiston,
+        Block::StickyMechanicalPiston,
+        Block::MechanicalPistonHead,
+        Block::PistonExtensionPole,
+    ] {
         super::super::states::block_part(r, b, PistonPart);
     }
     let _ = ITEM_SLIME.set(r.particle_key("minecraft:item_slime"));
@@ -234,7 +239,11 @@ fn glued_props(
 /// `MechanicalPistonBlock.useItemOn`: an empty hand assembles the piston at its next turn
 /// (`assembleNextTick`), and a slime ball on the front of a retracted piston makes it sticky,
 /// with the slime's sound and one ball used outside creative. A deployer's click is the same.
-struct PistonPart;
+///
+/// Also attached to Create's piston heads and extension poles and to other mods' registered
+/// encased poles for their `playerWillDestroy` break rules, run through
+/// `BlockPart::on_destroyed_by_player` once the break is allowed.
+pub(super) struct PistonPart;
 
 #[crate::platform::sunrise_part]
 impl BlockPart for PistonPart {
@@ -251,6 +260,18 @@ impl BlockPart for PistonPart {
                 in_click_level(host, click, |lv| use_piston(lv, &c, click))?
             }
         }
+    }
+
+    /// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy`
+    /// and `PistonExtensionPoleBlock.playerWillDestroy`: a broken piston, head or extension pole
+    /// takes the rest of its piston line with it and retracts the base left standing.
+    fn on_destroyed_by_player(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut OnDestroyedByPlayerEvent<'_>,
+    ) -> Option<bool> {
+        broken(host, event.player, event.pos);
+        None
     }
 }
 
@@ -1381,18 +1402,28 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
 
 /// Whether gantry `g`, moving `v` a tick along its shaft, meets the world where it is
 /// (`isCollidingWithWorld`, as a piston's structure does).
-fn gantry_collides(lv: &ServerLevel<'_>, g: &create_engine::gantry::Moving, v: f32) -> bool {
+pub(super) fn gantry_collides(
+    lv: &ServerLevel<'_>,
+    g: &create_engine::gantry::Moving,
+    v: f32,
+) -> bool {
     use create_engine::piston::{colliders, entered_cells};
     let dir = if v > 0.0 {
         g.shaft_facing
     } else {
         g.shaft_facing.opposite()
     };
+    let pole_offsets = super::poles::aligned_pole_offsets(&g.blocks, dir.axis());
     let leading = colliders(&g.blocks, dir);
     entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !lv.moved_through(cell) && !actors::breaker_clears(lv, g.start, &g.carried, local, cell)
+            // Only an aligned piston extension pole passes an empty aligned encased sleeve.
+            let pole = pole_offsets.contains(&local)
+                && super::poles::is_empty_sleeve_at(lv, cell, dir.axis());
+            !pole
+                && !lv.moved_through(cell)
+                && !actors::breaker_clears(lv, g.start, &g.carried, local, cell)
         })
 }
 
@@ -1437,6 +1468,200 @@ pub(super) fn piston_world(
     offset: i32,
 ) -> [i32; 3] {
     add(add(anchor, local), slide(facing, offset))
+}
+
+/// `MechanicalPistonBlock.playerWillDestroy`, `MechanicalPistonHeadBlock.playerWillDestroy` and
+/// `PistonExtensionPoleBlock.playerWillDestroy` for the block at `pos` when `player` breaks it.
+/// A registered encased pole counts as an extension pole here whether occupied or empty
+/// (`MechanicalPistonBlock.isExtensionPole`).
+pub(super) fn broken(host: &mut dyn ServerHost, player: u128, pos: [i32; 3]) {
+    let Some(player) = host.player(player) else {
+        return;
+    };
+    let Some(dimension) = player.dimension(&*host).map(|d| d.to_string()) else {
+        return;
+    };
+    let drops = !crate::glue::items::creative(&*host, player);
+    let Some(mut lv) = ServerLevel::new(host, &dimension) else {
+        return;
+    };
+    let Some((block, info)) = super::create_info(lv.block(pos)) else {
+        if matches!(
+            super::poles::pole_cell(&lv, pos),
+            create_engine::piston::PoleCell::EncasedPole { .. }
+        ) {
+            pole_broken(&mut lv, pos, drops);
+        }
+        return;
+    };
+    match block {
+        Block::MechanicalPiston | Block::StickyMechanicalPiston => {
+            if let Some(facing) = info.facing {
+                piston_broken(&mut lv, pos, facing, drops);
+            }
+        }
+        Block::MechanicalPistonHead => {
+            if let Some(facing) = info.facing {
+                head_broken(&mut lv, pos, facing, drops);
+            }
+        }
+        Block::PistonExtensionPole => pole_broken(&mut lv, pos, drops),
+        _ => {}
+    }
+}
+
+fn positive_axis_dir(axis: Axis) -> Dir {
+    match axis {
+        Axis::X => Dir::East,
+        Axis::Y => Dir::Up,
+        Axis::Z => Dir::South,
+    }
+}
+
+fn step(p: [i32; 3], dir: Dir, n: i32) -> [i32; 3] {
+    let o = dir.offset();
+    [p[0] + o[0] * n, p[1] + o[1] * n, p[2] + o[2] * n]
+}
+
+/// The cells from `a` to `b` inclusive, along one axis (`BlockPos.betweenClosed`).
+fn line_between(a: [i32; 3], b: [i32; 3]) -> Vec<[i32; 3]> {
+    let delta = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let step = delta.map(i32::signum);
+    let distance: i32 = delta.iter().map(|d| d.abs()).sum();
+    (0..=distance)
+        .map(|i| [a[0] + step[0] * i, a[1] + step[1] * i, a[2] + step[2] * i])
+        .collect()
+}
+
+fn piston_facing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
+    super::create_info(lv.block(pos))
+        .filter(|(b, _)| matches!(b, Block::MechanicalPiston | Block::StickyMechanicalPiston))
+        .and_then(|(_, info)| info.facing)
+}
+
+fn head_facing(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Dir> {
+    super::create_info(lv.block(pos))
+        .filter(|(b, _)| *b == Block::MechanicalPistonHead)
+        .and_then(|(_, info)| info.facing)
+}
+
+/// `MechanicalPistonBlock.playerWillDestroy`: poles and a head in front go, and the extension
+/// poles behind, registered encased ones included, are destroyed with their block's drops.
+fn piston_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, drops: bool) {
+    use create_engine::piston::MAX_POLES;
+    let axis = facing.axis();
+    let mut head = None;
+    for offset in 1..MAX_POLES {
+        let p = step(pos, facing, offset);
+        if super::poles::extension_pole_axis(lv, p) == Some(axis) {
+            continue;
+        }
+        if head_facing(lv, p) == Some(facing) {
+            head = Some(p);
+        }
+        break;
+    }
+    if let Some(head) = head {
+        for p in line_between(pos, head) {
+            if p != pos {
+                lv.destroy_block(p, drops);
+            }
+        }
+    }
+    for offset in 1..MAX_POLES {
+        let p = step(pos, facing.opposite(), offset);
+        if super::poles::extension_pole_axis(lv, p) != Some(axis) {
+            break;
+        }
+        lv.destroy_block(p, drops);
+    }
+}
+
+/// `MechanicalPistonHeadBlock.playerWillDestroy`: the poles and piston behind the broken head
+/// lose everything between them and the piston retracts.
+fn head_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, drops: bool) {
+    use create_engine::piston::MAX_POLES;
+    let axis = facing.axis();
+    let mut base = None;
+    for offset in 1..MAX_POLES {
+        let p = step(pos, facing.opposite(), offset);
+        if super::poles::extension_pole_axis(lv, p) == Some(axis) {
+            continue;
+        }
+        if piston_facing(lv, p) == Some(facing) {
+            base = Some(p);
+        }
+        break;
+    }
+    let Some(base) = base else {
+        return;
+    };
+    for p in line_between(base, pos) {
+        if p != pos && p != base {
+            lv.destroy_block(p, drops);
+        }
+    }
+    lv.set_property(base, "state", "retracted", update_all());
+}
+
+/// `PistonExtensionPoleBlock.playerWillDestroy`: a broken extension pole scans both ways along
+/// its axis; if it finds both a facing piston and its head, the blocks between them (the head
+/// and any poles) are destroyed, the piston retracts and its offset is reset.
+fn pole_broken(lv: &mut ServerLevel<'_>, pos: [i32; 3], drops: bool) {
+    use create_engine::piston::MAX_POLES;
+    let Some(axis) = super::poles::extension_pole_axis(lv, pos) else {
+        return;
+    };
+    let direction = positive_axis_dir(axis);
+    let (mut base, mut head) = (None, None);
+    for modifier in [1, -1] {
+        for offset in 1..MAX_POLES {
+            let p = step(pos, direction, modifier * offset);
+            if super::poles::extension_pole_axis(lv, p) == Some(axis) {
+                continue;
+            }
+            if let Some(facing) = piston_facing(lv, p) {
+                if facing.axis() == axis {
+                    base = Some(p);
+                }
+            } else if let Some(facing) = head_facing(lv, p)
+                && facing.axis() == axis
+            {
+                head = Some(p);
+            }
+            break;
+        }
+    }
+    let (Some(base), Some(head)) = (base, head) else {
+        return;
+    };
+    let (Some(base_facing), Some(head_facing)) = (piston_facing(lv, base), head_facing(lv, head))
+    else {
+        return;
+    };
+    if base_facing != head_facing {
+        return;
+    }
+    for p in line_between(base, head) {
+        if p != pos && p != base {
+            lv.destroy_block(p, drops);
+        }
+    }
+    lv.set_property(base, "state", "retracted", update_all());
+    let moved = with_world(|w| {
+        w.dims[lv.dim]
+            .pistons
+            .get_mut(&base)
+            .map(|m| {
+                m.offset = 0.0;
+                true
+            })
+            .unwrap_or(false)
+    })
+    .unwrap_or(false);
+    if moved {
+        show_piston(lv, base);
+    }
 }
 
 /// Pistons whose block broke put their structures back, and the moving ones' actors tick, as the
@@ -1552,7 +1777,7 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
 /// Whether piston `pos`'s structure, moved on a tick at `rpm`, meets the world
 /// (`ContraptionCollider.isCollidingWithWorld`): a cell its leading blocks enter holds a block
 /// with a collision shape that can't be replaced, and that no breaker there can break.
-fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -> bool {
+pub(super) fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -> bool {
     use create_engine::piston::{colliders, entered_cells};
     let dim = lv.dim;
     let Some(m) = with_world(|w| w.dims[dim].pistons.get(&pos).cloned()).flatten() else {
@@ -1564,11 +1789,17 @@ fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -
     }
     let dir = if v > 0.0 { facing } else { facing.opposite() };
     let to = m.offset + v;
+    let pole_offsets = super::poles::aligned_pole_offsets(&m.blocks, dir.axis());
     let leading = colliders(&m.blocks, dir);
     entered_cells(m.anchor, facing, to, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !lv.moved_through(cell) && !actors::breaker_clears(lv, pos, &m.carried, local, cell)
+            // Only an aligned piston extension pole passes an empty aligned encased sleeve.
+            let pole = pole_offsets.contains(&local)
+                && super::poles::is_empty_sleeve_at(lv, cell, dir.axis());
+            !pole
+                && !lv.moved_through(cell)
+                && !actors::breaker_clears(lv, pos, &m.carried, local, cell)
         })
 }
 
@@ -1639,7 +1870,7 @@ fn piston_stopped() -> BlockUpdateFlags {
 
 /// `MechanicalPistonBlockEntity.assemble`: the head, poles and structure leave the world.
 fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
-    use create_engine::piston::{self, PoleCell};
+    use create_engine::piston;
     let dim = lv.dim;
     let Some((block, Some(facing))) = super::create_info(lv.block(pos)).map(|(b, i)| (b, i.facing))
     else {
@@ -1648,11 +1879,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     let extended = lv
         .name_props(pos)
         .is_some_and(|(_, p)| prop(&p, "state") == Some("extended"));
-    let cell = |p: [i32; 3]| match super::create_info(lv.block(p)).map(|(b, i)| (b, i.facing)) {
-        Some((Block::PistonExtensionPole, Some(f))) => PoleCell::Pole(f.axis()),
-        Some((Block::MechanicalPistonHead, Some(f))) => PoleCell::Head(f),
-        _ => PoleCell::Other,
-    };
+    let cell = |p: [i32; 3]| super::poles::pole_cell(lv, p);
     let c = match piston::collect(pos, facing, extended, cell) {
         Ok(c) => c,
         Err(r) => {
@@ -1747,7 +1974,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
             original_glue,
         },
     ) = actors::carry(lv, pos, origin, &local, |p| p == pos);
-    let refused = super::remove_cells(lv, &cells, air, &failed_storage);
+    let refused = super::remove_piston_cells(lv, &cells, air, &failed_storage, facing.axis());
     super::drop_refused_for(
         lv,
         pos,
@@ -1821,7 +2048,21 @@ fn put_back_piston(
     // `MechanicalPistonBlockEntity.disassemble`: extended before the structure lands; the head
     // landing in the piston's own cell retracts it instead (`customBlockPlacement`).
     let stopped = own && lv.set_property(pos, "state", "extended", piston_stopped());
-    let written = put_back_blocks(lv, &cells);
+    let mut rest = Vec::with_capacity(cells.len());
+    let mut refilled = HashSet::new();
+    let refill_flags = super::super::server::update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
+    for &(p, state) in &cells {
+        if super::poles::is_stock_pole_aligned(state, facing.axis())
+            && let Some(filled) = super::poles::refill_sleeve_state(lv, p, facing.axis())
+            && lv.set_state(p, filled, refill_flags)
+        {
+            refilled.insert(p);
+        } else {
+            rest.push((p, state));
+        }
+    }
+    let mut written = put_back_blocks(lv, &rest);
+    written.extend(refilled);
     let placed = Pose::translated(origin.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(pos, 0), placed);
     if own {
