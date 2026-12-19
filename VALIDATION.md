@@ -45,9 +45,16 @@ with a stack and another command breaks in the same tick mostly loses it, on mai
 An explosion that lets drops decay (`tnt_explosion_drop_decay`) takes shafts and rails as it does other loot, and never a clipboard: 60 blasts left
 11 rails of 60 and all 60 clipboards; with the rule off, all.
 
-By tests only, as nothing in the game refuses these breaks for an operator: where the world or another mod keeps the block, a wrench gives
-nothing, a gauge keeps its panels, a copycat its item, a conveyor its chains and a toolbox what it holds, and a backtank isn't worn. So too an
-ejector's stacks in flight, a tunnel's side filters and a station's schedule under `/setblock`; `/clone ... move` drops nothing.
+Where a break is refused, a wrench gives no block, and a gauge keeps its panels, a toolbox what it holds, and a backtank isn't worn. The wrench still takes a
+copycat's item and a conveyor's chains first, as they are no break. The review played adventure mode and spawn protection on the server, nine blocks, by
+wrench and left click: all stay whole and nothing is given. A mod that refuses a break is covered by tests only, and so are a tunnel's side filters and a
+station's schedule under `/setblock`.
+
+The review also played, in both modes: `/clone` with and without `move`, replacing a block by itself in another state, block drops off, creeper, wither skull
+and crystal, full blocks riding a contraption and then broken, belts wrenched at each end and in the middle, a chain conveyor and an ejector's stacks in
+flight. Nothing doubled. It found one fault, from smart pipes holding their filter item since #1212: `/clone ... move` left the filter in the copy and
+on the ground, and `/setblock` dropped it. `clearContent` empties that slot in Create, and now here; played again in both modes. A `/clone` of another block over a deployer
+still loses its held item, as on main (#1222).
 
 `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
 

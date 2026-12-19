@@ -2720,6 +2720,12 @@ impl CreateWorld {
         let stays = drops && block.is_some_and(crate::drops::outlives_clearing);
         let d = &mut self.dims[dim];
         d.chute_filters.remove(&pos);
+        if d.plumbing.filters.remove(&pos).is_some() {
+            d.plumbing.filter_changes.push(pos);
+            d.fluid_transport
+                .changed
+                .push(crate::fluids::runtime::Change::Pipe(pos));
+        }
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         if stays {
             if block == Some(Block::Deployer) {
@@ -18459,6 +18465,33 @@ mod tests {
             let schedules = std::mem::take(&mut w.railway.dropped_schedules);
             assert_eq!(schedules.len(), want);
             assert!(w.dims[0].tunnel_filters.is_empty() && w.railway.auto_schedules.is_empty());
+        }
+    }
+
+    /// A smart pipe and a smart chute are `Clearable`: a command empties their filter slot, where a
+    /// break drops what is in it.
+    #[test]
+    fn a_smart_pipe_s_and_a_smart_chute_s_filters_drop_only_when_broken() {
+        let names = ["create:smart_fluid_pipe", "create:smart_chute"];
+        let table = StateTable::new(10, names.iter().map(|n| (*n, std::iter::empty())));
+        let mut w = CreateWorld::new(table);
+        let pos = [1, 8, 1];
+        let filter = || crate::filter::Filter::compile(&crate::filter::Spec::item("create:filter"));
+        for state in [10, 11] {
+            for (cleared, drops) in [(None, 1), (Some(true), 0), (Some(false), 0)] {
+                w.block_changed(0, pos, 0, state);
+                if state == 10 {
+                    w.dims[0].plumbing.filters.insert(pos, filter());
+                } else {
+                    w.dims[0].chute_filters.insert(pos, filter());
+                }
+                if let Some(drops) = cleared {
+                    w.clear_content(0, pos, drops);
+                }
+                w.block_changed(0, pos, state, 0);
+                let dropped = std::mem::take(&mut w.dims[0].dropped_filters);
+                assert_eq!(dropped.len(), drops, "{state} {cleared:?}");
+            }
         }
     }
 
