@@ -2,7 +2,7 @@
 //! windmill bearing first (`BearingContraption`, `WindmillBearingBlockEntity`): the structure in
 //! front of the bearing, as Create gathers it, and the speed its sails give.
 
-use crate::kinetics::Dir;
+use crate::kinetics::{Axis, Dir};
 use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
 use crate::pulley::{MAX_ROPE_LENGTH, RopePart};
 use std::collections::{HashSet, VecDeque};
@@ -44,6 +44,153 @@ pub struct Found {
     /// What of a rope pulley it is, Create's or another mod's: a pulley takes the rope under it
     /// (`movePulley`).
     pub pulley: Option<RopePart>,
+    /// What else `Contraption.moveBlock` has it bring along.
+    pub part: Option<Part>,
+}
+
+/// `MechanicalPistonBlock.PistonState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PistonState {
+    Retracted,
+    Moving,
+    Extended,
+}
+
+/// A block that brings others along by a rule of its own in `Contraption.moveBlock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Piston {
+        facing: Dir,
+        state: PistonState,
+        sticky: bool,
+    },
+    /// A piston extension pole, another mod's encased one included.
+    Pole(Axis),
+    Head {
+        facing: Dir,
+        sticky: bool,
+    },
+    GantryCarriage {
+        facing: Dir,
+        /// The axis its pinion turns about (`getRotationAxis`).
+        pinion: Axis,
+    },
+    GantryShaft(Dir),
+    MechanicalBearing(Dir),
+    WindmillBearing(Dir),
+    /// Half a double chest, and the way to the other (`ChestBlock.getConnectedDirection`).
+    Chest(Dir),
+    /// A bogey, by its axis.
+    Bogey(Axis),
+}
+
+/// `Contraption.canBeStabilized`: which mechanical bearings on a structure keep what they hold
+/// upright, as a contraption of its own that rides along. `anchor` is the block the search starts
+/// from, in front of the bearing that turns the structure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steadies {
+    /// A train, and what only slides (`stabiliseStableContraptions` is off).
+    Nothing,
+    /// A cart's structure.
+    Everything,
+    Bearing {
+        facing: Dir,
+        anchor: [i32; 3],
+    },
+    Clock {
+        facing: Dir,
+        anchor: [i32; 3],
+    },
+}
+
+impl Steadies {
+    /// Whether the mechanical bearing at `pos` facing `way` does.
+    fn holds(self, pos: [i32; 3], way: Dir) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Everything => true,
+            Self::Bearing { facing, anchor } => {
+                !(way.opposite() == facing && pos == anchor) && way.axis() == facing.axis()
+            }
+            Self::Clock { facing, anchor } => {
+                pos != anchor && add(pos, way.offset()) != anchor && way.axis() == facing.axis()
+            }
+        }
+    }
+}
+
+/// The two directions along `axis`.
+fn along(axis: Axis) -> impl Iterator<Item = Dir> {
+    Dir::ALL.into_iter().filter(move |d| d.axis() == axis)
+}
+
+/// The blocks the `part` at `pos` brings along: `moveGantryPinion`, `moveGantryShaft`, the double
+/// chest, `getStickySurfaces`, `moveBearing`, `moveWindmillBearing`, `moveMechanicalPiston`,
+/// `movePistonPole` and `movePistonHead`. None for a moving piston, which refuses the structure.
+/// What a bearing `steadies` stays where it is: the port has no contraption on a contraption.
+fn brings(
+    pos: [i32; 3],
+    part: Part,
+    steadies: Steadies,
+    at: &impl Fn([i32; 3]) -> Option<Found>,
+) -> Option<Vec<[i32; 3]>> {
+    let beside = |d: Dir| at(add(pos, d.offset())).and_then(|f| f.part);
+    let pole = |d: Dir| beside(d) == Some(Part::Pole(d.axis()));
+    let ways: Vec<Dir> = match part {
+        Part::GantryCarriage { facing, pinion } => {
+            let shaft =
+                |d: &Dir| matches!(beside(*d), Some(Part::GantryShaft(f)) if f.axis() == pinion);
+            std::iter::once(facing)
+                .chain(along(pinion).filter(shaft))
+                .collect()
+        }
+        Part::GantryShaft(facing) => Dir::ALL
+            .into_iter()
+            .filter(|d| match beside(*d) {
+                Some(Part::GantryShaft(f)) => d.axis() == facing.axis() && f == facing,
+                Some(Part::GantryCarriage { facing: f, .. }) => f == *d,
+                _ => false,
+            })
+            .collect(),
+        Part::Chest(other) => vec![other],
+        Part::Bogey(axis) => along(axis).collect(),
+        Part::MechanicalBearing(facing) if steadies.holds(pos, facing) => Vec::new(),
+        Part::MechanicalBearing(facing) | Part::WindmillBearing(facing) => vec![facing],
+        Part::Piston {
+            state: PistonState::Moving,
+            ..
+        } => return None,
+        Part::Piston {
+            facing,
+            state,
+            sticky,
+        } => {
+            let back = facing.opposite();
+            let front = state == PistonState::Extended || sticky;
+            let back = pole(back).then_some(back);
+            back.into_iter().chain(front.then_some(facing)).collect()
+        }
+        Part::Pole(axis) => along(axis)
+            .filter(|d| match beside(*d) {
+                Some(Part::Pole(a)) => a == axis,
+                Some(Part::Head { facing, .. }) => facing.axis() == axis,
+                Some(Part::Piston { facing, state, .. }) => {
+                    facing == *d || facing == d.opposite() && state == PistonState::Extended
+                }
+                _ => false,
+            })
+            .collect(),
+        Part::Head { facing, sticky } => {
+            let back = facing.opposite();
+            let piston = matches!(
+                beside(back),
+                Some(Part::Piston { facing: f, state: PistonState::Extended, .. }) if f == facing
+            );
+            let back = (pole(back) || piston).then_some(back);
+            back.into_iter().chain(sticky.then_some(facing)).collect()
+        }
+    };
+    Some(ways.into_iter().map(|d| add(pos, d.offset())).collect())
 }
 
 /// The block a structure takes `block` as (`Contraption.capture`): a powered shaft leaves its
@@ -73,6 +220,7 @@ impl Default for Found {
             unsupportive: 0,
             belt: None,
             pulley: None,
+            part: None,
         }
     }
 }
@@ -377,6 +525,9 @@ pub enum Refused {
     /// `AssemblyException.unloadedChunk`: a block of the structure is in a chunk that is not
     /// loaded.
     Unloaded([i32; 3]),
+    /// A piston on the structure is moving (`moveMechanicalPiston`): `assemble` returns false, with
+    /// nothing to say why.
+    PistonMoving,
     TooLarge,
     NotEnoughSails(u32),
     Empty,
@@ -466,7 +617,17 @@ pub fn gather_bearing_loaded(
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
     let start = add(bearing, facing.offset());
-    let (blocks, sails) = gather_from_loaded(start, bearing, |p| p == bearing, chunk, at)?;
+    let (blocks, sails) = gather_from_loaded(
+        start,
+        bearing,
+        Steadies::Bearing {
+            facing,
+            anchor: start,
+        },
+        |p| p == bearing,
+        chunk,
+        at,
+    )?;
     if sails < min_sails {
         return Err(Refused::NotEnoughSails(sails));
     }
@@ -485,22 +646,37 @@ pub fn gather_from(
     skip: impl Fn([i32; 3]) -> bool,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    gather_from_loaded(start, origin, skip, |_| Reach::Loaded, at)
+    gather_from_loaded(
+        start,
+        origin,
+        Steadies::Nothing,
+        skip,
+        |_| Reach::Loaded,
+        at,
+    )
 }
 
-/// [`gather_from`] with the loads of [`gather_windmill_loaded`].
+/// [`gather_from`] with the loads of [`gather_windmill_loaded`], on a structure whose bearings do
+/// as `steadies` says.
 pub fn gather_from_loaded(
     start: [i32; 3],
     origin: [i32; 3],
+    steadies: Steadies,
     skip: impl Fn([i32; 3]) -> bool,
     chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
-    search_loaded([start], origin, None, false, skip, chunk, at)
+    let carrier = Carrier {
+        origin,
+        forced: None,
+        pushes: false,
+        steadies,
+    };
+    search_loaded([start], carrier, skip, chunk, at)
 }
 
-/// `GantryContraption.assemble` (`searchMovedStructure` from the carriage, `moveGantryPinion`):
-/// the carriage, the block in front of it and what holds on to them, never the shaft it rides
+/// `GantryContraption.assemble` (`searchMovedStructure` from the carriage): the carriage and what
+/// it brings along (`moveGantryPinion`), never the shaft it rides
 /// on (`isAnchoringBlockAt`); a chassis reaches along the way it moves. Offsets from the carriage.
 pub fn gather_gantry(
     carriage: [i32; 3],
@@ -520,48 +696,46 @@ pub fn gather_gantry_loaded(
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
     let shaft = add(carriage, facing.opposite().offset());
-    let starts = [carriage, add(carriage, facing.offset())];
-    search_loaded(
-        starts,
-        carriage,
-        Some(moving),
-        false,
-        |p| p == shaft,
-        chunk,
-        at,
-    )
-    .map(|(blocks, _)| blocks)
+    let carrier = Carrier {
+        origin: carriage,
+        forced: Some(moving),
+        pushes: false,
+        steadies: Steadies::Nothing,
+    };
+    search_loaded([carriage], carrier, |p| p == shaft, chunk, at).map(|(blocks, _)| blocks)
 }
 
-/// The breadth-first search both gathers share: from `starts`, each block `at` finds joins the
-/// structure with the chassis (reaching along `forced`), sticker, belt segments and neighbours
-/// that hold on to it, never a block `skip` names. Offsets from `origin`, and the sails.
-/// With `pushes`, the block ahead in `forced` joins too unless the face pushes nothing
-/// (`Contraption.moveBlock`'s `forcedDirection`), and an unmovable one there refuses the move
-/// (a piston's push); otherwise `forced` only sets how a chassis reaches.
-pub(crate) fn search(
-    starts: impl IntoIterator<Item = [i32; 3]>,
-    origin: [i32; 3],
-    forced: Option<Dir>,
-    pushes: bool,
-    skip: impl Fn([i32; 3]) -> bool,
-    at: impl Fn([i32; 3]) -> Option<Found>,
-) -> Result<Gathered, Refused> {
-    search_loaded(starts, origin, forced, pushes, skip, |_| Reach::Loaded, at)
+/// What moves the structure a search gathers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Carrier {
+    /// The offsets are from here.
+    pub origin: [i32; 3],
+    /// The way a chassis reaches though it isn't glued there.
+    pub forced: Option<Dir>,
+    /// The block ahead in `forced` joins too unless the face pushes nothing
+    /// (`Contraption.moveBlock`'s `forcedDirection`), and an unmovable one there refuses the move
+    /// (a piston's push); otherwise `forced` only sets how a chassis reaches.
+    pub pushes: bool,
+    pub steadies: Steadies,
 }
 
-/// [`search`] with `chunk` asking whether a cell's chunk is loaded, as `Contraption.moveBlock`
-/// does before it reads the block there.
-#[allow(clippy::too_many_arguments)]
+/// The breadth-first search every gather shares: from `starts`, each block `at` finds joins the
+/// structure with what it brings along and the neighbours that hold on to it, never a block `skip`
+/// names. Offsets from the carrier's origin, and the sails. `chunk` says whether a cell's chunk is
+/// loaded, as `Contraption.moveBlock` asks before it reads the block there.
 pub(crate) fn search_loaded(
     starts: impl IntoIterator<Item = [i32; 3]>,
-    origin: [i32; 3],
-    forced: Option<Dir>,
-    pushes: bool,
+    carrier: Carrier,
     skip: impl Fn([i32; 3]) -> bool,
     chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Gathered, Refused> {
+    let Carrier {
+        origin,
+        forced,
+        pushes,
+        steadies,
+    } = carrier;
     let mut frontier: VecDeque<[i32; 3]> = starts.into_iter().collect();
     let mut visited: HashSet<[i32; 3]> = HashSet::new();
     let mut ropes: HashSet<[i32; 3]> = HashSet::new();
@@ -594,7 +768,15 @@ pub(crate) fn search_loaded(
             .into_iter()
             .flat_map(|c| chassis_reach(pos, c, forced, &at));
         let sticker = sticker_target(pos, &found);
-        for p in chassis.chain(sticker).chain(belt_neighbours(pos, &found)) {
+        let part = match found.part {
+            Some(part) => brings(pos, part, steadies, &at).ok_or(Refused::PistonMoving)?,
+            None => Vec::new(),
+        };
+        for p in chassis
+            .chain(sticker)
+            .chain(belt_neighbours(pos, &found))
+            .chain(part)
+        {
             if !visited.contains(&p) && !skip(p) {
                 frontier.push_back(p);
             }
@@ -1082,7 +1264,14 @@ mod tests {
         // neighbour in one that no block holds on to is only read as air and left out.
         let stone = |p: [i32; 3]| (p == [0, 0, 0]).then_some(Found::default());
         assert_eq!(
-            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |_| Reach::Unloaded, stone),
+            gather_from_loaded(
+                [0, 0, 0],
+                [0, 0, 0],
+                Steadies::Nothing,
+                |_| false,
+                |_| Reach::Unloaded,
+                stone
+            ),
             Err(Refused::Unloaded([0, 0, 0]))
         );
         let beside = |p: [i32; 3]| {
@@ -1092,12 +1281,26 @@ mod tests {
                 Reach::Loaded
             }
         };
-        let (blocks, _) =
-            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, beside, stone).unwrap();
+        let (blocks, _) = gather_from_loaded(
+            [0, 0, 0],
+            [0, 0, 0],
+            Steadies::Nothing,
+            |_| false,
+            beside,
+            stone,
+        )
+        .unwrap();
         assert_eq!(blocks, vec![([0, 0, 0], 0)]);
         // Above or below the world there is nothing, loaded or not (`isOutsideBuildHeight`).
         assert_eq!(
-            gather_from_loaded([0, 0, 0], [0, 0, 0], |_| false, |_| Reach::Outside, stone),
+            gather_from_loaded(
+                [0, 0, 0],
+                [0, 0, 0],
+                Steadies::Nothing,
+                |_| false,
+                |_| Reach::Outside,
+                stone
+            ),
             Ok((vec![], 0))
         );
     }
@@ -1369,6 +1572,231 @@ mod tests {
         assert_eq!(reach.last(), Some(&[50_000, 0, 0]));
     }
 
+    /// A block that is `part` to the rules for what a block brings along.
+    fn a(part: Part) -> Found {
+        Found {
+            part: Some(part),
+            ..Found::default()
+        }
+    }
+
+    /// The x of the blocks of a line along it that come with the one at 0 of a structure whose
+    /// bearings do as `steadies` says.
+    fn line(
+        cells: &[(i32, Found)],
+        steadies: Steadies,
+    ) -> Result<std::collections::BTreeSet<i32>, Refused> {
+        let at = |p: [i32; 3]| {
+            let cell = cells.iter().find(|(x, _)| p == [*x, 0, 0]);
+            cell.map(|(_, f)| f.clone())
+        };
+        let loaded = |_| Reach::Loaded;
+        let (blocks, _) = gather_from_loaded([0; 3], [0; 3], steadies, |_| false, loaded, at)?;
+        Ok(blocks.into_iter().map(|(p, _)| p[0]).collect())
+    }
+
+    fn assert_line(cells: &[(i32, Part)], taken: &[i32]) {
+        let cells: Vec<_> = cells.iter().map(|(x, part)| (*x, a(*part))).collect();
+        let got = line(&cells, Steadies::Nothing).unwrap();
+        assert_eq!(got, taken.iter().copied().collect(), "{cells:?}");
+    }
+
+    const fn piston(facing: Dir, state: PistonState, sticky: bool) -> Part {
+        Part::Piston {
+            facing,
+            state,
+            sticky,
+        }
+    }
+
+    const fn head(facing: Dir, sticky: bool) -> Part {
+        Part::Head { facing, sticky }
+    }
+
+    #[test]
+    fn a_piston_takes_its_poles_and_a_sticky_one_the_block_in_front() {
+        use PistonState::Retracted;
+        let pole = Part::Pole(Axis::X);
+        let stone = Part::MechanicalBearing(Dir::Up);
+        let plain = piston(Dir::East, Retracted, false);
+        assert_line(
+            &[(0, plain), (-1, pole), (-2, pole), (1, stone)],
+            &[0, -1, -2],
+        );
+        let sticky = piston(Dir::East, Retracted, true);
+        assert_line(&[(0, sticky), (-1, pole), (1, stone)], &[0, -1, 1]);
+        // A pole across it, or one in front of it, isn't its own.
+        assert_line(&[(0, plain), (-1, Part::Pole(Axis::Y)), (1, pole)], &[0]);
+    }
+
+    #[test]
+    fn an_extended_piston_takes_its_poles_and_head_and_a_moving_one_refuses() {
+        use PistonState::{Extended, Moving};
+        let pole = Part::Pole(Axis::X);
+        let stone = Part::MechanicalBearing(Dir::Up);
+        let out = piston(Dir::East, Extended, false);
+        let cells = |sticky| {
+            [
+                (0, out),
+                (1, pole),
+                (2, head(Dir::East, sticky)),
+                (3, stone),
+            ]
+        };
+        assert_line(&cells(false), &[0, 1, 2]);
+        assert_line(&cells(true), &[0, 1, 2, 3]);
+        let moving = [(0, a(piston(Dir::East, Moving, false)))];
+        assert_eq!(line(&moving, Steadies::Nothing), Err(Refused::PistonMoving));
+    }
+
+    #[test]
+    fn a_pole_takes_the_line_it_is_part_of() {
+        use PistonState::{Extended, Retracted};
+        let pole = Part::Pole(Axis::X);
+        // Behind a piston, and between one and its head.
+        let retracted = piston(Dir::East, Retracted, false);
+        let extended = piston(Dir::East, Extended, false);
+        assert_line(&[(0, pole), (1, retracted)], &[0, 1]);
+        let h = head(Dir::East, false);
+        assert_line(&[(0, pole), (-1, extended), (1, h)], &[0, -1, 1]);
+        // In front of one that isn't out, and beside parts of another axis.
+        assert_line(&[(0, pole), (-1, retracted)], &[0]);
+        let across = [
+            (0, pole),
+            (-1, Part::Pole(Axis::Y)),
+            (1, head(Dir::Up, false)),
+        ];
+        assert_line(&across, &[0]);
+    }
+
+    #[test]
+    fn a_head_takes_what_is_behind_it_and_a_sticky_one_what_is_in_front() {
+        use PistonState::{Extended, Retracted};
+        let stone = Part::MechanicalBearing(Dir::Up);
+        let h = head(Dir::East, false);
+        assert_line(&[(0, h), (-1, Part::Pole(Axis::X)), (1, stone)], &[0, -1]);
+        assert_line(&[(0, head(Dir::East, true)), (1, stone)], &[0, 1]);
+        let behind = |facing, state| [(0, h), (-1, piston(facing, state, false))];
+        assert_line(&behind(Dir::East, Extended), &[0, -1]);
+        assert_line(&behind(Dir::East, Retracted), &[0]);
+        assert_line(&behind(Dir::West, Extended), &[0]);
+    }
+
+    #[test]
+    fn a_gantry_carriage_takes_what_it_carries_and_the_shafts_at_its_pinion() {
+        let carriage = |facing| Part::GantryCarriage {
+            facing,
+            pinion: Axis::X,
+        };
+        let east = Part::GantryShaft(Dir::East);
+        let up = Part::GantryShaft(Dir::Up);
+        assert_line(&[(0, carriage(Dir::Up)), (-1, east), (1, up)], &[0, -1]);
+        assert_eq!(
+            taken(|p| match p {
+                [0, 0, 0] => Some(a(carriage(Dir::Up))),
+                [0, 1, 0] => Some(solid(0)),
+                // The shaft it rides on is another's.
+                [0, -1, 0] => Some(a(Part::GantryShaft(Dir::South))),
+                _ => None,
+            })
+            .unwrap()
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_gantry_shaft_takes_its_line_and_the_carriages_on_it() {
+        let shaft = |facing| Part::GantryShaft(facing);
+        let carriage = |facing| Part::GantryCarriage {
+            facing,
+            pinion: Axis::Z,
+        };
+        let east = shaft(Dir::East);
+        assert_line(
+            &[(0, east), (1, east), (2, east), (-1, shaft(Dir::West))],
+            &[0, 1, 2],
+        );
+        // Side by side, two lines stay two.
+        assert_line(&[(0, shaft(Dir::Up)), (1, shaft(Dir::Up))], &[0]);
+        let up = shaft(Dir::Up);
+        assert_line(&[(0, up), (1, carriage(Dir::East))], &[0, 1]);
+        assert_line(&[(0, up), (1, carriage(Dir::West))], &[0]);
+    }
+
+    #[test]
+    fn a_bearing_takes_the_block_in_front_of_it_unless_it_is_steadied() {
+        let stone = |x| (x, solid(0));
+        let both = std::collections::BTreeSet::from([0, 1]);
+        let alone = std::collections::BTreeSet::from([0]);
+        let windmill = [(0, a(Part::WindmillBearing(Dir::East))), stone(1)];
+        let bearing = [(0, a(Part::MechanicalBearing(Dir::East))), stone(1)];
+        let turned = |facing, x| Steadies::Bearing {
+            facing,
+            anchor: [x, 0, 0],
+        };
+        let clock = |x| Steadies::Clock {
+            facing: Dir::East,
+            anchor: [x, 0, 0],
+        };
+        for steadies in [
+            Steadies::Nothing,
+            Steadies::Everything,
+            turned(Dir::East, 5),
+        ] {
+            assert_eq!(line(&windmill, steadies), Ok(both.clone()), "{steadies:?}");
+        }
+        for (steadies, taken) in [
+            (Steadies::Nothing, &both),
+            (Steadies::Everything, &alone),
+            (turned(Dir::Up, 5), &both),
+            (turned(Dir::West, 5), &alone),
+            (turned(Dir::East, 0), &alone),
+            // Face to face with the bearing that turns it.
+            (turned(Dir::West, 0), &both),
+            (clock(5), &alone),
+            (clock(0), &both),
+            (clock(1), &both),
+        ] {
+            assert_eq!(line(&bearing, steadies).as_ref(), Ok(taken), "{steadies:?}");
+        }
+    }
+
+    #[test]
+    fn carts_bearings_and_clocks_steady_the_bearings_on_them() {
+        let takes = |bearing: [i32; 3], way: Dir| {
+            let load = add(bearing, way.offset());
+            let at = |p: [i32; 3]| match p {
+                _ if p == bearing => Some(a(Part::MechanicalBearing(way))),
+                _ if p == load => Some(solid(0)),
+                [0, 1, 0] => Some(Found {
+                    sticky: Some(Sticky::Slime),
+                    ..solid(0)
+                }),
+                _ => None,
+            };
+            let has = |blocks: &[([i32; 3], u32)]| blocks.iter().any(|(p, _)| *p == load);
+            let cart = crate::cart::gather([0; 3], 9, at).unwrap().unwrap();
+            let (turned, _) = gather_bearing([0; 3], Dir::Up, 0, at).unwrap();
+            let clock = crate::clock::gather([0; 3], Dir::Up, at).unwrap().unwrap();
+            [has(&cart), has(&turned), has(&clock.hour)]
+        };
+        assert_eq!(takes([1, 1, 0], Dir::Up), [false; 3]);
+        assert_eq!(takes([1, 1, 0], Dir::East), [false, true, true]);
+        // The block the hand starts from isn't steadied, the one a bearing turns is.
+        assert_eq!(takes([0, 1, 0], Dir::Up), [false, false, true]);
+    }
+
+    #[test]
+    fn half_a_chest_takes_the_other_and_a_bogey_the_blocks_at_its_ends() {
+        let chest = [(0, Part::Chest(Dir::East)), (1, Part::Chest(Dir::West))];
+        assert_line(&chest, &[0, 1]);
+        let stone = Part::MechanicalBearing(Dir::Up);
+        let bogey = |axis| [(0, Part::Bogey(axis)), (1, stone), (-1, stone)];
+        assert_line(&bogey(Axis::X), &[0, 1, -1]);
+        assert_line(&bogey(Axis::Z), &[0]);
+    }
+
     fn solid(glued: u8) -> Found {
         Found {
             state: 3,
@@ -1475,7 +1903,8 @@ mod tests {
         for end in [Reach::Unloaded, Reach::Outside] {
             let chunk = |p: [i32; 3]| if p[1] < -2 { end } else { Reach::Loaded };
             let at = hung(5, Some(solid(0)));
-            let got = gather_from_loaded([0; 3], [0; 3], |_| false, chunk, at).unwrap();
+            let got = gather_from_loaded([0; 3], [0; 3], Steadies::Nothing, |_| false, chunk, at)
+                .unwrap();
             assert_eq!(got.0.len(), 3, "{end:?}");
         }
     }
@@ -1529,7 +1958,10 @@ mod tests {
         assert_eq!(offsets, vec![[0, 0, 0], [0, 1, 0], [0, 2, 0]]);
         // An unmovable block in front of the carriage refuses.
         let stuck = |p: [i32; 3]| match p {
-            [0, 0, 0] => Some(solid(0)),
+            [0, 0, 0] => Some(a(Part::GantryCarriage {
+                facing: Dir::Up,
+                pinion: Axis::X,
+            })),
             [0, 1, 0] => Some(Found {
                 movable: false,
                 ..solid(0)
@@ -1539,6 +1971,139 @@ mod tests {
         assert_eq!(
             gather_gantry([0, 0, 0], Dir::Up, Dir::Up, stuck),
             Err(Refused::Unmovable([0, 1, 0]))
+        );
+    }
+    /// [`search_loaded`] pushed `forced` from `start`, never taking `exclude`.
+    fn push(
+        start: [i32; 3],
+        forced: Dir,
+        exclude: &[[i32; 3]],
+        at: impl Fn([i32; 3]) -> Option<Found>,
+    ) -> Result<Vec<([i32; 3], u32)>, Refused> {
+        let carrier = Carrier {
+            origin: start,
+            forced: Some(forced),
+            pushes: true,
+            steadies: Steadies::Nothing,
+        };
+        let skip = |p| exclude.contains(&p);
+        search_loaded([start], carrier, skip, |_| Reach::Loaded, at).map(|g| g.0)
+    }
+
+    #[test]
+    fn glued_faces_and_an_extended_sticker_take_their_neighbours() {
+        use crate::glue::{Glue, glued_faces};
+        // Pushed east from x 1: stone at x 1, a stone glued on top of it (y 1), a loose stone
+        // north of it, and an extended sticker at x 2 facing up holding a block at (2, 1, 0).
+        let glue = [Glue::span([1, 0, 0], [1, 1, 0])];
+        let at = |p: [i32; 3]| -> Option<Found> {
+            let stone = Found {
+                state: 1,
+                movable: true,
+                glued: glued_faces(&glue, p),
+                ..Default::default()
+            };
+            match p {
+                [1, 0, 0] | [1, 1, 0] | [1, 0, -1] | [2, 1, 0] => Some(stone),
+                [2, 0, 0] => Some(Found {
+                    state: 2,
+                    sticker: Some(Dir::Up),
+                    ..stone
+                }),
+                _ => None,
+            }
+        };
+        let mut got = push([1, 0, 0], Dir::East, &[], at).unwrap();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ([0, 0, 0], 1),
+                ([0, 1, 0], 1),
+                ([1, 0, 0], 2),
+                ([1, 1, 0], 1)
+            ],
+            "the glued and stuck blocks come, the loose one stays"
+        );
+        // A sticker facing bedrock refuses the move.
+        let stuck = |p: [i32; 3]| match p {
+            [1, 0, 0] => Some(Found {
+                movable: true,
+                sticker: Some(Dir::Up),
+                ..Default::default()
+            }),
+            [1, 1, 0] => Some(Found {
+                movable: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            push([1, 0, 0], Dir::East, &[], stuck),
+            Err(Refused::Unmovable([1, 1, 0]))
+        );
+    }
+
+    #[test]
+    fn a_push_refuses_an_unmovable_block_ahead_and_leaves_excluded_ones() {
+        // Stone at x 1 and 2, an unmovable block at x 3, pushed east from x 1.
+        let at = |p: [i32; 3]| match p {
+            [1..=2, 0, 0] => Some(Found {
+                state: 1,
+                ..Default::default()
+            }),
+            [3, 0, 0] => Some(Found {
+                movable: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            push([1, 0, 0], Dir::East, &[], at),
+            Err(Refused::Unmovable([3, 0, 0]))
+        );
+        // The block at x 2 is not the structure's (the piston's own pole): not taken, and the
+        // push stops there.
+        assert_eq!(
+            push([1, 0, 0], Dir::East, &[[2, 0, 0]], at),
+            Ok(vec![([0, 0, 0], 1)])
+        );
+    }
+
+    #[test]
+    fn a_piston_refuses_an_unmovable_block_ahead_that_need_not_move() {
+        // Pushed east from x 1: an unmovable block at x 2 that needn't move (a light block).
+        let at = |p: [i32; 3]| match p {
+            [1, 0, 0] => Some(Found {
+                state: 1,
+                ..Default::default()
+            }),
+            [2, 0, 0] => Some(Found {
+                necessary: false,
+                movable: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            push([1, 0, 0], Dir::East, &[], at),
+            Err(Refused::Unmovable([2, 0, 0]))
+        );
+        // One that may move is passed over, wherever it stands.
+        let airlike = |p: [i32; 3]| match p {
+            [1, 0, 0] => Some(Found {
+                state: 1,
+                ..Default::default()
+            }),
+            [2, 0, 0] => Some(Found {
+                necessary: false,
+                ..Default::default()
+            }),
+            _ => None,
+        };
+        assert_eq!(
+            push([1, 0, 0], Dir::East, &[], airlike),
+            Ok(vec![([0, 0, 0], 1)])
         );
     }
 }

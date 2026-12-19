@@ -666,7 +666,7 @@ pub(super) fn set_exception(
                     None,
                     None,
                 ),
-                Refused::Empty => return,
+                Refused::Empty | Refused::PistonMoving => return,
                 Refused::NoPistonPoles => ("noPistonPoles", Vec::new(), None, None),
                 Refused::TooManyPistonPoles => (
                     "tooManyPistonPoles",

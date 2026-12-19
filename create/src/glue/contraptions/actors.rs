@@ -1873,6 +1873,10 @@ fn take_block_data(
             out.entity_kind = entity_kind(lv, e);
         }
     }
+    // Its rest is read anew where it lands, so it goes along even with nothing saved.
+    if block == Some(Block::RopePulley) {
+        out.own.get_or_insert_default();
+    }
     (!out.is_empty()).then_some(out)
 }
 

@@ -141,7 +141,7 @@ use crate::platform::{
     LeftClickBlockEvent, LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
-use create_engine::contraption::{Found, Sticky};
+use create_engine::contraption::{Found, Part, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
@@ -1812,6 +1812,9 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     let sticker = sticker_facing(lv, p, &name, &props);
     let chassis = chassis::chassis_of(&name, &props, || chassis::range_at(lv.dim, p));
     let pulley = ropes::part_of(state.block());
+    let part = poles::encased_axis(&*lv.host, state)
+        .map(Part::Pole)
+        .or_else(|| movement_checks::part(&name, &props));
     Some(Found {
         state: num(captured(&*lv.host, state)),
         sail: is_sail(lv, p, state),
@@ -1833,6 +1836,7 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
         unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
         belt: create_info(num(state)).and_then(|(_, i)| i.belt),
         pulley,
+        part,
     })
 }
 
@@ -1955,6 +1959,13 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("part".into(), t.part.name().into()));
     } else if let Some(d) = prop(&props, "facing").and_then(dir_of) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
+        // `DirectionalAxisKineticBlock.transform`: its shaft turns with it.
+        if turns % 2 == 1
+            && (axis == Axis::Y || turn_dir(d).axis() == axis)
+            && let Some(first) = prop(&props, "axis_along_first")
+        {
+            changed.push(("axis_along_first".into(), (first != "true").to_string()));
+        }
     } else if let Some(a) = turned_axis {
         changed.push(("axis".into(), axis_name(a).into()));
     }
@@ -2126,6 +2137,8 @@ fn in_click_level<R>(
 
 #[cfg(test)]
 mod belt_landing;
+#[cfg(test)]
+mod call_tests;
 #[cfg(test)]
 mod carried_parts_tests;
 #[cfg(test)]

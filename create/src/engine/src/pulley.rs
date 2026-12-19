@@ -3,7 +3,7 @@
 //! tick, and goes back into the world at a whole block where it stops, with rope and a magnet
 //! between it and the pulley.
 
-use crate::contraption::{Found, Reach, Refused, gather_from_loaded};
+use crate::contraption::{Found, Reach, Refused, Steadies, gather_from_loaded};
 use std::collections::{BTreeMap, HashSet};
 
 /// `kinetics.maxRopeLength`.
@@ -57,7 +57,7 @@ pub fn gather_loaded(
             && p[1] > anchor[1]
             && p[1] <= anchor[1] + initial + 1
     };
-    Ok(gather_from_loaded(anchor, anchor, rope, chunk, at)?.0)
+    Ok(gather_from_loaded(anchor, anchor, Steadies::Nothing, rope, chunk, at)?.0)
 }
 
 /// `getOrCreateColliders`: the blocks of a structure with no block of it next to them in a

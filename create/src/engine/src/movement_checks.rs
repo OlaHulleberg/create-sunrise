@@ -4,9 +4,12 @@
 //! where it stands ([`Facts`]) the glue supplies.
 
 use crate::Block;
+use crate::contraption::{Part, PistonState};
 use crate::copycat::dir_named;
 use crate::dye::is_sliding_door;
-use crate::kinetics::Dir;
+use crate::kinetics::{Axis, Dir};
+use crate::parts::directional_axis;
+use crate::place::clockwise;
 use std::collections::BTreeMap;
 
 /// A block state's properties by name.
@@ -354,6 +357,54 @@ pub fn unsupportive(name: &str, props: &impl Properties, tagged: impl FnOnce() -
         _ if brittle(name, props, tagged) => bits(&Dir::ALL),
         _ => 0,
     }
+}
+
+/// What a block is to `Contraption.moveBlock`'s rules for what a block brings along, but another
+/// mod's encased pole, which the glue knows.
+pub fn part(name: &str, props: &impl Properties) -> Option<Part> {
+    let facing = || props.property("facing").and_then(dir_named);
+    let axis = || {
+        Some(match props.property("axis")? {
+            "x" => Axis::X,
+            "z" => Axis::Z,
+            _ => Axis::Y,
+        })
+    };
+    let sticky = || props.property("type") == Some("sticky");
+    Some(match name {
+        "create:mechanical_piston" | "create:sticky_mechanical_piston" => Part::Piston {
+            facing: facing()?,
+            state: match props.property("state")? {
+                "moving" => PistonState::Moving,
+                "extended" => PistonState::Extended,
+                _ => PistonState::Retracted,
+            },
+            sticky: name == "create:sticky_mechanical_piston",
+        },
+        "create:piston_extension_pole" => Part::Pole(facing()?.axis()),
+        "create:mechanical_piston_head" => Part::Head {
+            facing: facing()?,
+            sticky: sticky(),
+        },
+        "create:gantry_carriage" => {
+            let facing = facing()?;
+            let first = props.property("axis_along_first") == Some("true");
+            Part::GantryCarriage {
+                facing,
+                pinion: directional_axis(facing, first),
+            }
+        }
+        "create:gantry_shaft" => Part::GantryShaft(facing()?),
+        "create:mechanical_bearing" => Part::MechanicalBearing(facing()?),
+        "create:windmill_bearing" => Part::WindmillBearing(facing()?),
+        "create:small_bogey" | "create:large_bogey" => Part::Bogey(axis()?),
+        // `ChestBlock.TYPE`, whichever mod's chest it is.
+        _ => match props.property("type")? {
+            "left" => Part::Chest(clockwise(facing()?)),
+            "right" => Part::Chest(clockwise(facing()?).opposite()),
+            _ => return None,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -835,5 +886,73 @@ mod tests {
         assert_eq!(tagged("create:train_door", &[("half", "lower")]), 0);
         assert_eq!(faces("minecraft:torch", &[]), all);
         assert_eq!(tagged("minecraft:stone", &[]), all);
+    }
+    #[test]
+    fn what_a_block_is_to_the_rules_for_what_it_brings_along() {
+        let read = |name: &str, pairs: &[(&str, &str)]| part(name, &props(pairs));
+        let up = ("facing", "up");
+        let piston = |name: &str, state| read(name, &[up, ("state", state)]);
+        let is = |state, sticky| {
+            Some(Part::Piston {
+                facing: Dir::Up,
+                state,
+                sticky,
+            })
+        };
+        assert_eq!(
+            piston("create:mechanical_piston", "retracted"),
+            is(PistonState::Retracted, false)
+        );
+        assert_eq!(
+            piston("create:mechanical_piston", "moving"),
+            is(PistonState::Moving, false)
+        );
+        assert_eq!(
+            piston("create:sticky_mechanical_piston", "extended"),
+            is(PistonState::Extended, true)
+        );
+        assert_eq!(
+            read("create:piston_extension_pole", &[up]),
+            Some(Part::Pole(Axis::Y))
+        );
+        for (kind, sticky) in [("normal", false), ("sticky", true)] {
+            assert_eq!(
+                read("create:mechanical_piston_head", &[up, ("type", kind)]),
+                Some(Part::Head {
+                    facing: Dir::Up,
+                    sticky
+                })
+            );
+        }
+        for (first, pinion) in [("true", Axis::X), ("false", Axis::Z)] {
+            assert_eq!(
+                read("create:gantry_carriage", &[up, ("axis_along_first", first)]),
+                Some(Part::GantryCarriage {
+                    facing: Dir::Up,
+                    pinion
+                })
+            );
+        }
+        assert_eq!(
+            read("create:gantry_shaft", &[up, ("part", "start")]),
+            Some(Part::GantryShaft(Dir::Up))
+        );
+        assert_eq!(
+            read("create:mechanical_bearing", &[up]),
+            Some(Part::MechanicalBearing(Dir::Up))
+        );
+        assert_eq!(
+            read("create:windmill_bearing", &[up]),
+            Some(Part::WindmillBearing(Dir::Up))
+        );
+        assert_eq!(
+            read("create:large_bogey", &[("axis", "z")]),
+            Some(Part::Bogey(Axis::Z))
+        );
+        let chest = |kind| read("somemod:chest", &[("facing", "north"), ("type", kind)]);
+        assert_eq!(chest("left"), Some(Part::Chest(Dir::East)));
+        assert_eq!(chest("right"), Some(Part::Chest(Dir::West)));
+        assert_eq!(chest("single"), None);
+        assert_eq!(read("minecraft:stone_slab", &[("type", "top")]), None);
     }
 }

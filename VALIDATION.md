@@ -9,7 +9,7 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
-## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-picked-up`, #1161), in game on Dev `814d486`
+## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-rope`, #1161), in game on Dev `814d486`
 
 `Contraption.movePulley` wasn't ported. A structure that took a lowered pulley left its rope, magnet and the block under them standing; used again
 after landing elsewhere, the pulley made a second rope. Another rope pulley and a train refused a structure with a lowered pulley on it.
@@ -20,7 +20,13 @@ after landing elsewhere, the pulley made a second rope. Another rope pulley and 
 - **Landing.** A moving block drops only onto an unbreakable block, or when it has no collision shape and the one in its way has; brittle ones
   always dropped before. Ropes turned over (a horizontal bearing) break where they land. Doors, which Java breaks there too, aren't done.
 - **Water.** Structures leave water where a waterlogged block stood, as `removeBlocksFromWorld` does. This holds for every block, not only ropes.
-- **Trains** search as `CarriageContraption` does, with no forced direction. Blocks that only lie under a carriage, unglued, no longer come along.
+- **Trains** search as `CarriageContraption` does, with no forced direction. Blocks that only lie under a carriage, unglued, stay; a second bogey
+  that nothing but its place under the carriage holds is refused, as in Create.
+- **What else a block brings along** (`Contraption.moveBlock`), on every carrier: a piston its poles, head and what a sticky one holds, a pole its line
+  (an addon's encased poles too), a bearing or windmill bearing the block in front of it, a gantry shaft its line and the carriages on it, a carriage the block in front of
+  it and the shafts at its pinion, half a double chest the other, a bogey the blocks at its ends. A piston that is moving refuses the structure without a message.
+- **Turned a quarter**, a block with a shaft across its facing keeps that shaft in line with its neighbours (`DirectionalAxisKineticBlock.transform`). Played with a
+  piston and a gantry carriage; a saw's `flipped` isn't turned yet.
 
 Played in survival, in single player and on a dedicated server with a joined client, on main `397eff54` and on the branch, counting blocks and items
 before and after:
@@ -39,6 +45,23 @@ In these scenes the ropes were hung by command. All six carriers, both kinds tip
 that had let their own rope down with a motor: same results, and the pulley's saved rest is the rope's length, or 0 once tipped. No train was
 destroyed on its way. Structures crossed chunk borders. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
 0.2.3 left behind stays where it is, and a pulley that 0.2.3 itself put down elsewhere is still drawn with the rope it lost until it is used. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
+
+The other blocks were played in survival in both modes against main `3f5136d1`: one arm with all of them (pistons in and out, poles, both bearings, gantry
+shafts with a carriage, a double chest with items) on each carrier, every block and item counted.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing turned 90 and 180, one tipped over, cart, train | poles, head, blocks in front, shafts and half the chest stay behind | all of it rides and lands, but for what a steadied bearing holds |
+| Piston, gantry, rope pulley | stuck on what it left; the piston breaks a gantry carriage off | all of it rides and lands |
+| The same, saved and restarted on the way | not played | nothing lost or doubled; the tipped one broke the block its steadied bearing had left in its way, which dropped |
+| Taken again after a quarter turn; the landed pistons driven in and out | not played | works |
+| A piston that is moving | taken, its 4 poles drop | refused until it stops |
+| A running windmill | its sails go back where they stood, the bearing rides | the same |
+| Trains assembled and saved by main, with a piston and poles, a gantry, a windmill, a second bogey | rode with what lay under them | land whole; assembled again the piston's poles and the windmill's block ride, the train with the second bogey is refused |
+
+Left out: Create gives a mechanical bearing on a cart, or on a bearing with the same axis, a contraption of its own that stays upright. The port has none, so what
+such a bearing holds stays where it is, as before. A running windmill's sails don't ride and start again (`disassembleForMovement`).
+
 Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
 pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
 

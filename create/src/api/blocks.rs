@@ -625,6 +625,8 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
 ///   carries and what a gantry or pulley moves stop in front of it. A piston with a sleeve in
 ///   front goes back until its head meets the sleeve and rests there, `extended`; with the
 ///   sleeve right behind its head and fully extended it moves neither way.
+/// - A structure that takes a piston, its head or a pole of its line takes an aligned sleeve next
+///   to it along, empty or not, as it does an extension pole.
 /// - Replacing the sleeve with another block while the piston is moving prevents refill without
 ///   overwriting the replacement block.
 /// - Breaking a mechanical piston, its head or an extension pole follows Create's break rules and
