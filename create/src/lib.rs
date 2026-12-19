@@ -220,6 +220,8 @@ impl Hooks for Create {
         glue::addon_parts::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
+        glue::contraptions::poles::changed(level, dim, pos, event.new);
+        world::with_world(|w| w.removed_piston_written(dim, pos));
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);
@@ -311,6 +313,7 @@ impl Hooks for Create {
         glue::kinetics::show_freeze(&mut lv);
         glue::settle_unheard(&mut lv);
         glue::contraptions::ropes::break_due(&mut lv);
+        glue::contraptions::put_back_removed(&mut lv);
         for s in SUBSYSTEMS {
             if running || s.runs_frozen() {
                 s.level_tick(&mut lv);
@@ -850,6 +853,7 @@ impl Hooks for Create {
     }
 
     fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        glue::contraptions::save_removed(host);
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;
         };

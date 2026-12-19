@@ -2,18 +2,22 @@
 //! sleeves with six-way `facing` and boolean `empty` whose casing stays in place while the pole
 //! moves, and refills when a returning pole lands on an empty aligned sleeve.
 
+use super::{create_info, dir_name, dir_of};
 use crate::glue::server::ServerLevel;
-use crate::platform::{BlockState, Host, HostBlockStates, Registrar};
+use crate::glue::world::with_world;
+use crate::platform::{
+    BlockKey, BlockState, BlockStates, Host, HostBlockStates, LevelHost, Registrar,
+};
 use create_engine::Block;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::piston::PoleCell;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Another mod's registered encased pole: its id and whether it is active in the open world
-/// (`check`).
+/// Another mod's registered encased pole, and whether it is active in the open world (`check`).
 struct Pole {
     id: String,
+    block: BlockKey,
     active: bool,
 }
 
@@ -22,39 +26,30 @@ static ANY_ENCASED_POLE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct PoleTaken;
 
+fn any(found: impl Fn(&Pole) -> bool) -> bool {
+    ANY_ENCASED_POLE.load(Ordering::Relaxed)
+        && ENCASED_POLES
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(found)
+}
+
 /// Whether `block` was registered as an encased pole (active or not).
 pub(crate) fn is_registered(block: &str) -> bool {
-    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
-        return false;
-    }
-    ENCASED_POLES
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|p| p.id == block)
+    any(|p| p.id == block)
 }
 
-/// Whether `block` is a registered encased pole that is active in the current world.
-fn is_active(block: &str) -> bool {
-    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
-        return false;
-    }
-    ENCASED_POLES
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|p| p.active && p.id == block)
-}
-
-pub(crate) fn add(r: &mut dyn Registrar, block: &str) -> Result<(), PoleTaken> {
+pub(crate) fn add(r: &mut dyn Registrar, id: &str) -> Result<(), PoleTaken> {
     let mut list = ENCASED_POLES.write().unwrap_or_else(|e| e.into_inner());
-    if list.iter().any(|p| p.id == block) {
+    if list.iter().any(|p| p.id == id) {
         return Err(PoleTaken);
     }
-    let key = r.block_key(block);
-    r.block_part(key, super::bearings::PistonPart);
+    let block = r.block_key(id);
+    r.block_part(block, super::bearings::PistonPart);
     list.push(Pole {
-        id: block.to_owned(),
+        id: id.to_owned(),
+        block,
         active: true,
     });
     ANY_ENCASED_POLE.store(true, Ordering::Relaxed);
@@ -65,12 +60,11 @@ pub(crate) fn add(r: &mut dyn Registrar, block: &str) -> Result<(), PoleTaken> {
 /// values and both `empty` values. One that fails is off in this world (it acts as an ordinary
 /// block) and the game's log says why.
 pub(super) fn check(host: &dyn Host) {
-    let facings = ["down", "up", "north", "south", "west", "east"];
     let mut list = ENCASED_POLES.write().unwrap_or_else(|e| e.into_inner());
     for pole in list.iter_mut() {
         let missing = ["false", "true"].into_iter().find_map(|empty| {
-            facings.iter().find_map(|facing| {
-                let text = format!("{}[empty={empty},facing={facing}]", pole.id);
+            Dir::ALL.into_iter().find_map(|facing| {
+                let text = format!("{}[empty={empty},facing={}]", pole.id, dir_name(facing));
                 host.block_state_id(&text).is_none().then_some(text)
             })
         });
@@ -94,107 +88,65 @@ pub(super) fn clear() {
     ANY_ENCASED_POLE.store(false, Ordering::Relaxed);
 }
 
-fn dir_from_name(name: &str) -> Option<Dir> {
-    match name {
-        "down" => Some(Dir::Down),
-        "up" => Some(Dir::Up),
-        "north" => Some(Dir::North),
-        "south" => Some(Dir::South),
-        "west" => Some(Dir::West),
-        "east" => Some(Dir::East),
-        _ => None,
-    }
-}
-
-/// The facing and `empty` flag of a registered encased pole's state, from its name and
-/// properties.
-fn encased_props(name: &str, props: &[(String, String)]) -> Option<(Axis, bool)> {
-    if !is_active(name) {
+/// The axis of the encased pole `state` is in the open world, and whether its sleeve is empty.
+fn sleeve(states: &BlockStates<'_>, state: BlockState) -> Option<(Axis, bool)> {
+    if !any(|p| p.active && p.block == state.block()) {
         return None;
     }
-    let facing = props
-        .iter()
-        .find(|(k, _)| k == "facing")
-        .and_then(|(_, v)| dir_from_name(v))?;
-    let empty = props
-        .iter()
-        .find(|(k, _)| k == "empty")
-        .and_then(|(_, v)| match v.as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        })?;
+    let facing = dir_of(state.property(states, "facing").ok()??)?;
+    let empty = state.property(states, "empty").ok()?? == "true";
     Some((facing.axis(), empty))
 }
 
-/// Inspect `pos` as a piston pole/head/encased-pole cell.
+/// What Create's `state` is in a piston's line.
+pub(super) fn line_cell(state: u32) -> PoleCell {
+    match create_info(state).map(|(b, i)| (b, i.facing)) {
+        Some((Block::PistonExtensionPole, Some(f))) => PoleCell::Pole(f.axis()),
+        Some((Block::MechanicalPistonHead, Some(f))) => PoleCell::Head(f),
+        Some((Block::MechanicalPiston | Block::StickyMechanicalPiston, Some(f))) => {
+            PoleCell::Piston(f)
+        }
+        _ => PoleCell::Other,
+    }
+}
+
+/// What the block at `pos` is in a piston's line.
 pub(super) fn pole_cell(lv: &ServerLevel<'_>, pos: [i32; 3]) -> PoleCell {
-    match super::create_info(lv.block(pos)).map(|(b, i)| (b, i.facing)) {
-        Some((Block::PistonExtensionPole, Some(f))) => return PoleCell::Pole(f.axis()),
-        Some((Block::MechanicalPistonHead, Some(f))) => return PoleCell::Head(f),
-        _ => {}
-    }
-    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
-        return PoleCell::Other;
-    }
-    let Some((name, props)) = lv.name_props(pos) else {
+    let Some(state) = lv.block_state(pos) else {
         return PoleCell::Other;
     };
-    let Some((axis, empty)) = encased_props(&name, &props) else {
-        return PoleCell::Other;
-    };
-    PoleCell::EncasedPole { axis, empty }
+    match sleeve(&lv.host.block_states(), state) {
+        Some((axis, empty)) => PoleCell::EncasedPole { axis, empty },
+        None => line_cell(super::num(state)),
+    }
+}
+
+/// A block was written at `pos`: an encased pole placed behind a piston counts as a pole placed
+/// there.
+pub(crate) fn changed(level: &dyn LevelHost, dim: usize, pos: [i32; 3], new: BlockState) {
+    if let Some((axis, false)) = sleeve(&level.block_states(), new) {
+        with_world(|w| w.pole_placed(dim, pos, axis));
+    }
 }
 
 /// Whether `state` is Create's stock piston extension pole along `axis`.
 pub(super) fn is_stock_pole_aligned(state: u32, axis: Axis) -> bool {
-    super::create_info(state).is_some_and(|(b, i)| {
-        b == Block::PistonExtensionPole && i.facing.is_some_and(|f| f.axis() == axis)
-    })
-}
-
-/// The offsets in `blocks` holding a stock piston extension pole aligned with `axis`: the only
-/// moving blocks an empty aligned encased sleeve lets through.
-pub(super) fn aligned_pole_offsets(
-    blocks: &[([i32; 3], u32)],
-    axis: Axis,
-) -> std::collections::HashSet<[i32; 3]> {
-    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
-        return std::collections::HashSet::new();
-    }
-    blocks
-        .iter()
-        .filter(|(_, state)| is_stock_pole_aligned(*state, axis))
-        .map(|(local, _)| *local)
-        .collect()
-}
-
-/// The axis of any extension pole at `pos` for Create's break rules: a stock pole or any
-/// registered encased pole, empty sleeve included (`MechanicalPistonBlock.isExtensionPole`).
-pub(super) fn extension_pole_axis(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Axis> {
-    match pole_cell(lv, pos) {
-        PoleCell::Pole(axis) | PoleCell::EncasedPole { axis, .. } => Some(axis),
-        _ => None,
-    }
+    line_cell(state) == PoleCell::Pole(axis)
 }
 
 fn toggled_sleeve(
     lv: &ServerLevel<'_>,
     pos: [i32; 3],
     axis: Axis,
-    expect_empty: bool,
+    was_empty: bool,
 ) -> Option<BlockState> {
-    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
-        return None;
-    }
     let state = lv.block_state(pos)?;
-    let (name, props) = lv.name_props(pos)?;
-    let (pole_axis, empty) = encased_props(&name, &props)?;
-    if pole_axis != axis || empty != expect_empty {
+    let states = lv.host.block_states();
+    if sleeve(&states, state)? != (axis, was_empty) {
         return None;
     }
-    let next = if expect_empty { "false" } else { "true" };
-    state.with(&lv.host.block_states(), "empty", next).ok()
+    let empty = if was_empty { "false" } else { "true" };
+    state.with(&states, "empty", empty).ok()
 }
 
 /// If `pos` is an occupied aligned encased pole (`empty=false`), return its `empty=true` state so
@@ -215,11 +167,6 @@ pub(super) fn refill_sleeve_state(
     axis: Axis,
 ) -> Option<BlockState> {
     toggled_sleeve(lv, pos, axis, true)
-}
-
-/// Whether `pos` currently holds an empty aligned encased pole on `axis`.
-pub(super) fn is_empty_sleeve_at(lv: &ServerLevel<'_>, pos: [i32; 3], axis: Axis) -> bool {
-    pole_cell(lv, pos).is_empty_sleeve(axis)
 }
 
 #[cfg(test)]
@@ -280,16 +227,16 @@ mod tests {
                     assert_eq!(refill_sleeve_state(&s.level(), pos, Axis::X), None);
 
                     s.place(pos, EMPTY);
-                    assert!(is_empty_sleeve_at(&s.level(), pos, Axis::X));
-                    assert!(!is_empty_sleeve_at(&s.level(), pos, Axis::Y));
+                    assert!(pole_cell(&s.level(), pos).is_empty_sleeve(Axis::X));
+                    assert!(!pole_cell(&s.level(), pos).is_empty_sleeve(Axis::Y));
                     assert_eq!(
                         refill_sleeve_state(&s.level(), pos, Axis::X),
                         Some(s.state(FULL))
                     );
 
                     s.place(pos, UP_EMPTY);
-                    assert!(!is_empty_sleeve_at(&s.level(), pos, Axis::X));
-                    assert!(is_empty_sleeve_at(&s.level(), pos, Axis::Y));
+                    assert!(!pole_cell(&s.level(), pos).is_empty_sleeve(Axis::X));
+                    assert!(pole_cell(&s.level(), pos).is_empty_sleeve(Axis::Y));
                 });
             },
         );
@@ -300,14 +247,21 @@ mod tests {
 
     fn place(s: &mut TestServer, pos: [i32; 3], name: &str) {
         let state = s.state(name);
-        assert!(
-            s.level()
-                .set_state(pos, state, crate::glue::server::update_all())
-        );
+        if s.level().block_state(pos) != Some(state) {
+            assert!(
+                s.level()
+                    .set_state(pos, state, crate::glue::server::update_all())
+            );
+        }
+    }
+
+    fn is_active(block: &str) -> bool {
+        any(|p| p.active && p.id == block)
     }
 
     fn tick_piston(s: &mut TestServer) {
         use crate::glue::subsystem::Subsystem as _;
+        crate::glue::contraptions::put_back_removed(&mut s.level());
         crate::glue::contraptions::Contraptions.level_tick(&mut s.level());
         crate::glue::logistics::Logistics.level_tick(&mut s.level());
     }
@@ -489,36 +443,12 @@ mod tests {
         );
     }
 
-    /// Without a registered encased pole there is no collision offset to look up, so moving
-    /// structures skip the encased-pole work.
+    /// An empty sleeve lets only the piston's own poles through: its head, a pushed block, a pole it
+    /// carries and any load of a gantry stop at it.
     #[test]
-    fn aligned_pole_offsets_stop_without_registered_poles() {
+    fn an_empty_sleeve_lets_only_the_pistons_own_poles_through() {
         isolated_assembly(
-            "glue::contraptions::poles::tests::aligned_pole_offsets_stop_without_registered_poles",
-            || {
-                let (s, world) = TestServer::with_extra_states(&[], &[], |_| {
-                    poles::clear();
-                });
-                with_test_world(world, || {
-                    let pole = crate::glue::contraptions::num(
-                        s.state(crate::glue::trains::test_server::POLE_EAST),
-                    );
-                    assert!(
-                        aligned_pole_offsets(&[([0, 0, 0], pole)], Axis::X).is_empty(),
-                        "no encased pole is registered, so there are no offsets to check"
-                    );
-                });
-            },
-        );
-    }
-
-    /// Only an aligned stock piston extension pole may enter an empty aligned sleeve: a piston
-    /// head, a pushed block and a gantry's leading load are all stopped by it in every collision
-    /// check.
-    #[test]
-    fn an_empty_sleeve_lets_only_an_aligned_pole_through() {
-        isolated_assembly(
-            "glue::contraptions::poles::tests::an_empty_sleeve_lets_only_an_aligned_pole_through",
+            "glue::contraptions::poles::tests::an_empty_sleeve_lets_only_the_pistons_own_poles_through",
             || {
                 let (mut s, world) =
                     TestServer::with_extra_states(&[], &[(OCC_EAST, 0), (EMPTY_EAST, 1)], |r| {
@@ -527,107 +457,236 @@ mod tests {
                     });
                 with_test_world(world, || {
                     use crate::glue::trains::test_server::{HEAD_EAST, POLE_EAST, STONE};
-                    let pole = crate::glue::contraptions::num(s.state(POLE_EAST));
-                    let head = crate::glue::contraptions::num(s.state(HEAD_EAST));
-                    let stone = crate::glue::contraptions::num(s.state(STONE));
-                    assert!(
-                        aligned_pole_offsets(&[([0, 0, 0], pole)], Axis::X).contains(&[0, 0, 0]),
-                        "a registered pole's offset is reported for collision checks"
-                    );
-                    place(&mut s, [1, 64, 0], EMPTY_EAST);
-                    let cases = [(pole, false), (head, true), (stone, true)];
-                    for (state, blocked) in cases {
-                        let start = super::super::collides_at_start(
-                            &s.level(),
-                            [0, 64, 0],
-                            Dir::East,
-                            &[([0, 0, 0], state)],
-                        );
-                        assert_eq!(start, blocked, "collides_at_start for state {state}");
-
+                    let num = crate::glue::contraptions::num;
+                    let pole = num(s.state(POLE_EAST));
+                    let head = num(s.state(HEAD_EAST));
+                    let stone = num(s.state(STONE));
+                    let piston = [0, 64, 0];
+                    // A piston facing east with two poles, one block out: its head in the cell of
+                    // the anchor. The sleeve stands in the cell the checked block enters.
+                    let line = [([-1, 0, 0], head), ([-2, 0, 0], pole), ([-3, 0, 0], pole)];
+                    let cases = [
+                        ("its pole going back", None, 16.0, [-2, 64, 0], false),
+                        ("its head", None, -16.0, [2, 64, 0], true),
+                        ("a stone", Some(stone), -16.0, [3, 64, 0], true),
+                        ("a pole it carries", Some(pole), -16.0, [3, 64, 0], true),
+                        ("its head going back", None, 16.0, [0, 64, 0], true),
+                    ];
+                    for (what, load, rpm, sleeve, stops) in cases {
+                        place(&mut s, sleeve, EMPTY_EAST);
+                        let blocks = line.into_iter().chain(load.map(|l| ([0, 0, 0], l)));
                         with_world(|w| {
                             w.dims[0].pistons.insert(
-                                [0, 64, 0],
+                                piston,
                                 create_engine::world::Moving {
-                                    anchor: [0, 64, 0],
-                                    blocks: vec![([0, 0, 0], state)],
-                                    offset: 0.0,
-                                    range: 1,
-                                    carried: Default::default(),
-                                    initial: 0,
+                                    anchor: [1, 64, 0],
+                                    blocks: blocks.collect(),
+                                    offset: 1.0,
+                                    range: 2,
                                     facing: Some(Dir::East),
-                                    waiting: false,
-                                    limit: None,
+                                    ..Default::default()
                                 },
                             );
                         });
-                        let piston = super::super::bearings::piston_collides(
+                        let met = super::super::bearings::piston_collides(
+                            &s.level(),
+                            piston,
+                            Dir::East,
+                            rpm,
+                        );
+                        assert_eq!(met, stops, "{what}");
+                        place(&mut s, sleeve, crate::glue::trains::test_server::AIR);
+                    }
+                    with_world(|w| w.dims[0].pistons.clear());
+
+                    place(&mut s, [1, 64, 0], EMPTY_EAST);
+                    for load in [pole, stone] {
+                        let blocks = vec![([0, 0, 0], load)];
+                        assert!(super::super::collides_at_start(
                             &s.level(),
                             [0, 64, 0],
                             Dir::East,
-                            -16.0,
-                        );
-                        assert_eq!(piston, blocked, "piston_collides for state {state}");
-                        with_world(|w| w.dims[0].pistons.clear());
-
+                            &blocks
+                        ));
                         let gantry = create_engine::gantry::Moving {
                             start: [0, 64, 0],
                             carriage_facing: Dir::Up,
                             shaft_facing: Dir::East,
                             offset: 0.0,
                             per_tick: 0.0,
-                            blocks: vec![([0, 0, 0], state)],
+                            blocks,
                             carried: Default::default(),
                             limit: None,
                         };
-                        let gantry =
-                            super::super::bearings::gantry_collides(&s.level(), &gantry, 0.03125);
-                        assert_eq!(gantry, blocked, "gantry_collides for state {state}");
+                        assert!(super::super::bearings::gantry_collides(
+                            &s.level(),
+                            &gantry,
+                            0.03125
+                        ));
                     }
                 });
             },
         );
     }
 
-    /// An occupied encased pole in front of an extended piston's base is collected by the
-    /// retraction scan too: the line retracts whole, leaving the sleeve empty instead of tearing
-    /// the head off.
+    /// A piston with an occupied sleeve in front of it goes back until its head, with what a
+    /// sticky one pulls, meets the sleeve, and out again: nothing lands in the sleeve.
     #[test]
-    fn an_occupied_sleeve_in_front_retracts_with_the_piston() {
+    fn a_head_going_back_stops_at_a_sleeve_in_front() {
         isolated_assembly(
-            "glue::contraptions::poles::tests::an_occupied_sleeve_in_front_retracts_with_the_piston",
+            "glue::contraptions::poles::tests::a_head_going_back_stops_at_a_sleeve_in_front",
             || {
-                let (mut s, world) =
-                    TestServer::with_extra_states(&[], &[(OCC_EAST, 0), (EMPTY_EAST, 1)], |r| {
-                        poles::clear();
-                        register_encased_pole(r, "mymod:brass_encased_pole").unwrap();
-                    });
+                let (mut s, world) = full_create_with_pole();
+                with_test_world(world, || {
+                    use crate::glue::trains::test_server::{AIR, MOTOR_UP, POLE_EAST, STONE};
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let motor = [0, 63, 0];
+                    place(&mut s, motor, MOTOR_UP);
+                    place(&mut s, [0, 64, 0], STICKY_EXTENDED);
+                    let out = [OCC_EAST, POLE_EAST, STICKY_HEAD, STONE];
+                    let back = [OCC_EAST, STICKY_HEAD, STONE, AIR];
+                    for (x, name) in (1..).zip(out) {
+                        place(&mut s, [x, 64, 0], name);
+                    }
+                    s.destroyed.clear();
+                    for (rpm, line, behind) in [(16, back, POLE_EAST), (-16, out, AIR)] {
+                        walk_piston(&mut s, motor, rpm);
+                        for _ in 0..200 {
+                            tick_piston(&mut s);
+                        }
+                        assert_eq!(with_world(|w| w.dims[0].pistons.is_empty()), Some(true));
+                        for (x, name) in
+                            (-1..).zip([behind, STICKY_EXTENDED].into_iter().chain(line))
+                        {
+                            assert_eq!(
+                                s.level().block_state([x, 64, 0]),
+                                Some(s.state(name)),
+                                "at {x} after {rpm}"
+                            );
+                        }
+                    }
+                    assert!(s.destroyed.is_empty(), "{:?}", s.destroyed);
+
+                    // Its head against the sleeve, it doesn't start.
+                    place(&mut s, [3, 64, 0], AIR);
+                    place(&mut s, [4, 64, 0], AIR);
+                    place(&mut s, [2, 64, 0], STICKY_HEAD);
+                    walk_piston(&mut s, motor, 16);
+                    assert_eq!(with_world(|w| w.dims[0].pistons.is_empty()), Some(true));
+                    assert_eq!(s.level().block_state([1, 64, 0]), Some(s.state(OCC_EAST)));
+                });
+            },
+        );
+    }
+
+    /// A filled sleeve put behind a piston clears its "no poles" message as a pole does; an empty
+    /// one and one across don't.
+    #[test]
+    fn a_filled_sleeve_behind_a_piston_clears_its_message() {
+        isolated_assembly(
+            "glue::contraptions::poles::tests::a_filled_sleeve_behind_a_piston_clears_its_message",
+            || {
+                let (mut s, world) = full_create_with_pole();
+                with_test_world(world, || {
+                    place(
+                        &mut s,
+                        [1, 64, 0],
+                        crate::glue::trains::test_server::PISTON_EAST,
+                    );
+                    let clears = |s: &mut TestServer, pos, name| {
+                        let state = s.state(name);
+                        changed(&s.level_view(), 0, pos, state);
+                        with_world(|w| std::mem::take(&mut w.dims[0].piston_exception_clears))
+                    };
+                    assert_eq!(clears(&mut s, [0, 64, 0], OCC_EAST), Some(vec![[1, 64, 0]]));
+                    assert_eq!(clears(&mut s, [0, 64, 0], EMPTY_EAST), Some(vec![]));
+                    assert_eq!(
+                        clears(&mut s, [2, 64, 0], OCC_EAST),
+                        Some(vec![]),
+                        "in front"
+                    );
+                    assert_eq!(clears(&mut s, [1, 63, 0], OCC_EAST), Some(vec![]), "beside");
+                });
+            },
+        );
+    }
+
+    /// A piston removed while it moves puts its structure back and its line breaks with drops;
+    /// only what it carried stays. What was written meanwhile stays as written.
+    #[test]
+    fn a_piston_removed_as_it_moves_takes_its_line_with_it() {
+        isolated_assembly(
+            "glue::contraptions::poles::tests::a_piston_removed_as_it_moves_takes_its_line_with_it",
+            || {
+                let (mut s, world) = full_create_with_pole();
                 with_test_world(world, || {
                     use crate::glue::trains::test_server::{
-                        AIR, HEAD_EAST, MOTOR_UP, PISTON_EAST, PISTON_EAST_EXTENDED,
+                        AIR, MOTOR_UP, PISTON_EAST, POLE_EAST, STONE,
                     };
-                    let motor = [0, 63, 0];
-                    let piston = [0, 64, 0];
-                    place(&mut s, motor, MOTOR_UP);
-                    place(&mut s, piston, PISTON_EAST_EXTENDED);
-                    place(&mut s, [1, 64, 0], OCC_EAST);
-                    place(&mut s, [2, 64, 0], HEAD_EAST);
-                    walk_piston(&mut s, motor, 16);
-                    while with_world(|w| w.dims[0].pistons.is_empty()) == Some(false) {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    for written in [false, true] {
+                        let (motor, piston) = ([0, 63, 0], [0, 64, 0]);
+                        place(&mut s, motor, MOTOR_UP);
+                        place(&mut s, [-1, 64, 0], OCC_EAST);
+                        place(&mut s, [-2, 64, 0], POLE_EAST);
+                        place(&mut s, [-3, 64, 0], POLE_EAST);
+                        place(&mut s, piston, PISTON_EAST);
+                        place(&mut s, [1, 64, 0], STONE);
+                        walk_piston(&mut s, motor, -16);
+                        let offset = || with_world(|w| w.dims[0].pistons[&piston].offset).unwrap();
+                        while offset() < 1.1 {
+                            tick_piston(&mut s);
+                        }
+                        s.destroyed.clear();
+                        place(&mut s, piston, AIR);
+                        let wrote = |s: &mut TestServer, p: [i32; 3], name| {
+                            place(s, p, name);
+                            with_world(|w| w.removed_piston_written(0, p));
+                        };
+                        if written {
+                            wrote(&mut s, [-2, 64, 0], STONE);
+                        }
                         tick_piston(&mut s);
+                        // One block out: the head at 1, a pole in the sleeve at -1 and one at -2.
+                        let mut broken = vec![([1, 64, 0], true), ([-1, 64, 0], true)];
+                        if !written {
+                            broken.push(([-2, 64, 0], true));
+                        }
+                        assert_eq!(s.destroyed, broken);
+                        let left = if written { STONE } else { AIR };
+                        assert_eq!(s.level().block_state([-2, 64, 0]), Some(s.state(left)));
+                        assert_eq!(s.level().block_state([2, 64, 0]), Some(s.state(STONE)));
+                        for x in -3..=2 {
+                            place(&mut s, [x, 64, 0], AIR);
+                        }
                     }
-                    assert_eq!(
-                        s.level().block_state(piston),
-                        Some(s.state(PISTON_EAST)),
-                        "the extended piston retracts through the occupied front sleeve"
-                    );
-                    assert_eq!(s.level().block_state([2, 64, 0]), Some(s.state(AIR)));
-                    assert_eq!(
-                        s.level().block_state([1, 64, 0]),
-                        Some(s.state(EMPTY_EAST)),
-                        "the front sleeve was emptied for the moving pole"
-                    );
                 });
+            },
+        );
+    }
+
+    /// Create's pistons, head and pole each have the part that breaks the rest of their line once
+    /// a player's break is allowed.
+    #[test]
+    fn create_blocks_of_a_line_have_the_break_part() {
+        isolated_assembly(
+            "glue::contraptions::poles::tests::create_blocks_of_a_line_have_the_break_part",
+            || {
+                let _create = full_create_with_pole();
+                for block in [
+                    Block::MechanicalPiston,
+                    Block::StickyMechanicalPiston,
+                    Block::MechanicalPistonHead,
+                    Block::PistonExtensionPole,
+                ] {
+                    let parts =
+                        crate::glue::states::recorded::<super::super::bearings::PistonPart>(block);
+                    let hooks = parts.iter().flat_map(|p| p.block_subscribed());
+                    let breaks = hooks.flatten().filter(|hook| {
+                        matches!(hook, crate::platform::HookId::OnDestroyedByPlayer)
+                    });
+                    assert_eq!(breaks.count(), 1, "{block:?}");
+                }
             },
         );
     }
@@ -798,22 +857,28 @@ mod tests {
     const STICKY_EXTENDED: &str =
         "create:sticky_mechanical_piston[axis_along_first=true,facing=east,state=extended]";
 
-    /// Dispatch a break as the game does: the `break_block` hooks first, then, only when the
-    /// break was allowed, the block's `on_destroyed_by_player` part.
+    const STICKY_HEAD: &str = "create:mechanical_piston_head[facing=east,type=sticky]";
+
+    /// A break as the game does it: the `break_block` hooks first, then, only when the break was
+    /// allowed, what `on_destroyed_by_player` runs. The fixture has no block definitions for the
+    /// game's own dispatch; [`create_blocks_of_a_line_have_the_break_part`] covers it.
     fn break_at(s: &mut TestServer, pos: [i32; 3], name: &str) {
         let state = s.state(name);
         let (mut exp, mut cancelled) = (None, false);
         crate::platform::dispatch_break_block(s, pos, state, &mut exp, &mut cancelled);
         assert!(!cancelled);
-        // The fixture has no game block-state definitions for the SDK's block-part table,
-        // so call the break part's body directly after the hook allows the break.
         super::super::bearings::broken(s, PLAYER, pos);
     }
 
     fn create_with_pole_addon(
         cancel_breaks: bool,
     ) -> (TestServer, create_engine::world::CreateWorld) {
-        let extra = [(OCC_EAST, 0), (EMPTY_EAST, 1), (STICKY_EXTENDED, 0)];
+        let extra = [
+            (OCC_EAST, 0),
+            (EMPTY_EAST, 1),
+            (STICKY_EXTENDED, 0),
+            (STICKY_HEAD, 1),
+        ];
         TestServer::with_create_and_addon(
             &extra,
             &[],
@@ -869,6 +934,38 @@ mod tests {
                         ]
                     );
                     assert_eq!(s.level().block_state([-3, 64, 0]), Some(s.state(STONE)));
+                });
+            },
+        );
+    }
+
+    /// A deployer's break takes the rest of the line as a player's does: its fake player is only
+    /// found as the one acting.
+    #[test]
+    fn a_deployer_breaking_a_pole_takes_the_line_with_it() {
+        isolated_assembly(
+            "glue::contraptions::poles::tests::a_deployer_breaking_a_pole_takes_the_line_with_it",
+            || {
+                let (mut s, world) = full_create_with_pole();
+                with_test_world(world, || {
+                    use crate::glue::trains::test_server::{
+                        HEAD_EAST, PISTON_EAST, PISTON_EAST_EXTENDED, POLE_EAST,
+                    };
+                    const FAKE: u128 = 9;
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let lv = s.level();
+                    lv.host.fake_player(lv.level, FAKE, "Deployer").unwrap();
+                    s.act(FAKE, None);
+                    place(&mut s, [0, 64, 0], PISTON_EAST_EXTENDED);
+                    place(&mut s, [1, 64, 0], POLE_EAST);
+                    place(&mut s, [2, 64, 0], HEAD_EAST);
+                    s.destroyed.clear();
+                    super::super::bearings::broken(&mut s, FAKE, [1, 64, 0]);
+                    assert_eq!(s.destroyed, [([2, 64, 0], true)]);
+                    assert_eq!(
+                        s.level().block_state([0, 64, 0]),
+                        Some(s.state(PISTON_EAST))
+                    );
                 });
             },
         );

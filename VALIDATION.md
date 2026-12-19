@@ -685,6 +685,59 @@ Not played: adventure mode, and breaks another mod refuses (a refused write is i
 Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
 `create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
 
+## A piston removed while it moves (branch `fix/removed-moving-piston`, #1188), in game on Dev `814d486`
+
+Create's `MechanicalPistonBlockEntity.disassemble` breaks the whole line of a piston that is removed while it
+moves, once its structure is back, always with drops. The port put the structure back and left the head and poles
+standing. The break rules are now in the engine (`create_engine::piston::breaks`, beside `collect`), and the same
+rules run for a removed piston. `docs/addon-api.md` says what an encased pole's sleeve lets through.
+
+Single player and a dedicated server with a joined client, before (`b32967c4`) and after. Lines are drawn along the
+piston's way: `B` retracted, `E` extended, `V` moving, `p` pole, `H` head, `S` the stone it pushes. Survival breaks at
+full health without resistance. Every item on the ground and in the inventory was counted.
+
+| Case | Before | After |
+|---|---|---|
+| A piston with 6 poles, one to three blocks out, facing each of the six ways, normal and sticky, mined or taken by `/setblock` | `...ppppp.HS`, only the piston drops | `..........S`, and 6 poles |
+| The same by a creative player, TNT, a drill, `/fill`, `/setblock ... destroy`, going back in, and in a frozen game (`/tick freeze`) | Head and poles stay | 6 poles, the stone stays |
+| A line at rest, out or in, its piston, head or a pole mined | As Create | The same, case by case |
+| A deployer breaks the piston, the head or a pole of a line at rest | Only that block goes | The rest of the line drops; what it mined is the deployer's |
+| A deployer breaks a moving piston | Poles and head stay | 6 poles |
+| A vanilla piston pushes a pole out of a line, or a piston or pole beside a moving one | No pole lost | The same |
+| A structure template loaded over a line at rest | The template's line, which runs on | The same |
+| A template or `/fill` over a moving line | Poles and head stay between what was written | What was written before the piston went is broken by the landing and drops, what was written after it stays; all 6 poles drop. Air written over a carried stone's cell doesn't clear the stone, as it would in Create |
+| `/setblock` and `stop` (or Save and Quit) at once, three times | Line stands after reopening | 6 poles after reopening |
+| Removed by `/setblock` with the piston's column loaded but not ticking and the next one, which its front is in, not loaded; also with all of it let go at once | Line stands | The stones are back in the other column, the line broken; 6 poles |
+| A sleeve line (`O`) of 6 mined or removed as it moves | Poles and head stay | 6 poles and 6 sleeves |
+| A filled sleeve put behind a piston showing its "no poles" message | Message stays | Message goes; an empty sleeve or one across leaves it, a pole clears it |
+
+Filled sleeves in front of an extended piston (`EOpH`, `EpOH`, `EOOH`; with and without a stone; normal and sticky;
+east and up), three strokes each, and stopped halfway:
+
+| Case | Before | After |
+|---|---|---|
+| Sticky, `EOpHS`, in | `pppBS`, the stone destroys the sleeve | `pEOHS`, and out again to `EOpHS` |
+| `EOpH`, stopped two blocks in | `ppEHS`, the head destroys the sleeve | `pEOHS` |
+| `EpOH`, `EOOH` | The head goes through the sleeve | Doesn't start: the head is at the sleeve |
+| A carried pole (piston or gantry) into an empty sleeve | Goes in and destroys it | Stops in front |
+
+The rest of the encased pole cases from #1186 (moving out and back, changed and mined sleeves, two pistons sharing one,
+gantries, saving and reopening halfway, unloading) were run again. Each kept its poles and sleeves.
+
+The review played main against the branch again on a server with a joined client (north, east, up and down), and a smaller set in
+single player: nothing lost or doubled. A bearing's arm that lands on an empty sleeve breaks it, and the sleeve drops.
+
+The deployer rows, the vanilla piston rows, the unloaded column and the sleeves in front were run on the final build. The
+others ran on the build just before the deployers' fix, which only changes how the breaking player is found. The unloaded
+column was tried before the fix on the server only.
+
+A carried stone that can't land drops as stone, not cobblestone (`API_GAPS.md`, drops of a block that stands nowhere).
+
+Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
+`test` for `create/` (1265 + 4 passed), the engine (1911 + 1), `tools/create-data` (76; its clippy was not run) and
+`tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server; Create itself beside this; Bits
+n' Bobs' own sleeves (a probe mod's were used).
+
 ## Addon API: encased piston extension poles (branch `feat/api-encased-poles`), in game on Dev `814d486`
 
 `create::api::blocks::register_encased_pole` registers another mod's encased piston pole
@@ -694,11 +747,11 @@ front of an extended piston's base); assembly leaves the sleeve in place with `e
 carries the stock pole in the moving structure. A returning pole landing on an empty aligned
 sleeve (`empty=true`) refills it in place (`empty=false`) instead of placing a stock pole.
 Collision checks for leading blocks pass only an aligned extension pole through an empty aligned
-sleeve, so a leading head, pushed block or gantry load is stopped by it; other structure cells or
-landings can still land in an empty sleeve and destroy it, as `docs/addon-api.md` lists. Replacing
+sleeve, so a leading head, pushed block or gantry load is stopped by it (since #1188 only the
+piston's own poles, see that section). Replacing
 the sleeve while the pole is away skips refill, and the ordinary landing rules apply. Breaking a
-mechanical piston, its head or an extension pole (for pistons at rest only; taking a moving piston
-away is not covered here and is tracked separately in #1188) now follows Create's break rules,
+mechanical piston, its head or an extension pole (for pistons at rest only; a moving piston taken
+away came with #1188) now follows Create's break rules,
 recognizing registered encased poles as extension poles (empty sleeves included), destroying the
 line's other blocks or retracting the base as Create does; the rules run from
 `BlockPart::on_destroyed_by_player`, once the break is allowed, so a cancelled break leaves the
@@ -706,7 +759,7 @@ line standing. Ids outside the addon's namespace are refused (`InvalidId`, `Rese
 duplicate registrations return `Duplicate`, and blocks with another role conflict in either
 registration order (`ConflictingRole`). When a world opens, a registered pole missing any
 `facing` or `empty` state is switched off in that world and the game's log says why.
-`aligned_pole_offsets` returns an empty set when no encased pole is registered. The API does not
+The API does not
 add manual casing, right-click refill/uncasing, models or recipes, which stay with the addon. Docs
 are in `docs/addon-api.md`; the Bits n' Bobs notice is in `THIRD_PARTY_NOTICES.md` and
 `create/NOTICE.md`, including its copyright line.
@@ -745,7 +798,7 @@ breaks at `[4,131,4]`, and registering `poleprobe:no_empty` with only `facing`:
   sleeve `[5,140,4]`; breaking a stock pole `[5,140,4]` between base `[4,140,4]` and head
   `[6,140,4]` retracted the base and removed the head; and breaking an occupied encased pole
   `[5,140,4]` in that line retracted the base and removed the head.
-- **Occupied front sleeve retracts whole:** at y=180 an extended east-facing piston at `[4,180,4]`
+- **Occupied front sleeve retracts whole** (since #1188 the head stops in front of it)**:** at y=180 an extended east-facing piston at `[4,180,4]`
   with occupied sleeve `[5,180,4]` and head `[6,180,4]`, powered by a motor added last at
   `[4,179,4]` facing up, retracted after 120 ticks: the piston was `retracted`, `[5,180,4]` was
   `poleprobe:brass_encased_pole[empty=true,facing=east]`, the head was air, and stock poles sat at
