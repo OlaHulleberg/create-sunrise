@@ -895,6 +895,103 @@ fn a_turned_track_observer_finds_the_track_it_was_turned_to() {
     );
 }
 
+/// Another mod's edge point has no hook of its own to turn its pick: Create turns the pick in its
+/// block entity's data as a track observer's (`TrackTargetingBehaviour.transform`), and it binds
+/// to the track it was turned to.
+#[test]
+fn a_turned_addon_edge_point_finds_the_track_it_was_turned_to() {
+    use crate::api::trains::points::{PointQuery, PointSpec, register_point};
+    use crate::glue::trains::{points, tracks};
+    use create_engine::network::Target;
+    use create_engine::track::TrackShape;
+    use std::sync::OnceLock;
+    const POINT: &str = "mymod:penalty_anchor";
+    static KIND: OnceLock<crate::platform::BlockEntityTypeKey> = OnceLock::new();
+    fn anchor(_: &PointQuery<'_>) -> Option<PointSpec> {
+        Some(PointSpec::new(100, true))
+    }
+    fn setup(r: &mut dyn crate::platform::Registrar) {
+        r.block_key(POINT);
+        let kind = r.block_entity_type(POINT).blocks(&[POINT]).build();
+        let _ = KIND.set(kind);
+        register_point(r, POINT, &kind, anchor).unwrap();
+    }
+    isolated_assembly(
+        "glue::contraptions::carried_tests::a_turned_addon_edge_point_finds_the_track_it_was_turned_to",
+        || {
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(POINT, 0)], setup);
+            let kind = *KIND.get().unwrap();
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let level = s.fake.level.level();
+                let here = |pos| Place { dim: 0, pos };
+                let ensure = || with_world(|w| w.railway.ensure(std::iter::empty()));
+                let turned = |o: [i32; 3]| [B[0] - o[0], B[1] + o[1], B[2] - o[2]];
+                let ints = |p: [i32; 3]| Tag::IntArray(p.to_vec());
+                with_world(|w| {
+                    for x in 0..20 {
+                        w.railway.set_track(here([x, 63, 6]), TrackShape::Xo);
+                        w.railway.set_track(here([x, 63, 2]), TrackShape::Xo);
+                    }
+                });
+                // Picked on the track at z 6, looking west.
+                let own = Compound::from([
+                    ("TargetTrack".into(), ints([1, -1, 2])),
+                    ("TargetDirection".into(), Tag::Byte(1)),
+                ]);
+                s.with_entity(A, POINT, kind, own.clone());
+                points::loaded(&s, level, A, &own);
+                ensure();
+                let picked = Target {
+                    track: [5, 63, 6],
+                    front: true,
+                    bezier: None,
+                };
+                with_world(|w| {
+                    assert!(w.railway.point_bound(here(A)));
+                    assert_eq!(w.railway.net.bound[&here(A)], picked);
+                });
+                // Taken by a structure turning half way round, saved and read back with it.
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                let (point, air) = (s.state(POINT), s.state(AIR));
+                s.place(A, AIR);
+                let flags = crate::glue::server::update_all();
+                points::removed(&s.level_view(), 0, A, point, air, flags);
+                assert!(with_world(|w| !w.railway.points.contains_key(&here(A))).unwrap());
+                let saved = actors::storage_to_nbt(&s.level(), KEY);
+                actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+                // Placed at B, its block entity first loading with no data, then given its own.
+                s.with_entity(B, POINT, kind, Compound::new());
+                points::loaded(&s, level, B, &Compound::new());
+                actors::release_storage(&mut s.level(), KEY, turned, |_| true);
+                let data = &s.entity_data[&B];
+                assert_eq!(data.get(&"TargetTrack".into()), Some(&ints([-1, -1, -2])));
+                assert!(data.get(&"RotatedAxis".into()).is_some());
+                // On the track at z 2 now, looking east: the way it was turned to.
+                ensure();
+                let target = Target {
+                    track: [B[0] - 1, 63, 2],
+                    front: false,
+                    bezier: None,
+                };
+                with_world(|w| {
+                    assert_eq!(w.railway.targets[&here(B)], target);
+                    assert!(w.railway.point_bound(here(B)));
+                    assert_eq!(w.railway.net.bound[&here(B)], target);
+                });
+                // And so its block entity's data says, once the level ticks.
+                tracks::sync(&mut s.level());
+                let data = &s.entity_data[&B];
+                assert_eq!(data.get(&"TargetDirection".into()), Some(&Tag::Byte(0)));
+                assert_eq!(
+                    data.get(&"RotatedAxis".into()),
+                    Some(&Tag::List(Vec::new()))
+                );
+            });
+        },
+    );
+}
+
 /// A lectern taken while a player uses it: they stop, and it doesn't land looking used.
 #[test]
 fn a_lectern_in_use_rides_without_its_user() {

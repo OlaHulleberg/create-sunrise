@@ -4,6 +4,7 @@
 use super::collision::Crash;
 use super::motion::Event;
 use super::observers::{OBSERVER_KEEP_ALIVE, ObserverBlock};
+use super::points::EdgePoint;
 use super::signals::{Occupancy, SignalBlock, SignalState};
 use super::train::{Run, TrainOnTrack};
 use crate::network::{Network, Place, SignalType, dot};
@@ -75,6 +76,10 @@ pub struct Railway {
     pub observers: HashMap<Place, ObserverBlock>,
     pub(super) occupied: HashMap<u32, Vec<Place>>,
     pub observer_changes: Vec<(Place, bool)>,
+    /// Addon edge points (`create::api::trains::points`) as the world has them (loaded or not, as
+    /// the save keeps them), with the cost each charges; their picks are in `targets`. Each binds
+    /// as a track observer when the graph is built.
+    pub points: HashMap<Place, EdgePoint>,
     pub(super) observers_active: bool,
     pub(super) dirty: bool,
     pub(super) signals_dirty: bool,
@@ -115,7 +120,7 @@ impl Railway {
         }
     }
 
-    /// A track, station or signal at `pos` is gone.
+    /// A track, station, signal, track observer or addon edge point at `pos` is gone.
     pub fn remove(&mut self, pos: Place) {
         let signal = self.signals.remove(&pos).is_some();
         self.targets.remove(&pos);
@@ -124,6 +129,8 @@ impl Railway {
             self.lights_changed.push((pos, None));
         }
         let observer = self.observers.remove(&pos).is_some();
+        let point = self.points.remove(&pos).is_some();
+        self.net.set_point_penalty(pos, None);
         self.assembling.remove(&pos);
         self.prev_train_names.remove(&pos);
         if let Some(s) = self.auto_schedules.remove(&pos) {
@@ -139,6 +146,7 @@ impl Railway {
             || self.stations.remove(&pos).is_some()
             || signal
             || observer
+            || point
         {
             self.dirty = true;
         }
@@ -201,9 +209,10 @@ impl Railway {
             .filter(move |t| t.level(&self.net) == dim)
     }
 
-    /// Builds the graph again if track, stations, signals or `curves` (each level's, by its
-    /// index) changed (`revision`): trains are found on it again, and those navigating look for
-    /// their path again.
+    /// Builds the graph again if track, stations, signals, observers, addon edge points' places
+    /// or picks, or `curves` (each level's, by its index) changed (`revision`): trains are found
+    /// on it again, and those navigating look for their path again. An edge point's new cost
+    /// alone builds nothing ([`Railway::set_point`]).
     pub fn ensure<'a>(
         &mut self,
         curves: impl Iterator<Item = (usize, &'a Curves)> + Clone,
@@ -235,10 +244,16 @@ impl Railway {
         if self.settle_turned() {
             self.net = build(self);
         }
+        // The points bound on the old graph first (as signals keep their side): a point placed
+        // later never pushes one out of its place.
+        let points = self.points_to_bind();
         let mut observers: Vec<Place> = self.observers.keys().copied().collect();
         observers.sort_unstable();
         self.net
             .bind_observers(&self.tracks, &observers, &self.targets);
+        // Then addon edge points, each with its cost, where no point stands already.
+        self.net.bind_points(&self.tracks, &points, &self.targets);
+        self.hold_points();
         self.dirty = false;
         self.signals_dirty = true;
         for (dim, c) in curves {
@@ -327,7 +342,8 @@ impl Railway {
     }
 
     /// Whether a tick has nothing to do: no trains, no signal changed, and nothing for clients;
-    /// with signals, track or curves changed builds the graph (once) for their states.
+    /// with signals or addon edge points, track or curves changed builds the graph (once) for
+    /// their states and places.
     pub fn idle<'a>(&self, curves: impl Iterator<Item = (usize, &'a Curves)>) -> bool {
         self.trains.is_empty()
             && !self.signals_dirty
@@ -335,7 +351,9 @@ impl Railway {
             && self.lights_changed.is_empty()
             && self.signal_types_changed.is_empty()
             && self.observer_changes.is_empty()
-            && (self.signals.is_empty() || (!self.dirty && !self.curves_changed(curves)))
+            // Signals and edge points stand on the graph as soon as it is built, trains or not.
+            && ((self.signals.is_empty() && self.points.is_empty())
+                || (!self.dirty && !self.curves_changed(curves)))
     }
 
     /// A tick of every train: schedules give orders, navigating trains drive, those whose
