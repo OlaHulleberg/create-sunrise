@@ -4,6 +4,7 @@
 use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::{all, flag, info_at, plumbing, replaceable, state_with};
+use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{BlockState, Compound, HostBlockStates, Tag};
@@ -260,6 +261,12 @@ impl Host for TransportHost<'_, '_> {
         )
     }
 
+    fn filter_passes(&mut self, pos: [i32; 3], fluid: Fluid) -> bool {
+        let dim = self.0.dim;
+        let host = &*self.0.host;
+        with_world(|w| filters::passes_fluid(host, w.dims[dim].plumbing.filters.get(&pos), fluid))
+            .unwrap_or(false)
+    }
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
         let lv = &mut *self.0;
         let pos = face.connected();

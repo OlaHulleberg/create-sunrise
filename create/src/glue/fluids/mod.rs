@@ -311,7 +311,7 @@ impl Subsystem for Fluids {
             let boilers = boilers_from_nbt(v);
             with_world(|w| w.load_boilers(dim, boilers.into_iter()));
         }
-        plumbing::chunk_load(dim, data);
+        plumbing::chunk_load(&*lv.host, dim, data);
         machines::chunk_load(dim, data);
         pipes::chunk_load(dim, data);
     }

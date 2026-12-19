@@ -132,7 +132,7 @@ pub fn result_passes(
     };
     match (item, fluid) {
         (Some(i), _) => filters::passes_item(host, Some(f), i),
-        (None, Some(fl)) => f.test_fluid(fl),
+        (None, Some(fl)) => filters::passes_fluid(host, Some(f), fl),
         (None, None) => false,
     }
 }

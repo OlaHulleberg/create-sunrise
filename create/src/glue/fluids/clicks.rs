@@ -12,6 +12,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::pipes::pipe_sides_of;
 use super::{flag, info_at, state_with};
+use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -20,6 +21,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::drain::Emptying;
+use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 use create_engine::tank::Fluid;
 
@@ -97,9 +99,14 @@ pub(in crate::glue) fn use_item_on(
                 .then(|| encase(&mut lv, click.pos, block))
                 .is_some()
         }
-        Block::SmartFluidPipe => {
-            use_smart_pipe(&mut lv, click.pos, player, held.as_ref(), click.hit.point)
-        }
+        Block::SmartFluidPipe => use_smart_pipe(
+            &mut lv,
+            click.pos,
+            player,
+            click.hand,
+            held.as_ref(),
+            click.hit.point,
+        ),
         Block::SteamWhistle | Block::SteamWhistleExtension => {
             let held = held.as_ref()?;
             held.item().name(&*lv.host) == "create:steam_whistle"
@@ -358,6 +365,7 @@ fn use_smart_pipe(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     player: PlayerRef,
+    hand: Hand,
     held: Option<&ItemStack>,
     point: [f64; 3],
 ) -> bool {
@@ -371,79 +379,47 @@ fn use_smart_pipe(
     if player.is_fake(&*lv.host) != Some(true) && !on_filter_slot(&info, pos, point) {
         return false;
     }
-    let id = held.map(|s| super::machines::item_name(&*lv.host, s));
-    if id
-        .as_deref()
-        .is_some_and(|i| i == "create:mechanical_arm" || crate::glue::items::is_wrench_id(i))
-    {
+    if held.is_some_and(|s| {
+        let id = s.item().name(&*lv.host);
+        id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(&id)
+    }) {
         return false;
     }
-    let filter = id.map(|item| {
-        let fluid = emptying(&item).map(|e| e.fluid);
-        create_engine::fluids::SmartFilter { item, fluid }
-    });
-    let dim = lv.dim;
-    with_world(|w| {
-        let d = &mut w.dims[dim];
-        let changed = match filter {
-            Some(f) => d.plumbing.filters.insert(pos, f.clone()) != Some(f),
-            None => d.plumbing.filters.remove(&pos).is_some(),
-        };
-        if changed {
-            d.fluid_transport
-                .changed
-                .push(create_engine::fluids::runtime::Change::Pipe(pos));
-            d.plumbing.filter_changes.push(pos);
-            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        }
-    });
-    let at = pos.map(|v| f64::from(v) + 0.5);
-    lv.level.play_sound(
-        &mut *lv.host,
-        "minecraft:entity.item_frame.add_item",
-        at,
-        SoundSource::Blocks,
-        0.25,
-        0.1,
-        None,
-    );
+    let Some(filter) = filters::take_filter(lv.host, player, hand) else {
+        return true;
+    };
+    let old = set_smart_pipe_filter(lv, pos, filter);
+    filters::return_filter(lv, player, pos, old);
     true
 }
 
-/// The item in the smart pipe's filter slot at `pos`.
-pub(crate) fn smart_pipe_filter(dim: usize, pos: [i32; 3]) -> Option<String> {
-    with_world(|w| {
-        w.dims[dim]
-            .plumbing
-            .filters
-            .get(&pos)
-            .map(|f| f.item.clone())
-    })
-    .flatten()
+/// The filter of the smart pipe at `pos`.
+pub(crate) fn smart_pipe_filter(dim: usize, pos: [i32; 3]) -> Option<Filter> {
+    with_world(|w| w.dims[dim].plumbing.filters.get(&pos).cloned()).flatten()
 }
 
-/// `FilteringBehaviour.setFilter` on the smart pipe at `pos` (`forFluids`: the item's fluid, if
-/// it holds one); the pipes look again.
-pub(crate) fn set_smart_pipe_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: Option<String>) {
-    let filter = item.map(|item| {
-        let fluid = emptying(&item).map(|e| e.fluid);
-        create_engine::fluids::SmartFilter { item, fluid }
-    });
+/// `FilteringBehaviour.setFilter` on the smart pipe at `pos`, and the filter it had; the pipes
+/// look again (`onFilterChanged`).
+pub(crate) fn set_smart_pipe_filter(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    filter: Option<Filter>,
+) -> Option<Filter> {
     let dim = lv.dim;
     with_world(|w| {
         let d = &mut w.dims[dim];
-        let changed = match filter {
-            Some(f) => d.plumbing.filters.insert(pos, f.clone()) != Some(f),
-            None => d.plumbing.filters.remove(&pos).is_some(),
+        let old = match filter {
+            Some(f) => d.plumbing.filters.insert(pos, f),
+            None => d.plumbing.filters.remove(&pos),
         };
-        if changed {
-            d.fluid_transport
-                .changed
-                .push(create_engine::fluids::runtime::Change::Pipe(pos));
-            d.plumbing.filter_changes.push(pos);
-            d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
-        }
-    });
+        d.fluid_transport
+            .changed
+            .push(create_engine::fluids::runtime::Change::Pipe(pos));
+        d.plumbing.filter_changes.push(pos);
+        d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
+        old
+    })
+    .flatten()
 }
 
 /// The client's side of the clicks above: where the block's `useItemOn` answers `SUCCESS` on the
@@ -588,6 +564,62 @@ mod tests {
         );
     }
 
+    /// A smart pipe keeps the whole filter through its save, and an older version's, which
+    /// named its item.
+    #[test]
+    fn a_smart_pipe_s_filter_is_saved_whole_and_read_from_older_saves() {
+        use super::super::saved;
+        use crate::platform::{Compound, Tag};
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_smart_pipe_s_filter_is_saved_whole_and_read_from_older_saves",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["create:filter", "minecraft:potion"],
+                    |_| {},
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let mut deny = s.stack("create:filter", 1);
+                    items::set_custom(
+                        &mut deny,
+                        &[(create_engine::filter::BLACKLIST_KEY, Some(Tag::Byte(1)))],
+                    );
+                    let filter = filters::filter_of(&s, &deny);
+                    let mut lv = s.level();
+                    assert!(set_smart_pipe_filter(&mut lv, pos, Some(filter.clone())).is_none());
+                    let mut out = Default::default();
+                    saved::save(&lv, [0, 0], &mut out);
+                    let old = set_smart_pipe_filter(&mut lv, pos, None);
+                    assert_eq!(old, Some(filter.clone()));
+                    saved::load(&mut lv, pos, Block::SmartFluidPipe, &out[&pos]);
+                    let read = smart_pipe_filter(0, pos).unwrap();
+                    assert_eq!(read, filter);
+                    let stack = filters::filter_stack(&*lv.host, &read).unwrap();
+                    assert!(stack.is_stackable_with(&deny));
+
+                    let item = Tag::String("minecraft:potion|minecraft:swiftness".into());
+                    let older = Compound::from([("Item".into(), item)]);
+                    let older = Compound::from([("SmartPipe".into(), Tag::Compound(older))]);
+                    saved::load(&mut lv, pos, Block::SmartFluidPipe, &older);
+                    let swiftness =
+                        create_engine::tank::potion_fluid("minecraft:potion|minecraft:swiftness");
+                    let read = smart_pipe_filter(0, pos);
+                    assert!(filters::passes_fluid(
+                        &*lv.host,
+                        read.as_ref(),
+                        swiftness.unwrap()
+                    ));
+                    assert!(!filters::passes_fluid(
+                        &*lv.host,
+                        read.as_ref(),
+                        Fluid::Water
+                    ));
+                });
+            },
+        );
+    }
+
     /// `ValueSettingsInputHandler`: a fake player's click off the slot sets the filter, a real
     /// one's doesn't.
     #[test]
@@ -613,7 +645,10 @@ mod tests {
                         let mut lv = s.level();
                         let player = lv.host.players().acting_player().unwrap();
                         let low = [0.5, 64.0, 0.5];
-                        assert_eq!(use_smart_pipe(&mut lv, pos, player, Some(&coal), low), sets);
+                        assert_eq!(
+                            use_smart_pipe(&mut lv, pos, player, Hand::Main, Some(&coal), low),
+                            sets
+                        );
                         let set = with_world(|w| w.dims[0].plumbing.filters.contains_key(&pos));
                         assert_eq!(set, Some(sets));
                     }

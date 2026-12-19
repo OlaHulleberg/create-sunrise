@@ -5,11 +5,13 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::pipes::{connect_pipe, pipe_sides_at, pipe_sides_of};
 use super::{HOSE, all, flag, info_at, offset, property, state_with, world_fluid};
+use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
+use crate::glue::logistics::items;
 use crate::glue::names::Named as _;
-use crate::platform::{BlockShapeKind, Compound, HostBlockStates, SoundSource, Tag};
+use crate::platform::{BlockShapeKind, Compound, Host, HostBlockStates, SoundSource, Tag};
 use create_engine::Block;
-use create_engine::fluids::{Cell, Gate, SmartFilter};
+use create_engine::fluids::{Cell, Gate};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
@@ -36,15 +38,13 @@ pub(super) fn plumbing_cell(
             };
             Cell::Axis(valve_pipe_axis(info.facing?, info.along_first), gate)
         }
-        // SmartPipeBehaviour: only its filter's fluid passes.
+        // SmartPipeBehaviour: only what its filter passes.
         Block::SmartFluidPipe => {
             let wall = info.face == Some(create_engine::steam::Face::Wall);
-            let gate =
-                with_world(|w| w.dims[dim].plumbing.filters.get(&pos).map(|f| f.gate())).flatten();
-            Cell::Axis(
-                smart_pipe_axis(wall, info.facing?),
-                gate.unwrap_or(Gate::Open),
-            )
+            let filtered =
+                with_world(|w| w.dims[dim].plumbing.filters.contains_key(&pos)).unwrap_or(false);
+            let gate = if filtered { Gate::Filter } else { Gate::Open };
+            Cell::Axis(smart_pipe_axis(wall, info.facing?), gate)
         }
         Block::HosePulley => Cell::Port(create_engine::hose::pipe_side(info.facing?)),
         Block::CreativeFluidTank | Block::PortableFluidInterface => Cell::Tank,
@@ -575,18 +575,20 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
         v.sort();
         v.dedup();
         v.into_iter()
-            .map(|q| (q, p.filters.get(&q).map(|f| f.item.clone())))
+            .map(|q| (q, p.filters.get(&q).cloned()))
             .collect::<Vec<_>>()
     })
     .unwrap_or_default();
-    for (pos, item) in filters {
+    for (pos, filter) in filters {
         if !lv.is_loaded(pos) {
             continue;
         }
         let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
-        let item = item.unwrap_or_default();
+        let item = filter
+            .and_then(|f| filters::filter_stack(&*lv.host, &f))
+            .map_or_else(String::new, |s| items::key_of(&*lv.host, &s));
         let data = Compound::from([(FILTER.into(), Tag::String(item.as_str().into()))]);
         let _ = entity.merge_data(&mut *lv.host, data);
     }
@@ -979,7 +981,7 @@ const KEY: &str = "create_fluids";
 
 /// What an older version saved with a column, before its blocks are found (they take it back
 /// when they are).
-pub(super) fn chunk_load(dim: usize, data: &Compound) {
+pub(super) fn chunk_load(host: &dyn Host, dim: usize, data: &Compound) {
     let Some(Tag::Compound(own)) = data.get(&KEY.into()) else {
         return;
     };
@@ -989,7 +991,7 @@ pub(super) fn chunk_load(dim: usize, data: &Compound) {
     };
     let keys = super::fluid_keys(own, KEY);
     let fluid = |i: i32| create_engine::tank::Codes::fluid(&keys, i);
-    let filters = ints("filters");
+    let pipes = ints("filters");
     let filter_items: Vec<String> = match own.get(&"filter_items".into()) {
         Some(Tag::List(l)) => l
             .iter()
@@ -1003,17 +1005,25 @@ pub(super) fn chunk_load(dim: usize, data: &Compound) {
     let hoses = ints("hoses");
     let creative = ints("creative_tanks");
     let multis = ints("creative_multis");
-    with_world(|w| {
-        let p = &mut w.dims[dim].plumbing;
-        for (i, c) in filters.as_chunks::<4>().0.iter().enumerate() {
-            let fluid = fluid(c[3]);
+    let pipes: Vec<_> = pipes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
             // Saved before the slot's item was: its fluid's bucket.
             let item = filter_items
                 .get(i)
-                .cloned()
-                .unwrap_or_else(|| fluid.and_then(Fluid::bucket).unwrap_or_default().to_owned());
-            let pos = [c[0], c[1], c[2]];
-            p.filters.insert(pos, SmartFilter { item, fluid });
+                .map(String::as_str)
+                .or_else(|| fluid(c[3]).and_then(Fluid::bucket))?;
+            let filter = filters::filter_named(host, item)?;
+            Some(([c[0], c[1], c[2]], filter))
+        })
+        .collect();
+    with_world(|w| {
+        let p = &mut w.dims[dim].plumbing;
+        for (pos, filter) in pipes {
+            p.filters.insert(pos, filter);
             p.filter_changes.push(pos);
         }
         for c in hoses.as_chunks::<6>().0 {
@@ -1165,7 +1175,7 @@ mod tests {
                         assert!(crate::glue::fluids::shown_entity(&lv, kept).is_some());
                         assert!(crate::glue::fluids::shown_entity(&lv, other).is_none());
                         for pos in [kept, other] {
-                            let coal = Some("minecraft:coal".to_owned());
+                            let coal = Some("minecraft:coal".into());
                             super::super::clicks::set_smart_pipe_filter(&mut lv, pos, coal);
                         }
                         send_changes(&mut lv);

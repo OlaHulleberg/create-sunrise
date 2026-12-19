@@ -40,6 +40,13 @@ impl CompiledFilter {
         Self(filters::filter_of(host, stack))
     }
 
+    /// The stack this filter was compiled from (`FilterItemStack.item()`), to give it back or
+    /// drop it: a filter item as one of it, any other stack with its count. `None` only for a
+    /// filter restored from an id string that names no item.
+    pub fn item(&self, host: &dyn Host) -> Option<ItemStack> {
+        filters::filter_stack(host, &self.0)
+    }
+
     /// Whether this filter was compiled from one of Create's filter items (`create:filter`,
     /// `create:attribute_filter`, `create:package_filter`), as `FilterItemStack.isFilterItem`.
     pub fn is_filter_item(&self) -> bool {
@@ -71,14 +78,18 @@ impl CompiledFilter {
     /// Whether `fluid`, with its components, matches this filter
     /// (`FilterItemStack.test(level, fluidStack)`); its amount is ignored.
     ///
-    /// A water or lava bucket matches its fluid, and a potion bottle the potion fluid with the
-    /// same contents and bottle. A list filter tests its entries as Create does: an allow list
-    /// passes a fluid one of its entries matches, a deny list passes any fluid none of them
-    /// matches (so a deny list holding only a water bucket lets a potion through), and without
-    /// `respect_nbt` a potion entry matches any potion. Attribute and package filters match no
-    /// fluid, and a fluid the game doesn't have registered never matches.
+    /// A plain stack matches the fluid it empties into (`GenericItemEmptying`): a potion bottle
+    /// the potion fluid with the same contents and bottle, an item of a `create:emptying` recipe
+    /// (a honey bottle) its fluid, a bucket, another mod's too, the fluid in it. It is looked up
+    /// at the first fluid test and again once recipes are reloaded; a client has no recipes. A
+    /// list filter tests its entries as Create does: an allow list passes a fluid one of its
+    /// entries matches, a deny list passes any fluid none of them matches (so a deny list
+    /// holding only a water bucket lets a potion through), and without `respect_nbt` a potion
+    /// entry matches any potion. Attribute and package filters match no fluid, and a fluid the
+    /// game doesn't have registered never matches.
     pub fn test_fluid(&self, host: &dyn Host, fluid: &FluidStack) -> bool {
-        fluid_of(host, &FluidResource::of(fluid)).is_some_and(|fluid| self.0.test_fluid(fluid))
+        fluid_of(host, &FluidResource::of(fluid))
+            .is_some_and(|fluid| filters::passes_fluid(host, Some(&self.0), fluid))
     }
 
     /// Serializes the filter back to NBT (`FilterItemStack.serializeNBT`): the stack it was

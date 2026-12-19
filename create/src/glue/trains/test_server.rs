@@ -411,6 +411,8 @@ pub(in crate::glue) struct TestServer {
     /// While held, the mod's `block_changed` notices wait here, as the game holds those of the
     /// mod's own writes until after the block-entity walk ([`TestServer::release_notices`]).
     pub(in crate::glue) held_notices: Option<Vec<Notice>>,
+    /// The fluids a test resolved, which have their names.
+    pub(in crate::glue) fluids: Vec<String>,
     /// Every subsystem is told of a write as it is made, as the game does in a player's action;
     /// otherwise only `Kinetics` is.
     pub(in crate::glue) tells_all: bool,
@@ -564,6 +566,7 @@ impl TestServer {
             keep_entities_of_same_block: false,
             break_effects: Vec::new(),
             held_notices: None,
+            fluids: Vec::new(),
             tells_all: false,
             held_shapes: Vec::new(),
             reshaped: 0,
@@ -1968,6 +1971,14 @@ impl BlockStatesHost for TestServer {
 }
 
 impl BlockStatesBackend for TestServer {
+    fn bucket_fluid(&self, bucket: ItemKey) -> Result<Option<FluidKey>, LevelReadError> {
+        BlockStatesBackend::bucket_fluid(&self.fake, bucket)
+    }
+
+    fn fluid_bucket(&self, fluid: FluidKey) -> Result<Option<ItemKey>, LevelReadError> {
+        BlockStatesBackend::fluid_bucket(&self.fake, fluid)
+    }
+
     fn block_state_sound(&self, _: BlockState) -> Option<crate::platform::BlockSoundType> {
         None
     }
@@ -2303,6 +2314,11 @@ impl KeysBackend for TestServer {
 
     fn item_key_id(&self, key: ItemKey) -> Option<&str> {
         self.fake.item_key_id(key)
+    }
+
+    fn fluid_key_id(&self, key: FluidKey) -> Option<&str> {
+        let named = |id: &&String| self.fake.fluid_key(id) == Some(key);
+        self.fluids.iter().find(named).map(String::as_str)
     }
 
     fn entity_type_key_id(&self, key: EntityTypeKey) -> Option<RegistryName> {

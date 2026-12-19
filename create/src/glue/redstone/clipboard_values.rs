@@ -212,7 +212,7 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
         Slot::Observer => {
             filter(with_world(|w| w.dims[dim].observer_filters.get(&pos).cloned()).flatten())
         }
-        Slot::Pipe => item(crate::glue::fluids::clicks::smart_pipe_filter(dim, pos)),
+        Slot::Pipe => filter(crate::glue::fluids::clicks::smart_pipe_filter(dim, pos)),
         Slot::Controls | Slot::Roller => item(crate::glue::contraptions::actors::mounted_filter(
             dim,
             pos,
@@ -302,7 +302,7 @@ fn set_filter(
             true
         }
         Slot::Pipe => {
-            crate::glue::fluids::clicks::set_smart_pipe_filter(lv, pos, id);
+            crate::glue::fluids::clicks::set_smart_pipe_filter(lv, pos, f);
             true
         }
         Slot::Controls | Slot::Roller => {

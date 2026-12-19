@@ -181,8 +181,7 @@ pub fn save_entities(w: &CreateWorld, column: (i32, i32), out: &mut BTreeMap<Pos
     }
     let plumbing = &w.dims[0].plumbing;
     for (p, f) in plumbing.filters.iter().filter(|(p, _)| here(p)) {
-        let mut c = Compound::from([("Item".into(), Tag::String(f.item.clone()))]);
-        put_fluid(&mut c, f.fluid);
+        let c = Compound::from([("Item".into(), Tag::String(f.describe()))]);
         out.entry(*p)
             .or_default()
             .insert(SMART_PIPE.into(), Tag::Compound(c));
@@ -298,13 +297,8 @@ pub fn load(w: &mut CreateWorld, pos: Pos, block: create_engine::Block, tag: &Co
             Some(Tag::String(s)) => s.clone(),
             _ => String::new(),
         };
-        p.filters.insert(
-            pos,
-            create_engine::fluids::SmartFilter {
-                item,
-                fluid: fluid_of(c),
-            },
-        );
+        p.filters
+            .insert(pos, create_engine::filter::Filter::item(&item));
         p.filter_changes.push(pos);
     }
     if let Some(c) = compound(HOSE) {

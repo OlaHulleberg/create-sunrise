@@ -12,6 +12,7 @@
 
 use crate::tank::Fluid;
 use std::any::Any;
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub const FILTER: &str = "create:filter";
@@ -266,16 +267,26 @@ impl Probe for str {
     }
 }
 
+/// What items empty into, as the game and its recipes say now.
+pub trait Empties {
+    /// The fluid `item` empties into (`GenericItemEmptying.emptyItem`): its `create:emptying`
+    /// recipe's, else its bucket's.
+    fn fluid(&self, item: &str) -> Option<Fluid>;
+    /// Which recipes it answers from, other ones having another number; None while there are
+    /// none yet, when no filter keeps its answer.
+    fn recipes(&self) -> Option<u64>;
+}
+
 /// What a filter slot's stack is, as the glue reads it from the stack.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spec {
     pub item: String,
-    /// The stack's components as canonical text (empty when it has none:
-    /// `isComponentsPatchEmpty`).
+    /// A filter item with components of its own (`FilterItemStack.of`): its settings are read,
+    /// any other stack is tested as it is.
+    pub typed: bool,
+    /// Such another stack's components as canonical text (empty when it has none).
     pub components: String,
-    /// `create:filter_items` is present (`filter.has(FILTER_ITEMS)`); its stacks (empty slots
-    /// left out).
-    pub has_list: bool,
+    /// The stacks of `create:filter_items` (empty slots left out).
     pub list: Vec<Spec>,
     pub respect_nbt: bool,
     pub blacklist: bool,
@@ -284,9 +295,9 @@ pub struct Spec {
     /// `ATTRIBUTE_FILTER_MATCHED_ATTRIBUTES` (None: absent): each (type, value, inverted).
     pub attributes: Option<Vec<(String, Option<String>, bool)>>,
     pub address: String,
-    /// The fluid the stack empties into (`GenericItemEmptying.emptyItem`: a potion's, with
-    /// its contents), where the glue read one; a bucket's is found from its id.
-    pub fluid: Option<Fluid>,
+    /// The fluid a potion empties into, with its contents
+    /// (`PotionFluidHandler.getFluidFromPotionItem`); any other item's is asked of [`Empties`].
+    pub potion: Option<Fluid>,
 }
 
 impl Spec {
@@ -306,8 +317,7 @@ pub enum Kind {
     Item {
         item: Box<str>,
         components: Box<str>,
-        /// The fluid it empties into (`resolveFluid`).
-        fluid: Option<Fluid>,
+        potion: Option<Fluid>,
     },
     /// `ListFilterItemStack`.
     List {
@@ -330,6 +340,9 @@ pub enum Kind {
 pub struct Filter {
     pub kind: Kind,
     pub source: Option<Rc<dyn Any>>,
+    /// The fluid its item empties into (`filterFluidStack`), found at the first fluid test, and
+    /// the recipes that said so ([`Empties::recipes`]).
+    emptied: Cell<Option<(u64, Option<Fluid>)>>,
 }
 
 impl std::fmt::Debug for Filter {
@@ -361,16 +374,11 @@ impl Filter {
     /// `FilterItemStack.of`: a filter item with components becomes its typed filter; anything
     /// else (a blank filter item included) tests its item.
     pub fn compile(spec: &Spec) -> Filter {
-        let typed = if spec.components.is_empty() {
-            None
-        } else {
-            FilterItem::of(&spec.item)
-        };
-        let kind = match typed {
+        let kind = match FilterItem::of(&spec.item).filter(|_| spec.typed) {
             None => Kind::Item {
                 item: spec.item.as_str().into(),
                 components: spec.components.as_str().into(),
-                fluid: spec.fluid.or_else(|| Fluid::of_bucket(&spec.item)),
+                potion: spec.potion,
             },
             Some(FilterItem::List) => Kind::List {
                 entries: spec
@@ -379,8 +387,8 @@ impl Filter {
                     .filter(|s| !s.item.is_empty() && s.item != "minecraft:air")
                     .map(Filter::compile)
                     .collect(),
-                respect_nbt: spec.has_list && spec.respect_nbt,
-                blacklist: spec.has_list && spec.blacklist,
+                respect_nbt: spec.respect_nbt,
+                blacklist: spec.blacklist,
             },
             Some(FilterItem::Attribute) => Kind::Attributes {
                 mode: spec
@@ -400,7 +408,11 @@ impl Filter {
                 address: spec.address.as_str().into(),
             },
         };
-        Filter { kind, source: None }
+        Filter {
+            kind,
+            source: None,
+            emptied: Cell::new(None),
+        }
     }
 
     /// The same filter keeping the stack it came from.
@@ -504,26 +516,32 @@ impl Filter {
     /// `FilterItemStack.test(level, FluidStack)`: the fluid the filter item empties into (a
     /// bucket's, a potion's with its contents); a list tests its entries; attribute and package
     /// filters pass no fluid.
-    pub fn test_fluid(&self, fluid: Fluid) -> bool {
-        self.test_fluid_nbt(fluid, true)
+    pub fn test_fluid(&self, fluid: Fluid, empties: &dyn Empties) -> bool {
+        self.test_fluid_nbt(fluid, true, empties)
     }
 
     /// The same, comparing the fluids' components (`isSameFluidSameComponents`) only with
     /// `match_nbt` (else any potion passes a potion's filter).
-    fn test_fluid_nbt(&self, fluid: Fluid, match_nbt: bool) -> bool {
+    fn test_fluid_nbt(&self, fluid: Fluid, match_nbt: bool, empties: &dyn Empties) -> bool {
         match &self.kind {
-            Kind::Item { fluid: f, .. } => match f {
-                Some(f) if match_nbt => *f == fluid,
-                Some(f) => f.id() == fluid.id(),
-                None => false,
-            },
+            Kind::Item { item, potion, .. } => {
+                match potion.or_else(|| self.resolve_fluid(item, empties)) {
+                    Some(f) if match_nbt => f == fluid,
+                    Some(f) => f.id() == fluid.id(),
+                    // A bucket the game doesn't know for one, which the fluid names as its own.
+                    None => {
+                        let plain = fluid.without_components();
+                        (!match_nbt || plain == fluid) && plain.bucket() == Some(item)
+                    }
+                }
+            }
             Kind::List {
                 entries,
                 blacklist,
                 respect_nbt,
             } => {
                 for e in entries {
-                    if e.test_fluid_nbt(fluid, *respect_nbt) {
+                    if e.test_fluid_nbt(fluid, *respect_nbt, empties) {
                         return !blacklist;
                     }
                 }
@@ -531,6 +549,19 @@ impl Filter {
             }
             Kind::Attributes { .. } | Kind::Package { .. } => false,
         }
+    }
+
+    /// `resolveFluid`: asked once, and again only when the recipes were read again.
+    fn resolve_fluid(&self, item: &str, empties: &dyn Empties) -> Option<Fluid> {
+        let recipes = empties.recipes();
+        if let Some((from, fluid)) = self.emptied.get()
+            && recipes == Some(from)
+        {
+            return fluid;
+        }
+        let fluid = empties.fluid(item);
+        self.emptied.set(recipes.map(|r| (r, fluid)));
+        fluid
     }
 }
 
@@ -569,18 +600,6 @@ impl<T: Passes + ?Sized> Passes for &T {
     }
     fn fluid(&self, fluid: Fluid) -> bool {
         (**self).fluid(fluid)
-    }
-}
-
-impl Passes for Option<&Filter> {
-    fn filtered(&self) -> bool {
-        self.is_some()
-    }
-    fn item(&self, item: &str) -> bool {
-        self.is_none_or(|f| f.test(item))
-    }
-    fn fluid(&self, fluid: Fluid) -> bool {
-        self.is_none_or(|f| f.test_fluid(fluid))
     }
 }
 
@@ -633,11 +652,74 @@ mod tests {
         }
     }
 
+    /// What the items empty into, the recipes that say so and how often it was asked.
+    #[derive(Default)]
+    struct Game {
+        items: Vec<(&'static str, Fluid)>,
+        recipes: Option<u64>,
+        asked: Cell<u32>,
+    }
+    impl Empties for Game {
+        fn fluid(&self, item: &str) -> Option<Fluid> {
+            self.asked.set(self.asked.get() + 1);
+            self.items.iter().find(|(i, _)| *i == item).map(|f| f.1)
+        }
+        fn recipes(&self) -> Option<u64> {
+            self.recipes
+        }
+    }
+
+    #[test]
+    fn a_filter_asks_for_its_fluid_once_per_set_of_recipes() {
+        let honey = Filter::item("minecraft:honey_bottle");
+        let game = |items, recipes| Game {
+            items,
+            recipes,
+            asked: Cell::new(0),
+        };
+        // Before there are recipes nothing is kept.
+        let none = game(vec![], None);
+        assert!(!honey.test_fluid(Fluid::Honey, &none));
+        assert!(!honey.test_fluid(Fluid::Honey, &none));
+        assert_eq!(none.asked.get(), 2);
+        let some = game(vec![("minecraft:honey_bottle", Fluid::Honey)], Some(1));
+        for _ in 0..3 {
+            assert!(honey.test_fluid(Fluid::Honey, &some));
+            assert!(!honey.test_fluid(Fluid::Water, &some));
+        }
+        assert_eq!(some.asked.get(), 1);
+        // A reload without the recipe.
+        assert!(!honey.test_fluid(Fluid::Honey, &game(vec![], Some(2))));
+    }
+
+    #[test]
+    fn a_fluid_s_own_bucket_matches_it_whatever_was_asked_before() {
+        let can = Filter::item("lane_test:gas_can");
+        let game = Game {
+            recipes: Some(1),
+            ..Game::default()
+        };
+        assert!(!can.test_fluid(Fluid::Water, &game));
+        let gas = Fluid::of_key("lane_test:gas").unwrap();
+        crate::tank::learn(
+            "lane_test:gas",
+            crate::tank::Facts {
+                bucket: Some("lane_test:gas_can".into()),
+                ..Default::default()
+            },
+        );
+        assert!(can.test_fluid(gas, &game));
+        // With components only a list that doesn't respect them passes it.
+        let mixed = Fluid::of_key("lane_test:gas#0a00").unwrap();
+        assert!(!can.test_fluid(mixed, &game));
+        let cans = |nbt| list(&[Spec::item("lane_test:gas_can")], nbt, false);
+        assert!(cans(false).test_fluid(mixed, &game) && !cans(true).test_fluid(mixed, &game));
+    }
+
     fn list(items: &[Spec], respect_nbt: bool, blacklist: bool) -> Filter {
         Filter::compile(&Spec {
             item: FILTER.into(),
-            components: "{filter_items}".into(),
-            has_list: true,
+            typed: true,
             list: items.to_vec(),
             respect_nbt,
             blacklist,
@@ -648,7 +730,7 @@ mod tests {
     fn attributes(mode: Option<&str>, tests: &[(&str, Option<&str>, bool)]) -> Filter {
         Filter::compile(&Spec {
             item: ATTRIBUTE_FILTER.into(),
-            components: "{attributes}".into(),
+            typed: true,
             mode: mode.map(str::to_owned),
             attributes: Some(
                 tests
@@ -708,9 +790,10 @@ mod tests {
         assert!(!package.test_nbt(&s("create:cardboard_package_12x12"), true));
         // Fluids: a bucket's.
         let water = Filter::item("minecraft:water_bucket");
-        assert!(water.test_fluid(Fluid::Water));
-        assert!(!water.test_fluid(Fluid::Lava));
-        assert!(!iron.test_fluid(Fluid::Water));
+        let game = Game::default();
+        assert!(water.test_fluid(Fluid::Water, &game));
+        assert!(!water.test_fluid(Fluid::Lava, &game));
+        assert!(!iron.test_fluid(Fluid::Water, &game));
     }
 
     #[test]
@@ -750,19 +833,16 @@ mod tests {
             false,
         );
         assert!(loose.test("minecraft:iron_ingot"));
-        // Flags without a list (`has(FILTER_ITEMS)` false): an allow list of nothing.
-        let flags_only = Filter::compile(&Spec {
-            item: FILTER.into(),
-            components: "{blacklist}".into(),
-            blacklist: true,
-            ..Spec::default()
-        });
-        assert!(!flags_only.test("minecraft:dirt"));
+        // Every item taken out again (no `FILTER_ITEMS`): a deny list of nothing passes all, an
+        // allow list of nothing none.
+        let emptied = list(&[], false, true);
+        assert!(emptied.test("minecraft:dirt"));
+        assert!(emptied.test_fluid(Fluid::Water, &Game::default()));
+        assert!(!list(&[], false, false).test("minecraft:dirt"));
         // A list in a list is a filter itself.
         let inner = Spec {
             item: FILTER.into(),
-            components: "{filter_items}".into(),
-            has_list: true,
+            typed: true,
             list: vec![Spec::item("minecraft:dirt")],
             ..Spec::default()
         };
@@ -771,8 +851,8 @@ mod tests {
         assert!(!outer.test("minecraft:stone"));
         // Fluids through the list's buckets, a deny list passing the others.
         let buckets = list(&[Spec::item("minecraft:water_bucket")], false, true);
-        assert!(!buckets.test_fluid(Fluid::Water));
-        assert!(buckets.test_fluid(Fluid::Lava));
+        assert!(!buckets.test_fluid(Fluid::Water, &Game::default()));
+        assert!(buckets.test_fluid(Fluid::Lava, &Game::default()));
     }
 
     #[test]
@@ -836,14 +916,14 @@ mod tests {
         assert!(tag.test(&utility));
         assert!(!tag.test(&dirt));
         // Fluids never pass an attribute filter.
-        assert!(!any.test_fluid(Fluid::Water));
+        assert!(!any.test_fluid(Fluid::Water, &Game::default()));
     }
 
     #[test]
     fn package_filters_match_addresses_by_glob() {
         let f = Filter::compile(&Spec {
             item: PACKAGE_FILTER.into(),
-            components: "{address}".into(),
+            typed: true,
             address: "Base*".into(),
             ..Spec::default()
         });
@@ -862,7 +942,7 @@ mod tests {
             address: "Base",
             ..s("minecraft:chest")
         }));
-        assert!(!f.test_fluid(Fluid::Water));
+        assert!(!f.test_fluid(Fluid::Water, &Game::default()));
     }
 
     #[test]

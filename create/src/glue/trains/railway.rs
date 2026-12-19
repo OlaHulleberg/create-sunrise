@@ -1107,10 +1107,13 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                 } => {
                     let filter = (!item.is_empty())
                         .then(|| crate::glue::items::filter_screen::stack_of(&*lv.host, item))
-                        .flatten();
+                        .flatten()
+                        .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
                     stacks
                         .iter()
-                        .filter(|s| filter.as_ref().is_none_or(|f| matches_item(lv, f, s)))
+                        .filter(|s| {
+                            crate::glue::items::filters::passes(&*lv.host, filter.as_ref(), s)
+                        })
                         .map(|s| {
                             if *full {
                                 let max = lv.host.max_stack_size(s.item()).unwrap_or(64);
@@ -1128,7 +1131,13 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                         .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
                     super::cargo::fluids(dim, id, cars)
                         .into_iter()
-                        .filter(|(f, _)| filter.as_ref().is_none_or(|k| k.test_fluid(*f)))
+                        .filter(|(f, _)| {
+                            crate::glue::items::filters::passes_fluid(
+                                &*lv.host,
+                                filter.as_ref(),
+                                *f,
+                            )
+                        })
                         .fold(0i32, |n, (_, amount)| n.wrapping_add(amount as i32))
                 }
                 Condition::RedstoneLink { freq, .. } => {
@@ -1176,18 +1185,6 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
         out.push((id, p));
     }
     out
-}
-
-/// `FilterItemStack.test` for a threshold's item: a filter tests as filters do, any other
-/// item matches itself.
-fn matches_item(
-    lv: &ServerLevel<'_>,
-    filter: &crate::platform::ItemStack,
-    s: &crate::platform::ItemStack,
-) -> bool {
-    let h: &dyn crate::platform::Host = &*lv.host;
-    let f = crate::glue::items::filters::filter_of(h, filter);
-    crate::glue::items::filters::passes(h, Some(&f), s)
 }
 
 /// A track observer's `powered`, None for any other block.

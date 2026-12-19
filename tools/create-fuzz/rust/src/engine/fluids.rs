@@ -53,7 +53,7 @@ impl Run {
         hit: [f64; 3],
         sneaking: bool,
     ) -> bool {
-        use create_engine::{Block, fluids::SmartFilter};
+        use create_engine::{Block, filter::Filter};
         let Some((block, info)) = self.w.table.get(self.at(p)).map(|(b, i)| (b, *i)) else {
             return false;
         };
@@ -68,10 +68,7 @@ impl Run {
             && let (Some(side), Some(facing)) = (info.face, info.facing)
             && create_engine::fluids::smart_pipe_filter_hit(side, facing, hit)
         {
-            let filter = (item != "minecraft:air").then(|| SmartFilter {
-                item: item.into(),
-                fluid: crate::fluid_recipes::contents(item).map(|e| e.fluid),
-            });
+            let filter = (item != "minecraft:air").then(|| Filter::item(item));
             let changed = if let Some(filter) = filter {
                 self.w.dims[0].plumbing.filters.insert(p, filter.clone()) != Some(filter)
             } else {
@@ -350,10 +347,7 @@ mod tests {
         );
         d.plumbing.filters.insert(
             [2, 8, 0],
-            create_engine::fluids::SmartFilter {
-                item: "minecraft:water_bucket".into(),
-                fluid: Some(Fluid::Water),
-            },
+            create_engine::filter::Filter::item("minecraft:water_bucket"),
         );
         d.plumbing
             .creative_saved
@@ -409,8 +403,8 @@ mod tests {
         let d = &r.w.dims[0];
         assert_eq!(d.plumbing.hose_saved[&[1, 8, 0]].0, 2.1259);
         assert_eq!(
-            d.plumbing.filters[&[2, 8, 0]].item,
-            "minecraft:water_bucket"
+            d.plumbing.filters[&[2, 8, 0]],
+            create_engine::filter::Filter::item("minecraft:water_bucket")
         );
         assert_eq!(d.plumbing.creative_saved[&[3, 8, 0]], Some(Fluid::Lava));
         assert_eq!(d.spouts[&[4, 8, 0]].fluid, Some((Fluid::Water, 750)));

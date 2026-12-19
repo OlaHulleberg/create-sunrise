@@ -9,7 +9,7 @@ use crate::platform::serde_json::Value;
 use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeMatch, RecipeRule, ReloadContext};
 use create_engine::processing::{Book, Output, Recipe, Slot, can_be_automated};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Mutex, RwLock};
@@ -198,9 +198,16 @@ struct PublishedRecipes {
 
 thread_local! {
     static RECIPES: RefCell<Option<PublishedRecipes>> = const { RefCell::new(None) };
+    static VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of the recipes in force, each set read having its own; None while there are none.
+pub fn version() -> Option<u64> {
+    ready().then(|| VERSION.get())
 }
 
 fn replace(books: Recipes) {
+    VERSION.set(VERSION.get() + 1);
     RECIPES.with_borrow_mut(|r| {
         *r = Some(PublishedRecipes {
             books,
@@ -398,6 +405,26 @@ pub(super) fn with_basin_books<R>(
 #[cfg(test)]
 pub(crate) fn set_test_recipes(next: Recipes) {
     replace(next);
+}
+
+/// Installs `create:emptying` recipes alone in a test: each item and the fluid it gives.
+#[cfg(test)]
+pub(crate) fn install_emptying(recipes: &[(&str, tank::Fluid)]) {
+    install_empty();
+    RECIPES.with_borrow_mut(|r| {
+        let books = &mut r.as_mut().unwrap().books;
+        books.emptying = recipes
+            .iter()
+            .map(|(item, fluid)| {
+                let e = drain::Emptying {
+                    fluid: *fluid,
+                    amount: 250,
+                    leftover: None,
+                };
+                ((*item).to_owned(), e)
+            })
+            .collect();
+    });
 }
 
 #[cfg(test)]

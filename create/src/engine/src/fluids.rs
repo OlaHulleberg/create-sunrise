@@ -60,12 +60,13 @@ pub enum Cell {
 /// What an axis pipe lets through (`canPullFluidFrom`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
-    /// Anything (a glass pipe, a smart pipe without a filter, an open valve).
+    /// Anything (a glass pipe, an open valve).
     Open,
     /// Nothing (a closed valve: `ENABLED` false).
     Closed,
-    /// Only this fluid (a smart pipe's filter, `FilteringBehaviour.forFluids`).
-    Only(Fluid),
+    /// What the smart pipe's filter passes (`FilteringBehaviour.forFluids`,
+    /// [`runtime::Host::filter_passes`]).
+    Filter,
 }
 
 /// `FluidPipeBlock.canConnectTo` (with `canHaveFlowToward` for what has a pipe behaviour):
@@ -256,22 +257,6 @@ pub fn smart_pipe_filter_hit(face: crate::steam::Face, facing: Dir, local: [f64;
 
 /// `SmartPipeFilterSlot.getScale`: the value box's half a block, times 1.02.
 pub const SMART_PIPE_SLOT_SCALE: f32 = 0.5 * 1.02;
-
-/// A smart pipe's filter (`FilteringBehaviour.forFluids`): the item set in its slot, and the
-/// fluid it holds (`FilterItemStack.fluid`: none for an item that holds none, which passes
-/// nothing).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SmartFilter {
-    pub item: String,
-    pub fluid: Option<Fluid>,
-}
-
-impl SmartFilter {
-    /// What it lets through.
-    pub fn gate(&self) -> Gate {
-        self.fluid.map_or(Gate::Closed, Gate::Only)
-    }
-}
 
 /// `SmartFluidPipeBlock.getStateForPlacement`: with pipes (or anything a pipe joins) along one
 /// axis around it, a smart pipe turns to that axis: on a wall facing back for up and down
