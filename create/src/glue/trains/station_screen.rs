@@ -8,11 +8,12 @@
 use super::super::net;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
-use super::assembly;
+use super::assembly::{self, Failure};
 use super::gui::{
     Reader, click_sound, icon_button, inside, millis, put_f32, put_i32, put_pos, put_str, tooltip,
     tr, wide_button, word_wrap,
 };
+use crate::glue::interaction::block_name;
 use crate::platform::{
     ClientHost, DrawContext, Flow, PlayerRef, ScreenCharTypedPreEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ScreenView, ServerHost,
@@ -58,8 +59,7 @@ pub struct View {
     /// It picked a curve point (`edgePoint.isOnCurve`).
     pub on_curve: bool,
     pub bogeys: i32,
-    /// The last failure: its lang key, arguments and carriage (-1 none).
-    pub failure: Option<(String, Vec<String>, i32)>,
+    pub failure: Option<Failure>,
     pub train: Option<TrainView>,
     /// `DoorControlBehaviour.mode` (`doors::MODES`).
     pub doors: u8,
@@ -76,14 +76,15 @@ impl View {
         put_i32(&mut out, self.bogeys);
         match &self.failure {
             None => out.push(0),
-            Some((key, args, carriage)) => {
+            Some(f) => {
                 out.push(1);
-                put_str(&mut out, key);
-                out.push(args.len() as u8);
-                for a in args {
+                put_str(&mut out, &f.key);
+                out.push(f.args.len() as u8);
+                for a in &f.args {
                     put_str(&mut out, a);
                 }
-                put_i32(&mut out, *carriage);
+                put_str(&mut out, f.block.as_deref().unwrap_or_default());
+                put_i32(&mut out, f.carriage);
             }
         }
         match &self.train {
@@ -122,7 +123,12 @@ impl View {
                 let key = r.str()?;
                 let n = r.u8()?;
                 let args = (0..n).map(|_| r.str()).collect::<Option<Vec<_>>>()?;
-                Some((key, args, r.i32()?))
+                Some(Failure {
+                    key,
+                    args,
+                    block: Some(r.str()?).filter(|b| !b.is_empty()),
+                    carriage: r.i32()?,
+                })
             }
         };
         let train = match r.u8()? {
@@ -772,7 +778,7 @@ fn draw_assembly(
         0xFF0E_2233,
         false,
     );
-    if let Some((key, args, carriage)) = &view.failure {
+    if let Some(failure) = &view.failure {
         let text = tr(host, "create.station.failed", &[]);
         let w = draw.text_width(&text);
         draw.text(
@@ -782,16 +788,18 @@ fn draw_assembly(
             false,
         );
         let mut offset = 0.0;
-        if *carriage != -1 {
+        if failure.carriage != -1 {
             let line = tr(
                 host,
                 "create.station.carriage_number",
-                &[carriage.to_string()],
+                &[failure.carriage.to_string()],
             );
             draw.text(&line, [x + 30.0, y + 67.0], 0xFF7A_7A7A, false);
             offset += 10.0;
         }
-        let message = tr(host, key, args);
+        let mut args = failure.args.clone();
+        args.extend(failure.block.as_deref().map(|b| block_name(host, b)));
+        let message = tr(host, &failure.key, &args);
         let n = word_wrap(
             draw,
             &message,
@@ -1417,7 +1425,7 @@ pub fn debug_command(
                 }
                 format!(
                     "assemble {pos:?}: {ok} {:?}",
-                    assembly::failure(dim, pos).map(|f| f.0)
+                    assembly::failure(dim, pos).map(|f| (f.key, f.args, f.block, f.carriage))
                 )
             }
             "exit" => {
@@ -1504,11 +1512,12 @@ mod tests {
             orthogonal: true,
             on_curve: false,
             bogeys: 0,
-            failure: Some((
-                "create.train_assembly.too_many_bogeys".into(),
-                vec!["21".into()],
-                -1,
-            )),
+            failure: Some(Failure {
+                key: "create.gui.assembly.exception.unmovableBlock".into(),
+                args: vec!["4".into(), "70".into(), "-9".into()],
+                block: Some("minecraft:obsidian".into()),
+                carriage: 2,
+            }),
             doors: 3,
             train: Some(TrainView {
                 id: 7,

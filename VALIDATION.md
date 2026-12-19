@@ -50,6 +50,167 @@ Not played: a roller that uses its chest up, a portable interface, fluids and a 
 runs. By reading, the roller goes through the same function as the deployer, and the others already had the structure saved.
 A gantry world of this version opened with an older one wasn't tried either.
 
+## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-rope`, #1161), in game on Dev `814d486`
+
+`Contraption.movePulley` wasn't ported. A structure that took a lowered pulley left its rope, magnet and the block under them standing; used again
+after landing elsewhere, the pulley made a second rope. Another rope pulley and a train refused a structure with a lowered pulley on it.
+
+- **Search.** A pulley, Create's or an addon's (`register_rope_pulley`), brings the ropes and magnets under it and the block under those, at most
+  `maxRopeLength` + 1 cells as in Java. A block glued beside the rope stays. A block under it that can't move refuses the structure.
+- **What is left breaks.** A pulley a structure takes without its rope breaks it (`PulleyBlock.onRemove`). `pulley_breaks` skipped that on purpose.
+- **Landing.** A moving block drops only onto an unbreakable block, or when it has no collision shape and the one in its way has; brittle ones
+  always dropped before. Ropes turned over (a horizontal bearing) break where they land. Doors, which Java breaks there too, aren't done.
+- **Water.** Structures leave water where a waterlogged block stood, as `removeBlocksFromWorld` does. This holds for every block, not only ropes.
+- **Trains** search as `CarriageContraption` does, with no forced direction. Blocks that only lie under a carriage, unglued, stay; a second bogey
+  that nothing but its place under the carriage holds is refused, as in Create.
+- **What else a block brings along** (`Contraption.moveBlock`), on every carrier: a piston its poles, head and what a sticky one holds, a pole its line
+  (an addon's encased poles too), a bearing or windmill bearing the block in front of it, a gantry shaft its line and the carriages on it, a carriage the block in front of
+  it and the shafts at its pinion, half a double chest the other, a bogey the blocks at its ends. A piston that is moving refuses the structure without a message.
+- **Turned a quarter**, a block with a shaft across its facing keeps that shaft in line with its neighbours (`DirectionalAxisKineticBlock.transform`). Played with a
+  piston and a gantry carriage; a saw's `flipped` isn't turned yet.
+
+Played in survival, in single player and on a dedicated server with a joined client, on main `397eff54` and on the branch, counting blocks and items
+before and after:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing, piston, gantry, cart; rope 0, 1 and 8, with and without a block under it, Create's and an addon's | rope and block stay behind | all of it lands with the pulley |
+| The same on a train driven to another station, and under another rope pulley | refused unless wound up | taken, landed |
+| The pulley wound up and let down again after landing elsewhere | a second rope and magnet; the first stays for good | one rope |
+| Three pulleys on one structure; a block glued beside the rope; a rope in water | ropes stay | ropes ride, the glued block and the water stay |
+| Carrier destroyed on the way; saved and restarted on the way | as above | nothing lost or doubled |
+| Turned over by a horizontal bearing | rope stays behind | rope breaks where it lands, as in Create |
+| A rope landing through a diamond block, dirt and grass; a carried torch landing on a block | not comparable: the rope stays | the rope breaks them and they drop; the torch drops |
+
+In these scenes the ropes were hung by command. All six carriers, both kinds tipped over, the restart and the driven train were played again with pulleys
+that had let their own rope down with a motor: same results, and the pulley's saved rest is the rope's length, or 0 once tipped. No train was
+destroyed on its way. Structures crossed chunk borders. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
+0.2.3 left behind stays where it is, and a pulley that 0.2.3 itself put down elsewhere is still drawn with the rope it lost until it is used. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
+
+The other blocks were played in survival in both modes against main `3f5136d1`: one arm with all of them (pistons in and out, poles, both bearings, gantry
+shafts with a carriage, a double chest with items) on each carrier, every block and item counted.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing turned 90 and 180, one tipped over, cart, train | poles, head, blocks in front, shafts and half the chest stay behind | all of it rides and lands, but for what a steadied bearing holds |
+| Piston, gantry, rope pulley | stuck on what it left; the piston breaks a gantry carriage off | all of it rides and lands |
+| The same, saved and restarted on the way | not played | nothing lost or doubled; the tipped one broke the block its steadied bearing had left in its way, which dropped |
+| Taken again after a quarter turn; the landed pistons driven in and out | not played | works |
+| A piston that is moving | taken, its 4 poles drop | refused until it stops |
+| A running windmill | its sails go back where they stood, the bearing rides | the same |
+| Trains assembled and saved by main, with a piston and poles, a gantry, a windmill, a second bogey | rode with what lay under them | land whole; assembled again the piston's poles and the windmill's block ride, the train with the second bogey is refused |
+
+A windmill bearing with obsidian in front of it, on a cart and on a train, in survival in both modes: both are refused and say so (the assembler's goggles
+text, the station's screen with the carriage's number), naming obsidian and its place. With the obsidian gone both assemble and the message goes.
+
+Left out: Create gives a mechanical bearing on a cart, or on a bearing with the same axis, a contraption of its own that stays upright. The port has none, so what
+such a bearing holds stays where it is, as before. A running windmill's sails don't ride and start again (`disassembleForMovement`).
+
+Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
+pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
+
+## Who walks over a train down a slope isn't dropped between two carriages (branch `fix/walkers-main`), in game on Dev `814d486`
+
+Since #1159 (`d0048486`), who walked or sprinted ahead along a train going down a slope often fell between two carriages where the
+slope levels out, and the next carriage ran them over. Its rules are for who stands at a carriage's end. The client's own player
+on foot now gets the rules from before it while their movement keys move them: the carriages in the train's order, only
+the motion theirs lacks, and no sinking with it. Who stands, mobs, items and vehicles keep #1159's. Create makes no such difference:
+the split is the port's. With the keys held, the engine goes 0.2.3's way tick for tick on 98 logged rides of 0.2.3.
+
+Survival, 20 health, no resistance, a train of four carriages, the same starts on each build, two games at a time. Lost: off the train or dead.
+
+| Rides lost (died) | 0.2.3 | `a946bd43` | Walk fix alone | Main with the walk fix alone |
+|---|---|---|---|---|
+| Down, 84 starts, single player | 4 of 84 (1) | 41 of 84 (30) | 4 of 84 (4) | - |
+| Down, 24 starts, single player | 4 of 24 (1) | 12 of 24 (8) | 0 of 24 | 1 of 24 |
+| Down, the same starts, server | 0 of 24 | 8 of 24 (7) | 3 of 24 (2) | 1 of 24 (1) |
+| Down, one start, single player | 0 of 12 | 9 of 12 (7) | 0 of 12 | 0 of 12 |
+| Down, one start, server | 0 of 12 | 7 of 12 (5) | 0 of 12 | 0 of 12 |
+| Up, 24 starts, single player | 22 of 24 | 20 of 24 | 16 of 24 | - |
+| Up, the same starts, server | 11 of 24 | 11 of 24 | 12 of 24 | - |
+| Down, to a ladder and up it, both modes | 10 of 10 | 1 of 10 | 10 of 10 | - |
+
+This table was ridden before the second fix below. An independent review then rode the final code, both fixes in, on three other sets of starts and two more trains (13 to 5
+blocks a carriage, and one starting at a curve), 144 rides each way on each build, both modes together. Lost (died) down: 0.2.3 55 (5), the release branch 52 (5), main 53 (4);
+up: 44 (4), 31 (3), 36 (4); standing 0 of 96 on each. One ride in 864 was struck by the train. A difference of a few rides would not show in these numbers.
+
+Down, the fix of the walk alone lost as many as 0.2.3 (7 and 8 of 156), but 6 of them died and 2 on 0.2.3. Five of 0.2.3's eight were
+never struck. The drop is 0.2.3's own; what came after it was not: see the next table. **As on 0.2.3:** climbing a ladder on the way down
+fails, and most who walk uphill are lost.
+
+**Who falls between two carriages.** Since #1096 (`f4dee8bd`) the ground ended a player's ride also within the train's reach, so the carriage behind
+struck who fell in front of it. 0.2.3 spared them for as long as it took them along. They are spared again; who was just let off a seat onto the
+ground beside the train still isn't, which is what #1096 was for. Create strikes whoever stands on the ground and isn't on the carriage: sparing them is the port's.
+
+Each build left the same player at the same 24 places in the gap, at the same point of the way down, 12 with a key held and 12 without (put there by a test build):
+
+| 24 drops a mode: struck (died) | 0.2.3 | Walk fix alone | With #1096's line put back | Both fixes | Main with both |
+|---|---|---|---|---|---|
+| Single player | 6 (4) | 12 (8) | 6 (5) | 5 (4) | 6 (5) |
+| Server | 5 (2) | 11 (8) | 4 (2) | 6 (3) | 3 (2) |
+
+By the server's log that rule alone spared the player in 11 of 48 drops on 0.2.3, in none with the walk fix alone and in 14 with both. With both fixes the 24 starts down lost 1 in
+single player and 1 on a server (0 died), on main 0 and 2 (1 died). Sitting, standing up at speed and sitting down at speed: 72 of 72 rides on the
+train and unhurt. A seated player teleported onto the track 12 and 16 blocks ahead is struck in 8 of 8, as on 0.2.3.
+
+Level on the three builds, in both modes: standing at the middle and the ends of carriages (28 rides each, none off), jumping on the slopes and at a block, seats, and standing,
+walking and jumping on an elevator, a gantry, a piston pushing sideways and up, a bearing and a rope pulley. The fix does nothing on these platforms: it takes two structures
+at once, or one that sinks and goes over 0.3 blocks a tick sideways.
+
+The table's other columns were ridden on the release branch's commit, which has the same code; main alone was not ridden again. Checks: `cargo sunrise-mod check`, formatting, clippy, and the tests of the mod (1262), the engine (1910), `create-data` (76) and `create-fuzz` (173).
+Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
+a walk to the rear on its own, more than one player.
+
+## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
+
+The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
+written book of 45 full pages passes that. The game then refuses the block's data, or its whole chunk.
+
+- **Saved**: a name too long for an NBT string (over 65,535 bytes, half of that when not plain ASCII) is saved as the item's own compound; a shorter one stays the
+  string it was, as a belt's data is made every tick its items move and 0.2.3 reads it. Strings of any length are read, so older worlds load.
+- **Sent**: a name of up to 8 KB (1 KB for arms and ejectors) goes out as before. A longer one loses the biggest components no picture shows, then, if that
+  isn't enough, the biggest of the others; a potion keeps its colour. Names on one belt share its message, so no item is left out of it.
+- **Kept**: names, crafter cells and deployers' stacks were read back under a packet's NBT quota (2 MiB as the game counts). A shulker box of 27 such books
+  passes it, and was lost.
+- **Drains** drew a stack by its id, so a dyed, enchanted or named one wasn't drawn. Now it is.
+
+Played on a dedicated server with two joined clients, and in single player. Clicks by hand were in survival, building and flying about in creative; health
+stayed full. A book of 45 full pages (one item over 65,535 bytes), a shulker box of 27 of them and a toolbox of them in each machine; then rejoined, a
+second client, and a restart. "Main" is `3c8984bf`.
+
+| On the server | Main | Now |
+|---|---|---|
+| Item drain | its chunk reaches nobody who joins; after a restart the item is gone | drawn and whole |
+| Chute | its chunk reaches nobody who joins, also after restarts; the item is still there | whole |
+| Crafter holding the shulker box | as the chute | whole |
+| Belt, also under a funnel or tunnel; mechanical arm | drawn as nothing; gone after a restart | whole |
+| Ejector, deployer holding the shulker box | refused; lost | whole |
+| A package holding a book on a drain, belt or arm, or in a chute | as those machines; the chute's is gone too | whole |
+| Depot, also under a spout or fan; packager; a hopper-fed basin and millstone; a saw (it takes no such item) | whole | whole |
+| A drain, belt, arm or chute moved by a piston (chest, depot, crafter and toolbox were fine) | who joins never sees it land | whole |
+
+In single player the owner's own chunk came back after rejoining with a drain, without the item; the chute's didn't. Now nothing is missing in either mode
+and the log is clean.
+
+- **A world from main** with dyed, enchanted, potion, banner, trimmed and named items in eight machines opened with every item in place.
+- **Pictures** of those items, main beside this branch, on depots, belts, drains, arms, chutes, crafters and deployers: equal, but for the drains, which
+  now draw them. A deployer draws a dyed chestplate undyed on both. Inside a tunnel the item can't be seen.
+- **A world from this branch in 0.2.3**: those items stay. A name over 65,535 bytes on a drain, belt, tunnel or arm is lost there, and a chute holding one blocks its
+  chunk again. A 14-page book (a 22 KB name) in nine machines came through whole.
+- **Cost** (measured with strings up to 8 KB, the same form for these short names), server CPU a tick with about 950 named
+  stacks on belts, two runs each in turn: 12.7 and 13.0 ms on main, 12.5 and 12.2 ms now. Ten saves: about 1 s on both.
+  Very large items cost more than in 0.2.3, which lost them: 4 shulker boxes of 27 such books moving on a belt take 58 to 64 ms a tick against 36 to 38, 12
+  take 175 against 101, and 18 single books 11.4 to 12.1 against 8.3 to 9.4. Standing belts cost the same.
+- **A server world from 0.2.3** whose two chutes' chunks reached nobody: opened with this branch both arrive, with the book and the shulker box whole. What an
+  older version already saved without its item (the drains') can't be brought back.
+
+`check.sh` passed. Each place has a test with an item over 64 KB, and each fails without its part of the change (21 parts taken out in turn). Not
+played: main in single player with the shulker box and the toolbox, and Create itself, read only.
+
+The independent review played a train with a long book in seven machines, driven, restarted under way and taken apart at another station (7 of 7 whole),
+deployers moving backwards, forwards and sideways, and pipe, crate and roller filters with long items, all whole. It found that vanilla blocks with such
+items, moved by a piston, kept their chunk from who joined under way (nine shelves with 27 books, none lost), because the block itself was taken for an item.
+
 ## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
 
 The structure of a bearing, windmill, clockwork bearing, rope pulley or elevator that went while it moved waited in

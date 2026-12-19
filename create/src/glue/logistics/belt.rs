@@ -11,6 +11,7 @@ use super::arms::{arms_touched, ejector_accepts};
 use super::depot::depot_is_empty;
 use super::funnel::funnel_at;
 use super::items::{self, face};
+use super::names;
 use super::tunnel::tunnel_state;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -1249,7 +1250,7 @@ pub fn send_belts(lv: &mut ServerLevel<'_>, players: &[PlayerRef], belts: &[[i32
                 segment: b.segment,
                 length: b.chain.len() as u16,
                 ending,
-                items: b.items,
+                items: names::shown_belt(b.items),
             }
         })
         .collect();
@@ -2272,6 +2273,40 @@ mod tests {
                     passengers: Default::default(),
                 },
             );
+        });
+    }
+
+    #[test]
+    fn a_belt_standing_or_moving_sends_long_items_short() {
+        use crate::glue::logistics::names::{
+            SHOWN_MAX,
+            testing::{assert_drawn_the_same, chestplate},
+        };
+        let pos = [0, 64, 0];
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            s.join(1);
+            s.online.push(1);
+            lone_belt(pos);
+            let item = belt::Item::new(chestplate(), 1, 0, false);
+            with_world(|w| {
+                let b = w.dims[0].belts.get_mut(&pos).unwrap();
+                b.items = belt::Inventory::fresh(vec![item]);
+            });
+            let mut carried = crate::platform::Compound::new();
+            super::super::carried::inspect_belt(0, pos, &mut carried);
+            let key = super::super::carried::BELT_SHOWN.into();
+            let Some(crate::platform::Tag::ByteArray(moving)) = carried.get(&key) else {
+                panic!("what clients draw");
+            };
+            let mut lv = s.level();
+            let players = lv.players();
+            send_belts(&mut lv, &players, &[pos]);
+            let standing = &s.sent.iter().find(|m| m.1 == belt::CHANNEL).unwrap().2;
+            for sent in [moving, standing] {
+                let shown = belt::decode(sent);
+                assert_drawn_the_same(&shown[0].items.items[0].item, SHOWN_MAX);
+            }
         });
     }
 

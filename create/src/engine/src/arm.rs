@@ -16,8 +16,9 @@ pub fn item_id(key: &str) -> &str {
     key.split_once('#').map_or(key, |(id, _)| id)
 }
 
-/// The longest stack name sent whole to clients with an arm's or ejector's state; a longer
-/// one (a package with its contents) is sent as its item id.
+/// The longest stack name sent to clients with an arm's or ejector's state. The glue cuts a longer
+/// one (a package with its contents) to what its picture needs; one still longer is sent as its
+/// item id.
 pub const SHOWN_NAME_MAX: usize = 1024;
 
 /// A stack's name as clients are sent it: whole (its components drawn: a potion's colour, an

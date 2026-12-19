@@ -500,6 +500,7 @@ impl Structure<'_> {
             moved: [0.0; 3],
             max_step: 0.0,
             client_player: false,
+            walks: false,
             suppress_bounce: false,
             item: false,
         };
@@ -570,6 +571,8 @@ pub struct Afloat {
     /// The ticks a structure bore them, and those since it last held them up.
     borne: u32,
     off: u32,
+    /// Just let off a seat: no structure has borne them since.
+    let_off: bool,
     /// The ticks a structure has gone on without a move of theirs, the most of late, and how long
     /// ago that was.
     silent: u32,
@@ -604,6 +607,7 @@ impl Afloat {
             lift: 0.0,
             borne: 0,
             off: 0,
+            let_off: false,
             silent: 0,
             longest: 0,
             ago: 0,
@@ -615,14 +619,17 @@ impl Afloat {
     pub fn let_off(at: V) -> Afloat {
         Afloat {
             borne: RIDES,
+            let_off: true,
             ..Afloat::at(at)
         }
     }
 
     /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
-    /// the `ground` or not, which ends their ride: whether they may still need a footing.
+    /// the `ground` or not: whether they may still need a footing. The ground ends their ride, but
+    /// who falls between two carriages rides on within their reach, and is not run over.
     pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
-        self.borne = if ground && !bore {
+        self.let_off &= !bore;
+        self.borne = if ground && !bore && (self.let_off || !held) {
             0
         } else {
             self.borne.saturating_add(u32::from(bore))
@@ -797,6 +804,8 @@ pub struct Body {
     pub max_step: f64,
     /// The client's own player, made shorter to stick less.
     pub client_player: bool,
+    /// The client's own player, on foot, while their keys move them.
+    pub walks: bool,
     /// `isSuppressingBounce` (a player holding sneak).
     pub suppress_bounce: bool,
     pub item: bool,
@@ -1323,7 +1332,7 @@ const STILL: f64 = 1.0e-5;
 /// was the last to touch them a tick ago, and `step` how far it goes in this one. Where a slope levels
 /// out the end of the next carriage comes over the one going down and takes who stands there with it;
 /// met last, their own has the last word. Create meets them in no set order. One going up doesn't
-/// wait: there it lets more of them fall off.
+/// wait: there it lets more of them fall off. Nor is it for who walks: they go on to the next.
 pub fn meets_last(held: bool, step: V) -> bool {
     held && step[1] < -STILL
 }
@@ -1332,8 +1341,10 @@ pub fn meets_last(held: bool, step: V) -> bool {
 /// its place on the structure went since the client's last tick, but for the structure's own motion
 /// in this one if that is small, a player is kept from clipping, and then [`ride`]. One on a sinking
 /// structure falls with it, as in Create, to be at its floor still where the next carriage moves it
-/// first. `stood` loses its height when nothing is under the player any more. None when nothing came
-/// of it; else `body` is where `ride` took it from.
+/// first. One who walks doesn't, and the next carriage moves them only by what it adds to the motion
+/// of theirs: else they go down into the gap between the two. `stood` loses its height when nothing
+/// is under the player any more. None when nothing came of it; else `body` is where `ride` took it
+/// from.
 pub fn carry(
     s: &Structure<'_>,
     body: &mut Body,
@@ -1347,7 +1358,7 @@ pub fn carry(
     let taken = if along { stood.taken } else { [0.0; 3] };
     let ahead = |(at, turn): (V, [f64; 4])| (add(at, taken), turn);
     let (before, left) = (ahead(s.before), ahead(stood.left));
-    let [x, _, z] = step;
+    let [x, _, z] = if body.walks { sub(step, taken) } else { step };
     let was = Structure {
         at: left.0,
         rotation: left.1,
@@ -1356,7 +1367,7 @@ pub fn carry(
     };
     // The collider calls it touched from farther off, and who jumps isn't taken along.
     let steps_away = stood.touching && x.hypot(z) > FARTHEST_STEP && was.carries(body.bounds);
-    let falls_along = steps_away && step[1] < -STILL;
+    let falls_along = steps_away && step[1] < -STILL && !body.walks;
     if falls_along {
         let up = was.fallen_into(body);
         body.shift(sweep(body.bounds, [0.0, up, 0.0]));
@@ -1364,6 +1375,8 @@ pub fn carry(
     let now = (s.at, s.rotation);
     let (s, taken) = if steps_away {
         (&Structure { before: now, ..*s }, [0.0; 3])
+    } else if body.walks {
+        (&Structure { before, ..*s }, [0.0; 3])
     } else {
         (s, taken)
     };
@@ -1569,6 +1582,7 @@ mod tests {
             moved,
             max_step: 0.6,
             client_player: true,
+            walks: false,
             suppress_bounce: false,
             item: false,
         }
@@ -1697,6 +1711,7 @@ mod tests {
             moved: velocity,
             max_step: 0.0,
             client_player: false,
+            walks: false,
             suppress_bounce: false,
             item: false,
         };
@@ -2222,6 +2237,7 @@ mod tests {
             velocity: [0.0; 3],
             max_step: 0.0,
             client_player: false,
+            walks: false,
             item: true,
             ..standing([0.0; 3])
         };
@@ -2426,6 +2442,7 @@ mod tests {
             velocity: [0.0, -0.5, 0.0],
             max_step: 0.0,
             client_player: false,
+            walks: false,
             ..standing([0.0, -0.5, 0.0])
         };
         let mut b = fallen();
@@ -2481,9 +2498,10 @@ mod tests {
             "beside it"
         );
         assert!(
-            landed.stays(true, false, true) && !landed.rides(),
-            "on a platform within its reach"
+            (0..60).all(|_| landed.stays(true, false, true) && landed.rides()),
+            "on the track between two carriages"
         );
+        assert!(!landed.stays(false, false, true) && !landed.rides());
         assert!(
             landed.stays(true, true, false) && !landed.rides(),
             "met again"
@@ -2495,6 +2513,12 @@ mod tests {
         assert!(
             off.stays(true, false, true) && !off.rides(),
             "let off beside it"
+        );
+        let mut fell = Afloat::let_off([0.0; 3]);
+        assert!(fell.stays(true, true, false));
+        assert!(
+            fell.stays(true, false, true) && fell.rides(),
+            "stood on it since"
         );
         let mut hit = Afloat::at([0.0; 3]);
         assert!((0..3).all(|_| hit.stays(true, true, false) && !hit.rides()));
@@ -2538,6 +2562,7 @@ mod tests {
             velocity: [0.0, -0.0784, 0.0],
             moved: [0.0, -0.0784, 0.0],
             client_player: true,
+            walks: false,
             max_step: 0.6,
             suppress_bounce: false,
             item: false,
@@ -3041,28 +3066,33 @@ mod tests {
         assert!((r.velocity[1] + 0.1).abs() < 1.0e-9, "{:?}", r.velocity);
     }
 
-    /// How far along the first of two carriages a player gets who stands at `x` on it, while the train
-    /// goes down a slope and onto the level. `waits` is whether a carriage comes after the other.
-    fn ends_up(x: f64, waits: fn(bool, V) -> bool) -> f64 {
+    /// A slope's foot, after `way` along the track.
+    fn foot(way: f64) -> V {
         let (slope, radius) = (30.0_f64.to_radians(), 10.0);
-        let track = |way: f64| {
-            let left = (slope - way / radius).clamp(0.0, slope);
-            let before = way.min(0.0);
-            let after = (way - radius * slope).max(0.0);
-            [
-                before * slope.cos() + radius * (slope.sin() - left.sin()) + after,
-                -before * slope.sin() - radius * (left.cos() - slope.cos()),
-                0.0,
-            ]
-        };
+        let left = (slope - way / radius).clamp(0.0, slope);
+        let before = way.min(0.0);
+        let after = (way - radius * slope).max(0.0);
+        [
+            before * slope.cos() + radius * (slope.sin() - left.sin()) + after,
+            -before * slope.sin() - radius * (left.cos() - slope.cos()),
+            0.0,
+        ]
+    }
+
+    /// Where on the first of two carriages, which is `long`, a player gets who stands at `x` on it, while
+    /// the train goes down a slope and onto the level. From tick `walks` on they walk ahead, until they
+    /// are well onto the second, and `keys` is whether the rules are told. `waits` is whether a carriage
+    /// comes after the other.
+    fn ends_up(x: f64, long: f64, walks: u32, keys: bool, waits: fn(bool, V) -> bool) -> V {
         let pose = |t: u32, car: usize| {
             let way = f64::from(t) * 0.7 - 30.0 + 9.0 * car as f64;
-            let [at, to] = [way, way + 5.0].map(track);
+            let [at, to] = [way, way + 5.0].map(foot);
             let (sin, cos) = ((to[1] - at[1]).atan2(to[0] - at[0]) / 2.0).sin_cos();
             (at, [0.0, 0.0, sin, cos])
         };
+        let deck = [[-1.5, 0.5, -1.5, long - 1.5, 1.5, 1.5]];
         let carriage = |t: u32, car: usize| Structure {
-            boxes: &[[-1.5, 0.5, -1.5, 7.5, 1.5, 1.5]],
+            boxes: &deck,
             at: pose(t + 1, car).0,
             rotation: pose(t + 1, car).1,
             before: pose(t, car),
@@ -3077,10 +3107,16 @@ mod tests {
         let mut b = Walker::at(start.point_at([x, 1.7, 0.0])).body;
         let (mut touching, mut held) = ([true, false], Some(0));
         for t in 0..80 {
-            b.velocity = [0.0, (b.velocity[1] - 0.08) * 0.98, 0.0];
+            let air = touching == [false; 2];
+            let presses = t >= walks && carriage(t, 0).place_of(b.position)[0] < 10.0;
+            b.walks = keys && presses;
+            let push = if air { 0.02 } else { 0.1 };
+            b.velocity[0] += if presses { 0.98 * push } else { 0.0 };
+            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
             b.moved = b.velocity;
             b.shift(b.moved);
-            let (mut taken, was) = ([0.0; 3], held.take());
+            b.velocity[0] *= if air { 0.91 } else { 0.546 };
+            let (mut taken, was) = ([0.0; 3], held.take().filter(|_| !b.walks));
             let mut order = [0, 1];
             let step = sub(pose(t + 1, 0).0, pose(t, 0).0);
             if waits(was == Some(0), step) {
@@ -3106,20 +3142,65 @@ mod tests {
                 }
             }
         }
-        carriage(79, 0).place_of(b.position)[0]
+        carriage(79, 0).place_of(b.position)
     }
 
     /// Where the slope levels out, the next carriage's end comes over the end of the one they are on.
     #[test]
     fn a_player_at_the_end_ahead_stays_on_a_carriage_that_comes_off_a_slope() {
         for x in [3.0, 6.0, 6.8, 7.0] {
-            let end = ends_up(x, meets_last);
+            let [end, ..] = ends_up(x, 9.0, 80, false, meets_last);
             assert!((end - x).abs() < 0.1, "{x}: {end}");
         }
         // In the order of the train it takes them along.
-        let end = ends_up(6.8, |_, _| false);
+        let [end, ..] = ends_up(6.8, 9.0, 80, false, |_, _| false);
         assert!(end > 7.5, "{end}");
         assert!(!meets_last(true, [0.7, -1.0e-10, 0.0]) && !meets_last(true, [0.7, 0.3, 0.0]));
+    }
+
+    /// A player walks over the gap to the next carriage, wherever the train is as they get to it. By
+    /// the rules for who stands many fall through.
+    #[test]
+    fn a_player_walks_on_to_the_next_carriage_down_a_slope() {
+        let lost = |keys| {
+            let all = (0..12).flat_map(|x| (0..50).map(move |t| (f64::from(x) * 0.5 - 1.0, t)));
+            all.filter(|&(x, t)| ends_up(x, 8.0, t, keys, meets_last)[1] < 1.2)
+                .count()
+        };
+        let [walks, stands] = [true, false].map(lost);
+        assert!(walks < 5 && stands > 50, "{walks} and {stands} of 600");
+    }
+
+    /// Nothing but the keys tells who walks: pressed against the next carriage's deck they have no
+    /// velocity left, and still don't sink with theirs.
+    #[test]
+    fn a_player_who_walks_takes_what_is_missing_and_does_not_sink_with_a_carriage() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        let s = Structure {
+            boxes: &WIDE,
+            at: [0.7, -0.3, 0.0],
+            rotation: level,
+            before: ([0.0; 3], level),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let goes = |walks, taken: V, touching| {
+            let mut b = Walker::at(add([2.0, 0.5, 0.0], taken)).body;
+            (b.walks, b.velocity) = (walks, [0.0, -0.08, 0.0]);
+            let mut on = Stood {
+                left: s.before,
+                touching,
+                height: None,
+                taken,
+            };
+            carry(&s, &mut b, &mut on, &mut |_, d| d).map(|r| r.velocity[1])
+        };
+        assert_eq!(goes(false, [0.0; 3], true), Some(-0.3));
+        assert!(goes(true, [0.0; 3], true).is_none_or(|y| y > -0.1));
+        // After another carriage, which took them all the way down.
+        let met = |walks| goes(walks, [0.5, -0.3, 0.0], false).unwrap();
+        assert!((met(false) + 0.3).abs() < 1.0e-9, "{}", met(false));
+        assert!(met(true).abs() < 1.0e-9, "{}", met(true));
     }
 
     /// Where two carriages of a train meet, both touch who stands there.
@@ -3267,6 +3348,7 @@ mod tests {
             moved: [-0.02, -1.2, 0.0],
             max_step: 0.6,
             client_player: false,
+            walks: false,
             suppress_bounce: false,
             item: false,
         };

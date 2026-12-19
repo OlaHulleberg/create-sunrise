@@ -3,7 +3,7 @@
 //! poles and the structure in front off the world and slides them `speed / 512` blocks a tick,
 //! then puts them back where they stop.
 
-use crate::contraption::{Found, Reach, Refused, search, search_loaded};
+use crate::contraption::{Carrier, Found, Reach, Refused, Steadies, search_loaded};
 use crate::kinetics::{Axis, Dir};
 use std::collections::HashSet;
 
@@ -355,26 +355,6 @@ pub fn whole_offset(offset: f32) -> f32 {
     ((f64::from(offset * 16.0) + 0.5).floor() as i32 / 16) as f32
 }
 
-/// `Contraption.searchMovedStructure` from `start` with a forced direction: blocks stuck to each
-/// other (slime, honey) and the block ahead in `forced` move together; an unmovable block ahead
-/// refuses the move. Offsets from `start`, and states.
-pub fn gather(
-    start: [i32; 3],
-    forced: Dir,
-    exclude: &[[i32; 3]],
-    at: impl Fn([i32; 3]) -> Option<Found>,
-) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    search(
-        [start],
-        start,
-        Some(forced),
-        true,
-        |p| exclude.contains(&p),
-        at,
-    )
-    .map(|(blocks, _)| blocks)
-}
-
 /// `kinetics.maxChassisRange`: how far ahead an extending piston pushes a line of blocks.
 pub const MAX_CHASSIS_RANGE: i32 = 16;
 
@@ -483,16 +463,13 @@ pub fn gather_piston_loaded(
             break;
         }
     }
-    search_loaded(
-        frontier,
-        start,
-        (!retracting).then_some(facing),
-        true,
-        |p| exclude.contains(&p),
-        chunk,
-        at,
-    )
-    .map(|(blocks, _)| blocks)
+    let carrier = Carrier {
+        origin: start,
+        forced: (!retracting).then_some(facing),
+        pushes: true,
+        steadies: Steadies::Nothing,
+    };
+    search_loaded(frontier, carrier, |p| exclude.contains(&p), chunk, at).map(|(blocks, _)| blocks)
 }
 
 /// `MechanicalPistonBlockEntity.getMovementSpeed` on the server: blocks a tick, positive out,
@@ -620,86 +597,6 @@ mod tests {
     }
 
     #[test]
-    fn glued_faces_and_an_extended_sticker_take_their_neighbours() {
-        use crate::glue::{Glue, glued_faces};
-        // Pushed east from x 1: stone at x 1, a stone glued on top of it (y 1), a loose stone
-        // north of it, and an extended sticker at x 2 facing up holding a block at (2, 1, 0).
-        let glue = [Glue::span([1, 0, 0], [1, 1, 0])];
-        let at = |p: [i32; 3]| -> Option<Found> {
-            let stone = Found {
-                state: 1,
-                movable: true,
-                glued: glued_faces(&glue, p),
-                ..Default::default()
-            };
-            match p {
-                [1, 0, 0] | [1, 1, 0] | [1, 0, -1] | [2, 1, 0] => Some(stone),
-                [2, 0, 0] => Some(Found {
-                    state: 2,
-                    sticker: Some(Dir::Up),
-                    ..stone
-                }),
-                _ => None,
-            }
-        };
-        let mut got = gather([1, 0, 0], Dir::East, &[], at).unwrap();
-        got.sort();
-        assert_eq!(
-            got,
-            vec![
-                ([0, 0, 0], 1),
-                ([0, 1, 0], 1),
-                ([1, 0, 0], 2),
-                ([1, 1, 0], 1)
-            ],
-            "the glued and stuck blocks come, the loose one stays"
-        );
-        // A sticker facing bedrock refuses the move.
-        let stuck = |p: [i32; 3]| match p {
-            [1, 0, 0] => Some(Found {
-                movable: true,
-                sticker: Some(Dir::Up),
-                ..Default::default()
-            }),
-            [1, 1, 0] => Some(Found {
-                movable: false,
-                ..Default::default()
-            }),
-            _ => None,
-        };
-        assert_eq!(
-            gather([1, 0, 0], Dir::East, &[], stuck),
-            Err(Refused::Unmovable([1, 1, 0]))
-        );
-    }
-
-    #[test]
-    fn a_push_refuses_an_unmovable_block_ahead_and_leaves_excluded_ones() {
-        // Stone at x 1 and 2, an unmovable block at x 3, pushed east from x 1.
-        let at = |p: [i32; 3]| match p {
-            [1..=2, 0, 0] => Some(Found {
-                state: 1,
-                ..Default::default()
-            }),
-            [3, 0, 0] => Some(Found {
-                movable: false,
-                ..Default::default()
-            }),
-            _ => None,
-        };
-        assert_eq!(
-            gather([1, 0, 0], Dir::East, &[], at),
-            Err(Refused::Unmovable([3, 0, 0]))
-        );
-        // The block at x 2 is not the structure's (the piston's own pole): not taken, and the
-        // push stops there.
-        assert_eq!(
-            gather([1, 0, 0], Dir::East, &[[2, 0, 0]], at),
-            Ok(vec![([0, 0, 0], 1)])
-        );
-    }
-
-    #[test]
     fn it_pushes_what_is_ahead_and_moves_at_its_speed() {
         let stone = |p: [i32; 3]| {
             (p[0] >= 1 && p[0] <= 2 && p[1] == 0 && p[2] == 0).then_some(Found {
@@ -711,7 +608,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let got = gather([1, 0, 0], Dir::East, &[], stone).unwrap();
+        let got = gather_piston([1, 0, 0], Dir::East, false, false, &[], stone).unwrap();
         assert_eq!(got, vec![([0, 0, 0], 1), ([1, 0, 0], 1)]);
         // Facing east: -64 rpm extends 0.125 blocks a tick, 64 retracts (none left at 0); the
         // far end stops it.
@@ -810,43 +707,6 @@ mod tests {
         };
         assert_eq!(
             gather_piston([1, 0, 0], Dir::East, true, true, &[], plain),
-            Ok(vec![([0, 0, 0], 1)])
-        );
-    }
-
-    #[test]
-    fn a_piston_refuses_an_unmovable_block_ahead_that_need_not_move() {
-        // Pushed east from x 1: an unmovable block at x 2 that needn't move (a light block).
-        let at = |p: [i32; 3]| match p {
-            [1, 0, 0] => Some(Found {
-                state: 1,
-                ..Default::default()
-            }),
-            [2, 0, 0] => Some(Found {
-                necessary: false,
-                movable: false,
-                ..Default::default()
-            }),
-            _ => None,
-        };
-        assert_eq!(
-            gather([1, 0, 0], Dir::East, &[], at),
-            Err(Refused::Unmovable([2, 0, 0]))
-        );
-        // One that may move is passed over, wherever it stands.
-        let airlike = |p: [i32; 3]| match p {
-            [1, 0, 0] => Some(Found {
-                state: 1,
-                ..Default::default()
-            }),
-            [2, 0, 0] => Some(Found {
-                necessary: false,
-                ..Default::default()
-            }),
-            _ => None,
-        };
-        assert_eq!(
-            gather([1, 0, 0], Dir::East, &[], airlike),
             Ok(vec![([0, 0, 0], 1)])
         );
     }

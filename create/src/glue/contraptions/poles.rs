@@ -98,6 +98,12 @@ fn sleeve(states: &BlockStates<'_>, state: BlockState) -> Option<(Axis, bool)> {
     Some((facing.axis(), empty))
 }
 
+/// The axis of the encased pole `state` is, whether or not its sleeve holds its pole
+/// (`MechanicalPistonBlock.isExtensionPole`).
+pub(super) fn encased_axis(host: &dyn Host, state: BlockState) -> Option<Axis> {
+    sleeve(&host.block_states(), state).map(|(axis, _)| axis)
+}
+
 /// What Create's `state` is in a piston's line.
 pub(super) fn line_cell(state: u32) -> PoleCell {
     match create_info(state).map(|(b, i)| (b, i.facing)) {
@@ -226,7 +232,14 @@ mod tests {
                     assert_eq!(empty_sleeve_state(&s.level(), pos, Axis::Y), None);
                     assert_eq!(refill_sleeve_state(&s.level(), pos, Axis::X), None);
 
+                    let part = |s: &mut TestServer| {
+                        crate::glue::contraptions::found(&s.level(), pos).and_then(|f| f.part)
+                    };
+                    let pole = create_engine::contraption::Part::Pole(Axis::X);
+                    assert_eq!(part(&mut s), Some(pole));
+
                     s.place(pos, EMPTY);
+                    assert_eq!(part(&mut s), Some(pole));
                     assert!(pole_cell(&s.level(), pos).is_empty_sleeve(Axis::X));
                     assert!(!pole_cell(&s.level(), pos).is_empty_sleeve(Axis::Y));
                     assert_eq!(
