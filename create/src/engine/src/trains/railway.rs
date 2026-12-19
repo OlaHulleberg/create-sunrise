@@ -528,7 +528,7 @@ mod tests {
     use super::*;
     use crate::schedule::{Condition, Entry, TimeUnit};
     use crate::trains::assembly::layout;
-    use crate::trains::carriage::BogeySize;
+    use crate::trains::carriage::Bogey;
     use crate::trains::dimensional::Dimensional;
     use crate::trains::drawn::Drawn;
     use crate::trains::geometry::{length, sub};
@@ -961,14 +961,7 @@ mod tests {
         let mut r = portal_railway();
         let l = layout(&[0, 3], |_| structure(6, &[0, 3], true)).unwrap();
         let west = [-1.0, 0.0, 0.0];
-        let train = Train::assembled(
-            &r.net,
-            0,
-            [30.5, 64.0, 0.5],
-            west,
-            &l,
-            &[BogeySize::Small; 2],
-        );
+        let train = Train::assembled(&r.net, 0, [30.5, 64.0, 0.5], west, &l, &[Bogey::SMALL; 2]);
         let a = push(&mut r, train.unwrap());
         let g = r.net.graph.clone();
         r.trains[a]

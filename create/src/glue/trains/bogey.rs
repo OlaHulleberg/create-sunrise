@@ -18,6 +18,7 @@ pub(super) fn register(r: &mut dyn Registrar) {
         .block_entity_type(TYPE)
         .blocks(&["create:small_bogey", "create:large_bogey"])
         .build();
+    super::bogeys::create_kind(kind);
     super::super::entity_data::attach(r, &kind);
     if let Err(e) = r.block_entity_part(&kind, Bogey) {
         crate::create_log!("[create] the bogey block entity's part was refused: {e:?}");

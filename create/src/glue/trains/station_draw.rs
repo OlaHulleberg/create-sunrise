@@ -455,7 +455,7 @@ pub fn refresh(lv: &mut ServerLevel<'_>) {
         };
         let (length, bogeys) = if assembling.is_some() {
             super::assembly::assembly_track(lv, pos)
-                .map(|(run, b)| (run.len() as i32, b.iter().map(|b| b.0).collect()))
+                .map(|(run, b)| (run.len() as i32, b.iter().map(|b| b.at).collect()))
                 .unwrap_or_default()
         } else {
             (0, Vec::new())

@@ -387,9 +387,10 @@ impl Way {
         best.1
     }
 
-    /// A bogey `s` along: its anchor between its wheels, and its front.
-    fn bogey(&self, s: f64) -> (Vec3, Vec3) {
-        let half = WHEEL_SPACING / if self.behind { -2.0 } else { 2.0 };
+    /// A bogey `s` along whose wheels are `spacing` apart: its anchor between its wheels, and its
+    /// front.
+    fn bogey(&self, s: f64, spacing: f64) -> (Vec3, Vec3) {
+        let half = spacing / if self.behind { -2.0 } else { 2.0 };
         let (lead, trail) = (self.at(s + half), self.at(s - half));
         (mid(lead, trail), unit(sub(lead, trail)))
     }
@@ -412,14 +413,27 @@ pub struct Course {
     speed: f64,
     /// Each bogey's place and what it runs faster than the train.
     bogeys: Vec<Option<(f64, f64)>>,
+    /// Each bogey's wheel spacing ([`WHEEL_SPACING`] past its end).
+    spacings: Vec<f64>,
     /// How far the train has to the end.
     left: f64,
 }
 
 impl Course {
-    /// Of a train with its `bogeys` as its last message has them. None while it stands, or isn't on its
-    /// way. It follows the way only from where the message's own steps end.
+    /// Of a train with its `bogeys` as its last message has them, each Create's own. None while it
+    /// stands, or isn't on its way. It follows the way only from where the message's own steps end.
     pub fn new(way: &Arc<Way>, heading: [i32; 2], bogeys: &[Option<Pose>]) -> Option<Course> {
+        Course::spaced(way, heading, bogeys, &[])
+    }
+
+    /// [`Course::new`] for bogeys whose wheels are `spacings[b]` apart ([`WHEEL_SPACING`] past its
+    /// end).
+    pub fn spaced(
+        way: &Arc<Way>,
+        heading: [i32; 2],
+        bogeys: &[Option<Pose>],
+        spacings: &[f64],
+    ) -> Option<Course> {
         if way.is_none() {
             return None;
         }
@@ -436,14 +450,18 @@ impl Course {
                 Some((at, length(step(p)) - speed))
             })
             .collect();
-        let first = (bogeys.iter().flatten()).map(|b| b.0).reduce(f64::max)?;
+        let spacing = |b: usize| spacings.get(b).copied().unwrap_or(WHEEL_SPACING);
+        let (lead, first) = (bogeys.iter().enumerate())
+            .filter_map(|(b, p)| Some((b, p.as_ref()?.0)))
+            .reduce(|a, b| if b.1 > a.1 { b } else { a })?;
         let end = way.along.last()?;
         Some(Course {
-            left: (end - first - WHEEL_SPACING / 2.0).max(0.0),
+            left: (end - first - spacing(lead) / 2.0).max(0.0),
             way: way.clone(),
             heading,
             speed,
             bogeys,
+            spacings: spacings.to_vec(),
         })
     }
 
@@ -481,7 +499,8 @@ impl Course {
         let own = t * (1.0 - t / (2.0 * EVENED));
         let on = |b: usize| {
             let (at, faster) = (*self.bogeys.get(b)?)?;
-            Some(self.way.bogey(at + (run + faster * own).max(0.0)))
+            let spacing = self.spacings.get(b).copied().unwrap_or(WHEEL_SPACING);
+            Some(self.way.bogey(at + (run + faster * own).max(0.0), spacing))
         };
         let (at, front) = match part {
             Part::Bogey(b) | Part::Carriage(b, false) => on(b)?,
@@ -718,6 +737,34 @@ mod tests {
             .unwrap()
             .moved(Part::Bogey(0), 100.0);
         assert!((moved.unwrap().at[0] - (44.0 - Course::SINCE)).abs() < 1.5);
+    }
+
+    #[test]
+    fn a_course_stops_short_by_its_leading_bogey_s_own_half_spacing() {
+        let way = Arc::new(Way::new(
+            7,
+            false,
+            End::Unknown,
+            vec![[0.0; 3], [50.0, 0.0, 0.0]],
+        ));
+        let mut p = Pose {
+            at: [20.0, 0.0, 0.0],
+            ..Pose::default()
+        };
+        p.steps.iter_mut().for_each(|s| s.by[0] = 1.0);
+        let stock = Course::new(&way, [1, 0], &[Some(p)]).unwrap();
+        let wide = Course::spaced(&way, [1, 0], &[Some(p)], &[5.0]).unwrap();
+        assert!(
+            (stock.left - wide.left - 1.5).abs() < 1.0e-9,
+            "{} {}",
+            stock.left,
+            wide.left
+        );
+        // On the straight its anchor is where a stock bogey's would be, its run ends sooner.
+        let far = |c: &Course| c.moved(Part::Bogey(0), 1000.0).unwrap().at[0];
+        assert!((far(&stock) - far(&wide) - 1.5).abs() < 1.0e-6);
+        let near = |c: &Course| c.moved(Part::Bogey(0), Course::SINCE + 2.0).unwrap().at[0];
+        assert!((near(&stock) - near(&wide)).abs() < 1.0e-6);
     }
 
     #[test]

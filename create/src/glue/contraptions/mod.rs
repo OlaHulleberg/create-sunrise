@@ -1810,7 +1810,8 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     let pulley = ropes::part_of(state.block());
     let part = poles::encased_axis(&*lv.host, state)
         .map(Part::Pole)
-        .or_else(|| movement_checks::part(&name, &props));
+        .or_else(|| movement_checks::part(&name, &props))
+        .or_else(|| crate::glue::trains::bogeys::part(&name, &props));
     Some(Found {
         state: num(captured(&*lv.host, state)),
         sail: is_sail(lv, p, state),
