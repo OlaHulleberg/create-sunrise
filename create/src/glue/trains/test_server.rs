@@ -1976,6 +1976,11 @@ impl BlockStatesBackend for TestServer {
         Some(0.6)
     }
 
+    /// The game knows of none on a mod's block.
+    fn block_state_has_block_entity(&self, _: BlockState) -> Option<bool> {
+        Some(false)
+    }
+
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)
