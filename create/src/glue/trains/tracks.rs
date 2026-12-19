@@ -2538,6 +2538,36 @@ mod tests {
     }
 
     #[test]
+    fn the_off_hand_paves_with_no_block_that_has_a_block_entity() {
+        const CASING: &str = "create:andesite_casing";
+        const SHAFT: &str = "create:shaft";
+        run(
+            "glue::trains::tracks::tests::the_off_hand_paves_with_no_block_that_has_a_block_entity",
+            &[(CASING, 0), (crate::glue::trains::test_server::SHAFT_X, 0)],
+            &[CASING, SHAFT],
+            |s| {
+                s.act(PLAYER, None);
+                for (id, state, paves) in [
+                    (CASING, CASING, true),
+                    (SHAFT, crate::glue::trains::test_server::SHAFT_X, false),
+                ] {
+                    let stack = s.stack(id, 1);
+                    s.block_items.push((s.state(state).block(), stack.item()));
+                    let slots = &mut s.fake.players.get_mut(PLAYER).unwrap().slots;
+                    slots.insert(-106, stack);
+                    let player = s.player(PLAYER).unwrap();
+                    let level = s.level().level;
+                    assert_eq!(
+                        super::paver(&*s, level, player, [0, 64, 0]).is_some(),
+                        paves,
+                        "{id}"
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
     fn a_curve_column_pavers_slab_sits_on_the_block_above() {
         let low = curve_cell([3, -4], 64.25, true).unwrap();
         assert_eq!(

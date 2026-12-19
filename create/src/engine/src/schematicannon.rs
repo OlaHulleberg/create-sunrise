@@ -3873,6 +3873,38 @@ mod tests {
     }
 
     #[test]
+    fn a_creative_crate_lets_a_cannon_go_on_past_another_block() {
+        let mut f = fake_waiting();
+        f.solid = true;
+        let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+        f.blocks.insert([11, 0, 0], 9);
+        run(&mut c, &mut f, 61, 60 + 2 * STOOD);
+        assert_eq!(c.status, Status::Searching);
+        f.crate_beside = true;
+        run(&mut c, &mut f, 61 + 2 * STOOD, 200 + 2 * STOOD);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
+        assert_eq!(f.blocks[&[11, 0, 0]], 9);
+    }
+
+    #[test]
+    fn an_awaited_belt_end_set_by_hand_is_passed_as_a_belt_or_as_its_shaft() {
+        // The near end's belt and shaft, then another block.
+        for (there, passed) in [(1, true), (9, true), (7, false)] {
+            let mut f = fake_belt(2);
+            f.solid = true;
+            f.items.remove("item1");
+            let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+            assert_eq!(missing(&c), Some("item1"));
+            f.blocks.insert([10, 0, 0], there);
+            run(&mut c, &mut f, 61, 50 + STOOD);
+            assert_eq!((c.status, f.fired.len()), (Status::Searching, 0));
+            run(&mut c, &mut f, 51 + STOOD, 300 + STOOD);
+            assert_eq!(c.status == Status::Finished, passed, "{there}");
+            assert_eq!(f.fired.len(), usize::from(passed), "{there}");
+        }
+    }
+
+    #[test]
     fn a_block_set_by_hand_is_passed_when_it_has_stood() {
         for there in [6, 6 + TURNED] {
             let mut f = fake_waiting();

@@ -46,12 +46,13 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
   placed) and kept for that load: the cannon doesn't ask again while it prints or waits for an
   item, whatever the answer was. Reload the schematic to recompute a cost that depends on changing
   world state.
-- No count of blocks with NBT refuses a schematic for a registered block: its NBT counts towards
-  the file's size only (an upload holds 32 MiB unpacked and 131,072 blocks). NBT of one block over
-  128 KiB is left out, so the callback sees `None`.
+- A registered block's NBT doesn't count towards how many blocks with NBT a schematic may have: it
+  counts towards the file's size only (an upload holds 32 MiB unpacked and 131,072 blocks). NBT of
+  one block over 128 KiB is left out, so the callback sees `None`. A block that is also in
+  `create:safe_nbt` is printed with its NBT, so it still counts towards the 16,384 blocks whose NBT
+  a schematic keeps.
 - A price that names an item that doesn't exist leaves the cannon waiting with "Missing Item" and
-  no item shown. Create logs the block and the id once per session. Its log is off by default: set
-  `CREATE_DEBUG_LOG=create.log` and look in `sunrise-mod-data/create/`.
+  no item shown. Create warns once in the game's log, naming the block and the id.
 - Re-registering the same block id replaces the previous callback. Blocks in `create:` or
   `minecraft:` and malformed ids are refused.
 

@@ -1484,13 +1484,16 @@ fn asked_items(cost: &Requirement) -> impl Iterator<Item = &str> {
 /// in vain: once for both, and for so many, as the id may come from a schematic's data.
 fn name_unknown_item(host: &dyn Host, block: &str, id: &str) {
     const MOST: usize = 64;
+    const LONGEST: usize = 128;
     if packages::body::item_key(host, id).is_some() {
         return;
     }
     UNKNOWN.with_borrow_mut(|seen| {
-        if seen.len() < MOST && seen.insert((block.to_owned(), id.to_owned())) {
-            crate::create_log!(
-                "[create] the schematic price of {block} names an item that doesn't exist: {id:?}"
+        let short = |s: &str| s.chars().take(LONGEST).collect::<String>();
+        let (block, id) = (short(block), short(id));
+        if seen.len() < MOST && seen.insert((block.clone(), id.clone())) {
+            log::warn!(
+                "create: the schematic price of `{block}` names an item that doesn't exist: {id:?}"
             );
         }
     });
@@ -5872,6 +5875,16 @@ mod hardening_tests {
                     );
                     name_unknown_item(&*lv.host, BLOCK, BLOCK);
                     assert_eq!(UNKNOWN.with_borrow(HashSet::len), 2, "an item there is");
+                    UNKNOWN.with_borrow_mut(HashSet::clear);
+                    let long = format!("m:{}", "a".repeat(60_000));
+                    name_unknown_item(&*lv.host, BLOCK, &long);
+                    UNKNOWN.with_borrow(|seen| {
+                        assert!(
+                            seen.iter()
+                                .all(|(_, id)| id.len() == 128 && long.starts_with(id))
+                        );
+                        assert_eq!(seen.len(), 1);
+                    });
                     let tool = Requirement::Damage("mymod:tool".into());
                     assert_eq!(asked_items(&tool).collect::<Vec<_>>(), ["mymod:tool"]);
                     (0..999).for_each(|i| name_unknown_item(&*lv.host, BLOCK, &format!("m:{i}")));

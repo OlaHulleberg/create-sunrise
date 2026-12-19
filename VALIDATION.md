@@ -19,11 +19,11 @@ running server was not. Earlier in-game results below are historical, from the b
 - **The worldshaper (#1204)** picked shafts and cogwheels, as the game says Create's blocks have no block entity. The cannon, the worldshaper, the
   track paver and the saving of schematics now ask one function. Create's own blocks in `create:safe_nbt` can be picked, without their data. The
   symmetry wand doesn't ask, and neither does Create's.
-- **Addon blocks with data (#1207).** The data of blocks with a registered price no longer counts towards the 16,384 blocks whose data is kept. It stays as
+- **Addon blocks with data (#1207).** The data of blocks with a registered price no longer counts towards the 16,384 blocks whose data is kept, unless the block is also in `create:safe_nbt`. It stays as
   the file has it, is unpacked one block at a time and is dropped after the load. What limits it is the file: 256 KB packed, 32 MiB unpacked,
   4,194,304 tags and 131,072 blocks. The worst files found (60,000 blocks, 22 MiB, 3.4 million tags) took 0.29 s a load in an optimised build,
   against 0.04 s for a similar one of plain blocks; a player's loads still get at most a tenth of the server's time.
-- **A price naming an item that doesn't exist** is logged once for each block and item, at most 64 (with `CREATE_DEBUG_LOG`).
+- **A price naming an item that doesn't exist** is warned about once for each block and item, at most 64.
 
 Survival, single player and a dedicated server with a joined client, main (`f337888c`) against the branch, the same results on both:
 
@@ -45,10 +45,12 @@ wasn't traced.
 
 As before, and as in Create: a cannon that was played but never had gunpowder, so nothing is printed, is paused and ready after a load.
 
-After these runs two lines that had no effect were removed from the engine, and tests added; that was not played again. With any of 22 parts of the
-change taken out, a test fails.
+After these runs two lines that had no effect were removed from the engine. An independent review played that build, survival, in both modes: other
+blocks at the awaited spot (doors, beds, belts, chests), a stop and a load while one stands, prices in all 12 turns and mirrors, the track paver, the
+worldshaper, and 286 blocks saved by the port and printed with a restart in between, each paid once. After the review the missing item became a plain
+warning, and tests were added; only that line changed, and it wasn't played again.
 
-Not played: Create itself, read only; the worst files above, only measured; saving a schematic with the new block order (a test covers it).
+Not played: Create itself, read only. Play pressed after a load, but before the schematic is read, is forgotten; place and payment stay right.
 The mechanical roller's paving still asks only the game whether a block has a block entity.
 
 ## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`
