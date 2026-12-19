@@ -46,6 +46,110 @@ Not played: Create itself, read only; entities in a print across a load (they st
 Create's do); belts in flight at a restart; a second client watching; the screen open right after a load; an upload to its end (watched to
 about half).
 
+## Addon API: display link targets and sources (branch `feat/api-display-links`), in game on Dev `814d486`
+
+`create::api::display` adds `register_target`, `register_source` and `notify_source_changed`.
+An addon block can be a display link target (`DisplayTarget`: `provideStats` and `acceptText`,
+receiving plain-text lines starting at the link's line) or provide display sources
+(`DisplaySource`: complete plain-text lines from `provideText`, given the target's rows and
+columns). `accept_text` receives one non-exhaustive `TargetText` context (host, level, target
+position, link position, line, text); `TargetQuery` and `SourceQuery` give both the target/source
+position and the link position. Addon target stats are clamped to `1..=256` rows and
+`1..=1024` columns, and the station summary only builds its rows for display boards. Addon
+targets are looked up before Create's own target types, so an aliased block or a block named like
+a sign keeps its addon target. An addon source on a display board uses the `Default` flap layout.
+A block may register several sources with distinct ids, in registration order; registering the
+same block and source id again replaces that source in place. A source's `label` is its title in
+the link screen, and its `id` is kept in saved and carried link data. Links refresh addon sources
+every 100 ticks by default; `notify_source_changed` queues adjacent links to refresh on the next
+tick (`DisplayLinkBlock.notifyGatherers`). An empty source list becomes one empty line, as
+`DisplaySource.transferData` gives a target. Addon sources give complete lines and are not
+labeled (`allowsLabeling` is false); source configuration widgets, flap layouts, signal reset,
+passive refresh overrides, target line-option text, multiblock bounds, reservation and component
+sanitisation remain unexposed and are listed in `docs/addon-display.md`. The engine adds
+`Source::Addon`, `Target::Addon`, `Reading::Addon` and `Link::addon_source`; the glue resolves
+both registries, shows addon source labels in the link screen, carries the source id through the
+screen, `create_debug display_link`, save/load and contraption carrying, and reads and writes
+target stats and lines.
+
+Checks on this worktree off `origin/main` `e4628a56` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1268 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1913 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+Review changes add tests through `accept_flap_text` for an addon source's `Default` board layout
+(full `"Energy Output 0"` in its section), for the station summary building no rows for an addon
+target even with `i32::MAX` stats, for addon stats clamping to `MAX_ROWS`/`MAX_COLUMNS`, and for
+an aliased block and a `*_sign` block with a block entity resolving as addon targets. The
+exchange test checks `TargetQuery.link`, `TargetText.pos`/`link`/`line`/`text` and the stats
+query's link position. `docs/addon-display.md` and `docs/addon-api.md` state the release after
+`6.0.11-0.2.4`, the bounds and the requirement to check or clamp `line`; `VALIDATION.md`'s
+`copy_from` references now name §14.
+
+Single player, world `DisplaySPReview2`, native image `native-814d486-f6ac9d5ad255` built from
+this branch with a temporary `displayprobe` mod (not committed) registering two sources on
+`displayprobe:meter` (`displayprobe:status` labeled `Probe Status`, `displayprobe:counter`
+labeled `Probe Counter`), a `displayprobe:board` target (2 rows by 24 columns), a
+`displayprobe:huge` target returning `i32::MAX` rows and columns, and a right-click handler
+calling `notify_source_changed`:
+
+- **Registration:** the probe log recorded `register target=Ok(()) huge=Ok(()) first=Ok(())
+  second=Ok(()) replaced=Ok(()) invalid=Err(InvalidId { id: "bad" }) reserved=Err(ReservedNamespace
+  { id: "create:speedometer" }) invalid_source=Err(InvalidId { id: "Bad" })`.
+- **Addon source to Create targets:** a link at `[1,100,0]` facing east read the meter at
+  `[0,100,0]` and wrote an oak sign at `[3,100,0]`: the sign and its block entity held
+  `["Probe 4x15", "Status Line", "", ""]`, and the probe logged `source status query pos=[0,
+  100, 0] link=[1, 100, 0] stats=4x15`. A second link at `[-1,100,0]` facing west wrote a nixie
+  tube at `[-3,100,0]`: the tube held `Count 0`, and the probe logged `source counter query
+  value=0 stats=1x2`. A third link at `[0,100,-3]` facing north read a second meter at
+  `[0,100,-2]` and wrote a display board at `[12,100,0]` (driven at 64 rpm by a cogwheel and
+  creative motor): `create_debug display_state` reported `1x1, 4 chars, lines Default["Probe
+  2x4"] | Default["Status Line"]`, and the probe logged `source status query pos=[0, 100, -2]
+  link=[0, 100, -3] stats=2x4`.
+- **Addon target stats clamp:** a link at `[0,100,3]` facing south read a meter at `[0,100,2]`
+  and wrote `displayprobe:huge` at `[10,100,0]`; the probe logged `huge target stats pos=[10,
+  100, 0] link=[0, 100, 3]`, `source status query pos=[0, 100, 2] link=[0, 100, 3]
+  stats=256x1024`, and `board target accept pos=[10, 100, 0] link=[0, 100, 3] line=0
+  text=["Probe 256x1024", "Status Line"]`.
+- **Create source to addon target:** a link at `[6,100,0]` facing east read a speedometer at
+  `[5,100,0]` and wrote the `displayprobe:board` target at `[8,100,0]`; the probe logged `board
+  target stats pos=[8, 100, 0] link=[6, 100, 0] state=displayprobe:board` and `board target
+  accept pos=[8, 100, 0] link=[6, 100, 0] line=0 text=["0 RPM"]`.
+- **Link screen labels and selection:** opening the link at `[1,100,0]` showed `Probe Status`
+  as its title. Scrolling the source row showed `Probe Counter` and the `Type of Information`
+  tooltip; confirming changed the link to `source displayprobe:counter` and the sign to
+  `["Count 1", "Rows 4", "", ""]`, and the probe logged `source counter query value=1
+  stats=4x15`.
+- **Notification:** right-clicking the meter logged `meter use pos=[0, 100, 0] value=1 notify`,
+  then in the same second `source counter query value=1 stats=1x2`, and the nixie tube showed
+  `Count 1` (the previous periodic refresh had run at the earlier 100-tick mark, confirming the
+  click refreshed it promptly).
+- **Source binding and switching:** `create_debug display_link -1 100 0 -3 100 0
+  displayprobe:status` reported `Successfully bound to targeted position: Probe Status`, logged
+  `source status query ... stats=1x2`, and changed the nixie tube to `Probe 1x2`.
+- **Save and reload:** saving, quitting and relaunching the same world without rebuilding kept
+  the link sources `displayprobe:counter` and `displayprobe:status`, the sign at `["Count 1",
+  "Rows 4", "", ""]`, the nixie tube at `Probe 1x2`, and the display board at
+  `Default["Probe 2x4"] | Default["Status Line"]`; after the reload refresh the probe logged the
+  huge target, board target and addon source queries again. No probe errors or panics appeared.
+
+An earlier single-player run (`DisplaySP`) on the same branch before the rebase onto `b32967c4`
+also covered the link screen and save/reload, with the same results. The pre-review run on
+`DisplaySPFinal` (native `native-814d486-135bc51f98fe`) covered the same sign, nixie, addon
+target and screen behavior before the review API changes.
+
+Not tested in game: a dedicated server, contraption carrying of an addon source link (covered by
+the glue and engine tests), powering/unpowering a link, and the unexposed Java hooks listed in
+`docs/addon-display.md`. Only the Rust checks above ran; `./run.sh fuzz check` against a running
+server was not run.
+
+---
+
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
 
 Cause, each logged in game on a dedicated server whose link a proxy holds up:
@@ -1832,7 +1936,7 @@ Not done or limited:
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §14): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -1852,7 +1956,7 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §13 documents the field and says its item's defaults are deliberately not
+fake. `docs/addon-api.md` §14 documents the field and says its item's defaults are deliberately not
 copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
 jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
 Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own

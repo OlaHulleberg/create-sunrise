@@ -9,7 +9,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
-[fan processing types](addon-fan.md), [goggles](addon-goggles.md) and [wrench items](addon-wrench.md).
+[fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
+sources](addon-display.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -904,7 +905,24 @@ See [Addon spouting](addon-spouting.md) for the callback contract: the callback 
 
 ---
 
-## 12. What comes next
+## 12. Display link targets and sources (`create::api::display`)
+
+From the release after `6.0.11-0.2.4`. For an addon block that is a display link target
+(`DisplayTarget`, `DisplayTarget.BY_BLOCK`) or source (`DisplaySource`, `DisplaySource.BY_BLOCK`),
+called from `Hooks::register`. Register targets with
+`register_target(block, DisplayTarget::new(stats, accept_text))` and sources with
+`register_source(block, DisplaySource::new(id, label, provide_text))`; a block may have several
+sources, each identified by its id in the link screen and saved data. `accept_text` receives a
+`TargetText` context; `TargetQuery` and `SourceQuery` carry the link position. Call
+`notify_source_changed(host, level, pos)` when a source block's displayed data changes.
+
+See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
+refresh, persistence and what is not exposed (source configuration widgets, flap layouts, target
+line-option text, multiblock bounds and reservation, and block-entity-type registration).
+
+---
+
+## 13. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -917,7 +935,7 @@ addon needs, one area at a time.
 
 ---
 
-## 13. Mechanical crafting that keeps a source's data (`copy_from`)
+## 14. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's

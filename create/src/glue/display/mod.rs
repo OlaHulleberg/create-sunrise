@@ -466,8 +466,8 @@ fn message_text(tag: &Tag) -> String {
     }
 }
 
-/// `DisplaySource.getAll`: the sources of the block a link is attached to.
-fn sources_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> &'static [Source] {
+/// The built-in sources of the block a link is attached to (`DisplaySource.getAll`).
+fn builtin_sources_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> &'static [Source] {
     match block_at(lv, pos).map(|(b, _)| b) {
         Some(Block::Speedometer) => &[Source::KineticSpeed],
         Some(Block::Stressometer) => &[Source::KineticStress],
@@ -509,6 +509,48 @@ fn sources_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> &'static [Source] {
         None if block_name(lv, pos) == "minecraft:respawn_anchor" => &[Source::DeathCount],
         _ => &[],
     }
+}
+
+/// One source a link at `pos` may choose: a built-in source or a registered addon source.
+#[derive(Clone, Copy)]
+struct AvailableSource {
+    source: Source,
+    addon: Option<crate::api::display::DisplaySource>,
+}
+
+impl AvailableSource {
+    fn matches(self, source: Source, addon_source: Option<&str>) -> bool {
+        self.source == source
+            && match self.addon {
+                Some(a) => source == Source::Addon && addon_source == Some(a.id),
+                None => source != Source::Addon,
+            }
+    }
+
+    fn label(self) -> Option<&'static str> {
+        self.addon.map(|a| a.label)
+    }
+}
+
+/// `DisplaySource.getAll`: the built-in sources of the block followed by sources addons
+/// registered for it, in registration order.
+fn available_sources(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Vec<AvailableSource> {
+    let mut out: Vec<AvailableSource> = builtin_sources_at(lv, pos)
+        .iter()
+        .map(|&source| AvailableSource {
+            source,
+            addon: None,
+        })
+        .collect();
+    out.extend(
+        crate::api::display::sources_of(&block_name(lv, pos))
+            .into_iter()
+            .map(|addon| AvailableSource {
+                source: Source::Addon,
+                addon: Some(addon),
+            }),
+    );
+    out
 }
 
 /// `FactoryPanelSupportBehaviour.getLinkedPanels` of the link at `pos`.
@@ -598,19 +640,48 @@ fn source_of(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> [i32; 3] {
     .unwrap_or_else(|| display::source_pos(pos, facing))
 }
 
-/// `DisplayTarget.get`: by block first (display boards), then by block entity (nixie tubes,
-/// signs, lecterns).
+/// `DisplayLinkBlock.notifyGatherers` for an addon source block at `pos`.
+pub(crate) fn notify_addon_source(
+    host: &mut dyn ServerHost,
+    level: crate::platform::LevelRef,
+    pos: [i32; 3],
+) {
+    let Some(dim_id) = level.dimension().id(&*host).map(str::to_owned) else {
+        return;
+    };
+    let Some(lv) = ServerLevel::new(host, &dim_id) else {
+        return;
+    };
+    for dir in Dir::ALL {
+        let neighbor = super::redstone::offset(pos, dir);
+        if let Some((facing, _)) = link_at(&lv, neighbor)
+            && display::source_pos(neighbor, facing) == pos
+        {
+            notify_link(lv.dim, neighbor);
+        }
+    }
+}
+
+/// `DisplayTarget.get`: an addon target by block first (its ids cannot collide with Create's),
+/// then Create's display board, nixie tube, lectern and sign targets.
 fn target_at(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Target> {
+    let name = block_name(lv, pos);
+    if crate::api::display::target_of(&name).is_some() {
+        return Some(Target::Addon);
+    }
     match block_at(lv, pos).map(|(b, _)| b) {
         Some(Block::DisplayBoard) => return Some(Target::Board),
         Some(b) if display::is_nixie(b) => return Some(Target::Nixie),
         Some(_) => return None,
         None => {}
     }
-    if block_name(lv, pos) == "minecraft:lectern" {
+    if name == "minecraft:lectern" {
         return Some(Target::Lectern);
     }
-    sign_at(lv, pos).map(|(hanging, _, _)| Target::Sign { hanging })
+    if let Some(sign) = sign_at(lv, pos).map(|(hanging, _, _)| Target::Sign { hanging }) {
+        return Some(sign);
+    }
+    None
 }
 
 /// The board controlling the board at `pos` (`getController`).
@@ -630,8 +701,9 @@ fn is_link(table: &create_engine::world::StateTable, lv: &ServerLevel<'_>, p: [i
         .is_some_and(|(b, _)| b == Block::DisplayLink)
 }
 
-/// `DisplayTargetStats` of a target.
-fn stats_of(lv: &ServerLevel<'_>, pos: [i32; 3], target: Target) -> Stats {
+/// `DisplayTargetStats` of a target; an addon target's rows and columns are clamped to
+/// `1..=MAX_ROWS` and `1..=MAX_COLUMNS`.
+fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target) -> Stats {
     let dim = lv.dim;
     match target {
         // SignDisplayTarget.provideStats.
@@ -656,6 +728,33 @@ fn stats_of(lv: &ServerLevel<'_>, pos: [i32; 3], target: Target) -> Stats {
                 rows: 1,
                 columns: 1,
             }),
+        Target::Addon => {
+            let name = block_name(lv, pos);
+            let Some(target) = crate::api::display::target_of(&name) else {
+                return Stats {
+                    rows: 1,
+                    columns: 1,
+                };
+            };
+            let Some(state) = lv.block_state(pos) else {
+                return Stats {
+                    rows: 1,
+                    columns: 1,
+                };
+            };
+            let query = crate::api::display::TargetQuery {
+                host: &*lv.host,
+                level: lv.level,
+                pos,
+                link,
+                state,
+            };
+            let s = (target.stats)(&query);
+            Stats {
+                rows: s.rows.clamp(1, crate::api::display::MAX_ROWS),
+                columns: s.columns.clamp(1, crate::api::display::MAX_COLUMNS),
+            }
+        }
     }
 }
 
@@ -680,6 +779,8 @@ fn read_source(
     pos: [i32; 3],
     source: Source,
     config: &Config,
+    addon_source: Option<&str>,
+    stats: Stats,
 ) -> Reading {
     let dim = lv.dim;
     let (link_facing, _) = link_at(lv, pos).unwrap_or((Dir::Up, false));
@@ -817,6 +918,29 @@ fn read_source(
             .flatten(),
         ),
         Source::EntityName => Reading::Text(super::contraptions::seats::rider_name(lv, at)),
+        Source::Addon => {
+            let name = block_name(lv, at);
+            let lines = addon_source
+                .and_then(|id| crate::api::display::source_for(&name, id))
+                .and_then(|src| {
+                    let state = lv.block_state(at)?;
+                    let stats = crate::api::display::DisplayStats::new(
+                        stats.rows.max(1),
+                        stats.columns.max(1),
+                    );
+                    let query = crate::api::display::SourceQuery {
+                        host: lv.host,
+                        level: lv.level,
+                        pos: at,
+                        link: pos,
+                        state,
+                        stats,
+                    };
+                    Some((src.provide_text)(&query))
+                })
+                .unwrap_or_default();
+            Reading::Addon(lines)
+        }
         // EnchantPowerDisplaySource: each valid bookshelf (`isValidBookShelf`: a power provider
         // with a transmitter between it and the table) gives one (`getEnchantPowerBonus`).
         Source::EnchantPower => {
@@ -1265,11 +1389,14 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let target = target_at(lv, target_pos);
     // The source is gone from the block it reads: forgotten with its settings.
     if let Some(s) = link.source
-        && !sources_at(lv, source_pos).contains(&s)
+        && !available_sources(lv, source_pos)
+            .iter()
+            .any(|a| a.matches(s, link.addon_source.as_deref()))
     {
         with_world(|w| {
             if let Some(l) = w.dims[dim].displays.links.get_mut(&pos) {
                 l.source = None;
+                l.addon_source = None;
                 l.config = Config::default();
                 l.due = None;
                 l.last = None;
@@ -1281,8 +1408,15 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let (Some(source), Some(target)) = (link.source, target) else {
         return;
     };
-    let stats = stats_of(lv, target_pos, target);
-    let reading = read_source(lv, pos, source, &link.config);
+    let stats = stats_of(lv, pos, target_pos, target);
+    let reading = read_source(
+        lv,
+        pos,
+        source,
+        &link.config,
+        link.addon_source.as_deref(),
+        stats,
+    );
     // `StationSummaryDisplaySource.provideFlapDisplayText`: departures shown on a board.
     if let Reading::Summary(a) = &reading
         && !a.is_empty()
@@ -1348,6 +1482,29 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                 write_lectern(lv, pos, target_pos, link.target_line, &text);
             } else {
                 write_sign(lv, pos, target_pos, link.target_line, &text);
+            }
+        }
+        Target::Addon => {
+            let name = block_name(lv, target_pos);
+            if let Some(addon_target) = crate::api::display::target_of(&name) {
+                let mut text: Vec<String> = with_language(&*lv.host, |lang| {
+                    display::provide_text(source, &config, &line, target, lang)
+                })
+                .into_iter()
+                .map(|t| display::plain(&t))
+                .collect();
+                if text.is_empty() {
+                    text.push(String::new());
+                }
+                let mut query = crate::api::display::TargetText {
+                    host: &mut *lv.host,
+                    level: lv.level,
+                    pos: target_pos,
+                    link: pos,
+                    line: link.target_line,
+                    text: &text,
+                };
+                (addon_target.accept_text)(&mut query);
             }
         }
         Target::Board => {
@@ -2323,29 +2480,46 @@ fn open_screen(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) {
     }
     let target_pos = link.target(pos);
     let target = target_at(lv, target_pos);
-    let sources = sources_at(lv, source_of(lv, pos, facing)).to_vec();
+    let available = available_sources(lv, source_of(lv, pos, facing));
     let source = link
         .source
-        .and_then(|s| sources.iter().position(|a| *a == s))
+        .and_then(|s| {
+            available
+                .iter()
+                .position(|a| a.matches(s, link.addon_source.as_deref()))
+        })
         .unwrap_or(0);
-    let rows = target.map_or(0, |t| stats_of(lv, target_pos, t).rows);
-    let labels = sources
+    let rows = target.map_or(0, |t| stats_of(lv, pos, target_pos, t).rows);
+    let labels = available
         .iter()
-        .map(|s| target.is_some_and(|t| s.allows_labeling(t)))
+        .map(|a| a.addon.is_none() && target.is_some_and(|t| a.source.allows_labeling(t)))
         .collect();
-    let mut config = if link.source.is_some_and(|s| sources.get(source) == Some(&s)) {
+    let names = available
+        .iter()
+        .map(|a| a.label().unwrap_or("").to_owned())
+        .collect();
+    let sources = available.iter().map(|a| a.source).collect();
+    let mut config = if link.source.is_some_and(|s| {
+        available
+            .get(source)
+            .is_some_and(|a| a.matches(s, link.addon_source.as_deref()))
+    }) {
         link.config.clone()
     } else {
         Config::default()
     };
     let source_pos = source_of(lv, pos, facing);
     let station = summary::station_name(lv, source_pos);
-    if sources.get(source) == Some(&Source::StationSummary) {
+    if available
+        .get(source)
+        .is_some_and(|a| a.addon.is_none() && a.source == Source::StationSummary)
+    {
         summary::populate(&mut config, station.as_deref());
     }
     let settings = link_screen::Settings {
         pos,
         sources,
+        names,
         source,
         config,
         target: match target {
@@ -2396,12 +2570,14 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
     let Some((facing, _)) = link_at(&lv, pos) else {
         return;
     };
-    let available = sources_at(&lv, source_of(&lv, pos, facing));
-    let source = s
-        .sources
-        .get(s.source)
-        .copied()
-        .filter(|x| available.contains(x));
+    let available = available_sources(&lv, source_of(&lv, pos, facing));
+    let source = (s.sources.len() == available.len()
+        && s.sources
+            .iter()
+            .zip(&available)
+            .all(|(hit, a)| *hit == a.source))
+    .then(|| available.get(s.source).copied())
+    .flatten();
     let dim = lv.dim;
     let now = lv.game_time();
     with_world(|w| {
@@ -2410,9 +2586,13 @@ fn configure_from_client(host: &mut dyn ServerHost, player: PlayerRef, data: &[u
             return;
         };
         l.target_line = s.line.max(0);
+        let same = l
+            .source
+            .is_some_and(|old| source.is_some_and(|a| a.matches(old, l.addon_source.as_deref())));
         match source {
-            Some(src) if l.source != Some(src) => {
-                l.source = Some(src);
+            Some(a) if !same => {
+                l.source = Some(a.source);
+                l.addon_source = a.addon.map(|src| src.id.to_owned());
                 l.config = s.config.clone();
             }
             Some(_) => {
@@ -2514,7 +2694,7 @@ fn bind(lv: &mut ServerLevel<'_>, pos: [i32; 3], target: [i32; 3], words: &[&str
     if d >= 64 * 64 {
         return lang("create.display_link.too_far");
     }
-    let available = sources_at(lv, source_of(lv, pos, facing));
+    let available = available_sources(lv, source_of(lv, pos, facing));
     let mut source = None;
     let mut config = Config::default();
     let mut line = 0;
@@ -2536,34 +2716,55 @@ fn bind(lv: &mut ServerLevel<'_>, pos: [i32; 3], target: [i32; 3], words: &[&str
                     return format!("unknown setting {k}");
                 }
             }
-            None => match Source::from_id(w) {
-                Some(s) => source = Some(s),
-                None => return lang("create.display_link.no_source"),
-            },
+            None => {
+                let found = available
+                    .iter()
+                    .copied()
+                    .find(|a| match a.addon {
+                        Some(src) => src.id == w,
+                        None => a.source != Source::Addon && Source::from_id(w) == Some(a.source),
+                    })
+                    .or_else(|| {
+                        (w == "addon")
+                            .then(|| available.iter().copied().find(|a| a.addon.is_some()))
+                            .flatten()
+                    });
+                match found {
+                    Some(slot) => source = Some(slot),
+                    None => return lang("create.display_link.no_source"),
+                }
+            }
         }
         i += 1;
     }
     // The screen offers the attached block's sources, the first by default.
-    let source = match source {
-        Some(s) if available.contains(&s) => s,
-        Some(_) => return lang("create.display_link.no_source"),
+    let slot = match source {
+        Some(slot) => slot,
         None => match available.first() {
-            Some(&s) => s,
+            Some(&slot) => slot,
             None => return lang("create.display_link.no_source"),
         },
     };
-    if source == Source::StationSummary {
+    if slot.addon.is_none() && slot.source == Source::StationSummary {
         let station = summary::station_name(lv, source_of(lv, pos, facing));
         summary::populate(&mut config, station.as_deref());
     }
+    let name = match slot.addon {
+        Some(src) => src.label.to_owned(),
+        None => with_language(&*lv.host, |lang| lang.get(slot.source.name_key())),
+    };
     let now = lv.game_time();
     with_world(|w| {
         let d = &mut w.dims[dim].displays;
         let l = d.links.entry(pos).or_insert_with(Link::default);
         l.target_offset = [target[0] - pos[0], target[1] - pos[1], target[2] - pos[2]];
         l.target_line = line;
-        if l.source != Some(source) {
-            l.source = Some(source);
+        let same = l
+            .source
+            .is_some_and(|s| slot.matches(s, l.addon_source.as_deref()));
+        if !same {
+            l.source = Some(slot.source);
+            l.addon_source = slot.addon.map(|src| src.id.to_owned());
             l.config = config;
         } else {
             // The same source: the settings merge.
@@ -2591,11 +2792,7 @@ fn bind(lv: &mut ServerLevel<'_>, pos: [i32; 3], target: [i32; 3], words: &[&str
     update(lv, pos);
     send_changed(lv);
     with_language(&*lv.host, |lang| {
-        format!(
-            "{}: {}",
-            lang.get("create.display_link.success"),
-            lang.get(source.name_key())
-        )
+        format!("{}: {}", lang.get("create.display_link.success"), name)
     })
 }
 
@@ -2613,6 +2810,11 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
             .as_ref()
             .and_then(|(_, _, _, line)| line.text.clone())
             .unwrap_or_default();
+        let source = match (l.source, l.addon_source.as_deref()) {
+            (Some(Source::Addon), Some(id)) => id.to_owned(),
+            (Some(s), _) => s.id().to_owned(),
+            _ => "none".to_owned(),
+        };
         return format!(
             "display link at {x} {y} {z}: facing {}, powered {powered}, target {} {} {} line {}, \
              source {}, label {:?}, due {:?}, last {:?}",
@@ -2621,7 +2823,7 @@ fn display_state(lv: &ServerLevel<'_>, pos: [i32; 3]) -> String {
             t[1],
             t[2],
             l.target_line,
-            l.source.map_or("none", Source::id),
+            source,
             l.config.label,
             l.due,
             last
@@ -2701,7 +2903,7 @@ fn save_entities(dim: usize, chunk: [i32; 2], out: &mut crate::glue::entity_data
                 ("Directional".into(), Tag::Int(config.directional)),
                 ("Mode".into(), Tag::Int(config.mode)),
                 ("Cycle".into(), Tag::Int(config.cycle)),
-                ("Source".into(), s(l.source.map_or("", Source::id))),
+                ("Source".into(), s(saved_source(l))),
                 ("Label".into(), s(&config.label)),
                 ("Format".into(), Tag::Int(config.format)),
                 ("Collected".into(), Tag::Int(config.collected)),
@@ -2804,10 +3006,15 @@ fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Com
         match block {
             create_engine::Block::DisplayLink => {
                 let offset = ints("TargetOffset");
+                let (source, addon_source) = match text("Source") {
+                    Some(s) => read_saved_source(&s),
+                    None => (None, None),
+                };
                 let link = link_of(
                     [0, 1, 2].map(|i| offset.get(i).copied().unwrap_or(0)),
                     int("TargetLine"),
-                    text("Source").and_then(|s| Source::from_id(&s)),
+                    source,
+                    addon_source,
                     Config {
                         label: text("Label").unwrap_or_default(),
                         directional: int("Directional"),
@@ -2879,6 +3086,7 @@ fn link_of(
     target_offset: [i32; 3],
     target_line: i32,
     source: Option<Source>,
+    addon_source: Option<String>,
     config: Config,
     panels: Vec<([i32; 3], u8)>,
 ) -> Link {
@@ -2886,11 +3094,39 @@ fn link_of(
         target_offset,
         target_line,
         source,
+        addon_source,
         config,
         due: None,
         last: None,
         panels,
     }
+}
+
+/// How a source is written in saved link data: a built-in source's id, or the selected addon
+/// source's id (`DisplaySource.getId`).
+pub(super) fn saved_source(l: &Link) -> &str {
+    if l.source == Some(Source::Addon) {
+        l.addon_source.as_deref().unwrap_or("")
+    } else {
+        l.source.map_or("", Source::id)
+    }
+}
+
+/// Reads a source id from saved link data: a built-in id or legacy alias, or a registered addon
+/// source id (the latter is kept beside `Source::Addon`).
+pub(super) fn read_saved_source(saved: &str) -> (Option<Source>, Option<String>) {
+    if saved.is_empty() {
+        return (None, None);
+    }
+    if crate::api::display::is_source_id(saved) {
+        return (Some(Source::Addon), Some(saved.to_owned()));
+    }
+    if let Some(source) = Source::from_id(saved)
+        && source != Source::Addon
+    {
+        return (Some(source), None);
+    }
+    (None, None)
 }
 
 fn saved_key(block: create_engine::Block) -> &'static &'static str {
@@ -3015,10 +3251,14 @@ fn displays_from_nbt(dim: usize, data: &Compound) {
         if let Some((nums, texts)) = part("links") {
             for (i, v) in nums.as_chunks::<13>().0.iter().enumerate() {
                 let start = (i64::from(v[11]) << 32) | i64::from(v[12] as u32);
+                let (source, addon_source) = texts
+                    .get(2 * i)
+                    .map_or((None, None), |s| read_saved_source(s));
                 let link = link_of(
                     [v[3], v[4], v[5]],
                     v[6],
-                    texts.get(2 * i).and_then(|s| Source::from_id(s)),
+                    source,
+                    addon_source,
                     Config {
                         label: texts.get(2 * i + 1).cloned().unwrap_or_default(),
                         directional: v[7],
@@ -3225,5 +3465,392 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0], (plain, 3));
         assert_eq!(entries[1], (named, 1));
+    }
+
+    #[test]
+    fn addon_display_source_and_target_exchange_lines() {
+        use super::*;
+        use crate::api::display::{
+            DisplaySource, DisplayStats, DisplayTarget, SourceQuery, TargetQuery, TargetText,
+            notify_source_changed, register_source, register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::Mutex;
+
+        isolated_assembly(
+            "glue::display::tests::addon_display_source_and_target_exchange_lines",
+            || {
+                #[derive(Clone, Debug, PartialEq, Eq)]
+                struct Received {
+                    line: i32,
+                    pos: [i32; 3],
+                    link: [i32; 3],
+                    text: Vec<String>,
+                }
+
+                static RECEIVED: Mutex<Vec<Received>> = Mutex::new(Vec::new());
+                static SEEN_STATS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+                static TARGET_QUERIES: Mutex<Vec<([i32; 3], [i32; 3])>> = Mutex::new(Vec::new());
+
+                fn board_stats(q: &TargetQuery<'_>) -> DisplayStats {
+                    TARGET_QUERIES.lock().unwrap().push((q.pos, q.link));
+                    DisplayStats::new(4, 24)
+                }
+
+                fn accept(q: &mut TargetText<'_>) {
+                    RECEIVED.lock().unwrap().push(Received {
+                        line: q.line,
+                        pos: q.pos,
+                        link: q.link,
+                        text: q.text.to_vec(),
+                    });
+                }
+
+                fn read_meter(q: &SourceQuery<'_>) -> Vec<String> {
+                    SEEN_STATS
+                        .lock()
+                        .unwrap()
+                        .push((q.stats.rows, q.stats.columns));
+                    vec!["420 FE/t".into(), "Online".into()]
+                }
+
+                fn read_status(q: &SourceQuery<'_>) -> Vec<String> {
+                    SEEN_STATS
+                        .lock()
+                        .unwrap()
+                        .push((q.stats.rows, q.stats.columns));
+                    vec!["Running".into()]
+                }
+
+                RECEIVED.lock().unwrap().clear();
+                SEEN_STATS.lock().unwrap().clear();
+                TARGET_QUERIES.lock().unwrap().clear();
+                register_target(
+                    "mymod:station_board",
+                    DisplayTarget::new(board_stats, accept),
+                )
+                .unwrap();
+                register_source(
+                    "mymod:energy_meter",
+                    DisplaySource::new("mymod:energy_out", "Energy", read_meter),
+                )
+                .unwrap();
+                register_source(
+                    "mymod:energy_meter",
+                    DisplaySource::new("mymod:status", "Status", read_status),
+                )
+                .unwrap();
+                // An addon id that looks like a legacy built-in suffix is still an addon id.
+                register_source(
+                    "mymod:alias_meter",
+                    DisplaySource::new("mymod:test_seat_source_entity_name", "Alias", read_status),
+                )
+                .unwrap();
+
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[
+                        ("mymod:energy_meter", 0),
+                        ("mymod:station_board", 0),
+                        ("create:display_link[facing=east,powered=false]", 0),
+                    ],
+                    |r| {
+                        r.block_key("create:display_link");
+                        r.block_key("mymod:energy_meter");
+                        r.block_key("mymod:station_board");
+                    },
+                );
+                let src_pos = [0, 64, 0];
+                let link_pos = [1, 64, 0];
+                let dst_pos = [3, 64, 0];
+                s.place(src_pos, "mymod:energy_meter");
+                s.place(link_pos, "create:display_link[facing=east,powered=false]");
+                s.place(dst_pos, "mymod:station_board");
+                with_test_world(world, || {
+                    assert_eq!(link_at(&s.level(), link_pos), Some((Dir::East, false)));
+                    let available = available_sources(&s.level(), src_pos);
+                    assert_eq!(
+                        available
+                            .iter()
+                            .map(|a| a.addon.map(|src| (src.id, src.label)))
+                            .collect::<Vec<_>>(),
+                        [
+                            Some(("mymod:energy_out", "Energy")),
+                            Some(("mymod:status", "Status"))
+                        ]
+                    );
+                    assert_eq!(target_at(&s.level(), dst_pos), Some(Target::Addon));
+                    assert_eq!(
+                        stats_of(&s.level(), link_pos, dst_pos, Target::Addon),
+                        Stats {
+                            rows: 4,
+                            columns: 24,
+                        }
+                    );
+                    with_world(|w| {
+                        let link = create_engine::display::Link {
+                            target_offset: [2, 0, 0],
+                            target_line: 1,
+                            source: Some(Source::Addon),
+                            addon_source: Some("mymod:energy_out".into()),
+                            config: Config {
+                                label: "Ignored".into(),
+                                ..Config::default()
+                            },
+                            ..Default::default()
+                        };
+                        w.dims[0].displays.links.insert(link_pos, link);
+                    });
+                    update(&mut s.level(), link_pos);
+                    assert_eq!(
+                        RECEIVED.lock().unwrap().clone(),
+                        vec![Received {
+                            line: 1,
+                            pos: dst_pos,
+                            link: link_pos,
+                            text: vec!["420 FE/t".into(), "Online".into()],
+                        }]
+                    );
+                    assert_eq!(*SEEN_STATS.lock().unwrap(), vec![(4, 24)]);
+                    assert!(!TARGET_QUERIES.lock().unwrap().is_empty());
+                    assert!(
+                        TARGET_QUERIES
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .all(|&(pos, link)| pos == dst_pos && link == link_pos)
+                    );
+
+                    // Notifying the source clears the cached reading and queues the link.
+                    RECEIVED.lock().unwrap().clear();
+                    SEEN_STATS.lock().unwrap().clear();
+                    let level = s.level().level;
+                    notify_source_changed(&mut s, level, src_pos);
+                    let (last, queued) = with_world(|w| {
+                        let d = &w.dims[0].displays;
+                        let l = d.links.get(&link_pos).unwrap();
+                        (l.last.is_none(), d.pulses.contains(&link_pos))
+                    })
+                    .unwrap();
+                    assert!(last);
+                    assert!(queued);
+                    update(&mut s.level(), link_pos);
+                    assert_eq!(
+                        RECEIVED.lock().unwrap().clone(),
+                        vec![Received {
+                            line: 1,
+                            pos: dst_pos,
+                            link: link_pos,
+                            text: vec!["420 FE/t".into(), "Online".into()],
+                        }]
+                    );
+                    assert_eq!(*SEEN_STATS.lock().unwrap(), vec![(4, 24)]);
+
+                    assert_eq!(
+                        read_saved_source("mymod:test_seat_source_entity_name"),
+                        (
+                            Some(Source::Addon),
+                            Some("mymod:test_seat_source_entity_name".into())
+                        )
+                    );
+                    assert_eq!(
+                        read_saved_source("speedometer_source_kinetic_speed"),
+                        (Some(Source::KineticSpeed), None)
+                    );
+
+                    // The link command selects the second source on the same block.
+                    RECEIVED.lock().unwrap().clear();
+                    SEEN_STATS.lock().unwrap().clear();
+                    let bound = bind(
+                        &mut s.level(),
+                        link_pos,
+                        dst_pos,
+                        &["mymod:status", "Line=0"],
+                    );
+                    assert!(bound.contains("Status"), "{bound}");
+                    assert_eq!(
+                        RECEIVED.lock().unwrap().clone(),
+                        vec![Received {
+                            line: 0,
+                            pos: dst_pos,
+                            link: link_pos,
+                            text: vec!["Running".into()],
+                        }]
+                    );
+                    assert_eq!(*SEEN_STATS.lock().unwrap(), vec![(4, 24)]);
+                    let link = with_world(|w| w.dims[0].displays.links.get(&link_pos).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(link.source, Some(Source::Addon));
+                    assert_eq!(link.addon_source.as_deref(), Some("mymod:status"));
+                    assert_eq!(link.target_line, 0);
+                    assert_eq!(link.config, Config::default());
+                    let state = display_state(&s.level(), link_pos);
+                    assert!(state.contains("source mymod:status"), "{state}");
+                    let saved = saved_source(&link);
+                    assert_eq!(saved, "mymod:status");
+                    assert_eq!(
+                        read_saved_source(saved),
+                        (Some(Source::Addon), Some("mymod:status".into()))
+                    );
+
+                    // Saving and loading the link keeps the addon source id.
+                    let mut out = crate::glue::entity_data::Entities::new();
+                    save_entities(0, [0, 0], &mut out);
+                    let tag = out.get(&link_pos).cloned().unwrap();
+                    with_world(|w| {
+                        w.dims[0].displays.links.remove(&link_pos);
+                    });
+                    load_entity(0, link_pos, create_engine::Block::DisplayLink, &tag);
+                    let link = with_world(|w| w.dims[0].displays.links.get(&link_pos).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(link.source, Some(Source::Addon));
+                    assert_eq!(link.addon_source.as_deref(), Some("mymod:status"));
+                    assert_eq!(link.target_offset, [2, 0, 0]);
+
+                    // A carried link keeps the addon source id too.
+                    let mut carried = crate::platform::Compound::new();
+                    carried::carry_out(
+                        &s.level(),
+                        link_pos,
+                        create_engine::Block::DisplayLink,
+                        &mut carried,
+                    );
+                    with_world(|w| {
+                        w.dims[0].displays.links.remove(&link_pos);
+                    });
+                    carried::carry_in(
+                        &s.level(),
+                        link_pos,
+                        create_engine::Block::DisplayLink,
+                        &carried,
+                        create_engine::contraption::Transform::NONE,
+                    );
+                    let link = with_world(|w| w.dims[0].displays.links.get(&link_pos).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(link.source, Some(Source::Addon));
+                    assert_eq!(link.addon_source.as_deref(), Some("mymod:status"));
+                    assert_eq!(link.target_offset, [2, 0, 0]);
+
+                    // A no-longer-registered source id is dropped with its settings.
+                    with_world(|w| {
+                        let l = w.dims[0].displays.links.get_mut(&link_pos).unwrap();
+                        l.addon_source = Some("mymod:missing".into());
+                    });
+                    update(&mut s.level(), link_pos);
+                    let link = with_world(|w| w.dims[0].displays.links.get(&link_pos).cloned())
+                        .flatten()
+                        .unwrap();
+                    assert_eq!(link.source, None, "a missing addon source is forgotten");
+                    assert_eq!(link.addon_source, None);
+                    assert_eq!(link.config, Config::default());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_target_stats_are_bounded() {
+        use super::*;
+        use crate::api::display::{
+            DisplayStats, DisplayTarget, TargetQuery, TargetText, register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::display::tests::addon_target_stats_are_bounded",
+            || {
+                fn huge(_: &TargetQuery<'_>) -> DisplayStats {
+                    DisplayStats::new(i32::MAX, i32::MAX)
+                }
+                fn smallest(_: &TargetQuery<'_>) -> DisplayStats {
+                    DisplayStats::new(-4, 0)
+                }
+                fn accept(_: &mut TargetText<'_>) {}
+
+                register_target("mymod:huge_board", DisplayTarget::new(huge, accept)).unwrap();
+                register_target("mymod:small_board", DisplayTarget::new(smallest, accept)).unwrap();
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[("mymod:huge_board", 0), ("mymod:small_board", 0)],
+                    |r| {
+                        r.block_key("mymod:huge_board");
+                        r.block_key("mymod:small_board");
+                    },
+                );
+                let link_pos = [0, 64, 0];
+                let huge_pos = [2, 64, 0];
+                let small_pos = [4, 64, 0];
+                s.place(huge_pos, "mymod:huge_board");
+                s.place(small_pos, "mymod:small_board");
+                with_test_world(world, || {
+                    assert_eq!(target_at(&s.level(), huge_pos), Some(Target::Addon));
+                    assert_eq!(
+                        stats_of(&s.level(), link_pos, huge_pos, Target::Addon),
+                        Stats {
+                            rows: crate::api::display::MAX_ROWS,
+                            columns: crate::api::display::MAX_COLUMNS,
+                        }
+                    );
+                    assert_eq!(
+                        stats_of(&s.level(), link_pos, small_pos, Target::Addon),
+                        Stats {
+                            rows: 1,
+                            columns: 1,
+                        }
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn addon_targets_precede_aliases_and_sign_like_blocks() {
+        use super::*;
+        use crate::api::display::{
+            DisplayStats, DisplayTarget, TargetQuery, TargetText, register_target,
+        };
+        use crate::glue::states::add_alias;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::display::tests::addon_targets_precede_aliases_and_sign_like_blocks",
+            || {
+                fn stats(_: &TargetQuery<'_>) -> DisplayStats {
+                    DisplayStats::new(2, 12)
+                }
+                fn accept(_: &mut TargetText<'_>) {}
+
+                register_target("mymod:aliased_board", DisplayTarget::new(stats, accept)).unwrap();
+                register_target("mymod:chart_sign", DisplayTarget::new(stats, accept)).unwrap();
+                const ALIAS: &str =
+                    "mymod:aliased_board[down=false,facing=north,up=false,waterlogged=false]";
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(ALIAS, 0), ("mymod:chart_sign", 0)],
+                    |r| {
+                        add_alias(r, "mymod:aliased_board", create_engine::Block::DisplayBoard)
+                            .unwrap();
+                        r.block_key("mymod:chart_sign");
+                    },
+                );
+                let alias_pos = [0, 64, 0];
+                let sign_pos = [2, 64, 0];
+                s.place(alias_pos, ALIAS);
+                s.place(sign_pos, "mymod:chart_sign");
+                s.stand_entity(sign_pos);
+                s.entity_data
+                    .insert(sign_pos, crate::platform::Compound::new());
+                with_test_world(world, || {
+                    assert_eq!(target_at(&s.level(), alias_pos), Some(Target::Addon));
+                    assert_eq!(target_at(&s.level(), sign_pos), Some(Target::Addon));
+                });
+            },
+        );
     }
 }

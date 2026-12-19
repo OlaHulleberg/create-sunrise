@@ -25,6 +25,8 @@ pub(super) struct Settings {
     pub pos: [i32; 3],
     /// The sources of the block the link is attached to, and the one chosen.
     pub sources: Vec<Source>,
+    /// Display names of addon sources (empty for Create's own sources, which translate by key).
+    pub names: Vec<String>,
     pub source: usize,
     pub config: Config,
     /// The target: none (0), one line (1, a nixie tube's) or lines (2); its rows; the line.
@@ -45,7 +47,11 @@ fn put_i32(out: &mut Vec<u8>, v: i32) {
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
-    let b = &s.as_bytes()[..s.len().min(255)];
+    let mut end = s.len().min(255);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let b = &s.as_bytes()[..end];
     out.push(b.len() as u8);
     out.extend_from_slice(b);
 }
@@ -78,8 +84,16 @@ impl Settings {
             put_i32(&mut out, v);
         }
         out.push(self.sources.len() as u8);
-        for (s, label) in self.sources.iter().zip(&self.labels) {
-            out.push(Source::ALL.iter().position(|a| a == s).unwrap_or(0) as u8);
+        for (i, (s, label)) in self.sources.iter().zip(&self.labels).enumerate() {
+            if *s == Source::Addon {
+                out.push(255);
+                put_str(
+                    &mut out,
+                    self.names.get(i).map(String::as_str).unwrap_or(""),
+                );
+            } else {
+                out.push(Source::ALL.iter().position(|a| a == s).unwrap_or(0) as u8);
+            }
             out.push(u8::from(*label));
         }
         out.push(self.source as u8);
@@ -110,9 +124,17 @@ impl Settings {
         let pos = [r.i32()?, r.i32()?, r.i32()?];
         let n = usize::from(r.u8()?);
         let mut sources = Vec::with_capacity(n);
+        let mut names = Vec::with_capacity(n);
         let mut labels = Vec::with_capacity(n);
         for _ in 0..n {
-            sources.push(*Source::ALL.get(usize::from(r.u8()?))?);
+            let tag = r.u8()?;
+            if tag == 255 {
+                sources.push(Source::Addon);
+                names.push(r.str()?);
+            } else {
+                sources.push(*Source::ALL.get(usize::from(tag))?);
+                names.push(String::new());
+            }
             labels.push(r.u8()? != 0);
         }
         let source = usize::from(r.u8()?);
@@ -141,6 +163,7 @@ impl Settings {
         Some(Settings {
             pos,
             sources,
+            names,
             source,
             config,
             target,
@@ -412,6 +435,14 @@ pub(super) fn screen_render_post(host: &dyn ClientHost, event: &mut ScreenRender
     draw(host, event.draw, &open.0, open.1, event.screen.mouse);
 }
 
+fn source_name(host: &dyn ClientHost, s: &Settings, index: usize) -> String {
+    match s.sources.get(index) {
+        Some(Source::Addon) => s.names.get(index).cloned().unwrap_or_default(),
+        Some(source) => tr(host, source.name_key()),
+        None => String::new(),
+    }
+}
+
 /// `DisplayLinkScreen.renderWindow` and its widgets.
 fn draw(
     host: &dyn ClientHost,
@@ -445,7 +476,7 @@ fn draw(
         ),
         Some(source) => {
             draw.text(
-                &tr(host, source.name_key()),
+                &source_name(host, s, s.source),
                 [x + 65.0, y + 30.0],
                 0xFFFF_FFFF,
                 true,
@@ -848,6 +879,7 @@ mod tests {
         let s = Settings {
             pos: [1, -2, 3],
             sources: vec![Source::TimeOfDay, Source::StopWatch],
+            names: vec![String::new(), String::new()],
             source: 1,
             config: Config {
                 label: "Clock".into(),
@@ -863,5 +895,21 @@ mod tests {
             station: "Main".into(),
         };
         assert_eq!(Settings::decode(&s.encode()), Some(s));
+    }
+
+    #[test]
+    fn an_addon_source_name_crosses_the_wire() {
+        let s = Settings {
+            sources: vec![Source::Addon, Source::Addon],
+            names: vec!["Trades Completed".into(), "Trade Product Sum".into()],
+            source: 1,
+            target: 2,
+            labels: vec![false, false],
+            ..Default::default()
+        };
+        let decoded = Settings::decode(&s.encode()).unwrap();
+        assert_eq!(decoded.sources, [Source::Addon, Source::Addon]);
+        assert_eq!(decoded.names, ["Trades Completed", "Trade Product Sum"]);
+        assert_eq!(decoded.source, 1);
     }
 }
