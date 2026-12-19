@@ -510,8 +510,9 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let controls = states::key(Block::Controls);
     let laid = layout(&locations, |i| {
         let b = bogeys[i].1;
-        let Ok(blocks) =
-            create_engine::piston::gather(b, Dir::Down, &run, |p| found_carrying(lv, p))
+        let on_track = |p| run.contains(&p);
+        let Ok((blocks, _)) =
+            create_engine::contraption::gather_from(b, b, on_track, |p| found_carrying(lv, p))
         else {
             refused = true;
             return Structure::default();

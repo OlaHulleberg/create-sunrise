@@ -272,7 +272,7 @@ pub fn state_parts(host: &dyn Host, state: BlockState) -> Option<(String, Vec<(S
 }
 
 /// `Contraption.removeBlocksFromWorld` for carriage or cart cells at world positions: brittle
-/// blocks first, each cleared to `air` with `KNOWN_SHAPE | SUPPRESS_DROPS | MOVE_BY_PISTON` so
+/// blocks first, each cleared to `air` or its water with `KNOWN_SHAPE | SUPPRESS_DROPS | MOVE_BY_PISTON` so
 /// paired blocks (doors, beds) do not cascade-remove their partner before it is cleared; a
 /// tank over a cleared cell reads its boiler's heat again (`markAndNotifyBlock`'s shape update).
 /// The cells in `standing` are left alone and count as refused. Returns the positions whose
@@ -306,7 +306,8 @@ pub(super) fn remove_car_cells(
         &brittle,
         standing,
         |p| {
-            let cleared = lv.set_state(p, air, flags);
+            let left = crate::glue::contraptions::emptied(lv, p, air);
+            let cleared = lv.set_state(p, left, flags);
             if cleared {
                 super::persist::mark_pos_unsaved(dim, p);
             }

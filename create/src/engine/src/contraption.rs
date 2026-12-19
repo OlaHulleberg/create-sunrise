@@ -4,6 +4,7 @@
 
 use crate::kinetics::Dir;
 use crate::pos::{checked_add, dist_sq, saturating_add as add, saturating_sub};
+use crate::pulley::{MAX_ROPE_LENGTH, RopePart};
 use std::collections::{HashSet, VecDeque};
 
 /// A block as the search reads it: its id, whether it counts as a sail, a `SailBlock`'s `facing`,
@@ -40,6 +41,9 @@ pub struct Found {
     pub unsupportive: u8,
     /// A belt segment (`BeltBlock`): the whole belt moves with it (`moveBelt`).
     pub belt: Option<crate::belt::Segment>,
+    /// What of a rope pulley it is, Create's or another mod's: a pulley takes the rope under it
+    /// (`movePulley`).
+    pub pulley: Option<RopePart>,
 }
 
 /// The block a structure takes `block` as (`Contraption.capture`): a powered shaft leaves its
@@ -68,6 +72,7 @@ impl Default for Found {
             attached: 0,
             unsupportive: 0,
             belt: None,
+            pulley: None,
         }
     }
 }
@@ -83,6 +88,34 @@ pub(crate) fn belt_neighbours(pos: [i32; 3], f: &Found) -> impl Iterator<Item = 
     [true, false]
         .into_iter()
         .filter_map(move |forward| f.belt.as_ref()?.next(pos, forward))
+}
+
+/// `Contraption.movePulley`: the ropes and magnets hanging under the pulley at `pos`, whichever
+/// pulley's they are, and the block under them. They join as they are: whether they may move isn't
+/// asked, and nothing that holds on to them comes along. The walk looks at one cell more than
+/// `maxRopeLength` and finds no block under a rope that goes on past that, or out of the loaded
+/// world.
+fn hanging(
+    pos: [i32; 3],
+    chunk: impl Fn([i32; 3]) -> Reach,
+    at: impl Fn([i32; 3]) -> Option<Found>,
+) -> (impl Iterator<Item = ([i32; 3], u32)>, Option<[i32; 3]>) {
+    let mut rope = Vec::new();
+    let mut under = None;
+    for i in 1..=MAX_ROPE_LENGTH + 1 {
+        let p = add(pos, [0, -i, 0]);
+        if !matches!(chunk(p), Reach::Loaded) {
+            break;
+        }
+        match at(p) {
+            Some(f) if f.pulley.is_some_and(RopePart::is_rope) => rope.push((p, f.state)),
+            _ => {
+                under = Some(p);
+                break;
+            }
+        }
+    }
+    (rope.into_iter(), under)
 }
 
 /// `faceHasGlue`: glue on this face of the block takes its neighbour.
@@ -531,6 +564,7 @@ pub(crate) fn search_loaded(
 ) -> Result<Gathered, Refused> {
     let mut frontier: VecDeque<[i32; 3]> = starts.into_iter().collect();
     let mut visited: HashSet<[i32; 3]> = HashSet::new();
+    let mut ropes: HashSet<[i32; 3]> = HashSet::new();
     let mut blocks = Vec::new();
     let mut sails = 0;
     while let Some(pos) = frontier.pop_front() {
@@ -565,6 +599,15 @@ pub(crate) fn search_loaded(
                 frontier.push_back(p);
             }
         }
+        if found.pulley == Some(RopePart::Pulley) {
+            let (rope, under) = hanging(pos, &chunk, &at);
+            for (p, state) in rope {
+                if !visited.contains(&p) && ropes.insert(p) {
+                    blocks.push((saturating_sub(p, origin), state));
+                }
+            }
+            frontier.extend(under);
+        }
         for d in Dir::ALL {
             let next = add(pos, d.offset());
             if visited.contains(&next) || skip(next) {
@@ -596,7 +639,9 @@ pub(crate) fn search_loaded(
         if found.sail {
             sails += 1;
         }
-        blocks.push((saturating_sub(pos, origin), found.state));
+        if !ropes.contains(&pos) {
+            blocks.push((saturating_sub(pos, origin), found.state));
+        }
         if blocks.len() > MAX_BLOCKS {
             return Err(Refused::TooLarge);
         }
@@ -1330,6 +1375,108 @@ mod tests {
             movable: true,
             glued,
             ..Found::default()
+        }
+    }
+
+    fn part(state: u32, pulley: RopePart) -> Found {
+        Found {
+            state,
+            movable: !pulley.is_rope(),
+            pulley: Some(pulley),
+            ..Found::default()
+        }
+    }
+
+    /// A pulley at y 0 over `rope` cells of rope, the last a magnet, and what `under` is there.
+    fn hung(rope: i32, under: Option<Found>) -> impl Fn([i32; 3]) -> Option<Found> {
+        move |p| match p {
+            [0, 0, 0] => Some(part(1, RopePart::Pulley)),
+            [0, y, 0] if y == -rope && rope > 0 => Some(part(4, RopePart::Magnet)),
+            [0, y, 0] if y < 0 && y > -rope => Some(part(2, RopePart::Rope)),
+            [0, y, 0] if y == -rope - 1 => under.clone(),
+            _ => None,
+        }
+    }
+
+    fn taken(at: impl Fn([i32; 3]) -> Option<Found>) -> Result<Vec<([i32; 3], u32)>, Refused> {
+        let mut blocks = gather_from([0; 3], [0; 3], |_| false, at)?.0;
+        blocks.sort_by_key(|(p, _)| std::cmp::Reverse(*p));
+        Ok(blocks)
+    }
+
+    #[test]
+    fn a_pulley_takes_its_rope_and_the_block_under_it() {
+        assert_eq!(
+            taken(hung(3, Some(solid(0)))),
+            Ok(vec![
+                ([0, 0, 0], 1),
+                ([0, -1, 0], 2),
+                ([0, -2, 0], 2),
+                ([0, -3, 0], 4),
+                ([0, -4, 0], 3),
+            ])
+        );
+        let bare = vec![([0, 0, 0], 1), ([0, -1, 0], 4)];
+        assert_eq!(taken(hung(1, None)), Ok(bare));
+        // Wound up: the block under the pulley itself.
+        let wound_up = vec![([0, 0, 0], 1), ([0, -1, 0], 3)];
+        assert_eq!(taken(hung(0, Some(solid(0)))), Ok(wound_up));
+        // One that can't move keeps the whole structure there.
+        let fixed = Found {
+            movable: false,
+            ..solid(0)
+        };
+        assert_eq!(
+            taken(hung(3, Some(fixed))),
+            Err(Refused::Unmovable([0, -4, 0]))
+        );
+    }
+
+    #[test]
+    fn a_pulley_takes_one_cell_more_than_the_longest_rope() {
+        for (rope, cells) in [(384, 386), (385, 386), (386, 386)] {
+            let got = taken(hung(rope, Some(solid(0)))).unwrap();
+            assert_eq!(got.len(), cells, "{rope}");
+            let under = got.iter().any(|(_, s)| *s == 3);
+            assert_eq!(under, rope == 384, "{rope}");
+        }
+    }
+
+    #[test]
+    fn what_holds_on_to_a_rope_stays() {
+        // Glued stone beside the rope, and a second pulley's rope beside this one's.
+        let column = hung(3, None);
+        let at = |p: [i32; 3]| match p {
+            [1, -2, 0] => Some(solid(0x3F)),
+            [-1, -2, 0] => Some(part(2, RopePart::Rope)),
+            _ => column(p).map(|f| Found { glued: 0x3F, ..f }),
+        };
+        assert_eq!(taken(at).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_rope_that_may_move_is_taken_once() {
+        // Glued to each other, the search comes by each rope again; from under it, first.
+        let column = hung(3, None);
+        let at = |p| {
+            column(p).map(|f| Found {
+                movable: true,
+                glued: 0x3F,
+                ..f
+            })
+        };
+        assert_eq!(taken(at).unwrap().len(), 4);
+        let (from_below, _) = gather_from([0, -3, 0], [0; 3], |_| false, at).unwrap();
+        assert_eq!(from_below.len(), 4);
+    }
+
+    #[test]
+    fn a_rope_out_of_the_loaded_world_ends_the_walk() {
+        for end in [Reach::Unloaded, Reach::Outside] {
+            let chunk = |p: [i32; 3]| if p[1] < -2 { end } else { Reach::Loaded };
+            let at = hung(5, Some(solid(0)));
+            let got = gather_from_loaded([0; 3], [0; 3], |_| false, chunk, at).unwrap();
+            assert_eq!(got.0.len(), 3, "{end:?}");
         }
     }
 

@@ -253,11 +253,9 @@ pub fn rope_breaks(moving: bool, was: Option<bool>, now: Option<bool>) -> bool {
 }
 
 /// `PulleyBlock.onRemove`: whether a pulley that became another state breaks the rope under it.
-/// Java breaks it for a pulley a structure takes (`isMoving`) too, but there
-/// `Contraption.movePulley` took its rope before it. The port's structures leave the rope
-/// standing, so a moved pulley leaves it alone.
-pub fn pulley_breaks(moving: bool, same_block: bool) -> bool {
-    !moving && !same_block
+/// One a structure takes does too: what its structure left there (`Contraption.movePulley`).
+pub fn pulley_breaks(same_block: bool) -> bool {
+    !same_block
 }
 
 /// The level as ropes read it.
@@ -771,7 +769,7 @@ mod tests {
                 return;
             }
             let breaks = match part_of(old) {
-                Some(RopePart::Pulley) => pulley_breaks(false, false),
+                Some(RopePart::Pulley) => pulley_breaks(false),
                 _ => rope_breaks(false, Some(false), None),
             };
             let write = Write {
@@ -1162,9 +1160,8 @@ mod tests {
         assert!(!rope_breaks(false, dry, wet));
         assert!(!rope_breaks(false, wet, dry));
         assert!(!rope_breaks(true, dry, None));
-        assert!(pulley_breaks(false, false));
-        assert!(!pulley_breaks(false, true), "only turned");
-        assert!(!pulley_breaks(true, false), "taken by a structure");
+        assert!(pulley_breaks(false));
+        assert!(!pulley_breaks(true), "only turned");
     }
 
     #[test]

@@ -9,6 +9,36 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-picked-up`, #1161), in game on Dev `814d486`
+
+`Contraption.movePulley` wasn't ported. A structure that took a lowered pulley left its rope, magnet and the block under them standing; used again
+after landing elsewhere, the pulley made a second rope. Another rope pulley and a train refused a structure with a lowered pulley on it.
+
+- **Search.** A pulley, Create's or an addon's (`register_rope_pulley`), brings the ropes and magnets under it and the block under those, at most
+  `maxRopeLength` + 1 cells as in Java. A block glued beside the rope stays. A block under it that can't move refuses the structure.
+- **What is left breaks.** A pulley a structure takes without its rope breaks it (`PulleyBlock.onRemove`). `pulley_breaks` skipped that on purpose.
+- **Landing.** A moving block drops only onto an unbreakable block, or when it has no collision shape and the one in its way has; brittle ones
+  always dropped before. Ropes turned over (a horizontal bearing) break where they land. Doors, which Java breaks there too, aren't done.
+- **Water.** Structures leave water where a waterlogged block stood, as `removeBlocksFromWorld` does. This holds for every block, not only ropes.
+- **Trains** search as `CarriageContraption` does, with no forced direction. Blocks that only lie under a carriage, unglued, no longer come along.
+
+Played in survival, in single player and on a dedicated server with a joined client, on main `397eff54` and on the branch, counting blocks and items
+before and after:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing, piston, gantry, cart; rope 0, 1 and 8, with and without a block under it, Create's and an addon's | rope and block stay behind | all of it lands with the pulley |
+| The same on a train driven to another station, and under another rope pulley | refused unless wound up | taken, landed |
+| The pulley wound up and let down again after landing elsewhere | a second rope and magnet; the first stays for good | one rope |
+| Three pulleys on one structure; a block glued beside the rope; a rope in water | ropes stay | ropes ride, the glued block and the water stay |
+| Carrier destroyed on the way; saved and restarted on the way | as above | nothing lost or doubled |
+| Turned over by a horizontal bearing | rope stays behind | rope breaks where it lands, as in Create |
+
+Structures crossed chunk borders in these scenes. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
+0.2.3 left behind stays where it is. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
+Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
+pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
+
 ## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
 
 The structure of a bearing, windmill, clockwork bearing, rope pulley or elevator that went while it moved waited in
@@ -1110,8 +1140,8 @@ the Nether, two players, a schematicannon printing beside and over a rope, an el
 Java compared by its source, no running Create. Its own loader is vanilla's and wasn't read or run: if it writes in the
 order seen here, `PulleyBlock.onRemove` runs inside the load and Create loses the rope there; keeping it is main's
 behaviour. Left: a queued break isn't saved, so if the server stops between a break and the level's next turn, that
-rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. As on main, a
-structure that takes an extended pulley still leaves its rope standing: `Contraption.movePulley` isn't ported.
+rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. A
+structure that took an extended pulley still left its rope standing; see "A structure takes a lowered rope pulley with its rope".
 
 ## A clipboard taken down is given once (branch `fix/clipboard-dupe`, #1182), in game on Dev `814d486`
 

@@ -290,7 +290,7 @@ fn open_part(block: BlockKey) -> Option<OpenPart> {
 }
 
 /// What `block` is of the open world's pulleys.
-fn part_of(block: BlockKey) -> Option<RopePart> {
+pub(super) fn part_of(block: BlockKey) -> Option<RopePart> {
     open_part(block).map(|p| p.part)
 }
 
@@ -342,7 +342,7 @@ pub(crate) fn changed(
     let breaks = !answered
         && part.is_some_and(|part| {
             if part == RopePart::Pulley {
-                return pulley::pulley_breaks(moving, old.block() == new.block());
+                return pulley::pulley_breaks(old.block() == new.block());
             }
             let wet = |s: BlockState| {
                 let text = level.state_string(s)?;
@@ -390,6 +390,17 @@ pub(crate) fn destroyed(lv: &mut ServerLevel<'_>, pos: [i32; 3], old: BlockState
         pulley::break_rope(&mut Column(lv), pos);
     } else {
         pulley::break_hanging(&mut Column(lv), pos);
+    }
+}
+
+/// A structure landed turned over (`verticalRotation` in `Contraption.addBlocksToWorld`): its
+/// ropes and magnets break where they went. `cells` are its blocks, as they landed.
+pub(super) fn tipped(lv: &mut ServerLevel<'_>, cells: &[([i32; 3], u32)]) {
+    for &(pos, state) in cells {
+        let rope = super::unnum(state).and_then(|s| part_of(s.block()));
+        if rope.is_some_and(RopePart::is_rope) && is_rope(lv, pos) {
+            lv.destroy_block(pos, true);
+        }
     }
 }
 
