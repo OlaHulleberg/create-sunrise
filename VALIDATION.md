@@ -30,8 +30,8 @@ except where the table says survival.
 | The server killed right after the flush | Not tried | What was cut before the flush is all there |
 | Deployer on a bearing placing 128 cobblestone from the chest, closed | 9 (single player) and 10 (server) doubled | 128 |
 | Train with a harvester, closed | Right | The same |
-| Minecart with two harvesters, closed (server only) | Not tried | All 80 |
-| A survival player takes the 7 diamonds out of the chest on a bearing that cut 10 crops, closed at once | Right | The same |
+| Minecart with two harvesters, closed (server only) | Right | The same |
+| A survival player takes the 7 diamonds out of the chest on a turning bearing that cuts crops, closed at once | Diamonds right, 2 of 17 wheat lost (server) | Right |
 
 | Gantries (a chest each, the contents told apart) | Before | After |
 |---|---|---|
@@ -40,13 +40,15 @@ except where the table says survival.
 | Two from both sides of one shaft | Right | The same |
 | Two under way, closed (three on the server too) | Only one comes back | All, each with its own |
 | A world of `0.2.3` and one of `29084ec8`, closed with two gantries from one block and a harvesting bearing under way | - | Both gantries and the bearing are back and run on, nothing doubled; what the old save had lost stays lost |
+| A survival player rides the second of three and empties its chest as it runs | Carried, the right chest; the other two's contents wrong | Carried to the end, the right chest, the others keep theirs |
+| A gantry of a `0.2.3` world, closed with a player on it (server only) | The player falls through it on joining | The same; it is solid, carries them when they stand on it again and opens its chest |
 | A second player joins as three run, then the first lands and the others after it (server only) | Not tried | Three drawn apart for both players, each lands with its own |
 
 Columns written, counted by a temporary log in `persist::flush` (server): a bearing that cut 17 crops in 10 seconds wrote
-its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill wrote
-30 times in a whole run of two minutes.
+its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill's
+writes came one to two seconds apart as it cut and stopped with the crops.
 
-Not played: a roller that uses its chest up, a portable interface, fluids and a filter changed by a click on a bearing that
+Not played: a clock (it has no actors), a roller that uses its chest up, a portable interface, fluids and a filter changed by a click on a bearing that
 runs. By reading, the roller goes through the same function as the deployer, and the others already had the structure saved.
 A gantry world of this version opened with an older one wasn't tried either.
 
