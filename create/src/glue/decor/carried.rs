@@ -6,11 +6,13 @@
 //! bracket rides with its block id beside it, and lands as itself.
 
 use super::with;
+use crate::glue::items::filters::{filter_from_nbt, filter_stack, filter_to_nbt};
 use crate::glue::server::ServerLevel;
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
 use create_engine::decor::Bracket;
+use create_engine::filter::Filter;
 
 const BRACKET: &str = "Bracket";
 const BRACKET_BLOCK: &str = "BracketBlock";
@@ -58,12 +60,22 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     if let Some(t) = stack(clipboard) {
         out.insert(CLIPBOARD.into(), t);
     }
-    if let Some(s) = supply {
-        out.insert(SUPPLY.into(), Tag::String(s.as_str().into()));
+    for (key, filter) in [(SUPPLY, supply), (HATCH, hatch)] {
+        if let Some(t) = filter.and_then(|f| filter_to_nbt(host, &f)) {
+            out.insert(key.into(), t);
+        }
     }
-    if let Some(t) = hatch.and_then(|f| crate::glue::items::filters::filter_to_nbt(host, &f)) {
-        out.insert(HATCH.into(), t);
-    }
+}
+
+/// The filter item of a crate or a hatch that could not go back.
+pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+    let host = &*lv.host;
+    [SUPPLY, HATCH]
+        .into_iter()
+        .filter_map(|k| filter_from_nbt(host, data.get(&k.into())?))
+        .filter(Filter::is_filter_item)
+        .filter_map(|f| filter_stack(host, &f))
+        .collect()
 }
 
 pub(super) fn carry_in(
@@ -90,15 +102,10 @@ pub(super) fn carry_in(
         Some(Tag::Compound(c)) => ItemStack::from_nbt(host, c),
         _ => None,
     };
-    let text = |k: &str| match data.get(&k.into()) {
-        Some(Tag::String(s)) => Some(s.to_string_lossy()),
-        _ => None,
-    };
+    // An older version carried a crate's supply by its name.
+    let filter = |k: &str| filter_from_nbt(host, data.get(&k.into())?);
     let (placard, clipboard) = (stack(PLACARD), stack(CLIPBOARD));
-    let supply = text(SUPPLY);
-    let hatch = data
-        .get(&HATCH.into())
-        .and_then(|t| crate::glue::items::filters::filter_from_nbt(host, t));
+    let (supply, hatch) = (filter(SUPPLY), filter(HATCH));
     with(lv.dim, |d| {
         if let Some(b) = bracket {
             d.brackets.insert(pos, b);

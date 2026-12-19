@@ -2319,7 +2319,7 @@ fn pistons_from_nbt(
             let pos = [x, y, z];
             let carried = actors::with_extras(
                 actors::bearing_actors(&*lv.host, &blocks),
-                &actors::extras_from_nbt(c),
+                &actors::extras_from_nbt(&*lv.host, c),
             );
             actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
             let limit = super::saved_limit(c);
@@ -2403,7 +2403,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
                 per_tick: 0.0,
                 carried: actors::with_extras(
                     actors::bearing_actors(&*lv.host, &blocks),
-                    &actors::extras_from_nbt(c),
+                    &actors::extras_from_nbt(&*lv.host, c),
                 ),
                 // Its limit is set as it starts only (`limitMovement`), so no speed check resets it.
                 limit: super::saved_limit(c),
@@ -2481,7 +2481,7 @@ fn windmills_from_nbt(
                     kind,
                     turn,
                     stalled: false,
-                    extras: actors::extras_from_nbt(c),
+                    extras: actors::extras_from_nbt(&*lv.host, c),
                 },
             ))
         })

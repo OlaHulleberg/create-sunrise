@@ -673,13 +673,15 @@ pub(crate) fn show_filter(
 /// holds: [`show_held_filter`]).
 pub(crate) fn saved_filter(block: create_engine::Block, fields: &Compound) -> Option<String> {
     use create_engine::Block;
-    let id = match block {
-        Block::CreativeCrate => fields.get(&"Supply".into()),
-        Block::ContentObserver | Block::StockpileSwitch => match fields.get(&FILTER.into()) {
-            Some(Tag::Compound(c)) => c.get(&"id".into()),
-            _ => None,
-        },
+    let key = match block {
+        Block::CreativeCrate => "Supply",
+        Block::ContentObserver | Block::StockpileSwitch => FILTER,
         _ => return None,
+    };
+    // An older version's crate had its supply's name alone.
+    let id = match fields.get(&key.into()) {
+        Some(Tag::Compound(c)) => c.get(&"id".into()),
+        name => name,
     };
     Some(match id {
         Some(Tag::String(s)) => s.to_string_lossy().to_string(),
@@ -716,19 +718,16 @@ pub(crate) fn show_held_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     };
     let dim = lv.dim;
-    let id = match block {
-        Block::MechanicalRoller => with_world(|w| w.dims[dim].rollers.get(&pos)?.0.clone()),
-        Block::ContraptionControls => {
-            with_world(|w| w.dims[dim].controls.get(&pos)?.filter.clone())
+    let filter = with_world(|w| {
+        let d = &w.dims[dim];
+        match block {
+            Block::MechanicalRoller => d.rollers.get(&pos)?.0.clone(),
+            Block::ContraptionControls => d.controls.get(&pos)?.filter.clone(),
+            _ => d.observer_filters.get(&pos).cloned(),
         }
-        Block::TrackObserver => with_world(|w| w.dims[dim].observer_filters.get(&pos).cloned())
-            .map(|f| {
-                let stack = filters::filter_stack(&*lv.host, &f?)?;
-                Some(items::id_of(&*lv.host, &stack))
-            }),
-        _ => return,
-    };
-    show_changed_filter(lv, pos, &id.flatten().unwrap_or_default());
+    });
+    let id = filter.flatten().map(|f| f.id().to_owned());
+    show_changed_filter(lv, pos, &id.unwrap_or_default());
 }
 
 /// Shows the filter the world holds in the filter slot of the `block` at `pos` (a brass funnel's,

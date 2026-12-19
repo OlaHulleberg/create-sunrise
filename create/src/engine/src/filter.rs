@@ -12,8 +12,7 @@
 
 use crate::tank::Fluid;
 use std::any::Any;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub const FILTER: &str = "create:filter";
 pub const ATTRIBUTE_FILTER: &str = "create:attribute_filter";
@@ -339,10 +338,31 @@ pub enum Kind {
 #[derive(Clone)]
 pub struct Filter {
     pub kind: Kind,
-    pub source: Option<Rc<dyn Any>>,
+    pub source: Option<Arc<dyn Any + Send + Sync>>,
     /// The fluid its item empties into (`filterFluidStack`), found at the first fluid test, and
     /// the recipes that said so ([`Empties::recipes`]).
-    emptied: Cell<Option<(u64, Option<Fluid>)>>,
+    emptied: Emptied,
+}
+
+/// What [`Filter::test_fluid`] found last. A minecart's structure, with its rollers' filters, is
+/// shared between threads (`AttachmentDescriptor`), so this is too.
+#[derive(Default)]
+struct Emptied(Mutex<Option<(u64, Option<Fluid>)>>);
+
+impl Emptied {
+    fn get(&self) -> Option<(u64, Option<Fluid>)> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, found: Option<(u64, Option<Fluid>)>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = found;
+    }
+}
+
+impl Clone for Emptied {
+    fn clone(&self) -> Emptied {
+        Emptied(Mutex::new(self.get()))
+    }
 }
 
 impl std::fmt::Debug for Filter {
@@ -411,12 +431,12 @@ impl Filter {
         Filter {
             kind,
             source: None,
-            emptied: Cell::new(None),
+            emptied: Emptied::default(),
         }
     }
 
     /// The same filter keeping the stack it came from.
-    pub fn with_source(mut self, source: Rc<dyn Any>) -> Filter {
+    pub fn with_source(mut self, source: Arc<dyn Any + Send + Sync>) -> Filter {
         self.source = Some(source);
         self
     }
@@ -432,6 +452,23 @@ impl Filter {
             Kind::Item { item, .. } => FilterItem::of(item).is_some(),
             _ => true,
         }
+    }
+
+    /// The id of its item.
+    pub fn id(&self) -> &str {
+        match &self.kind {
+            Kind::Item { item, .. } => item,
+            Kind::List { .. } => FILTER,
+            Kind::Attributes { .. } => ATTRIBUTE_FILTER,
+            Kind::Package { .. } => PACKAGE_FILTER,
+        }
+    }
+
+    /// Whether it is a plain `item`, with no components of its own
+    /// (`ItemStack.isSameItemSameComponents` with a new stack of it).
+    pub fn is_plain(&self, item: &str) -> bool {
+        matches!(&self.kind, Kind::Item { item: i, components, .. }
+            if **i == *item && components.is_empty())
     }
 
     /// A line for debug output: a plain item's id, or the filter's settings
@@ -619,6 +656,7 @@ impl Passes for Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     /// A stack as the tests see it.
     struct S<'a> {
@@ -979,7 +1017,7 @@ mod tests {
 
     #[test]
     fn a_filter_keeps_its_stack_for_the_glue() {
-        let f = Filter::item("minecraft:dirt").with_source(Rc::new(7u32));
+        let f = Filter::item("minecraft:dirt").with_source(Arc::new(7u32));
         assert_eq!(f.source::<u32>(), Some(&7));
         assert_eq!(f.source::<i32>(), None);
         assert_eq!(f, Filter::item("minecraft:dirt"));

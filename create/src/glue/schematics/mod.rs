@@ -4215,6 +4215,20 @@ mod hardening_tests {
                     let text = written(&print(state, &none));
                     assert!(!text.contains("minecraft:"), "{state}: {text}");
                 }
+                let settings = Tag::compound([("create:filter_items_blacklist", Tag::Byte(1))]);
+                let deny = Tag::compound([
+                    ("id", Tag::String("create:filter".into())),
+                    ("count", Tag::Int(1)),
+                    (
+                        "components",
+                        Tag::compound([("minecraft:custom_data", settings)]),
+                    ),
+                ]);
+                let mode = [("ScrollValue", Tag::Int(2))];
+                for state in [CONTROLS, ROLLER, RAIL] {
+                    let saved = print(state, &filtered(state, deny.clone(), &mode));
+                    assert_eq!(saved.get(&"Filter".into()), Some(&deny), "{state}");
+                }
                 let amount = [("FilterAmount", Tag::Int(7)), ("UpTo", Tag::Byte(0))];
                 let saved = print(CHUTE, &filtered(CHUTE, item("minecraft:coal", 1), &amount));
                 assert!(
