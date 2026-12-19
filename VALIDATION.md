@@ -40,7 +40,28 @@ beside them.
 | A player standing on a windmill, and one on a seat on a bearing, frozen, leaving and joining again | Falls to the ground, the structure and the seat lost | Stands, or sits, where it landed, 20 health |
 | A still rope pulley with 8 blocks of rope out, removed, frozen | No rope left | The same |
 | A running gantry, nothing removed, the player leaves and comes back | **Doubled**, its chest and diamonds too | There once |
-| A gantry stops in a column it has gone to, its start's column not loaded | There once | The same |
+| A gantry stops in a column it has gone to, its start's column not loaded | There once | There once, **but what it picked up on the way was lost**: see the next table |
+
+The last row was played with nothing picked up (branch `fix/gantry-live-storage`). The start's column holds the gantry as it
+was when that column went, and reading it put those contents over the moving one's. Data for a structure that moves now
+restores nothing of it (a gantry, or a bearing, piston, pulley or elevator given `/data`), and a save or a stop first writes
+a moving gantry into its start's column, loaded for it.
+
+Single player and the server again, survival: a line of 470 blocks, a chest of 7 diamonds and a drill with 20 dirt to mine,
+stopped after 380 to 430 blocks. The mod's own log showed the start's column go. The interface empties the chest on the way. Right is
+7 diamonds in all and 20 dirt.
+
+| Case | Before (`fbbe9d0f`) | After |
+|---|---|---|
+| Stops, its start's column still gone | 7 diamonds, the dirt lost | Right |
+| The same, with an interface | 14 diamonds, the dirt lost | Right |
+| Its start's column comes back as it runs, then it stops (before: server only) | 7 diamonds, the dirt lost | Right |
+| The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
+| The world closed and opened on the way | 7 diamonds, the dirt lost, the gantry back where it was when the column went | Right, going on from where it was |
+| The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
+
+A short gantry, and a bearing and a pulley taken in a frozen game, were played again: nothing lost or doubled. `/data` on a
+moving anchor and a gantry in another level than the server is in (`API_GAPS.md`) were not played.
 
 The gantry was found on the way. It went on in a column that had been let go, found no shaft there and came apart, and
 the column came back with the one it had saved. It now waits for its column, as Create's entity does, and where it comes
@@ -60,12 +81,12 @@ The final build ran every "after" but the Nether let go, which ran on the build 
 #1211 and #1214 (basins, schematics), and the checks ran again. Before the fix, the cases marked server only, the arm and the rope were tried
 on the server, the rest in single player too. Not played: a rider on a clock, pulley or elevator; sleeves (#1186); Create itself beside this.
 
-Six new tests (`removed_tests`) cover the landing, its order, what is written meanwhile, a landing that breaks another, a
-column that isn't loaded and the gantry; each fails with its part of the fix taken out. Landing in a save itself is checked
-in game only: the tests' server has no columns to save.
+Fourteen tests (`removed_tests`) cover the landing, its order, what is written meanwhile, a landing that breaks another, a
+column that isn't loaded, the gantry and what it carries, and the calls at the level's turn, in a save and at a stop. Each of
+the 26 parts taken out in turn fails at least one.
 
 Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
-`test` for `create/` (1294 + 4 passed), the engine (1937 + 1), `tools/create-data` (76; its clippy was not run) and
+`test` for `create/` (1326 + 4 passed), the engine (1946 + 1), `tools/create-data` (76; its clippy was not run) and
 `tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
 
 ## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`

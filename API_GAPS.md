@@ -314,7 +314,8 @@ API, and remove it once the API has it and the port uses it.
   refused. A bearing, piston, pulley or elevator that goes while it moves has its structure put back at its level's next
   turn, or in a save before it. In a level the server isn't in, the structure waits on after that save; if the game stops
   before that level has another turn, its blocks and what they carry are lost. That takes a removal and a stop within a
-  tick, or a removal in a level that no longer ticks. Create uses: `BlockEntity.remove`, which puts it back inside the
+  tick, or a removal in a level that no longer ticks. A gantry moving in such a level is saved as it was when its start's
+  column last went, if that column isn't loaded. Create uses: `BlockEntity.remove`, which puts it back inside the
   removing write ([`MechanicalBearingBlockEntity.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/bearing/MechanicalBearingBlockEntity.java#L70)).
   sunrise#8413.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the

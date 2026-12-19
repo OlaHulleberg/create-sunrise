@@ -1247,9 +1247,8 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             crate::create_log!("[create] gantry shaft {pos:?}: the write of its part was refused");
         }
     }
-    let list = with_world(|w| std::mem::take(&mut w.dims[dim].gantries)).unwrap_or_default();
+    let list = with_world(|w| w.dims[dim].take_gantries()).unwrap_or_default();
     let mut keep = Vec::new();
-    let mut landed = Vec::new();
     for mut g in list {
         // An entity doesn't tick in a column that isn't loaded.
         if !lv.is_loaded(g.carriage()) {
@@ -1308,11 +1307,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             Step::Stop => {
                 // Its start's column, gone since, still holds it as saved: read now, not once it
                 // has landed.
-                if !lv.is_loaded(g.start) {
-                    super::load_columns(lv, &[(g.start, 0)]);
-                    crate::glue::ensure_column_in(lv, [g.start[0] >> 4, g.start[2] >> 4]);
-                }
-                landed.push(g.start);
+                load_start(lv, g.start);
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
                 super::contraption_sound(lv, at, false);
@@ -1334,14 +1329,30 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             }
         }
     }
-    with_world(|w| {
-        let d = &mut w.dims[dim];
-        // A column loaded meanwhile brings no second one of those above.
-        d.gantries
-            .retain(|g| !landed.contains(&g.start) && keep.iter().all(|k| k.start != g.start));
-        keep.append(&mut d.gantries);
-        d.gantries = keep;
+    with_world(|w| w.dims[dim].return_gantries(keep));
+}
+
+/// The column a gantry started from, which keeps it, loaded and read.
+fn load_start(lv: &mut ServerLevel<'_>, start: [i32; 3]) {
+    if !lv.is_loaded(start) {
+        super::load_columns(lv, &[(start, 0)]);
+        // Refused once the server stops: what isn't there isn't read as empty.
+        if lv.is_loaded(start) {
+            crate::glue::ensure_column_in(lv, [start[0] >> 4, start[2] >> 4]);
+        }
+    }
+}
+
+/// Has the moving gantries written as they are now, with the columns they started from.
+pub(super) fn keep_gantries(lv: &mut ServerLevel<'_>) {
+    let starts = with_world(|w| {
+        let all = w.dims[lv.dim].gantries.iter();
+        all.map(|g| g.start).collect::<Vec<_>>()
     });
+    for start in starts.unwrap_or_default() {
+        load_start(lv, start);
+        super::super::persist::mark_pos_unsaved(lv.dim, start);
+    }
 }
 
 /// `GantryCarriageBlockEntity.tick` with `assembleNextTick` set, at the carriage's turn: on a
@@ -2069,7 +2080,6 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
         d.chassis_range.extend(ranges);
         d.scroll_options.extend(modes);
         for g in gantries {
-            // A column loaded again while its gantry still runs keeps the running one.
             if !d.gantries.iter().any(|m| m.start == g.start) {
                 d.gantries.push(g);
             }
@@ -2337,6 +2347,9 @@ fn pistons_from_nbt(
             }
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
+            if super::anchor_moves(lv.dim, pos) {
+                return None;
+            }
             let carried = actors::with_extras(
                 actors::bearing_actors(&*lv.host, &blocks),
                 &actors::extras_from_nbt(c),
@@ -2413,6 +2426,10 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
             let shaft_facing = Dir::from_index(shaft)?;
             let blocks = structure_from_nbt(lv, c)?;
             let start = [x, y, z];
+            // A column loaded again while its gantry still runs brings nothing of it.
+            if with_world(|w| w.dims[lv.dim].gantry_moves(start)) == Some(true) {
+                return None;
+            }
             actors::storage_from_nbt(lv, start, c.get(&"storage".into()));
             Some(create_engine::gantry::Moving {
                 start,
@@ -2464,7 +2481,10 @@ fn windmills_from_nbt(
             // Everything is checked before anything is published (storage, loaded limit).
             let blocks = structure_from_nbt(lv, c)?;
             let pos = [x, y, z];
-            actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+            // One that turns takes only its turn (`read_windmill`).
+            if !super::anchor_moves(lv.dim, pos) {
+                actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+            }
             let limit = super::saved_limit(c);
             // Which bearing it turns on (`isWindmill`). It turns on at the speed it was saved
             // turning at: a windmill's sails' (`getGeneratedSpeed`), a mechanical bearing's the

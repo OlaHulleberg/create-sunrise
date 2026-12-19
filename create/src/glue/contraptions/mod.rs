@@ -647,6 +647,13 @@ fn saved_limit(c: &Compound) -> Option<f32> {
     }
 }
 
+/// Whether the structure of the anchor at `pos` is out of the world ([`Dimension::anchor_moves`]).
+///
+/// [`Dimension::anchor_moves`]: create_engine::world::Dimension::anchor_moves
+fn anchor_moves(dim: usize, pos: [i32; 3]) -> bool {
+    with_world(|w| w.dims[dim].anchor_moves(pos)).unwrap_or(false)
+}
+
 /// Whether the gantry shaft at `pos` was just placed or loaded and has no speed until its
 /// network's first solve: a gantry on it waits for it (Create's block entity loads with its
 /// speed, and goes on).
@@ -889,12 +896,13 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// The world is saved before the next turn of a level where an anchor went as it moved: its
-/// structure goes back first, as it is in no block entity any more.
-pub(crate) fn save_removed(host: &mut dyn ServerHost) {
+/// Before the world is saved: the structure of an anchor that went as it moved goes back, as it
+/// is in no block entity any more, and the moving gantries are written where they started, in
+/// columns that may have gone since.
+pub(crate) fn save_moving(host: &mut dyn ServerHost) {
     let waiting = with_world(|w| {
         let dims = w.dims.iter().enumerate();
-        dims.filter(|(_, d)| !d.removed_anchors.is_empty())
+        dims.filter(|(_, d)| !d.removed_anchors.is_empty() || !d.gantries.is_empty())
             .map(|(dim, _)| dim)
             .collect::<Vec<_>>()
     });
@@ -910,6 +918,7 @@ pub(crate) fn save_removed(host: &mut dyn ServerHost) {
             continue;
         }
         put_back_removed(&mut lv);
+        bearings::keep_gantries(&mut lv);
         super::persist::publish(&mut lv);
     }
 }

@@ -2491,6 +2491,9 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             crate::create_log!("[create] skipped a damaged saved lift in a column");
             continue;
         };
+        if super::anchor_moves(dim, pos) {
+            continue;
+        }
         actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
         if c.contains_key(&"moved".into()) {
             ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));

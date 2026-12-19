@@ -120,7 +120,9 @@ impl Hooks for Create {
     }
 
     /// The server is going down: its levels' carts will leave without being removed.
-    fn server_stopping(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+    fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        // The last save loads no column any more.
+        glue::contraptions::save_moving(host);
         for s in SUBSYSTEMS {
             s.server_stopping();
         }
@@ -852,7 +854,7 @@ impl Hooks for Create {
     }
 
     fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
-        glue::contraptions::save_removed(host);
+        glue::contraptions::save_moving(host);
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;
         };

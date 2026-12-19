@@ -437,6 +437,8 @@ pub struct Dimension {
     /// (`neighborChanged`).
     pub gantry_survive: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
+    /// Where the gantries taken out for their tick started ([`Self::take_gantries`]).
+    gantries_out: Vec<[i32; 3]>,
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
     /// or a click on one not running), for their next tick.
     pub bearing_checks: Vec<[i32; 3]>,
@@ -821,6 +823,37 @@ impl Dimension {
             structure,
             written: HashSet::new(),
         });
+    }
+
+    /// The moving gantries, out of [`Self::gantries`] for their tick, which
+    /// [`Self::return_gantries`] ends.
+    pub fn take_gantries(&mut self) -> Vec<crate::gantry::Moving> {
+        self.gantries_out = self.gantries.iter().map(|g| g.start).collect();
+        std::mem::take(&mut self.gantries)
+    }
+
+    /// Those that still move after their tick, before any loaded during it.
+    pub fn return_gantries(&mut self, mut kept: Vec<crate::gantry::Moving>) {
+        self.gantries_out.clear();
+        kept.append(&mut self.gantries);
+        self.gantries = kept;
+    }
+
+    /// Whether the gantry that started at `start` moves, or did as this tick of theirs began: an
+    /// entity that is there isn't loaded a second time.
+    pub fn gantry_moves(&self, start: [i32; 3]) -> bool {
+        self.gantries_out.contains(&start) || self.gantries.iter().any(|g| g.start == start)
+    }
+
+    /// Whether the structure of the bearing, piston, pulley or elevator at `pos` is out of the
+    /// world: data its block entity is given loads no second one.
+    pub fn anchor_moves(&self, pos: [i32; 3]) -> bool {
+        let l = &self.lifts;
+        self.windmills.contains_key(&pos)
+            || self.pistons.contains_key(&pos)
+            || l.clocks.contains_key(&pos)
+            || l.pulleys.contains_key(&pos)
+            || l.elevators.contains_key(&pos)
     }
 
     /// The most structures that can go back before any starts again: those whose anchors went,
@@ -3447,6 +3480,7 @@ impl CreateWorld {
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.bearing_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.pistons.retain(|p, _| out(p));
             d.piston_checks
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.piston_changes
