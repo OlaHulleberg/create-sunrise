@@ -668,18 +668,10 @@ fn paver(
     }
     let block = host.item_block(stack.item())?;
     let mut state = host.block_state_default(block)?;
-    let facts = host.block_states();
-    if facts.has_block_entity(state) == Some(true) {
+    if crate::glue::decor::has_block_entity(host, state) {
         return None;
     }
     let name = block.name(host);
-    if name
-        .strip_prefix("create:")
-        .and_then(Block::from_name)
-        .is_some_and(Block::has_block_entity)
-    {
-        return None;
-    }
     let collides = crate::glue::block_shape(
         level,
         host,

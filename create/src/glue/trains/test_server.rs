@@ -1981,6 +1981,10 @@ impl BlockStatesBackend for TestServer {
         Some(false)
     }
 
+    fn block_state_is_solid_render(&self, _: BlockState) -> Option<bool> {
+        Some(false)
+    }
+
     /// Every state but air and the hollow ones conducts redstone.
     fn block_state_is_redstone_conductor(&self, state: BlockState) -> Option<bool> {
         let text = self.block_state_string(state)?;

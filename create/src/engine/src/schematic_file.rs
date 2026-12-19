@@ -15,7 +15,7 @@ pub struct Limits {
     pub blocks: usize,
     pub palette: usize,
     pub entities: usize,
-    /// Blocks whose data is kept: a load works out what each holds and costs.
+    /// Blocks whose data is kept as a tree: a load works out what each holds and costs.
     pub with_data: usize,
     /// Tags and bytes of the palette, the entities and the data kept, which are built as trees.
     pub tags: usize,
@@ -228,6 +228,19 @@ pub fn read(
     keep: impl Fn(&PaletteState) -> bool,
     decode: impl FnMut(u8, &[u8]) -> Option<Nbt>,
 ) -> Option<Structure> {
+    read_with(raw, limits, keep, |_, _, _| {}, decode)
+}
+
+/// [`read`], which hands `other` each block's data that isn't kept, as the file has it: its
+/// position, its state and the payload of its compound. No count limits these: all of them are
+/// part of the file's unpacked bytes and walked tags, and only their reader builds trees.
+pub fn read_with(
+    raw: &[u8],
+    limits: &Limits,
+    keep: impl Fn(&PaletteState) -> bool,
+    mut other: impl FnMut([i32; 3], &PaletteState, &[u8]),
+    decode: impl FnMut(u8, &[u8]) -> Option<Nbt>,
+) -> Option<Structure> {
     if raw.len() > limits.unpacked {
         return None;
     }
@@ -327,11 +340,14 @@ pub fn read(
         };
         let state = structure.state_at(pos, state)?;
         let nbt = match nbt {
-            Some(raw)
-                if raw.kind == COMPOUND && kept[state] && raw.payload.len() <= limits.data =>
-            {
-                data_left = data_left.checked_sub(1)?;
-                Some(build.tree(raw)?)
+            Some(raw) if raw.kind == COMPOUND && raw.payload.len() <= limits.data => {
+                if kept[state] {
+                    data_left = data_left.checked_sub(1)?;
+                    Some(build.tree(raw)?)
+                } else {
+                    other(pos, &structure.palette[state], raw.payload);
+                    None
+                }
             }
             _ => None,
         };
@@ -520,6 +536,33 @@ pub(crate) mod tests {
             assert!(upload(&of(max + 1)).is_none(), "{key}");
             assert!(from_nbt(&of(max + 1)).is_some(), "{key}");
         }
+    }
+
+    #[test]
+    fn data_handed_on_is_limited_by_the_file_s_size_alone() {
+        let l = Limits::UPLOAD;
+        let data = Nbt::compound([("Tier", Nbt::Int(3)), ("l", Nbt::List(vec![text(1); 5]))]);
+        let all = vec![block(0, 0, Some(data.clone())); l.blocks];
+        let mut tag = template(&[("blocks", Nbt::List(all))]);
+        let mut handed = 0;
+        let mut read = |tag: &Nbt| {
+            let other = |pos, state: &PaletteState, payload: &[u8]| {
+                assert_eq!((pos, state.name()), ([0; 3], "minecraft:stone"));
+                assert_eq!(decode(COMPOUND, payload).as_ref(), Some(&data));
+                handed += 1;
+            };
+            read_with(&file(tag), &l, |_| false, other, decode)
+        };
+        let s = read(&tag).unwrap();
+        assert!(s.blocks.iter().all(|b| b.nbt.is_none()));
+        // One over the limit for a single one isn't handed on.
+        let over = Nbt::compound([("nbt", text(l.data))]);
+        tag = template(&[(
+            "blocks",
+            Nbt::List(vec![block(0, 0, over.get("nbt").cloned())]),
+        )]);
+        assert!(read(&tag).is_some());
+        assert_eq!(handed, l.blocks);
     }
 
     #[test]
