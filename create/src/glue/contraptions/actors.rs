@@ -138,7 +138,8 @@ struct BlockData<T = ItemStack> {
     deployer: Option<create_engine::deployer::Deployer>,
     tank: Option<create_engine::tank::Multi>,
     /// The Create block it was, its block entity's data (but what the kinetics and the
-    /// structure's drawing write again), and what the subsystems keep for it.
+    /// structure's drawing write again), and what the subsystems keep for it (for another mod's
+    /// edge point, whose data is `data`, which way its pick pointed).
     block: Option<Block>,
     own: Option<Compound>,
     engine: Option<Compound>,
@@ -1557,6 +1558,14 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
 /// what the engine kept for it (`Carried`); another's whole saved data and the type its renderer
 /// is found by (`id`).
 fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
+    let mut c = held_data(host, d);
+    // Not `c` itself: another mod's or vanilla block has an `id` and `components` as an item has.
+    c.for_each_mut(|_, tag| crate::glue::logistics::names::cut_items(tag));
+    c
+}
+
+/// [`shown_data`] with its items whole.
+fn held_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
     if d.block.is_none() {
         let mut c = d.data.clone().unwrap_or_default();
         if let Some(kind) = &d.entity_kind {
@@ -1871,6 +1880,15 @@ fn take_block_data(
             let _ = e.replace_data(&mut *lv.host, Compound::new());
             out.data = Some(data);
             out.entity_kind = entity_kind(lv, e);
+            // Another mod's edge point: which way its pick points, as for Create's observers.
+            if lv
+                .block_state(pos)
+                .is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
+            {
+                let mut engine = Compound::new();
+                crate::glue::trains::tracks::carry_pick(dim, pos, &mut engine);
+                out.engine = (!engine.is_empty()).then_some(engine);
+            }
         }
     }
     // Its rest is read anew where it lands, so it goes along even with nothing saved.
@@ -2123,9 +2141,11 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
             saved.retain(|k, _| !crate::glue::kinetics::network_key(&k.to_string_lossy()));
         }
         let done = entity.replace_data(&mut *self.0.host, saved) == Ok(true);
-        // Another mod's part, placed before its data came back, is asked again with it.
+        // Another mod's part or edge point, placed before its data came back, is asked again
+        // with it.
         if done && let Some(pos) = entity.position(&*self.0.host) {
             crate::glue::addon_parts::data_replaced(&*self.0.host, self.0.level, pos);
+            crate::glue::trains::points::data_replaced(&*self.0.host, self.0.level, pos);
         }
         done
     }
@@ -2205,11 +2225,19 @@ fn held_list_drops(
 ) -> Vec<([i32; 3], ItemStack)> {
     let turn = create_engine::contraption::Transform::from_place(&place);
     if turn.turns() {
-        for (_, d) in &mut list {
+        for (o, d) in &mut list {
             if let (Some(Block::TrackSignal | Block::TrackObserver), Some(own)) =
                 (d.block, &mut d.own)
             {
                 crate::glue::trains::tracks::turn_pick(own, d.engine.as_ref(), turn);
+            } else if let (None, Some(data)) = (d.block, &mut d.data)
+                && lv
+                    .block_state(place(*o))
+                    .is_some_and(|s| crate::glue::trains::points::is_point_state(&*lv.host, s))
+            {
+                // Another mod's edge point landed: Create turns its pick, which the addon has
+                // no hook for.
+                crate::glue::trains::tracks::turn_pick(data, d.engine.as_ref(), turn);
             }
         }
     }
@@ -6296,6 +6324,41 @@ mod tests {
         };
         let data = shown_data(&crate::platform::testing::FakeHost::new(), &d);
         assert_eq!(data.get(&key.into()), None);
+    }
+
+    #[test]
+    fn long_items_in_a_moving_block_are_shown_short() {
+        use crate::glue::logistics::names::{self, testing};
+        let item = || names::saved(&testing::chestplate());
+        let items = |key: &str| Compound::from([(key.into(), Tag::List(vec![item()]))]);
+        let held = BlockData::<crate::platform::ItemStack> {
+            block: Some(Block::MechanicalArm),
+            own: Some(items("Own")),
+            engine: Some(Compound::from([("held".into(), item())])),
+            ..BlockData::default()
+        };
+        // As vanilla saves every block entity: with `components`, mostly empty.
+        let mut data = items("Items");
+        data.insert("components".into(), Tag::Compound(Compound::new()));
+        let shelf = BlockData::<crate::platform::ItemStack> {
+            data: Some(data),
+            entity_kind: Some("minecraft:shelf".into()),
+            ..BlockData::default()
+        };
+        let host = crate::platform::testing::FakeHost::new();
+        let shown = [shown_data(&host, &held), shown_data(&host, &shelf)];
+        assert!(shown[1].contains_key(&"components".into()));
+        for (c, key) in [(&shown[0], "Own"), (&shown[1], "Items")] {
+            let Some(Tag::List(l)) = c.get(&key.into()) else {
+                panic!("a list");
+            };
+            testing::assert_drawn_the_same(&names::read(l.first()).unwrap(), names::SHOWN_MAX);
+        }
+        let Some(Tag::Compound(carried)) = shown[0].get(&SHOWN_CARRIED.into()) else {
+            panic!("what the engine kept");
+        };
+        let name = names::read(carried.get(&"held".into())).unwrap();
+        testing::assert_drawn_the_same(&name, names::SHOWN_MAX);
     }
 
     #[test]

@@ -46,6 +46,8 @@
 //!   in the other level (`TrackBlock.connectToPortal`), and removing one end removes the other
 //!   (`TrackBlockEntity.remove`).
 //! - `signal`: the wrench on a signal.
+//! - `points`: other mods' edge points (`create::api::trains::points`), bound to the track as
+//!   track observers and costing the route searches that cross them.
 //! - `cargo`: what carriages' storage blocks hold, and portable storage interfaces on slow
 //!   carriages connecting to the stationary ones at a station.
 //!
@@ -79,6 +81,7 @@ pub mod curve_pick;
 mod doors;
 pub(crate) mod gui;
 mod horn;
+pub(crate) mod points;
 pub(crate) mod portal;
 pub(super) mod railway;
 pub(super) mod railway_data;

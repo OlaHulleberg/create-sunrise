@@ -4,6 +4,7 @@
 //! this module turns them into `ItemStack`s or tags and back, so a stack leaves the grid as it
 //! came in: its name, enchantments, damage and custom data with it.
 
+use crate::glue::logistics::names;
 use crate::platform::{Compound, Host, ItemStack, Tag};
 use create_engine::crafter::Stack;
 
@@ -42,10 +43,7 @@ fn cell_from_item(nbt: &Compound, count: u8) -> Option<Stack> {
 /// The item NBT of `cell` (`ItemStack.save`): its id, count and components.
 pub fn item_of(cell: &Stack) -> Compound {
     let mut nbt = match &cell.data {
-        Some(bytes) => match Tag::from_network_bytes(bytes, None) {
-            Ok((Tag::Compound(c), _)) => c,
-            _ => Compound::new(),
-        },
+        Some(bytes) => names::kept(bytes).unwrap_or_default(),
         None => Compound::new(),
     };
     nbt.insert(ID.into(), Tag::String(cell.id.as_str().into()));
@@ -124,7 +122,7 @@ fn shown_cell_tag((x, y): (i32, i32), cell: &Stack) -> Tag {
         (ID.into(), Tag::String(cell.id.as_str().into())),
     ]);
     if cell.data.is_some() {
-        c.insert("item".into(), Tag::Compound(item_of(cell)));
+        c.insert("item".into(), Tag::Compound(cut(item_of(cell))));
     }
     Tag::Compound(c)
 }
@@ -137,7 +135,13 @@ pub fn shown_grid_tag(grid: &[((i32, i32), Stack)]) -> Tag {
 /// The item NBT a client is shown of a slot's `stack`: None for a plain one, whose id is enough.
 pub fn shown_item(host: &dyn Host, stack: &ItemStack) -> Option<Compound> {
     let nbt = stack.to_nbt(host)?;
-    matches!(nbt.get(&COMPONENTS.into()), Some(Tag::Compound(c)) if !c.is_empty()).then_some(nbt)
+    matches!(nbt.get(&COMPONENTS.into()), Some(Tag::Compound(c)) if !c.is_empty()).then(|| cut(nbt))
+}
+
+/// `item` without what its picture doesn't need, when it is long (`names::cut`).
+fn cut(mut item: Compound) -> Compound {
+    names::cut(&mut item, names::SHOWN_BYTES);
+    item
 }
 
 /// The stack a client draws of a slot or cell shown as `item` NBT ([`shown_item`],
@@ -528,6 +532,32 @@ mod tests {
         assert_eq!(
             h.item_default_component(out.item(), "minecraft:rarity"),
             Some(Tag::String("rare".into()))
+        );
+    }
+
+    #[test]
+    fn a_long_stack_is_shown_short_and_saved_whole() {
+        use names::testing::{assert_drawn_the_same, chestplate, written};
+        let cell = cell_from_item(&names::to_nbt(&chestplate()), 1).unwrap();
+        let saved = written(&Compound::from([(
+            "g".into(),
+            grid_tag(&[((0, 0), cell.clone())]),
+        )]));
+        assert_eq!(
+            grid_from_tag(saved.get(&"g".into())),
+            vec![((0, 0), cell.clone())]
+        );
+        let big = cell_from_item(&names::to_nbt(&names::testing::shulker()), 1).unwrap();
+        assert_eq!(names::from_nbt(&item_of(&big)), names::testing::shulker());
+        let Tag::List(shown) = shown_grid_tag(&[((0, 0), cell)]) else {
+            panic!("a list");
+        };
+        let Tag::Compound(c) = &shown[0] else {
+            panic!("a cell");
+        };
+        assert_drawn_the_same(
+            &names::read(c.get(&"item".into())).unwrap(),
+            names::SHOWN_MAX,
         );
     }
 }

@@ -11,8 +11,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
-requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md) and
-[wrench items](addon-wrench.md).
+requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
+[railway edge points](addon-edge-points.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -678,6 +678,8 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
 | `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
+| `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
+| `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -728,6 +730,15 @@ the session, and every train stops. A registered condition reads `available: tru
 controls, labels and status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
 routing and timed effects are left for later slices. See [Addon schedule wait conditions](addon-schedule-conditions.md)
 for an example and the full semantics.
+
+`points::register_point` makes an addon block a railway edge point: it binds to the track it picked in its block
+entity data (or the straight track beside it) as a track observer does, only where nothing else stands within 0.75,
+and each route search that crosses it pays the `PointSpec` cost its callback gives from a `PointQuery` (the block's
+state, its properties by name and its data), both ways or `directional`ly the way its pick faces. That cost goes beyond
+Create, which charges only for stations, signals and other trains. A new cost is paid from the next search; trains on
+their way keep their path. A point that switches often should answer cost 0 rather than `None`: only a point coming or
+going builds the graph again. Points stay on the graph while unloaded, are saved with the railway, keep their place
+from points placed later and turn with structures. See [Railway edge points](addon-edge-points.md).
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {

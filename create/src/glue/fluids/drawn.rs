@@ -6,6 +6,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::TANK;
 use super::client::fluid_box;
+use crate::glue::logistics::names;
 use crate::platform::{ClientHost, Compound, ItemDisplayContext, Tag};
 use create_engine::drain::running_out;
 use create_engine::kinetics::Dir;
@@ -37,6 +38,17 @@ pub(super) fn forget(dim: usize, pos: [i32; 3]) {
     });
 }
 
+/// A drain's stack as its clients are sent it.
+fn held_tags(h: &create_engine::drain::Held) -> Vec<Tag> {
+    vec![
+        Tag::String(names::shown(&h.item, names::SHOWN_MAX).as_ref().into()),
+        Tag::Int(i32::from(h.count)),
+        Tag::Float(h.position.to_bits()),
+        Tag::Float(h.prev.to_bits()),
+        Tag::Int(h.from as i32),
+    ]
+}
+
 /// Drains whose stack moved or changed show it again.
 pub(super) fn send(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -47,13 +59,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
             .iter()
             .map(|(p, d)| {
                 let c = d.held.as_ref().map_or_else(Vec::new, |h| {
-                    let mut c = vec![
-                        Tag::String(h.item.as_str().into()),
-                        Tag::Int(i32::from(h.count)),
-                        Tag::Float(h.position.to_bits()),
-                        Tag::Float(h.prev.to_bits()),
-                        Tag::Int(h.from as i32),
-                    ];
+                    let mut c = held_tags(h);
                     if d.processing > 0
                         && let Some((fluid, left)) =
                             crate::glue::processing::recipes::with(|r| running_out(d, &r.emptying))
@@ -170,11 +176,7 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
     if from.axis() == create_engine::kinetics::Axis::Y {
         return;
     }
-    let Some(stack) = crate::platform::Identifier::parse(&item)
-        .ok()
-        .and_then(|i| host.item_key(&i))
-        .and_then(|k| crate::platform::ItemStack::new(k, 1))
-    else {
+    let Some(stack) = crate::glue::logistics::items::stack_of(host, &item, 1) else {
         return;
     };
     let block = host.item_uses_block_light(&stack, ItemDisplayContext::Fixed);
@@ -219,4 +221,27 @@ pub(super) fn draw(host: &dyn ClientHost, event: &mut crate::glue::Submit<'_>) {
         }
     }
     draw.pop();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::logistics::names::testing::{assert_drawn_the_same, chestplate, written};
+
+    #[test]
+    fn a_long_item_on_a_drain_is_shown_short() {
+        let held = create_engine::drain::Held {
+            item: chestplate(),
+            count: 1,
+            position: 0.5,
+            prev: 0.5,
+            from: Dir::West,
+        };
+        let sent = Compound::from([(DRAIN_ITEM.into(), Tag::List(held_tags(&held)))]);
+        let got = written(&sent);
+        let Some(Tag::List(l)) = got.get(&DRAIN_ITEM.into()) else {
+            panic!("a list");
+        };
+        assert_drawn_the_same(&names::read(l.first()).unwrap(), names::SHOWN_MAX);
+    }
 }

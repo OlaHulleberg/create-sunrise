@@ -1068,7 +1068,7 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
                 let entity = lv.host.block_entity(lv.level, pos);
                 let data = entity.as_ref().and_then(|e| e.data(&*lv.host));
                 let target = data.as_ref().and_then(|d| data_target(pos, d));
-                let turned = data.as_ref().and_then(|d| turned_way(d, ROTATED_AXIS));
+                let turned = data.as_ref().and_then(data_turned);
                 let place = Place { dim, pos };
                 with_world(|w| {
                     w.railway.set_target(place, target);
@@ -1290,9 +1290,15 @@ fn turned_way(data: &Compound, key: &str) -> Option<create_engine::bezier::Vec3>
     way.iter().all(|v| v.is_finite()).then_some(way)
 }
 
-/// Keeps which way the pick of the signal, station or observer at `pos` points as a structure
-/// takes it.
-pub(super) fn carry_pick(dim: usize, pos: [i32; 3], out: &mut Compound) {
+/// The way a structure turned the pick in a block entity's `data` to (`RotatedAxis`), until its
+/// track is there to tell.
+pub fn data_turned(data: &Compound) -> Option<create_engine::bezier::Vec3> {
+    turned_way(data, ROTATED_AXIS)
+}
+
+/// Keeps which way the pick of the signal, station, observer or addon edge point at `pos` points
+/// as a structure takes it.
+pub(in crate::glue) fn carry_pick(dim: usize, pos: [i32; 3], out: &mut Compound) {
     let place = Place { dim, pos };
     if let Some(way) = with_world(|w| w.railway.pick_direction(place)).flatten() {
         out.insert(PREV_AXIS.into(), way_tag(way));

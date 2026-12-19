@@ -261,6 +261,229 @@ fn instruction(i: &s::Instruction) -> Instruction {
     }
 }
 
+/// Another mod's railway edge points: blocks that stand on Create's track as track observers do
+/// (`TrackEdgePoint`, `TrackObserver`, `TrackTargetingBehaviour`) and make the trains' route
+/// searches pay a cost for crossing them, as Create's own searches pay for stations, signals and
+/// other trains (`Navigation.search`, `Train.Penalties`). Such a cost goes beyond Create, which
+/// charges only for those. Server thread only, but for [`register_point`]. See
+/// `docs/addon-edge-points.md`.
+pub mod points {
+    use crate::platform::{
+        BlockEntityTypeKey, BlockState, Compound, LevelRef, Registrar, ServerHost,
+    };
+
+    /// Why [`register_point`] refused a block.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// Not a `namespace:path` block id.
+        InvalidId { id: String },
+        /// In `create:` or `minecraft:`, which addons can't register edge points in.
+        ReservedNamespace { id: String },
+        /// Already registered as an edge point; the first registration stands.
+        Duplicate { id: String },
+        /// The block can't be an edge point: it, or its block entity type, acts as one of
+        /// Create's blocks (`create::api::blocks::acts_as`), is Create's own kinetic type, or is
+        /// already registered for another addon role (a kinetic part or forwarder, a Redstone
+        /// Link, a processing block, a spout target, a rope pulley or its parts, a pole); or
+        /// Create's part can't be attached to the block entity type (one the game declares, or
+        /// not issued by this registration).
+        InvalidBlock { id: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced block id"),
+                Self::ReservedNamespace { id } => write!(
+                    f,
+                    "`{id}` is in a namespace another mod can't register edge points in"
+                ),
+                Self::Duplicate { id } => write!(f, "`{id}` is already an edge point"),
+                Self::InvalidBlock { id } => write!(
+                    f,
+                    "`{id}` or its block entity type can't be an edge point: it acts as one of \
+                     Create's blocks, has another addon role, or takes no part"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
+
+    /// Why [`refresh`] could not bring an edge point up to date.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RefreshError {
+        /// The railway can't be read or written now: no world is open, the railway isn't loaded
+        /// yet (before the overworld's first tick), the call came from inside one of Create's
+        /// own callbacks, or the level or its block at the position can't be read.
+        Unavailable,
+        /// The block at the position is not a registered edge point.
+        NotRegistered,
+        /// The callback made the block an edge point, but it stands on no track: none is picked
+        /// or beside it, its pick lies off the graph or on a junction, or another station,
+        /// signal, track observer or edge point stands within 0.75 of it. Its cost is kept and
+        /// charged once it binds.
+        InvalidTarget,
+    }
+
+    impl std::fmt::Display for RefreshError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Unavailable => write!(f, "the railway or the block can't be read now"),
+                Self::NotRegistered => write!(f, "the block is not a registered edge point"),
+                Self::InvalidTarget => write!(f, "the edge point stands on no track"),
+            }
+        }
+    }
+
+    impl std::error::Error for RefreshError {}
+
+    /// What an edge point costs a route search that crosses it. A cost on an edge point goes
+    /// beyond Create, whose searches charge only for stations, signals and other trains: this API
+    /// adds addon points' costs to them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct PointSpec {
+        /// Added to the route's penalty each time a search runs over the point, as Create adds a
+        /// station's 50 or a red signal's 25. Penalties add up saturating at `i32::MAX`, so
+        /// anything from `i32::MAX` up costs the most a route can. 0 costs nothing: a point that
+        /// switches often should answer 0 rather than `None` (see [`refresh`]).
+        pub penalty: u32,
+        /// `true`: only routes running the way the point's target faces pay (the way the player
+        /// looked when picking it, as a signal's); `false`: routes either way pay.
+        pub directional: bool,
+    }
+
+    impl PointSpec {
+        /// A cost of `penalty`, paid one way (`directional`) or both.
+        pub const fn new(penalty: u32, directional: bool) -> Self {
+            Self {
+                penalty,
+                directional,
+            }
+        }
+    }
+
+    /// What an edge point's callback is asked from: its block state, the state's properties and
+    /// its block entity's data.
+    #[non_exhaustive]
+    pub struct PointQuery<'a> {
+        pub state: BlockState,
+        /// The state's properties, as `("enabled", "true")`.
+        pub properties: &'a [(&'a str, &'a str)],
+        /// The block entity's data, empty when there is none yet (the first ask after a
+        /// placement may come before the block entity holds its data).
+        pub data: &'a Compound,
+    }
+
+    impl<'a> PointQuery<'a> {
+        pub(crate) fn new(
+            state: BlockState,
+            properties: &'a [(&'a str, &'a str)],
+            data: &'a Compound,
+        ) -> Self {
+            Self {
+                state,
+                properties,
+                data,
+            }
+        }
+
+        /// The value of property `name` (`"true"` for `enabled`), `None` for a property the
+        /// state doesn't have.
+        pub fn property(&self, name: &str) -> Option<&'a str> {
+            self.properties
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+        }
+    }
+
+    /// What the block's state and its block entity's data ([`PointQuery`]) make it: an edge point
+    /// with its cost, or `None` for no edge point now (no mark, no cost). Asked on the server
+    /// thread when the block entity loads, when the block is placed or its state changes, when a
+    /// structure puts its data back, and on [`refresh`]; never by a route search. The first ask
+    /// after a placement may come with empty data. It must be pure, quick, and must not panic,
+    /// change the world or call Create's API.
+    pub type PointFn = fn(&PointQuery<'_>) -> Option<PointSpec>;
+
+    /// Registers `block`, whose block entity type is `kind`, as an edge point whose cost `point`
+    /// gives. Call it at registration, on both sides, after declaring the block and `kind`.
+    ///
+    /// The block stands on the track as a track observer does: on the track picked in its block
+    /// entity data (Create's `TargetTrack`, `TargetDirection` and, on a curve, `Bezier`, as a
+    /// targeting item writes them) or, with none, on the straight track beside it. It binds only
+    /// where a track observer could be picked: not on a junction, nor within 0.75 of a station,
+    /// signal, track observer or other edge point (one bound before keeps its place; of the new,
+    /// the first in order of position wins).
+    ///
+    /// Like Create's edge points, a point stays on the railway's graph while its chunk is
+    /// unloaded and is saved with the railway (its block's id, its cost, and whether it was
+    /// bound); a world read back without the block registered leaves its point out. A point bound
+    /// keeps its place: one placed later within 0.75 of it is refused, as in Create the first
+    /// point there stays. A structure (a bearing, a train) turns its pick with it.
+    ///
+    /// Blocks sharing one block entity type may each register, with their own callback; Create's
+    /// part is attached to the type once. A block already registered is refused
+    /// ([`RegisterError::Duplicate`]): the first callback stays. [`RegisterError`] says what else
+    /// is refused; nothing panics.
+    ///
+    /// ```ignore
+    /// fn anchor(q: &PointQuery<'_>) -> Option<PointSpec> {
+    ///     // Off: free, but kept on the track (`None` and back would build the graph again).
+    ///     let penalty = if q.property("enabled") == Some("false") { 0 } else { 400 };
+    ///     Some(PointSpec::new(penalty, false))
+    /// }
+    /// let kind = r
+    ///     .block_entity_type("mymod:penalty_anchor")
+    ///     .blocks(&["mymod:penalty_anchor"])
+    ///     .build();
+    /// create::api::trains::points::register_point(r, "mymod:penalty_anchor", &kind, anchor)?;
+    /// ```
+    pub fn register_point(
+        r: &mut dyn Registrar,
+        block: &str,
+        kind: &BlockEntityTypeKey,
+        point: PointFn,
+    ) -> Result<(), RegisterError> {
+        crate::glue::trains::points::register(r, block, kind, point)
+    }
+
+    /// Asks the registered block at `pos` of `level` for its cost again, after something other
+    /// than its state changed it (its block entity's data). A new cost changes the bound point
+    /// in place: trains already on their way keep their path, and the next route search pays the
+    /// new cost. A new pick in its data, or a block newly made an edge point, binds before this
+    /// returns (the graph is built again, and trains on their way look for their path again, as
+    /// for any change of track). `None` from the callback takes the point off at once. A state
+    /// change needs no call.
+    ///
+    /// A new cost alone is cheap (microseconds, nothing built again), but a point coming or going
+    /// (`None` to `Some` or back) builds the whole railway graph again (some 12 to 17 ms with
+    /// about 8000 tracks on one machine): a point that switches often should answer
+    /// `PointSpec::new(0, ..)` when off rather than `None`.
+    ///
+    /// `Ok` when the callback's answer is in place: a bound point with its cost, or none. Errors
+    /// as [`RefreshError`] says.
+    pub fn refresh(
+        host: &dyn ServerHost,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<(), RefreshError> {
+        crate::glue::trains::points::refresh(host, level, pos)
+    }
+
+    /// Whether the edge point at `pos` of `level` stands on the track, as the railway's graph was
+    /// last built (Create builds it again at the railway's next tick after a change, with or
+    /// without trains, and in [`refresh`]): `Some(true)` for a bound point, `Some(false)` for no registered block there,
+    /// a callback that answered `None`, or a point on no track. `None` while the railway can't be
+    /// read (as [`RefreshError::Unavailable`]) or the level isn't open. Asks no callback.
+    pub fn bound(level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        crate::glue::trains::points::bound(level, pos)
+    }
+}
+
 /// Detailed read-only views of a train's schedule entries (`Schedule`, `ScheduleEntry`,
 /// `ScheduleInstruction`, `ScheduleWaitCondition`).
 pub mod schedule {

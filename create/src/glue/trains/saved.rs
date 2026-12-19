@@ -5,7 +5,7 @@
 use crate::glue::world::{level_id, level_index};
 use crate::platform::{Compound, Host, Tag};
 use create_engine::graph::NodeAt;
-use create_engine::network::{NodeKey, Place, SignalType, Target};
+use create_engine::network::{NodeKey, Place, PointPenalty, SignalType, Target};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Part, RawKind, Runtime, Schedule, Stack, State, TimeUnit,
 };
@@ -1192,8 +1192,9 @@ impl Palette {
     }
 }
 
-/// The track, signals, observers, stations and curves of every level, as the railway keeps them
-/// (`RailGraphs`; the port builds its graph from them). Levels are named once, in `Dimensions`.
+/// The track, signals, observers, other mods' edge points, stations and curves of every level, as
+/// the railway keeps them (`RailGraphs`; the port builds its graph from them). Levels are named
+/// once, in `Dimensions`.
 pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
     let r = &w.railway;
     let mut palette = Palette::default();
@@ -1283,6 +1284,41 @@ pub fn structure_to_nbt(w: &CreateWorld) -> Compound {
         .flatten()
         .collect();
     data.insert("Observers".into(), Tag::IntArray(observers));
+
+    // Other mods' edge points, by the block each is (named once, in `PointBlocks`): its cost, and
+    // whether it stood on the graph, so it binds first again.
+    let mut points: Vec<_> = r.points.iter().collect();
+    points.sort_by_key(|(p, _)| **p);
+    let mut blocks: Vec<&str> = Vec::new();
+    let points = points
+        .into_iter()
+        .filter_map(|(p, e)| {
+            let [d, x, y, z] = palette.place(*p)?;
+            let block = match blocks.iter().position(|b| *b == e.block) {
+                Some(i) => i,
+                None => {
+                    blocks.push(&e.block);
+                    blocks.len() - 1
+                }
+            };
+            Some([
+                d,
+                x,
+                y,
+                z,
+                block as i32,
+                e.cost.penalty as i32,
+                i32::from(e.cost.directional),
+                i32::from(e.held),
+            ])
+        })
+        .flatten()
+        .collect();
+    if !blocks.is_empty() {
+        data.insert("Points".into(), Tag::IntArray(points));
+        let names = blocks.iter().map(|b| Tag::String((*b).into())).collect();
+        data.insert("PointBlocks".into(), Tag::List(names));
+    }
 
     let mut by_level: Vec<(usize, Vec<SavedStation>)> = Vec::new();
     for (dim, station) in r.saved_stations() {
@@ -1420,6 +1456,30 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
         if let Some(at) = place(&row[..4]) {
             w.railway.add_observer(at, row[5] != 0);
             w.railway.set_observer_filtered(at, row[4] != 0);
+        }
+    }
+    // Other mods' edge points whose block is registered now (a removed addon's are left out);
+    // their block entities correct cost and pick as they load.
+    let blocks: Vec<String> = match data.get(&"PointBlocks".into()) {
+        Some(Tag::List(names)) => names
+            .iter()
+            .map(|t| match t {
+                Tag::String(id) => id.to_string_lossy(),
+                _ => String::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    for row in int_rows(data, "Points").as_chunks::<8>().0 {
+        let block = usize::try_from(row[4]).ok().and_then(|i| blocks.get(i));
+        if let (Some(at), Some(block)) = (place(&row[..4]), block)
+            && crate::glue::trains::points::is_registered_id(block)
+        {
+            let cost = PointPenalty {
+                penalty: row[5] as u32,
+                directional: row[6] != 0,
+            };
+            w.railway.load_point(at, block, cost, row[7] != 0);
         }
     }
     let levelled = |key: &str| -> Vec<(usize, Compound)> {

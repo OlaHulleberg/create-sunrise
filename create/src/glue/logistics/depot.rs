@@ -8,6 +8,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::arms::arms_touched;
 use super::items::{self, random_angle, upright};
+use super::names;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::PlayerRef;
 use create_engine::{Block, depot};
@@ -426,8 +427,17 @@ fn contents(lv: &ServerLevel<'_>, pos: [i32; 3]) -> depot::Contents {
     depot::Contents {
         pos,
         held: held.unwrap_or(depot::Held::new(0, false)),
-        stacks,
+        stacks: shown_stacks(stacks),
     }
+}
+
+fn shown_stacks(mut stacks: Vec<(u8, String, u8)>) -> Vec<(u8, String, u8)> {
+    for (_, item, _) in &mut stacks {
+        if item.len() > names::SHOWN_MAX {
+            *item = names::shown(item, names::SHOWN_MAX).into_owned();
+        }
+    }
+    stacks
 }
 
 /// DepotBehaviour.write's client contents, also used for kept-drawing invalidation.
@@ -466,7 +476,7 @@ pub fn depot_contents_changed(lv: &ServerLevel<'_>, pos: [i32; 3]) {
 /// `TransportedItemStack.serializeNBT/read` for the engine's depot fields. The host
 /// container separately persists Item and OutputBuffer, including item components; the
 /// incoming stacks (`Incoming`, a merging depot's) live in the engine, so each keeps its item
-/// as the engine names it (`Item`, `Count`).
+/// (`names::saved`) and count (`Item`, `Count`).
 pub(crate) fn saved_to_nbt(saved: depot::SavedDepot) -> crate::platform::Compound {
     use crate::platform::{Compound, Tag};
     let mut out = Compound::new();
@@ -479,7 +489,7 @@ pub(crate) fn saved_to_nbt(saved: depot::SavedDepot) -> crate::platform::Compoun
             .into_iter()
             .map(|i| {
                 let mut c = motion_to_nbt(i.motion);
-                c.insert("Item".into(), Tag::String(i.item.as_str().into()));
+                c.insert("Item".into(), names::saved(&i.item));
                 c.insert("Count".into(), Tag::Int(i32::from(i.count)));
                 Tag::Compound(c)
             })
@@ -520,15 +530,13 @@ pub(crate) fn saved_from_nbt(data: &crate::platform::Compound) -> depot::SavedDe
             .iter()
             .filter_map(|t| {
                 let Tag::Compound(c) = t else { return None };
-                let Some(Tag::String(item)) = c.get(&"Item".into()) else {
-                    return None;
-                };
+                let item = names::read(c.get(&"Item".into()))?;
                 let Some(Tag::Int(count)) = c.get(&"Count".into()) else {
                     return None;
                 };
                 let count = u8::try_from(*count).ok().filter(|n| *n > 0)?;
                 Some(depot::Incoming {
-                    item: item.to_string_lossy(),
+                    item,
                     count,
                     motion: motion_from_nbt(c),
                 })
@@ -611,6 +619,32 @@ mod persistence_tests {
         assert!(
             super::super::super::drawn::update(Some(&shown), drawn_contents(&contents)).is_some()
         );
+    }
+
+    #[test]
+    fn a_long_item_is_saved_whole_and_shown_short() {
+        use crate::glue::logistics::names::testing::{
+            assert_drawn_the_same, book, chestplate, written,
+        };
+        let saved = depot::SavedDepot {
+            held: None,
+            incoming: vec![depot::Incoming {
+                item: book(),
+                count: 1,
+                motion: depot::Held::new(37, false),
+            }],
+        };
+        assert_eq!(
+            saved_from_nbt(&written(&saved_to_nbt(saved.clone()))),
+            saved
+        );
+        let contents = depot::Contents {
+            pos: [0, 8, 0],
+            held: depot::Held::new(0, false),
+            stacks: shown_stacks(vec![(0, chestplate(), 1)]),
+        };
+        let got = depot::decode(&depot::encode(&[contents])[0]);
+        assert_drawn_the_same(&got[0].stacks[0].1, names::SHOWN_MAX);
     }
 
     #[test]

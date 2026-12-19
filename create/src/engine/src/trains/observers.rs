@@ -71,12 +71,14 @@ impl Railway {
             if !t.train.bound || !which(t) {
                 continue;
             }
+            // Create's own observers: an addon's edge point lights nothing.
             let over: Vec<Place> = self
                 .net
                 .observers
                 .iter()
-                .filter(|(_, at)| self.net.covers(&t.train.points, *at))
-                .map(|(p, _)| *p)
+                .filter(|o| self.observers.contains_key(&o.owner))
+                .filter(|o| self.net.covers(&t.train.points, o.at))
+                .map(|o| o.owner)
                 .collect();
             self.occupied.insert(t.id, over);
         }
@@ -175,8 +177,8 @@ mod tests {
             .net
             .observers
             .iter()
-            .filter(|(_, at)| r.net.covers(&points, *at))
-            .map(|(p, _)| *p)
+            .filter(|o| r.net.covers(&points, o.at))
+            .map(|o| o.owner)
             .collect();
         assert_eq!(covered, vec![at([15, 64, 1]), at([16, 64, 1])]);
     }
