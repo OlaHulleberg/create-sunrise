@@ -562,6 +562,8 @@ pub struct Afloat {
     /// The ticks a structure bore them, and those since it last held them up.
     borne: u32,
     off: u32,
+    /// Just let off a seat: no structure has borne them since.
+    let_off: bool,
     /// The ticks a structure has gone on without a move of theirs, the most of late, and how long
     /// ago that was.
     silent: u32,
@@ -590,6 +592,7 @@ impl Afloat {
             lift: 0.0,
             borne: 0,
             off: 0,
+            let_off: false,
             silent: 0,
             longest: 0,
             ago: 0,
@@ -600,14 +603,17 @@ impl Afloat {
     pub fn let_off(at: V) -> Afloat {
         Afloat {
             borne: RIDES,
+            let_off: true,
             ..Afloat::at(at)
         }
     }
 
     /// A tick on, a structure `held` them up or not, and `bore` them or not, and else they stand on
-    /// the `ground` or not, which ends their ride: whether they may still need a footing.
+    /// the `ground` or not: whether they may still need a footing. The ground ends their ride, but
+    /// who falls between two carriages rides on within their reach, and is not run over.
     pub fn stays(&mut self, held: bool, bore: bool, ground: bool) -> bool {
-        self.borne = if ground && !bore {
+        self.let_off &= !bore;
+        self.borne = if ground && !bore && (self.let_off || !held) {
             0
         } else {
             self.borne.saturating_add(u32::from(bore))
@@ -2423,9 +2429,10 @@ mod tests {
             "beside it"
         );
         assert!(
-            landed.stays(true, false, true) && !landed.rides(),
-            "on a platform within its reach"
+            (0..60).all(|_| landed.stays(true, false, true) && landed.rides()),
+            "on the track between two carriages"
         );
+        assert!(!landed.stays(false, false, true) && !landed.rides());
         assert!(
             landed.stays(true, true, false) && !landed.rides(),
             "met again"
@@ -2437,6 +2444,12 @@ mod tests {
         assert!(
             off.stays(true, false, true) && !off.rides(),
             "let off beside it"
+        );
+        let mut fell = Afloat::let_off([0.0; 3]);
+        assert!(fell.stays(true, true, false));
+        assert!(
+            fell.stays(true, false, true) && fell.rides(),
+            "stood on it since"
         );
         let mut hit = Afloat::at([0.0; 3]);
         assert!((0..3).all(|_| hit.stays(true, true, false) && !hit.rides()));
