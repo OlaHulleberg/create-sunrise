@@ -1559,7 +1559,8 @@ pub(crate) fn shown_entities(lv: &ServerLevel<'_>, key: [i32; 3]) -> HashMap<[i3
 /// is found by (`id`).
 fn shown_data(host: &dyn crate::platform::Host, d: &BlockData) -> Compound {
     let mut c = held_data(host, d);
-    crate::glue::logistics::names::cut_items_in(&mut c);
+    // Not `c` itself: another mod's or vanilla block has an `id` and `components` as an item has.
+    c.for_each_mut(|_, tag| crate::glue::logistics::names::cut_items(tag));
     c
 }
 
@@ -6327,12 +6328,17 @@ mod tests {
             engine: Some(Compound::from([("held".into(), item())])),
             ..BlockData::default()
         };
-        let chest = BlockData::<crate::platform::ItemStack> {
-            data: Some(items("Items")),
+        // As vanilla saves every block entity: with `components`, mostly empty.
+        let mut data = items("Items");
+        data.insert("components".into(), Tag::Compound(Compound::new()));
+        let shelf = BlockData::<crate::platform::ItemStack> {
+            data: Some(data),
+            entity_kind: Some("minecraft:shelf".into()),
             ..BlockData::default()
         };
         let host = crate::platform::testing::FakeHost::new();
-        let shown = [shown_data(&host, &held), shown_data(&host, &chest)];
+        let shown = [shown_data(&host, &held), shown_data(&host, &shelf)];
+        assert!(shown[1].contains_key(&"components".into()));
         for (c, key) in [(&shown[0], "Own"), (&shown[1], "Items")] {
             let Some(Tag::List(l)) = c.get(&key.into()) else {
                 panic!("a list");

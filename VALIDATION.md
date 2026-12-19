@@ -14,8 +14,8 @@ running server was not. Earlier in-game results below are historical, from the b
 The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
 written book of 45 full pages passes that. The game then refuses the block's data, or its whole chunk.
 
-- **Saved**: a name over 32 KB is saved as the item's own compound; a shorter one stays the string it was, as a belt's data is made every tick its items
-  move and 0.2.3 reads it. Strings of any length are read, so older worlds load.
+- **Saved**: a name too long for an NBT string (over 65,535 bytes, half of that when not plain ASCII) is saved as the item's own compound; a shorter one stays the
+  string it was, as a belt's data is made every tick its items move and 0.2.3 reads it. Strings of any length are read, so older worlds load.
 - **Sent**: a name of up to 8 KB (1 KB for arms and ejectors) goes out as before. A longer one loses the biggest components no picture shows, then, if that
   isn't enough, the biggest of the others; a potion keeps its colour. Names on one belt share its message, so no item is left out of it.
 - **Kept**: names, crafter cells and deployers' stacks were read back under a packet's NBT quota (2 MiB as the game counts). A shulker box of 27 such books
@@ -43,15 +43,21 @@ and the log is clean.
 - **A world from main** with dyed, enchanted, potion, banner, trimmed and named items in eight machines opened with every item in place.
 - **Pictures** of those items, main beside this branch, on depots, belts, drains, arms, chutes, crafters and deployers: equal, but for the drains, which
   now draw them. A deployer draws a dyed chestplate undyed on both. Inside a tunnel the item can't be seen.
-- **A world from this branch in 0.2.3**: those items stay. A name over 32 KB on a drain, belt, tunnel or arm is lost there, and a chute holding one blocks its
+- **A world from this branch in 0.2.3**: those items stay. A name over 65,535 bytes on a drain, belt, tunnel or arm is lost there, and a chute holding one blocks its
   chunk again. A 14-page book (a 22 KB name) in nine machines came through whole.
 - **Cost** (measured with strings up to 8 KB, the same form for these short names), server CPU a tick with about 950 named
   stacks on belts, two runs each in turn: 12.7 and 13.0 ms on main, 12.5 and 12.2 ms now. Ten saves: about 1 s on both.
+  Very large items cost more than in 0.2.3, which lost them: 4 shulker boxes of 27 such books moving on a belt take 58 to 64 ms a tick against 36 to 38, 12
+  take 175 against 101, and 18 single books 11.4 to 12.1 against 8.3 to 9.4. Standing belts cost the same.
 - **A server world from 0.2.3** whose two chutes' chunks reached nobody: opened with this branch both arrive, with the book and the shulker box whole. What an
   older version already saved without its item (the drains') can't be brought back.
 
 `check.sh` passed. Each place has a test with an item over 64 KB, and each fails without its part of the change (21 parts taken out in turn). Not
-played: main in single player with the shulker box and the toolbox, trains carrying such items, and Create itself, read only.
+played: main in single player with the shulker box and the toolbox, and Create itself, read only.
+
+The independent review played a train with a long book in seven machines, driven, restarted under way and taken apart at another station (7 of 7 whole),
+deployers moving backwards, forwards and sideways, and pipe, crate and roller filters with long items, all whole. It found that vanilla blocks with such
+items, moved by a piston, kept their chunk from who joined under way (nine shelves with 27 books, none lost), because the block itself was taken for an item.
 
 ## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
 

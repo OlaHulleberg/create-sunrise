@@ -3711,6 +3711,16 @@ mod tests {
     }
 
     #[test]
+    fn the_room_for_names_leaves_room_for_what_is_written_beside_them() {
+        for n in [4, 40, 400] {
+            let room = name_room(std::iter::repeat_n(NAME_MAX, n));
+            let full = BELT_HEADER + n * (ITEM_HEADER + room);
+            assert!(full <= PAYLOAD_MAX && full + n > PAYLOAD_MAX, "{n}: {room}");
+        }
+        assert_eq!(name_room([5, 5000, 60_000].into_iter()), NAME_MAX);
+    }
+
+    #[test]
     fn each_segment_with_another_stack_or_room_again_is_told() {
         let what = |inv: &Inventory, i: i32| {
             let stack = inv.stack_at(i).map(|s| (s.angle, s.count));

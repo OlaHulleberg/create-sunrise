@@ -147,14 +147,17 @@ pub(crate) fn from_nbt(nbt: &Compound) -> String {
     name
 }
 
-/// The longest name saved as it is, sure to fit an NBT string whatever its characters; a longer one
-/// is saved as its item's compound. A belt's data is made every tick that its items move, and the
-/// string is the cheaper of the two.
-const SAVED_MAX: usize = u16::MAX as usize / 2;
+/// Whether `name` is sure to fit an NBT string, whose bytes are at most twice a name's that isn't
+/// ASCII.
+fn fits_string(name: &str) -> bool {
+    let most = usize::from(u16::MAX);
+    name.len() <= if name.is_ascii() { most } else { most / 2 }
+}
 
-/// A stack's name as it is saved, read back by [`read`].
+/// A stack's name as it is saved, read back by [`read`]: as it is when it fits, as a belt's data is
+/// made every tick that its items move and the string is the cheaper; else its item's compound.
 pub(crate) fn saved(name: &str) -> Tag {
-    if name.len() <= SAVED_MAX {
+    if fits_string(name) {
         Tag::String(name.into())
     } else {
         Tag::Compound(to_nbt(name))
@@ -248,7 +251,8 @@ pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
                 *c = Cuts::default();
             }
             c.bytes += name.len();
-            c.known.insert(key, (name.to_owned(), short.clone()));
+            let old = c.known.insert(key, (name.to_owned(), short.clone()));
+            c.bytes -= old.map_or(0, |(whole, _)| whole.len());
         });
         short
     }))
@@ -310,7 +314,7 @@ pub(crate) fn cut_items(tag: &mut Tag) {
 }
 
 /// [`cut_items`] of a compound.
-pub(crate) fn cut_items_in(c: &mut Compound) {
+fn cut_items_in(c: &mut Compound) {
     let item = matches!(c.get(&"id".into()), Some(Tag::String(_)))
         && matches!(c.get(&COMPONENTS.into()), Some(Tag::Compound(_)));
     if item {
@@ -434,6 +438,53 @@ mod tests {
             Tag::String("minecraft:stone".into())
         );
         assert_eq!(round_trip(""), None);
+    }
+
+    /// The longest string is one 0.2.3 reads too; a longer name, or one that may not fit, isn't one.
+    #[test]
+    fn a_name_is_saved_as_a_string_as_long_as_it_fits() {
+        let most = usize::from(u16::MAX);
+        for (name, string) in [
+            ("a".repeat(most), true),
+            ("a".repeat(most + 1), false),
+            ("\u{e9}".repeat(most / 4), true),
+            ("\u{e9}".repeat(most / 4 + 1), false),
+        ] {
+            assert_eq!(matches!(saved(&name), Tag::String(_)), string);
+            if string {
+                written(&Compound::from([("Item".into(), saved(&name))]));
+            }
+        }
+    }
+
+    /// Two names the cache can't tell apart by its key each keep their own picture.
+    #[test]
+    fn names_of_one_cache_key_are_not_mixed_up() {
+        let dyed = |pad: usize, colour| {
+            let data = Compound::from([
+                ("pages".into(), super::testing::pages()),
+                ("pad".into(), Tag::String("a".repeat(pad).as_str().into())),
+            ]);
+            from_nbt(&Compound::from([
+                ("id".into(), Tag::String("minecraft:leather_boots".into())),
+                (
+                    COMPONENTS.into(),
+                    Tag::Compound(Compound::from([
+                        ("minecraft:custom_data".into(), Tag::Compound(data)),
+                        ("minecraft:dyed_color".into(), Tag::Int(colour)),
+                    ])),
+                ),
+            ]))
+        };
+        let (red, blue) = (0..2000)
+            .step_by(40)
+            .map(|pad| (dyed(pad, 0xFF_00_00), dyed(pad, 0x00_00_FF)))
+            .find(|(a, b)| cut_key(a, SHOWN_MAX) == cut_key(b, SHOWN_MAX))
+            .expect("one key");
+        let first = shown(&red, SHOWN_MAX).into_owned();
+        assert_ne!(shown(&blue, SHOWN_MAX), first);
+        assert_eq!(shown(&red, SHOWN_MAX), first);
+        CUTS.with_borrow(|c| assert_eq!(c.bytes, red.len()));
     }
 
     /// Worlds saved before names were compounds hold them as strings.
