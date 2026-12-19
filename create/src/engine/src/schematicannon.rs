@@ -13,6 +13,7 @@ use crate::schematic::{
     Mirror, Nbt, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
 };
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 
 /// `CSchematics.schematicannonDelay`: ticks between shots.
@@ -286,6 +287,28 @@ pub enum Stage {
     Entities,
 }
 
+impl Stage {
+    pub const ALL: [Stage; 3] = [Stage::Blocks, Stage::DeferredBlocks, Stage::Entities];
+    pub fn name(self) -> &'static str {
+        ["BLOCKS", "DEFERRED_BLOCKS", "ENTITIES"][self as usize]
+    }
+}
+
+/// Where a print stands, as `SchematicPrinter.write` saves it. The deferred blocks follow from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub anchor: [i32; 3],
+    /// `currentPos`.
+    pub current: [i32; 3],
+    pub stage: Stage,
+    /// `printingEntityIndex`.
+    pub entity_index: i32,
+    /// [`Printer::print`]: a file changed since has no such place.
+    pub print: u64,
+    /// `positionNotLoaded`: `current` is still to be printed.
+    pub not_loaded: bool,
+}
+
 /// `SchematicPrinter` over a schematic placed in its `SchematicLevel`: the recorded blocks by
 /// position relative to the anchor, the level's bounds and where printing stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +338,8 @@ pub struct Printer {
     pub required: std::collections::HashMap<[i32; 3], Requirement>,
     /// The game's version that wrote the template's data.
     pub data_version: Option<i32>,
+    /// A hash of which blocks and entities the template places where.
+    pub print: u64,
 }
 
 /// An item the data of a printed block or entity puts in it, which the print takes besides its own.
@@ -510,6 +535,26 @@ pub fn casing_of(nbt: Option<&crate::schematic::Nbt>) -> u8 {
     }
 }
 
+/// FNV-1a: the same in every build, as a save keeps it.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 impl Printer {
     /// What the block at `rel` costs (`getCurrentRequirement`).
     pub fn requirement<'a>(&'a self, rel: [i32; 3], entry: &'a Entry) -> &'a Requirement {
@@ -547,6 +592,7 @@ impl Printer {
             held: Default::default(),
             required: Default::default(),
             data_version: s.data_version,
+            print: 0,
         };
         // The anchor is supplied separately from the parsed template. A box that overflows
         // world coordinates cannot be placed; use the same empty path as a refused file.
@@ -557,9 +603,12 @@ impl Printer {
             p.stage = Stage::Entities;
             return p;
         }
+        let mut print = Fnv::default();
+        s.palette.hash(&mut print);
         for b in &s.blocks {
             let rel @ [x, y, z] = transform(b.pos, mirror, rotation, [0; 3]);
             p.cells.insert([y, z, x], b.state as u32);
+            (rel, b.state as u32).hash(&mut print);
             let casing = casing_of(b.nbt.as_ref());
             if casing != 0 {
                 p.casings.insert(rel, casing);
@@ -576,7 +625,41 @@ impl Printer {
                     .map(|v| v.floor() as i32)
             })
             .collect();
+        p.entities.hash(&mut print);
+        p.print = print.finish();
         p
+    }
+
+    /// Goes to a saved place, if this print has it and it lies in the print: `advance` then goes on
+    /// from there.
+    pub fn go_to(&mut self, place: &Place, defer: impl Fn(u32) -> bool) -> bool {
+        let at = place.current;
+        if place.print != self.print || place.anchor != self.anchor || !self.inside(at) {
+            return false;
+        }
+        let deferred = self.at(at).is_some_and(&defer);
+        let key = [at[1], at[2], at[0]];
+        let range = match place.stage {
+            Stage::Blocks if !deferred => Some((Unbounded, Excluded(key))),
+            Stage::DeferredBlocks if deferred => Some((Excluded(key), Unbounded)),
+            Stage::Entities => {
+                let entity = usize::try_from(place.entity_index).ok();
+                if entity.and_then(|i| self.entities.get(i)) != Some(&at) {
+                    return false;
+                }
+                self.entity_index = place.entity_index;
+                None
+            }
+            _ => return false,
+        };
+        self.deferred = (range.into_iter())
+            .flat_map(|range| self.cells.range(range))
+            .filter(|(_, state)| defer(**state))
+            .map(|(&[y, z, x], _)| [x, y, z])
+            .collect();
+        self.current = at;
+        self.stage = place.stage;
+        true
     }
 
     fn inside(&self, p: [i32; 3]) -> bool {
@@ -746,6 +829,18 @@ pub struct Flying {
     pub entity: Option<Box<PlacedEntity>>,
     pub total: u32,
     pub land_at: u64,
+}
+
+impl Flying {
+    /// Whether this is a belt with a segment at `pos`.
+    fn lays(&self, pos: [i32; 3]) -> bool {
+        let Some(to) = self.belt_to else { return false };
+        let from = |p: [i32; 3]| [0, 1, 2].map(|i| i64::from(p[i]) - i64::from(self.target[i]));
+        let length = |d: [i64; 3]| d.into_iter().map(i64::abs).max().unwrap_or(0);
+        let (belt, at) = (from(to), from(pos));
+        let (n, i) = (length(belt), length(at));
+        i <= n && (0..3).all(|k| at[k] * n == belt[k] * i)
+    }
 }
 
 /// What the cannon's slot 0 holds.
@@ -1027,6 +1122,10 @@ pub struct Cannon {
     pub loaded: Option<Loaded>,
     /// Whose schematic is loaded, whatever slot 0 holds since.
     owner: String,
+    /// From a save, until the schematic is loaded: where the print stood.
+    pub place: Option<Place>,
+    /// Loaded from a save and not back at its place: only Play starts the print over.
+    pub only_play: bool,
     pub flying: Vec<Flying>,
     /// `defaultYaw`: where the barrel rests.
     pub default_yaw: f32,
@@ -1148,6 +1247,21 @@ impl Cannon {
             .and_then(|l| checked_add(l.printer.anchor, l.printer.current))
     }
 
+    /// Where the print stands, for a save.
+    pub fn place(&self) -> Option<Place> {
+        let Some(l) = &self.loaded else {
+            return self.place;
+        };
+        Some(Place {
+            anchor: l.printer.anchor,
+            current: l.printer.current,
+            stage: l.printer.stage,
+            entity_index: l.printer.entity_index,
+            print: l.printer.print,
+            not_loaded: self.position_not_loaded,
+        })
+    }
+
     /// The ticks from the last one ticked up to `now` (not included) are counted: what Create
     /// did in them, the cooldown counting down, is done. Before anything changes the cannon from
     /// outside (its slots, a command).
@@ -1228,12 +1342,16 @@ impl Cannon {
 
     /// Whether `tickPrinter` gets as far as its cooldown each tick.
     fn counts(&self) -> bool {
-        self.loaded.is_some()
-            && self.state != State::Stopped
-            && !(self.state == State::Paused
-                && !self.position_not_loaded
-                && self.missing.is_none()
-                && self.fuel > 0)
+        self.loaded.is_some() && self.state != State::Stopped && !self.rests()
+    }
+
+    /// Paused with nothing it waits for. As in Create, a cannon without fuel isn't held by a pause:
+    /// it looks for gunpowder, and one at a creative crate prints.
+    fn rests(&self) -> bool {
+        self.state == State::Paused
+            && !self.position_not_loaded
+            && self.missing.is_none()
+            && (self.fuel > 0 || (self.creative && self.only_play))
     }
 
     /// The next game time this cannon needs a tick, if any: a landing; while it prints, the tick
@@ -1281,7 +1399,7 @@ impl Cannon {
         }
         self.fuel += SHOTS_PER_GUNPOWDER;
         if self.status == Status::NoGunpowder {
-            if self.blocks_placed > 0 {
+            if self.blocks_placed > 0 && !self.only_play {
                 self.state = State::Running;
             }
             self.status = Status::Ready;
@@ -1292,12 +1410,19 @@ impl Cannon {
     fn reset(&mut self) {
         self.loaded = None;
         self.missing = None;
+        self.position_not_loaded = false;
+        self.place = None;
+        self.only_play = false;
         self.blocks_placed = 0;
         self.blocks_to_place = 0;
     }
 
-    /// `initializePrinter`.
+    /// `initializePrinter`. Create starts every print over, also one loaded from a save. Here a
+    /// cannon that waited, or that no pause holds, goes back to where it stood.
     fn initialize(&mut self, blueprint: &Blueprint, w: &mut impl CannonWorld) {
+        if self.state == State::Stopped {
+            self.reset();
+        }
         let data = match blueprint {
             Blueprint::Item(Some(d)) if d.anchor.is_some() => d,
             _ => {
@@ -1319,7 +1444,7 @@ impl Cannon {
             self.init_failed = false;
             return;
         }
-        let loaded = w.load(data);
+        let mut loaded = w.load(data);
         if loaded.printer.is_empty() {
             self.state = State::Stopped;
             self.status = Status::SchematicExpired;
@@ -1338,9 +1463,28 @@ impl Cannon {
             return;
         }
         self.init_failed = false;
+        let entries = &loaded.entries;
+        let back = (self.place.take())
+            .filter(|p| self.missing.is_some() || p.not_loaded || self.fuel <= 0)
+            .filter(|p| loaded.printer.go_to(p, |i| entries[i as usize].defer));
         self.loaded = Some(loaded);
         self.owner = owner;
         self.state = State::Paused;
+        if let Some(place) = back {
+            self.only_play = false;
+            self.position_not_loaded = place.not_loaded;
+            self.status = match self.status {
+                Status::NoGunpowder => Status::NoGunpowder,
+                _ if place.not_loaded => Status::TargetNotLoaded,
+                _ if self.missing.is_some() => Status::MissingBlock,
+                _ => Status::Ready,
+            };
+            let blocks = self.blocks_to_place;
+            self.update_checklist(w);
+            self.blocks_to_place = blocks;
+            return;
+        }
+        self.missing = None;
         self.status = Status::Ready;
         // updateChecklist, then `blocksToPlace += blocksPlaced`.
         self.update_checklist(w);
@@ -1416,11 +1560,7 @@ impl Cannon {
             }
             return false;
         }
-        if self.state == State::Paused
-            && !self.position_not_loaded
-            && self.missing.is_none()
-            && self.fuel > 0
-        {
+        if self.rests() {
             return false;
         }
         if self.loaded.is_none() {
@@ -1440,12 +1580,9 @@ impl Cannon {
                 return false;
             }
         }
+        // Create also forgets the missing item here, and so never prints the block it waited for.
         if self.creative {
             self.fuel = 0;
-            if self.missing.is_some() {
-                self.missing = None;
-                self.state = State::Running;
-            }
         }
         let Some(mut loaded) = self.loaded.take() else {
             return false;
@@ -1469,6 +1606,46 @@ impl Cannon {
             self.refused.insert(item.to_owned(), count);
         }
         present
+    }
+
+    /// The target is passed by. Create goes on waiting for its item, if it did, and never ends.
+    fn pass(&mut self) -> bool {
+        self.status = Status::Searching;
+        if self.missing.take().is_some() {
+            self.state = State::Running;
+        }
+        true
+    }
+
+    /// Whether a print started over finds `entry` at `target` on its way, or a belt's near end
+    /// standing as the shaft it goes as. Create shoots both again, and a shaft landing on a
+    /// finished belt breaks it.
+    fn underway(
+        &self,
+        w: &mut impl CannonWorld,
+        l: &Loaded,
+        target: [i32; 3],
+        entry: &Entry,
+    ) -> bool {
+        let shot = |pos: [i32; 3], entry: &Entry| {
+            let rel = [0, 1, 2].map(|i| pos[i].wrapping_sub(l.printer.anchor[i]));
+            let (state, belt_to, _) = l.launch(rel, pos, entry);
+            (state, belt_to)
+        };
+        let (state, belt_to) = shot(target, entry);
+        if entry.belt.is_some() && belt_to.is_none() && w.spot(target).state == state {
+            return true;
+        }
+        self.flying.iter().filter(|f| f.entity.is_none()).any(|f| {
+            if f.target == target {
+                return (f.state, f.belt_to) == (state, belt_to);
+            }
+            entry.belt.is_some() && f.lays(target) && {
+                let rel = [0, 1, 2].map(|i| f.target[i].wrapping_sub(l.printer.anchor[i]));
+                (l.printer.at(rel))
+                    .is_some_and(|i| (f.state, f.belt_to) == shot(f.target, &l.entries[i as usize]))
+            }
+        })
     }
 
     /// `tickPrinter` from "Update Target" on.
@@ -1507,23 +1684,10 @@ impl Cannon {
         }
         let requirement = entity.map_or_else(|| l.printer.requirement(rel, entry), |e| &e.0);
         if !placed || *requirement == Requirement::Invalid {
-            self.status = Status::Searching;
-            return true;
+            return self.pass();
         }
-        if entity.is_none() {
-            // Loaded again while it waits for an item, the printer stands beside the print. With
-            // "replace with empty" Create clears the block there and goes on; here the block stays.
-            if !l.printer.inside(rel) {
-                self.missing = None;
-                self.state = State::Running;
-                return true;
-            }
-            // A print started over finds blocks still on their way. Create pays for them again.
-            let mut coming = self.flying.iter().filter(|f| f.entity.is_none());
-            if coming.any(|f| f.target == target && f.state == l.launch(rel, target, entry).0) {
-                self.status = Status::Searching;
-                return true;
-            }
+        if entity.is_none() && self.underway(w, l, target, entry) {
+            return self.pass();
         }
         let held = match l.printer.held.get(&rel) {
             Some(held) if entity.is_none() => held.as_slice(),
@@ -1662,6 +1826,7 @@ impl Cannon {
             Configure::SkipMissing(v) => self.options.skip_missing = v,
             Configure::ReplaceBlockEntities(v) => self.options.replace_block_entities = v,
             Configure::Play => {
+                self.only_play = false;
                 self.state = State::Running;
                 self.status = Status::Running;
             }
@@ -2331,6 +2496,9 @@ mod tests {
         loads: u32,
         fired: Vec<u64>,
         now: u64,
+        crate_beside: bool,
+        /// A position that isn't loaded.
+        far: Option<[i32; 3]>,
     }
 
     impl CannonWorld for Fake {
@@ -2359,7 +2527,7 @@ mod tests {
             had
         }
         fn creative_crate(&mut self) -> bool {
-            false
+            self.crate_beside
         }
         fn turn(&mut self, owner: &str) -> bool {
             self.charged.push(owner.to_owned());
@@ -2386,8 +2554,8 @@ mod tests {
             let data = Nbt::Int(self.priced.len() as i32);
             printer.data.insert(rel, Packed::new(&data));
         }
-        fn loaded(&mut self, _: [i32; 3]) -> bool {
-            true
+        fn loaded(&mut self, pos: [i32; 3]) -> bool {
+            self.far != Some(pos)
         }
         fn spot(&mut self, pos: [i32; 3]) -> Spot {
             Spot {
@@ -2468,6 +2636,8 @@ mod tests {
             loads: 0,
             fired: Vec::new(),
             now: 0,
+            crate_beside: false,
+            far: None,
         }
     }
 
@@ -3263,31 +3433,409 @@ mod tests {
         assert_eq!(f.items["item5"], 61);
     }
 
-    /// Loaded while it waits: `read` keeps `missingItem` and `loadSchematic` starts over, beside
-    /// the print, where `tickPrinter` stays.
+    /// The cannon as a save at `now` gives it back.
+    fn reloaded(c: &Cannon, now: u64) -> Cannon {
+        Cannon {
+            state: c.state,
+            status: c.status,
+            fuel: c.fuel.max(0),
+            blocks_placed: c.blocks_placed,
+            blocks_to_place: c.blocks_to_place,
+            missing: c.missing.clone(),
+            flying: c.flying.clone(),
+            place: c.place(),
+            only_play: true,
+            last: now,
+            ..Cannon::new(c.pos, c.options)
+        }
+    }
+
+    /// A cannon of `options` playing the print of `f` until `to`.
+    fn played(f: &mut Fake, options: Options, to: u64) -> Cannon {
+        let mut c = Cannon::new([0, 0, 0], options);
+        c.tick(1, f);
+        c.configure(2, Configure::Play);
+        run(&mut c, f, 2, to);
+        c
+    }
+
+    fn mode(replace_mode: u8) -> Options {
+        Options {
+            replace_mode,
+            ..Options::default()
+        }
+    }
+
+    /// Stone at x 10 to 12, something that isn't there (`item6`) at 11.
+    fn fake_waiting() -> Fake {
+        let mut f = fake(3);
+        f.structure.palette.push(PaletteState::air());
+        f.structure.blocks[1].state = 1;
+        f.entries.push(entry(6, false));
+        f.blocks.insert([9, 0, 0], 7);
+        f
+    }
+
     #[test]
-    fn a_cannon_loaded_while_it_waits_takes_no_block_beside_its_print() {
-        let loaded = |replace_mode, beside: u32| {
-            let mut f = fake(3);
-            f.blocks = HashMap::from([([9, 0, 0], beside), ([10, 0, 0], 5)]);
-            let mut c = Cannon::new([0, 0, 0], Options::default());
-            c.options.replace_mode = replace_mode;
-            (c.state, c.status) = (State::Paused, Status::MissingBlock);
-            (c.fuel, c.blocks_placed) = (9, 1);
-            c.missing = Some(Held::any("item5", 1));
-            for t in 1..=100 {
-                c.tick(t, &mut f);
+    fn a_cannon_loaded_while_it_waits_goes_on_from_where_it_stood() {
+        for replace_mode in 0..=REPLACE_EMPTY {
+            let mut f = fake_waiting();
+            let mut c = played(&mut f, mode(replace_mode), 60);
+            let waits = (State::Paused, Status::MissingBlock, Some([11, 0, 0]));
+            assert_eq!((c.state, c.status, c.target()), waits);
+            // What it printed is changed since.
+            f.blocks.insert([10, 0, 0], 3);
+            let counts = (c.blocks_placed, c.blocks_to_place);
+            // Two loads in a row, the second also before the schematic is loaded again.
+            for (busy, now) in [(false, 100), (true, 200), (false, 300)] {
+                f.busy = busy;
+                c = reloaded(&c, now);
+                run(&mut c, &mut f, now + 1, now + 50);
+                assert_eq!(
+                    (c.status, missing(&c)),
+                    (Status::MissingBlock, Some("item6"))
+                );
+                assert_eq!((c.blocks_placed, c.blocks_to_place), counts);
             }
-            (c.status, f)
+            assert_eq!((c.state, c.status, c.target()), waits);
+            assert_eq!((f.fired.len(), f.items["item5"]), (1, 63));
+            f.items.insert("item6".into(), 1);
+            run(&mut c, &mut f, 351, 450);
+            assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+            assert_eq!((f.items["item5"], f.items["item6"]), (62, 0));
+            let there = [9, 10, 11, 12].map(|x| f.blocks.get(&[x, 0, 0]).copied());
+            assert_eq!(there, [Some(7), Some(3), Some(6), Some(5)]);
+        }
+    }
+
+    #[test]
+    fn a_cannon_whose_place_is_not_found_waits_for_play() {
+        type Change = fn(&mut Cannon, &mut Fake);
+        let changes: [Change; 5] = [
+            |c, _| c.place = None,
+            |_, f| f.structure.blocks[0].pos = [0, 0, 1],
+            |c, _| c.place.as_mut().unwrap().current[1] = 9,
+            |c, _| c.place.as_mut().unwrap().stage = Stage::DeferredBlocks,
+            |c, _| c.place.as_mut().unwrap().stage = Stage::Entities,
+        ];
+        for change in changes {
+            for replace_mode in 0..=REPLACE_EMPTY {
+                // What it waits for; gunpowder; a creative crate.
+                for give in 0..3 {
+                    let mut f = fake_waiting();
+                    let mut c = reloaded(&played(&mut f, mode(replace_mode), 60), 100);
+                    change(&mut c, &mut f);
+                    f.items.insert("item6".into(), 9);
+                    f.crate_beside = give == 2;
+                    if give > 0 {
+                        c.fuel = 0;
+                    }
+                    run(&mut c, &mut f, 101, 150);
+                    f.external = 1;
+                    run(&mut c, &mut f, 151, 250);
+                    assert_eq!((c.state, c.status), (State::Paused, Status::Ready));
+                    assert_eq!((f.fired.len(), f.blocks[&[9, 0, 0]]), (1, 7));
+                    c.configure(251, Configure::Play);
+                    // Started, it goes on by itself again when its gunpowder comes back.
+                    c.fuel = c.fuel.min(1);
+                    run(&mut c, &mut f, 251, 300);
+                    f.external = 1;
+                    run(&mut c, &mut f, 301, 450);
+                    assert_eq!((c.status, f.blocks[&[9, 0, 0]]), (Status::Finished, 7));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cannon_loaded_without_gunpowder_goes_on_from_where_it_stood() {
+        for crate_beside in [false, true] {
+            let mut f = fake(3);
+            let mut c = played(&mut f, Options::default(), 1);
+            c.fuel = 1;
+            run(&mut c, &mut f, 2, 60);
+            assert_eq!((c.status, f.fired.len()), (Status::NoGunpowder, 1));
+            f.blocks.insert([10, 0, 0], 3);
+            let mut c = reloaded(&c, 100);
+            run(&mut c, &mut f, 101, 150);
+            assert_eq!((c.state, c.status), (State::Paused, Status::NoGunpowder));
+            f.crate_beside = crate_beside;
+            f.gunpowder = 1;
+            run(&mut c, &mut f, 151, 250);
+            assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+            assert_eq!(f.blocks[&[10, 0, 0]], 3);
+        }
+        // At a creative crate nothing holds a cannon, a load neither.
+        let mut f = fake(3);
+        f.crate_beside = true;
+        let c = played(&mut f, Options::default(), 15);
+        f.blocks.insert([10, 0, 0], 3);
+        let mut c = reloaded(&c, 100);
+        run(&mut c, &mut f, 101, 200);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+        assert_eq!(f.blocks[&[10, 0, 0]], 3);
+        // The gunpowder is there before its first tick.
+        let mut f = fake(3);
+        let mut c = played(&mut f, Options::default(), 1);
+        c.fuel = 1;
+        run(&mut c, &mut f, 2, 60);
+        let mut c = reloaded(&c, 100);
+        f.gunpowder = 1;
+        run(&mut c, &mut f, 101, 200);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+    }
+
+    #[test]
+    fn a_creative_crate_gives_the_block_a_cannon_waits_for() {
+        for load in [false, true] {
+            let mut f = fake_waiting();
+            let mut c = played(&mut f, Options::default(), 60);
+            if load {
+                c = reloaded(&c, 60);
+            }
+            f.crate_beside = true;
+            run(&mut c, &mut f, 61, 200);
+            assert_eq!(
+                (c.status, f.blocks.get(&[11, 0, 0])),
+                (Status::Finished, Some(&6))
+            );
+            assert_eq!(f.fired.len(), 3);
+        }
+    }
+
+    #[test]
+    fn a_cannon_stops_waiting_for_a_block_set_by_hand_or_no_longer_wanted() {
+        for load in [false, true] {
+            for by_hand in [false, true] {
+                let mut f = fake_waiting();
+                let mut c = played(&mut f, Options::default(), 60);
+                if by_hand {
+                    f.blocks.insert([11, 0, 0], 6);
+                } else {
+                    c.configure(61, Configure::SkipMissing(true));
+                }
+                if load {
+                    c = reloaded(&c, 60);
+                }
+                run(&mut c, &mut f, 61, 200);
+                assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cannon_loaded_while_its_target_is_not_prints_it_once_it_is() {
+        let mut f = fake(3);
+        f.far = Some([11, 0, 0]);
+        let mut c = reloaded(&played(&mut f, Options::default(), 60), 100);
+        f.blocks.insert([10, 0, 0], 3);
+        run(&mut c, &mut f, 101, 150);
+        assert_eq!(
+            (c.state, c.status),
+            (State::Paused, Status::TargetNotLoaded)
+        );
+        f.far = None;
+        run(&mut c, &mut f, 151, 250);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+        let there = [10, 11, 12].map(|x| f.blocks.get(&[x, 0, 0]).copied());
+        assert_eq!(there, [Some(3), Some(5), Some(5)]);
+    }
+
+    #[test]
+    fn a_cannon_stopped_while_its_target_is_not_loaded_takes_no_block_beside_its_print() {
+        let mut f = fake(3);
+        f.blocks.insert([9, 0, 0], 7);
+        f.far = Some([11, 0, 0]);
+        let mut c = played(&mut f, mode(REPLACE_EMPTY), 60);
+        assert_eq!(c.status, Status::TargetNotLoaded);
+        c.configure(61, Configure::Stop);
+        run(&mut c, &mut f, 61, 62);
+        f.far = None;
+        assert_eq!(c.status, Status::Ready);
+        c.configure(63, Configure::Play);
+        run(&mut c, &mut f, 63, 200);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+        assert_eq!(f.blocks[&[9, 0, 0]], 7);
+    }
+
+    #[test]
+    fn a_cannon_paused_or_printing_when_saved_is_loaded_paused() {
+        for paused in [false, true] {
+            let mut f = fake(3);
+            let mut c = played(&mut f, Options::default(), 8);
+            if paused {
+                c.configure(8, Configure::Pause);
+            }
+            let mut c = reloaded(&c, 8);
+            run(&mut c, &mut f, 9, 100);
+            assert_eq!((c.state, c.status), (State::Paused, Status::Ready));
+            assert_eq!((f.fired.len(), f.blocks.len()), (1, 1));
+            c.configure(101, Configure::Play);
+            run(&mut c, &mut f, 101, 200);
+            assert_eq!((c.status, f.items["item5"]), (Status::Finished, 61));
+        }
+        // Stopped once loaded, it is as any other.
+        let mut c = reloaded(&played(&mut fake(3), Options::default(), 8), 8);
+        c.configure(9, Configure::Stop);
+        c.tick(9, &mut fake(3));
+        assert!(!c.only_play && c.place.is_none());
+        // Stopped, and saved before its next tick: as stopped.
+        let mut f = fake_waiting();
+        let mut c = played(&mut f, Options::default(), 60);
+        c.configure(61, Configure::Stop);
+        let mut c = reloaded(&c, 61);
+        c.tick(62, &mut f);
+        assert_eq!(
+            (c.status, c.blocks_placed, missing(&c)),
+            (Status::Ready, 0, None)
+        );
+    }
+
+    #[test]
+    fn a_cannon_loaded_while_it_waits_for_an_entity_spawns_the_earlier_ones_once() {
+        let mut f = fake(3);
+        for (x, item) in ["stand", "stand", "frame"].iter().enumerate() {
+            let pos = [x as f64 + 0.5, 0.0, 0.5];
+            let nbt = Nbt::compound([("id", Nbt::String((*item).into()))]);
+            f.structure.entities.push(crate::schematic::EntityInfo {
+                pos,
+                block_pos: [x as i32, 0, 0],
+                nbt: nbt.clone(),
+            });
+            let placed = PlacedEntity {
+                nbt: Packed::new(&nbt),
+                ..glue_entity([pos[0] + 10.0, 0.0, 0.5], Rotation::None)
+            };
+            let cost = Requirement::Stacks(vec![Held::any(item, 1)]);
+            f.entities.push((cost, placed));
+        }
+        f.items.insert("stand".into(), 16);
+        let mut c = played(&mut f, Options::default(), 200);
+        for now in [300, 400, 500] {
+            c = reloaded(&c, now);
+            run(&mut c, &mut f, now + 1, now + 90);
+            assert_eq!(
+                (c.status, missing(&c)),
+                (Status::MissingBlock, Some("frame"))
+            );
+            assert_eq!((f.placed_entities.len(), f.items["stand"]), (2, 14));
+        }
+        f.items.insert("frame".into(), 1);
+        run(&mut c, &mut f, 591, 700);
+        assert_eq!((c.status, f.placed_entities.len()), (Status::Finished, 3));
+        assert_eq!(f.items["stand"], 14);
+    }
+
+    #[test]
+    fn a_print_goes_back_to_each_of_its_places() {
+        // 3 x 2 x 2 with gaps, torches (1) deferred, and two entities.
+        let mut s = structure(
+            [3, 2, 2],
+            &[
+                ([0, 0, 0], 1),
+                ([1, 0, 0], 0),
+                ([2, 0, 1], 1),
+                ([0, 1, 0], 1),
+                ([2, 1, 1], 0),
+            ],
+            2,
+        );
+        for x in [0, 2] {
+            s.entities.push(crate::schematic::EntityInfo {
+                pos: [f64::from(x) + 0.5, 0.0, 0.5],
+                block_pos: [x, 0, 0],
+                nbt: Nbt::compound([]),
+            });
+        }
+        let defer = |i: u32| i == 1;
+        for turn in [Rotation::None, Rotation::Clockwise90] {
+            let new = Printer::load(&s, [100, 64, 100], turn, Mirror::None);
+            let mut p = new.clone();
+            let mut places = 0;
+            while p.advance(defer) {
+                let place = Place {
+                    anchor: p.anchor,
+                    current: p.current,
+                    stage: p.stage,
+                    entity_index: p.entity_index,
+                    print: p.print,
+                    not_loaded: false,
+                };
+                let mut back = new.clone();
+                assert!(back.go_to(&place, defer));
+                assert_eq!(back, p);
+                places += 1;
+            }
+            assert_eq!(places, 14);
+        }
+    }
+
+    /// A belt of `n` from its start at x 10 to its end, which lays it.
+    fn fake_belt(n: usize) -> Fake {
+        let mut f = fake(n);
+        let east = [1, 0, 0];
+        f.entries = vec![
+            belt_entry(1, east, BeltPart::Start),
+            Entry {
+                ignore: true,
+                ..belt_entry(2, east, BeltPart::Middle)
+            },
+            belt_entry(3, east, BeltPart::End),
+        ];
+        f.structure.palette = vec![PaletteState::air(); 3];
+        for (x, b) in f.structure.blocks.iter_mut().enumerate() {
+            b.state = usize::from(x > 0) + usize::from(x + 1 == n);
+        }
+        f.items = HashMap::from([("item1".into(), 9), ("item3".into(), 9)]);
+        f
+    }
+
+    #[test]
+    fn a_print_started_over_leaves_a_belt_on_its_way_alone() {
+        for n in [2, 3, 20] {
+            // Over while the shaft of the near end is in the air, once it stands, and once it is
+            // another state (in water); then with the belt in the air.
+            for (over, shaft) in [(4, None), (14, None), (15, None), (16, None), (16, Some(8))] {
+                let mut f = fake_belt(n);
+                let mut c = played(&mut f, Options::default(), over);
+                let flying = c.flying.len();
+                if let Some(state) = shaft {
+                    assert!(c.flying.iter().any(|f| f.belt_to.is_some()));
+                    f.blocks.insert([10, 0, 0], state);
+                }
+                c.configure(over + 1, Configure::Stop);
+                run(&mut c, &mut f, over + 1, over + 2);
+                c.configure(over + 3, Configure::Play);
+                run(&mut c, &mut f, over + 3, 200);
+                assert_eq!(c.status, Status::Finished, "{n} {over} {flying}");
+                assert_eq!((f.items["item1"], f.items["item3"]), (8, 8), "{n} {over}");
+                assert_eq!(f.fired.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_belt_on_its_way_covers_its_own_segments_only() {
+        let f = |to| Flying {
+            target: [5, 5, 5],
+            state: 1,
+            belt_to: to,
+            casings: Vec::new(),
+            stack: None,
+            data: None,
+            entity: None,
+            total: 1,
+            land_at: 1,
         };
-        let (status, f) = loaded(REPLACE_EMPTY, 7);
-        assert_eq!((status, f.items["item5"]), (Status::Finished, 62));
-        let there = [9, 10, 11, 12].map(|x| f.blocks.get(&[x, 0, 0]).copied());
-        assert_eq!(there, [Some(7), Some(5), Some(5), Some(5)]);
-        // As Create's: it goes on only after a stop.
-        for (replace_mode, beside) in [(REPLACE_ANY, 7), (REPLACE_EMPTY, 0)] {
-            let (status, f) = loaded(replace_mode, beside);
-            assert_eq!((status, f.items["item5"]), (Status::Searching, 64));
+        assert!(!f(None).lays([5, 5, 5]));
+        let up = f(Some([2, 2, 5]));
+        assert!(
+            [[5, 5, 5], [4, 4, 5], [2, 2, 5]]
+                .iter()
+                .all(|p| up.lays(*p))
+        );
+        for p in [[1, 1, 5], [6, 6, 5], [4, 5, 5], [4, 4, 4]] {
+            assert!(!up.lays(p));
         }
     }
 

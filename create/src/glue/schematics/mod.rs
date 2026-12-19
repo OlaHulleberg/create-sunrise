@@ -114,6 +114,8 @@ const AIM: &str = "Aim";
 const MISSING: &str = "MissingItem";
 /// The key beside it for what else its screen shows (`screens::cannon_data`).
 const SCREEN: &str = "Screen";
+/// Under which a cannon's entry keeps where its print stands (`SchematicPrinter.write`).
+const PRINTER: &str = "Printer";
 /// The custom data under which a cannon's item keeps its options (`SCHEMATICANNON_OPTIONS`).
 const OPTIONS_KEY: &str = "create:schematicannon_options";
 
@@ -1047,7 +1049,11 @@ impl CannonWorld for World<'_, '_> {
             state: intern(state),
             unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
             conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
-            has_block_entity: facts.has_block_entity(state) == Some(true),
+            // The game knows of none on Create's own blocks.
+            has_block_entity: facts.has_block_entity(state) == Some(true)
+                || states::id(state)
+                    .and_then(block_of)
+                    .is_some_and(Block::has_block_entity),
         }
     }
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
@@ -3076,8 +3082,8 @@ fn describe(c: &Cannon) -> String {
 }
 
 /// The cannons at positions `here` holds for (`write`: state, status, fuel, options, progress, the
-/// barrel's rest and the blocks in flight; the printer itself starts over when loaded, as Create's
-/// server does): what their block entities keep.
+/// barrel's rest, the blocks in flight and where the printer stands): what their block entities
+/// keep.
 fn save_cannons(
     lv: &ServerLevel<'_>,
     here: impl Fn(&[i32; 3]) -> bool,
@@ -3187,6 +3193,9 @@ fn save_cannons(
                 if let Some(m) = &c.missing {
                     e.push((MISSING, missing_tag(m)));
                 }
+                if let Some(p) = c.place() {
+                    e.push((PRINTER, place_tag(&p)));
+                }
                 Tag::compound(e)
             })
             .collect()
@@ -3195,8 +3204,41 @@ fn save_cannons(
     super::entity_data::split(&lists, "Pos", &SAVED, out);
 }
 
-/// Cannons back, ticked at once (`read`; the schematic in slot 0 loads again, the cannon paused
-/// and ready): from an older version's column data, or one block entity's.
+/// `SchematicPrinter.write`, without the deferred blocks: they follow from the rest and the file.
+fn place_tag(p: &cn::Place) -> Tag {
+    Tag::compound([
+        ("Anchor", Tag::IntArray(p.anchor.to_vec())),
+        ("CurrentPos", Tag::IntArray(p.current.to_vec())),
+        ("PrintStage", Tag::String(p.stage.name().into())),
+        ("EntityProgress", Tag::Int(p.entity_index)),
+        ("Print", Tag::Long(p.print as i64)),
+        ("NotLoaded", Tag::Int(i32::from(p.not_loaded))),
+    ])
+}
+
+/// [`place_tag`] read; older versions saved none.
+fn place_of(tag: Option<&Tag>) -> Option<cn::Place> {
+    let Tag::Compound(c) = tag? else { return None };
+    let at = |key: &str| <[i32; 3]>::try_from(ints(c.get(&key.into()))).ok();
+    let stage = text(c.get(&"PrintStage".into()));
+    Some(cn::Place {
+        anchor: at("Anchor")?,
+        current: at("CurrentPos")?,
+        stage: (cn::Stage::ALL.into_iter()).find(|s| s.name() == stage)?,
+        entity_index: match c.get(&"EntityProgress".into()) {
+            Some(Tag::Int(i)) => *i,
+            _ => return None,
+        },
+        print: match c.get(&"Print".into()) {
+            Some(Tag::Long(v)) => *v as u64,
+            _ => return None,
+        },
+        not_loaded: c.get(&"NotLoaded".into()) == Some(&Tag::Int(1)),
+    })
+}
+
+/// Cannons back, ticked at once (`read`; the schematic in slot 0 loads again, the cannon paused,
+/// and ready if it waited for nothing): from an older version's column data, or one block entity's.
 fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
     let Some(Tag::List(list)) = data.get(&"cannons".into()) else {
         return;
@@ -3217,6 +3259,8 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
                 .unwrap_or_default();
             cannon.status = cn::Status::parse(&text(c.get(&"Status".into()))).unwrap_or_default();
             cannon.missing = missing_of(c.get(&MISSING.into()));
+            cannon.place = place_of(c.get(&PRINTER.into()));
+            cannon.only_play = true;
             if let Some(Tag::List(f)) = c.get(&"FlyingBlocks".into()) {
                 for t in f {
                     let Tag::Compound(f) = t else { continue };
@@ -3321,6 +3365,14 @@ pub(super) fn fill_cannon(pos: [i32; 3]) {
         entity: None,
         total: 90,
         land_at: 60,
+    });
+    c.place = Some(cn::Place {
+        anchor: [39, 70, 40],
+        current: [1, 0, 0],
+        stage: cn::Stage::Blocks,
+        entity_index: -1,
+        print: 5,
+        not_loaded: false,
     });
     with(0, |d| d.cannons.insert(pos, c));
 }
@@ -3522,6 +3574,23 @@ mod hardening_tests {
             lands_at(0, i32::MAX),
             u64::from(i32::MAX.unsigned_abs()) + 1
         );
+    }
+
+    #[test]
+    fn a_cannon_s_place_is_saved_and_read() {
+        for stage in cn::Stage::ALL {
+            let place = cn::Place {
+                anchor: [1, -2, 3],
+                current: [-4, 5, 6],
+                stage,
+                entity_index: -1,
+                print: u64::MAX - 7,
+                not_loaded: stage == cn::Stage::Blocks,
+            };
+            assert_eq!(place_of(Some(&place_tag(&place))), Some(place));
+        }
+        assert_eq!(place_of(None), None);
+        assert_eq!(place_of(Some(&Tag::Int(1))), None);
     }
 
     #[test]
@@ -4270,6 +4339,36 @@ mod hardening_tests {
                 assert_eq!(cost(POWERED), Requirement::Invalid);
                 // Its item is this port's own.
                 assert_eq!(cost(SAIL), Requirement::Invalid);
+            },
+        );
+    }
+
+    #[test]
+    fn the_cannon_sees_the_block_entities_of_create_s_own_blocks() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const SHAFT: &str = "create:shaft[axis=z,waterlogged=false]";
+        const CASING: &str = "create:andesite_casing";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::the_cannon_sees_the_block_entities_of_create_s_own_blocks",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(SHAFT, 0), (CASING, 0)], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    for (state, has) in [(SHAFT, true), (CASING, false)] {
+                        let state = s.state(state);
+                        s.blocks.insert([4, 64, 4], state);
+                        let mut lv = s.level();
+                        let mut w = World {
+                            access: Access::Ordinary,
+                            lv: &mut lv,
+                            pos: [0; 3],
+                            found: None,
+                            stock: Stock::default(),
+                            turn: None,
+                        };
+                        assert_eq!(w.spot([4, 64, 4]).has_block_entity, has);
+                    }
+                });
             },
         );
     }

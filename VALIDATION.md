@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`
+
+- **Stuck after a load (#1177).** Create saves where the printer stands and its missing item, but `loadSchematic` starts the print over, and the
+  cannon then waits for that item beside the print. Now a cannon that waited (for an item, gunpowder or a target that isn't loaded), or that stands
+  at a creative crate, where no pause holds it, goes back to its place. A load prints, pays for and replaces nothing from before the save.
+- **The place** is saved under Create's keys (`Anchor`, `CurrentPos`, `PrintStage`, `EntityProgress`), with a hash of the file's blocks. The deferred
+  blocks follow from it and aren't saved. If the file changed, or an older save has no place, the cannon is paused and ready, and only Play starts it.
+- **As before:** saved while printing or paused by hand, it is loaded paused, and Play starts over.
+- **A belt broken by Stop, then Play (#1198).** The restarted print shot the near end's shaft again, onto the finished belt. It now passes by what a
+  belt in the air will lay, and a near end that already stands as its shaft.
+- **Protect block entities** didn't know Create's own blocks: the game says they have no block entity. So a restart also printed a belt that had
+  landed again when it lay the other way round than in the file. The cannon now leaves Create's block entities alone too, unless told to replace them.
+- **Other than Create, from its Java:** a creative crate given to a waiting cannon supplies the block it waits for, where Create leaves that block
+  out. A cannon whose awaited block is set by hand, or no longer wanted in its mode, goes on and doesn't come back to it, where Create
+  stays and prints it once the spot is free again. Stop clears "target not
+  loaded", so the next print doesn't take the block beside it in "replace with empty".
+
+Survival, single player and a dedicated server with a joined client, the same results on both; blocks, entities and items in the chest counted.
+Main is `b32967c4`, before #1197. "Three loads" is walking away and back twice, then a restart.
+
+| Case | Main | Now |
+|---|---|---|
+| Waiting in each of the four modes, the printed block changed to diamond, three loads | "searching", and stuck with the item given; "replace with empty" prints over the diamond, pays again and takes the block one west | "Missing Item", nothing printed, paid or replaced; goes on once given, the diamond stays |
+| The same with printed wheat grown since | stuck | the wheat stays grown |
+| Two armor stands printed, waiting for an item frame, three loads | stuck, 2 stands | 2 stands, 2 paid; finishes with the frame |
+| Waiting for a deferred torch, three loads | stuck | finishes, each paid once |
+| Out of gunpowder, the first block changed, three loads, gunpowder given | starts over: the block replaced, 9 paid for 8 | goes on: the block stays, 8 paid |
+| At a creative crate, restarted while printing, the first block changed | starts over, the block replaced | goes on, the block stays |
+| Waiting, three loads, then a creative crate, or the block set by hand | finishes; stuck | finishes; finishes |
+| The file changed while the world was closed | stuck | paused and ready |
+| Target not loaded at a restart, loaded later (server only) | paused and ready | finishes |
+| Saved while printing, paused by hand, or skipping a missing item | paused and ready; Play finishes, each paid once | the same |
+| Waiting, with a belt in the air at the save | belt whole, then stuck | belt whole, paid once, finishes |
+| Stop, then Play, with a belt in the air: 20 long | no belt, 3 shafts paid (4 of 4) | whole, 2 shafts paid (4 of 4) |
+| The same, 3 long and the other way round than the file | 4 shafts and 2 connectors paid (4 of 4) | 2 and 1 (4 of 4) |
+
+Worlds saved on main while stuck open paused and ready, with nothing printed, paid or replaced; Play then starts over, as Create's does, so it
+replaces changed blocks and spawns the entities again. The cannon's screen was looked at after a restart: "Missing Item", the gold block and its
+progress.
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 19 parts of the change taken out, a test fails.
+
+The review played it again, main against the branch, single player and server: 17 belts (flat, sloped, vertical, sideways, both ways, cased, long)
+printed, stopped and restarted, and loaded while waiting, 85 of 85 whole and paid once on both (main 56 and 48); 15 cannons through every kind of
+wait, five quick loads and damaged places, all right on both; "protect block entities" as Create's in all modes.
+
+Known: a cannon out of gunpowder that gets some after a load but before its schematic is read again is paused and ready, and Play starts over
+(engine test). Not played: Create itself, read only; a world from 0.2.3; a schematic file deleted or uploaded again; a crash instead of a stop.
+
 ## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
 
 The screen's cause was logged in game. The others were counted in game and traced in the code; what Create does is read from its Java.
@@ -22,8 +71,7 @@ The screen's cause was logged in game. The others were counted in game and trace
   its Java Create does too. Now the block stays.
 - **380 of 384 (#1192) is no fault.** The four lie under two blocks from the cannon, where Create never places. Never paused or saved, it is
   the same 380; with the cannon farther off it is 384.
-- **Left as Create has it (#1177):** otherwise a cannon loaded while waiting stays "searching", with Play too: in the other three modes, and in
-  "replace with empty" when nothing stands one west of the print (that last by a test, not in game). Stop then Play finishes the print.
+- **Left then, fixed since (section above):** otherwise a cannon loaded while waiting stayed "searching" until Stop, then Play.
 
 Survival, single player and a dedicated server with a joined client, the same results on both. "Paid" is items taken from the chest.
 
@@ -42,8 +90,7 @@ The screen's play, pause, stop, four modes, skip missing and protect block entit
 them. A world with the cases above saved on main was then opened in this build, in both modes: every print ended as in the "Now" column, but for
 Stop then Play, which main had already charged. `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With each of the three changes taken out, a test fails.
 
-Not played: Create itself, read only; entities in a print across a load (they start over, as
-Create's do); belts in flight at a restart; a second client watching; the screen open right after a load; an upload to its end (watched to
+Not played: Create itself, read only; a second client watching; the screen open right after a load; an upload to its end (watched to
 about half).
 
 ## Addon API: display link targets and sources (branch `feat/api-display-links`), in game on Dev `814d486`
