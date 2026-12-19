@@ -850,6 +850,7 @@ fn body(
             .and_then(|l| l.attribute_value(host, "minecraft:step_height"))
             .unwrap_or(0.0),
         client_player,
+        walks: false,
         suppress_bounce: player && e.is_shift_key_down(host) == Some(true),
         item: kind.is_some() && kind == kinds.item,
     })
@@ -1272,7 +1273,8 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         GROUND.set(Some((own.id(), at, now)));
     }
     let ground = GROUND.get().filter(|(id, ..)| *id == own.id());
-    let held = HELD.take();
+    let walks = vehicle.is_none() && crate::glue::equipment::player_steering();
+    let held = HELD.take().filter(|_| !walks);
     let last = near.iter().position(|(c, source)| {
         let step = source.pose(now, 1.0).zip(source.pose(now, 0.0));
         let step = step.map(|(at, from)| [0, 1, 2].map(|i| at.centre[i] - from.centre[i]));
@@ -1373,6 +1375,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             let Some(mut b) = body(&*host, e, &kinds, true, mine) else {
                 continue;
             };
+            b.walks = mine && walks;
             let bounced = if p.held.is_some() {
                 let Some(c) = contact::touch(&s, &b) else {
                     continue;
