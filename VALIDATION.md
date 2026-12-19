@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a moving structure collects, and gantries started from one block (branch `fix/moving-storage-saves`, #1232, #1225), in game on Dev `814d486`
+
+A harvester, drill, deployer or roller changed what its structure carries without the column being saved for it, so a bearing
+or windmill that only turns was saved with what it carried when something else last saved it. Every such change now goes
+through one function that has the structure saved, and only when something moved. Gantries were known by the block they
+started on, so a second one from there took the first one's contents, collider and drawing. Each now has a number of its own.
+
+Single player and a dedicated server with a joined client, before (`29084ec8`) and after; every block, crop and item counted.
+Each structure carried a chest of 7 diamonds and harvesters. "Closed" is Save and Quit or `stop` after more was cut, on the
+server with a `save-all flush` on the way. Blocks were placed by commands, and the player was in creative
+except where the table says survival.
+
+| Case | Before | After |
+|---|---|---|
+| Bearing, closed twice | 2 of 34 wheat kept (single player), then none; none of 34 (server) | All |
+| Windmill, closed twice | 3 of 22 kept, then 14 lost (single player); 11 lost (server) | All |
+| Piston, closed | Right (single player); 1 wheat lost (server, twice) | All |
+| Gantry, rope pulley, elevator, closed | Right | The same |
+| The server killed right after the flush | Not tried | What was cut before the flush is all there |
+| Deployer on a bearing placing 128 cobblestone from the chest, closed | 9 (single player) and 10 (server) doubled | 128 |
+| Train with a harvester, closed | Right | The same |
+| Minecart with two harvesters, closed (server only) | Not tried | All 80 |
+| A survival player takes the 7 diamonds out of the chest on a bearing that cut 10 crops, closed at once | Right | The same |
+
+| Gantries (a chest each, the contents told apart) | Before | After |
+|---|---|---|
+| Three from one block, landed | Only the last one's contents, 7 diamonds and 5 emeralds gone | Each has its own |
+| Three, the line broken ahead of the first as they run | The same loss | Each has its own |
+| Two from both sides of one shaft | Right | The same |
+| Two under way, closed (three on the server too) | Only one comes back | All, each with its own |
+| A world of `0.2.3` and one of `29084ec8`, closed with two gantries from one block and a harvesting bearing under way | - | Both gantries and the bearing are back and run on, nothing doubled; what the old save had lost stays lost |
+| A second player joins as three run, then the first lands and the others after it (server only) | Not tried | Three drawn apart for both players, each lands with its own |
+
+Columns written, counted by a temporary log in `persist::flush` (server): a bearing that cut 17 crops in 10 seconds wrote
+its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill wrote
+30 times in a whole run of two minutes.
+
+Not played: a roller that uses its chest up, a portable interface, fluids and a filter changed by a click on a bearing that
+runs. By reading, the roller goes through the same function as the deployer, and the others already had the structure saved.
+A gantry world of this version opened with an older one wasn't tried either.
+
 ## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
 
 The structure of a bearing, windmill, clockwork bearing, rope pulley or elevator that went while it moved waited in

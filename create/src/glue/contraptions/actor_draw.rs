@@ -17,6 +17,7 @@
 use super::super::kinetics::dir_name;
 use super::super::server::ServerLevel;
 use super::super::states;
+use super::draw::Anchor;
 use crate::platform::{
     BlockEntityDrawContext, BlockEntityPart, BlockPart, ClientHost, Compound, Tag,
 };
@@ -468,7 +469,7 @@ thread_local! {
     static PSI_SENT: RefCell<HashMap<(usize, [i32; 3]), Told>> =
         RefCell::new(HashMap::new());
     /// What each structure's clients were last told of its actors, and each interface's chase
-    /// (its value now and the target it chases) by its block, by level and anchor.
+    /// (its value now and the target it chases) by its block, by level and key.
     static SENT: RefCell<HashMap<(usize, [i32; 3]), Sent>> = RefCell::new(HashMap::new());
 }
 
@@ -730,23 +731,20 @@ fn draw_gantry_cogs(
 // ---------------------------------------------------------------------------------------------
 // Server: what clients cannot see of a structure's actors
 
-/// Contraption `key`'s actors (its structure drawn by `anchor`) after this tick: its clients hear
+/// The actors of the contraption `anchor` draws, after this tick: its clients hear
 /// when its stall, its actors turned off, its punching deployers or an interface's chase change.
 /// Each interface chases half its stationary interface's reach while the structure is stopped at
 /// one, and 0 once it has none (`PortableStorageInterfaceMovement.findInterface`, `reset`).
-pub(super) fn show_actors(
-    lv: &mut ServerLevel<'_>,
-    anchor: [i32; 3],
-    key: [i32; 3],
-    carried: &Carried,
-) {
+pub(super) fn show_actors(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, carried: &Carried) {
+    let anchor = anchor.into();
+    let key = anchor.key;
     let dim = lv.dim;
     let now = lv.game_time();
     if carried.actors.is_empty() && carried.controls.is_empty() {
         return;
     }
     let mut sent = SENT
-        .with_borrow_mut(|m| m.remove(&(dim, anchor)))
+        .with_borrow_mut(|m| m.remove(&(dim, key)))
         .unwrap_or_default();
     let mut c = Compound::new();
     c.insert("S".into(), Tag::Byte(i8::from(carried.stalled)));
@@ -813,16 +811,19 @@ pub(super) fn show_actors(
     let changed = sent.data.as_ref() != Some(&c);
     if changed {
         sent.data = Some(c.clone());
-        write_key(lv, anchor, ACTORS, Some(Tag::Compound(c)));
+        super::draw::tell(lv, anchor, |d| {
+            d.insert(ACTORS.into(), Tag::Compound(c));
+        });
     }
-    SENT.with_borrow_mut(|m| m.insert((dim, anchor), sent));
+    SENT.with_borrow_mut(|m| m.insert((dim, key), sent));
 }
 
 /// The structure of `anchor` is gone: its actors' state with it.
-pub(super) fn hide_actors(lv: &mut ServerLevel<'_>, anchor: [i32; 3]) {
+pub(super) fn hide_actors(lv: &mut ServerLevel<'_>, anchor: Anchor) {
     let dim = lv.dim;
-    if SENT.with_borrow_mut(|m| m.remove(&(dim, anchor))).is_some() {
-        write_key(lv, anchor, ACTORS, None);
+    let told = SENT.with_borrow_mut(|m| m.remove(&(dim, anchor.key)));
+    if told.is_some() && anchor.key == anchor.at {
+        write_key(lv, anchor.at, ACTORS, None);
     }
 }
 
@@ -925,9 +926,11 @@ pub enum Motion {
     },
 }
 
-/// A structure's actors this frame: its anchor, the server's word, its motion and the time.
+/// A structure's actors this frame: its anchor, what it goes by, the server's word, its motion
+/// and the time.
 pub struct Frame<'a> {
     pub anchor: [i32; 3],
+    pub key: [i32; 3],
     pub view: &'a View,
     pub motion: Motion,
     /// The game time with the partial tick.
@@ -1022,12 +1025,12 @@ pub fn client_reset() {
     HEADS.with_borrow_mut(HashMap::clear);
 }
 
-/// The structure of `anchor` is no longer drawn.
-pub fn client_forget(anchor: [i32; 3]) {
-    ROLLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
-    CONTROLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
-    LEVERS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
-    HEADS.with_borrow_mut(|r| r.retain(|k, _| k.0 != anchor));
+/// The structure known by `key` is no longer drawn.
+pub fn client_forget(key: [i32; 3]) {
+    ROLLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != key));
+    CONTROLS.with_borrow_mut(|r| r.retain(|k, _| k.0 != key));
+    LEVERS.with_borrow_mut(|r| r.retain(|k, _| k.0 != key));
+    HEADS.with_borrow_mut(|r| r.retain(|k, _| k.0 != key));
 }
 
 /// Runs `f` on the animations of the contraption controls at block `local` of the structure
@@ -1057,7 +1060,7 @@ fn next_float() -> f32 {
 fn roll(frame: &Frame<'_>, local: [i32; 3], rate: f32) -> f32 {
     ROLLS.with_borrow_mut(|r| {
         let e = r
-            .entry((frame.anchor, local))
+            .entry((frame.key, local))
             .or_insert((0.0, frame.now, rate));
         if e.2 != rate {
             let here = e.0 + f64::from(e.2) * (frame.now - e.1);
@@ -1099,7 +1102,7 @@ pub fn burner_head(
     let tick = frame.now.floor() as i64;
     let angle = HEADS.with_borrow_mut(|h| {
         let (head, at) = h
-            .entry((frame.anchor, local))
+            .entry((frame.key, local))
             .or_insert_with(|| (RidingHead::new(target), tick));
         // One out of view for long has turned all the way.
         for _ in 0..(tick - *at).min(80) {
@@ -1160,7 +1163,7 @@ fn draw_moving_controls(
         return;
     };
     let partial = frame.partial;
-    let (button, part, shown) = with_controls(frame.anchor, local, |a| {
+    let (button, part, shown) = with_controls(frame.key, local, |a| {
         let shown = frame.elevator.map(|e| e.select(&mut a.index));
         let part = if frame.elevator.is_some() {
             a.indicator_part(partial)
@@ -1426,9 +1429,7 @@ fn draw_moving_train_controls(
         None => [0.0; 3],
     };
     let levers = LEVERS.with_borrow_mut(|l| {
-        let e = l
-            .entry((frame.anchor, local))
-            .or_insert(([0.0; 3], frame.now));
+        let e = l.entry((frame.key, local)).or_insert(([0.0; 3], frame.now));
         // `Chaser.EXP` at 0.2 each tick; a hand let go drops the speed and steering at once
         // (`chase(0, 0, ..)`).
         let k = 1.0 - 0.8f64.powf((frame.now - e.1).max(0.0));

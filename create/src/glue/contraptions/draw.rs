@@ -29,6 +29,9 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The key in the anchor's block entity data under which its structure is.
 pub const KEY: &str = "Contraption";
+/// The key in a gantry shaft's data under which the gantries that started on it are, each by its
+/// key (`slot_name`) with what an anchor has for one structure (`KEY`, `actor_draw::ACTORS`).
+pub const GANTRIES: &str = "Gantries";
 /// A rope or elevator pulley's offset at rest, in its block entity's data: a rope pulley's
 /// rope length, an elevator's -1 once it came apart (`ElevatorPulleyBlockEntity.disassemble`);
 /// none for one never run (0).
@@ -65,6 +68,7 @@ impl Subsystem for Drawing {
     fn synced_keys(&self) -> &'static [&'static str] {
         &[
             KEY,
+            GANTRIES,
             PULLEY_REST,
             super::LAST_EXCEPTION,
             actor_draw::ACTORS,
@@ -84,10 +88,9 @@ impl Subsystem for Drawing {
         pos: [i32; 3],
         entity: crate::platform::BlockEntityDataView<'_>,
     ) -> bool {
-        redraws_each_frame(entity.nbt())
-            || carries_movement(pos, entity.nbt())
-            || (holds_structure(entity.nbt()) && actor_draw::view(entity.nbt()).is_some())
-            || actor_draw::animated(block, entity)
+        structures(pos, entity.nbt()).any(|(key, told, c)| {
+            redraws_each_frame(c) || carries_movement(key, c) || actor_draw::view(told).is_some()
+        }) || actor_draw::animated(block, entity)
     }
 
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -125,9 +128,16 @@ impl Subsystem for Drawing {
             mine
         });
         for pos in loaded {
-            if !anchors(dim, pos) {
-                hide(lv, pos);
+            let data = lv
+                .host
+                .block_entity(lv.level, pos)
+                .and_then(|e| e.data(&*lv.host));
+            for (key, ..) in structures(pos, &data.unwrap_or_default()) {
+                if !anchors(dim, pos, key) {
+                    hide(lv, Anchor { at: pos, key });
+                }
             }
+            super::bearings::show_gantries_on(lv, pos);
         }
     }
 
@@ -145,29 +155,72 @@ thread_local! {
     static LOADED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether the block at `pos` anchors a running structure.
-fn anchors(dim: usize, pos: [i32; 3]) -> bool {
+/// Whether the structure the block at `pos` draws by `key` runs.
+fn anchors(dim: usize, pos: [i32; 3], key: [i32; 3]) -> bool {
     with_world(|w| {
         let d = &w.dims[dim];
-        let l = &d.lifts;
-        d.windmills.contains_key(&pos)
-            || d.pistons.contains_key(&pos)
-            || l.clocks.contains_key(&pos)
-            || l.pulleys.contains_key(&pos)
-            || l.elevators.contains_key(&pos)
-            || d.gantries.iter().any(|g| {
-                let o = g.carriage_facing.opposite().offset();
-                [0, 1, 2].map(|i| g.start[i] + o[i]) == pos
-            })
+        if key == pos {
+            return d.anchor_moves(pos);
+        }
+        let mut gantries = d.gantries.iter();
+        gantries.any(|g| g.key() == key && g.start_shaft() == pos)
     })
     .unwrap_or(false)
 }
 
-/// Linear motion and limited turns need a new pose every frame: `spin` cannot stop at a limit.
-fn redraws_each_frame(data: &Compound) -> bool {
-    let Some(Tag::Compound(c)) = data.get(&KEY.into()) else {
-        return false;
+/// A moving structure as its clients know it: the block entity that tells of it and draws it,
+/// and what it goes by (its key in `actors`, its picture here and a click on it), which is the
+/// block's position but for a gantry's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Anchor {
+    pub at: [i32; 3],
+    pub key: [i32; 3],
+}
+
+impl From<[i32; 3]> for Anchor {
+    fn from(at: [i32; 3]) -> Anchor {
+        Anchor { at, key: at }
+    }
+}
+
+fn slot_name(key: [i32; 3]) -> String {
+    format!("{} {} {}", key[0], key[1], key[2])
+}
+
+fn slot_key(name: &str) -> Option<[i32; 3]> {
+    let mut v = name.split(' ').map(|n| n.parse().ok());
+    let key = [v.next()??, v.next()??, v.next()??];
+    v.next().is_none().then_some(key)
+}
+
+/// The structures the block entity at `pos` tells of in `data`, each by its key, with the data
+/// its own are in and, of that, how it stands (a key taken away reaches clients as absent:
+/// `kinetics::synced`).
+fn structures(
+    pos: [i32; 3],
+    data: &Compound,
+) -> impl Iterator<Item = ([i32; 3], &Compound, &Compound)> {
+    use super::super::kinetics::synced;
+    let gantries = match synced(data, GANTRIES) {
+        Some(Tag::Compound(all)) => Some(all),
+        _ => None,
     };
+    let gantries = gantries.into_iter().flatten();
+    std::iter::once((pos, data))
+        .chain(gantries.filter_map(|(name, told)| {
+            let Tag::Compound(told) = told else {
+                return None;
+            };
+            Some((slot_key(&name.to_string_lossy())?, told))
+        }))
+        .filter_map(|(key, told)| match synced(told, KEY) {
+            Some(Tag::Compound(c)) => Some((key, told, c)),
+            _ => None,
+        })
+}
+
+/// Linear motion and limited turns need a new pose every frame: `spin` cannot stop at a limit.
+fn redraws_each_frame(c: &Compound) -> bool {
     match int(c, "Kind") {
         Some(GLIDE | ELEVATOR) => true,
         Some(TURN) => get_float(c, "Limit").is_some(),
@@ -175,23 +228,16 @@ fn redraws_each_frame(data: &Compound) -> bool {
     }
 }
 
-/// Whether something on the structure drawn at `pos` moved in its last drawing (a door sliding, a
-/// blaze), or this is the first drawing of what `data` now holds.
-fn carries_movement(pos: [i32; 3], data: &Compound) -> bool {
-    let Some(Tag::Compound(c)) = super::super::kinetics::synced(data, KEY) else {
-        return false;
-    };
+/// Whether something on the structure `key` moved in its last drawing (a door sliding, a blaze),
+/// or this is the first drawing of `c`.
+fn carries_movement(key: [i32; 3], c: &Compound) -> bool {
     let rev = int(c, "Rev").unwrap_or(0);
-    SHOWN.with_borrow(|s| s.get(&pos).is_none_or(|x| x.rev != rev || x.animated))
+    SHOWN.with_borrow(|s| s.get(&key).is_none_or(|x| x.rev != rev || x.animated))
 }
 
-/// Whether `data` holds a structure (a key taken away reaches clients as absent:
-/// `kinetics::synced`).
+/// Whether `data` holds a structure.
 fn holds_structure(data: &Compound) -> bool {
-    matches!(
-        super::super::kinetics::synced(data, KEY),
-        Some(Tag::Compound(_))
-    )
+    structures([0; 3], data).next().is_some()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -260,31 +306,48 @@ fn axis_index(a: Axis) -> i32 {
     }
 }
 
-/// Puts `c` (none: takes it away) in the data of the block entity at `anchor`, which sends it
-/// to the clients that see it.
-fn write(lv: &mut ServerLevel<'_>, anchor: [i32; 3], c: Option<Compound>) {
-    let Some(entity) = lv.host.block_entity(lv.level, anchor) else {
+/// `f` changes what `anchor`'s block entity tells of its structure, which is then sent to the
+/// clients that see it.
+pub(super) fn tell(lv: &mut ServerLevel<'_>, anchor: Anchor, f: impl FnOnce(&mut Compound)) {
+    let Some(entity) = lv.host.block_entity(lv.level, anchor.at) else {
         return;
     };
     let Some(mut data) = entity.data(&*lv.host) else {
         return;
     };
-    match c {
-        Some(mut c) => {
-            c.insert(
-                "Rev".into(),
-                Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
-            );
-            c.insert("Since".into(), Tag::Long(lv.game_time()));
-            data.insert(KEY.into(), Tag::Compound(c));
+    if anchor.key == anchor.at {
+        f(&mut data);
+    } else {
+        let name = slot_name(anchor.key);
+        let mut all = match data.remove(&GANTRIES.into()) {
+            Some(Tag::Compound(all)) => all,
+            _ => Compound::new(),
+        };
+        let mut told = match all.remove(&name.as_str().into()) {
+            Some(Tag::Compound(told)) => told,
+            _ => Compound::new(),
+        };
+        f(&mut told);
+        if !told.is_empty() {
+            all.insert(name.as_str().into(), Tag::Compound(told));
         }
-        None => {
-            if data.remove(&KEY.into()).is_none() {
-                return;
-            }
+        if !all.is_empty() {
+            data.insert(GANTRIES.into(), Tag::Compound(all));
         }
     }
     let _ = entity.replace_data(&mut *lv.host, data);
+}
+
+/// Puts how its structure stands in what `anchor`'s block entity tells.
+fn write(lv: &mut ServerLevel<'_>, anchor: Anchor, mut c: Compound) {
+    c.insert(
+        "Rev".into(),
+        Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
+    );
+    c.insert("Since".into(), Tag::Long(lv.game_time()));
+    tell(lv, anchor, |told| {
+        told.insert(KEY.into(), Tag::Compound(c));
+    });
 }
 
 /// The pulley at `pos` came to rest `offset` blocks out (see `PULLEY_REST`).
@@ -303,9 +366,14 @@ pub(super) fn resting(nbt: &Compound) -> i32 {
     }
 }
 
-/// The anchor at `anchor` draws nothing (its structure stopped or came apart).
-pub(super) fn hide(lv: &mut ServerLevel<'_>, anchor: [i32; 3]) {
-    write(lv, anchor, None);
+/// `anchor` draws its structure no more (it stopped or came apart).
+pub(super) fn hide(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>) {
+    let anchor = anchor.into();
+    if anchor.key == anchor.at {
+        actor_draw::write_key(lv, anchor.at, KEY, None);
+    } else {
+        tell(lv, anchor, |told| *told = Compound::new());
+    }
     actor_draw::hide_actors(lv, anchor);
 }
 
@@ -331,15 +399,13 @@ pub(super) fn show_turn(
         let left = (l - (turn.angle_at(now) - turn.angle).abs()).max(0.0);
         c.insert("Limit".into(), float(left));
     }
-    write(lv, anchor, Some(c));
+    write(lv, anchor.into(), c);
 }
 
 /// A structure moving along a line: its blocks (offsets from `origin`, itself from the anchor)
 /// at `origin + dir × offset` now, moving `per_tick` blocks a tick, within `clamp`; `rope`: a
 /// rope pulley's, with rope down to its magnet.
 pub(super) struct Glide<'a> {
-    /// The contraption whose carried block entities it shows (`actors`' key).
-    pub key: [i32; 3],
     pub origin: [i32; 3],
     pub blocks: &'a [([i32; 3], u32)],
     pub dir: [i32; 3],
@@ -349,10 +415,11 @@ pub(super) struct Glide<'a> {
     pub rope: bool,
 }
 
-pub(super) fn show_glide(lv: &mut ServerLevel<'_>, anchor: [i32; 3], g: Glide<'_>) {
+pub(super) fn show_glide(lv: &mut ServerLevel<'_>, anchor: impl Into<Anchor>, g: Glide<'_>) {
+    let anchor = anchor.into();
     let mut c = Compound::new();
     c.insert("Kind".into(), Tag::Int(GLIDE));
-    blocks_tags(&mut c, "", lv, g.key, g.blocks, state_text);
+    blocks_tags(&mut c, "", lv, anchor.key, g.blocks, state_text);
     c.insert("Origin".into(), Tag::IntArray(g.origin.to_vec()));
     c.insert("Dir".into(), Tag::IntArray(g.dir.to_vec()));
     c.insert("Offset".into(), float(g.offset));
@@ -364,7 +431,7 @@ pub(super) fn show_glide(lv: &mut ServerLevel<'_>, anchor: [i32; 3], g: Glide<'_
     if g.rope {
         c.insert("Rope".into(), Tag::Byte(1));
     }
-    write(lv, anchor, Some(c));
+    write(lv, anchor, c);
 }
 
 /// A clockwork bearing's hands (offsets from the bearing), each turning about its axis from its
@@ -387,7 +454,7 @@ pub(super) fn show_clock(lv: &mut ServerLevel<'_>, anchor: [i32; 3], h: Hands<'_
     c.insert("Angle2".into(), float(h.angles.1));
     c.insert("Speed".into(), float(h.speeds.0));
     c.insert("Speed2".into(), float(h.speeds.1));
-    write(lv, anchor, Some(c));
+    write(lv, anchor.into(), c);
 }
 
 /// An elevator: where it is, its speed, the floor it is called to, its anchor, column and
@@ -425,7 +492,7 @@ pub(super) fn show_elevator(
         rpm.to_bits() as i32,
     ];
     c.insert("Nums".into(), Tag::IntArray(nums));
-    write(lv, anchor, Some(c));
+    write(lv, anchor.into(), c);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -749,6 +816,8 @@ impl WorldPose {
 }
 
 struct Shown {
+    /// The block whose block entity draws it.
+    at: [i32; 3],
     rev: i32,
     shape: Shape,
     /// Where offset 0 of a gliding structure was last drawn, in the world (for clicks).
@@ -770,7 +839,7 @@ struct Shown {
 }
 
 thread_local! {
-    /// The structures this client draws, by their anchor.
+    /// The structures this client draws, by their key (`Anchor`).
     static SHOWN: RefCell<HashMap<[i32; 3], Shown>> = RefCell::new(HashMap::new());
 }
 
@@ -779,36 +848,50 @@ fn client_reset() {
     actor_draw::client_reset();
 }
 
-/// The structure `anchor` drew is no longer drawn. Whether it drew one.
-fn forget_shown(anchor: [i32; 3]) -> bool {
-    let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&anchor)) else {
+/// The structure `key` is no longer drawn. Whether it was.
+fn forget_shown(key: [i32; 3]) -> bool {
+    let Some(gone) = SHOWN.with_borrow_mut(|s| s.remove(&key)) else {
         return false;
     };
-    actor_draw::client_forget(anchor);
-    forget_carried(anchor, shape_blocks(&gone.shape));
+    actor_draw::client_forget(key);
+    forget_carried(key, shape_blocks(&gone.shape));
     true
+}
+
+/// The gantries the shaft at `pos` drew and tells of no more, in its data `told`, go.
+fn forget_landed(pos: [i32; 3], told: &Compound) {
+    let gone: Vec<[i32; 3]> = SHOWN.with_borrow(|s| {
+        s.iter()
+            .filter(|(key, x)| x.at == pos && **key != pos)
+            .map(|(key, _)| *key)
+            .filter(|key| structures(pos, told).all(|(k, ..)| k != *key))
+            .collect()
+    });
+    for key in gone {
+        forget_shown(key);
+    }
 }
 
 /// The structures whose anchor is broken or left with its chunk go
 /// (`AbstractContraptionEntity.discard`): nothing draws such an anchor again to tell.
 fn forget_gone(host: &dyn Host, level: Option<LevelRef>) {
     let gone: Vec<[i32; 3]> = SHOWN.with_borrow(|s| {
-        s.keys()
-            .filter(|&&p| level.and_then(|l| host.block_entity(l, p)).is_none())
-            .copied()
+        s.iter()
+            .filter(|(_, x)| level.and_then(|l| host.block_entity(l, x.at)).is_none())
+            .map(|(key, _)| *key)
             .collect()
     });
-    for anchor in gone {
-        forget_shown(anchor);
+    for key in gone {
+        forget_shown(key);
     }
 }
 
-/// Whether the block at `anchor` holds a structure on this client.
-fn still_holds(host: &dyn Host, level: Option<LevelRef>, anchor: [i32; 3]) -> bool {
+/// Whether the block at `at` tells of the structure `key` on this client.
+fn still_holds(host: &dyn Host, level: Option<LevelRef>, at: [i32; 3], key: [i32; 3]) -> bool {
     level
-        .and_then(|l| host.block_entity(l, anchor))
+        .and_then(|l| host.block_entity(l, at))
         .and_then(|be| be.data(host))
-        .is_some_and(|nbt| holds_structure(&nbt))
+        .is_some_and(|nbt| structures(at, &nbt).any(|(k, ..)| k == key))
 }
 
 /// Each client tick: elevators run on as the server runs them, and the contraption controls on
@@ -892,13 +975,13 @@ fn is_controls(b: &Drawn) -> bool {
 
 /// Draws a structure's blocks; `actors`: its actors' moving parts this frame (none: at rest).
 /// Its display boards' text is drawn in the world ([`submit_carried_boards`],
-/// `trains::structure_renderer::submit_carried_boards`), not here. Whether something a block entity draws is still
+/// `trains::structure_renderer::submit_carried_boards`), not here. `key`: what the structure goes by. Whether something a block entity draws is still
 /// moving (a tank easing to its level, a door sliding), so that what is drawn is not kept (the other block entities draw the same each frame,
 /// or say so themselves).
 pub(crate) fn draw_blocks(
     host: &dyn ClientHost,
     draw: &mut dyn BlockEntityDrawContext,
-    anchor: [i32; 3],
+    key: [i32; 3],
     blocks: &[Drawn],
     actors: Option<&Frame<'_>>,
     lighting: Lighting,
@@ -932,7 +1015,7 @@ pub(crate) fn draw_blocks(
         if let (Some((block, _)), Some(entity)) = (b.create, &b.entity)
             && block != create_engine::Block::DisplayBoard
         {
-            animated |= draw_carried(host, draw, anchor, blocks, b, block, entity);
+            animated |= draw_carried(host, draw, key, blocks, b, block, entity);
             relight(draw);
         }
         if !block_hidden(b) {
@@ -1505,19 +1588,21 @@ fn turn_at(
     (turned, held, (angle + held.unwrap_or(turned)) % 360.0)
 }
 
-/// Where the structure the anchor at `pos` holds (a clock's minute hand as `hand` 1) is drawn at
+/// Where the structure `key` (a clock's minute hand as `hand` 1) is drawn at
 /// `partial` into the frames after the client's tick `now`. None for one this client doesn't draw.
 pub(super) fn standing(
-    pos: [i32; 3],
+    key: [i32; 3],
     hand: u8,
     now: i64,
     partial: f32,
 ) -> Option<create_engine::collider::Pose> {
     use create_engine::collider::Pose;
     let now = now as f64 + f64::from(partial);
-    let turned = |axis: [f32; 3], deg: f32| Pose::turned(pos, axis_enum(axis), f64::from(deg));
     SHOWN.with_borrow(|s| {
-        Some(match &s.get(&pos)?.shape {
+        let shown = s.get(&key)?;
+        let pos = shown.at;
+        let turned = |axis: [f32; 3], deg: f32| Pose::turned(pos, axis_enum(axis), f64::from(deg));
+        Some(match &shown.shape {
             Shape::Turn {
                 axis,
                 angle,
@@ -1562,11 +1647,11 @@ pub(super) fn standing(
     })
 }
 
-/// The tick the structure the anchor at `pos` holds set off, as far as the server last told of its
+/// The tick the structure `key` set off, as far as the server last told of its
 /// motion; one that turns starts from no turn. None for an elevator, whose client runs its ticks on.
-pub(super) fn set_off(pos: [i32; 3]) -> Option<i64> {
+pub(super) fn set_off(key: [i32; 3]) -> Option<i64> {
     SHOWN.with_borrow(|s| {
-        let (since, ticks) = match &s.get(&pos)?.shape {
+        let (since, ticks) = match &s.get(&key)?.shape {
             Shape::Turn {
                 angle, since, rpm, ..
             } => (since, ticks_turned(*angle, rpm * 0.3)),
@@ -1625,16 +1710,13 @@ pub(crate) fn submit_carried_boards(
     };
     let mut boards: Vec<(WorldPose, BlockState, Compound, [f32; 3])> = Vec::new();
     SHOWN.with_borrow(|s| {
-        for (anchor, shown) in s {
+        for (key, shown) in s {
+            let anchor = &shown.at;
             if !shown.carries_board || !within_view(cam, *anchor) {
                 continue;
             }
             // Its anchor no longer holding it (broken, or put down), its last drawing is stale.
-            let held = host
-                .block_entity(level, *anchor)
-                .and_then(|be| be.data(host))
-                .is_some_and(|nbt| holds_structure(&nbt));
-            if !held {
+            if !still_holds(host, Some(level), *anchor, *key) {
                 continue;
             }
             let mut add = |pose: WorldPose, blocks: &[Drawn]| {
@@ -1733,19 +1815,19 @@ pub(crate) fn submit_carried_boards(
     }
 }
 
-/// Draws the anchor's structure and its bearing top, if it has one.
+/// Draws the anchor's structure `key`, of which it tells `data`, `c` how it stands, and its
+/// bearing top, if it has one.
 fn submit(
     host: &dyn ClientHost,
     event: &mut crate::glue::Submit<'_>,
-    c: &Compound,
+    (key, data, c): ([i32; 3], &Compound, &Compound),
     top: Option<(Block, Model)>,
 ) {
     let pos = event.pos;
     let block = event.block;
-    let data = &event.entity.nbt();
     let draw = &mut *event.draw;
     let rev = int(c, "Rev").unwrap_or(0);
-    let fresh = SHOWN.with_borrow(|s| s.get(&pos).is_none_or(|x| x.rev != rev));
+    let fresh = SHOWN.with_borrow(|s| s.get(&key).is_none_or(|x| x.rev != rev));
     if fresh {
         let Some(shape) = parse(host, c) else {
             draw_bearing_top(host, draw, top);
@@ -1756,8 +1838,9 @@ fn submit(
             .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
         SHOWN.with_borrow_mut(|s| {
             s.insert(
-                pos,
+                key,
                 Shown {
+                    at: pos,
                     rev,
                     shape,
                     drawn_at: None,
@@ -1776,7 +1859,7 @@ fn submit(
     let camera = host.camera().map(|c| c.position);
     let anim = draw.animation_time();
     SHOWN.with_borrow_mut(|s| {
-        let Some(shown) = s.get_mut(&pos) else {
+        let Some(shown) = s.get_mut(&key) else {
             return;
         };
         let shown = &mut *shown;
@@ -1805,6 +1888,7 @@ fn submit(
                         shown.turned = Some((axis, here));
                         Some(Frame {
                             anchor: pos,
+                            key,
                             view,
                             motion: Motion::Turn {
                                 axis,
@@ -1825,7 +1909,7 @@ fn submit(
                     shown.animated = draw_blocks(
                         host,
                         draw,
-                        pos,
+                        key,
                         blocks,
                         frame.as_ref(),
                         Lighting::Sampled(world_pose),
@@ -1837,7 +1921,7 @@ fn submit(
                     shown.spun = vec![phase];
                     draw.spin(*axis, [0.5; 3], rate, phase as f32);
                     draw_bearing_top(host, draw, top);
-                    shown.animated = draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    shown.animated = draw_blocks(host, draw, key, blocks, None, Lighting::Host);
                     draw.still();
                     if !shown.animated {
                         draw.keep();
@@ -1865,7 +1949,7 @@ fn submit(
                     if is_hour {
                         draw_bearing_top(host, draw, top);
                     }
-                    animated |= draw_blocks(host, draw, pos, blocks, None, Lighting::Host);
+                    animated |= draw_blocks(host, draw, key, blocks, None, Lighting::Host);
                     draw.still();
                 }
                 shown.animated = animated;
@@ -1890,6 +1974,7 @@ fn submit(
                 let step = if at == free { *per_tick } else { 0.0 };
                 let frame = view.as_ref().map(|view| Frame {
                     anchor: pos,
+                    key,
                     view,
                     motion: Motion::Glide {
                         shift,
@@ -1905,7 +1990,7 @@ fn submit(
                 draw_blocks(
                     host,
                     draw,
-                    pos,
+                    key,
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, shift)),
@@ -1942,6 +2027,7 @@ fn submit(
                 };
                 let frame = view.as_ref().map(|view| Frame {
                     anchor: pos,
+                    key,
                     view,
                     motion: Motion::Glide {
                         shift: origin,
@@ -1957,7 +2043,7 @@ fn submit(
                 draw_blocks(
                     host,
                     draw,
-                    pos,
+                    key,
                     blocks,
                     frame.as_ref(),
                     Lighting::Sampled(WorldPose::translated(pos, origin)),
@@ -1977,7 +2063,7 @@ fn submit(
 }
 
 /// The channel a client's click on contraption controls riding a moving structure goes to
-/// the server on: the hand that clicked (one byte, [`encode_hand`]), the structure's anchor and
+/// the server on: the hand that clicked (one byte, [`encode_hand`]), the structure's key and
 /// the block's offset in it, six ints, and on an elevator the height of the floor its controls
 /// show when it is not the one called (`ElevatorTargetFloorPacket`).
 pub const CONTROLS_CHANNEL: &str = "create:contraption_controls";
@@ -2055,8 +2141,8 @@ fn ray_box(eye: [f64; 3], target: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Opt
 
 /// The block a client's ray meets on a structure it draws.
 struct Picked {
-    /// The anchor that draws it; a cart's, where its actors keep their state.
-    anchor: [i32; 3],
+    /// What it goes by (`Anchor`); a cart's, where its actors keep their state.
+    key: [i32; 3],
     /// The entity drawing it: a cart's contraption rider.
     cart: Option<u32>,
     local: [i32; 3],
@@ -2074,7 +2160,11 @@ fn pick(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     let level = host.level(host.dimension());
     loop {
         let p = nearest(host, controls_only)?;
-        if p.cart.is_some() || still_holds(host, level, p.anchor) || !forget_shown(p.anchor) {
+        let at = SHOWN.with_borrow(|s| s.get(&p.key).map(|x| x.at));
+        if p.cart.is_some()
+            || at.is_some_and(|at| still_holds(host, level, at, p.key))
+            || !forget_shown(p.key)
+        {
             return Some(p);
         }
     }
@@ -2124,7 +2214,7 @@ fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
     let now = level.and_then(|l| l.game_time(host)).map(|t| t as f64);
     let mut best: Option<(f64, Picked)> = None;
     // The structure's blocks (offset 0 at `at`), met by the ray in its own frame.
-    let mut consider = |anchor: [i32; 3],
+    let mut consider = |key: [i32; 3],
                         cart: Option<u32>,
                         blocks: &[Drawn],
                         at: [f64; 3],
@@ -2168,7 +2258,7 @@ fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
             best = Some((
                 t,
                 Picked {
-                    anchor,
+                    key,
                     cart,
                     local: b.at.map(|v| v.round() as i32),
                     controls: is_controls(b),
@@ -2191,10 +2281,11 @@ fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
         }
     };
     SHOWN.with_borrow(|s| {
-        for (anchor, shown) in s {
+        for (key, shown) in s {
+            let anchor = &shown.at;
             match (&shown.shape, shown.drawn_at, shown.turned) {
                 (Shape::Glide { blocks, .. } | Shape::Elevator { blocks, .. }, Some(at), _) => {
-                    consider(*anchor, None, blocks, at, (eye, target));
+                    consider(*key, None, blocks, at, (eye, target));
                 }
                 (
                     Shape::Turn {
@@ -2218,7 +2309,7 @@ fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
                     };
                     let back = unturn(*anchor, axis, angle);
                     consider(
-                        *anchor,
+                        *key,
                         None,
                         blocks,
                         anchor.map(f64::from),
@@ -2244,7 +2335,7 @@ fn nearest(host: &dyn ClientHost, controls_only: bool) -> Option<Picked> {
                         let here = (angle + rate * (now - since) as f32) % 360.0;
                         let back = unturn(*anchor, axis_enum(*axis), here);
                         consider(
-                            *anchor,
+                            *key,
                             None,
                             blocks,
                             anchor.map(f64::from),
@@ -2331,12 +2422,7 @@ pub fn use_key(
             ),
             None => (
                 CONTROLS_CHANNEL,
-                p.anchor
-                    .iter()
-                    .chain(&p.local)
-                    .copied()
-                    .chain(extra)
-                    .collect(),
+                p.key.iter().chain(&p.local).copied().chain(extra).collect(),
             ),
         };
         let data: Vec<u8> = std::iter::once(encode_hand(hand))
@@ -2415,8 +2501,8 @@ pub fn use_key(
     }
     let elevator = p.cart.map_or_else(
         || {
-            elevator_of(p.anchor, |view, _| {
-                actor_draw::with_controls(p.anchor, p.local, |a| {
+            elevator_of(p.key, |view, _| {
+                actor_draw::with_controls(p.key, p.local, |a| {
                     let sel = view.select(&mut a.index);
                     (sel.target_y != view.target).then(|| {
                         a.press();
@@ -2431,7 +2517,7 @@ pub fn use_key(
         Some(Some(y)) => send(host, Some(y)),
         Some(None) => send(host, None),
         None => {
-            actor_draw::with_controls(p.anchor, p.local, |a| a.press());
+            actor_draw::with_controls(p.key, p.local, |a| a.press());
             send(host, None);
         }
     }
@@ -2514,19 +2600,18 @@ pub(crate) fn simple_click(
     mu::click(kind, local, &block)
 }
 
-/// The block at offset `local` of the structure the anchor at `anchor` draws is now `text`: its
+/// The block at offset `local` of the structure `anchor` draws is now `text`: its
 /// clients draw it so (`setContraptionBlockData`, which sends the new block to them). A clock's
 /// minute hand is its second list.
-pub(super) fn restate(lv: &mut ServerLevel<'_>, anchor: [i32; 3], local: [i32; 3], text: &str) {
-    let Some(entity) = lv.host.block_entity(lv.level, anchor) else {
-        return;
-    };
-    let Some(mut data) = entity.data(&*lv.host) else {
-        return;
-    };
-    let Some(Tag::Compound(c)) = data.get_mut(&KEY.into()) else {
-        return;
-    };
+pub(super) fn restate(lv: &mut ServerLevel<'_>, anchor: Anchor, local: [i32; 3], text: &str) {
+    tell(lv, anchor, |told| {
+        if let Some(Tag::Compound(c)) = told.get_mut(&KEY.into()) {
+            restate_in(c, local, text);
+        }
+    });
+}
+
+fn restate_in(c: &mut Compound, local: [i32; 3], text: &str) {
     let found = ["", "2"].into_iter().find_map(|suffix| {
         let Some(Tag::IntArray(at)) = c.get(&format!("Blocks{suffix}").as_str().into()) else {
             return None;
@@ -2547,22 +2632,20 @@ pub(super) fn restate(lv: &mut ServerLevel<'_>, anchor: [i32; 3], local: [i32; 3
         "Rev".into(),
         Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
     );
-    let _ = entity.replace_data(&mut *lv.host, data);
 }
 
-/// What the block entities of contraption `key`, which the anchor at `anchor` draws, hold
-/// changed: its clients draw them anew (`Contraption.updateTags`).
-pub(super) fn reshow_entities(lv: &mut ServerLevel<'_>, anchor: [i32; 3], key: [i32; 3]) {
-    let mut shown = super::actors::shown_entities(lv, key);
-    let Some(entity) = lv.host.block_entity(lv.level, anchor) else {
-        return;
-    };
-    let Some(mut data) = entity.data(&*lv.host) else {
-        return;
-    };
-    let Some(Tag::Compound(c)) = data.get_mut(&KEY.into()) else {
-        return;
-    };
+/// What the block entities of the contraption `anchor` draws hold changed: its clients draw them
+/// anew (`Contraption.updateTags`).
+pub(super) fn reshow_entities(lv: &mut ServerLevel<'_>, anchor: Anchor) {
+    let shown = super::actors::shown_entities(lv, anchor.key);
+    tell(lv, anchor, |told| {
+        if let Some(Tag::Compound(c)) = told.get_mut(&KEY.into()) {
+            reshow_in(c, shown);
+        }
+    });
+}
+
+fn reshow_in(c: &mut Compound, mut shown: HashMap<[i32; 3], Compound>) {
     for suffix in ["", "2"] {
         let Some(Tag::IntArray(at)) = c.get(&format!("Blocks{suffix}").as_str().into()) else {
             continue;
@@ -2580,7 +2663,6 @@ pub(super) fn reshow_entities(lv: &mut ServerLevel<'_>, anchor: [i32; 3], key: [
         "Rev".into(),
         Tag::Int(REVISION.fetch_add(1, Ordering::Relaxed)),
     );
-    let _ = entity.replace_data(&mut *lv.host, data);
 }
 
 /// `ElevatorControlsHandler.onScroll`: scrolling while the player's ray meets the button of an
@@ -2595,7 +2677,7 @@ pub fn scroll(host: &mut dyn ClientHost, delta: f64) -> bool {
         return false;
     };
     let Some(facing) = SHOWN.with_borrow(|s| {
-        let shown = s.get(&p.anchor)?;
+        let shown = s.get(&p.key)?;
         let Shape::Elevator { blocks, .. } = &shown.shape else {
             return None;
         };
@@ -2620,8 +2702,8 @@ pub fn scroll(host: &mut dyn ClientHost, delta: f64) -> bool {
     } else {
         delta.floor()
     } as i32;
-    let moved = elevator_of(p.anchor, |view, _| {
-        actor_draw::with_controls(p.anchor, p.local, |a| {
+    let moved = elevator_of(p.key, |view, _| {
+        actor_draw::with_controls(p.key, p.local, |a| {
             let prev = a.index;
             a.index += step;
             view.select(&mut a.index);
@@ -2632,7 +2714,7 @@ pub fn scroll(host: &mut dyn ClientHost, delta: f64) -> bool {
     .flatten();
     if let Some(f) = moved {
         let pitch = 1.0 + (1.5 - 1.0) * f;
-        let at = SHOWN.with_borrow(|s| s.get(&p.anchor).and_then(|x| x.drawn_at));
+        let at = SHOWN.with_borrow(|s| s.get(&p.key).and_then(|x| x.drawn_at));
         if let Some(at) = at {
             let point = [0, 1, 2].map(|i| (at[i] + f64::from(p.local[i]) + p.hit[i]).floor() + 0.5);
             let sound = crate::platform::SoundPlay::at(
@@ -2831,15 +2913,21 @@ impl BlockEntityPart for StructurePart {
             _ => None,
         };
         let entity = event.entity;
-        let Some(Tag::Compound(structure)) = super::super::kinetics::synced(entity.nbt(), KEY)
-        else {
+        let data = entity.nbt();
+        let mut own = false;
+        for one in structures(event.pos, data) {
+            own |= one.0 == event.pos;
+            submit(host, event, one, top);
+        }
+        if event.block == "create:gantry_shaft" {
+            forget_landed(event.pos, data);
+        }
+        if !own {
             draw_bearing_top(host, event.draw, top);
             if !forget_shown(event.pos) {
                 draw_resting(host, event);
             }
-            return;
-        };
-        submit(host, event, structure, top);
+        }
     }
 
     /// A structure is drawn wherever it moves to: never culled.
@@ -2915,6 +3003,7 @@ mod tests {
                             rope: false,
                         };
                         let shown = Shown {
+                            at: pos,
                             rev: 1,
                             shape,
                             drawn_at: None,
@@ -2939,8 +3028,8 @@ mod tests {
                     s.fake.level.remove_block_entity(broken);
                     forget_gone(&s, level);
                     assert_eq!(shown(), [held, put_down]);
-                    assert!(still_holds(&s, level, held));
-                    assert!(!still_holds(&s, level, put_down));
+                    assert!(still_holds(&s, level, held, held));
+                    assert!(!still_holds(&s, level, put_down, put_down));
                 });
             },
         );
@@ -2979,6 +3068,48 @@ mod tests {
         assert_eq!(decode_cart_click(&[]), None);
     }
 
+    /// Gantries from one block, on one shaft or on two, are each told of and drawn apart: one
+    /// that lands takes nothing of another's with it, nor does what an older version told of one
+    /// under the shaft's own.
+    #[test]
+    fn gantries_on_one_shaft_are_told_of_apart() {
+        use crate::glue::trains::test_server::{BARREL, TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::draw::tests::gantries_on_one_shaft_are_told_of_apart",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    let at = [0, 70, 0];
+                    s.place(at, BARREL);
+                    s.fake.level.block_entity(at);
+                    s.entity_data.insert(at, Compound::new());
+                    let [a, b] = [1, 2].map(|n| Anchor {
+                        at,
+                        key: create_engine::gantry::key([0, 71, 0], n),
+                    });
+                    let keys = |s: &TestServer| {
+                        let data = s.entity_data.get(&at).cloned().unwrap_or_default();
+                        let mut keys: Vec<_> = structures(at, &data).map(|x| x.0).collect();
+                        keys.sort();
+                        keys
+                    };
+                    for one in [a, b, at.into()] {
+                        write(&mut s.level(), one, Compound::new());
+                    }
+                    assert_eq!(keys(&s), [at, a.key, b.key]);
+                    assert_eq!(slot_key(&slot_name([-1, 4167, -30])), Some([-1, 4167, -30]));
+                    hide(&mut s.level(), a);
+                    assert_eq!(keys(&s), [at, b.key]);
+                    LOADED.with_borrow_mut(|l| l.push((0, at)));
+                    Drawing.level_tick(&mut s.level());
+                    assert!(keys(&s).is_empty(), "neither runs");
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_limited_turn_or_linear_motion_is_not_kept() {
         let with = |kind: i32, limit: Option<f32>| {
@@ -2986,7 +3117,7 @@ mod tests {
             if let Some(limit) = limit {
                 c.insert("Limit".into(), float(limit));
             }
-            Compound::from([(KEY.into(), Tag::Compound(c))])
+            c
         };
         assert!(!redraws_each_frame(&with(TURN, None)));
         assert!(redraws_each_frame(&with(TURN, Some(45.0))));
@@ -3486,6 +3617,7 @@ mod carried_draw_tests {
                     let view = actor_draw::View::default();
                     let frame = Frame {
                         anchor: [0, 0, 0],
+                        key: [0, 0, 0],
                         view: &view,
                         motion: Motion::Carriage {
                             frame: create_engine::train_controls::Frame {
@@ -3564,6 +3696,7 @@ mod carried_draw_tests {
                     };
                     let show = |animated: bool| {
                         let shown = Shown {
+                            at: pos,
                             rev: 1,
                             shape: Shape::Glide {
                                 blocks: Vec::new(),

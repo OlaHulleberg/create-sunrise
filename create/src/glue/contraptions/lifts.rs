@@ -706,7 +706,7 @@ fn tick_pulley_actors(lv: &mut ServerLevel<'_>) {
         if let Some(at) = at {
             carried.stalled = actors::tick_actors(lv, pos, &mut carried, at);
         }
-        super::actor_draw::show_actors(lv, pos, pos, &carried);
+        super::actor_draw::show_actors(lv, pos, &carried);
         let stalled = carried.stalled;
         PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
         with_world(|w| {
@@ -966,7 +966,6 @@ fn show_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         lv,
         pos,
         draw::Glide {
-            key: pos,
             origin,
             blocks: &p.blocks,
             dir: [0, -1, 0],
@@ -1274,7 +1273,7 @@ fn tick_elevators(lv: &mut ServerLevel<'_>) {
             let was = carried.stalled;
             let stalled = at.is_some_and(|at| actors::tick_actors(lv, pos, &mut carried, at));
             carried.stalled = stalled;
-            super::actor_draw::show_actors(lv, pos, pos, &carried);
+            super::actor_draw::show_actors(lv, pos, &carried);
             PULLEY_CARRIED.with_borrow_mut(|c| c.insert((dim, pos), carried));
             if stalled {
                 if !was {

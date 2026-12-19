@@ -14,6 +14,7 @@ use super::super::persist::{mark_pos_unsaved, mark_unsaved};
 use super::super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::super::states;
 use super::super::world::with_world;
+use super::draw::Anchor;
 use super::{add, center, create_info, dir_of, flag, found, prop};
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -211,6 +212,7 @@ fn derived_key(block: Option<Block>, k: &str, items_as_slots: bool) -> bool {
         || [
             kinetics::BRACKET,
             super::draw::KEY,
+            super::draw::GANTRIES,
             super::super::interaction::values::LOOKS,
             crate::glue::kinetics::BELT_STATE,
             crate::glue::logistics::flaps::KEY,
@@ -4959,7 +4961,17 @@ fn debug_controls(
     key: [i32; 3],
     filter: Option<actors::Filter>,
 ) -> String {
-    toggle_controls(lv, player, key, filter, None)
+    toggle_controls(lv, player, key_at(lv.dim, key), filter, None)
+}
+
+/// What the moving structure at `pos` goes by: there, the first of the gantries from it, else
+/// the position.
+fn key_at(dim: usize, pos: [i32; 3]) -> [i32; 3] {
+    let first = with_world(|w| {
+        let mut all = w.dims[dim].gantries.iter();
+        all.find(|g| g.start == pos).map(|g| g.key())
+    });
+    first.flatten().unwrap_or(pos)
 }
 
 /// A moving structure a player clicked: one an anchor keeps and draws (a piston, rope pulley,
@@ -4986,9 +4998,9 @@ impl Clicked {
     }
 }
 
-/// A player's click on the block at offset `local` of the structure the client drew at
-/// `anchor` (`ContraptionInteractionPacket`); on an elevator's controls, the floor its client
-/// chose.
+/// A player's click on the block at offset `local` of the structure the client drew for
+/// `anchor`, a gantry's key or a block (`ContraptionInteractionPacket`); on an elevator's
+/// controls, the floor its client chose.
 pub(super) fn click_moving_controls(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
@@ -4998,15 +5010,13 @@ pub(super) fn click_moving_controls(
     target: Option<i32>,
 ) {
     let dim = lv.dim;
+    let key = anchor;
     let gantry = with_world(|w| {
-        w.dims[dim]
-            .gantries
-            .iter()
-            .find(|g| add(g.start, g.carriage_facing.opposite().offset()) == anchor)
-            .map(|g| g.start)
+        let mut all = w.dims[dim].gantries.iter();
+        all.find(|g| g.key() == key).map(|g| g.start_shaft())
     })
     .flatten();
-    let key = gantry.unwrap_or(anchor);
+    let anchor = gantry.unwrap_or(anchor);
     click_moving(
         lv,
         player,
@@ -5119,7 +5129,7 @@ fn click_moving(
     }
 }
 
-/// The blocks of the moving structure keyed at `key` (a piston, a gantry carriage's start, a
+/// The blocks of the moving structure keyed at `key` (a piston, a gantry's key, a
 /// bearing or windmill, a clock's hands, a rope or elevator pulley), each list of them (a
 /// clock's hour hand, then its minute hand) for `f` to read or change.
 fn with_structure_blocks<R>(
@@ -5132,7 +5142,7 @@ fn with_structure_blocks<R>(
         if let Some(m) = d.pistons.get_mut(&key) {
             return Some(f(&mut [&mut m.blocks]));
         }
-        if let Some(g) = d.gantries.iter_mut().find(|g| g.start == key) {
+        if let Some(g) = d.gantries.iter_mut().find(|g| g.key() == key) {
             return Some(f(&mut [&mut g.blocks]));
         }
         if let Some(m) = d.windmills.get_mut(&key) {
@@ -5201,7 +5211,7 @@ fn set_clicked_blocks(
             mark_pos_unsaved(dim, key);
             for (at, s) in changed {
                 if let Some(text) = lv.host.block_state_string(*s) {
-                    super::draw::restate(lv, anchor, *at, &text);
+                    super::draw::restate(lv, Anchor { at: anchor, key }, *at, &text);
                 }
             }
         }
@@ -5221,7 +5231,7 @@ fn with_clicked_held<R>(
         Clicked::Anchored { anchor, key } => {
             let r = f(lv, key);
             mark_pos_unsaved(lv.dim, key);
-            super::draw::reshow_entities(lv, anchor, key);
+            super::draw::reshow_entities(lv, Anchor { at: anchor, key });
             Some(r)
         }
         Clicked::Cart { rider, .. } => crate::glue::trains::with_cart_held(lv, rider, f),
@@ -5493,7 +5503,7 @@ fn take_carried(lv: &mut ServerLevel<'_>, key: [i32; 3]) -> Option<(Holder, Carr
                 super::bearings::piston_world(m.anchor, [0; 3], m.facing?, m.offset.round() as i32);
             return Some((Holder::Piston, std::mem::take(&mut m.carried), origin));
         }
-        let g = d.gantries.iter_mut().find(|g| g.start == key)?;
+        let g = d.gantries.iter_mut().find(|g| g.key() == key)?;
         let origin = g.carriage();
         Some((Holder::Gantry, std::mem::take(&mut g.carried), origin))
     })
@@ -5525,7 +5535,7 @@ fn put_carried(lv: &mut ServerLevel<'_>, key: [i32; 3], holder: Holder, carried:
         }
         Holder::Gantry => {
             with_world(|w| {
-                if let Some(g) = w.dims[dim].gantries.iter_mut().find(|g| g.start == key) {
+                if let Some(g) = w.dims[dim].gantries.iter_mut().find(|g| g.key() == key) {
                     g.carried = carried;
                 }
             });
@@ -5643,7 +5653,7 @@ fn debug_carried(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> String {
         )
     };
     let carried = HELD.with_borrow(|m| {
-        m.get(&home(dim, pos)).map(|list| {
+        m.get(&home(dim, key_at(dim, pos))).map(|list| {
             list.iter()
                 .map(|(o, d)| show(o, d))
                 .collect::<Vec<_>>()
