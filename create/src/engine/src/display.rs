@@ -186,10 +186,12 @@ pub enum Source {
     Scoreboard,
     /// The players' death counts (`DeathCounterDisplaySource`).
     DeathCount,
+    /// Another mod's display source (`create::api::display::register_source`).
+    Addon,
 }
 
 impl Source {
-    pub const ALL: [Source; 25] = [
+    pub const ALL: [Source; 26] = [
         Source::KineticSpeed,
         Source::KineticStress,
         Source::RedstonePower,
@@ -215,6 +217,7 @@ impl Source {
         Source::GaugeStatus,
         Source::Scoreboard,
         Source::DeathCount,
+        Source::Addon,
     ];
 
     /// Its registry id's path (`create:<id>`).
@@ -245,6 +248,7 @@ impl Source {
             Source::GaugeStatus => "gauge_status",
             Source::Scoreboard => "scoreboard",
             Source::DeathCount => "death_count",
+            Source::Addon => "addon",
         }
     }
 
@@ -314,6 +318,7 @@ impl Source {
             Source::GaugeStatus => "create.display_source.gauge_status",
             Source::Scoreboard => "create.display_source.scoreboard",
             Source::DeathCount => "create.display_source.player_deaths",
+            Source::Addon => "create.display_source.addon",
         }
     }
 
@@ -342,6 +347,8 @@ impl Source {
             Source::StationSummary => false,
             // `allowsLabeling` false; the boiler is no `SingleLineDisplaySource`.
             Source::CurrentFloor | Source::TrainStatus | Source::Boiler => false,
+            // An addon source gives complete lines; it has no single-line labeling split.
+            Source::Addon => false,
             _ => true,
         }
     }
@@ -358,6 +365,7 @@ impl Source {
                 | Source::GaugeStatus
                 | Source::Scoreboard
                 | Source::DeathCount
+                | Source::Addon
         )
     }
 }
@@ -474,6 +482,8 @@ pub enum Target {
     Board,
     /// A lectern's book (`LecternDisplayTarget`): a page a line.
     Lectern,
+    /// Another mod's display target (`create::api::display::register_target`).
+    Addon,
 }
 
 /// `DisplayTargetStats`: rows and columns a target shows.
@@ -503,6 +513,8 @@ pub enum Reading {
     },
     /// The game time and whether the cuckoo clock turns.
     Watch { now: i64, running: bool },
+    /// Plain-text lines from an addon display source (`create::api::display`).
+    Addon(Vec<String>),
     /// Each item name along the line of depots, belts and ejectors (`ItemNameDisplaySource`).
     Names(Vec<String>),
     /// A nixie tube's full text (None: not a nixie tube).
@@ -1162,6 +1174,24 @@ pub fn provide_line(
                 rows: Some(boiler_text(b.as_ref(), target, stats, lang)),
             };
         }
+        // `DisplaySource.transferData`: an empty list becomes one empty line.
+        (Source::Addon, Reading::Addon(lines)) => {
+            let lines = if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines.clone()
+            };
+            return Line {
+                text: None,
+                numeric: false,
+                entries: None,
+                rows: Some((
+                    lines.clone(),
+                    lines.iter().map(|l| vec![l.clone()]).collect(),
+                    false,
+                )),
+            };
+        }
         // CurrentFloorDisplaySource, TrainStatusDisplaySource, ObservedTrainNameSource and
         // PackageAddressDisplaySource: their text, or `EMPTY_LINE`.
         (
@@ -1173,6 +1203,14 @@ pub fn provide_line(
         ) => t.clone(),
         // StationSummaryDisplaySource: a board's rows only (`provideText` is `EMPTY`).
         (Source::StationSummary, Reading::Summary(arrivals)) => {
+            if target != Target::Board {
+                return Line {
+                    text: None,
+                    numeric: false,
+                    entries: None,
+                    rows: None,
+                };
+            }
             let filter = config.filter.clone().unwrap_or_default();
             let shown = &arrivals[..arrivals.len().min(stats.rows.max(0) as usize)];
             let flap = station_summary_text(shown, &filter, stats.rows, lang);
@@ -1900,7 +1938,8 @@ pub fn load_flap_layout(
         | Source::StationSummary
         | Source::GaugeStatus
         | Source::Scoreboard
-        | Source::DeathCount => "Default",
+        | Source::DeathCount
+        | Source::Addon => "Default",
     };
     let value = |size: i32| -> Section {
         let width = size as f32 * MONOSPACE;
@@ -2108,7 +2147,7 @@ pub fn accept_flap_text(
             load_boiler_layout(layout, i, own, label, max, max_list);
         } else if source == Source::StationSummary {
             load_summary_layout(layout, config, x_size);
-        } else if source.single_line() {
+        } else if source == Source::Addon || source.single_line() {
             load_flap_layout(layout, source, config, numeric, max);
         } else {
             load_list_layout(layout, source, config, highest, max_list, lang);
@@ -2394,6 +2433,8 @@ pub struct Link {
     pub target_offset: [i32; 3],
     pub target_line: i32,
     pub source: Option<Source>,
+    /// The selected addon source's id when `source` is `Source::Addon`.
+    pub addon_source: Option<String>,
     pub config: Config,
     pub due: Option<i64>,
     /// The last reading and the text it made, kept so an unchanged reading formats nothing.
@@ -4546,6 +4587,148 @@ mod tests {
             colour: vec![None],
             glowing: vec![false],
         }
+    }
+
+    #[test]
+    fn an_addon_source_gives_its_lines_as_they_are() {
+        assert_eq!(Source::Addon.refresh_ticks(), 100);
+        assert!(!Source::Addon.allows_labeling(Target::Sign { hanging: false }));
+        assert!(!Source::Addon.allows_labeling(Target::Board));
+        let lines = vec!["420 FE/t".to_owned(), "Online".to_owned()];
+        let mut config = Config {
+            label: "Ignored".into(),
+            ..Config::default()
+        };
+        let mut link = Link {
+            source: Some(Source::Addon),
+            ..Default::default()
+        };
+        let line = link.line(
+            Reading::Addon(lines.clone()),
+            Target::Sign { hanging: false },
+            Stats {
+                rows: 4,
+                columns: 15,
+            },
+            &Lang::EN_US,
+        );
+        assert_eq!(
+            provide_text(Source::Addon, &config, &line, Target::Nixie, &Lang::EN_US),
+            lines
+        );
+        assert_eq!(
+            provide_flap_text(Source::Addon, &config, &line, &Lang::EN_US),
+            lines.iter().map(|l| vec![l.clone()]).collect::<Vec<_>>()
+        );
+        // An empty list is one empty line, as `DisplaySource.transferData` gives a target.
+        let empty = provide_line(
+            Source::Addon,
+            &mut config,
+            &Reading::Addon(Vec::new()),
+            Target::Nixie,
+            Stats {
+                rows: 1,
+                columns: 2,
+            },
+            &Lang::EN_US,
+        );
+        assert_eq!(
+            provide_text(Source::Addon, &config, &empty, Target::Nixie, &Lang::EN_US),
+            [""]
+        );
+        let mut layout = Layout::new(12);
+        load_flap_layout(&mut layout, Source::Addon, &config, false, 12);
+        assert_eq!(layout.key, "Default");
+    }
+
+    #[test]
+    fn an_addon_source_uses_the_default_flap_layout_on_a_board() {
+        let stats = Stats {
+            rows: 2,
+            columns: 26,
+        };
+        let mut config = Config::default();
+        let shown = provide_line(
+            Source::Addon,
+            &mut config,
+            &Reading::Addon(vec!["Energy Output 0".into()]),
+            Target::Board,
+            stats,
+            &Lang::EN_US,
+        );
+        let flap = provide_flap_text(Source::Addon, &config, &shown, &Lang::EN_US);
+        let mut board = Board::default();
+        board.set_status(true, 6, 1);
+        assert!(accept_flap_text(
+            &mut board,
+            0,
+            &flap,
+            Source::Addon,
+            &config,
+            false,
+            0,
+            &Lang::EN_US,
+            |_| false,
+        ));
+        let lines = board.lines();
+        assert_eq!(lines[0].key, "Default");
+        assert_eq!(lines[0].sections.len(), 1);
+        assert_eq!(lines[0].sections[0].size, 26.0 * MONOSPACE);
+        assert_eq!(
+            lines[0].sections[0].text.as_deref(),
+            Some("Energy Output 0")
+        );
+        assert_eq!(lines[1].key, "Default");
+        assert_eq!(lines[1].sections[0].text.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn station_summary_only_builds_rows_for_boards() {
+        let arrival = Arrival {
+            ticks: 20,
+            train: "Express".into(),
+            title: "Docks".into(),
+            destination: "Main".into(),
+        };
+        let mut config = Config::default();
+        let huge = Stats {
+            rows: i32::MAX,
+            columns: i32::MAX,
+        };
+        let line = provide_line(
+            Source::StationSummary,
+            &mut config,
+            &Reading::Summary(vec![arrival.clone()]),
+            Target::Addon,
+            huge,
+            &Lang::EN_US,
+        );
+        assert!(line.rows.is_none());
+        assert_eq!(
+            provide_text(
+                Source::StationSummary,
+                &config,
+                &line,
+                Target::Addon,
+                &Lang::EN_US
+            ),
+            [""]
+        );
+        let line = provide_line(
+            Source::StationSummary,
+            &mut config,
+            &Reading::Summary(vec![arrival]),
+            Target::Board,
+            Stats {
+                rows: 2,
+                columns: 26,
+            },
+            &Lang::EN_US,
+        );
+        let rows = line.rows.expect("a board gets its rows").1;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][1], "now");
+        assert_eq!(rows[1], vec![" ", " . ", " ", " "]);
     }
 
     /// The flaps of a section are allocated from its width.

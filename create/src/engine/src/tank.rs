@@ -284,6 +284,9 @@ fn legacy_potion(i: usize) -> Option<&'static str> {
 /// The first index of the potions in old saves ([`Fluid::from_legacy_index`]): 3 bottles each.
 const FIRST_POTION: u8 = 6;
 
+/// The longest name [`Potion::shown_item`] gives whole, in bytes. An NBT string holds 65,535.
+const LONGEST_SHOWN: usize = 1024;
+
 impl Potion {
     /// The registered potion `id` alone in `bottle`.
     pub fn of(id: &str, bottle: Bottle) -> Option<Potion> {
@@ -315,6 +318,19 @@ impl Potion {
     /// The filled bottle (`PotionFluidHandler.fillBottle`), named as [`potion_item`] does.
     pub fn item(self) -> String {
         potion_item(self.bottle.item(), &self.contents.encode())
+    }
+    /// [`Potion::item`] for a client that only draws the bottle: one with contents too long to
+    /// send as a string is named with their colour alone.
+    pub fn shown_item(self) -> String {
+        let item = self.item();
+        if item.len() <= LONGEST_SHOWN {
+            return item;
+        }
+        let colour = Contents {
+            custom_color: Some(self.color() as i32),
+            ..Contents::default()
+        };
+        potion_item(self.bottle.item(), &colour.encode())
     }
     /// Its English name, as its bottle's (`PotionFluidType.getDescriptionId`).
     pub fn name(self) -> String {
@@ -1974,6 +1990,29 @@ mod tests {
             ),
             250
         );
+    }
+
+    #[test]
+    fn a_shown_potion_is_short_and_keeps_its_colour() {
+        let swift = Contents::of("minecraft:swiftness");
+        let named = |n: usize| Contents {
+            custom_name: Some("n".repeat(n)),
+            ..swift.clone()
+        };
+        let short = Potion::new(named(8), Bottle::Splash);
+        assert_eq!(short.shown_item(), short.item());
+        let effects = Contents {
+            custom_effects: vec![7; 40_000],
+            ..swift.clone()
+        };
+        for contents in [named(40_000), effects] {
+            let long = Potion::new(contents, Bottle::Splash);
+            assert!(long.item().len() > 65_535);
+            let shown = long.shown_item();
+            assert!(shown.len() <= LONGEST_SHOWN);
+            let read = Potion::of_item(&shown).unwrap();
+            assert_eq!((read.bottle, read.color()), (Bottle::Splash, long.color()));
+        }
     }
 
     #[test]

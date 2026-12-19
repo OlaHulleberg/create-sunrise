@@ -106,7 +106,8 @@ enum Timer {
 struct Dim {
     brackets: HashMap<[i32; 3], Bracket>,
     placards: HashMap<[i32; 3], ItemStack>,
-    supplies: HashMap<[i32; 3], String>,
+    /// `CreativeCrateBlockEntity.filtering`: what the crate gives.
+    supplies: HashMap<[i32; 3], create_engine::filter::Filter>,
     /// `ItemHatchBlockEntity.filtering`: a filter item's list and attributes, or a plain item.
     hatch_filters: HashMap<[i32; 3], create_engine::filter::Filter>,
     clipboards: HashMap<[i32; 3], ItemStack>,
@@ -176,6 +177,12 @@ pub(in crate::glue) fn create_block(host: &dyn Host, state: BlockState) -> Optio
         .name(host)
         .strip_prefix("create:")
         .and_then(Block::from_name)
+}
+
+/// `BlockState.hasBlockEntity`: the game knows of none on Create's own blocks.
+pub(in crate::glue) fn has_block_entity(host: &dyn Host, state: BlockState) -> bool {
+    host.block_states().has_block_entity(state) == Some(true)
+        || create_block(host, state).is_some_and(Block::has_block_entity)
 }
 
 /// Blocks a bracket goes on (`BracketedBlockEntityBehaviour`: shafts and cogs,
@@ -364,6 +371,10 @@ impl Subsystem for Decor {
         carried::carry_out(lv, pos, b, out);
     }
 
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        carried::carry_drops(lv, data)
+    }
+
     fn forget_carried(&self, positions: &[[i32; 3]]) {
         doors::forget_drawn(positions);
     }
@@ -410,6 +421,7 @@ impl Subsystem for Decor {
         for block in [Block::MetalGirder, Block::MetalGirderEncasedShaft] {
             states::block_part(r, block, girders::GirderPart);
         }
+        let _ = CLIPBOARD_ITEM.set(r.item_key("create:clipboard"));
         clicks::register(r);
         place::register(r);
         items::register(r);
@@ -579,7 +591,11 @@ impl Subsystem for Decor {
         let here = here.map(|id| block_of(id).map(|x| x.0));
         if here.is_some_and(|b| b != Some(block) && !(bracketed(block) && b.is_some_and(bracketed)))
         {
-            let held = tick::take(lv.dim, pos, block);
+            let mut held = tick::take(lv.dim, pos, block);
+            // Its block's drops didn't have it yet.
+            if let Some(clipboard) = held.clipboard.take() {
+                lv.drop_at(pos, clipboard);
+            }
             tick::drop_held(lv, pos, held);
         }
     }
@@ -665,17 +681,22 @@ pub(crate) fn set_hatch_filter(
     super::persist::mark_pos_unsaved(dim, pos);
 }
 
-/// `FilteringBehaviour.setFilter` on the creative crate at `pos`: its supply.
-pub(crate) fn set_crate_supply(dim: usize, pos: [i32; 3], item: Option<String>) {
-    with(dim, |d| match item {
-        Some(item) => d.supplies.insert(pos, item),
+/// `FilteringBehaviour.setFilter` on the creative crate at `pos`: its supply. Returns the old one.
+pub(crate) fn set_crate_supply(
+    dim: usize,
+    pos: [i32; 3],
+    filter: Option<create_engine::filter::Filter>,
+) -> Option<create_engine::filter::Filter> {
+    let old = with(dim, |d| match filter {
+        Some(f) => d.supplies.insert(pos, f),
         None => d.supplies.remove(&pos),
     });
     super::persist::mark_pos_unsaved(dim, pos);
+    old
 }
 
 /// The creative crate's supply at `pos` (by level).
-pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<String> {
+pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<create_engine::filter::Filter> {
     read(dim, |d| d.supplies.get(&pos).cloned())
 }
 
@@ -691,6 +712,26 @@ pub(crate) fn clipboard_stack(host: &dyn Host) -> Option<ItemStack> {
 pub(crate) fn placed_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
     read(dim, |d| d.clipboards.get(&pos).cloned())
 }
+
+/// `ClipboardBlock.getDrops`: the clipboard at `pos`, or one gone from there since the last tick
+/// (a player's break drops it once the block is gone); a plain one where it has nothing on it.
+/// None while its data is unread: it drops once that is.
+pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
+    let kept = read(dim, |d| {
+        let gone = || {
+            let change = d.changes.iter().rev().find(|c| c.0 == pos)?;
+            change.3.clipboard.as_ref()
+        };
+        d.clipboards.get(&pos).or_else(gone).cloned()
+    });
+    if kept.is_some() || super::entity_data::unread(dim, pos) {
+        return kept;
+    }
+    CLIPBOARD_ITEM.get().copied().map(ItemStack::of)
+}
+
+/// `create:clipboard`, set at registration.
+static CLIPBOARD_ITEM: std::sync::OnceLock<crate::platform::ItemKey> = std::sync::OnceLock::new();
 
 /// `ClipboardEditPacket` on a placed clipboard (`setComponents`, `onEditedBy`): its stack, and
 /// its `written` state following whether it has pages (`updateWrittenState`). False, with the
@@ -713,8 +754,9 @@ pub(crate) fn set_placed_clipboard(
     true
 }
 
-/// `BottomlessItemHandler` of a creative crate at `pos`: Some(supply) when one is there.
-pub fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Option<String>> {
+/// `BottomlessItemHandler` of a creative crate at `pos`: the stack it gives, its components too.
+pub(in crate::glue) fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
     let (b, _) = block_of(lv.block(pos))?;
-    (b == Block::CreativeCrate).then(|| read(lv.dim, |d| d.supplies.get(&pos).cloned()))
+    let supply = (b == Block::CreativeCrate).then(|| crate_supply_of(lv.dim, pos))??;
+    super::items::filters::filter_stack(&*lv.host, &supply)
 }

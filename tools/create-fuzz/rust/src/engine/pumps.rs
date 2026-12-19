@@ -171,6 +171,10 @@ impl Host for Run {
                 .is_some_and(|f| f.placeable()),
         )
     }
+    fn filter_passes(&mut self, p: Pos, fluid: Fluid) -> bool {
+        let filter = self.w.dims[0].plumbing.filters.get(&p);
+        filter.is_none_or(|f| f.test_fluid(fluid, &crate::fluid_recipes::Emptied))
+    }
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
         let p = face.connected();
         if self.w.is_boiler(0, p) {

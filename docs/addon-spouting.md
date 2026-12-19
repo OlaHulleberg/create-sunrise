@@ -81,3 +81,59 @@ saved whole, a potion as its bottle) and `available`.
   aliases.
 - **No contraption carry:** a spout's in-progress callback is not carried by a contraption; a
   moved spout starts idle.
+
+## Spouting onto Create's basin (`register_basin_behaviour`)
+
+From the release after `6.0.11-0.2.4`. Use `register_basin_behaviour(id, behaviour)` to spout into
+`create:basin` (for example casting into a basin mould). `id` names the registration, not a block,
+so several addons can share `create:basin`. It is refused in `create:` and, here only, in
+`minecraft:` too (`RegisterSpoutingError::ReservedNamespace`); `register_block` and
+`register_block_entity` accept `minecraft:` ids.
+
+```rust
+use create::api::spouting::{Behaviour, Fill, register_basin_behaviour};
+
+/// Casts this mod's molten iron into basins standing on its casting table.
+fn cast_into_basin(host: &mut dyn mod_api::ServerHost, fill: &Fill, simulate: bool) -> u32 {
+    // Not this mod's fluid: not its own, answer 0.
+    if fill.fluid != "mymod:molten_iron" {
+        return 0;
+    }
+    // Not a basin this mod handles (one on its casting table): answer 0.
+    let below = [fill.target[0], fill.target[1] - 1, fill.target[2]];
+    let on_table = fill
+        .level
+        .block_state(&*host, below)
+        .is_some_and(|state| state.block().id(&*host) == Some("mymod:casting_table"));
+    if !on_table {
+        return 0;
+    }
+    let take = fill.available.min(144);
+    if !simulate {
+        // Cast into the basin at `fill.target`, through its `ITEMS` capability, say.
+    }
+    take
+}
+
+// Inside Hooks::register:
+register_basin_behaviour("mymod:basin_casting", Behaviour::new(cast_into_basin))?;
+```
+
+- **Order:** an idle spout over `create:basin` asks the basin behaviours with `simulate = true` in
+  the order they were registered, until one answers above `0`; 15 ticks later only that
+  registration is asked to commit. That is the only order promised: between addons that don't
+  depend on each other, which registers first is not set, so don't count on being asked before or
+  after another.
+- **Answer `0` for what isn't yours:** a callback must answer `0` for any fluid or basin that isn't
+  its own. One that answers above `0` for everything takes every cycle from the addons asked after
+  it.
+- **Answer the same at the commit:** a callback that answers above `0` with `simulate = true` and
+  then `0` at the commit drains nothing, and once that cycle runs out the spout asks it first again:
+  it keeps the spout to itself for good, and the addons after it are never asked. When the commit
+  would take nothing, answer `0` to the simulated call.
+- **Writing to the basin:** the callback may change the basin at `fill.target` through its `ITEMS`
+  and `FLUIDS` capabilities or with `create::api::basin::apply_recipe`; all of them work from the
+  callback.
+- **Registering again:** registering the same `id` again replaces its behaviour where it stands in
+  the order (it isn't moved behind the others) and invalidates any cycle the earlier registration
+  started.

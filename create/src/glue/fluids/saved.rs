@@ -5,12 +5,13 @@
 
 use super::connections;
 use crate::glue::entity_data::Entities;
+use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::unit_f32;
 use crate::glue::world::with_world;
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, Host, Tag};
 use create_engine::Block;
-use create_engine::fluids::SmartFilter;
+use create_engine::filter::Filter;
 use create_engine::journal::Store;
 use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
 
@@ -243,8 +244,10 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
         }
         let plumbing = &w.dims[dim].plumbing;
         for (p, f) in plumbing.filters.iter().filter(|(p, _)| here(p)) {
-            let mut c = Compound::from([("Item".into(), Tag::String(f.item.as_str().into()))]);
-            put_fluid(&mut c, f.fluid);
+            let Some(item) = filters::filter_to_nbt(&*lv.host, f) else {
+                continue;
+            };
+            let c = Compound::from([("Item".into(), item)]);
             out.entry(*p)
                 .or_default()
                 .insert(SMART_PIPE.into(), Tag::Compound(c));
@@ -318,15 +321,18 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
     });
 }
 
-/// A smart pipe's saved filter as a print gives it: the item, and the fluid it holds here.
+/// A smart pipe's saved filter as a print gives it.
 pub(crate) fn printed_pipe(saved: &Compound) -> Compound {
-    let Some(Tag::String(item)) = saved.get(&"Item".into()) else {
-        return Compound::new();
-    };
-    let mut c = Compound::from([("Item".into(), Tag::String(item.clone()))]);
-    let held = super::clicks::emptying(&item.to_string_lossy());
-    put_fluid(&mut c, held.map(|e| e.fluid));
-    c
+    let item = saved.get(&"Item".into()).cloned();
+    Compound::from_iter(item.map(|item| ("Item".into(), item)))
+}
+
+/// A smart pipe's filter as [`save`] wrote it, or as an older version did (its item's name).
+fn pipe_filter_of(host: &dyn Host, c: &Compound) -> Option<Filter> {
+    match c.get(&"Item".into())? {
+        Tag::String(item) => filters::filter_named(host, &item.to_string_lossy()),
+        item => filters::filter_from_nbt(host, item),
+    }
 }
 
 /// The `read`s of the fields [`save`] writes.
@@ -337,6 +343,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
         _ => None,
     };
     let transport = connections::decode(tag);
+    let filter = compound(SMART_PIPE).and_then(|c| pipe_filter_of(&*lv.host, c));
     with_world(|w| {
         if let Some(c) = compound(TANK) {
             let part = create_engine::tank::Part {
@@ -375,18 +382,8 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
             w.read_creative_tank(dim, pos, fluid_of(c), multi);
         }
         let p = &mut w.dims[dim].plumbing;
-        if let Some(c) = compound(SMART_PIPE) {
-            let item = match c.get(&"Item".into()) {
-                Some(Tag::String(s)) => s.to_string_lossy(),
-                _ => String::new(),
-            };
-            p.filters.insert(
-                pos,
-                SmartFilter {
-                    item,
-                    fluid: fluid_of(c),
-                },
-            );
+        if let Some(f) = filter {
+            p.filters.insert(pos, f);
             p.filter_changes.push(pos);
         }
         if let Some(c) = compound(HOSE) {

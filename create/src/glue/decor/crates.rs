@@ -4,7 +4,7 @@
 
 use super::super::server::ServerLevel;
 use super::super::states;
-use super::{crate_supply, stack_of};
+use super::crate_supply;
 use crate::glue::logistics::FILTER_SHOWN;
 use crate::glue::logistics::client::draw_filter_boxes;
 use crate::glue::names::Named as _;
@@ -63,8 +63,7 @@ impl Bottomless {
     fn supply(&self, host: &mut dyn ServerHost) -> Option<(ItemResource, u32)> {
         let dimension = self.0.level.dimension().id(&*host).map(str::to_owned)?;
         let lv = ServerLevel::new(host, &dimension)?;
-        let id = crate_supply(&lv, self.0.pos)??;
-        let one = stack_of(&*lv.host, &id, 1)?;
+        let one = crate_supply(&lv, self.0.pos)?;
         let max = lv.host.max_stack_size(one.item()).unwrap_or(64);
         Some((ItemResource::of(&one), max))
     }
@@ -125,7 +124,7 @@ impl ResourceHandler<ItemResource> for Bottomless {
         let Some((supply, max)) = self.supply(host) else {
             return Ok(0);
         };
-        if supply.item() != resource.item() {
+        if !supply.as_stack().is_stackable_with(resource.as_stack()) {
             return Ok(0);
         }
         let id = supply.item().name(&*host);

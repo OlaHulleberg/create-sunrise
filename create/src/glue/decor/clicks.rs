@@ -128,7 +128,7 @@ impl crate::platform::BlockPart for DecorBlock {
 }
 
 /// `DecorBlock`'s `useWithoutItem` on the server.
-pub(super) fn use_empty(
+pub(in crate::glue) fn use_empty(
     host: &mut dyn crate::platform::ServerHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,
@@ -405,8 +405,8 @@ fn keeps_filter(held: Option<&str>) -> bool {
     held.is_some_and(|id| id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id))
 }
 
-/// `FilteringBehaviour` on the creative crate's top: an item sets its supply, an empty hand
-/// clears it.
+/// `FilteringBehaviour.onShortInteract` on the creative crate's top: an item sets its supply, an
+/// empty hand clears it; a filter item leaves the hand and the one held before comes back.
 fn use_crate(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -429,12 +429,11 @@ fn use_crate(
         return None;
     }
     let pos = click.pos;
-    with(lv.dim, |d| match held {
-        Some(item) => d.supplies.insert(pos, item),
-        None => d.supplies.remove(&pos),
-    });
-    persist::mark_pos_unsaved(lv.dim, pos);
-    lv.block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
+    let Some(filter) = crate::glue::items::filters::take_filter(lv.host, player, click.hand) else {
+        return Some(InteractionResult::Fail);
+    };
+    let old = super::set_crate_supply(lv.dim, pos, filter);
+    crate::glue::items::filters::return_filter(lv, player, pos, old);
     Some(InteractionResult::Success)
 }
 
@@ -571,15 +570,9 @@ fn collect_clipboard(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3])
     let Some(stack) = picked_clipboard(&*lv.host, dim, pos) else {
         return;
     };
-    // Out of the store first: what is still there as the block goes drops (`tick::take`).
-    let kept = with(dim, |d| d.clipboards.remove(&pos));
     if !lv.destroy_block(pos, false) {
-        if let Some(kept) = kept {
-            with(dim, |d| d.clipboards.insert(pos, kept));
-        }
         return;
     }
-    persist::mark_pos_unsaved(dim, pos);
     let empty_hand = held(&*lv.host, player, Hand::Main).is_none();
     if empty_hand && set_held(&mut *lv.host, player, Hand::Main, Some(stack.clone())) {
         return;
@@ -604,6 +597,9 @@ pub(super) fn left_click(host: &mut dyn ServerHost, event: &mut LeftClickBlockEv
     let Some(player) = host.players().acting_player() else {
         return Flow::Continue;
     };
+    if !crate::glue::items::attacks(&*host, player) {
+        return Flow::Continue;
+    }
     let Some(dimension) = player_dimension(&*host, player) else {
         return Flow::Continue;
     };
@@ -1055,6 +1051,7 @@ mod deployer_tests {
             &[(BOARD, 0)],
             &[],
             |s| {
+                s.tells_all = true;
                 let board = s.stack("create:clipboard", 1);
                 place(s, POS, BOARD);
                 for sneaking in [false, true] {
@@ -1123,8 +1120,11 @@ mod deployer_tests {
                             s.refuse.insert(POS);
                         }
                         let hand = (full > 0).then_some(&coal);
+                        // A creative player's click breaks a block without `attack`.
+                        let breaks = left && mode == GameMode::Creative;
                         if left {
-                            assert!(s.left_click(PLAYER, hand, (POS, Dir::North)), "{case}");
+                            let cancelled = s.left_click(PLAYER, hand, (POS, Dir::North));
+                            assert_eq!(cancelled, !breaks, "{case}");
                         } else {
                             s.click(PLAYER, hand, middle(Dir::North), USES);
                         }
@@ -1132,21 +1132,23 @@ mod deployer_tests {
                         let carried = player.inventory_slots(&*s).unwrap();
                         let given = carried.iter().filter(|(_, c)| *c == board).count();
                         let dropped: u32 = s.dropped.iter().map(|d| d.1).sum();
-                        let want = match (refused, full) {
+                        let stays = refused || breaks;
+                        let want = match (stays, full) {
                             (true, _) => (0, 0),
                             (false, 36) => (0, 1),
                             (false, _) => (1, 0),
                         };
                         assert_eq!((given, dropped), want, "{case}");
                         let kept = with(0, |d| d.clipboards.get(&POS).cloned());
-                        assert_eq!(kept, refused.then(|| board.clone()), "{case}");
+                        assert_eq!(kept, stays.then(|| board.clone()), "{case}");
                     }
                 }
             },
         );
     }
 
-    /// `PlacardBlock.attack`: with no room its item lies at the player, in creative too.
+    /// `PlacardBlock.attack`: with no room its item lies at the player. A creative player's click
+    /// does not run it.
     #[test]
     fn a_placard_s_item_is_never_lost() {
         use crate::platform::{GameMode, prelude::ServicesServerHost as _};
@@ -1171,8 +1173,9 @@ mod deployer_tests {
                     s.dropped.clear();
                     assert!(!s.left_click(PLAYER, Some(&coal), (POS, Dir::North)));
                     let dropped: Vec<u32> = s.dropped.iter().map(|d| d.1).collect();
-                    assert_eq!(dropped, [1], "{mode:?}");
-                    assert!(with(0, |d| d.placards.is_empty()), "{mode:?}");
+                    let taken = mode == GameMode::Survival;
+                    assert_eq!(dropped, vec![1; usize::from(taken)], "{mode:?}");
+                    assert_eq!(with(0, |d| d.placards.is_empty()), taken, "{mode:?}");
                 }
             },
         );

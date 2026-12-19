@@ -9,9 +9,11 @@
 use super::super::entity_data::Entities;
 use super::super::server::ServerLevel;
 use super::{DECOR, KEY, with};
+use crate::glue::items::filters::{filter_from_nbt, filter_to_nbt};
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
 use create_engine::decor::{Bracket, BracketBlock, BracketKind};
+use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 
 const BRACKET: &str = "BracketState";
@@ -106,14 +108,11 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                 }
             }
         }
-        for (p, item) in d.supplies.iter().filter(|(p, _)| inside(p)) {
-            out.entry(*p)
-                .or_default()
-                .insert(SUPPLY.into(), Tag::String(item.as_str().into()));
-        }
-        for (p, f) in d.hatch_filters.iter().filter(|(p, _)| inside(p)) {
-            if let Some(item) = crate::glue::items::filters::filter_to_nbt(host, f) {
-                out.entry(*p).or_default().insert(HATCH.into(), item);
+        for (key, filters) in [(SUPPLY, &d.supplies), (HATCH, &d.hatch_filters)] {
+            for (p, f) in filters.iter().filter(|(p, _)| inside(p)) {
+                if let Some(item) = filter_to_nbt(host, f) {
+                    out.entry(*p).or_default().insert(key.into(), item);
+                }
             }
         }
     });
@@ -126,9 +125,8 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
         _ => None,
     };
     let (placard, clipboard) = (stack(PLACARD), stack(CLIPBOARD));
-    let hatch = tag
-        .get(&HATCH.into())
-        .and_then(|t| crate::glue::items::filters::filter_from_nbt(&*lv.host, t));
+    let filter = |k: &str| filter_from_nbt(&*lv.host, tag.get(&k.into())?);
+    let (supply, hatch) = (filter(SUPPLY), filter(HATCH));
     with(lv.dim, |d| match block {
         Block::Placard => {
             match placard {
@@ -144,9 +142,9 @@ pub(super) fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block,
             };
         }
         Block::CreativeCrate => {
-            match tag.get(&SUPPLY.into()) {
-                Some(Tag::String(item)) => d.supplies.insert(pos, item.to_string_lossy()),
-                _ => d.supplies.remove(&pos),
+            match supply {
+                Some(f) => d.supplies.insert(pos, f),
+                None => d.supplies.remove(&pos),
             };
         }
         Block::ItemHatch => {
@@ -254,7 +252,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, data: &Compound) {
                 _ => continue,
             };
             let Some(p) = pos_of(&c) else { continue };
-            d.supplies.insert(p, item);
+            d.supplies.insert(p, Filter::item(&item));
         }
         for (p, f) in hatches {
             d.hatch_filters.insert(p, f);

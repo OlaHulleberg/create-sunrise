@@ -537,24 +537,6 @@ pub trait Subsystem: Sync {
         Flow::Continue
     }
 
-    /// `Hooks::block_drops`: a broken block's drops, before they are in the world.
-    fn block_drops(
-        &self,
-        _level: &dyn crate::platform::LevelHost,
-        _event: &mut crate::platform::BlockDropsEvent<'_>,
-    ) -> Flow {
-        Flow::Continue
-    }
-
-    /// `Hooks::loot_drops`: what a block a player, a mob or an explosion breaks drops (the only
-    /// word of an explosion's: [`block_drops`](Self::block_drops) doesn't hear it).
-    fn loot_drops(
-        &self,
-        _host: &dyn crate::platform::Host,
-        _event: &mut crate::platform::LootDropsEvent<'_, '_>,
-    ) {
-    }
-
     /// `Hooks::entity_interact`: a player right-clicks an entity. The first `Some` wins.
     fn entity_interact(
         &self,

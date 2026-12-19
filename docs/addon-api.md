@@ -9,7 +9,10 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
-[fan processing types](addon-fan.md), [goggles](addon-goggles.md) and [wrench items](addon-wrench.md).
+[fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
+sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
+requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md) and
+[wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -617,21 +620,25 @@ variant without every such state is off in that world (it acts as an ordinary bl
   stock `create:piston_extension_pole` in the moving structure, so saving and moving work as for Create's own
   poles.
 - **Returning poles:** when a moving piston pole lands on an empty encased pole on the same axis, Create refills it
-  in place (`empty=false`) instead of placing a stock pole or destroying it. Collision checks pass only an aligned
-  piston extension pole into an empty aligned sleeve, so a returning pole does not stop on its own sleeve, while a
-  leading piston head, pushed block or gantry load that enters an empty aligned sleeve is stopped by it. Only
-  leading blocks are checked: other cells of a moving structure or a stray landing can still land in an empty
-  sleeve and destroy it (a sticky piston pulling its load back into an emptied front sleeve, a piston stopped on
-  its way in landing its head in its own emptied front sleeve, a stock pole carried as cargo passing through, or
-  a gantry's aligned pole ending its run in a sleeve). Bits n' Bobs' current `ContraptionColliderMixin` lets any
-  contraption block into an empty aligned sleeve instead.
+  in place (`empty=false`) instead of placing a stock pole.
+- **Nothing else goes through a sleeve:** the piston's own poles pass an empty aligned sleeve, as they pass through
+  its base; its head, the blocks it carries (a stock pole among them) and whatever a gantry or pulley moves stop
+  in front of it. So with a sleeve in front of it a piston goes back only until its head
+  meets the sleeve: it comes to rest there, still `extended` with a pole in the sleeve, and goes out again from
+  there. With the head right at the sleeve it doesn't start to go back, so a fully extended piston whose pole next to the
+  head is cased moves neither way until that sleeve is uncased or a stock pole takes its place. A bearing's arm isn't
+  stopped by blocks in Create either: where it lands on a sleeve, the sleeve breaks and drops. No block is lost, dropped or doubled, and the
+  line breaks as one, as with Create's own poles. Bits n' Bobs' `ContraptionColliderMixin` lets any contraption block
+  into an empty aligned sleeve instead.
 - **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block
   replaced it), refill is skipped and the normal landing rules apply, never refilling over the replacement.
-- **Breaking:** Create's piston, piston head and extension pole break rules (for pistons at rest) recognize
-  registered encased poles as extension poles on the piston's axis, empty sleeves included, so breaking one of them
-  destroys or retracts the rest of the line as it does for Create's own poles. The rules run from Create's
-  `BlockPart::on_destroyed_by_player`, once the break is allowed, so a mod cancelling the break leaves the line
-  standing.
+- **Breaking:** Create's piston, piston head and extension pole break rules recognize registered encased poles as
+  extension poles on the piston's axis, empty sleeves included, so breaking one of them destroys or retracts the rest
+  of the line as it does for Create's own poles. The rules run from Create's `BlockPart::on_destroyed_by_player`, once
+  the break is allowed, so a mod cancelling the break leaves the line standing. A piston removed while it moves, by a
+  player, `/setblock` or anything else, puts its structure back and then breaks its line the same way, always with
+  drops; the blocks it carried stay.
+- **Message:** a filled sleeve placed behind a piston clears its "no poles" message, as an extension pole does.
 - **Checked:** ids must be namespaced and outside `create:` and `minecraft:` (`FamilyError::InvalidId`,
   `ReservedNamespace`); registering a block twice is `Duplicate`; a block that already acts as Create's, is a
   kinetic part, a forwarder, a belt machine, an addon redstone link or spout target, or a girder family, bracket,
@@ -668,6 +675,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `stations()` | `Option<Vec<Station>>` | Each track graph's `EdgePointType.STATION` points (`GlobalStation`) — sorted by `(dimension, pos)` |
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
+| `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -690,15 +698,34 @@ without touching `trains()`'s lightweight summary cost. All exported types are `
 Unknown, addon, versioned or malformed schedule instructions, conditions, columns and entries are kept losslessly
 across items, station auto-schedules, the railway save and the schedule screen: each part keeps its original compound
 verbatim (including any `Version` or extra siblings, or malformed `Id`/`Data`/column tags), and no `Version` is written
-for parts built in code. Their `PartView.available` is `false`. A train pauses before executing or evaluating any
-entry whose instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it
-keeps condition progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
+for parts built in code. Their `PartView.available` is `false`, except a condition whose id an addon registered
+(below); Create's own parts are always available. A train pauses before executing or evaluating any entry whose
+instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it keeps condition
+progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
 shows condition columns on marker entries only when one of their conditions is unknown, and unknown parts can only be
 removed deliberately, never silently dropped, mutated or forged. Create Java instead coerces an unknown instruction to a blank
-destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Slice 1 does not
-yet register executable addon parts or waits, so every addon part is unavailable; dynamic editor controls, metadata
-entries, navigation/waypoint routing and timed effects are also left for later slices. Key durable addon state such as
-departure history by `Train::key`, not the live `Train::id` handle.
+destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Key durable
+addon state such as departure history by `Train::key`, not the live `Train::id` handle.
+
+From the release after `6.0.11-0.2.4`, `schedule::register_condition(id, callback)` makes an addon wait condition
+run. Call it from `Hooks::register`; ids in `create:` or `minecraft:` and malformed ids are refused, and
+re-registering an id replaces its callback. The callback is a plain function pointer, asked on the server only during
+the railway's condition evaluation (`ScheduleRuntime.tickConditions`), once a tick for each column it heads while its
+train waits at a station, and never while the train is paused, travelling, cooling down or on an entry holding an
+unregistered part. It gets a `ConditionContext` (the live `train_id`, the durable `key` as `Train::key`, the `entry`
+index, the `Station` it stands at, the overworld's `day_time`, the `elapsed_ticks` it has waited before this evaluation
+and `station_entity_ticking`) and the condition's saved `Data` compound. `station_entity_ticking` is read as Create's
+`Unloaded` condition reads the station, without loading its chunk: `Some(false)` when the chunk is unloaded or doesn't
+tick entities, and `None` only when the train stands at no station. `Wait::Pending` holds the train and adds one
+saturating tick to its column's timer; `Wait::Complete` moves its column on and resets the timer. A train held by
+`Pending` still gives its schedule back to an empty-handed click on its conductor, as with Create's own conditions. The
+callback must be pure: it is asked while the railway is held, so reads of `create::api::trains` from it answer `None`,
+and it must not change the world. It must not panic either: a panic switches off Create's level tick for the rest of
+the session, and every train stops. A registered condition reads `available: true` and keeps its entry's `dwell`,
+`waited` and predictions; an unregistered one still pauses its train with its data and progress kept. Editor
+controls, labels and status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
+routing and timed effects are left for later slices. See [Addon schedule wait conditions](addon-schedule-conditions.md)
+for an example and the full semantics.
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {
@@ -887,7 +914,13 @@ JSON, press selection and the query/apply table. Registration is `register_recip
 `register_press_recipe_type(r, "mymod:compression_molding")` from `Hooks::register` on both sides, after which
 `recipes`, `matching_recipes`, `recipe_matches` and `apply_recipe` read the same books Create's machines run.
 If any registration for a type opts into the press, the type is accepted; this extends the built-in Java press,
-which only accepts compacting and square crafting recipes over a basin.
+which only accepts compacting and square crafting recipes over a basin. `contents(host, level, pos)` (taking
+`&dyn ServerHost`) snapshots a loaded basin's non-empty input and output slots and tanks, its fluids as `FluidStack`s;
+results waiting in a sideways basin's spout buffers aren't in it. `recipe_json` reads a loaded addon recipe's raw JSON
+under its own type. `register_recipe_predicate` gives an addon recipe type one predicate (a second registration
+replaces the first), asked wherever the type's recipes are found: by Create's press over a basin when it looks, applies
+and restarts, and by `matching_recipes`, `recipe_matches` and `apply_recipe` whether asked for by the recipe's own type
+or `create:compacting`. It is asked last, only about a recipe whose ingredients, heat and outputs fit.
 
 ---
 
@@ -896,7 +929,11 @@ which only accepts compacting and square crafting recipes over a basin.
 For a block or block entity two below a `create:spout` that takes the spout's fluid
 (`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
 `register_block(id, Behaviour::new(fill))` or `register_block_entity(id, ...)` from
-`Hooks::register` on both sides.
+`Hooks::register` on both sides. Block and block entity ids may be in `minecraft:`, not in
+`create:`. `register_basin_behaviour(id, Behaviour::new(fill))` adds an addon behaviour for
+Create's own `create:basin`, under an id outside both `create:` and `minecraft:`. Basin behaviours
+are asked in the order they were registered, so each answers `0` for a fluid or basin that isn't
+its own.
 
 See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
 `simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with
@@ -904,7 +941,62 @@ See [Addon spouting](addon-spouting.md) for the callback contract: the callback 
 
 ---
 
-## 12. What comes next
+## 12. Display link targets and sources (`create::api::display`)
+
+From the release after `6.0.11-0.2.4`. For an addon block that is a display link target
+(`DisplayTarget`, `DisplayTarget.BY_BLOCK`) or source (`DisplaySource`, `DisplaySource.BY_BLOCK`),
+called from `Hooks::register`. Register targets with
+`register_target(block, DisplayTarget::new(stats, accept_text))` and sources with
+`register_source(block, DisplaySource::new(id, label, provide_text))`; a block may have several
+sources, each identified by its id in the link screen and saved data. `accept_text` receives a
+`TargetText` context; `TargetQuery` and `SourceQuery` carry the link position. Call
+`notify_source_changed(host, level, pos)` when a source block's displayed data changes.
+
+See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
+refresh, persistence and what is not exposed (source configuration widgets, flap layouts, target
+line-option text, multiblock bounds and reservation, and block-entity-type registration).
+
+---
+
+## 13. Filter matching (`create::api::filter`)
+
+From the release after `6.0.11-0.2.4`. Use `create::api::filter` to compile and evaluate Create's
+filters (`FilterItemStack`): list filters (`create:filter`), attribute filters (`create:attribute_filter`),
+package filters (`create:package_filter`) and plain item stacks, in addon machines and menus.
+
+`CompiledFilter::compile(host, stack)` compiles the filter once, to keep and reuse; `test` and
+`test_exact(host, candidate, match_components)` test item stacks, and `test_fluid(host, fluid)` tests a
+whole `FluidStack`, components included, so potions are told apart. `item(host)` gives the stack it was
+compiled from, `to_nbt` and `from_nbt` save and restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
+`CompiledFilter::is_filter_item` check Create's filter items. No filter (an empty slot, a `None`) means
+accept everything, as Create's empty filter does. Decide on the server: recipe and creative tab
+attributes are always false on a client.
+
+See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
+and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
+stacks, opening their menus and the settings widgets are not exposed.
+
+---
+
+## 14. Schematic item requirements (`create::api::schematics`)
+
+From the release after `6.0.11-0.2.4`. For an addon block whose price a schematicannon charges
+(`ISpecialBlockItemRequirement`, `ItemRequirement`), register a callback with
+`register_item_requirement(block, callback)` from `Hooks::register` on the server (or both
+sides). The callback receives a `RequirementQuery` (host, block id, resolved block state and
+properties, and the cell's block entity NBT when the schematic carries it) for each cell and
+returns `Some(ItemRequirement)` (`None`, `Invalid`, `Items`, `Damage`) or `None` to keep Create's
+own price for the block. Re-registering a block replaces its callback; malformed ids and blocks in
+`create:` or `minecraft:` are refused.
+
+See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
+pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
+requirement registries, schematic state filters, pattern schematics and connected deployers are
+not.
+
+---
+
+## 15. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -917,7 +1009,7 @@ addon needs, one area at a time.
 
 ---
 
-## 13. Mechanical crafting that keeps a source's data (`copy_from`)
+## 16. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's

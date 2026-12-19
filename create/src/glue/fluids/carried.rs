@@ -6,11 +6,12 @@
 
 use super::machines::stack_of;
 use super::saved::{HOSE, hose_of, hose_to_tag};
+use crate::glue::items::filters;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use crate::platform::{Compound, ItemStack, Tag};
 use create_engine::Block;
-use create_engine::fluids::SmartFilter;
+use create_engine::filter::Filter;
 use create_engine::tank::{Codes, Fluid};
 
 const SPOUT: &str = "SpoutTank";
@@ -74,12 +75,9 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
                 }
             }
             Block::SmartFluidPipe => {
-                if let Some(f) = d.plumbing.filters.remove(&pos) {
-                    let fluid = put_fluid(out, PIPE_FILTER, f.fluid);
-                    out.insert(
-                        PIPE_FILTER.into(),
-                        Tag::List(vec![Tag::String(f.item.as_str().into()), Tag::Int(fluid)]),
-                    );
+                let filter = d.plumbing.filters.remove(&pos);
+                if let Some(f) = filter.and_then(|f| filters::filter_to_nbt(&*lv.host, &f)) {
+                    out.insert(PIPE_FILTER.into(), f);
                 }
             }
             Block::CreativeFluidTank => {
@@ -105,15 +103,30 @@ fn held_of(c: &Compound) -> Option<(create_engine::drain::Held, i32)> {
     super::saved::held_of(c).map(|h| (h, super::saved::processing_ticks(c)))
 }
 
-/// What lay on a drain that could not go back, dropped as a broken one's (Create loses it there).
+/// The smart pipe's filter [`carry_out`] wrote, or as an older version did: its item's name and
+/// the fluid it was then known to hold.
+fn pipe_filter_of(lv: &ServerLevel<'_>, data: &Compound) -> Option<Filter> {
+    match data.get(&PIPE_FILTER.into())? {
+        Tag::List(v) => match v.first()? {
+            Tag::String(item) => filters::filter_named(&*lv.host, &item.to_string_lossy()),
+            _ => None,
+        },
+        saved => filters::filter_from_nbt(&*lv.host, saved),
+    }
+}
+
+/// What lay on a drain that could not go back, and a smart pipe's filter item, dropped as a
+/// broken one's (Create loses them there).
 pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
-    let Some(Tag::Compound(c)) = data.get(&DRAIN_ITEM.into()) else {
-        return Vec::new();
+    let lay = match data.get(&DRAIN_ITEM.into()) {
+        Some(Tag::Compound(c)) => held_of(c),
+        _ => None,
     };
-    held_of(c)
-        .and_then(|(h, _)| stack_of(&*lv.host, &h.item, u32::from(h.count)))
-        .into_iter()
-        .collect()
+    let lay = lay.and_then(|(h, _)| stack_of(&*lv.host, &h.item, u32::from(h.count)));
+    let filter = pipe_filter_of(lv, data)
+        .filter(Filter::is_filter_item)
+        .and_then(|f| filters::filter_stack(&*lv.host, &f));
+    lay.into_iter().chain(filter).collect()
 }
 
 pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: &Compound) {
@@ -142,15 +155,8 @@ pub(super) fn carry_in(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, data: 
             });
         }
         Block::SmartFluidPipe => {
-            let Some(Tag::List(v)) = data.get(&PIPE_FILTER.into()) else {
+            let Some(filter) = pipe_filter_of(lv, data) else {
                 return;
-            };
-            let (Some(Tag::String(item)), Some(Tag::Int(f))) = (v.first(), v.get(1)) else {
-                return;
-            };
-            let filter = SmartFilter {
-                item: item.to_string_lossy(),
-                fluid: Codes::fluid(&super::fluid_keys(data, PIPE_FILTER), *f),
             };
             with_world(|w| {
                 let p = &mut w.dims[dim].plumbing;

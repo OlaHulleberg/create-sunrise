@@ -2,6 +2,7 @@
 //! steam whistles: what each keeps, and the short lists of those with something to do (the only
 //! ones the glue looks at in a tick).
 
+use crate::filter::Filter;
 use crate::fluids::Pointer;
 use crate::hose::Hose;
 use crate::tank::{Fluid, Tank};
@@ -22,7 +23,7 @@ pub struct Plumbing {
     pub valves: HashMap<[i32; 3], Pointer>,
     /// Smart fluid pipes' filters (`FilteringBehaviour.forFluids`); those loaded for pipes not
     /// found yet are kept as they are.
-    pub filters: HashMap<[i32; 3], crate::fluids::SmartFilter>,
+    pub filters: HashMap<[i32; 3], Filter>,
     /// Smart pipes whose filter clients must draw again.
     pub filter_changes: Vec<[i32; 3]>,
     /// Hose pulleys, those moving, searching or still but turning forwards (the only ones that
@@ -91,11 +92,15 @@ impl Plumbing {
         out
     }
 
-    /// A block left `pos`: whatever it kept goes.
-    pub fn removed(&mut self, pos: [i32; 3]) -> bool {
+    /// A block left `pos`: whatever it kept goes, a smart pipe's filter item into `dropped`
+    /// (`FilteringBehaviour.destroy`).
+    pub fn removed(&mut self, pos: [i32; 3], dropped: &mut Vec<([i32; 3], Filter)>) -> bool {
         let mut saved = false;
         self.valves.remove(&pos);
-        if self.filters.remove(&pos).is_some() {
+        if let Some(f) = self.filters.remove(&pos) {
+            if f.is_filter_item() {
+                dropped.push((pos, f));
+            }
             self.filter_changes.push(pos);
             saved = true;
         }
@@ -178,8 +183,20 @@ mod tests {
         assert_eq!(p.tick_valves(|_| Some(false), |_| {}), [(pos, true)]);
         p.valve_speed(pos, -320.0);
         assert_eq!(p.tick_valves(|_| Some(true), |_| {}), [(pos, false)]);
-        assert!(!p.removed(pos));
+        assert!(!p.removed(pos, &mut Vec::new()));
         assert!(p.valves.is_empty());
+    }
+
+    #[test]
+    fn a_broken_smart_pipe_drops_its_filter_item_and_nothing_else() {
+        let mut p = Plumbing::default();
+        let mut dropped = Vec::new();
+        for (x, item) in [(0, crate::filter::FILTER), (1, "minecraft:water_bucket")] {
+            p.filters.insert([x, 0, 0], Filter::item(item));
+            assert!(p.removed([x, 0, 0], &mut dropped));
+        }
+        assert!(p.filters.is_empty());
+        assert_eq!(dropped, [([0, 0, 0], Filter::item(crate::filter::FILTER))]);
     }
 
     #[test]

@@ -67,14 +67,16 @@ impl Behaviour {
     }
 }
 
-/// Why [`register_block`] or [`register_block_entity`] refused a target id.
+/// Why a spouting registration was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterSpoutingError {
     /// The id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its
     /// path), as `mymod:mould`.
     InvalidId { target: String },
-    /// The id is in Create's namespace (`create:`).
+    /// The id is in Create's namespace (`create:`), which every spouting registration refuses,
+    /// or, for [`register_basin_behaviour`] only, in the game's (`minecraft:`).
+    /// [`register_block`] and [`register_block_entity`] accept `minecraft:` ids.
     ReservedNamespace { target: String },
     /// The block acts as one of Create's (`create::api::blocks::acts_as`): an aliased depot or
     /// belt would have two paths driving one spout.
@@ -88,6 +90,11 @@ impl std::fmt::Display for RegisterSpoutingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidId { target } => write!(formatter, "`{target}` is not a namespaced id"),
+            // Only `register_basin_behaviour` refuses `minecraft:` ids.
+            Self::ReservedNamespace { target } if target.starts_with("minecraft:") => write!(
+                formatter,
+                "`{target}` is in a namespace another mod can't register basin behaviours in"
+            ),
             Self::ReservedNamespace { target } => write!(
                 formatter,
                 "`{target}` is in a namespace another mod can't register spouting targets in"
@@ -113,6 +120,38 @@ pub fn register_block(id: &str, behaviour: Behaviour) -> Result<(), RegisterSpou
 /// registration), replacing an earlier registration for it.
 pub fn register_block_entity(id: &str, behaviour: Behaviour) -> Result<(), RegisterSpoutingError> {
     register(id, true, behaviour)
+}
+
+/// Registers an addon spouting behaviour for Create's own `create:basin`
+/// (`BlockSpoutingBehaviour` targeting `AllBlocks.BASIN`, such as casting into a basin).
+///
+/// `id` names the registration, not a block: a namespaced addon identifier (for example
+/// `"mymod:basin_casting"`), so several addons can share `create:basin`. Unlike
+/// [`register_block`] and [`register_block_entity`], it refuses `minecraft:` ids as well as
+/// `create:` ones ([`RegisterSpoutingError::ReservedNamespace`]).
+///
+/// When an idle spout holds fluid two blocks above a `create:basin`, the basin behaviours are
+/// asked with `simulate = true` in the order they were registered until one answers above `0`;
+/// 15 ticks later only that registration is asked to commit. Nothing orders addons that don't
+/// depend on each other, so a callback must answer `0` for any fluid or basin that isn't its
+/// own. Registering the same `id` again replaces its behaviour where it stands in that order and
+/// invalidates any cycle the earlier registration started.
+pub fn register_basin_behaviour(
+    id: &str,
+    behaviour: Behaviour,
+) -> Result<(), RegisterSpoutingError> {
+    if !super::is_id(id) {
+        return Err(RegisterSpoutingError::InvalidId {
+            target: id.to_owned(),
+        });
+    }
+    if matches!(id.split_once(':'), Some(("create" | "minecraft", _))) {
+        return Err(RegisterSpoutingError::ReservedNamespace {
+            target: id.to_owned(),
+        });
+    }
+    crate::glue::fluids::spouting::register_basin(id, behaviour);
+    Ok(())
 }
 
 fn register(id: &str, entity: bool, behaviour: Behaviour) -> Result<(), RegisterSpoutingError> {
@@ -164,7 +203,25 @@ mod tests {
                 Err(RegisterSpoutingError::InvalidId { target: bad.into() }),
                 "{bad}"
             );
+            assert_eq!(
+                register_basin_behaviour(bad, Behaviour::new(fill)),
+                Err(RegisterSpoutingError::InvalidId { target: bad.into() }),
+                "{bad}"
+            );
         }
+        for reserved in ["create:casting", "minecraft:casting"] {
+            assert_eq!(
+                register_basin_behaviour(reserved, Behaviour::new(fill)),
+                Err(RegisterSpoutingError::ReservedNamespace {
+                    target: reserved.into()
+                }),
+                "{reserved}"
+            );
+        }
+        assert_eq!(
+            register_basin_behaviour("mymod:basin_casting", Behaviour::new(fill)),
+            Ok(())
+        );
         assert_eq!(
             register_block("create:spout", Behaviour::new(fill)),
             Err(RegisterSpoutingError::ReservedNamespace {
@@ -193,6 +250,13 @@ mod tests {
                     target: "create:spout".into(),
                 },
                 "`create:spout` is in a namespace another mod can't register spouting targets in",
+            ),
+            (
+                RegisterSpoutingError::ReservedNamespace {
+                    target: "minecraft:casting".into(),
+                },
+                "`minecraft:casting` is in a namespace another mod can't register basin behaviours \
+                 in",
             ),
             (
                 RegisterSpoutingError::ActsAsCreate {

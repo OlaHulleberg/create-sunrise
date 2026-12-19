@@ -852,7 +852,7 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         if let Some(id) = level_id(dim)
             && let Some(mut at) = ServerLevel::new(&mut *lv.host, &id)
         {
-            probes.extend(probe_schedules(&mut at));
+            probes.extend(probe_schedules(&mut at, day_time));
         }
     }
     with_world(|w| {
@@ -877,7 +877,10 @@ pub(super) fn tick_trains(lv: &mut ServerLevel<'_>) {
         if w.ensure_railway() || !w.railway.trains.is_empty() {
             railway_data::mark_unsaved();
         }
-        w.railway.tick(&mut events);
+        w.railway.tick_with_conditions(
+            &mut events,
+            crate::api::trains::schedule::condition_registered,
+        );
         // A station's comparators read `trainPresent`.
         for p in w.railway.present_changes() {
             check_analog(w, p);
@@ -1051,66 +1054,114 @@ fn award_crash(host: &mut dyn ServerHost, c: &Crash) {
     }
 }
 
+/// Whether a station's position ticks entities (`isPositionEntityTicking`), asked of the
+/// station's own level (`Train.getCurrentStation` is in its dimension); a level that can't tell
+/// (not the level in place) answers whether its dimension ticks and the chunk is loaded. No
+/// chunk is loaded to answer, and a level that isn't there doesn't tick.
+fn station_ticking(lv: &ServerLevel<'_>, s: Place) -> bool {
+    let level = level_id(s.dim).and_then(|id| lv.host.level(&id));
+    level.is_some_and(|l| {
+        l.entity_ticking(&*lv.host, s.pos)
+            .unwrap_or_else(|| crate::glue::world::ticking(s.dim) && l.is_loaded(&*lv.host, s.pos))
+    })
+}
+
 /// What the schedules' conditions about to be looked at read of the world (`Probes`): the
 /// items or fluid the train carries matching a threshold's item, whether a link network is
-/// powered (`hasAnyLoadedPower`), whether the station's chunk is unloaded; and the stations a
-/// package instruction may go to (none: no postbox is linked to a station here).
-fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedule::Probes)> {
+/// powered (`hasAnyLoadedPower`), whether the station's chunk is unloaded, what a registered
+/// addon condition answers (`tickCompletion`, asked with the overworld's `day_time`); and the
+/// stations a package instruction may go to (none: no postbox is linked to a station here).
+fn probe_schedules(
+    lv: &mut ServerLevel<'_>,
+    day_time: i64,
+) -> Vec<(u32, create_engine::schedule::Probes)> {
+    use crate::api::trains::schedule::condition_registered;
     use create_engine::schedule::{Condition, Probes};
     let dim = lv.dim;
-    // Each train's wanted measures: its id, carriages, station, the conditions and whether it
-    // carries packages wanted.
-    type Wanted = (
-        u32,
-        usize,
-        Option<Place>,
-        Vec<((usize, usize), Condition)>,
-        Option<create_engine::schedule::Instruction>,
-    );
+    // What each train wants measured: its conditions (with the ticks an addon condition has
+    // waited before this look) and whether it carries packages wanted.
+    struct Wanted {
+        id: u32,
+        key: crate::api::trains::TrainKey,
+        cars: usize,
+        entry: usize,
+        station: Option<Place>,
+        station_name: String,
+        conditions: Vec<((usize, usize), Condition, u32)>,
+        packages: Option<create_engine::schedule::Instruction>,
+    }
     let wanted: Vec<Wanted> = with_world(|w| {
-        w.railway
-            .homed_in(dim)
+        let r = &w.railway;
+        r.homed_in(dim)
             .filter_map(|t| {
                 let s = t.schedule.as_ref()?;
-                let at = t.runtime.probes_wanted(s);
-                let packages = t.runtime.packages_wanted(s);
+                let at = t.runtime.probes_wanted_with(s, condition_registered);
+                let packages = t.runtime.packages_wanted_with(s, condition_registered);
                 if at.is_empty() && !packages {
                     return None;
                 }
                 let entry = s.entries.get(t.runtime.current)?;
+                let fresh = t.runtime.progress.len() != entry.conditions.len();
                 let conditions = at
                     .into_iter()
-                    .filter_map(|(g, r)| Some(((g, r), entry.conditions.get(g)?.get(r)?.clone())))
+                    .filter_map(|(g, row)| {
+                        // `probes_wanted` reads a fresh entry's groups from zero, as its tick does.
+                        let time = if fresh { 0 } else { t.runtime.progress[g].1 };
+                        let c = entry.conditions.get(g)?.get(row)?.clone();
+                        Some(((g, row), c, time.max(0) as u32))
+                    })
                     .collect();
-                let packages = packages.then(|| entry.instruction.clone());
-                Some((t.id, t.cars.len(), t.train.at_station, conditions, packages))
+                Some(Wanted {
+                    id: t.id,
+                    key: crate::api::trains::TrainKey::from_bytes(t.key.to_be_bytes()),
+                    cars: t.cars.len(),
+                    entry: t.runtime.current,
+                    station: t.train.at_station,
+                    station_name: t
+                        .train
+                        .at_station
+                        .and_then(|p| r.stations.get(&p).cloned())
+                        .unwrap_or_default(),
+                    conditions,
+                    packages: packages.then(|| entry.instruction.clone()),
+                })
             })
             .collect()
     })
     .unwrap_or_default();
     let mut out = Vec::new();
-    for (id, cars, station, conditions, packages) in wanted {
+    for want in wanted {
+        let Wanted {
+            id,
+            cars,
+            station,
+            ref conditions,
+            ..
+        } = want;
         let mut p = Probes::default();
-        let needs_items = packages.is_some()
+        let needs_items = want.packages.is_some()
             || conditions
                 .iter()
-                .any(|(_, c)| matches!(c, Condition::ItemThreshold { .. }));
+                .any(|(_, c, _)| matches!(c, Condition::ItemThreshold { .. }));
         let stacks = if needs_items {
             super::cargo::stacks(dim, id, cars)
         } else {
             Vec::new()
         };
-        for (at, c) in conditions {
-            let v = match &c {
+        for &(at, ref c, elapsed) in conditions {
+            let v = match c {
                 Condition::ItemThreshold {
                     stacks: full, item, ..
                 } => {
                     let filter = (!item.is_empty())
                         .then(|| crate::glue::items::filter_screen::stack_of(&*lv.host, item))
-                        .flatten();
+                        .flatten()
+                        .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
                     stacks
                         .iter()
-                        .filter(|s| filter.as_ref().is_none_or(|f| matches_item(lv, f, s)))
+                        .filter(|s| {
+                            crate::glue::items::filters::passes(&*lv.host, filter.as_ref(), s)
+                        })
                         .map(|s| {
                             if *full {
                                 let max = lv.host.max_stack_size(s.item()).unwrap_or(64);
@@ -1128,7 +1179,13 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                         .map(|s| crate::glue::items::filters::filter_of(&*lv.host, &s));
                     super::cargo::fluids(dim, id, cars)
                         .into_iter()
-                        .filter(|(f, _)| filter.as_ref().is_none_or(|k| k.test_fluid(*f)))
+                        .filter(|(f, _)| {
+                            crate::glue::items::filters::passes_fluid(
+                                &*lv.host,
+                                filter.as_ref(),
+                                *f,
+                            )
+                        })
                         .fold(0i32, |n, (_, amount)| n.wrapping_add(amount as i32))
                 }
                 Condition::RedstoneLink { freq, .. } => {
@@ -1142,22 +1199,46 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
                     let key = (name(&freq[0]), name(&freq[1]));
                     with_world(|w| w.dims[dim].links.any_power(&key)).map_or(0, i32::from)
                 }
-                // The station's own level (`Train.getCurrentStation` is in its dimension).
-                Condition::Unloaded => station.map_or(0, |s| {
-                    let level = level_id(s.dim).and_then(|id| lv.host.level(&id));
-                    // Only the level in place tells whether it ticks a position.
-                    let ticking = level.is_some_and(|l| {
-                        l.entity_ticking(&*lv.host, s.pos).unwrap_or_else(|| {
-                            crate::glue::world::ticking(s.dim) && l.is_loaded(&*lv.host, s.pos)
-                        })
-                    });
-                    i32::from(!ticking)
-                }),
+                Condition::Unloaded => station.map_or(0, |s| i32::from(!station_ticking(lv, s))),
+                Condition::Addon(part) => {
+                    let Some(callback) = crate::api::trains::schedule::condition_fn(&part.id)
+                    else {
+                        // Not registered: the tick pauses the train before it waits.
+                        continue;
+                    };
+                    // As `Unloaded` reads it: an answer whenever the train is at a station.
+                    let ticking = station.map(|s| station_ticking(lv, s));
+                    let station_view =
+                        station.and_then(|s| crate::api::trains::station(s, &want.station_name));
+                    let data = super::saved::compound_from_bytes(&part.data);
+                    let ctx = crate::api::trains::schedule::ConditionContext {
+                        train_id: id,
+                        key: want.key,
+                        entry: want.entry,
+                        station: station_view.as_ref(),
+                        day_time,
+                        elapsed_ticks: elapsed,
+                        station_entity_ticking: ticking,
+                    };
+                    // Asked while the railway is held: a read of `create::api::trains` from the
+                    // callback answers `None`, never this tick's half-measured state.
+                    let Some(wait) = with_world(|_| callback(&ctx, &data)) else {
+                        continue;
+                    };
+                    match wait {
+                        crate::api::trains::schedule::Wait::Pending => {
+                            create_engine::schedule::WAIT_PENDING
+                        }
+                        crate::api::trains::schedule::Wait::Complete => {
+                            create_engine::schedule::WAIT_COMPLETE
+                        }
+                    }
+                }
                 _ => 0,
             };
             p.measures.push((at, v));
         }
-        if let Some(instruction) = packages {
+        if let Some(instruction) = &want.packages {
             // The stations whose postboxes (`GlobalPackagePort`) take the packages aboard, or
             // hold packages to fetch; whether packages are aboard decides what a delivery with
             // none does.
@@ -1176,18 +1257,6 @@ fn probe_schedules(lv: &mut ServerLevel<'_>) -> Vec<(u32, create_engine::schedul
         out.push((id, p));
     }
     out
-}
-
-/// `FilterItemStack.test` for a threshold's item: a filter tests as filters do, any other
-/// item matches itself.
-fn matches_item(
-    lv: &ServerLevel<'_>,
-    filter: &crate::platform::ItemStack,
-    s: &crate::platform::ItemStack,
-) -> bool {
-    let h: &dyn crate::platform::Host = &*lv.host;
-    let f = crate::glue::items::filters::filter_of(h, filter);
-    crate::glue::items::filters::passes(h, Some(&f), s)
 }
 
 /// A track observer's `powered`, None for any other block.
@@ -1501,7 +1570,7 @@ mod tests {
                             .collect();
                         actors::storage_from_nbt(&lv, cargo::key(3, car), Some(&Tag::List(tanks)));
                     }
-                    let probes = probe_schedules(&mut lv);
+                    let probes = probe_schedules(&mut lv, 0);
                     assert_eq!(
                         probes[0].1.measures,
                         [((0, 0), 4750), ((1, 0), 4500), ((2, 0), 250)],
@@ -1786,7 +1855,7 @@ mod tests {
                     });
                     let mut unloaded = |parked| {
                         s.parked = parked;
-                        probe_schedules(&mut s.level())[0].1.measures[0].1
+                        probe_schedules(&mut s.level(), 0)[0].1.measures[0].1
                     };
                     crate::glue::world::begin_tick();
                     crate::glue::world::note_ticked(0);
@@ -1795,6 +1864,412 @@ mod tests {
                     crate::glue::world::begin_tick();
                     crate::glue::world::begin_tick();
                     assert_eq!(unloaded(true), 1, "no tick for two");
+                });
+            },
+        );
+    }
+
+    /// What a registered schedule condition of these tests was asked, and how it answers: a
+    /// `Data` compound's `Answer` of 1 completes, else it answers [`ANSWER`].
+    mod watched {
+        use crate::api::trains::schedule::{ConditionContext, Wait};
+        use crate::api::trains::{Station, TrainKey};
+        use crate::platform::{Compound, Tag};
+        use std::cell::{Cell, RefCell};
+
+        #[derive(Clone, Debug, PartialEq)]
+        pub(super) struct Seen {
+            pub train_id: u32,
+            pub key: TrainKey,
+            pub entry: usize,
+            pub station: Option<Station>,
+            pub day_time: i64,
+            pub elapsed: u32,
+            pub ticking: Option<bool>,
+            pub data: Compound,
+            /// `create::api::trains` answered the callback.
+            pub read_railway: bool,
+        }
+
+        thread_local! {
+            pub(super) static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+            pub(super) static ANSWER: Cell<Wait> = const { Cell::new(Wait::Pending) };
+        }
+
+        pub(super) fn watch(ctx: &ConditionContext<'_>, data: &Compound) -> Wait {
+            let read_railway = crate::api::trains::trains().is_some()
+                || crate::api::trains::stations().is_some()
+                || crate::api::trains::schedule::entries(ctx.train_id).is_some();
+            SEEN.with_borrow_mut(|s| {
+                s.push(Seen {
+                    train_id: ctx.train_id,
+                    key: ctx.key,
+                    entry: ctx.entry,
+                    station: ctx.station.cloned(),
+                    day_time: ctx.day_time,
+                    elapsed: ctx.elapsed_ticks,
+                    ticking: ctx.station_entity_ticking,
+                    data: data.clone(),
+                    read_railway,
+                });
+            });
+            match data.get(&"Answer".into()) {
+                Some(Tag::Int(1)) => Wait::Complete,
+                _ => ANSWER.get(),
+            }
+        }
+
+        pub(super) fn data(answer: i32) -> Vec<u8> {
+            let data = Compound::from([
+                ("Answer".into(), Tag::Int(answer)),
+                ("Label".into(), Tag::String("platform 2".into())),
+            ]);
+            crate::glue::trains::saved::compound_to_bytes(&data)
+        }
+
+        pub(super) fn seen() -> Vec<Seen> {
+            SEEN.with_borrow(Vec::clone)
+        }
+    }
+
+    /// `ScheduleWaitCondition.tickCompletion` of a registered addon condition: it is asked with
+    /// the train, its durable key, the entry, the station it stands at, the day time, the ticks
+    /// it has waited and whether the station ticks, and its own `Data`; its answers are the
+    /// measures the tick reads. An unregistered condition is asked nothing.
+    #[test]
+    fn a_registered_schedule_condition_is_asked_with_its_train_station_and_data() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::api::trains::schedule::register_condition;
+        use crate::glue::world::{with_test_world, with_world};
+        use crate::platform::Tag;
+        use create_engine::network::Place;
+        use create_engine::schedule::{
+            Condition, Entry, Instruction, Part, Schedule, State, WAIT_COMPLETE, WAIT_PENDING,
+        };
+        isolated_assembly(
+            "glue::trains::railway::tests::a_registered_schedule_condition_is_asked_with_its_train_station_and_data",
+            || {
+                register_condition("probe_test:watch", watched::watch).unwrap();
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    let id = straight(0.0);
+                    let pos = [0, 64, 1];
+                    let station = Place { dim: 0, pos };
+                    let watch = |answer| {
+                        Condition::Addon(Part::new("probe_test:watch", watched::data(answer)))
+                    };
+                    let key = with_world(|w| {
+                        w.railway.stations.insert(station, "Alpha".into());
+                        let t = &mut w.railway.trains[0];
+                        t.train.at_station = Some(station);
+                        t.schedule = Some(Schedule {
+                            entries: vec![
+                                Entry {
+                                    instruction: Instruction::Rename("Express".into()),
+                                    conditions: Vec::new(),
+                                },
+                                Entry::station(
+                                    "Alpha",
+                                    vec![vec![watch(0)], vec![watch(1)], vec![watch(0)]],
+                                ),
+                            ],
+                            cyclic: true,
+                            saved_progress: 0,
+                        });
+                        t.runtime.current = 1;
+                        t.runtime.state = State::PostTransit;
+                        t.runtime.progress = vec![(0, 12), (0, 0), (0, 3)];
+                        t.key
+                    })
+                    .unwrap();
+                    // Outside the callback the railway reads, so a read inside one that answers
+                    // `None` shows the railway held.
+                    crate::glue::trains::mark_railway_loaded();
+                    assert!(crate::api::trains::trains().is_some());
+                    assert!(crate::api::trains::stations().is_some());
+                    assert!(crate::api::trains::schedule::entries(id).is_some());
+                    let probes = probe_schedules(&mut s.level(), 13_000);
+                    assert_eq!(probes.len(), 1);
+                    assert_eq!(probes[0].0, id);
+                    assert_eq!(
+                        probes[0].1.measures,
+                        [
+                            ((0, 0), WAIT_PENDING),
+                            ((1, 0), WAIT_COMPLETE),
+                            ((2, 0), WAIT_PENDING)
+                        ]
+                    );
+                    let seen = watched::seen();
+                    assert_eq!(seen.len(), 3);
+                    let first = &seen[0];
+                    assert_eq!(first.train_id, id);
+                    assert_eq!(first.key.as_u128(), key);
+                    assert_eq!(first.entry, 1);
+                    let alpha = crate::api::trains::station(station, "Alpha");
+                    assert_eq!(first.station, alpha);
+                    assert_eq!(
+                        first
+                            .station
+                            .as_ref()
+                            .map(|s| (s.dimension.as_str(), s.pos)),
+                        Some(("minecraft:overworld", pos))
+                    );
+                    assert_eq!(first.day_time, 13_000);
+                    assert_eq!(first.ticking, Some(true));
+                    assert_eq!(
+                        first.data.get(&"Label".into()),
+                        Some(&Tag::String("platform 2".into()))
+                    );
+                    assert_eq!(first.data.get(&"Answer".into()), Some(&Tag::Int(0)));
+                    assert!(!first.read_railway, "the railway is held while it is asked");
+                    // Each group's own timer, before this look.
+                    assert_eq!(
+                        seen.iter().map(|s| s.elapsed).collect::<Vec<_>>(),
+                        [12, 0, 3]
+                    );
+
+                    // A station chunk that does not tick entities, one unloaded (and left so),
+                    // and one whose level is not in place and has not ticked: each `false`.
+                    let ticking = |s: &mut TestServer| {
+                        watched::SEEN.with_borrow_mut(Vec::clear);
+                        probe_schedules(&mut s.level(), 0);
+                        watched::seen()[0].ticking
+                    };
+                    s.not_ticking.insert([0, 0]);
+                    assert_eq!(ticking(&mut s), Some(false));
+                    s.not_ticking.clear();
+                    s.unloaded.insert([0, 0]);
+                    assert_eq!(ticking(&mut s), Some(false), "unloaded");
+                    assert!(s.unloaded.contains(&[0, 0]), "left unloaded");
+                    s.unloaded.clear();
+                    s.parked = true;
+                    assert_eq!(ticking(&mut s), Some(false), "not in place, not ticked");
+                    s.parked = false;
+
+                    // Away from a station: no station view, no ticking answer.
+                    with_world(|w| w.railway.trains[0].train.at_station = None);
+                    watched::SEEN.with_borrow_mut(Vec::clear);
+                    probe_schedules(&mut s.level(), 0);
+                    let seen = watched::seen();
+                    assert_eq!((seen[0].station.clone(), seen[0].ticking), (None, None));
+
+                    // An unregistered condition in any group: nothing is asked or measured.
+                    with_world(|w| {
+                        let sc = w.railway.trains[0].schedule.as_mut().unwrap();
+                        sc.entries[1].conditions[2] = vec![Condition::Addon(Part::new(
+                            "probe_test:missing",
+                            watched::data(1),
+                        ))];
+                    });
+                    watched::SEEN.with_borrow_mut(Vec::clear);
+                    assert!(probe_schedules(&mut s.level(), 0).is_empty());
+                    assert!(watched::seen().is_empty());
+                });
+            },
+        );
+    }
+
+    /// A train waits on a registered addon condition through the railway's tick: pending, it
+    /// holds the train and the timer counts the ticks it waited; paused by its driver, the
+    /// condition isn't asked and its progress is kept; completed, the train goes on to its next
+    /// entry and the condition isn't asked again. An unregistered condition pauses the train,
+    /// its progress kept.
+    #[test]
+    fn a_train_waits_on_a_registered_schedule_condition_through_the_railway_tick() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::api::trains::schedule::{Wait, register_condition};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::schedule::{Condition, Entry, Instruction, Part, Schedule, State};
+        isolated_assembly(
+            "glue::trains::railway::tests::a_train_waits_on_a_registered_schedule_condition_through_the_railway_tick",
+            || {
+                register_condition("tick_test:watch", watched::watch).unwrap();
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.day_time = 6000;
+                with_test_world(world, || {
+                    straight(0.0);
+                    let wait_on = |id: &str, progress| {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            // No carriage blocks to collide with: the fake spawns one entity.
+                            t.cars.clear();
+                            t.schedule = Some(Schedule {
+                                entries: vec![
+                                    Entry::station(
+                                        "Alpha",
+                                        vec![vec![Condition::Addon(Part::new(
+                                            id,
+                                            watched::data(0),
+                                        ))]],
+                                    ),
+                                    Entry {
+                                        instruction: Instruction::Rename("Done".into()),
+                                        conditions: Vec::new(),
+                                    },
+                                ],
+                                cyclic: false,
+                                saved_progress: 0,
+                            });
+                            t.runtime.current = 0;
+                            t.runtime.state = State::PostTransit;
+                            t.runtime.paused = false;
+                            t.runtime.progress = vec![progress];
+                        });
+                    };
+                    let runtime = || {
+                        with_world(|w| {
+                            let r = &w.railway.trains[0].runtime;
+                            (r.current, r.paused, r.progress.clone())
+                        })
+                        .unwrap()
+                    };
+                    let asked = || watched::seen().len();
+                    let tick = |s: &mut TestServer| s.server_tick(true, &["minecraft:overworld"]);
+                    wait_on("tick_test:watch", (0, 0));
+
+                    watched::ANSWER.set(Wait::Pending);
+                    for _ in 0..3 {
+                        tick(&mut s);
+                    }
+                    assert_eq!(runtime(), (0, false, vec![(0, 3)]));
+                    let seen = watched::seen();
+                    assert_eq!(
+                        seen.iter().map(|s| s.elapsed).collect::<Vec<_>>(),
+                        [0, 1, 2]
+                    );
+                    assert!(seen.iter().all(|s| s.day_time == 6000 && s.entry == 0));
+
+                    // Paused by its driver: not asked while paused, its progress kept.
+                    with_world(|w| w.railway.trains[0].runtime.paused = true);
+                    tick(&mut s);
+                    tick(&mut s);
+                    assert_eq!((asked(), runtime()), (3, (0, true, vec![(0, 3)])));
+
+                    // Run on (the driver's `run_on`): asked with the ticks it had waited.
+                    with_world(|w| w.railway.trains[0].runtime.paused = false);
+                    watched::ANSWER.set(Wait::Complete);
+                    tick(&mut s);
+                    assert_eq!(watched::seen()[3].elapsed, 3);
+                    assert_eq!(runtime(), (0, false, vec![(1, 0)]));
+                    // Its group done, the train goes on; the condition isn't asked again.
+                    for _ in 0..3 {
+                        tick(&mut s);
+                    }
+                    assert_eq!(asked(), 4);
+                    let (current, state, completed) = with_world(|w| {
+                        let r = &w.railway.trains[0].runtime;
+                        (r.current, r.state, r.completed)
+                    })
+                    .unwrap();
+                    // Past the title entry, the schedule's end (`checkEndOfScheduleReached`).
+                    assert!(completed, "{current} {state:?}");
+
+                    // In transit: not asked.
+                    wait_on("tick_test:watch", (0, 9));
+                    with_world(|w| w.railway.trains[0].runtime.state = State::InTransit);
+                    tick(&mut s);
+                    assert_eq!(asked(), 4);
+
+                    // Unregistered: paused before waiting, progress kept, nothing asked.
+                    wait_on("tick_test:missing", (0, 40));
+                    tick(&mut s);
+                    assert_eq!(runtime(), (0, true, vec![(0, 40)]));
+                    assert_eq!(asked(), 4);
+                });
+            },
+        );
+    }
+
+    /// A registered condition's `station_entity_ticking` reads the station as `Unloaded` does:
+    /// an answer for any station, its level in place or not, in the train's dimension or
+    /// another, and no chunk is loaded for it.
+    #[test]
+    fn a_registered_condition_reads_its_station_ticking_as_unloaded_does() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use super::probe_schedules;
+        use crate::api::trains::schedule::register_condition;
+        use crate::glue::world::{
+            begin_tick, level_index, note_ticked, with_test_world, with_world,
+        };
+        use create_engine::network::Place;
+        use create_engine::schedule::{Condition, Entry, Part, Schedule, State};
+        isolated_assembly(
+            "glue::trains::railway::tests::a_registered_condition_reads_its_station_ticking_as_unloaded_does",
+            || {
+                register_condition("ticking_test:watch", watched::watch).unwrap();
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                s.nether = true;
+                with_test_world(world, || {
+                    straight(0.0);
+                    let pos = [0, 64, 1];
+                    let nether = level_index("minecraft:the_nether").unwrap();
+                    let end = level_index("minecraft:the_end").unwrap();
+                    let at = |dim| {
+                        with_world(|w| {
+                            let watch = Part::new("ticking_test:watch", watched::data(0));
+                            let t = &mut w.railway.trains[0];
+                            t.train.at_station = Some(Place { dim, pos });
+                            t.schedule = Some(Schedule {
+                                entries: vec![Entry::station(
+                                    "A",
+                                    vec![vec![Condition::Addon(watch)], vec![Condition::Unloaded]],
+                                )],
+                                cyclic: true,
+                                saved_progress: 0,
+                            });
+                            t.runtime.state = State::PostTransit;
+                            t.runtime.progress = vec![(0, 0), (0, 0)];
+                        });
+                    };
+                    // The callback's answer and `Unloaded`'s, each from the same look.
+                    let agrees = |s: &mut TestServer, ticking: bool, why: &str| {
+                        watched::SEEN.with_borrow_mut(Vec::clear);
+                        let probes = probe_schedules(&mut s.level(), 0);
+                        let unloaded = probes[0].1.measures.iter().find(|(k, _)| *k == (1, 0));
+                        assert_eq!(
+                            (watched::seen()[0].ticking, unloaded.map(|(_, v)| *v)),
+                            (Some(ticking), Some(i32::from(!ticking))),
+                            "{why}"
+                        );
+                    };
+                    at(0);
+                    begin_tick();
+                    note_ticked(0);
+                    agrees(&mut s, true, "in place");
+                    s.parked = true;
+                    agrees(&mut s, true, "parked after its tick");
+                    begin_tick();
+                    begin_tick();
+                    agrees(&mut s, false, "parked, no tick for two");
+                    s.parked = false;
+                    s.not_ticking.insert([0, 0]);
+                    agrees(&mut s, false, "not ticking entities");
+                    s.not_ticking.clear();
+                    s.unloaded.insert([0, 0]);
+                    agrees(&mut s, false, "unloaded");
+                    assert!(s.unloaded.contains(&[0, 0]), "left unloaded");
+                    s.unloaded.clear();
+
+                    // Another dimension's station: its own level answers when in place, else
+                    // whether that level ticks with the chunk loaded.
+                    at(nether);
+                    agrees(&mut s, false, "the Nether, not in place or ticked");
+                    note_ticked(nether);
+                    agrees(&mut s, true, "the Nether, not in place but ticked");
+                    s.parked = true;
+                    agrees(&mut s, true, "the Nether in place");
+                    s.not_ticking.insert([0, 0]);
+                    agrees(&mut s, false, "the Nether in place, not ticking entities");
+                    s.not_ticking.clear();
+                    s.parked = false;
+
+                    // A level the server doesn't have doesn't tick.
+                    at(end);
+                    agrees(&mut s, false, "no such level");
                 });
             },
         );

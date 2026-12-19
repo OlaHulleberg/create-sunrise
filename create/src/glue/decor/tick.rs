@@ -174,45 +174,48 @@ fn only_water(lv: &ServerLevel<'_>, old: u32, new: u32) -> bool {
 #[derive(Default)]
 pub(super) struct Held {
     bracket: Option<Bracket>,
-    /// A placard's item or a clipboard.
+    /// A placard's item.
     stack: Option<ItemStack>,
+    /// A clipboard, which its block's drops have (`glue::drops`).
+    pub(super) clipboard: Option<ItemStack>,
+    /// A hatch's or a creative crate's.
     filter: Option<Filter>,
 }
 
 /// Takes what the block entity of the `was` at `pos` holds.
 pub(super) fn take(dim: usize, pos: [i32; 3], was: Block) -> Held {
     let mut held = Held::default();
-    let supply = with(dim, |d| {
-        match was {
-            Block::Placard => {
-                held.stack = d.placards.remove(&pos);
-                d.timers.retain(|t| t.0 != pos);
-            }
-            Block::Clipboard => held.stack = d.clipboards.remove(&pos),
-            Block::CreativeCrate => return d.supplies.remove(&pos).is_some(),
-            Block::ItemHatch => held.filter = d.hatch_filters.remove(&pos),
-            b if bracketed(b) => {
-                held.bracket = d.brackets.remove(&pos);
-                if held.bracket.is_some() {
-                    d.shown.push(pos);
-                }
-            }
-            _ => {}
+    with(dim, |d| match was {
+        Block::Placard => {
+            held.stack = d.placards.remove(&pos);
+            d.timers.retain(|t| t.0 != pos);
         }
-        false
+        Block::Clipboard => held.clipboard = d.clipboards.remove(&pos),
+        Block::CreativeCrate => held.filter = d.supplies.remove(&pos),
+        Block::ItemHatch => held.filter = d.hatch_filters.remove(&pos),
+        b if bracketed(b) => {
+            held.bracket = d.brackets.remove(&pos);
+            if held.bracket.is_some() {
+                d.shown.push(pos);
+            }
+        }
+        _ => {}
     });
     if held.bracket.is_some() {
         girders::around(dim, pos);
     }
-    if supply || held.bracket.is_some() || held.stack.is_some() || held.filter.is_some() {
+    if held.bracket.is_some()
+        || held.stack.is_some()
+        || held.clipboard.is_some()
+        || held.filter.is_some()
+    {
         persist::mark_pos_unsaved(dim, pos);
     }
     held
 }
 
 /// `PlacardBlock.onRemove`, `BracketedBlockEntityBehaviour.removeBracket` and
-/// `FilteringBehaviour.destroy` (a filter item drops); a clipboard, with no loot, drops with its
-/// pages.
+/// `FilteringBehaviour.destroy` (a filter item drops).
 pub(super) fn drop_held(lv: &mut ServerLevel<'_>, pos: [i32; 3], held: Held) {
     if let Some(b) = held.bracket {
         brackets::removed_effect(lv, pos, b);

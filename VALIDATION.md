@@ -57,6 +57,714 @@ The table's other columns were ridden on the release branch's commit, which has 
 Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
 a walk to the rear on its own, more than one player.
 
+## Creative crates, contraption controls and rollers keep whole filters (branch `fix/filter-settings`, #1164, #1103, #1215), in game on Dev `814d486`
+
+The three blocks kept their filter's item id alone. A list filter came back from a save, a ride or a schematic without its settings, stayed in the
+player's hand when a crate took it, and never dropped. They now hold the shared `Filter`, as smart pipes do since #1212: saved as the item's NBT,
+drawn by clients from its id. The whole item goes to a client only with the settings a schematic needs.
+
+- **By hand (`FilteringBehaviour.onShortInteract`).** A crate takes a filter item out of the hand and gives the old one back. Controls and rollers
+  refuse filter items (`create:contraption_controlled`, `isValidMaterial`), but one a schematic or a command put there comes back. In Create a refused
+  click gives the old filter item back *and* keeps it, and a refused paste takes one for nothing (lines 305-321 and 409). Here neither moves an item.
+- **Crates** give their stack with its components. A crate a cannon prints has a blank filter: Create strips its settings (`CreateNBTProcessors`).
+- **Controls** compare the whole item, as `isSameFilter` does: a drill named Bob turns no drill off. Their message names the item instead of its id.
+- **Rollers** with a filter item pave with air, as `getStateToPaveWith` gives for an item that is no block. Rollers in line share their mode and a
+  plain filter but no filter item, as `acceptSharedValues` does. A filter item replaced that way falls to the ground, where Create loses it.
+- **Drops.** Crates and controls are `Clearable`: `/setblock`, `/fill` and `/clone` empty them. A roller isn't, so its filter item drops. A block a
+  structure can't put back drops its filter item, where Create loses it; an item hatch does so too.
+- **Block entities (#1215).** A roller asked only the game which blocks have one, which knows of none on Create's. It now uses `has_block_entity`.
+  No other actor asks the game that question.
+- **#1103.** The settings have been in files saved on a server since #1098. The whole filter was what still went missing.
+  Train controls (`create:controls`) have no block entity in Create, so there is nothing to keep for them.
+
+Played in single player and on a dedicated server with a joined client, in survival with full health for every click. "Main" is `e3ee70e0`,
+played in both modes too.
+
+| What | Main | Now |
+|---|---|---|
+| By hand, 44 checks: lists, an attribute filter and plain items in and out, refused clicks, hand break, wrench, `/setblock`, `/fill`, `/clone ... move` | 21 | 44 in both modes |
+| A crate over a hopper, holding a named coal or a deny list | gives nothing for an item set by `/setblock` as NBT | gives them whole |
+| A roller on a piston with cobblestone and dirt aboard | paves; a deny list comes back blank | paves from the chest; with a deny list it paves nothing, and the list lands whole |
+| Controls off for a drill, and for a drill named Bob | both stop the drill | the plain one stops it, until switched on while riding (by a debug command); Bob doesn't |
+| Left and rejoined while riding, landed, restarted | item ids | the crate's list and the controls' item whole |
+| A file saved by the client on the server, printed in survival: ten blocks, five with lists | - | settings and modes kept, five filters charged; both modes' files are equal |
+| A written book, a list holding it, a drill and cobblestone, each over 65,535 bytes, put in by a survival click | - | whole in the client's schematic, riding, rejoined, landed and restarted; a second client joins; both stay connected |
+| Clipboard from block to block | - | whole; a crate's list costs one filter, a refused list none |
+| A world from main, with a structure under way | - | every item and mode kept, saved anew whole; 17 of 17 |
+
+A filter item saved by main has no settings left to read, so it comes back as a blank one. On 0.2.3 a roller paved with 43 of
+Create's blocks with a block entity, `create:fluid_tank` among them; it refuses them all now (eight of them clicked). The slots' pictures were looked at in both modes.
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). Tests fail with parts of the change taken out. A filter
+holding a 45-page book (over 65,535 bytes) goes through saves and a structure's record in the tests only.
+
+An independent review played trains and minecarts carrying these blocks and deployers clicking them, in both modes. Not played: Create itself, read
+only, and other mods' actors. Not there, on main either: a crate giving its item while it rides a structure (`CreativeCrateMountedStorage`).
+
+## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
+
+Where Create adds to a block's loot (`getDrops`: a belt end's shaft, an assembler's rail, a clipboard with its pages, a programmed cloth), the
+port did it in one hook that explosions and the wrench don't reach. Now `glue/drops.rs` does it for every way a block goes, by the rules in
+`engine/drops.rs`.
+
+43 cases of blocks that hold something or drop more than themselves, against 14 ways of going: `/setblock` to stone and to air, `/fill`,
+`destroy`, TNT, a vanilla piston, the support gone, water, a drill, a deployer with a pickaxe, a player's pickaxe and a sneaking wrench, each in
+survival and creative. The stacks in the inventory, on the ground and in the deployer were counted, on main (`f337888c`) and the branch, in single
+player and on a dedicated server with a joined client. Rows that differ are below; the rest lost and doubled nothing on either. Packages (which drop
+as entities) and a brass tunnel's stack were counted on the branch only. Single player was swept before the belt's one connector was added, and its
+belts again after; the cloth was fixed last and only its row played again. Some stacks missed one count because they flew past it or were being picked up: the deployer (80 of 80 with the whole area
+counted) and the ticker, cloth, hatch and bracket (66 of 66) kept everything when repeated. An item drain's stack had rolled off
+before most of the sweep's breaks; broken 0.1 and 0.2 s after it was placed, the drain dropped it 24 times of 24. A drain that `/setblock` places
+with a stack and another command breaks in the same tick mostly loses it, on main too.
+
+| Row | Create (Java) | Main | Now |
+|---|---|---|---|
+| Belt, TNT | one connector, a shaft for each pulley | a connector for each segment, no shaft | as Create |
+| Belt, `/fill ... destroy` | the same | a connector for each segment | as Create |
+| Belt end, wrench | connector and shaft | no shaft | as Create |
+| Cart assembler, TNT | assembler and rail | no rail | as Create |
+| Programmed cloth, wrench | keeps its program | a plain cloth | as Create |
+| Clipboard, deployer | into the deployer | on the ground | as Create |
+| Clipboard, wrench in creative | nothing | given | as Create |
+| Clipboard, toolbox, placard, left click in creative | only breaks; a placard's item drops | given | as Create |
+| Crafter, `/setblock` and `/fill` | its item, grid and cover drop | nothing | grid and cover; its own item is lost (`API_GAPS.md`) |
+| Deployer, the same | its held, leftover and overflow items drop | nothing | held and leftover; the overflow is lost (`API_GAPS.md`) |
+| Gauge with 3 panels, the same | 2 gauges | nothing | 2 |
+| Ejector's resting stack, the same | drops | nothing | nothing (`API_GAPS.md`) |
+| Crushing wheel controller, the same | nothing: `clearContent` empties it | nothing | nothing |
+| Table cloth with items, the same | nothing: `clearContent` empties it | its items | as Create (18 of 18, and `/clone ... move` 6 of 6 left them in the copy only) |
+
+An explosion that lets drops decay (`tnt_explosion_drop_decay`) takes shafts and rails as it does other loot, and never a clipboard: 60 blasts left
+11 rails of 60 and all 60 clipboards; with the rule off, all.
+
+Where a break is refused, a wrench gives no block, and a gauge keeps its panels, a toolbox what it holds, and a backtank isn't worn. The wrench still takes a
+copycat's item and a conveyor's chains first, as they are no break. The review played adventure mode and spawn protection on the server, nine blocks, by
+wrench and left click: all stay whole and nothing is given. A mod that refuses a break is covered by tests only, and so are a tunnel's side filters and a
+station's schedule under `/setblock`.
+
+The review also played, in both modes: `/clone` with and without `move`, replacing a block by itself in another state, block drops off, creeper, wither skull
+and crystal, full blocks riding a contraption and then broken, belts wrenched at each end and in the middle, a chain conveyor and an ejector's stacks in
+flight. Nothing doubled. It found one fault, from smart pipes holding their filter item since #1212: `/clone ... move` left the filter in the copy and
+on the ground, and `/setblock` dropped it. `clearContent` empties that slot in Create, and now here; played again in both modes. A `/clone` of another block over a deployer
+still loses its held item, as on main (#1222).
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
+
+Not played: Create itself, read only.
+
+## Addon API: schedule wait conditions (branch `feat/api-schedule-conditions`), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_condition(id, callback)` runs a saved addon wait condition (`tickCompletion`)
+with `ConditionContext` (`train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking`) and
+its `Data`, answering `Wait::Pending` or `Wait::Complete`. It is asked only on the server while waiting; an unregistered
+condition still pauses with progress kept. `station_entity_ticking` matches `Unloaded` in any dimension without loading a
+chunk and is `None` only away from a station. Documented in `docs/addon-schedule-conditions.md` and `docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `e3ee70e0` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test --locked`
+(1317 tests + 4 doctests, 5 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (1951 + 1); fuzz fmt, clippy,
+tests (173 + 1); data fmt, clippy, tests (76) and `registry --check`. New tests cover refused/replaced ids, `available`,
+Pending/Complete (including two columns in one tick), missing measure, saturation, registered vs unregistered station
+entries, context/`Data`, the held railway, and `station_entity_ticking` matching `Unloaded` in every case. Breaking the
+`start_current_with` known check, `with_world` hold or old ticking read each fails a test.
+
+In game, single player copied world `ScheduleCondSP`, image `native-814d486-8897f6d63a19` with temporary `scheduleprobe`
+mod (not committed): registration/refusals/replacement; a train at Alpha asked 13 then 7 times (`elapsed` 0..12, 0..6) met
+both conditions and a 5-tick delay, then paused at an unregistered entry (`available=false`); a train at Gamma waiting on a
+registered condition was asked as `elapsed` climbed, and after quit/reopen its first ask was `elapsed=598` (saved timer)
+with the same key, `Data`, station view and `ticking=Some(true)` (live ids `8 -> 10`, `9 -> 11`). Every ask saw
+`recursive_trains_none=true`, `recursive_entries_none=true`. Logs `/work/.tmp/opencode/schedule-conditions-probe-{first,reload}.log`; no errors.
+
+Not tested in game: another-dimension station or `ticking=false`, conductor resume/re-registration, dedicated server
+(covered by unit tests). `./run.sh fuzz check` against a running server was not run.
+
+## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
+
+- **Fluids (#1201).** A plain stack's fluid was looked up once, as the filter was made, among the fluids Create had met and the recipes there were
+  then. A bucket of another mod, or a honey bottle in a filter loaded before the recipes, stayed without a fluid for good. Now it is found at the first
+  fluid test (potion, then `create:emptying` recipe, then the game's bucket), kept, and asked again only after the recipes are reloaded.
+- **Emptied deny lists (#1202).** The menu saves a list without items as its two settings alone, which were read only beside a list. Now they count.
+- **Smart pipes** had their own copy of the filter: the item's id and one fluid. Every list filter was shut and lost its settings at a save, and the
+  player's filter item stayed in the hand and never dropped. They now hold the filter like every other slot, and take, return and drop the item.
+- **Nested lists** copied everything below them at each step down. They are now read in place: a list 400 deep compiles in 0.7 ms, before in 820 to
+  990 ms; 100 deep in 0.2 to 0.3 ms, before in 52 to 83 ms. A train's cargo condition compiled its filter once for each stack aboard, now once a look.
+- `CompiledFilter::item(host)` gives back the stack (`FilterItemStack.item()`).
+
+Single player and a dedicated server with a joined client, fresh and after a restart; a smart pipe pumping from a creative tank into a tank, and a smart
+observer on the creative tank. A test mod had a world fluid with the game's bucket (oil) and a tank-only fluid with its own `bucket_item` (gas).
+
+| Filter | Main (`f337888c`) | Now |
+|---|---|---|
+| Oil bucket, its fluid never met | pipe shut, also after a restart; with oil met by then, the observer is off after a restart | passes |
+| Gas's own bucket | passes once gas was met; observer off after a restart | passes |
+| Honey bottle on honey, Builder's Tea on tea | pipe passes, observer off | passes |
+| Honey bottle on water, blank filter | shut | shut |
+| Deny list emptied in the filter's screen | pipe shut, brass funnel shut | passes water and items |
+| Allow list with a honey bottle, on honey | pipe shut, observer off | passes |
+| Deny list with a water bucket | pipe shut to honey too | honey passes, water doesn't |
+| Deny list put in a smart pipe in survival, taken back, pipe broken | stays in the hand, nothing back, no drop | leaves the hand, comes back whole, drops whole |
+| A datapack makes the honey bottle empty into water, `/reload`, then without it, `/reload` | pipe stays on honey, observer off | pipe and observer follow both times |
+| Smart pipe with the emptied deny list moved by a piston | settings already lost | lands with its filter whole |
+
+In the deny list rows only the pipe tells about fluids: an observer tests its target's own block item first, as Create's does, and a tank is no water
+bucket. So it is on for the water bucket's deny list whatever the fluid, on main too. The last two rows were played on main in single player only, as was the filter's screen.
+
+The API gave the same answers from the first server tick. 10,000 fluid tests of one filter on the server, its fluid already found, take 1.2 to 2.7 ms
+(main 1.2 to 1.7 ms).
+
+A world saved on main was opened: single items in smart pipes work. A list filter there was saved without its settings, so it comes back blank and shut and
+must be set again; since main left the player the item, breaking that pipe gives a spare blank filter.
+
+`check.sh` passed (SDK check, format, clippy, 1286 mod, 1933 engine, 76 `create-data` and 173 fuzz tests). With any of eleven parts of the change taken out, a
+test fails. `./run.sh fuzz check` against a running server was not run.
+
+**After the review.** The slot's whole item went to clients as one NBT string, which holds 65,535 bytes: a 45-page book in a smart pipe kept its chunk from
+every client. Now its id goes, as from the other slots, and a potion with its contents, or with its colour alone where they pass 1 KB. The item itself is saved,
+carried, copied and printed as NBT, never as one string. Played in single player and on a dedicated server with a joined client: the book, and a list filter
+holding it, put in by a survival click; rejoined and restarted (the chunk arrives, both filters whole, the list given back whole); both on a moving piston,
+rejoined under way, landed and restarted; the list copied with a clipboard and pasted for one filter, also after a restart. A second client got the chunk on the
+server. The slots show the book, a bucket, two potions, the list and nothing. Honey bottle, unmet bucket and emptied deny list again, fresh and restarted.
+`check.sh` passed on the branch with main `ea687321` merged in (1296 mod, 1934 engine, 76 `create-data`, 173 fuzz tests). Each new test fails without the line it guards.
+Not played: a bearing, an older moving structure (a test reads one), a potion too long for a string (a test; a name of 900 letters was played). An item drain still sends and saves the item
+on it as one string, as on main: the book lying on one can't be sent either.
+
+Tests only, not played: a smart pipe dropped by a structure that can't put it down, its filter read from a Java schematic. The basin's recipe filter, the
+train conditions, the clipboard and the Schematicannon were played in the review, both modes. Create itself was read, not run. An item with its own fluid handler that is no bucket still matches no fluid, where Create asks the handler.
+Outside filters, an item drain still doesn't empty another mod's bucket until its fluid is met, on main and here.
+
+## A waiting Schematicannon keeps its place and leaves no hole, and addon prices without a count limit (branch `fix/cannon-leftovers`, #1203, #1204, #1207), in game on Dev `814d486`
+
+- **Gunpowder before the schematic is read (#1203).** A loaded cannon waits its turn to read its file. It burned powder it was given meanwhile, so
+  it no longer looked like one that had waited, and Play started over. Now it burns none until the file is read.
+- **A block at the awaited spot for a moment (#1203).** The cannon went on past a target it couldn't print, and left a hole. Create stays on it. So does
+  the port now, with one exception: once the awaited block itself, in any state, has stood there for 100 ticks, the cannon goes on, as a player set
+  it. Another block holds it until it is gone or "skip missing" is switched on. Create would stay in both cases.
+- **The worldshaper (#1204)** picked shafts and cogwheels, as the game says Create's blocks have no block entity. The cannon, the worldshaper, the
+  track paver and the saving of schematics now ask one function. Create's own blocks in `create:safe_nbt` can be picked, without their data. The
+  symmetry wand doesn't ask, and neither does Create's.
+- **Addon blocks with data (#1207).** The data of blocks with a registered price no longer counts towards the 16,384 blocks whose data is kept, unless the block is also in `create:safe_nbt`. It stays as
+  the file has it, is unpacked one block at a time and is dropped after the load. What limits it is the file: 256 KB packed, 32 MiB unpacked,
+  4,194,304 tags and 131,072 blocks. The worst files found (60,000 blocks, 22 MiB, 3.4 million tags) took 0.29 s a load in an optimised build,
+  against 0.04 s for a similar one of plain blocks; a player's loads still get at most a tenth of the server's time.
+- **A price naming an item that doesn't exist** is warned about once for each block and item, at most 64.
+
+Survival, single player and a dedicated server with a joined client, main (`f337888c`) against the branch, the same results on both:
+
+| Case | Main | Now |
+|---|---|---|
+| The awaited block, another, or first one and then the other at the awaited spot for 2.5 to 4.5 s, then gone and the item given | a hole | whole, each paid once |
+| The awaited block set by hand and left | finishes | finishes, the item kept |
+| Another block left there | skipped | stays; goes on with "skip missing" |
+| 24 cannons out of gunpowder, the first block changed, given powder as soon as they load | 8 of 24 paused, 6 on the server; Play replaces the block and pays again | 24 of 24 go on, the block stays, each paid once |
+| The worldshaper on a shaft, a cogwheel and a large cogwheel | picked | refused |
+| On a basin, a sign, a chest; a creative motor, a casing, stone | refused; picked | the same |
+| 20,000 addon blocks with data (61 KB) uploaded at the table | refused | uploaded; 16 printed for 33 iron at 2 each, priced by their data |
+| Prices naming two items that don't exist, one of them in two schematics | no log | two lines |
+| The schematic deleted or replaced while the cannon waits | prints on as read; after a load: deleted, expired and an empty schematic back; another, paused and ready; the same again or with other data, goes on | the same |
+| `kill -9` of the game, or of the server and client, with six cannons waiting or printing | nothing printed, paid or replaced by the load, nothing paid twice, no entity twice | the same |
+
+After a kill one block of a running print sometimes stood unpaid, on main and the branch. That fits a chunk saved later than the cannon's; the cause
+wasn't traced.
+
+As before, and as in Create: a cannon that was played but never had gunpowder, so nothing is printed, is paused and ready after a load.
+
+After these runs two lines that had no effect were removed from the engine. An independent review played that build, survival, in both modes: other
+blocks at the awaited spot (doors, beds, belts, chests), a stop and a load while one stands, prices in all 12 turns and mirrors, the track paver, the
+worldshaper, and 286 blocks saved by the port and printed with a restart in between, each paid once. After the review the missing item became a plain
+warning, and tests were added; only that line changed, and it wasn't played again.
+
+Not played: Create itself, read only. Play pressed after a load, but before the schematic is read, is forgotten; place and payment stay right.
+The mechanical roller's paving still asks only the game whether a block has a block entity.
+
+## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`
+
+- **Stuck after a load (#1177).** Create saves where the printer stands and its missing item, but `loadSchematic` starts the print over, and the
+  cannon then waits for that item beside the print. Now a cannon that waited (for an item, gunpowder or a target that isn't loaded), or that stands
+  at a creative crate, where no pause holds it, goes back to its place. A load prints, pays for and replaces nothing from before the save.
+- **The place** is saved under Create's keys (`Anchor`, `CurrentPos`, `PrintStage`, `EntityProgress`), with a hash of the file's blocks. The deferred
+  blocks follow from it and aren't saved. If the file changed, or an older save has no place, the cannon is paused and ready, and only Play starts it.
+- **As before:** saved while printing or paused by hand, it is loaded paused, and Play starts over.
+- **A belt broken by Stop, then Play (#1198).** The restarted print shot the near end's shaft again, onto the finished belt. It now passes by what a
+  belt in the air will lay, and a near end that already stands as its shaft.
+- **Protect block entities** didn't know Create's own blocks: the game says they have no block entity. So a restart also printed a belt that had
+  landed again when it lay the other way round than in the file. The cannon now leaves Create's block entities alone too, unless told to replace them.
+- **Other than Create, from its Java:** a creative crate given to a waiting cannon supplies the block it waits for, where Create leaves that block
+  out. Stop clears "target not loaded", so the next print doesn't take the block beside it in "replace with empty".
+
+Survival, single player and a dedicated server with a joined client, the same results on both; blocks, entities and items in the chest counted.
+Main is `b32967c4`, before #1197. "Three loads" is walking away and back twice, then a restart.
+
+| Case | Main | Now |
+|---|---|---|
+| Waiting in each of the four modes, the printed block changed to diamond, three loads | "searching", and stuck with the item given; "replace with empty" prints over the diamond, pays again and takes the block one west | "Missing Item", nothing printed, paid or replaced; goes on once given, the diamond stays |
+| The same with printed wheat grown since | stuck | the wheat stays grown |
+| Two armor stands printed, waiting for an item frame, three loads | stuck, 2 stands | 2 stands, 2 paid; finishes with the frame |
+| Waiting for a deferred torch, three loads | stuck | finishes, each paid once |
+| Out of gunpowder, the first block changed, three loads, gunpowder given | starts over: the block replaced, 9 paid for 8 | goes on: the block stays, 8 paid |
+| At a creative crate, restarted while printing, the first block changed | starts over, the block replaced | goes on, the block stays |
+| Waiting, three loads, then a creative crate, or the block set by hand | finishes; stuck | finishes; finishes |
+| The file changed while the world was closed | stuck | paused and ready |
+| Target not loaded at a restart, loaded later (server only) | paused and ready | finishes |
+| Saved while printing, paused by hand, or skipping a missing item | paused and ready; Play finishes, each paid once | the same |
+| Waiting, with a belt in the air at the save | belt whole, then stuck | belt whole, paid once, finishes |
+| Stop, then Play, with a belt in the air: 20 long | no belt, 3 shafts paid (4 of 4) | whole, 2 shafts paid (4 of 4) |
+| The same, 3 long and the other way round than the file | 4 shafts and 2 connectors paid (4 of 4) | 2 and 1 (4 of 4) |
+
+Worlds saved on main while stuck open paused and ready, with nothing printed, paid or replaced; Play then starts over, as Create's does, so it
+replaces changed blocks and spawns the entities again. The cannon's screen was looked at after a restart: "Missing Item", the gold block and its
+progress.
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 19 parts of the change taken out, a test fails.
+
+The review played it again, main against the branch, single player and server: 17 belts (flat, sloped, vertical, sideways, both ways, cased, long)
+printed, stopped and restarted, and loaded while waiting, 85 of 85 whole and paid once on both (main 56 and 48); 15 cannons through every kind of
+wait, five quick loads and damaged places, all right on both; "protect block entities" as Create's in all modes.
+
+Not played: Create itself, read only; a world from 0.2.3. What else was left is in the section of `fix/cannon-leftovers`.
+
+## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
+
+The screen's cause was logged in game. The others were counted in game and traced in the code; what Create does is read from its Java.
+
+- **Screen always Idle (#1178).** The cannon wrote its menu data slots, then stored its state with `replace_data_quiet` in the same tick,
+  and that empties the slots. So does any data write that changes something. The screen's values now go out in the cannon's update tag, as
+  Create's do. The schematic table's screen also uses the slots; it writes no data during an upload and was right.
+- **Paid twice.** Started over while blocks are in flight (Stop then Play, or Play soon after loading), the cannon paid for those again. By
+  its Java Create does too. Now it goes past them.
+- **A block lost.** Loaded while waiting for an item in "replace with empty", the cannon removed the block one west of its print, with no drop. By
+  its Java Create does too. Now the block stays.
+- **380 of 384 (#1192) is no fault.** The four lie under two blocks from the cannon, where Create never places. Never paused or saved, it is
+  the same 380; with the cannon farther off it is 384.
+- **Left then, fixed since (section above):** otherwise a cannon loaded while waiting stayed "searching" until Stop, then Play.
+
+Survival, single player and a dedicated server with a joined client, the same results on both. "Paid" is items taken from the chest.
+
+| Case | Main: stands, paid | Now: stands, paid |
+|---|---|---|
+| 384 blocks, saved paused, printing, or just after Pause with a block in flight | 384, 384 | 384, 384 |
+| The same beside the cannon, saved paused | 380, 380 | 380, 380 |
+| 21 of mixed kinds (door, bed, banner, chest, shaft and so on), saved midway | 21, each once | 21, each once |
+| 16 blocks, Stop then Play | 16, 17 | 16, 16 |
+| 48 blocks, saved printing, Play before the last shots land | 48, 52 | 48, 48 |
+| Saved waiting, item given | 1 of 4 until Stop, Play | 1 of 4 until Stop, Play |
+| Saved waiting, "replace with empty", a block one west of the print, item given | goes on; the block beside the print is gone | goes on; the block stays |
+| Screen before, during and after a print, and waiting | Idle, no fuel or progress | Ready, Placing, Missing Item, Finished, with fuel and progress |
+
+The screen's play, pause, stop, four modes, skip missing and protect block entities were each pressed; the cannon took them and the screen showed
+them. A world with the cases above saved on main was then opened in this build, in both modes: every print ended as in the "Now" column, but for
+Stop then Play, which main had already charged. `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With each of the three changes taken out, a test fails.
+
+Not played: Create itself, read only; a second client watching; the screen open right after a load; an upload to its end (watched to
+about half).
+
+## Addon API: display link targets and sources (branch `feat/api-display-links`), in game on Dev `814d486`
+
+`create::api::display` adds `register_target`, `register_source` and `notify_source_changed`.
+An addon block can be a display link target (`DisplayTarget`: `provideStats` and `acceptText`,
+receiving plain-text lines starting at the link's line) or provide display sources
+(`DisplaySource`: complete plain-text lines from `provideText`, given the target's rows and
+columns). `accept_text` receives one non-exhaustive `TargetText` context (host, level, target
+position, link position, line, text); `TargetQuery` and `SourceQuery` give both the target/source
+position and the link position. Addon target stats are clamped to `1..=256` rows and
+`1..=1024` columns, and the station summary only builds its rows for display boards. Addon
+targets are looked up before Create's own target types, so an aliased block or a block named like
+a sign keeps its addon target. An addon source on a display board uses the `Default` flap layout.
+A block may register several sources with distinct ids, in registration order; registering the
+same block and source id again replaces that source in place. A source's `label` is its title in
+the link screen, and its `id` is kept in saved and carried link data. Links refresh addon sources
+every 100 ticks by default; `notify_source_changed` queues adjacent links to refresh on the next
+tick (`DisplayLinkBlock.notifyGatherers`). An empty source list becomes one empty line, as
+`DisplaySource.transferData` gives a target. Addon sources give complete lines and are not
+labeled (`allowsLabeling` is false); source configuration widgets, flap layouts, signal reset,
+passive refresh overrides, target line-option text, multiblock bounds, reservation and component
+sanitisation remain unexposed and are listed in `docs/addon-display.md`. The engine adds
+`Source::Addon`, `Target::Addon`, `Reading::Addon` and `Link::addon_source`; the glue resolves
+both registries, shows addon source labels in the link screen, carries the source id through the
+screen, `create_debug display_link`, save/load and contraption carrying, and reads and writes
+target stats and lines.
+
+Checks on this worktree off `origin/main` `e4628a56` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1268 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1913 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --locked --all-targets -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+Review changes add tests through `accept_flap_text` for an addon source's `Default` board layout
+(full `"Energy Output 0"` in its section), for the station summary building no rows for an addon
+target even with `i32::MAX` stats, for addon stats clamping to `MAX_ROWS`/`MAX_COLUMNS`, and for
+an aliased block and a `*_sign` block with a block entity resolving as addon targets. The
+exchange test checks `TargetQuery.link`, `TargetText.pos`/`link`/`line`/`text` and the stats
+query's link position. `docs/addon-display.md` and `docs/addon-api.md` state the release after
+`6.0.11-0.2.4`, the bounds and the requirement to check or clamp `line`; `VALIDATION.md`'s
+`copy_from` references now name §16.
+
+Single player, world `DisplaySPReview2`, native image `native-814d486-f6ac9d5ad255` built from
+this branch with a temporary `displayprobe` mod (not committed) registering two sources on
+`displayprobe:meter` (`displayprobe:status` labeled `Probe Status`, `displayprobe:counter`
+labeled `Probe Counter`), a `displayprobe:board` target (2 rows by 24 columns), a
+`displayprobe:huge` target returning `i32::MAX` rows and columns, and a right-click handler
+calling `notify_source_changed`:
+
+- **Registration:** the probe log recorded `register target=Ok(()) huge=Ok(()) first=Ok(())
+  second=Ok(()) replaced=Ok(()) invalid=Err(InvalidId { id: "bad" }) reserved=Err(ReservedNamespace
+  { id: "create:speedometer" }) invalid_source=Err(InvalidId { id: "Bad" })`.
+- **Addon source to Create targets:** a link at `[1,100,0]` facing east read the meter at
+  `[0,100,0]` and wrote an oak sign at `[3,100,0]`: the sign and its block entity held
+  `["Probe 4x15", "Status Line", "", ""]`, and the probe logged `source status query pos=[0,
+  100, 0] link=[1, 100, 0] stats=4x15`. A second link at `[-1,100,0]` facing west wrote a nixie
+  tube at `[-3,100,0]`: the tube held `Count 0`, and the probe logged `source counter query
+  value=0 stats=1x2`. A third link at `[0,100,-3]` facing north read a second meter at
+  `[0,100,-2]` and wrote a display board at `[12,100,0]` (driven at 64 rpm by a cogwheel and
+  creative motor): `create_debug display_state` reported `1x1, 4 chars, lines Default["Probe
+  2x4"] | Default["Status Line"]`, and the probe logged `source status query pos=[0, 100, -2]
+  link=[0, 100, -3] stats=2x4`.
+- **Addon target stats clamp:** a link at `[0,100,3]` facing south read a meter at `[0,100,2]`
+  and wrote `displayprobe:huge` at `[10,100,0]`; the probe logged `huge target stats pos=[10,
+  100, 0] link=[0, 100, 3]`, `source status query pos=[0, 100, 2] link=[0, 100, 3]
+  stats=256x1024`, and `board target accept pos=[10, 100, 0] link=[0, 100, 3] line=0
+  text=["Probe 256x1024", "Status Line"]`.
+- **Create source to addon target:** a link at `[6,100,0]` facing east read a speedometer at
+  `[5,100,0]` and wrote the `displayprobe:board` target at `[8,100,0]`; the probe logged `board
+  target stats pos=[8, 100, 0] link=[6, 100, 0] state=displayprobe:board` and `board target
+  accept pos=[8, 100, 0] link=[6, 100, 0] line=0 text=["0 RPM"]`.
+- **Link screen labels and selection:** opening the link at `[1,100,0]` showed `Probe Status`
+  as its title. Scrolling the source row showed `Probe Counter` and the `Type of Information`
+  tooltip; confirming changed the link to `source displayprobe:counter` and the sign to
+  `["Count 1", "Rows 4", "", ""]`, and the probe logged `source counter query value=1
+  stats=4x15`.
+- **Notification:** right-clicking the meter logged `meter use pos=[0, 100, 0] value=1 notify`,
+  then in the same second `source counter query value=1 stats=1x2`, and the nixie tube showed
+  `Count 1` (the previous periodic refresh had run at the earlier 100-tick mark, confirming the
+  click refreshed it promptly).
+- **Source binding and switching:** `create_debug display_link -1 100 0 -3 100 0
+  displayprobe:status` reported `Successfully bound to targeted position: Probe Status`, logged
+  `source status query ... stats=1x2`, and changed the nixie tube to `Probe 1x2`.
+- **Save and reload:** saving, quitting and relaunching the same world without rebuilding kept
+  the link sources `displayprobe:counter` and `displayprobe:status`, the sign at `["Count 1",
+  "Rows 4", "", ""]`, the nixie tube at `Probe 1x2`, and the display board at
+  `Default["Probe 2x4"] | Default["Status Line"]`; after the reload refresh the probe logged the
+  huge target, board target and addon source queries again. No probe errors or panics appeared.
+
+An earlier single-player run (`DisplaySP`) on the same branch before the rebase onto `b32967c4`
+also covered the link screen and save/reload, with the same results. The pre-review run on
+`DisplaySPFinal` (native `native-814d486-135bc51f98fe`) covered the same sign, nixie, addon
+target and screen behavior before the review API changes.
+
+Not tested in game: a dedicated server, contraption carrying of an addon source link (covered by
+the glue and engine tests), powering/unpowering a link, and the unexposed Java hooks listed in
+`docs/addon-display.md`. Only the Rust checks above ran; `./run.sh fuzz check` against a running
+server was not run.
+
+---
+
+## Addon API: filter matching (branch `feat/api-filter`), in game on Dev `814d486`
+
+`create::api::filter` compiles and evaluates Create's filters (`FilterItemStack`): list filters
+(`create:filter`), attribute filters (`create:attribute_filter`), package filters
+(`create:package_filter`) and plain item stacks. `CompiledFilter::compile(host, stack)` compiles
+`FilterItemStack.of` once; `test` evaluates `FilterItemStack.test(level, stack)` (`matchNBT =
+false`), `test_exact(host, candidate, match_components)` evaluates
+`FilterItemStack.test(level, stack, matchNBT)`, and `test_fluid(host, fluid)` evaluates
+`FilterItemStack.test(level, FluidStack)` for a whole `FluidStack` through
+`glue::fluids::handler::fluid_of`, components included. `to_nbt` and `from_nbt` save and restore
+a filter this port wrote (or a plain item id string), and `is_filter_item_id`, `is_filter_stack`
+and `CompiledFilter::is_filter_item` cover the remaining filter item checks. The API reuses the
+existing engine filter and glue conversion. It is read-only and does not expose editing filter
+stacks, reading a filter's stack back (`FilterItemStack.item()`), `FilterMenu` /
+`AttributeFilterMenu`, attribute lists or settings widgets. The docs note that no filter (`None`,
+an empty slot or `from_nbt` of an empty compound) accepts everything as Create's empty filter
+does, while an unreadable saved tag is different; tests belong on the server because recipe and
+creative-tab attributes are always false on clients; save `to_nbt` and keep the non-`Send`
+compiled filter beside it; `from_nbt` accepts any non-empty id string; the NBT round-trip covers
+only tags this port wrote; and fluids cover buckets, deny lists and potion bottles.
+
+Checks on this worktree off `origin/main` `da588a7a` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1270 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1913 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::items::filters::tests::api_compiled_filter_matches_items_fluids_and_nbt` covers plain and
+blank stacks (`plain.test(&s, &named)` is true while exact matching rejects the named iron),
+allow and deny lists, a list's stored `respect_nbt` overriding `test_exact`, attribute and
+package filters, `FluidStack` bucket and list matching, a potion bottle filter matching its
+potion fluid by contents and bottle, a deny list holding only a water bucket passing potions
+and lava but not water, an unregistered fluid returning false, NBT round-trips, plain item id
+strings and unknown-item NBT. `docs/addon-filter.md` and `docs/addon-api.md` state the release
+after `6.0.11-0.2.4`; `docs/addon-api.md` adds §13 and links the filter page in "See also", with
+`What comes next` now §15 and `copy_from` now §16; `VALIDATION.md`'s `copy_from` references are
+updated.
+
+Single player, world `FilterSPReview3`, native image `native-814d486-35dd8cb80ee2` built from this branch with a
+temporary `filterprobe` mod (not committed) registering a right-click block `filterprobe:test`
+that runs self-tests and evaluates the held item as a filter against iron, gold, named iron
+(`Probe Iron`), a package addressed `North Hub` and water/lava/swiftness potion fluids:
+
+- **Self-tests:** the probe logged `self ids is_filter_item_id filter=true attr=true pkg=true
+  iron=false wrench=false | is_filter_stack blank=true pkg_item=false`; `self plain
+  is_filter=false iron=true gold=false named_loose=true named_exact=false test_named=true`;
+  `self blank is_filter=true itself=true iron=false water=false potion=false`; `self allow
+  iron=true gold=true dirt=false exact_named=true roundtrip=Some((true, true, false))`; `self
+  deny iron=false dirt=true nbt_named=true nbt_plain_iron=false attr_named=true attr_iron=false
+  attr_water=false`; `self pkg north=true south=false iron=false fluid water=true lava=false
+  potion=false`; `self fluids bucket water=true lava=false potion=false | deny_bucket
+  water=false lava=true potion=true unregistered=false | potion_filter swiftness=true
+  splash=false water=false | no_components=true`; and `self nbt plain_restore=Some((true,
+  false)) string_restore=Some(true) empty_none=true bad_id_never=true malformed_none=true`.
+- **List filters:** `create_debug filter hand list allow minecraft:iron_ingot` gave `iron=true
+  gold=false named=true exact_named=true pkg=false water=false lava=false potion=false`; the
+  deny list set with `nbt` gave `iron=false gold=true named=true exact_named=true pkg=true
+  water=true lava=true potion=true`. After NBT round-trip the held allow list kept
+  `iron=true named=true gold=false` (`Some("iron=true gold=false named=true exact_named=true")`).
+- **Attribute and package filters:** `create_debug filter hand attribute any renamed` gave
+  `named=true exact_named=true` with the other candidates false; `create_debug filter hand
+  address North*` gave `pkg=true` with the other candidates false.
+- **Fluids and plain stacks:** a held water bucket gave `water=true lava=false potion=false`
+  with `is_filter_item=false`; a `create:filter` holding only a water bucket gave `water=true
+  lava=false potion=false`; a blank `create:filter` gave `is_filter_item=true` with every
+  candidate false. The self-test checked `Fluid::Water`, `Fluid::Lava`, a splash swiftness
+  potion, a regular swiftness potion filter, a deny list holding only a water bucket, an
+  unregistered fluid and a `create:potion` stack without components.
+- **Save and reload:** with an allow list of one iron ingot held, right-click logged the same
+  `iron=true gold=false named=true exact_named=true` line before saving and quitting and after
+  relaunching the same world without rebuilding the image; no probe errors or panics appeared.
+
+Not tested in game: a dedicated server, filter editing, filter menus and settings widgets (not
+exposed by this slice), or Create-on-Java filter tags. Only the Rust checks above ran;
+`./run.sh fuzz check` against a running server was not run.
+
+---
+
+## Addon API: schematic item requirements (branch `feat/api-schematics`), in game on Dev `814d486`
+
+`create::api::schematics` adds `register_item_requirement(block, callback)` for Create's
+`ISpecialBlockItemRequirement` hook and `ItemRequirement` result. A callback receives a
+`RequirementQuery` (host, block id, resolved block state, state properties and the schematic's
+block entity NBT when the cell has it) and returns `Some(ItemRequirement)` (`None`, `Invalid`,
+`Items`, `Damage`) or `None` to fall back to Create's default block-item cost. Registers outside
+`create:`/`minecraft:` with a valid id; registering the same block id replaces the callback.
+Empty item ids and zero counts are dropped from `Items`, and an empty result is `None`.
+
+The engine adds `Printer::schematic_data`, which returns the loaded template's NBT for a cell
+whether or not its state keeps NBT for printing. The glue resolves registered blocks at load,
+pre-prices every registered position from the template NBT (so the material checklist and the
+print use the same cost), still writes printed NBT only when Create's `create:safe_nbt` or
+partial-safe rule keeps it, and reports `Invalid` entries as unplaceable. Only block-item
+requirements are exposed: block-entity and entity requirement registries, schematic state
+filters, pattern schematics and connected deployers are not.
+
+Checks on this worktree off `origin/main` `c74215d8` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1277 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1927 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+Tests: `api::schematics::tests::registration_validates_ids_and_reserved_namespaces` covers id
+validation and reserved namespaces.
+`glue::schematics::hardening_tests::an_addon_s_answer_is_read_from_the_state_and_an_empty_one_costs_nothing`
+covers state properties, `Items`/`None`/`Invalid`/`Damage`, empty lists and empty ids, and
+replacement;
+`a_schematic_file_s_data_prices_an_addon_s_block` encodes and decodes a schematic file with a
+registered block's NBT (`keeps_data`), checks that palette resolution keeps Create's own price
+without asking the callback, that each cell asks once and receives its NBT, and that
+`block_data` stays empty outside `create:safe_nbt`;
+`a_callback_that_answers_none_leaves_the_cell_to_create_s_price` checks `None` falls back to
+the block's item and a registered banner's component stack;
+`each_half_of_an_addon_s_door_is_ignored_as_its_own_price_decides` checks each door half's
+per-cell price and ignore answer (paid halves, free upper halves and `None`);
+`a_block_wearing_down_a_tool_is_counted_on_the_checklist` (engine) checks two `Damage` prices
+count 2/2 and wear the tool twice, while `a_cell_priced_on_its_own_is_ignored_as_its_price_decides`
+and `a_block_is_ignored_at_its_price_as_create_asks_it` cover the per-cell ignore rules.
+`docs/addon-schematics.md` states the release after `6.0.11-0.2.4`, the callback timing and the
+`create:safe_nbt` datapack note; `docs/addon-api.md` adds §14, links the page in "See also" and
+renumbers `What comes next` to §15 and `copy_from` to §16, with `VALIDATION.md`'s `copy_from`
+references updated.
+
+Single player, world `SchematicSPFinal5`, native image `native-814d486-74fe9e31583e` built from this branch with a
+temporary `schemprobe` mod (not committed) registering `schemprobe:lectern` (boolean state property
+`has_controller`, a block entity) with a requirement callback returning `Items(minecraft:lectern
+1 + minecraft:diamond 3)` for `has_controller=true` with NBT `Tier: 3`, `Invalid` for
+`has_controller=true` with another `Tier`, and `None` otherwise; the callback logged the block
+state, property, NBT presence and `Tier`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) invalid=Err(InvalidId { id: "bad" })
+  reserved=Err(ReservedNamespace { block: "create:basin" })`.
+- **NBT and checklist:** a saved schematic with two `schemprobe:lectern[has_controller=true]`
+  blocks carrying `Tier: 3` and `Tier: 5` was loaded into a schematicannon with the target cleared.
+  The callback logged only the per-cell pricing calls with `data=true tier=Some(3)` and
+  `data=true tier=Some(5)` (no palette-resolution call). The cannon's description after loading
+  showed `PAUSED ready fuel=400 placed=0/1`, counting only the `Tier: 3` block as needing
+  placement (the `Tier: 5` block priced `Invalid`).
+- **Cost and print:** with a chest beside the cannon holding gunpowder 1, lectern 1 and diamond 2,
+  `play` burnt the gunpowder (fuel 400) and stopped `PAUSED missingBlock ... placed=0/1
+  missing=Some("minecraft:diamond")`, leaving the lectern and two diamonds untouched in the chest.
+  Adding one more diamond and `play` printed only the `Tier: 3` block at `[0, 100, 0]` as
+  `schemprobe:lectern[has_controller=true]`, emptied the chest (one lectern and three diamonds
+  consumed), and left the `Tier: 5` block at `[2, 100, 0]` air. `data get block 0 100 0` showed no
+  `Tier`, as the block is not in `create:safe_nbt`. An earlier run with a creative crate beside
+  the cannon printed the same block.
+- **Errors:** no probe errors or panics appeared.
+
+Not tested in game: a dedicated server, the `Damage` result (unit tested), and NBT written to a
+printed registered block tagged `create:safe_nbt` (the tag rule is covered by the unit tests, not a
+tagged probe block). Only the Rust checks above ran; `./run.sh fuzz check` against a running server
+was not run.
+
+---
+
+## Addon API: spouting onto Create's basin (branch `feat/api-spout-basin`), in game on Dev `814d486`
+
+`create::api::spouting` adds `register_basin_behaviour(id, Behaviour::new(fill))` so addons can
+spout fluid into Create's own `create:basin` (for example casting into a basin mould). `id` names
+the registration and is a namespaced addon identifier outside `create:` and, for this call only,
+`minecraft:`; several addons can coexist on `create:basin`. Re-registering the same `id`
+replaces its behaviour where it stands in the order, with a fresh generation. `register_block` and
+`register_block_entity` accept `minecraft:` ids, and `ReservedNamespace`'s message says which
+namespace was refused. When an idle spout holds fluid two blocks above a `create:basin`,
+registered basin behaviours are simulated in registration order until one returns `> 0`; 15 ticks
+later that registration's generation commits. Re-registering the id invalidates its earlier
+generation, so an in-flight cycle from the replaced callback commits nothing while other addons
+stay registered. Existing block and block-entity target registration is unchanged, and basins are
+handled by block id before those lookups.
+
+Checks on this worktree off `origin/main` `db390dda` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1279 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1927 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::fluids::spouting::tests::basin_behaviours_are_asked_in_registration_order_and_keep_their_place`
+registers two addons that answer the same fluid: the first registered gets the cycle, keeps its
+place after registering again with the other still present, and the second gets the cycle once
+the first declines.
+`glue::fluids::spouting::tests::basin_behaviours_coexist_and_commit_only_matching_generation`
+covers registration-order fallback through a returning-zero callback to the next one, commit
+timing, replacement of the same id invalidating an in-flight cycle, and the replacement's own
+later commit. `api::spouting::tests` covers basin-id validation, `create:`/`minecraft:` refusals
+and the `ReservedNamespace` message. `docs/addon-spouting.md` states the release after
+`6.0.11-0.2.4`, the fluid-and-basin example, answering `0` for what isn't its own, the ordering
+promise, the simulate-above-zero/commit-zero warning, writing to the basin and in-place
+re-registration; `docs/addon-api.md` §11 mentions the helper and reserved namespaces.
+
+Single player, world `SpoutBasinSPFinal3`, native image `native-814d486-452cb6677088` built from this branch before
+the review changes to registration order and error text, with a temporary `spoutprobe` mod (not committed)
+registering two basin behaviours, `spoutprobe:water`
+(answer 250 mB for water, 0 otherwise) and `spoutprobe:lava` (answer 500 mB for lava, 0 otherwise):
+
+- **Registration:** the probe logged `register water=Ok(()) lava=Ok(()) invalid=Err(InvalidId {
+  target: "bad" }) reserved=Err(ReservedNamespace { target: "create:casting" })
+  minecraft=Err(ReservedNamespace { target: "minecraft:casting" })`.
+- **Water cycles:** a `create:spout` at `[0, 100, 0]` with `SpoutTank` water 1000 mB over a
+  `create:basin` at `[0, 98, 0]` logged `water ... available=1000 simulate=true ... take=250`,
+  then `available=1000 simulate=false`, and the same pair at 750, 500 and 250 mB; the saved spout
+  data ended `SpoutTank: {Amount: 0, ProcessingTicks: -1}`.
+- **Order and coexist:** replacing the spout fluid with 1000 mB of lava logged the first
+  registration called and answering 0 (`water fluid=minecraft:lava ... take=0`), then the second
+  called with `available=1000 ... take=500` and committed `500`, then another cycle committed the
+  remaining 500; the saved spout ended at amount 0.
+- **Errors:** no probe errors or panics appeared.
+
+The review changes to registration order and error text were covered by the Rust checks above;
+no new in-game run was made. Not tested in game: re-registering an id while another basin
+behaviour is registered (covered by the glue test), re-registration in the middle of a cycle
+(covered by the glue test), block entity targets, target removal mid-cycle, or a dedicated
+server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server was not
+run.
+
+---
+
+## Addon API: basin contents, raw addon recipe JSON and recipe predicates (branch `feat/api-basin-r2`), in game on Dev `814d486`
+
+`create::api::basin` adds three helpers for addon basin machines:
+
+- `contents(host, level, pos)` takes `&dyn ServerHost` like `is_basin`, `can_continue` and
+  `heat_level`, so a recipe predicate can call it. It returns `BasinContents` with the non-empty
+  input and output item slots and input and output tanks as `FluidStack`s (with potion contents and
+  bottle components, ready for `CompiledFilter::test_fluid`). Empty slots and tanks are left out;
+  results waiting in a sideways basin's spout buffers are not in the basin and not in the snapshot.
+- `recipe_json(recipe_type, recipe_id)` returns the raw JSON text of a loaded addon basin recipe
+  under its own addon recipe type (asking by `create:compacting` for an addon press recipe gives
+  `None`). Raw JSON is stored only for recipes the last reload actually read as basin recipes.
+- `register_recipe_predicate(recipe_type, predicate)` registers one predicate per addon recipe
+  type (a second call replaces the first; invalid or `create:`/`minecraft:` ids are refused). The
+  `RecipeCheck` gives `host`, `level`, basin `pos`, the `BasinRecipe` under its own addon type and
+  its raw JSON. The predicate belongs to the recipe's own type wherever it is found: Create's press
+  asks it when looking for a recipe, when checking whether to restart and when applying at the
+  bottom of its stroke, and `matching_recipes`, `recipe_matches` and `apply_recipe` ask it whether
+  the recipe is queried by its own type or by `create:compacting`. It is asked last, only after the
+  recipe's ingredients, heat, outputs and (where applicable) filter fit; asking for
+  `create:compacting` no longer bypasses it. `publish` fetches each addon type's recipe list once
+  rather than once per recipe.
+
+Checks on this worktree off `origin/main` `f337888c` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1286 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1930 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::processing::basin::addon_basin_tests::publish_keeps_each_loaded_addon_recipes_json_under_its_own_type`
+covers raw JSON stored through a real recipe publish, a readable recipe beside an unparseable one,
+the recipe in the press book, querying by `create:compacting` giving `None`, and removal on reload.
+`the_press_asks_an_addon_press_types_predicate_last` covers the press refusing to start, refusing
+at the bottom without consuming inputs, running and restarting when allowed, and not asking the
+predicate before ingredients or spout room fit.
+`an_addon_press_recipe_asked_for_as_compacting_keeps_its_own_predicate` covers
+`matching_recipes`, `recipe_matches` and `apply_recipe` under both the own type and
+`create:compacting`, asking last, replacing the predicate, keeping it on refused ids, and calling
+`contents` from inside the predicate.
+`api_contents_reads_inputs_outputs_and_tanks_as_fluid_stacks` covers input and output slots with
+an empty slot omitted, an empty tank omitted, water and a splash potion as `FluidStack`s with
+potion components, and `CompiledFilter::test_fluid` matching them. `docs/addon-basin.md` and
+`docs/addon-api.md` §10 document the new helpers, timing and limits.
+
+Single player, world `BasinR2SPFinal2`, native image `native-814d486-cf243df861df` built from this branch with a
+temporary `basinprobe` mod (not committed) defining a `basinprobe:fermenting` recipe type, two
+recipes (`basinprobe:fermenting/sugar_allow` and `.../sugar_deny`) with a custom `mold` field, and
+a predicate that accepts only `sugar_allow` when `raw_json` contains `basinprobe:bar`, `pos` is
+the basin and `contents(check.host, check.level, check.pos)` succeeds:
+
+- **Registration:** the probe logged `register recipe_type=Ok(()) pred=Ok(()) bad=Err(InvalidId
+  { recipe_type: "bad" }) reserved=Err(ReservedNamespace { recipe_type: "create:basin" })`.
+- **Raw JSON:** with an empty basin, `recipe_json` returned the raw text for both loaded recipes
+  (including `"mold":"basinprobe:bar"`) and `None` for `basinprobe:fermenting/missing`.
+- **Empty basin:** `contents` reported `inputs=[] outputs=[] input_fluids=[] output_fluids=[]`;
+  `matching_recipes` returned `Some([])`, and `recipe_matches` / `apply_recipe` were false for
+  both recipes; the predicate was not asked for any of them (ingredients missing).
+- **Sugar in basin:** after dropping one `minecraft:sugar` onto the basin, `contents` reported
+  `inputs=["minecraft:sugarx1"]`, `matching_recipes` ran the predicate on both matching recipes
+  (the predicate read `contents` through `check.host` and logged `contents_inputs=1
+  contents_fluids=0`) and returned `Some(["basinprobe:fermenting/sugar_allow"])`; `recipe_matches`
+  returned `Some(true)` for `sugar_allow` and `Some(false)` for `sugar_deny`; `apply_recipe`
+  returned `Some(false)` for `sugar_deny` and `Some(true)` for `sugar_allow`, leaving `contents`
+  with `outputs=["minecraft:emeraldx1"]` and no input items.
+- **Errors:** no probe errors or panics appeared.
+
+Not tested in game: fluid/potion snapshots in `contents` (covered by the unit test), the press
+predicate paths (covered by the unit tests), a predicate that changes across a reload, or a
+dedicated server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server
+was not run.
+
+---
+
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
 
 Cause, each logged in game on a dedicated server whose link a proxy holds up:
@@ -382,6 +1090,59 @@ Not played: adventure mode, and breaks another mod refuses (a refused write is i
 Checks: `cargo sunrise-mod check`, formatting and Clippy of the mod and its engine, their tests (1,234 and 1,874), `create-data`'s tests and
 `create-fuzz`'s Rust checks all pass. Three new tests count what is given and dropped; each fails without its fix.
 
+## A piston removed while it moves (branch `fix/removed-moving-piston`, #1188), in game on Dev `814d486`
+
+Create's `MechanicalPistonBlockEntity.disassemble` breaks the whole line of a piston that is removed while it
+moves, once its structure is back, always with drops. The port put the structure back and left the head and poles
+standing. The break rules are now in the engine (`create_engine::piston::breaks`, beside `collect`), and the same
+rules run for a removed piston. `docs/addon-api.md` says what an encased pole's sleeve lets through.
+
+Single player and a dedicated server with a joined client, before (`b32967c4`) and after. Lines are drawn along the
+piston's way: `B` retracted, `E` extended, `V` moving, `p` pole, `H` head, `S` the stone it pushes. Survival breaks at
+full health without resistance. Every item on the ground and in the inventory was counted.
+
+| Case | Before | After |
+|---|---|---|
+| A piston with 6 poles, one to three blocks out, facing each of the six ways, normal and sticky, mined or taken by `/setblock` | `...ppppp.HS`, only the piston drops | `..........S`, and 6 poles |
+| The same by a creative player, TNT, a drill, `/fill`, `/setblock ... destroy`, going back in, and in a frozen game (`/tick freeze`) | Head and poles stay | 6 poles, the stone stays |
+| A line at rest, out or in, its piston, head or a pole mined | As Create | The same, case by case |
+| A deployer breaks the piston, the head or a pole of a line at rest | Only that block goes | The rest of the line drops; what it mined is the deployer's |
+| A deployer breaks a moving piston | Poles and head stay | 6 poles |
+| A vanilla piston pushes a pole out of a line, or a piston or pole beside a moving one | No pole lost | The same |
+| A structure template loaded over a line at rest | The template's line, which runs on | The same |
+| A template or `/fill` over a moving line | Poles and head stay between what was written | What was written before the piston went is broken by the landing and drops, what was written after it stays; all 6 poles drop. Air written over a carried stone's cell doesn't clear the stone, as it would in Create |
+| `/setblock` and `stop` (or Save and Quit) at once, three times | Line stands after reopening | 6 poles after reopening |
+| Removed by `/setblock` with the piston's column loaded but not ticking and the next one, which its front is in, not loaded; also with all of it let go at once | Line stands | The stones are back in the other column, the line broken; 6 poles |
+| A sleeve line (`O`) of 6 mined or removed as it moves | Poles and head stay | 6 poles and 6 sleeves |
+| A filled sleeve put behind a piston showing its "no poles" message | Message stays | Message goes; an empty sleeve or one across leaves it, a pole clears it |
+
+Filled sleeves in front of an extended piston (`EOpH`, `EpOH`, `EOOH`; with and without a stone; normal and sticky;
+east and up), three strokes each, and stopped halfway:
+
+| Case | Before | After |
+|---|---|---|
+| Sticky, `EOpHS`, in | `pppBS`, the stone destroys the sleeve | `pEOHS`, and out again to `EOpHS` |
+| `EOpH`, stopped two blocks in | `ppEHS`, the head destroys the sleeve | `pEOHS` |
+| `EpOH`, `EOOH` | The head goes through the sleeve | Doesn't start: the head is at the sleeve |
+| A carried pole (piston or gantry) into an empty sleeve | Goes in and destroys it | Stops in front |
+
+The rest of the encased pole cases from #1186 (moving out and back, changed and mined sleeves, two pistons sharing one,
+gantries, saving and reopening halfway, unloading) were run again. Each kept its poles and sleeves.
+
+The review played main against the branch again on a server with a joined client (north, east, up and down), and a smaller set in
+single player: nothing lost or doubled. A bearing's arm that lands on an empty sleeve breaks it, and the sleeve drops.
+
+The deployer rows, the vanilla piston rows, the unloaded column and the sleeves in front were run on the final build. The
+others ran on the build just before the deployers' fix, which only changes how the breaking player is found. The unloaded
+column was tried before the fix on the server only.
+
+A carried stone that can't land drops as stone, not cobblestone (`API_GAPS.md`, drops of a block that stands nowhere).
+
+Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
+`test` for `create/` (1265 + 4 passed), the engine (1911 + 1), `tools/create-data` (76; its clippy was not run) and
+`tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server; Create itself beside this; Bits
+n' Bobs' own sleeves (a probe mod's were used).
+
 ## Addon API: encased piston extension poles (branch `feat/api-encased-poles`), in game on Dev `814d486`
 
 `create::api::blocks::register_encased_pole` registers another mod's encased piston pole
@@ -391,11 +1152,11 @@ front of an extended piston's base); assembly leaves the sleeve in place with `e
 carries the stock pole in the moving structure. A returning pole landing on an empty aligned
 sleeve (`empty=true`) refills it in place (`empty=false`) instead of placing a stock pole.
 Collision checks for leading blocks pass only an aligned extension pole through an empty aligned
-sleeve, so a leading head, pushed block or gantry load is stopped by it; other structure cells or
-landings can still land in an empty sleeve and destroy it, as `docs/addon-api.md` lists. Replacing
+sleeve, so a leading head, pushed block or gantry load is stopped by it (since #1188 only the
+piston's own poles, see that section). Replacing
 the sleeve while the pole is away skips refill, and the ordinary landing rules apply. Breaking a
-mechanical piston, its head or an extension pole (for pistons at rest only; taking a moving piston
-away is not covered here and is tracked separately in #1188) now follows Create's break rules,
+mechanical piston, its head or an extension pole (for pistons at rest only; a moving piston taken
+away came with #1188) now follows Create's break rules,
 recognizing registered encased poles as extension poles (empty sleeves included), destroying the
 line's other blocks or retracting the base as Create does; the rules run from
 `BlockPart::on_destroyed_by_player`, once the break is allowed, so a cancelled break leaves the
@@ -403,7 +1164,7 @@ line standing. Ids outside the addon's namespace are refused (`InvalidId`, `Rese
 duplicate registrations return `Duplicate`, and blocks with another role conflict in either
 registration order (`ConflictingRole`). When a world opens, a registered pole missing any
 `facing` or `empty` state is switched off in that world and the game's log says why.
-`aligned_pole_offsets` returns an empty set when no encased pole is registered. The API does not
+The API does not
 add manual casing, right-click refill/uncasing, models or recipes, which stay with the addon. Docs
 are in `docs/addon-api.md`; the Bits n' Bobs notice is in `THIRD_PARTY_NOTICES.md` and
 `create/NOTICE.md`, including its copyright line.
@@ -442,7 +1203,7 @@ breaks at `[4,131,4]`, and registering `poleprobe:no_empty` with only `facing`:
   sleeve `[5,140,4]`; breaking a stock pole `[5,140,4]` between base `[4,140,4]` and head
   `[6,140,4]` retracted the base and removed the head; and breaking an occupied encased pole
   `[5,140,4]` in that line retracted the base and removed the head.
-- **Occupied front sleeve retracts whole:** at y=180 an extended east-facing piston at `[4,180,4]`
+- **Occupied front sleeve retracts whole** (since #1188 the head stops in front of it)**:** at y=180 an extended east-facing piston at `[4,180,4]`
   with occupied sleeve `[5,180,4]` and head `[6,180,4]`, powered by a motor added last at
   `[4,179,4]` facing up, retracted after 120 ticks: the piston was `retracted`, `[5,180,4]` was
   `poleprobe:brass_encased_pole[empty=true,facing=east]`, the head was air, and stock poles sat at
@@ -1843,7 +2604,7 @@ Not done or limited:
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §13): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §16): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -1863,7 +2624,7 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §13 documents the field and says its item's defaults are deliberately not
+fake. `docs/addon-api.md` §16 documents the field and says its item's defaults are deliberately not
 copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
 jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
 Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own

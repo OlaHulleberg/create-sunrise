@@ -198,6 +198,26 @@ pub(crate) fn give_back(host: &mut dyn ServerHost, player: PlayerRef, stack: Ite
     }
 }
 
+/// `ItemStack.CODEC`'s form of `stack` (`ItemStack::to_nbt`), with its item named `id`: for what
+/// is saved without the game at hand (`AttachmentCodec`).
+pub(crate) fn stack_nbt(stack: &ItemStack, id: &str) -> Compound {
+    let count = |n: u32| i32::try_from(n).map_or(Tag::Long(i64::from(n)), Tag::Int);
+    let mut c = Compound::new();
+    c.insert("id".into(), Tag::String(id.into()));
+    c.insert("count".into(), count(stack.count()));
+    let mut patch = stack
+        .components()
+        .map(|patch| patch.as_nbt().clone())
+        .unwrap_or_default();
+    if let Some(damage) = stack.damage_component() {
+        patch.insert("minecraft:damage".into(), count(damage));
+    }
+    if !patch.is_empty() {
+        c.insert("components".into(), Tag::Compound(patch));
+    }
+    c
+}
+
 /// What the item in `player`'s main hand does to the left click on the block at `pos`; whether the
 /// click then goes no further.
 pub(crate) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef, pos: [i32; 3]) -> bool {
@@ -238,6 +258,12 @@ pub(crate) fn sneaking(host: &dyn Host, player: PlayerRef) -> bool {
 /// `Player.isCreative`.
 pub(crate) fn creative(host: &dyn Host, player: PlayerRef) -> bool {
     player.is_creative(host) == Some(true)
+}
+
+/// Whether `player`'s left click reaches `BlockState.attack`: a creative player breaks the block at
+/// once instead, and one who may not build is refused before (`blockActionRestricted`).
+pub(crate) fn attacks(host: &dyn Host, player: PlayerRef) -> bool {
+    !creative(host, player) && player.may_build(host) != Some(false)
 }
 
 /// `player.displayClientMessage(Component.translatable(key), true)`.

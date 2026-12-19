@@ -174,7 +174,9 @@ fn use_on(host: &mut dyn ServerHost, event: &UseOnEvent<'_>) -> Option<Interacti
         // the wheel it holds (`WaterWheelStructuralBlock.onSneakWrenched`), the frame going
         // through its own shape updates.
         let target = with_world(|w| w.sneak_wrenched(lv.dim, pos, id)).unwrap_or(pos);
-        remove(&mut lv, player, target, event.stack);
+        if !refused(&mut lv, player, target) {
+            remove(&mut lv, player, target, event.stack);
+        }
         return Some(InteractionResult::Success);
     }
     Some(wrenched(&mut lv, pos, block, clicked))
@@ -272,27 +274,51 @@ fn pickup(host: &dyn crate::platform::Host, state: crate::platform::BlockState) 
     crate::glue::block_in_tag(host.tags(), state.block(), "create:wrench_pickup") == Some(true)
 }
 
+thread_local! {
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether `break_block` is told of a wrench's question ([`refused`]): Create's blocks, which hear
+/// a player's own break through it (`playerWillDestroy`, `onDestroyedByPlayer`), don't hear that
+/// one.
+pub(crate) fn asking() -> bool {
+    ASKING.get()
+}
+
+/// `IWrenchable.onSneakWrenched`'s `BreakEvent`: whether another mod or the game keeps `player`
+/// from taking the block at `pos`.
+pub(crate) fn refused(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    pos: [i32; 3],
+) -> bool {
+    ASKING.set(true);
+    let canceled = player.break_canceled(&mut *lv.host, pos);
+    ASKING.set(false);
+    canceled == Some(true)
+}
+
 /// `onSneakWrenched` and `onItemUseOnOther`: `Block.getDrops` with the wrench, back into the
-/// inventory outside creative, `destroyBlock(pos, false)`, then `WRENCH_REMOVE` (an item pickup
-/// and a netherite block's hit, each at .25 and .75 times) at a pitch of `nextFloat() * .5 + .5`.
+/// inventory outside creative once the block went, `destroyBlock(pos, false)`, then
+/// `WRENCH_REMOVE` (an item pickup and a netherite block's hit, each at .25 and .75 times) at a
+/// pitch of `nextFloat() * .5 + .5`.
 fn remove(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
     pos: [i32; 3],
     wrench: &crate::platform::ItemStack,
 ) {
-    if !super::creative(&*lv.host, player) {
-        let drops = lv
-            .level
-            .block_drops(&mut *lv.host, pos, Some(wrench), Some(player.entity()))
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        for d in drops {
-            give_back(lv.host, player, d);
-        }
+    let drops = if super::creative(&*lv.host, player) {
+        Vec::new()
+    } else {
+        crate::glue::drops::of_block(lv, pos, wrench, player)
+    };
+    if !lv.destroy_block(pos, false) {
+        return;
     }
-    lv.destroy_block(pos, false);
+    for d in drops {
+        give_back(lv.host, player, d);
+    }
     let pitch = random(lv) * 0.5 + 0.5;
     for name in ["create:wrench_remove", "create:wrench_remove_compounded_1"] {
         sound(lv, name, pos, 0.25, 0.75 * pitch);
@@ -733,5 +759,76 @@ mod tests {
                 });
             },
         );
+    }
+
+    /// `onSneakWrenched` returns before it gives or breaks anything once the `BreakEvent` is
+    /// cancelled, and what it took is given once.
+    #[test]
+    fn a_wrench_gives_a_block_s_drops_once_and_none_of_a_refused_one() {
+        use crate::glue::deployer_clicks::{PLAYER, POS, clear, place, run};
+        use crate::glue::trains::test_server::BELT_END;
+        use crate::platform::GameMode;
+        run(
+            "glue::items::wrench::tests::a_wrench_gives_a_block_s_drops_once_and_none_of_a_refused_one",
+            &[],
+            &[],
+            |s| {
+                let wrench = s.stack("create:wrench", 1);
+                for (mode, refused, given) in [
+                    (GameMode::Survival, true, 0),
+                    (GameMode::Survival, false, 2),
+                    (GameMode::Creative, false, 0),
+                ] {
+                    s.empty(PLAYER);
+                    s.act(PLAYER, None);
+                    s.set_game_mode(PLAYER, mode);
+                    s.refuse.clear();
+                    clear(s, POS);
+                    place(s, POS, BELT_END);
+                    if refused {
+                        s.refuse.insert(POS);
+                    }
+                    let player = crate::platform::prelude::ServicesServerHost::players(s)
+                        .acting_player()
+                        .unwrap();
+                    let mut lv = s.level();
+                    assert_eq!(super::refused(&mut lv, player, POS), refused);
+                    remove(&mut lv, player, POS, &wrench);
+                    let mut got = s.carried(PLAYER);
+                    got.sort();
+                    let want = [("create:belt_connector", 1), ("create:shaft", 1)]
+                        .map(|(id, n)| (id.to_owned(), n));
+                    assert_eq!(got, want[..given], "{mode:?}, refused {refused}");
+                    assert_eq!(s.blocks[&POS] == s.state(BELT_END), refused);
+                }
+            },
+        );
+    }
+
+    /// Another mod cancels the `BreakEvent`: the block stays and nothing is given, in creative too.
+    #[test]
+    fn a_wrench_takes_no_block_another_mod_keeps() {
+        use crate::glue::deployer_clicks::{PLAYER, POS, clear, place, run_refused, sneak_wrench};
+        use crate::glue::trains::test_server::BELT_END;
+        use crate::platform::GameMode;
+        const NAME: &str = "glue::items::wrench::tests::a_wrench_takes_no_block_another_mod_keeps";
+        let wrenched = |s: &mut TestServer, mode| {
+            s.empty(PLAYER);
+            place(s, POS, BELT_END);
+            s.act(PLAYER, None);
+            s.set_game_mode(PLAYER, mode);
+            sneak_wrench(s, PLAYER);
+            let given = s
+                .carried(PLAYER)
+                .iter()
+                .filter(|c| c.0 != "create:wrench")
+                .count();
+            (s.blocks[&POS] == s.state(BELT_END), given)
+        };
+        run_refused(NAME, &[], &[], |s| {
+            assert_eq!(wrenched(s, GameMode::Survival), (true, 0));
+            clear(s, POS);
+            assert_eq!(wrenched(s, GameMode::Creative), (true, 0));
+        });
     }
 }

@@ -1,0 +1,345 @@
+//! Addon display link targets (`DisplayTarget`) and sources (`DisplaySource`).
+//!
+//! Call [`register_target`] and [`register_source`] during mod registration (`Hooks::register`) on
+//! the server (or on both sides). A block may register several sources; each source's `id` names
+//! it in the link screen and saved link data, and its `label` is shown as the source's title.
+//! Call [`notify_source_changed`] when an addon source block's displayed data changes so adjacent
+//! Create display links refresh immediately.
+
+use crate::platform::{BlockState, LevelRef, ServerHost};
+use std::sync::RwLock;
+
+/// Why [`register_target`] or [`register_source`] refused an id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DisplayError {
+    /// The id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in its
+    /// path), as `mymod:station_board`.
+    InvalidId { id: String },
+    /// The id is in a namespace whose blocks or sources Create or the game already decide
+    /// (`create:`, `minecraft:`).
+    ReservedNamespace { id: String },
+}
+
+impl std::fmt::Display for DisplayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
+            Self::ReservedNamespace { id } => write!(
+                f,
+                "`{id}` is in a namespace another mod can't register display targets or sources in"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DisplayError {}
+
+fn validate(id: &str) -> Result<(), DisplayError> {
+    if !super::is_id(id) {
+        return Err(DisplayError::InvalidId { id: id.to_owned() });
+    }
+    if id.starts_with("create:") || id.starts_with("minecraft:") {
+        return Err(DisplayError::ReservedNamespace { id: id.to_owned() });
+    }
+    Ok(())
+}
+
+/// Largest row count an addon display target's stats are clamped to.
+pub const MAX_ROWS: i32 = 256;
+/// Largest column count an addon display target's stats are clamped to.
+pub const MAX_COLUMNS: i32 = 1024;
+
+/// Dimensions of a display target (`DisplayTargetStats`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DisplayStats {
+    /// Maximum number of rows the target accepts (clamped to `1..=MAX_ROWS`).
+    pub rows: i32,
+    /// Maximum characters per row (clamped to `1..=MAX_COLUMNS`).
+    pub columns: i32,
+}
+
+impl DisplayStats {
+    /// Creates a target size of `rows` lines by `columns` characters.
+    pub const fn new(rows: i32, columns: i32) -> Self {
+        Self { rows, columns }
+    }
+}
+
+/// Context passed when Create queries an addon display target's stats (`DisplayTarget.provideStats`).
+#[non_exhaustive]
+pub struct TargetQuery<'a> {
+    pub host: &'a dyn ServerHost,
+    pub level: LevelRef,
+    /// Position of the target block.
+    pub pos: [i32; 3],
+    /// Position of the display link asking for the target's size.
+    pub link: [i32; 3],
+    pub state: BlockState,
+}
+
+/// Context passed when Create writes lines to an addon display target
+/// (`DisplayTarget.acceptText`).
+#[non_exhaustive]
+pub struct TargetText<'a> {
+    /// The server, to store the lines on the target or its block entity.
+    pub host: &'a mut dyn ServerHost,
+    /// The level containing the target and link.
+    pub level: LevelRef,
+    /// Position of the target block.
+    pub pos: [i32; 3],
+    /// Position of the display link writing the lines.
+    pub link: [i32; 3],
+    /// First line being written (`0` unless configured otherwise). This can be negative or past
+    /// the target's rows: check or clamp it before indexing rows.
+    pub line: i32,
+    /// Formatted plain-text lines starting at `line`.
+    pub text: &'a [String],
+}
+
+/// An addon display target (`DisplayTarget`).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct DisplayTarget {
+    /// Returns the target's row/column capacity (`DisplayTarget.provideStats`).
+    pub stats: fn(&TargetQuery<'_>) -> DisplayStats,
+    /// Receives formatted plain-text lines starting at `line` (`DisplayTarget.acceptText`).
+    pub accept_text: fn(&mut TargetText<'_>),
+}
+
+impl DisplayTarget {
+    /// Builds a target from its `stats` query and `accept_text` writer.
+    pub const fn new(
+        stats: fn(&TargetQuery<'_>) -> DisplayStats,
+        accept_text: fn(&mut TargetText<'_>),
+    ) -> Self {
+        Self { stats, accept_text }
+    }
+}
+
+/// Context passed when Create reads an addon display source (`DisplaySource.provideText`).
+#[non_exhaustive]
+pub struct SourceQuery<'a> {
+    pub host: &'a dyn ServerHost,
+    pub level: LevelRef,
+    /// Position of the source block.
+    pub pos: [i32; 3],
+    /// Position of the display link reading the source.
+    pub link: [i32; 3],
+    pub state: BlockState,
+    /// Capacity of the display target receiving the lines.
+    pub stats: DisplayStats,
+}
+
+/// An addon display source (`DisplaySource`).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct DisplaySource {
+    /// Namespaced id of this source (outside `create:` and `minecraft:`).
+    pub id: &'static str,
+    /// Human-readable label shown as the source's title in the display link screen.
+    pub label: &'static str,
+    /// Produces the lines of text for the display target (`DisplaySource.provideText`).
+    pub provide_text: fn(&SourceQuery<'_>) -> Vec<String>,
+}
+
+impl DisplaySource {
+    /// Builds a source with namespaced `id`, display `label`, and `provide_text` callback.
+    pub const fn new(
+        id: &'static str,
+        label: &'static str,
+        provide_text: fn(&SourceQuery<'_>) -> Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            label,
+            provide_text,
+        }
+    }
+}
+
+static TARGETS: RwLock<Vec<(String, DisplayTarget)>> = RwLock::new(Vec::new());
+static SOURCES: RwLock<Vec<(String, DisplaySource)>> = RwLock::new(Vec::new());
+
+/// Registers `block` (`mymod:station_board`) as a display link target (`DisplayTarget`).
+///
+/// Re-registering the same `block` replaces its target callbacks. Blocks in `create:` or
+/// `minecraft:`, or malformed ids, are refused.
+pub fn register_target(block: &str, target: DisplayTarget) -> Result<(), DisplayError> {
+    validate(block)?;
+    let mut list = TARGETS.write().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(id, _)| id != block);
+    list.push((block.to_owned(), target));
+    Ok(())
+}
+
+/// Registers `source` as a display link source for `block` (`mymod:trading_depot`).
+///
+/// A block may have several sources, one for each distinct `source.id`, in registration order.
+/// Re-registering the same `block` and `source.id` replaces that source's callback. Block and
+/// source ids in `create:` or `minecraft:`, or malformed ids, are refused.
+pub fn register_source(block: &str, source: DisplaySource) -> Result<(), DisplayError> {
+    validate(block)?;
+    validate(source.id)?;
+    let mut list = SOURCES.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = list
+        .iter_mut()
+        .find(|(id, s)| id == block && s.id == source.id)
+    {
+        entry.1 = source;
+    } else {
+        list.push((block.to_owned(), source));
+    }
+    Ok(())
+}
+
+/// Notifies any Create display links attached to `pos` in `level` to refresh on the next tick
+/// (`DisplayLinkBlock.notifyGatherers`).
+pub fn notify_source_changed(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) {
+    crate::glue::display::notify_addon_source(host, level, pos);
+}
+
+pub(crate) fn target_of(block: &str) -> Option<DisplayTarget> {
+    TARGETS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(id, _)| id == block)
+        .map(|(_, t)| *t)
+}
+
+/// Every source registered for `block`, in registration order.
+pub(crate) fn sources_of(block: &str) -> Vec<DisplaySource> {
+    SOURCES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(id, _)| id == block)
+        .map(|(_, s)| *s)
+        .collect()
+}
+
+/// The source registered for `block` under `source_id`.
+pub(crate) fn source_for(block: &str, source_id: &str) -> Option<DisplaySource> {
+    SOURCES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(id, s)| id == block && s.id == source_id)
+        .map(|(_, s)| *s)
+}
+
+/// Whether `source_id` is a registered addon source id on any block (for saved link data).
+pub(crate) fn is_source_id(source_id: &str) -> bool {
+    SOURCES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(_, s)| s.id == source_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(_: &TargetQuery<'_>) -> DisplayStats {
+        DisplayStats::new(4, 32)
+    }
+
+    fn accept(_: &mut TargetText<'_>) {}
+
+    fn provide(_: &SourceQuery<'_>) -> Vec<String> {
+        vec!["OK".into()]
+    }
+
+    #[test]
+    fn registration_validates_ids_and_reserved_namespaces() {
+        let target = DisplayTarget::new(stats, accept);
+        let source = DisplaySource::new("mymod:status", "Status", provide);
+
+        assert_eq!(
+            register_target("bad", target),
+            Err(DisplayError::InvalidId { id: "bad".into() })
+        );
+        assert_eq!(
+            register_target("create:display_board", target),
+            Err(DisplayError::ReservedNamespace {
+                id: "create:display_board".into()
+            })
+        );
+        assert_eq!(
+            register_source("minecraft:sign", source),
+            Err(DisplayError::ReservedNamespace {
+                id: "minecraft:sign".into()
+            })
+        );
+        assert_eq!(
+            register_source(
+                "mymod:meter",
+                DisplaySource::new("create:bad", "Bad", provide)
+            ),
+            Err(DisplayError::ReservedNamespace {
+                id: "create:bad".into()
+            })
+        );
+        assert_eq!(
+            register_source("mymod:meter", DisplaySource::new("Bad", "Bad", provide)),
+            Err(DisplayError::InvalidId { id: "Bad".into() })
+        );
+        assert_eq!(register_target("mymod:board", target), Ok(()));
+        assert_eq!(register_source("mymod:meter", source), Ok(()));
+        assert!(target_of("mymod:board").is_some());
+        assert_eq!(
+            sources_of("mymod:meter")
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>(),
+            ["mymod:status"]
+        );
+    }
+
+    #[test]
+    fn several_sources_share_a_block_and_an_id_replaces() {
+        fn first(_: &SourceQuery<'_>) -> Vec<String> {
+            vec!["first".into()]
+        }
+        fn second(_: &SourceQuery<'_>) -> Vec<String> {
+            vec!["second".into()]
+        }
+        fn replaced(_: &SourceQuery<'_>) -> Vec<String> {
+            vec!["replaced".into()]
+        }
+
+        let a = DisplaySource::new("mymod:first", "First", first);
+        let b = DisplaySource::new("mymod:second", "Second", second);
+        let c = DisplaySource::new("mymod:first", "First replaced", replaced);
+        assert_eq!(register_source("mymod:depot", a), Ok(()));
+        assert_eq!(register_source("mymod:depot", b), Ok(()));
+        assert_eq!(
+            sources_of("mymod:depot")
+                .iter()
+                .map(|s| (s.id, s.label))
+                .collect::<Vec<_>>(),
+            [("mymod:first", "First"), ("mymod:second", "Second")]
+        );
+        assert_eq!(register_source("mymod:depot", c), Ok(()));
+        assert_eq!(
+            sources_of("mymod:depot")
+                .iter()
+                .map(|s| (s.id, s.label))
+                .collect::<Vec<_>>(),
+            [
+                ("mymod:first", "First replaced"),
+                ("mymod:second", "Second")
+            ]
+        );
+        assert_eq!(
+            source_for("mymod:depot", "mymod:first").map(|s| s.label),
+            Some("First replaced")
+        );
+        assert!(source_for("mymod:other", "mymod:first").is_none());
+        assert!(is_source_id("mymod:second"));
+        assert!(!is_source_id("mymod:missing"));
+    }
+}

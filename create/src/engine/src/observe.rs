@@ -104,12 +104,6 @@ pub fn passes(filter: Option<&str>, item: &str) -> bool {
     crate::chute::passes(filter, item)
 }
 
-/// `FilterItemStack.test(level, FluidStack)`: the fluid the filter item empties into (a
-/// bucket's); a filter that holds none passes no fluid.
-pub fn passes_fluid(filter: Option<&str>, fluid: Fluid) -> bool {
-    filter.is_none_or(|f| Fluid::of_bucket(f) == Some(fluid))
-}
-
 /// One inventory slot as a detector sees it: its item (none: empty), count and the item's
 /// largest stack.
 #[derive(Clone, Debug, PartialEq, Eq)]

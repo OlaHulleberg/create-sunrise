@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 pub fn adopt(block: Block, data: &mut Nbt) {
     let (key, value) = match block {
         Block::ItemHatch => ("HatchFilter", compound(data, FILTER)),
-        Block::CreativeCrate => ("Supply", filter_id(data)),
+        Block::CreativeCrate => ("Supply", compound(data, FILTER)),
         Block::SmartFluidPipe => {
-            let pipe = filter_id(data).map(|id| Nbt::compound([("Item", id)]));
+            let pipe = compound(data, FILTER).map(|f| Nbt::compound([("Item", f)]));
             ("SmartPipe", pipe)
         }
         Block::BrassTunnel => {
@@ -54,12 +54,6 @@ pub fn adopt(block: Block, data: &mut Nbt) {
 }
 
 const FILTER: &str = "Filter";
-
-/// The item of `FilteringBehaviour.write`'s `Filter`, for a block the port keeps no more of.
-fn filter_id(data: &Nbt) -> Option<Nbt> {
-    let id = data.get(FILTER)?.get("id")?.text()?;
-    Some(Nbt::String(id.to_owned()))
-}
 
 /// `ThresholdSwitchBlockEntity.writeCommon` writes its whole amounts as floats.
 fn whole_amounts(data: &mut Nbt) {
@@ -291,14 +285,12 @@ mod tests {
         );
         assert_eq!(
             adopted(Block::CreativeCrate, "Supply", with_filter()),
-            Some(text("minecraft:coal"))
+            Some(filter())
         );
         assert_eq!(
             adopted(Block::SmartFluidPipe, "SmartPipe", with_filter()),
-            Some(Nbt::compound([("Item", text("minecraft:coal"))]))
+            Some(Nbt::compound([("Item", filter())]))
         );
-        let none = vec![(FILTER, Nbt::compound([]))];
-        assert_eq!(adopted(Block::CreativeCrate, "Supply", none), None);
         assert_eq!(
             adopted(
                 Block::BrassTunnel,
