@@ -303,6 +303,20 @@ pub(crate) fn carried_storage(dim: usize, key: [i32; 3]) -> Option<Mounted> {
     STORAGE.with_borrow(|m| m.get(&home(dim, key)).cloned())
 }
 
+/// `f` changes the items contraption `key` carries as its actors work, and returns whether it
+/// did: the structure is saved with them then. None when it carries none.
+fn change_storage<R>(
+    dim: usize,
+    key: [i32; 3],
+    f: impl FnOnce(&mut Mounted) -> (R, bool),
+) -> Option<R> {
+    let (r, changed) = with_carried_storage(dim, key, f)?;
+    if changed {
+        contents_changed(dim, key);
+    }
+    Some(r)
+}
+
 /// `f` on the storage blocks' items contraption `key` carries, if it carries any.
 pub(crate) fn with_carried_storage<R>(
     dim: usize,
@@ -2681,6 +2695,15 @@ pub(crate) fn mark_dirty(dim: usize, key: [i32; 3]) {
 /// `mark_dirty`, and the structure is saved with what its tanks hold now.
 fn tanks_changed(dim: usize, key: [i32; 3]) {
     mark_dirty(dim, key);
+    contents_changed(dim, key);
+}
+
+/// Contraption `key` is saved with what it carries now. A cart's is lent by its rider, which
+/// takes it back and saves it.
+fn contents_changed(dim: usize, key: [i32; 3]) {
+    if crate::glue::trains::is_cart_key(key) {
+        return;
+    }
     if let Some(source) = super::carried::Source::of(dim, key) {
         super::carried::mark_unsaved(source);
     }
@@ -3279,44 +3302,43 @@ fn break_block(lv: &mut ServerLevel<'_>, at: [i32; 3], tool: Option<&ItemStack>)
 fn collect(lv: &mut ServerLevel<'_>, key: [i32; 3], actor: &Actor, stack: ItemStack) {
     let limit = slot_limit(lv, &stack);
     let dim = lv.dim;
-    let left = STORAGE.with_borrow_mut(|m| {
-        let Some(list) = m.get_mut(&home(dim, key)) else {
-            return Some(stack);
-        };
+    let count = stack.count();
+    let left = change_storage(dim, key, |list| {
         // `ItemHandlerHelper.insertItem`: slot by slot, onto the same items or into an empty
         // slot. A stack can't hold none, so what is left is counted beside it.
-        let mut left = stack.count();
-        for (_, s) in list.iter_mut().filter(|(_, s)| takes_any(s)) {
-            for slot in s.iter_mut() {
-                if left == 0 {
-                    return None;
+        let mut left = count;
+        for slot in list
+            .iter_mut()
+            .filter(|(_, s)| takes_any(s))
+            .flat_map(|(_, s)| s.iter_mut())
+        {
+            if left == 0 {
+                break;
+            }
+            match slot {
+                None => {
+                    let put = left.min(limit);
+                    let mut s = stack.clone();
+                    let _ = s.set_count(put);
+                    *slot = Some(s);
+                    left -= put;
                 }
-                match slot {
-                    None => {
-                        let put = left.min(limit);
-                        let mut s = stack.clone();
-                        let _ = s.set_count(put);
-                        *slot = Some(s);
-                        left -= put;
-                    }
-                    Some(s) if same_stack(s, &stack) => {
-                        let put = left.min(limit.saturating_sub(s.count()));
-                        let _ = s.set_count(s.count() + put);
-                        left -= put;
-                    }
-                    _ => {}
+                Some(s) if same_stack(s, &stack) => {
+                    let put = left.min(limit.saturating_sub(s.count()));
+                    let _ = s.set_count(s.count() + put);
+                    left -= put;
                 }
+                _ => {}
             }
         }
-        (left > 0).then(|| {
-            let mut s = stack;
-            let _ = s.set_count(left);
-            s
-        })
-    });
-    let Some(stack) = left else {
+        (left, left != count)
+    })
+    .unwrap_or(count);
+    if left == 0 {
         return;
-    };
+    }
+    let mut stack = stack;
+    let _ = stack.set_count(left);
     let Some(at) = actor.position else {
         return;
     };
@@ -3896,24 +3918,22 @@ fn extract_one(
     key: [i32; 3],
     accepts: impl Fn(&ItemStack) -> bool,
 ) -> Option<ItemStack> {
-    STORAGE.with_borrow_mut(|m| {
-        let list = m.get_mut(&home(dim, key))?;
-        for (_, s) in list.iter_mut().filter(|(_, s)| s.exposed()) {
-            for slot in s.iter_mut() {
-                let Some(stack) = slot.as_ref() else {
-                    continue;
-                };
-                if !accepts(stack) {
-                    continue;
-                }
-                let mut one = stack.clone();
+    change_storage(dim, key, |list| {
+        let one = list
+            .iter_mut()
+            .filter(|(_, s)| s.exposed())
+            .flat_map(|(_, s)| s.iter_mut())
+            .find(|slot| slot.as_ref().is_some_and(&accepts))
+            .and_then(|slot| {
+                let mut one = slot.clone()?;
                 let _ = one.set_count(1);
                 *slot = slot.take().and_then(|s| s.shrink(1));
-                return Some(one);
-            }
-        }
-        None
+                Some(one)
+            });
+        let taken = one.is_some();
+        (one, taken)
     })
+    .flatten()
 }
 
 /// `f` on the held data of the block at offset `local` of contraption `key`, if it holds any.
@@ -3947,8 +3967,16 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
     let Some(mut d) = with_held(dim, key, a.local, |data| data.deployer.take()).flatten() else {
         return false;
     };
+    let hand = |d: &create_engine::deployer::Deployer| {
+        (d.held.clone(), d.held_damage, d.held_components.clone())
+    };
+    let was = hand(&d);
     let put_back = |d| {
+        let changed = hand(&d) != was;
         with_held(dim, key, a.local, |data| data.deployer = Some(d));
+        if changed {
+            contents_changed(dim, key);
+        }
     };
     let Some(pos) = at.or(d.breaking.map(|b| b.0)) else {
         put_back(d);
@@ -7467,6 +7495,42 @@ mod tests {
                 assert_eq!(slots.len(), 256);
                 assert!(slots[200].is_some());
                 assert!(slots[..200].iter().all(Option::is_none));
+            },
+        );
+    }
+
+    /// What an actor puts into a structure's storage or takes out of it is saved with the
+    /// structure, not at its next save; one that moves nothing saves nothing.
+    #[test]
+    fn what_actors_move_is_saved_with_the_structure() {
+        use crate::glue::persist;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::trains::{cargo_key, take_railway_unsaved};
+
+        isolated_assembly(
+            "glue::contraptions::actors::tests::what_actors_move_is_saved_with_the_structure",
+            || {
+                let (mut s, _world) = TestServer::with_carts(&[], |_| {});
+                let diamond = s.barrel([0, 64, 0], 1);
+                let harvester = Actor::new([0; 3], Kind::Harvester, Dir::North, -1);
+                let key = [40, 64, 40];
+                let moved = |s: &mut TestServer, key, mark: &dyn Fn() -> bool| {
+                    set_carried_storage(0, key, vec![([0, 1, 0], vec![None].into())]);
+                    persist::clear();
+                    assert_eq!(extract_one(0, key, |_| true), None);
+                    assert!(!mark(), "an empty chest gave nothing");
+                    collect(&mut s.level(), key, &harvester, diamond.clone());
+                    assert!(mark(), "the chest took an item");
+                    let full = s.stack("minecraft:coal", 1);
+                    persist::clear();
+                    collect(&mut s.level(), key, &harvester, full);
+                    assert!(!mark(), "the full chest took nothing");
+                    assert_eq!(extract_one(0, key, |_| true), Some(diamond.clone()));
+                    assert!(mark(), "the chest gave an item");
+                };
+                moved(&mut s, key, &|| persist::marked(0, key));
+                take_railway_unsaved();
+                moved(&mut s, cargo_key(3, 1), &take_railway_unsaved);
             },
         );
     }
