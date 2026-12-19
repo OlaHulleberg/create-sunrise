@@ -52,7 +52,6 @@ use create_engine::ghost_menu;
 use create_engine::tank::Fluid;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::Arc;
 
 thread_local! {
@@ -253,7 +252,7 @@ pub(crate) fn filter_of(host: &dyn Host, stack: &ItemStack) -> Filter {
     if filter::FilterItem::of(&s.item().name(host)).is_some() {
         let _ = s.set_count(1);
     }
-    Filter::compile(&spec(host, &s)).with_source(Rc::new(s))
+    Filter::compile(&spec(host, &s)).with_source(Arc::new(s))
 }
 
 /// The filter a belt item's name stands for (`logistics::items::key_of`), as an older version
@@ -279,6 +278,17 @@ pub(crate) fn filter_stack(host: &dyn Host, f: &Filter) -> Option<ItemStack> {
 /// A filter as saved: the stack's NBT.
 pub(crate) fn filter_to_nbt(host: &dyn Host, f: &Filter) -> Option<Tag> {
     Some(Tag::Compound(filter_stack(host, f)?.to_nbt(host)?))
+}
+
+/// [`filter_to_nbt`] without the game at hand.
+pub(crate) fn filter_nbt(f: &Filter) -> Compound {
+    match f.source::<ItemStack>() {
+        Some(stack) => super::stack_nbt(stack, f.id()),
+        None => Compound::from([
+            ("id".into(), Tag::String(f.id().into())),
+            ("count".into(), Tag::Int(1)),
+        ]),
+    }
 }
 
 /// What `filter_to_nbt` wrote, or an item id saved before filter items.
@@ -749,6 +759,21 @@ pub(crate) fn return_filter(
         0.1,
         None,
     );
+}
+
+/// `AllSoundEvents.DENY.playOnServer` where `player` stands, as a filter slot or a paste refuses.
+pub(crate) fn deny(lv: &mut ServerLevel<'_>, player: PlayerRef) {
+    if let Some(at) = player.entity().position(&*lv.host) {
+        lv.level.play_sound(
+            &mut *lv.host,
+            "create:deny",
+            at.map(|v| v.floor() + 0.5),
+            SoundSource::Blocks,
+            1.0,
+            1.0,
+            None,
+        );
+    }
 }
 
 /// `FilteringBehaviour.destroy`: filter items of broken blocks drop at their centre.

@@ -224,6 +224,24 @@ const CASES: &[Case] = &[
         drops: &["create:package_filter", "create:filter"],
     },
     Case {
+        name: "create:creative_crate[facing=north]",
+        fill: |s, pos| {
+            let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+            crate::glue::decor::set_crate_supply(0, pos, Some(filter));
+        },
+        held: |_, pos| Some(crate::glue::decor::crate_supply_of(0, pos)?.describe()),
+        drops: &["create:filter"],
+    },
+    Case {
+        name: "create:item_hatch[facing=north,open=false,waterlogged=false]",
+        fill: |s, pos| {
+            let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+            crate::glue::decor::set_hatch_filter(0, pos, Some(filter));
+        },
+        held: |_, pos| Some(crate::glue::decor::hatch_filter(0, pos)?.describe()),
+        drops: &["create:filter"],
+    },
+    Case {
         name: "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]",
         fill: |s, pos| {
             let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
@@ -273,6 +291,7 @@ fn tick(s: &mut TestServer) {
     crate::glue::schematics::handle_events(&mut s.level(), 0);
     crate::glue::fluids::drop_drained(&mut s.level());
     crate::glue::logistics::Arms.level_tick(&mut s.level());
+    crate::glue::decor::Decor.level_tick(&mut s.level());
 }
 
 /// The block placed at `pos` and filled; what it holds.

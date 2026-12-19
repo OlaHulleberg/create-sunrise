@@ -92,6 +92,79 @@ Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `c
 `test` for `create/` (1326 + 4 passed), the engine (1946 + 1), `tools/create-data` (76; its clippy was not run) and
 `tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
 
+## Deployers and contacts work whichever way they move (branch `fix/actors-move-backwards`, #1226), in game on Dev `814d486`
+
+A riding deployer or redstone contact did nothing while its structure moved away from the way it faces. That rule is the breakers' own in Create
+(`isActive` in the drill's, saw's, plough's and harvester's behaviour, and the roller's stricter one). Deployers and contacts keep the default: they
+work unless turned off. `Actor::active` now says so. Everything that moves goes through it; drawing had the rule only where Create has it.
+
+Played on main (`397eff54`) and the branch, in single player and on a dedicated server with a joined client, in survival at full health. Each
+structure carried deployers punching with a pickaxe, deployers using a stick on levers, one laying cobblestone from the chest aboard, or contacts,
+facing forwards, backwards, sideways, up and down (on the pulley: down, up and two sides).
+
+| What faces backwards | Main | Now |
+|---|---|---|
+| Punching: cart, train both ways, piston, gantry, bearing, pulley, elevator up and down | digs nothing, no wear | digs; one wear a block, each drop once in the chest |
+| Using a stick: cart, train both ways, piston, gantry, bearing | levers stay as they were | levers flip |
+| Laying cobblestone: the same and the pulley, on the way out | none of 6 | 6 of 6, taken from the chest |
+| Contact passing a contact: cart, train both ways, bearing | no pulse | one pulse, dark again once past |
+| Cart digging stone, iron ore and obsidian with a diamond pickaxe | drives past | stands 19 to 21, 61 and 1217 ticks, then goes on |
+| The same, bedrock | drives past | drives past |
+| The block taken away, or changed to stone, after 200 ticks of digging | - | goes on 20 ticks later; digs the stone and goes on |
+| A pickaxe with one use left | - | breaks on the first block; the next is dug with what the chest gives |
+
+The other ways gave the same on both. Elevator floors light on arrival and go dark on leaving on both, and a cart's contact doesn't light them.
+A contact that turned round used to leave the contact it had powered lit for good; a test covers that.
+
+Not played: Create itself, read only. A backwards contact on a piston, gantry or pulley can't meet another, which would have to stand in the
+structure's way. A schematic as a riding deployer's filter prints nothing in either direction (#1173).
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). Three of the four new engine tests fail with the old rule.
+
+## Creative crates, contraption controls and rollers keep whole filters (branch `fix/filter-settings`, #1164, #1103, #1215), in game on Dev `814d486`
+
+The three blocks kept their filter's item id alone. A list filter came back from a save, a ride or a schematic without its settings, stayed in the
+player's hand when a crate took it, and never dropped. They now hold the shared `Filter`, as smart pipes do since #1212: saved as the item's NBT,
+drawn by clients from its id. The whole item goes to a client only with the settings a schematic needs.
+
+- **By hand (`FilteringBehaviour.onShortInteract`).** A crate takes a filter item out of the hand and gives the old one back. Controls and rollers
+  refuse filter items (`create:contraption_controlled`, `isValidMaterial`), but one a schematic or a command put there comes back. In Create a refused
+  click gives the old filter item back *and* keeps it, and a refused paste takes one for nothing (lines 305-321 and 409). Here neither moves an item.
+- **Crates** give their stack with its components. A crate a cannon prints has a blank filter: Create strips its settings (`CreateNBTProcessors`).
+- **Controls** compare the whole item, as `isSameFilter` does: a drill named Bob turns no drill off. Their message names the item instead of its id.
+- **Rollers** with a filter item pave with air, as `getStateToPaveWith` gives for an item that is no block. Rollers in line share their mode and a
+  plain filter but no filter item, as `acceptSharedValues` does. A filter item replaced that way falls to the ground, where Create loses it.
+- **Drops.** Crates and controls are `Clearable`: `/setblock`, `/fill` and `/clone` empty them. A roller isn't, so its filter item drops. A block a
+  structure can't put back drops its filter item, where Create loses it; an item hatch does so too.
+- **Block entities (#1215).** A roller asked only the game which blocks have one, which knows of none on Create's. It now uses `has_block_entity`.
+  No other actor asks the game that question.
+- **#1103.** The settings have been in files saved on a server since #1098. The whole filter was what still went missing.
+  Train controls (`create:controls`) have no block entity in Create, so there is nothing to keep for them.
+
+Played in single player and on a dedicated server with a joined client, in survival with full health for every click. "Main" is `e3ee70e0`,
+played in both modes too.
+
+| What | Main | Now |
+|---|---|---|
+| By hand, 44 checks: lists, an attribute filter and plain items in and out, refused clicks, hand break, wrench, `/setblock`, `/fill`, `/clone ... move` | 21 | 44 in both modes |
+| A crate over a hopper, holding a named coal or a deny list | gives nothing for an item set by `/setblock` as NBT | gives them whole |
+| A roller on a piston with cobblestone and dirt aboard | paves; a deny list comes back blank | paves from the chest; with a deny list it paves nothing, and the list lands whole |
+| Controls off for a drill, and for a drill named Bob | both stop the drill | the plain one stops it, until switched on while riding (by a debug command); Bob doesn't |
+| Left and rejoined while riding, landed, restarted | item ids | the crate's list and the controls' item whole |
+| A file saved by the client on the server, printed in survival: ten blocks, five with lists | - | settings and modes kept, five filters charged; both modes' files are equal |
+| A written book, a list holding it, a drill and cobblestone, each over 65,535 bytes, put in by a survival click | - | whole in the client's schematic, riding, rejoined, landed and restarted; a second client joins; both stay connected |
+| Clipboard from block to block | - | whole; a crate's list costs one filter, a refused list none |
+| A world from main, with a structure under way | - | every item and mode kept, saved anew whole; 17 of 17 |
+
+A filter item saved by main has no settings left to read, so it comes back as a blank one. On 0.2.3 a roller paved with 43 of
+Create's blocks with a block entity, `create:fluid_tank` among them; it refuses them all now (eight of them clicked). The slots' pictures were looked at in both modes.
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). Tests fail with parts of the change taken out. A filter
+holding a 45-page book (over 65,535 bytes) goes through saves and a structure's record in the tests only.
+
+An independent review played trains and minecarts carrying these blocks and deployers clicking them, in both modes. Not played: Create itself, read
+only, and other mods' actors. Not there, on main either: a crate giving its item while it rides a structure (`CreativeCrateMountedStorage`).
+
 ## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
 
 Where Create adds to a block's loot (`getDrops`: a belt end's shaft, an assembler's rail, a clipboard with its pages, a programmed cloth), the
@@ -142,6 +215,31 @@ still loses its held item, as on main (#1222).
 `check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 18 parts of the change taken out, a test fails.
 
 Not played: Create itself, read only.
+
+## Addon API: schedule wait conditions (branch `feat/api-schedule-conditions`), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_condition(id, callback)` runs a saved addon wait condition (`tickCompletion`)
+with `ConditionContext` (`train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking`) and
+its `Data`, answering `Wait::Pending` or `Wait::Complete`. It is asked only on the server while waiting; an unregistered
+condition still pauses with progress kept. `station_entity_ticking` matches `Unloaded` in any dimension without loading a
+chunk and is `None` only away from a station. Documented in `docs/addon-schedule-conditions.md` and `docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `e3ee70e0` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test --locked`
+(1317 tests + 4 doctests, 5 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (1951 + 1); fuzz fmt, clippy,
+tests (173 + 1); data fmt, clippy, tests (76) and `registry --check`. New tests cover refused/replaced ids, `available`,
+Pending/Complete (including two columns in one tick), missing measure, saturation, registered vs unregistered station
+entries, context/`Data`, the held railway, and `station_entity_ticking` matching `Unloaded` in every case. Breaking the
+`start_current_with` known check, `with_world` hold or old ticking read each fails a test.
+
+In game, single player copied world `ScheduleCondSP`, image `native-814d486-8897f6d63a19` with temporary `scheduleprobe`
+mod (not committed): registration/refusals/replacement; a train at Alpha asked 13 then 7 times (`elapsed` 0..12, 0..6) met
+both conditions and a 5-tick delay, then paused at an unregistered entry (`available=false`); a train at Gamma waiting on a
+registered condition was asked as `elapsed` climbed, and after quit/reopen its first ask was `elapsed=598` (saved timer)
+with the same key, `Data`, station view and `ticking=Some(true)` (live ids `8 -> 10`, `9 -> 11`). Every ask saw
+`recursive_trains_none=true`, `recursive_entries_none=true`. Logs `/work/.tmp/opencode/schedule-conditions-probe-{first,reload}.log`; no errors.
+
+Not tested in game: another-dimension station or `ticking=false`, conductor resume/re-registration, dedicated server
+(covered by unit tests). `./run.sh fuzz check` against a running server was not run.
 
 ## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
 

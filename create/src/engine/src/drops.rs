@@ -48,7 +48,7 @@ pub fn survives_explosion(radius: f32, roll: f32) -> bool {
 }
 
 /// Whether the block entity of `b` keeps what it holds through `Clearable.tryClear`, as it is no
-/// `Clearable` (the crafter, the ejector, the gauge, the station) or clears less than it holds (a
+/// `Clearable` (the crafter, the ejector, the gauge, the roller, the station) or clears less than it holds (a
 /// deployer its filter only, a brass tunnel not its sides' filters): that drops as the block goes.
 pub fn outlives_clearing(b: Block) -> bool {
     matches!(
@@ -56,6 +56,7 @@ pub fn outlives_clearing(b: Block) -> bool {
         Block::MechanicalCrafter
             | Block::WeightedEjector
             | Block::FactoryGauge
+            | Block::MechanicalRoller
             | Block::TrackStation
             | Block::Deployer
             | Block::BrassTunnel

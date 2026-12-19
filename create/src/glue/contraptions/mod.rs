@@ -2105,6 +2105,8 @@ mod carried_parts_tests;
 #[cfg(test)]
 mod carried_tests;
 #[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
 mod removed_tests;
 #[cfg(test)]
 mod tests {
@@ -2746,7 +2748,7 @@ mod tests {
                     );
                     assert_eq!(blocks, [([0, 0, 0], id)]);
                     assert_eq!(carried.controls, [([0, 0, 0], cleared.clone())]);
-                    assert_eq!(carried.disabled, [Some("create:mechanical_saw".to_owned())]);
+                    assert_eq!(carried.disabled, [Some("create:mechanical_saw".into())]);
                     with_world(|w| {
                         assert_eq!(w.dims[0].controls.get(&refused_at), Some(&refused));
                         assert!(!w.dims[0].controls.contains_key(&cleared_at));
@@ -2848,8 +2850,8 @@ mod tests {
                 let (key, origin) = ([10, 64, 20], [10, 64, 20]);
                 let (cleared_at, refused_at) = (origin, [11, 64, 20]);
                 let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
-                let cleared = (Some("minecraft:stone".to_owned()), RollingMode::WideFill);
-                let refused = (Some("minecraft:dirt".to_owned()), RollingMode::StraightFill);
+                let cleared = (Some("minecraft:stone".into()), RollingMode::WideFill);
+                let refused = (Some("minecraft:dirt".into()), RollingMode::StraightFill);
                 for (p, v) in [(cleared_at, &cleared), (refused_at, &refused)] {
                     s.place(p, ROLLER);
                     world.dims[0].rollers.insert(p, v.clone());

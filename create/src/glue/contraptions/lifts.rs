@@ -2502,7 +2502,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
             x.limit = super::saved_limit(c);
         }
         // Its actors found again from its blocks, with what it carried besides.
-        let extras = actors::extras_from_nbt(c);
+        let extras = actors::extras_from_nbt(&*lv.host, c);
         let carried = match &held {
             Held::Pulley(x) => {
                 actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)

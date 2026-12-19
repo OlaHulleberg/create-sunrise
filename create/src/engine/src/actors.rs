@@ -163,7 +163,7 @@ enum Pave {
 }
 
 /// A roller's block entity settings: its filter (the pave material) and its mode.
-pub type RollerSettings = (Option<String>, RollingMode);
+pub type RollerSettings = (Filter, RollingMode);
 
 /// What a moving contraption carries besides its blocks (`Contraption.actors`, `superglue`,
 /// `disabledActors`, `stalled`).
@@ -210,9 +210,9 @@ pub struct Actor {
     pub waiting: Option<(i32, [i32; 3])>,
     /// `BreakerId` (`-NEXT_BREAKER_ID.incrementAndGet()`), for its cracks.
     pub breaker_id: i32,
-    /// Its block entity's filter as it started moving (a roller's pave material: a plain block
-    /// item), and a roller's mode.
-    pub filter: Option<String>,
+    /// Its block entity's filter as it started moving (a roller's pave material), and a roller's
+    /// mode.
+    pub filter: Filter,
     pub mode: RollingMode,
     /// A roller's `ReferencePos`: the block it visited while it breaks what is above it.
     pub reference: Option<[i32; 3]>,
@@ -334,13 +334,18 @@ pub trait Probe {
     fn falling(&self, pos: [i32; 3]) -> bool;
     /// A roller: how many items the contraption's storage holds that `filter` passes (any item
     /// for none).
-    fn material(&self, filter: Option<&str>) -> u32 {
+    fn material(&self, filter: Option<&crate::filter::Filter>) -> u32 {
         let _ = filter;
         0
     }
-    /// A roller: what it finds filling `pos` with `filter`'s block (air for none).
-    fn fill(&self, pos: [i32; 3], filter: Option<&str>) -> Fill {
-        let _ = (pos, filter);
+    /// A roller: whether `item` is a block's (`BlockItem`); it paves with air for any other.
+    fn paves(&self, item: &str) -> bool {
+        let _ = item;
+        true
+    }
+    /// A roller: what it finds filling `pos` with `item`'s block (air for none).
+    fn fill(&self, pos: [i32; 3], item: Option<&str>) -> Fill {
+        let _ = (pos, item);
         Fill::Blocked
     }
     /// A roller: whether `pos` holds `item`'s block, or (`slab`) its slab
@@ -509,13 +514,19 @@ impl Actor {
                     || length(self.relative_motion) > 0.0))
     }
 
-    /// `isActive`: not turned off, and (a breaker) not moving away from its facing; a roller only
-    /// while it moves the way it faces.
+    /// `isActive`: not turned off; a drill, saw, plough or harvester not moving away from its
+    /// facing either, a roller only while it moves the way it faces.
     pub fn active(&self) -> bool {
         match self.kind {
             Kind::Roller => !self.disabled && pointing_towards(self.relative_motion, self.facing),
-            Kind::Interface { .. } | Kind::Campfire { .. } | Kind::Addon { .. } => !self.disabled,
-            _ => !self.disabled && !pointing_towards(self.relative_motion, self.facing.opposite()),
+            Kind::Drill | Kind::Saw | Kind::Plough | Kind::Harvester => {
+                !self.disabled && !pointing_towards(self.relative_motion, self.facing.opposite())
+            }
+            Kind::Deployer
+            | Kind::Contact
+            | Kind::Interface { .. }
+            | Kind::Campfire { .. }
+            | Kind::Addon { .. } => !self.disabled,
         }
     }
 
@@ -566,6 +577,15 @@ impl Actor {
         self.stall
     }
 
+    /// The item whose block a roller paves with (`getStateToPaveWith`): none for air, as with an
+    /// empty filter or a filter item.
+    fn pave_item(&self, probe: &impl Probe) -> Option<&str> {
+        self.filter
+            .as_ref()
+            .map(crate::filter::Filter::id)
+            .filter(|item| probe.paves(item))
+    }
+
     /// `RollerMovementBehaviour.getPositionsToBreak` (no train under it): in tunnel mode, the
     /// blocks it may break from the one under its drum (only with material to pave it again) to
     /// its own level, not its pave block nor at drum level its slab. `cleared` were broken this
@@ -580,8 +600,8 @@ impl Actor {
         if self.mode != RollingMode::TunnelPave {
             return out;
         }
-        let filter = self.filter.as_deref();
-        let start = if filter.is_some() && probe.material(filter) > 0 {
+        let block = self.pave_item(probe);
+        let start = if block.is_some() && probe.material(self.filter.as_ref()) > 0 {
             0
         } else {
             1
@@ -591,7 +611,7 @@ impl Actor {
             if cleared.contains(&target) {
                 continue;
             }
-            if let Some(item) = filter
+            if let Some(item) = block
                 && ((i == 0 && probe.is_pave(target, item, false))
                     || (i == 1 && probe.is_pave(target, item, true)))
             {
@@ -641,12 +661,12 @@ impl Actor {
         effects: &mut Vec<Effect>,
         cleared: &[[i32; 3]],
     ) {
-        let filter = self.filter.as_deref();
-        if self.mode != RollingMode::TunnelPave && filter.is_none() {
+        let block = self.pave_item(probe);
+        if self.mode != RollingMode::TunnelPave && block.is_none() {
             return;
         }
-        let mut material = probe.material(filter);
-        let falls = filter.is_some_and(|f| probe.pave_falls(f));
+        let mut material = probe.material(self.filter.as_ref());
+        let falls = block.is_some_and(|b| probe.pave_falls(b));
         let mut result = Pave::Pass;
         let mut y = 0;
         while result == Pave::Pass {
@@ -670,13 +690,13 @@ impl Actor {
             let mut placed = false;
             for p in layer {
                 let found = if cleared.contains(&p) {
-                    if filter.is_none() {
+                    if block.is_none() {
                         Fill::Same
                     } else {
                         Fill::Open
                     }
                 } else {
-                    probe.fill(p, filter)
+                    probe.fill(p, block)
                 };
                 result = match found {
                     Fill::Same => Pave::Pass,
@@ -1224,8 +1244,8 @@ where
     (count(&stack) > 0).then_some(stack)
 }
 
-/// A contraption controls' filter: an item, or none (every actor).
-pub type Filter = Option<String>;
+/// The filter of contraption controls (none: every actor) or a roller.
+pub type Filter = Option<crate::filter::Filter>;
 
 /// A contraption controls block (`ContraptionControlsBlockEntity`): its filter, `disabled`
 /// (`Disabled`) and `powered` (`Powered`).
@@ -1346,7 +1366,7 @@ pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bo
     }
     if invert {
         for k in kinds {
-            let item = Some((*k).to_owned()).filter(|k| !k.is_empty());
+            let item = (!k.is_empty()).then(|| crate::filter::Filter::item(k));
             if item == *filter || disabled.contains(&item) {
                 continue;
             }
@@ -1362,11 +1382,15 @@ pub fn toggle(disabled: &mut Vec<Filter>, filter: &Filter, kinds: &[&str]) -> bo
     disable
 }
 
-/// `Contraption.setActorsActive`: the actors a filter names (all for none) turn on or off; those
+/// `Contraption.setActorsActive`: the actors a filter names (all for none;
+/// `ContraptionControlsMovement.isSameFilter` compares components too) turn on or off; those
 /// turned off stop breaking (`onDisabledByControls`).
 pub fn set_active(actors: &mut [Actor], filter: &Filter, enable: bool, effects: &mut Vec<Effect>) {
     for a in actors.iter_mut() {
-        if filter.as_deref().is_some_and(|f| f != a.disabled_via()) {
+        if filter
+            .as_ref()
+            .is_some_and(|f| !f.is_plain(a.disabled_via()))
+        {
             continue;
         }
         a.disabled = !enable;
@@ -1648,7 +1672,7 @@ mod tests {
     #[test]
     fn controls_turn_kinds_of_actor_off_and_on() {
         let kinds = ["create:mechanical_drill", "create:mechanical_saw"];
-        let drill = Some("create:mechanical_drill".to_owned());
+        let drill: Filter = Some("create:mechanical_drill".into());
         let mut off = Vec::new();
         assert!(toggle(&mut off, &drill, &kinds));
         assert_eq!(off, vec![drill.clone()]);
@@ -1659,7 +1683,7 @@ mod tests {
         assert_eq!(off, vec![None]);
         // A drill filter while everything is off: the others stay off, the drill comes on.
         assert!(!toggle(&mut off, &drill, &kinds));
-        assert_eq!(off, vec![Some("create:mechanical_saw".to_owned())]);
+        assert_eq!(off, vec![Some("create:mechanical_saw".into())]);
         let mut actors = vec![
             Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0),
             Actor::new([1, 0, 0], Kind::Saw, Dir::East, 0),
@@ -1675,12 +1699,12 @@ mod tests {
     /// Create's drill (`MovementBehaviour.canBeDisabledVia`: `new ItemStack(block)`).
     #[test]
     fn another_mods_actor_is_turned_off_by_its_own_item() {
-        let (drill, copper) = (
-            Some("create:mechanical_drill".to_owned()),
-            Some("mymod:copper_drill".to_owned()),
+        let (drill, copper): (Filter, Filter) = (
+            Some("create:mechanical_drill".into()),
+            Some("mymod:copper_drill".into()),
         );
         let mut theirs = Actor::new([1, 0, 0], Kind::Drill, Dir::East, 0);
-        theirs.item = copper.clone();
+        theirs.item = Some("mymod:copper_drill".into());
         assert_eq!(theirs.disabled_via(), "mymod:copper_drill");
         let mut actors = vec![Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0), theirs];
         assert_eq!(actors[0].disabled_via(), "create:mechanical_drill");
@@ -1702,7 +1726,7 @@ mod tests {
     /// everything off a click on another kind puts the empty stack back, which reads as all.
     #[test]
     fn another_mods_actor_with_no_item_is_turned_off_only_by_all() {
-        let drill = Some("create:mechanical_drill".to_owned());
+        let drill: Filter = Some("create:mechanical_drill".into());
         let mut theirs = Actor::new([1, 0, 0], Kind::Drill, Dir::East, 0);
         theirs.item = Some(String::new());
         assert_eq!(theirs.disabled_via(), "");
@@ -1720,7 +1744,7 @@ mod tests {
 
     #[test]
     fn controls_set_off_turn_their_kind_off_as_the_contraption_starts() {
-        let drill = Some("create:mechanical_drill".to_owned());
+        let drill: Filter = Some("create:mechanical_drill".into());
         let mut carried = Carried {
             actors: vec![
                 Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0),
@@ -1746,6 +1770,27 @@ mod tests {
         assert!(stays_disabled(&carried.disabled, &drill));
         assert!(!stays_disabled(&carried.disabled, &None));
         assert!(stays_disabled(&[None], &drill));
+    }
+
+    /// `isSameFilter` is `isSameItemSameComponents`: a drill with a name names no drill, as the
+    /// actor's own item (`canBeDisabledVia`) is a new stack; everything off still holds it.
+    #[test]
+    fn controls_compare_the_whole_item() {
+        use crate::filter::Spec;
+        let named: Filter = Some(crate::filter::Filter::compile(&Spec {
+            components: "named".into(),
+            ..Spec::item("create:mechanical_drill")
+        }));
+        let mut actors = vec![Actor::new([0, 0, 0], Kind::Drill, Dir::East, 0)];
+        set_active(&mut actors, &named, false, &mut Vec::new());
+        assert!(!actors[0].disabled);
+        let drill: Filter = Some("create:mechanical_drill".into());
+        let mut off = Vec::new();
+        assert!(toggle(&mut off, &drill, &[]) && toggle(&mut off, &named, &[]));
+        assert_eq!(off, [drill.clone(), named.clone()]);
+        assert!(!toggle(&mut off, &named, &[]));
+        assert_eq!(off, std::slice::from_ref(&drill));
+        assert!(stays_disabled(&off, &drill) && !stays_disabled(&off, &named));
     }
 
     #[test]
@@ -1802,8 +1847,8 @@ mod tests {
         fn falling(&self, _: [i32; 3]) -> bool {
             false
         }
-        fn material(&self, filter: Option<&str>) -> u32 {
-            assert_eq!(filter, Some("minecraft:cobblestone"));
+        fn material(&self, filter: Option<&crate::filter::Filter>) -> u32 {
+            assert!(filter.unwrap().is_plain("minecraft:cobblestone"));
             self.material - self.paved.borrow().len() as u32
         }
         fn fill(&self, pos: [i32; 3], _: Option<&str>) -> Fill {
@@ -1887,6 +1932,49 @@ mod tests {
         assert!(destroyed.contains(&[4, 1, 0]) && destroyed.contains(&[4, 2, 0]));
         assert!(destroyed.contains(&[3, 0, 0]) && paved.contains(&[3, 0, 0]));
         assert!(ground.paved.borrow().contains(&[4, 0, 0]));
+    }
+
+    /// `getStateToPaveWith`: a filter item is no `BlockItem`, so the roller has air to pave with:
+    /// it leaves the ground, clears its tunnel, and fills nothing in the other modes, however much
+    /// the filter would pass.
+    #[test]
+    fn a_roller_with_a_filter_item_paves_with_air() {
+        struct Listed(HashMap<[i32; 3], f32>);
+        impl Probe for Listed {
+            fn breakable(&self, _: Kind, pos: [i32; 3]) -> Option<f32> {
+                self.0.get(&pos).copied()
+            }
+            fn falling(&self, _: [i32; 3]) -> bool {
+                false
+            }
+            fn material(&self, filter: Option<&crate::filter::Filter>) -> u32 {
+                assert!(filter.unwrap().is_filter_item());
+                64
+            }
+            fn paves(&self, item: &str) -> bool {
+                item != crate::filter::FILTER
+            }
+            fn fill(&self, _: [i32; 3], item: Option<&str>) -> Fill {
+                assert_eq!(item, None);
+                Fill::Open
+            }
+        }
+        let ground = Listed(HashMap::from([([1, 0, 0], 0.6), ([1, 1, 0], 1.5)]));
+        for (mode, broken) in [
+            (RollingMode::TunnelPave, vec![[1, 1, 0]]),
+            (RollingMode::StraightFill, vec![]),
+            (RollingMode::WideFill, vec![]),
+        ] {
+            let mut a = Actor::new([0, 2, 0], Kind::Roller, Dir::East, -1);
+            a.filter = Some(crate::filter::FILTER.into());
+            a.mode = mode;
+            assert_eq!(a.roller_breaks([1, 0, 0], &ground, &[]), broken);
+            let mut effects = Vec::new();
+            a.pave([1, 0, 0], &ground, &mut effects, &[]);
+            let tunnel = mode == RollingMode::TunnelPave;
+            let air = tunnel.then_some(Effect::Pave([1, 0, 0]));
+            assert_eq!(effects, Vec::from_iter(air));
+        }
     }
 
     #[test]
@@ -2016,6 +2104,113 @@ mod tests {
             }
         }
         assert_eq!(punches, vec![21, 42]);
+    }
+
+    /// The effects of an actor facing `facing` as it moves one block at a time along `way`.
+    fn along(kind: Kind, facing: Dir, way: Dir, steps: i32) -> Vec<Vec<Effect>> {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], kind, facing, -1);
+        (0..=steps)
+            .map(|k| {
+                let at = way.offset().map(|o| f64::from(o * k));
+                let mut effects = Vec::new();
+                let position = translated_position(&a, at);
+                a.tick(position, facing, CONTROLLED_LOWER, &world, &mut effects);
+                effects
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deployers_and_contacts_work_whichever_way_they_move() {
+        for facing in Dir::ALL {
+            for way in Dir::ALL {
+                let cell = |reach: i32, k: i32| {
+                    let (f, w) = (facing.offset(), way.offset());
+                    [0, 1, 2].map(|i| f[i] * reach + w[i] * k)
+                };
+                let deployed: Vec<Vec<Effect>> = (0..=3)
+                    .map(|k| {
+                        (k > 0)
+                            .then(|| Effect::Deploy(cell(2, k)))
+                            .into_iter()
+                            .collect()
+                    })
+                    .collect();
+                assert_eq!(
+                    along(Kind::Deployer, facing, way, 3),
+                    deployed,
+                    "a deployer facing {facing:?} moving {way:?}"
+                );
+                assert_eq!(
+                    along(Kind::Contact, facing, way, 3),
+                    [
+                        vec![],
+                        vec![],
+                        vec![Effect::Contact(cell(1, 2))],
+                        vec![Effect::ContactLeft(cell(1, 2)), Effect::Contact(cell(1, 3))],
+                    ],
+                    "a contact facing {facing:?} moving {way:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deployers_and_contacts_turned_off_do_nothing() {
+        for kind in [Kind::Deployer, Kind::Contact] {
+            for way in [Dir::East, Dir::West] {
+                let world = World(HashMap::new());
+                let mut a = Actor::new([0; 3], kind, Dir::East, -1);
+                a.disabled = true;
+                let mut effects = Vec::new();
+                for k in 0..4 {
+                    let at = way.offset().map(|o| f64::from(o * k));
+                    let position = translated_position(&a, at);
+                    a.tick(position, Dir::East, CONTROLLED_LOWER, &world, &mut effects);
+                }
+                assert!(!a.active() && effects.is_empty(), "{kind:?} {way:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deployer_holding_its_structure_as_it_moves_away_punches_on_and_lets_go() {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], Kind::Deployer, Dir::East, -1);
+        let tick = |a: &mut Actor, x: f64| {
+            let mut e = Vec::new();
+            let held = a.tick([x, 0.5, 0.5], Dir::East, 0.0, &world, &mut e);
+            (held, e)
+        };
+        tick(&mut a, 2.5);
+        assert_eq!(tick(&mut a, 1.5).1, [Effect::Deploy([1, 0, 0])]);
+        a.stall = true;
+        for k in 1..=20 {
+            assert_eq!(tick(&mut a, 1.5), (true, vec![]), "tick {k}");
+        }
+        assert_eq!(tick(&mut a, 1.5), (true, vec![Effect::Redeploy]));
+        a.stall = false;
+        assert_eq!(tick(&mut a, 1.4), (false, vec![]));
+        assert_eq!(tick(&mut a, 0.9), (false, vec![Effect::Deploy([0, 0, 0])]));
+    }
+
+    #[test]
+    fn a_contact_turned_round_lets_go_of_what_it_powered() {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], Kind::Contact, Dir::East, -1);
+        let mut tick = |x: f64| {
+            let mut e = Vec::new();
+            a.tick([x, 0.5, 0.5], Dir::East, 0.0, &world, &mut e);
+            e
+        };
+        tick(1.15);
+        tick(1.4);
+        assert_eq!(tick(2.1), [Effect::Contact([2, 0, 0])]);
+        assert_eq!(
+            tick(1.9),
+            [Effect::ContactLeft([2, 0, 0]), Effect::Contact([1, 0, 0])]
+        );
     }
 
     #[test]

@@ -620,7 +620,7 @@ pub struct Dimension {
     /// changed; mechanical rollers' filter and mode; track observers' filters.
     pub controls: HashMap<[i32; 3], crate::actors::Controls>,
     pub controls_checks: Vec<[i32; 3]>,
-    pub rollers: HashMap<[i32; 3], (Option<String>, crate::actors::RollingMode)>,
+    pub rollers: HashMap<[i32; 3], crate::actors::RollerSettings>,
     pub observer_filters: HashMap<[i32; 3], crate::filter::Filter>,
     /// Controller rails whose neighbour changed: their power is worked out again.
     pub rail_checks: Vec<[i32; 3]>,
@@ -2669,24 +2669,31 @@ impl CreateWorld {
             && new_block != Some(gone)
         {
             let d = &mut self.dims[dim];
+            let mut filter = None;
             let had = match gone {
                 Block::PortableStorageInterface | Block::PortableFluidInterface => {
                     d.psis.remove(&pos);
                     false
                 }
-                Block::ContraptionControls => d.controls.remove(&pos).is_some(),
-                Block::MechanicalRoller => d.rollers.remove(&pos).is_some(),
-                Block::TrackObserver => match d.observer_filters.remove(&pos) {
-                    Some(f) => {
-                        if f.is_filter_item() {
-                            d.dropped_filters.push((pos, f));
-                        }
-                        true
-                    }
-                    None => false,
-                },
+                Block::ContraptionControls => {
+                    let controls = d.controls.remove(&pos);
+                    filter = controls.as_ref().and_then(|c| c.filter.clone());
+                    controls.is_some()
+                }
+                Block::MechanicalRoller => {
+                    let roller = d.rollers.remove(&pos);
+                    filter = roller.as_ref().and_then(|r| r.0.clone());
+                    roller.is_some()
+                }
+                Block::TrackObserver => {
+                    filter = d.observer_filters.remove(&pos);
+                    filter.is_some()
+                }
                 _ => false,
             };
+            if let Some(f) = filter.filter(crate::filter::Filter::is_filter_item) {
+                d.dropped_filters.push((pos, f));
+            }
             if had {
                 d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
             }
@@ -2820,6 +2827,12 @@ impl CreateWorld {
         d.depot_incoming.remove(&pos);
         d.crafter_covers.remove(&pos);
         d.observer_filters.remove(&pos);
+        if let Some(controls) = d.controls.get_mut(&pos) {
+            controls.filter = None;
+        }
+        if let Some(roller) = d.rollers.get_mut(&pos) {
+            roller.0 = None;
+        }
         d.tunnel_filters.retain(|(p, _), _| *p != pos);
         d.detectors.clear_filter(pos);
         let station = crate::network::Place { dim, pos };
@@ -18555,6 +18568,47 @@ mod tests {
                 w.block_changed(0, pos, state, 0);
                 let dropped = std::mem::take(&mut w.dims[0].dropped_filters);
                 assert_eq!(dropped.len(), drops, "{state} {cleared:?}");
+            }
+        }
+    }
+
+    /// Contraption controls and track observers are `Clearable`, a roller isn't: a command that sets
+    /// another block over it has its filter item drop, as a break does. A plain item never drops.
+    #[test]
+    fn controls_rollers_and_observers_drop_their_filter_item() {
+        let names = [
+            "create:contraption_controls",
+            "create:mechanical_roller",
+            "create:track_observer",
+        ];
+        let table = StateTable::new(10, names.iter().map(|n| (*n, std::iter::empty())));
+        let mut w = CreateWorld::new(table);
+        let pos = [1, 8, 1];
+        for state in [10, 11, 12] {
+            for (cleared, drops) in [
+                (None, 1),
+                (Some(true), usize::from(state == 11)),
+                (Some(false), 0),
+            ] {
+                for (item, drops) in [("create:filter", drops), ("minecraft:stone", 0)] {
+                    w.block_changed(0, pos, 0, state);
+                    let d = &mut w.dims[0];
+                    match state {
+                        10 => d.controls.entry(pos).or_default().filter = Some(item.into()),
+                        11 => d.rollers.entry(pos).or_default().0 = Some(item.into()),
+                        _ => {
+                            d.observer_filters.insert(pos, item.into());
+                        }
+                    }
+                    if let Some(drops) = cleared {
+                        w.clear_content(0, pos, drops);
+                    }
+                    w.block_changed(0, pos, state, 0);
+                    let d = &mut w.dims[0];
+                    let dropped = std::mem::take(&mut d.dropped_filters);
+                    assert_eq!(dropped.len(), drops, "{state} {cleared:?} {item}");
+                    assert!(d.controls.is_empty() && d.rollers.is_empty());
+                }
             }
         }
     }
