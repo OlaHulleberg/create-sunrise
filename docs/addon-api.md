@@ -9,7 +9,9 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
-[fan processing types](addon-fan.md), [goggles](addon-goggles.md) and [wrench items](addon-wrench.md).
+[fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
+sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
+requirements](addon-schematics.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -908,7 +910,62 @@ See [Addon spouting](addon-spouting.md) for the callback contract: the callback 
 
 ---
 
-## 12. What comes next
+## 12. Display link targets and sources (`create::api::display`)
+
+From the release after `6.0.11-0.2.4`. For an addon block that is a display link target
+(`DisplayTarget`, `DisplayTarget.BY_BLOCK`) or source (`DisplaySource`, `DisplaySource.BY_BLOCK`),
+called from `Hooks::register`. Register targets with
+`register_target(block, DisplayTarget::new(stats, accept_text))` and sources with
+`register_source(block, DisplaySource::new(id, label, provide_text))`; a block may have several
+sources, each identified by its id in the link screen and saved data. `accept_text` receives a
+`TargetText` context; `TargetQuery` and `SourceQuery` carry the link position. Call
+`notify_source_changed(host, level, pos)` when a source block's displayed data changes.
+
+See [Addon display links](addon-display.md) for the callback contracts, the default 100-tick
+refresh, persistence and what is not exposed (source configuration widgets, flap layouts, target
+line-option text, multiblock bounds and reservation, and block-entity-type registration).
+
+---
+
+## 13. Filter matching (`create::api::filter`)
+
+From the release after `6.0.11-0.2.4`. Use `create::api::filter` to compile and evaluate Create's
+filters (`FilterItemStack`): list filters (`create:filter`), attribute filters (`create:attribute_filter`),
+package filters (`create:package_filter`) and plain item stacks, in addon machines and menus.
+
+`CompiledFilter::compile(host, stack)` compiles the filter once, to keep and reuse; `test` and
+`test_exact(host, candidate, match_components)` test item stacks, and `test_fluid(host, fluid)` tests a
+whole `FluidStack`, components included, so potions are told apart. `to_nbt` and `from_nbt` save and
+restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
+`CompiledFilter::is_filter_item` check Create's filter items. No filter (an empty slot, a `None`) means
+accept everything, as Create's empty filter does. Decide on the server: recipe and creative tab
+attributes are always false on a client.
+
+See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
+and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
+stacks, opening their menus and the settings widgets are not exposed.
+
+---
+
+## 14. Schematic item requirements (`create::api::schematics`)
+
+From the release after `6.0.11-0.2.4`. For an addon block whose price a schematicannon charges
+(`ISpecialBlockItemRequirement`, `ItemRequirement`), register a callback with
+`register_item_requirement(block, callback)` from `Hooks::register` on the server (or both
+sides). The callback receives a `RequirementQuery` (host, block id, resolved block state and
+properties, and the cell's block entity NBT when the schematic carries it) for each cell and
+returns `Some(ItemRequirement)` (`None`, `Invalid`, `Items`, `Damage`) or `None` to keep Create's
+own price for the block. Re-registering a block replaces its callback; malformed ids and blocks in
+`create:` or `minecraft:` are refused.
+
+See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
+pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
+requirement registries, schematic state filters, pattern schematics and connected deployers are
+not.
+
+---
+
+## 15. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -921,7 +978,7 @@ addon needs, one area at a time.
 
 ---
 
-## 13. Mechanical crafting that keeps a source's data (`copy_from`)
+## 16. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
