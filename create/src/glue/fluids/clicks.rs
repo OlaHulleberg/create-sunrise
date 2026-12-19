@@ -620,6 +620,115 @@ mod tests {
         );
     }
 
+    /// A filter whose item is too long for one string is saved, read, taken by a moving structure
+    /// and put back whole; a structure an older version took gives its item too.
+    #[test]
+    fn a_smart_pipe_s_filter_of_any_size_is_saved_and_carried_whole() {
+        use super::super::{carried, saved};
+        use crate::platform::{Compound, Tag};
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_smart_pipe_s_filter_of_any_size_is_saved_and_carried_whole",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["create:filter", "minecraft:written_book"],
+                    |_| {},
+                );
+                let book = s.long_book();
+                let list = s.filter_of_items(std::slice::from_ref(&book));
+                crate::glue::world::with_test_world(world, || {
+                    let (pos, pipe) = ([0, 64, 0], Block::SmartFluidPipe);
+                    let mut lv = s.level();
+                    for stack in [book, list] {
+                        let whole = |lv: &ServerLevel<'_>| {
+                            let f = smart_pipe_filter(0, pos).unwrap();
+                            let item = filters::filter_stack(&*lv.host, &f).unwrap();
+                            assert!(item.is_stackable_with(&stack));
+                        };
+                        let written = |c: &Compound| {
+                            let bytes = Tag::Compound(c.clone()).to_network_bytes().unwrap();
+                            assert!(bytes.len() > 65_535);
+                        };
+                        let filter = filters::filter_of(&*lv.host, &stack);
+                        set_smart_pipe_filter(&mut lv, pos, Some(filter));
+                        let mut out = Default::default();
+                        saved::save(&lv, [0, 0], &mut out);
+                        written(&out[&pos]);
+                        set_smart_pipe_filter(&mut lv, pos, None);
+                        saved::load(&mut lv, pos, pipe, &out[&pos]);
+                        whole(&lv);
+
+                        let mut taken = Compound::new();
+                        carried::carry_out(&lv, pos, pipe, &mut taken);
+                        written(&taken);
+                        assert!(smart_pipe_filter(0, pos).is_none());
+                        carried::carry_in(&lv, pos, pipe, &taken);
+                        whole(&lv);
+                    }
+                    let older = vec![Tag::String("minecraft:coal".into()), Tag::Int(-1)];
+                    let older = Compound::from([("PipeFilter".into(), Tag::List(older))]);
+                    carried::carry_in(&lv, pos, pipe, &older);
+                    assert_eq!(smart_pipe_filter(0, pos), Some("minecraft:coal".into()));
+                });
+            },
+        );
+    }
+
+    /// `FilteringBehaviour.onShortInteract` in survival: a filter item leaves the hand, and comes
+    /// back when another item takes its place.
+    #[test]
+    fn a_click_gives_back_the_filter_the_smart_pipe_had() {
+        use crate::glue::owned::OwnedInventory as _;
+        const PIPE: &str = "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+        const PLAYER: u128 = 0xA11CE;
+        isolated_assembly(
+            "glue::fluids::clicks::tests::a_click_gives_back_the_filter_the_smart_pipe_had",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(PIPE, 0)],
+                    &["create:filter", "minecraft:coal"],
+                    |_| {},
+                );
+                crate::glue::world::with_test_world(world, || {
+                    let pos = [0, 64, 0];
+                    let pipe = s.state(PIPE);
+                    let flags = crate::glue::server::update_all();
+                    assert!(s.level().set_state(pos, pipe, flags));
+                    s.join(PLAYER);
+                    s.set_game_mode(PLAYER, crate::platform::GameMode::Survival);
+                    let floor = create_engine::steam::Face::Floor;
+                    let slot = create_engine::fluids::smart_pipe_filter_slot(floor, Dir::North).0;
+                    let at = [0, 1, 2].map(|i| f64::from(pos[i]) + slot[i]);
+                    let coal = s.stack("minecraft:coal", 1);
+                    let list = s.filter_of_items(std::slice::from_ref(&coal));
+                    let mut click = |stack: &ItemStack| {
+                        s.act(PLAYER, Some(stack));
+                        let mut lv = s.level();
+                        let player = lv.host.players().acting_player().unwrap();
+                        assert!(use_smart_pipe(
+                            &mut lv,
+                            pos,
+                            player,
+                            Hand::Main,
+                            Some(stack),
+                            at
+                        ));
+                        s.carried(PLAYER)
+                    };
+                    assert_eq!(click(&list), []);
+                    let has = [
+                        ("minecraft:coal".to_owned(), 1),
+                        ("create:filter".into(), 1),
+                    ];
+                    assert_eq!(click(&coal), has);
+                    let player = crate::glue::player_of(&s, PLAYER).unwrap();
+                    let slots = player.inventory_slots(&s).unwrap();
+                    assert!(slots.iter().any(|(_, i)| i.is_stackable_with(&list)));
+                });
+            },
+        );
+    }
+
     /// `ValueSettingsInputHandler`: a fake player's click off the slot sets the filter, a real
     /// one's doesn't.
     #[test]

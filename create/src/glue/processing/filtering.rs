@@ -209,3 +209,28 @@ pub fn click(
     filters::return_filter(lv, p, pos, old);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use create_engine::tank::Fluid;
+
+    /// `BasinRecipe.match`'s filter: a recipe with no item result is judged by its first fluid.
+    #[test]
+    fn a_basin_filter_judges_a_recipe_without_items_by_its_fluid() {
+        isolated_assembly(
+            "glue::processing::filtering::tests::a_basin_filter_judges_a_recipe_without_items_by_its_fluid",
+            || {
+                let bucket = "minecraft:water_bucket";
+                let (s, _) = TestServer::with_extra_states_and_items(&[], &[bucket], |_| {});
+                let filter = filters::filter_of(&s, &s.stack(bucket, 1));
+                let passes = |item, fluid| result_passes(&s, Some(&filter), item, fluid);
+                assert!(passes(None, Some(Fluid::Water)));
+                assert!(!passes(None, Some(Fluid::Lava)));
+                assert!(!passes(None, None));
+                assert!(!passes(Some("minecraft:coal"), Some(Fluid::Water)));
+            },
+        );
+    }
+}

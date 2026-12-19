@@ -676,6 +676,32 @@ pub(in crate::glue) mod tests {
         );
     }
 
+    #[test]
+    fn a_smart_pipe_passes_what_its_filter_passes() {
+        use create_engine::fluids::runtime::Host as _;
+        use create_engine::tank::Fluid;
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_smart_pipe_passes_what_its_filter_passes",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["minecraft:water_bucket"],
+                    |_| {},
+                );
+                with_test_world(world, || {
+                    let (filtered, open) = ([0, 64, 0], [2, 64, 0]);
+                    let filter = Some("minecraft:water_bucket".into());
+                    let mut lv = s.level();
+                    super::super::clicks::set_smart_pipe_filter(&mut lv, filtered, filter);
+                    let mut host = super::TransportHost(&mut lv);
+                    let got = [filtered, open]
+                        .map(|p| [Fluid::Water, Fluid::Lava].map(|f| host.filter_passes(p, f)));
+                    assert_eq!(got, [[true, false], [true, true]]);
+                });
+            },
+        );
+    }
+
     /// `BoilerHeaters.passive`: a passive heater is heated unless `BlockHelper.isNotUnheated`
     /// says it is out, which reads a campfire's `lit` (only a campfire's) and a `blaze`
     /// property of `none`.

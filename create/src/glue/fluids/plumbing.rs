@@ -9,12 +9,14 @@ use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::logistics::items;
 use crate::glue::names::Named as _;
-use crate::platform::{BlockShapeKind, Compound, Host, HostBlockStates, SoundSource, Tag};
+use crate::platform::{
+    BlockShapeKind, Compound, Host, HostBlockStates, ItemStack, SoundSource, Tag,
+};
 use create_engine::Block;
 use create_engine::fluids::{Cell, Gate};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::parts::StateInfo;
-use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Tank};
+use create_engine::tank::{Fluid, MAX_HEIGHT, MAX_WIDTH, Multi, Potion, Tank};
 
 /// What a valve, a smart, glass or encased pipe, a hose pulley or a creative tank is to the
 /// pipes; None for other blocks.
@@ -564,6 +566,14 @@ fn settle_hose(dim: usize, pos: [i32; 3], hose: create_engine::hose::Hose, chang
     });
 }
 
+/// What a client draws `stack` by in a smart pipe's slot: its item, a potion's with what colours
+/// it ([`Potion::shown_item`]).
+fn shown_item(host: &dyn Host, stack: &ItemStack) -> String {
+    items::potion_name(host, stack)
+        .and_then(|name| Potion::of_item(&name))
+        .map_or_else(|| items::id_of(host, stack), Potion::shown_item)
+}
+
 /// Creative tanks shown as full tanks of their fluid (`FluidTankRenderer`), hoses and smart
 /// pipes' filters (`FILTER`: the slot's item, empty for none), to their block entities' clients
 /// when they changed.
@@ -588,7 +598,7 @@ fn send_changes(lv: &mut ServerLevel<'_>) {
         };
         let item = filter
             .and_then(|f| filters::filter_stack(&*lv.host, &f))
-            .map_or_else(String::new, |s| items::key_of(&*lv.host, &s));
+            .map_or_else(String::new, |s| shown_item(&*lv.host, &s));
         let data = Compound::from([(FILTER.into(), Tag::String(item.as_str().into()))]);
         let _ = entity.merge_data(&mut *lv.host, data);
     }
@@ -1185,6 +1195,104 @@ mod tests {
                     // The other type keeps its own data only.
                     assert_eq!(shown(other), None);
                     assert_eq!(s.entity_data[&other].len(), 1);
+                });
+            },
+        );
+    }
+
+    /// What clients are sent of a filter fits an NBT string whatever the item holds, and gives
+    /// the picture in the slot.
+    #[test]
+    fn a_filter_of_any_size_is_shown_by_its_item() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::fluids::plumbing::tests::a_filter_of_any_size_is_shown_by_its_item",
+            || {
+                const PIPE: &str =
+                    "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]";
+                const BOOK: &str = "minecraft:written_book";
+                const POTION: &str = "minecraft:potion";
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(PIPE, 0)],
+                    &["create:filter", BOOK, POTION, "minecraft:coal"],
+                    |_| {},
+                );
+                let pos = [0, 64, 0];
+                s.place(pos, PIPE);
+                s.stand_entity(pos);
+                s.entity_data.insert(pos, Compound::new());
+                let book = s.long_book();
+                let potion = |s: &TestServer, entries: &[(&str, Tag)], more: &[(&str, Tag)]| {
+                    let map = |e: &[(&str, Tag)]| -> Compound {
+                        e.iter().map(|(k, v)| ((*k).into(), v.clone())).collect()
+                    };
+                    let mut patch = map(more);
+                    let contents = Tag::Compound(map(entries));
+                    patch.insert(items::POTION_CONTENTS.into(), contents);
+                    let mut stack = s.stack(POTION, 1);
+                    stack.set_components(patch).unwrap();
+                    stack
+                };
+                let long = || Tag::String("n".repeat(40_000).as_str().into());
+                let swift = ("potion", Tag::String("minecraft:swiftness".into()));
+                let effect = Compound::from([
+                    ("id".into(), Tag::String("minecraft:speed".into())),
+                    ("duration".into(), Tag::Int(200)),
+                ]);
+                let effects = Tag::List(vec![Tag::Compound(effect); 4000]);
+                let brewed = potion(&s, std::slice::from_ref(&swift), &[]);
+                let lore = [
+                    ("minecraft:custom_name", long()),
+                    ("minecraft:lore", long()),
+                ];
+                let of_swiftness = Some("minecraft:potion|minecraft:swiftness");
+                let cases = [
+                    (Some(s.stack("minecraft:coal", 1)), Some("minecraft:coal")),
+                    (Some(book.clone()), Some(BOOK)),
+                    (Some(s.filter_of_items(&[book])), Some("create:filter")),
+                    (Some(brewed), of_swiftness),
+                    (
+                        Some(potion(&s, std::slice::from_ref(&swift), &lore)),
+                        of_swiftness,
+                    ),
+                    (
+                        Some(potion(&s, &[swift.clone(), ("custom_name", long())], &[])),
+                        None,
+                    ),
+                    (Some(potion(&s, &[("custom_effects", effects)], &[])), None),
+                    (None, Some("")),
+                ];
+                crate::glue::world::with_test_world(world, || {
+                    for (n, (stack, want)) in cases.into_iter().enumerate() {
+                        let filter = stack.as_ref().map(|i| filters::filter_of(&s, i));
+                        let mut lv = s.level();
+                        super::super::clicks::set_smart_pipe_filter(&mut lv, pos, filter);
+                        send_changes(&mut lv);
+                        let data = s.entity_data[&pos].clone();
+                        let Some(Tag::String(shown)) = data.get(&FILTER.into()) else {
+                            panic!("{n}: nothing shown");
+                        };
+                        let shown = shown.to_string_lossy();
+                        assert!(Tag::Compound(data).to_network_bytes().is_ok(), "{n}");
+                        if let Some(want) = want {
+                            assert_eq!(shown, want, "{n}");
+                        }
+                        // The client's way back, and the potion's colour.
+                        let drawn = items::stack_of(&s, &shown, 1);
+                        assert_eq!(
+                            drawn.as_ref().map(|d| d.item()),
+                            stack.as_ref().map(|i| i.item()),
+                            "{n}"
+                        );
+                        let colour = |i: &ItemStack| {
+                            Potion::of_item(&items::potion_name(&s, i)?).map(Potion::color)
+                        };
+                        assert_eq!(
+                            drawn.as_ref().map(colour),
+                            stack.as_ref().map(colour),
+                            "{n}"
+                        );
+                    }
                 });
             },
         );

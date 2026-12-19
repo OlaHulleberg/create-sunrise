@@ -49,8 +49,18 @@ must be set again; since main left the player the item, breaking that pipe gives
 `check.sh` passed (SDK check, format, clippy, 1286 mod, 1933 engine, 76 `create-data` and 173 fuzz tests). With any of eleven parts of the change taken out, a
 test fails. `./run.sh fuzz check` against a running server was not run.
 
-Tests only, not played: the basin's recipe filter, the train conditions, a smart pipe dropped by a structure that can't put it down, its filter copied
-with a clipboard or read from a Java schematic. Create itself was read, not run. An item with its own fluid handler that is no bucket still matches no fluid, where Create asks the handler.
+**After the review.** The slot's whole item went to clients as one NBT string, which holds 65,535 bytes: a 45-page book in a smart pipe kept its chunk from
+every client. Now its id goes, as from the other slots, and a potion with its contents, or with its colour alone where they pass 1 KB. The item itself is saved,
+carried, copied and printed as NBT, never as one string. Played in single player and on a dedicated server with a joined client: the book, and a list filter
+holding it, put in by a survival click; rejoined and restarted (the chunk arrives, both filters whole, the list given back whole); both on a moving piston,
+rejoined under way, landed and restarted; the list copied with a clipboard and pasted for one filter, also after a restart. A second client got the chunk on the
+server. The slots show the book, a bucket, two potions, the list and nothing. Honey bottle, unmet bucket and emptied deny list again, fresh and restarted.
+`check.sh` passed on the branch with main `ea687321` merged in (1296 mod, 1934 engine, 76 `create-data`, 173 fuzz tests). Each new test fails without the line it guards.
+Not played: a bearing, an older moving structure (a test reads one), a potion too long for a string (a test; a name of 900 letters was played). An item drain still sends and saves the item
+on it as one string, as on main: the book lying on one can't be sent either.
+
+Tests only, not played: a smart pipe dropped by a structure that can't put it down, its filter read from a Java schematic. The basin's recipe filter, the
+train conditions, the clipboard and the Schematicannon were played in the review, both modes. Create itself was read, not run. An item with its own fluid handler that is no bucket still matches no fluid, where Create asks the handler.
 Outside filters, an item drain still doesn't empty another mod's bucket until its fluid is met, on main and here.
 
 ## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`

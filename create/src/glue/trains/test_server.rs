@@ -850,6 +850,38 @@ impl TestServer {
         ItemStack::new(key, count).unwrap()
     }
 
+    /// A written book of 45 pages whose NBT is over 65,535 bytes, no string of it near that.
+    pub(in crate::glue) fn long_book(&self) -> ItemStack {
+        let page = |n: usize| {
+            let text = format!("{n:02} {}", "a line of a long story ".repeat(70));
+            Tag::Compound(Compound::from([(
+                "raw".into(),
+                Tag::String(text.as_str().into()),
+            )]))
+        };
+        let content = Compound::from([("pages".into(), Tag::List((0..45).map(page).collect()))]);
+        let mut book = self.stack("minecraft:written_book", 1);
+        book.set_components(Compound::from([(
+            "minecraft:written_book_content".into(),
+            Tag::Compound(content),
+        )]))
+        .unwrap();
+        book
+    }
+
+    /// An allow list of `items`.
+    pub(in crate::glue) fn filter_of_items(&self, items: &[ItemStack]) -> ItemStack {
+        let saved = items.iter().enumerate().map(|(slot, item)| {
+            let mut c = item.to_nbt(self).unwrap();
+            c.insert("Slot".into(), Tag::Byte(slot as i8));
+            Tag::Compound(c)
+        });
+        let mut list = self.stack("create:filter", 1);
+        let key = create_engine::filter::ITEMS_KEY;
+        crate::glue::items::set_custom(&mut list, &[(key, Some(Tag::List(saved.collect())))]);
+        list
+    }
+
     /// The level a hook is handed: this test's states and tables as the game's level view.
     pub(in crate::glue) fn level_view(&self) -> LevelView<'_> {
         LevelView(self)
