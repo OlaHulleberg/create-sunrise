@@ -65,7 +65,9 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
                             crate::glue::processing::recipes::with(|r| running_out(d, &r.emptying))
                                 .flatten()
                     {
-                        c.push(Tag::String(fluid.key().as_str().into()));
+                        let key = fluid.key();
+                        let key = names::shown(&key, names::SHOWN_MAX);
+                        c.push(Tag::String(key.as_ref().into()));
                         c.push(Tag::Long(time - i64::from(FILLING_TIME - left)));
                     }
                     c

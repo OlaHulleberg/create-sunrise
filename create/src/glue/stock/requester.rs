@@ -9,6 +9,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{Key, with};
+use crate::glue::logistics::names;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
@@ -84,8 +85,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         return;
     };
     let mut stacks = Vec::new();
+    let mut left = names::WHOLE_BYTES;
     for _ in 0..n.min(SLOTS as u8) {
-        let Some((s, count)) = r.stack(&*lv.host) else {
+        let Some((s, count)) = r.named_stack(&*lv.host, &mut left) else {
             return;
         };
         stacks.push((Key::of(&s), count.clamp(1, 256)));

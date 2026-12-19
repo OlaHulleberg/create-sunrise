@@ -15,6 +15,7 @@
 
 use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, tooltip, tr};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
@@ -101,17 +102,42 @@ fn read_bytes(r: &mut Reader<'_>) -> Option<Vec<u8>> {
     Some(b.to_vec())
 }
 
-/// A schedule on the wire: its NBT as Create saves it (`Schedule.write`), ghost stacks and all.
+/// A schedule on the wire: its NBT as Create saves it (`Schedule.write`), ghost stacks and all,
+/// the big ones cut (`names::sent`).
 fn put_schedule(out: &mut Vec<u8>, s: &Schedule) {
-    let b = Tag::Compound(super::saved::schedule_to_nbt(s))
-        .to_network_bytes()
-        .unwrap_or_default();
-    put_bytes(out, &b);
+    let mut tag = Tag::Compound(super::saved::schedule_to_nbt(s));
+    names::send_items(&mut tag);
+    put_bytes(out, &tag.to_network_bytes().unwrap_or_default());
 }
 
-fn read_schedule(r: &mut Reader<'_>) -> Option<Schedule> {
-    let b = read_bytes(r)?;
-    match Tag::from_network_bytes(&b, None).ok()?.0 {
+/// Whose message is read: the server's, its cut items shown as they are, or a client's, whose cut
+/// items are the whole ones the server knows, of so many bytes at most (`names::whole`).
+enum Sender {
+    Server,
+    Client(usize),
+}
+
+impl Sender {
+    /// The tag `b` holds.
+    fn tag(&mut self, b: &[u8]) -> Option<Tag> {
+        let (mut tag, _) = Tag::from_network_bytes(b, None).ok()?;
+        if let Sender::Client(left) = self {
+            names::whole_items(&mut tag, left)?;
+        }
+        Some(tag)
+    }
+
+    /// An opaque part's bytes, which may be none.
+    fn part(&mut self, b: Vec<u8>) -> Option<Vec<u8>> {
+        if b.is_empty() {
+            return Some(b);
+        }
+        self.tag(&b)?.to_network_bytes().ok()
+    }
+}
+
+fn read_schedule(r: &mut Reader<'_>, from: &mut Sender) -> Option<Schedule> {
+    match from.tag(&read_bytes(r)?)? {
         Tag::Compound(c) => Some(super::saved::schedule_from_nbt(&c)),
         _ => None,
     }
@@ -128,10 +154,10 @@ fn put_part(out: &mut Vec<u8>, p: &Part) {
     });
 }
 
-fn read_part(r: &mut Reader<'_>) -> Option<Part> {
+fn read_part(r: &mut Reader<'_>, from: &mut Sender) -> Option<Part> {
     let id = String::from_utf8(read_bytes(r)?).ok()?;
-    let data = read_bytes(r)?;
-    let raw = read_bytes(r)?;
+    let data = from.part(read_bytes(r)?)?;
+    let raw = from.part(read_bytes(r)?)?;
     let raw_kind = match r.u8()? {
         0 => RawKind::Part,
         1 => RawKind::Column,
@@ -157,10 +183,10 @@ fn encode(slot: u8, s: &Schedule, removed: &[Part]) -> Vec<u8> {
     out
 }
 
-fn decode(data: &[u8]) -> Option<(u8, Schedule, Vec<Part>)> {
+fn decode(data: &[u8], mut from: Sender) -> Option<(u8, Schedule, Vec<Part>)> {
     let mut r = Reader(data);
     let slot = r.u8()?;
-    let schedule = read_schedule(&mut r)?;
+    let schedule = read_schedule(&mut r, &mut from)?;
     let mut removed = Vec::new();
     if !r.0.is_empty() {
         let count = usize::try_from(r.i32()?).ok()?;
@@ -168,7 +194,7 @@ fn decode(data: &[u8]) -> Option<(u8, Schedule, Vec<Part>)> {
             return None;
         }
         for _ in 0..count {
-            removed.push(read_part(&mut r)?);
+            removed.push(read_part(&mut r, &mut from)?);
         }
         if !r.0.is_empty() {
             return None;
@@ -185,7 +211,8 @@ const GHOSTS: u8 = 0xFF;
 fn encode_ghosts(host: &dyn ClientHost, ghosts: &[Option<ItemStack>; 2]) -> Vec<u8> {
     let mut out = vec![GHOSTS];
     for g in ghosts {
-        match g.as_ref().and_then(|s| stack_bytes(host, s)) {
+        let item = g.as_ref().and_then(|s| s.to_nbt(host)).map(names::sent);
+        match item.and_then(|c| Tag::Compound(c).to_network_bytes().ok()) {
             Some(b) => {
                 out.push(1);
                 put_bytes(&mut out, &b);
@@ -199,11 +226,15 @@ fn encode_ghosts(host: &dyn ClientHost, ghosts: &[Option<ItemStack>; 2]) -> Vec<
 fn decode_ghosts(host: &dyn Host, data: &[u8]) -> Option<Vec<Option<ItemStack>>> {
     let mut r = Reader(data);
     (r.u8()? == GHOSTS).then_some(())?;
+    let mut from = Sender::Client(names::WHOLE_BYTES);
     let mut out = Vec::new();
     for _ in 0..2 {
         out.push(match r.u8()? {
             0 => None,
-            _ => stack_of(host, &read_bytes(&mut r)?),
+            _ => match from.tag(&read_bytes(&mut r)?)? {
+                Tag::Compound(c) => ItemStack::from_nbt(host, &c),
+                _ => None,
+            },
         });
     }
     Some(out)
@@ -299,7 +330,8 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         }
         return;
     }
-    let Some((slot, mut schedule, removed)) = decode(data) else {
+    let Some((slot, mut schedule, removed)) = decode(data, Sender::Client(names::WHOLE_BYTES))
+    else {
         return;
     };
     let slot_u32 = u32::from(slot);
@@ -405,7 +437,7 @@ pub(crate) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let (slot, schedule, removed) = decode(open.extra)?;
+    let (slot, schedule, removed) = decode(open.extra, Sender::Server)?;
     if !removed.is_empty() {
         return None;
     }
@@ -2584,7 +2616,41 @@ mod tests {
             cyclic: true,
             saved_progress: 1,
         };
-        assert_eq!(decode(&encode(3, &s, &[])), Some((3, s, Vec::new())));
+        assert_eq!(
+            decode(&encode(3, &s, &[]), Sender::Server),
+            Some((3, s, Vec::new()))
+        );
+    }
+
+    /// A schedule with filters of any size: kept on its item, small on the wire, and whole again
+    /// when the client sends it back.
+    #[test]
+    fn a_big_filter_survives_the_screen() {
+        use crate::glue::logistics::names::testing::shulker;
+        let filter = Tag::Compound(names::to_nbt(&shulker()))
+            .to_network_bytes()
+            .unwrap();
+        let condition = Condition::ItemThreshold {
+            op: create_engine::schedule::Op::Greater,
+            threshold: 99,
+            stacks: false,
+            item: filter,
+        };
+        let s = Schedule {
+            entries: vec![Entry::station("B", vec![vec![condition]])],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let nbt = crate::glue::trains::saved::schedule_to_nbt(&s);
+        assert_eq!(crate::glue::trains::saved::schedule_from_nbt(&nbt), s);
+
+        let opening = encode(3, &s, &[]);
+        assert!(opening.len() < 1 << 16, "{}", opening.len());
+        let (slot, shown, removed) = decode(&opening, Sender::Server).unwrap();
+        let sent = encode(slot, &shown, &removed);
+        let client = || Sender::Client(names::WHOLE_BYTES);
+        assert_eq!(decode(&sent, client()), Some((3, s, Vec::new())));
+        assert_eq!(decode(&sent, Sender::Client(1000)), None);
     }
 
     #[test]
@@ -2604,7 +2670,10 @@ mod tests {
         let (sent, _) = LATER.take();
         let edited = Schedule { cyclic: false, ..s };
         assert_eq!(sent.len(), 1);
-        assert_eq!(decode(&sent[0]), Some((3, edited, Vec::new())));
+        assert_eq!(
+            decode(&sent[0], Sender::Server),
+            Some((3, edited, Vec::new()))
+        );
     }
 
     #[test]
@@ -2640,11 +2709,14 @@ mod tests {
 
         // Wire round-trip preserves unknown parts and rejects malformed/trailing bytes.
         let bytes = encode(2, &original, &[]);
-        assert_eq!(decode(&bytes), Some((2, original.clone(), Vec::new())));
-        assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            decode(&bytes, Sender::Server),
+            Some((2, original.clone(), Vec::new()))
+        );
+        assert_eq!(decode(&bytes[..bytes.len() - 1], Sender::Server), None);
         let mut trailing = bytes.clone();
         trailing.push(0);
-        assert_eq!(decode(&trailing), None);
+        assert_eq!(decode(&trailing, Sender::Server), None);
 
         // Editing a built-in field while keeping unknown parts intact is allowed.
         let mut safe_edit = original.clone();

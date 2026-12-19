@@ -17,6 +17,7 @@ use super::gauge::{self, Config};
 use super::gauge_client::{self, Shown};
 use super::keeper::{Reader, put_i32, put_stack, put_str};
 use super::{Key, with};
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
@@ -100,7 +101,8 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             if !near(pp.0) {
                 return;
             }
-            let Some((stack, _)) = r.stack(&*lv.host) else {
+            let mut left = names::WHOLE_BYTES;
+            let Some((stack, _)) = r.named_stack(&*lv.host, &mut left) else {
                 return;
             };
             let id = stack.item().name(&*lv.host);
@@ -136,8 +138,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             }
             let Some(n) = r.u8() else { return };
             let mut craft = Vec::new();
+            let mut left = names::WHOLE_BYTES;
             for _ in 0..n {
-                let Some((s, _)) = r.stack(&*lv.host) else {
+                let Some((s, _)) = r.named_stack(&*lv.host, &mut left) else {
                     return;
                 };
                 craft.push(Key::of(&s));
