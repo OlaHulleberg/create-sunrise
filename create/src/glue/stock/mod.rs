@@ -664,6 +664,7 @@ impl Subsystem for Stock {
         event: &mut crate::platform::BreakBlockEvent<'_>,
     ) -> Flow {
         if event.cancelled
+            || super::items::wrench::asking()
             || states::id(event.state).and_then(block_of) != Some(Block::FactoryGauge)
         {
             return Flow::Continue;
@@ -896,39 +897,6 @@ impl Subsystem for Stock {
         LOADED.set(false);
     }
 
-    /// `TableClothBlock.getDrops`: a shop's cloth drops programmed.
-    fn block_drops(
-        &self,
-        level: &dyn crate::platform::LevelHost,
-        event: &mut crate::platform::BlockDropsEvent<'_>,
-    ) -> Flow {
-        if let Some(dim) = level_index(event.dimension.key().id()) {
-            let pos = [event.pos.x, event.pos.y, event.pos.z];
-            let drops = event.drops.iter().map(|d| d.stack()?.project());
-            if let Some((i, stack)) = shop::programmed(level.tags(), dim, pos, drops)
-                && let Some(mut d) = event.drops.get_mut(i)
-            {
-                let _ = d.set_stack(stack);
-            }
-        }
-        Flow::Continue
-    }
-
-    /// The same for a cloth an explosion breaks.
-    fn loot_drops(
-        &self,
-        host: &dyn crate::platform::Host,
-        event: &mut crate::platform::LootDropsEvent<'_, '_>,
-    ) {
-        if let Some((pos, _)) = event.context.block
-            && let Some(dim) = level_index(event.context.dimension)
-            && let drops = (0..event.drops.len()).map(|i| event.drops.get(i))
-            && let Some((i, stack)) = shop::programmed(host.tags(), dim, pos, drops)
-        {
-            let _ = event.drops.set(i, stack);
-        }
-    }
-
     fn block_changed(
         &self,
         dim: usize,
@@ -939,6 +907,9 @@ impl Subsystem for Stock {
     ) {
         if block_of(old).is_some_and(shop::is_cloth) || block_of(new).is_some_and(shop::is_cloth) {
             shop::changed(dim, pos);
+        }
+        if block_of(old).is_some_and(shop::is_cloth) && super::keeps_contents(old, new, flags) {
+            shop::clear_content(dim, pos);
         }
         // A display or redstone link gone: the panels joined to it let go of it.
         for link in [Block::DisplayLink, Block::RedstoneLink] {
@@ -956,9 +927,14 @@ impl Subsystem for Stock {
         if let Some(o) = o {
             super::entity_data::gone(dim, pos, o);
         }
-        // `Clearable.tryClear`: `/setblock` and `/clone`'s `move` drop nothing a block holds.
-        let drops =
-            !flags.contains(crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS);
+        // `Clearable.tryClear`: `/setblock` empties a ticker before it goes. A gauge it doesn't,
+        // and `/clone`'s `move` drops nothing.
+        use crate::platform::BlockUpdateFlags as Flags;
+        let drops = if o.is_some_and(create_engine::drops::outlives_clearing) {
+            !flags.contains(Flags::SUPPRESS_DROPS)
+        } else {
+            !flags.contains(Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS)
+        };
         with(dim, |net| {
             if let Some(o) = o {
                 net.removed(pos, o, drops);
@@ -3300,6 +3276,71 @@ mod deployer_tests {
                 assert!(s.click(FAKE, Some(&held), front, &[]).consumes_action());
                 assert!(filled());
                 assert_eq!(s.carried(FAKE), coal(2));
+            },
+        );
+    }
+
+    /// `FactoryPanelBlock.onSneakWrenched`: another mod cancels the `BreakEvent`, and every panel
+    /// stays. Its own break, which takes the panel looked at, isn't run for the question.
+    #[test]
+    fn a_wrench_takes_no_panel_another_mod_keeps() {
+        use crate::glue::deployer_clicks::{PLAYER, place, run_refused, sneak_wrench};
+        const GAUGE: &str =
+            "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+        run_refused(
+            "glue::stock::deployer_tests::a_wrench_takes_no_panel_another_mod_keeps",
+            &[(GAUGE, 0)],
+            &["create:factory_gauge"],
+            |s| {
+                place(s, POS, GAUGE);
+                for slot in 0..4 {
+                    with(0, |n| n.gauges.insert((POS, slot), Panel::new(5)));
+                }
+                s.picked = Some(crate::platform::ClipHit {
+                    miss: false,
+                    block: POS,
+                    face: crate::platform::BlockFace::North,
+                    location: POS.map(|v| f64::from(v) + 0.25),
+                    inside: false,
+                    world_border: false,
+                });
+                sneak_wrench(s, PLAYER);
+                assert_eq!(with(0, |n| n.gauges.len()), 4);
+                assert_eq!(s.carried(PLAYER), [("create:wrench".to_owned(), 1)]);
+                assert_eq!(s.blocks[&POS], s.state(GAUGE));
+            },
+        );
+    }
+
+    /// `FactoryPanelBlockEntity` is no `Clearable`: set over, it drops its other panels' gauges as
+    /// it goes. Moved away (`/clone move`), its copy has them.
+    #[test]
+    fn a_gauge_set_over_drops_its_other_panels() {
+        use crate::glue::deployer_clicks::{place, run};
+        use crate::platform::BlockUpdateFlags as Flags;
+        const GAUGE: &str =
+            "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]";
+        run(
+            "glue::stock::deployer_tests::a_gauge_set_over_drops_its_other_panels",
+            &[(GAUGE, 0)],
+            &["create:factory_gauge"],
+            |s| {
+                s.tells_all = true;
+                let cleared = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                for (flags, want) in [
+                    (cleared, vec![2]),
+                    (cleared | Flags::SUPPRESS_DROPS, vec![]),
+                ] {
+                    place(s, POS, GAUGE);
+                    for slot in 0..3 {
+                        with(0, |n| n.gauges.insert((POS, slot), Panel::new(5)));
+                    }
+                    s.dropped.clear();
+                    let air = s.state("minecraft:air");
+                    assert!(s.level().set_state(POS, air, flags));
+                    level_tick(&mut s.level());
+                    assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), want);
+                }
             },
         );
     }

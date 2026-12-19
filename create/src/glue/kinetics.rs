@@ -431,10 +431,11 @@ impl Subsystem for Kinetics {
             if !taken {
                 let known_shape = flags.contains(crate::platform::BlockUpdateFlags::KNOWN_SHAPE);
                 if super::keeps_contents(old, new, flags) {
-                    if flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS) {
+                    let drops = !flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
+                    if !drops {
                         w.moved_away(dim, pos);
                     }
-                    w.clear_content(dim, pos);
+                    w.clear_content(dim, pos, drops);
                 }
                 apply_change(w, dim, pos, old, new, known_shape);
             }

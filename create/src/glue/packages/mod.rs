@@ -512,7 +512,9 @@ impl Subsystem for Packages {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::BreakBlockEvent<'_>,
     ) -> Flow {
-        if states::id(event.state).and_then(block_of) != Some(Block::ChainConveyor) {
+        if super::items::wrench::asking()
+            || states::id(event.state).and_then(block_of) != Some(Block::ChainConveyor)
+        {
             return Flow::Continue;
         }
         let Some(player) = host.players().acting_player() else {
