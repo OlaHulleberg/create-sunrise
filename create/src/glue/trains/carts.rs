@@ -1831,7 +1831,8 @@ fn is_anchor(id: u32) -> bool {
 /// centres and coupled (`tryToCoupleCarts` with no player: a contraption's coupling), and the
 /// contraption spans them, facing from the first to the second.
 fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool, nc: &Cart) {
-    use crate::glue::contraptions::actors;
+    use crate::glue::contraptions::{actors, set_exception};
+    use create_engine::contraption::Refused;
     let taken = rider_of(lv, nc).is_some() || linked_rider(lv, nc.uuid).is_some();
     if taken || nc.occupied(&*lv.host) {
         return;
@@ -1867,8 +1868,13 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             Some(f)
         })
     };
-    let Ok(Some(mut blocks)) = gathered else {
-        return;
+    let mut blocks = match gathered {
+        Ok(Some(blocks)) => blocks,
+        Ok(None) => return,
+        Err(r) => {
+            set_exception(lv, pos, Some(&r));
+            return;
+        }
     };
     // `capture`: other assemblers become anchors, the first holding a cart gives the
     // connected one.
@@ -1879,6 +1885,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
         let carts = carts_near(lv, p, nc.uuid);
         let Some(second) = secondary_cart(p, pos, &carts) else {
             // `testSecondaryCartAssembler` failed: the assembler can't move.
+            set_exception(lv, pos, Some(&Refused::Unmovable(p)));
             return;
         };
         if connected.is_none() {
@@ -1889,6 +1896,7 @@ fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], axis: Axis, backwards: bool
             *s = super::car_id(a);
         }
     }
+    set_exception(lv, pos, None);
     let Some(air) = super::default_state(&*lv.host, "minecraft:air") else {
         return;
     };
@@ -4167,6 +4175,54 @@ mod tests {
                     });
                     assert!(s.teleports.is_empty());
                     assert!(s.carts.iter().map(|cart| cart.pos).eq(positions));
+                });
+            },
+        );
+    }
+
+    /// `CartAssemblerBlockEntity.assemble`'s `lastException`.
+    #[test]
+    fn an_assembler_names_the_block_that_stops_it() {
+        isolated_assembly(
+            "glue::trains::carts::tests::an_assembler_names_the_block_that_stops_it",
+            || {
+                let second = [2, 64, 0];
+                let (mut s, mut world) =
+                    TestServer::with_carts(&[[0.5, 64.0, 0.5]], register_attachments);
+                let nc = cart(&s, 0);
+                s.place(ASSEMBLER_POS, ASSEMBLER);
+                s.stand_entity(ASSEMBLER_POS);
+                s.entity_data.insert(ASSEMBLER_POS, Compound::new());
+                for x in 0..=2 {
+                    s.place([x, 65, 0], STONE);
+                }
+                // An assembler with no cart on it can't move.
+                s.place(second, ASSEMBLER);
+                world.dims[0].glue.push(Glue::span([0, 65, 0], [2, 65, 0]));
+                with_test_world(world, || {
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    assert!(s.spawned.is_empty());
+                    let said = s.entity_data[&ASSEMBLER_POS]
+                        .get(&crate::glue::contraptions::LAST_EXCEPTION.into())
+                        .cloned();
+                    let Some(Tag::Compound(said)) = said else {
+                        panic!("the assembler must say why");
+                    };
+                    assert_eq!(
+                        said.get(&"Key".into()),
+                        Some(&Tag::String("unmovableBlock".into()))
+                    );
+                    let args = ["2", "64", "0"].map(|a| Tag::String(a.into()));
+                    assert_eq!(said.get(&"Args".into()), Some(&Tag::List(args.to_vec())));
+                    assert_eq!(
+                        said.get(&"Block".into()),
+                        Some(&Tag::String("create:cart_assembler".into()))
+                    );
+                    s.place(second, AIR);
+                    assemble(&mut s.level(), ASSEMBLER_POS, Axis::X, false, &nc);
+                    assert_eq!(s.spawned, [CONTRAPTION]);
+                    let key = crate::glue::contraptions::LAST_EXCEPTION.into();
+                    assert_eq!(s.entity_data[&ASSEMBLER_POS].get(&key), None);
                 });
             },
         );

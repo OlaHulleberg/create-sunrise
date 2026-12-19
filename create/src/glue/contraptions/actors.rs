@@ -1891,6 +1891,10 @@ fn take_block_data(
             }
         }
     }
+    // Its rest is read anew where it lands, so it goes along even with nothing saved.
+    if block == Some(Block::RopePulley) {
+        out.own.get_or_insert_default();
+    }
     (!out.is_empty()).then_some(out)
 }
 
@@ -2184,6 +2188,11 @@ impl HeldRelease<ItemStack> for ServerHeld<'_, '_> {
         // What a block entity reads from its own data as it loads (`read`).
         if block == Block::SequencedGearshift {
             super::super::sequencer::loaded(&*lv.host, lv.dim, p, entity);
+        }
+        // One turned over lost its rope; one an older version picked up left it where it was.
+        if block == Block::RopePulley {
+            let hangs = super::lifts::hanging_rope(lv, p);
+            super::draw::set_pulley_rest(lv, p, hangs);
         }
     }
 

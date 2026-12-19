@@ -630,6 +630,8 @@ variant without every such state is off in that world (it acts as an ordinary bl
   stopped by blocks in Create either: where it lands on a sleeve, the sleeve breaks and drops. No block is lost, dropped or doubled, and the
   line breaks as one, as with Create's own poles. Bits n' Bobs' `ContraptionColliderMixin` lets any contraption block
   into an empty aligned sleeve instead.
+- **Structures:** a train, bearing or other structure that takes a piston, head or pole takes the encased poles on its
+  line too, filled or empty, each as the block it is.
 - **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block
   replaced it), refill is skipped and the normal landing rules apply, never refilling over the replacement.
 - **Breaking:** Create's piston, piston head and extension pole break rules recognize registered encased poles as

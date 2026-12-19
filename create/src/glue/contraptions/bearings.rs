@@ -634,64 +634,82 @@ fn theoretical(dim: usize, pos: [i32; 3]) -> f32 {
 /// the block's id.
 pub const LAST_EXCEPTION: &str = "LastException";
 
-/// `lastException`: what the last assembly of the bearing or piston at `pos` refused, or none
-/// for one that worked; nothing changes for a structure that wasn't there to assemble
+/// An `AssemblyException`: its message's key (`create.gui.assembly.exception.<key>`) and
+/// arguments, the last of them the name of `block` when it has one, and its position.
+pub(crate) struct Exception {
+    pub key: &'static str,
+    pub args: Vec<String>,
+    pub block: Option<String>,
+    pub position: Option<[i32; 3]>,
+}
+
+/// What `refused` tells the player, none for a structure that wasn't there to assemble
 /// (`assemble` returning false).
-pub(super) fn set_exception(
+pub(crate) fn exception(lv: &ServerLevel<'_>, refused: &contraption::Refused) -> Option<Exception> {
+    use contraption::Refused;
+    let coords = |p: &[i32; 3]| p.iter().map(i32::to_string).collect::<Vec<_>>();
+    let (key, args, position) = match refused {
+        Refused::Unmovable(p) => ("unmovableBlock", coords(p), Some(*p)),
+        Refused::Unloaded(p) => ("chunkNotLoaded", coords(p), Some(*p)),
+        Refused::TooLarge => (
+            "structureTooLarge",
+            vec![contraption::MAX_BLOCKS.to_string()],
+            None,
+        ),
+        Refused::NotEnoughSails(n) => (
+            "not_enough_sails",
+            vec![n.to_string(), contraption::MIN_SAILS.to_string()],
+            None,
+        ),
+        Refused::Empty | Refused::PistonMoving => return None,
+        Refused::NoPistonPoles => ("noPistonPoles", Vec::new(), None),
+        Refused::TooManyPistonPoles => (
+            "tooManyPistonPoles",
+            vec![create_engine::piston::MAX_POLES.to_string()],
+            None,
+        ),
+        Refused::NoContacts => ("no_contacts", Vec::new(), None),
+        Refused::TooManyContacts => ("too_many_contacts", Vec::new(), None),
+        Refused::ColumnConflict => ("column_conflict", Vec::new(), None),
+    };
+    let block = match refused {
+        Refused::Unmovable(p) => lv.name_props(*p).map(|(n, _)| n),
+        _ => None,
+    };
+    Some(Exception {
+        key,
+        args,
+        block,
+        position,
+    })
+}
+
+/// `lastException`: what the last assembly of the bearing, piston or cart assembler at `pos`
+/// refused, or none for one that worked; nothing changes for a structure that wasn't there to
+/// assemble.
+pub(crate) fn set_exception(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     refused: Option<&contraption::Refused>,
 ) {
-    use contraption::Refused;
-    let coords = |p: &[i32; 3]| p.iter().map(i32::to_string).collect::<Vec<_>>();
-    let c = match refused {
-        Some(r) => {
-            let (key, args, block, position) = match r {
-                Refused::Unmovable(p) => (
-                    "unmovableBlock",
-                    coords(p),
-                    lv.name_props(*p).map(|(n, _)| n),
-                    Some(*p),
-                ),
-                Refused::Unloaded(p) => ("chunkNotLoaded", coords(p), None, Some(*p)),
-                Refused::TooLarge => (
-                    "structureTooLarge",
-                    vec![contraption::MAX_BLOCKS.to_string()],
-                    None,
-                    None,
-                ),
-                Refused::NotEnoughSails(n) => (
-                    "not_enough_sails",
-                    vec![n.to_string(), contraption::MIN_SAILS.to_string()],
-                    None,
-                    None,
-                ),
-                Refused::Empty => return,
-                Refused::NoPistonPoles => ("noPistonPoles", Vec::new(), None, None),
-                Refused::TooManyPistonPoles => (
-                    "tooManyPistonPoles",
-                    vec![create_engine::piston::MAX_POLES.to_string()],
-                    None,
-                    None,
-                ),
-                Refused::NoContacts => ("no_contacts", Vec::new(), None, None),
-                Refused::TooManyContacts => ("too_many_contacts", Vec::new(), None, None),
-                Refused::ColumnConflict => ("column_conflict", Vec::new(), None, None),
-            };
+    let c = match refused.map(|r| exception(lv, r)) {
+        Some(None) => return,
+        Some(Some(e)) => {
             let mut c = Compound::new();
-            c.insert("Key".into(), Tag::String(key.into()));
+            c.insert("Key".into(), Tag::String(e.key.into()));
             c.insert(
                 "Args".into(),
                 Tag::List(
-                    args.into_iter()
-                        .map(|a: String| Tag::String(a.as_str().into()))
+                    e.args
+                        .into_iter()
+                        .map(|a| Tag::String(a.as_str().into()))
                         .collect(),
                 ),
             );
-            if let Some(b) = block {
+            if let Some(b) = e.block {
                 c.insert("Block".into(), Tag::String(b.as_str().into()));
             }
-            if let Some(p) = position {
+            if let Some(p) = e.position {
                 // `AssemblyException.write`'s `Position` (`BlockPos.asLong`), for `/create
                 // highlight`.
                 c.insert("Position".into(), Tag::Long(pos_long(p)));
@@ -1073,6 +1091,9 @@ fn put_back_turned(
     let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, turn, |p| planned.contains(&p));
     let landed = put_back_over(lv, &turned, written);
+    if axis != Axis::Y && contraption::clockwise_turns(quarter) != 0 {
+        super::ropes::tipped(lv, &turned);
+    }
     let placed = Pose::turned(bearing, axis, f64::from(quarter));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
     actors::release_storage(lv, bearing, turn, |p| landed.contains(&p));
@@ -1901,7 +1922,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         super::poles::is_stock_pole_aligned(state, facing.axis())
             .then(|| super::poles::empty_sleeve_state(lv, p, facing.axis()))
             .flatten()
-            .unwrap_or(air)
+            .unwrap_or_else(|| super::emptied(lv, p, air))
     });
     super::drop_refused_for(
         lv,

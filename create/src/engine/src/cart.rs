@@ -257,8 +257,16 @@ pub fn gather(
     anchor_state: u32,
     at: impl Fn([i32; 3]) -> Option<crate::contraption::Found>,
 ) -> Result<Option<Blocks>, crate::contraption::Refused> {
+    use crate::contraption::{Reach, Steadies, gather_from_loaded};
     let above = [pos[0], pos[1] + 1, pos[2]];
-    let (mut blocks, _) = crate::contraption::gather_from(above, pos, |p| p == pos, at)?;
+    let (mut blocks, _) = gather_from_loaded(
+        above,
+        pos,
+        Steadies::Everything,
+        |p| p == pos,
+        |_| Reach::Loaded,
+        at,
+    )?;
     if blocks.is_empty() {
         return Ok(None);
     }

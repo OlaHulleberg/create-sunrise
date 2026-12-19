@@ -103,8 +103,7 @@ pub(super) mod bearings;
 pub mod colliders;
 pub mod contacts;
 use crate::glue::names::Named as _;
-pub(crate) use bearings::LAST_EXCEPTION;
-use bearings::set_exception;
+pub(crate) use bearings::{Exception, LAST_EXCEPTION, exception, set_exception};
 
 /// The key of a moving structure in its anchor's block entity data.
 pub(crate) fn draw_key() -> &'static str {
@@ -141,7 +140,7 @@ use crate::platform::{
     LeftClickBlockEvent, LevelRef, PlayerRef, Registrar, RegistrationContext, ServerHost,
 };
 use create_engine::Block;
-use create_engine::contraption::{Found, Sticky};
+use create_engine::contraption::{Found, Part, Sticky};
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::movement_checks::{self, Facts, PushReaction, Tags};
 use create_engine::pos::saturating_add as add;
@@ -1135,8 +1134,8 @@ pub(crate) fn put_back_blocks(
 /// Puts `blocks` (world positions) back (`Contraption.addBlocksToWorld`): the sturdy ones first,
 /// each fitted to the blocks around it (`Contraption.java:1123-1126`), then the brittle ones that
 /// hang on them. A passable cell takes a block without breaking anything; a block
-/// that can't be broken there, or a brittle block meeting something else, drops the moving
-/// block (`Contraption.java:1130-1141` emits particles and drops, then `continue`s with no `setBlock`); anything else there is broken
+/// that can't be broken there, or one with a collision shape in the way of a block with none,
+/// drops the moving block (`Contraption.java:1130-1141` emits particles and drops, then `continue`s with no `setBlock`); anything else there is broken
 /// (dropping) for it, and a refused break or placement drops the moving block instead of
 /// losing it. Returns the cells that were written, the only ones whose carried contents go back.
 pub(crate) fn put_back_blocks_with_flags(
@@ -1175,6 +1174,9 @@ impl Landing for Keeping<'_, '_> {
     fn cell(&self, p: [i32; 3]) -> Dest {
         self.cells.cell(p)
     }
+    fn gives_way(&self, p: [i32; 3], state: u32) -> bool {
+        self.cells.gives_way(p, state)
+    }
     fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
         self.cells.fit(p, state)
     }
@@ -1210,6 +1212,8 @@ trait Landing {
     /// Whether `state` is brittle (`BlockMovementChecks.isBrittle`).
     fn brittle(&self, state: u32) -> bool;
     fn cell(&self, p: [i32; 3]) -> Dest;
+    /// Whether `state` has no collision shape at `p` and the block there has one.
+    fn gives_way(&self, p: [i32; 3], state: u32) -> bool;
     /// `state.updateShape` from each side, against the blocks around `p`.
     fn fit(&mut self, p: [i32; 3], state: u32) -> u32;
     /// Set waterlogging from the destination snapshot without reading the world.
@@ -1247,7 +1251,9 @@ fn land_blocks(
             }
             let state = if brittles { state } else { world.fit(p, state) };
             let dest = world.cell(p);
-            if !dest.free && (brittles || dest.unbreakable || !world.destroy(p, state)) {
+            if !dest.free
+                && (dest.unbreakable || world.gives_way(p, state) || !world.destroy(p, state))
+            {
                 world.drop_block(p, state);
                 continue;
             }
@@ -1301,6 +1307,11 @@ impl Landing for Cells<'_, '_> {
             unbreakable,
             water_source: super::server::is_water_source(&*self.lv.host, s),
         }
+    }
+
+    fn gives_way(&self, p: [i32; 3], state: u32) -> bool {
+        let bare = |s| no_collision(&*self.lv.host, self.lv.level, p, s);
+        unnum(state).is_some_and(bare) && !self.lv.block_state(p).is_some_and(bare)
     }
 
     fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
@@ -1521,7 +1532,7 @@ fn take_blocks(
 }
 
 /// `removeBlocksFromWorld` for blocks at world positions: brittle ones first, each left as air
-/// with no drops and no neighbour updates (nothing hanging on them breaks off), then their
+/// or its water with no drops and no neighbour updates (nothing hanging on them breaks off), then their
 /// neighbours hear of it, and a tank over one reads its boiler's heat again. The cells in
 /// `standing` are not touched and count as refused.
 fn remove_cells(
@@ -1530,7 +1541,19 @@ fn remove_cells(
     air: BlockState,
     standing: &HashSet<[i32; 3]>,
 ) -> HashSet<[i32; 3]> {
-    remove_cells_leaving(lv, cells, standing, |_, _, _| air)
+    remove_cells_leaving(lv, cells, standing, |lv, p, _| emptied(lv, p, air))
+}
+
+/// What a structure leaves at `p`: the water a waterlogged block stood in, or `air`.
+pub(crate) fn emptied(lv: &ServerLevel<'_>, p: [i32; 3], air: BlockState) -> BlockState {
+    let wet = lv.block_state(p).is_some_and(|s| {
+        let states = lv.host.block_states();
+        let wet = s.property(&states, "waterlogged");
+        matches!(wet, Ok(Some(v)) if v == "true")
+    });
+    wet.then(|| lv.host.block_state_id("minecraft:water"))
+        .flatten()
+        .unwrap_or(air)
 }
 
 /// [`remove_cells`], each cell left as `left` says of it and the block taken.
@@ -1787,6 +1810,10 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     let sail_facing = sail_facing(&name, &props);
     let sticker = sticker_facing(lv, p, &name, &props);
     let chassis = chassis::chassis_of(&name, &props, || chassis::range_at(lv.dim, p));
+    let pulley = ropes::part_of(state.block());
+    let part = poles::encased_axis(&*lv.host, state)
+        .map(Part::Pole)
+        .or_else(|| movement_checks::part(&name, &props));
     Some(Found {
         state: num(captured(&*lv.host, state)),
         sail: is_sail(lv, p, state),
@@ -1807,6 +1834,8 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
             | joined_sides(lv.dim, p, &name, state),
         unsupportive: movement_checks::unsupportive(class, &props, || facts.tags.brittle),
         belt: create_info(num(state)).and_then(|(_, i)| i.belt),
+        pulley,
+        part,
     })
 }
 
@@ -1929,6 +1958,13 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
         changed.push(("part".into(), t.part.name().into()));
     } else if let Some(d) = prop(&props, "facing").and_then(dir_of) {
         changed.push(("facing".into(), dir_name(turn_dir(d)).into()));
+        // `DirectionalAxisKineticBlock.transform`: its shaft turns with it.
+        if turns % 2 == 1
+            && (axis == Axis::Y || turn_dir(d).axis() == axis)
+            && let Some(first) = prop(&props, "axis_along_first")
+        {
+            changed.push(("axis_along_first".into(), (first != "true").to_string()));
+        }
     } else if let Some(a) = turned_axis {
         changed.push(("axis".into(), axis_name(a).into()));
     }
@@ -2101,6 +2137,8 @@ fn in_click_level<R>(
 #[cfg(test)]
 mod belt_landing;
 #[cfg(test)]
+mod call_tests;
+#[cfg(test)]
 mod carried_parts_tests;
 #[cfg(test)]
 mod carried_tests;
@@ -2114,10 +2152,11 @@ mod tests {
     use std::collections::HashSet;
 
     /// A level of cells: which are free, unbreakable, refuse breaking or placing, and which
-    /// states are brittle; mutations are logged.
+    /// states are brittle or have no collision shape; mutations are logged.
     #[derive(Default)]
     struct Fake {
         brittle: HashSet<u32>,
+        bare: HashSet<u32>,
         free: HashSet<[i32; 3]>,
         names: HashMap<[i32; 3], &'static str>,
         water_sources: HashSet<[i32; 3]>,
@@ -2139,6 +2178,9 @@ mod tests {
                 unbreakable: self.unbreakable.contains(&p),
                 water_source: self.water_sources.contains(&p),
             }
+        }
+        fn gives_way(&self, _: [i32; 3], state: u32) -> bool {
+            self.bare.contains(&state)
         }
         fn fit(&mut self, p: [i32; 3], state: u32) -> u32 {
             self.fitted.push(p);
@@ -2651,9 +2693,20 @@ mod tests {
     }
 
     #[test]
-    fn unbreakable_or_brittle_onto_occupied_drops_the_moving_block() {
+    fn a_brittle_block_with_a_shape_breaks_what_is_in_its_way() {
         let mut w = Fake {
             brittle: HashSet::from([1]),
+            ..Fake::default()
+        };
+        assert_eq!(land_blocks(&mut w, &[(A, 1)]), HashSet::from([A]));
+        assert_eq!(w.log, [format!("destroy {A:?}"), format!("set {A:?} 1")]);
+    }
+
+    #[test]
+    fn onto_an_unbreakable_or_a_bare_one_onto_occupied_the_moving_block_drops() {
+        let mut w = Fake {
+            brittle: HashSet::from([1]),
+            bare: HashSet::from([1]),
             unbreakable: HashSet::from([B]),
             ..Fake::default()
         };
