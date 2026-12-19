@@ -30,6 +30,8 @@ pub trait Host {
     fn speed(&self, pos: Pos) -> f32;
     fn time(&self) -> i64;
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid>;
+    /// Whether the filter of the smart pipe at `pos` passes `fluid` (`FilteringBehaviour.test`).
+    fn filter_passes(&mut self, pos: Pos, fluid: Fluid) -> bool;
     fn notifies_pipe_neighbours(&mut self, pos: Pos) -> bool {
         !matches!(
             self.cell(pos, Dir::Down),
@@ -42,13 +44,13 @@ pub trait Host {
         if !source.provides_handler() {
             return None;
         }
-        let accepts = |fluid: Option<Fluid>| match gate {
-            Gate::Open => true,
-            Gate::Closed => false,
-            Gate::Only(wanted) => fluid == Some(wanted),
-        };
         let immediate = self.offer(face, source, 1, None).map(|(fluid, _)| fluid);
-        if accepts(immediate) {
+        let accepted = match gate {
+            Gate::Open => true,
+            Gate::Closed => return None,
+            Gate::Filter => immediate.is_some_and(|f| self.filter_passes(face.pos, f)),
+        };
+        if accepted {
             return immediate;
         }
         let contained = match source {
@@ -62,7 +64,7 @@ pub trait Host {
             _ => Vec::new(),
         };
         for fluid in contained {
-            if accepts(Some(fluid)) {
+            if self.filter_passes(face.pos, fluid) {
                 return self.offer(face, source, 1, Some(fluid)).map(|(f, _)| f);
             }
         }
@@ -565,7 +567,9 @@ impl Transport {
                     };
                     let allowed = match host.cell(pos, face.side) {
                         Cell::Axis(_, Gate::Closed) => false,
-                        Cell::Axis(_, Gate::Only(f)) => external == Some(f),
+                        Cell::Axis(_, Gate::Filter) => {
+                            external.is_some_and(|f| host.filter_passes(pos, f))
+                        }
                         _ => true,
                     };
                     let before = self.connection(face)?.flow;
@@ -835,6 +839,9 @@ mod tests {
         fn speed(&self, _: Pos) -> f32 {
             self.rpm.unwrap_or(32.)
         }
+        fn filter_passes(&mut self, _: Pos, fluid: Fluid) -> bool {
+            fluid == Fluid::Water
+        }
         fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
             self.tanks
                 .get(&face.connected())
@@ -978,7 +985,7 @@ mod tests {
             ([0, 0, 0], Cell::Pump(Dir::East)),
             (
                 [1, 0, 0],
-                Cell::Axis(crate::kinetics::Axis::X, Gate::Only(Fluid::Water)),
+                Cell::Axis(crate::kinetics::Axis::X, Gate::Filter),
             ),
             ([2, 0, 0], Cell::Tank),
         ]);
@@ -1009,7 +1016,7 @@ mod tests {
             ([-1, 0, 0], Cell::Open),
             (
                 [0, 0, 0],
-                Cell::Axis(crate::kinetics::Axis::X, Gate::Only(Fluid::Water)),
+                Cell::Axis(crate::kinetics::Axis::X, Gate::Filter),
             ),
         ]);
         world.tanks.insert([-1, 0, 0], (Fluid::Water, 1000));

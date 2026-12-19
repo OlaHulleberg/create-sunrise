@@ -55,6 +55,16 @@ pub fn filling() -> Vec<Filling> {
         },
     ]
 }
+/// What a filter's item empties into.
+pub struct Emptied;
+impl create_engine::filter::Empties for Emptied {
+    fn fluid(&self, item: &str) -> Option<Fluid> {
+        contents(item).map(|e| e.fluid)
+    }
+    fn recipes(&self) -> Option<u64> {
+        Some(0)
+    }
+}
 pub fn contents(item: &str) -> Option<Emptying> {
     create_engine::drain::contents(item, &emptying())
 }

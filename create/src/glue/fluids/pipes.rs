@@ -4,6 +4,7 @@
 use super::super::server::{ServerLevel, UPDATE_CLIENTS};
 use super::super::world::with_world;
 use super::{all, flag, info_at, plumbing, replaceable, state_with};
+use crate::glue::items::filters;
 use crate::glue::kinetics::dir_name;
 use crate::glue::names::Named as _;
 use crate::platform::{BlockState, Compound, HostBlockStates, Tag};
@@ -260,6 +261,12 @@ impl Host for TransportHost<'_, '_> {
         )
     }
 
+    fn filter_passes(&mut self, pos: [i32; 3], fluid: Fluid) -> bool {
+        let dim = self.0.dim;
+        let host = &*self.0.host;
+        with_world(|w| filters::passes_fluid(host, w.dims[dim].plumbing.filters.get(&pos), fluid))
+            .unwrap_or(false)
+    }
     fn tank_fluids(&mut self, face: Face) -> Vec<Fluid> {
         let lv = &mut *self.0;
         let pos = face.connected();
@@ -666,6 +673,32 @@ pub(in crate::glue) mod tests {
         assert_eq!(
             states::add_alias(r, "mymod:copper_shaft", Block::Shaft),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn a_smart_pipe_passes_what_its_filter_passes() {
+        use create_engine::fluids::runtime::Host as _;
+        use create_engine::tank::Fluid;
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_smart_pipe_passes_what_its_filter_passes",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["minecraft:water_bucket"],
+                    |_| {},
+                );
+                with_test_world(world, || {
+                    let (filtered, open) = ([0, 64, 0], [2, 64, 0]);
+                    let filter = Some("minecraft:water_bucket".into());
+                    let mut lv = s.level();
+                    super::super::clicks::set_smart_pipe_filter(&mut lv, filtered, filter);
+                    let mut host = super::TransportHost(&mut lv);
+                    let got = [filtered, open]
+                        .map(|p| [Fluid::Water, Fluid::Lava].map(|f| host.filter_passes(p, f)));
+                    assert_eq!(got, [[true, false], [true, true]]);
+                });
+            },
         );
     }
 
