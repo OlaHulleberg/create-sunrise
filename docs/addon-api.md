@@ -902,7 +902,11 @@ which only accepts compacting and square crafting recipes over a basin.
 For a block or block entity two below a `create:spout` that takes the spout's fluid
 (`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
 `register_block(id, Behaviour::new(fill))` or `register_block_entity(id, ...)` from
-`Hooks::register` on both sides.
+`Hooks::register` on both sides. Block and block entity ids may be in `minecraft:`, not in
+`create:`. `register_basin_behaviour(id, Behaviour::new(fill))` adds an addon behaviour for
+Create's own `create:basin`, under an id outside both `create:` and `minecraft:`. Basin behaviours
+are asked in the order they were registered, so each answers `0` for a fluid or basin that isn't
+its own.
 
 See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
 `simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+static BASIN_REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 
 struct Entry {
     id: String,
@@ -25,6 +26,36 @@ pub(crate) fn register(id: &str, entity: bool, behaviour: Behaviour) {
         generation: GENERATION.fetch_add(1, Ordering::Release) + 1,
         behaviour,
     });
+}
+
+/// Registers basin behaviour `id`, asked after those registered before it. Registering `id`
+/// again replaces its behaviour where it stands, with a new generation, so a cycle the earlier
+/// registration started never commits and the order of the other addons is kept.
+pub(crate) fn register_basin(id: &str, behaviour: Behaviour) {
+    let mut entries = BASIN_REGISTRY
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    let generation = GENERATION.fetch_add(1, Ordering::Release) + 1;
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+        entry.generation = generation;
+        entry.behaviour = behaviour;
+        return;
+    }
+    entries.push(Entry {
+        id: id.into(),
+        entity: false,
+        generation,
+        behaviour,
+    });
+}
+
+fn basin_entries() -> Vec<(u64, Behaviour)> {
+    BASIN_REGISTRY
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .map(|entry| (entry.generation, entry.behaviour))
+        .collect()
 }
 
 fn lookup(id: &str, entity: bool) -> Option<(u64, Behaviour)> {
@@ -45,30 +76,19 @@ pub(crate) fn is_registered_id(id: &str) -> bool {
         .any(|entry| entry.id == id)
 }
 
-fn lookup_target(
-    lv: &ServerLevel<'_>,
+fn run_target(
+    lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
     fluid: Fluid,
     available: u32,
     pending: Option<u64>,
-) -> Option<(Fill, u64, Behaviour)> {
-    let target = [pos[0], pos[1].checked_sub(2)?, pos[2]];
+) -> Option<(u64, u32)> {
+    let target = pos[1].checked_sub(2).map(|y| [pos[0], y, pos[2]])?;
     if !lv.is_loaded(target) {
         return None;
     }
     let state = lv.block_state(target)?;
-    let host = &*lv.host;
-    let (generation, behaviour) = state
-        .block()
-        .id(host)
-        .and_then(|id| lookup(id, false))
-        .or_else(|| {
-            let kind = host.block_entity(lv.level, target)?.kind(host)?;
-            lookup(kind.id(host)?, true)
-        })?;
-    if pending.is_some_and(|id| id != generation) {
-        return None;
-    }
+    let block_id = state.block().id(&*lv.host).map(str::to_owned);
     let fill = Fill {
         level: lv.level,
         spout: pos,
@@ -78,7 +98,36 @@ fn lookup_target(
         fluid_key: fluid.key(),
         available,
     };
-    Some((fill, generation, behaviour))
+    if block_id.as_deref() == Some("create:basin") {
+        let entries = basin_entries();
+        if let Some(expected) = pending {
+            let (generation, behaviour) = entries
+                .into_iter()
+                .find(|(generation, _)| *generation == expected)?;
+            return Some((generation, (behaviour.fill)(lv.host, &fill, false)));
+        }
+        for (generation, behaviour) in entries {
+            let amount = (behaviour.fill)(lv.host, &fill, true);
+            if amount > 0 {
+                return Some((generation, amount));
+            }
+        }
+        return None;
+    }
+    let (generation, behaviour) = block_id
+        .as_deref()
+        .and_then(|id| lookup(id, false))
+        .or_else(|| {
+            let kind = lv.host.block_entity(lv.level, target)?.kind(&*lv.host)?;
+            lookup(kind.id(&*lv.host)?, true)
+        })?;
+    if pending.is_some_and(|id| id != generation) {
+        return None;
+    }
+    Some((
+        generation,
+        (behaviour.fill)(lv.host, &fill, pending.is_none()),
+    ))
 }
 
 pub(crate) fn tick(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
@@ -103,11 +152,9 @@ pub(crate) fn tick(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some((fluid, available, pending)) = request else {
         return;
     };
-    let Some((fill, generation, behaviour)) = lookup_target(lv, pos, fluid, available, pending)
-    else {
+    let Some((generation, amount)) = run_target(lv, pos, fluid, available, pending) else {
         return;
     };
-    let amount = (behaviour.fill)(lv.host, &fill, pending.is_none());
     let drained = with_world(|world| {
         let spout = world.dims[dim].spouts.get_mut(&pos)?;
         let before = spout.processing;
@@ -544,6 +591,223 @@ mod tests {
                         }),
                         Ok(())
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn basin_behaviours_coexist_and_commit_only_matching_generation() {
+        use crate::api::spouting::register_basin_behaviour;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        isolated_assembly(
+            "glue::fluids::spouting::tests::basin_behaviours_coexist_and_commit_only_matching_generation",
+            || {
+                static FIRST_COMMITS: AtomicU32 = AtomicU32::new(0);
+                static SECOND_COMMITS: AtomicU32 = AtomicU32::new(0);
+                static REPLACED_COMMITS: AtomicU32 = AtomicU32::new(0);
+
+                fn water_only(_: &mut dyn crate::platform::ServerHost, f: &Fill, sim: bool) -> u32 {
+                    if f.fluid != "minecraft:water" {
+                        return 0;
+                    }
+                    let take = f.available.min(250);
+                    if !sim && take > 0 {
+                        FIRST_COMMITS.fetch_add(take, Ordering::Relaxed);
+                    }
+                    take
+                }
+
+                fn lava_only(_: &mut dyn crate::platform::ServerHost, f: &Fill, sim: bool) -> u32 {
+                    if f.fluid != "minecraft:lava" {
+                        return 0;
+                    }
+                    let take = f.available.min(500);
+                    if !sim && take > 0 {
+                        SECOND_COMMITS.fetch_add(take, Ordering::Relaxed);
+                    }
+                    take
+                }
+
+                fn lava_replaced(
+                    _: &mut dyn crate::platform::ServerHost,
+                    f: &Fill,
+                    sim: bool,
+                ) -> u32 {
+                    if f.fluid != "minecraft:lava" {
+                        return 0;
+                    }
+                    let take = f.available.min(500);
+                    if !sim && take > 0 {
+                        REPLACED_COMMITS.fetch_add(take, Ordering::Relaxed);
+                    }
+                    take
+                }
+
+                register_basin_behaviour("mymod:water_basin", Behaviour::new(water_only)).unwrap();
+                register_basin_behaviour("mymod:lava_basin", Behaviour::new(lava_only)).unwrap();
+
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[("create:spout", 0), ("create:basin[facing=down]", 1)],
+                    |_| {},
+                );
+                let spout = [0, 66, 0];
+                let basin = [0, 64, 0];
+                s.place(spout, "create:spout");
+                s.place(basin, "create:basin[facing=down]");
+                with_test_world(world, || {
+                    with_world(|w| {
+                        let st = create_engine::spout::Spout {
+                            fluid: Some((Fluid::Lava, 1000)),
+                            ..Default::default()
+                        };
+                        w.dims[0].spouts.insert(spout, st);
+                    });
+                    // Tick 1: simulates water_only (0), then lava_only (500), starting a cycle.
+                    tick(&mut s.level(), spout);
+                    // Tick 15 more times to reach commit at processing == 5.
+                    for _ in 0..15 {
+                        tick(&mut s.level(), spout);
+                    }
+                    assert_eq!(FIRST_COMMITS.load(Ordering::Relaxed), 0);
+                    assert_eq!(SECOND_COMMITS.load(Ordering::Relaxed), 500);
+                    let remaining = with_world(|w| w.dims[0].spouts[&spout].fluid).unwrap();
+                    assert_eq!(remaining, Some((Fluid::Lava, 500)));
+
+                    // A cycle already in flight belongs to the old registration; replacing the
+                    // id invalidates it, and the new callback commits only its own later cycle.
+                    tick(&mut s.level(), spout);
+                    register_basin_behaviour("mymod:lava_basin", Behaviour::new(lava_replaced))
+                        .unwrap();
+                    for _ in 0..15 {
+                        tick(&mut s.level(), spout);
+                    }
+                    assert_eq!(SECOND_COMMITS.load(Ordering::Relaxed), 500);
+                    assert_eq!(REPLACED_COMMITS.load(Ordering::Relaxed), 0);
+                    let remaining = with_world(|w| w.dims[0].spouts[&spout].fluid).unwrap();
+                    assert_eq!(remaining, Some((Fluid::Lava, 500)));
+
+                    tick(&mut s.level(), spout);
+                    for _ in 0..15 {
+                        tick(&mut s.level(), spout);
+                    }
+                    assert_eq!(REPLACED_COMMITS.load(Ordering::Relaxed), 500);
+                    let remaining = with_world(|w| w.dims[0].spouts[&spout].fluid).unwrap();
+                    assert_eq!(remaining, None);
+                });
+            },
+        );
+    }
+
+    /// Two addons answering the same fluid: the one registered first gets every cycle, also after
+    /// it registers again (in place, not moved behind the other), and the other is kept, getting
+    /// the cycle once the first declines.
+    #[test]
+    fn basin_behaviours_are_asked_in_registration_order_and_keep_their_place() {
+        use crate::api::spouting::register_basin_behaviour;
+        use std::sync::atomic::AtomicU32;
+
+        isolated_assembly(
+            "glue::fluids::spouting::tests::basin_behaviours_are_asked_in_registration_order_and_keep_their_place",
+            || {
+                static FIRST: AtomicU32 = AtomicU32::new(0);
+                static FIRST_AGAIN: AtomicU32 = AtomicU32::new(0);
+                static SECOND: AtomicU32 = AtomicU32::new(0);
+
+                fn take(counter: &AtomicU32, fill: &Fill, simulate: bool) -> u32 {
+                    if fill.fluid != "minecraft:water" {
+                        return 0;
+                    }
+                    let take = fill.available.min(250);
+                    if !simulate {
+                        counter.fetch_add(take, Ordering::Relaxed);
+                    }
+                    take
+                }
+                let ids = || {
+                    BASIN_REGISTRY
+                        .read()
+                        .unwrap()
+                        .iter()
+                        .map(|entry| entry.id.clone())
+                        .collect::<Vec<_>>()
+                };
+
+                register_basin_behaviour(
+                    "mymod:first",
+                    Behaviour::new(|_, fill, simulate| take(&FIRST, fill, simulate)),
+                )
+                .unwrap();
+                register_basin_behaviour(
+                    "mymod:second",
+                    Behaviour::new(|_, fill, simulate| take(&SECOND, fill, simulate)),
+                )
+                .unwrap();
+
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[("create:spout", 0), ("create:basin[facing=down]", 1)],
+                    |_| {},
+                );
+                let spout = [0, 66, 0];
+                s.place(spout, "create:spout");
+                s.place([0, 64, 0], "create:basin[facing=down]");
+                with_test_world(world, || {
+                    with_world(|w| {
+                        w.dims[0].spouts.entry(spout).or_default().fluid =
+                            Some((Fluid::Water, 1000));
+                    });
+                    // One whole cycle: the start, 15 ticks to the commit and 6 to idle again.
+                    let cycle = |s: &mut TestServer| {
+                        for _ in 0..22 {
+                            tick(&mut s.level(), spout);
+                        }
+                        assert_eq!(
+                            with_world(|w| w.dims[0].spouts[&spout].processing),
+                            Some(-1)
+                        );
+                        with_world(|w| w.dims[0].spouts[&spout].fluid)
+                            .flatten()
+                            .map(|(_, amount)| amount)
+                    };
+                    let commits =
+                        || [&FIRST, &FIRST_AGAIN, &SECOND].map(|c| c.load(Ordering::Relaxed));
+
+                    // Both answer water: the first registered gets the cycle.
+                    assert_eq!(cycle(&mut s), Some(750));
+                    assert_eq!(commits(), [250, 0, 0]);
+
+                    // The first registers again: it keeps its place and still gets the cycle,
+                    // and the second is still there behind it.
+                    register_basin_behaviour(
+                        "mymod:first",
+                        Behaviour::new(|_, fill, simulate| take(&FIRST_AGAIN, fill, simulate)),
+                    )
+                    .unwrap();
+                    assert_eq!(ids(), ["mymod:first", "mymod:second"]);
+                    assert_eq!(cycle(&mut s), Some(500));
+                    assert_eq!(commits(), [250, 250, 0]);
+
+                    // The second registering again doesn't move it ahead of the first.
+                    register_basin_behaviour(
+                        "mymod:second",
+                        Behaviour::new(|_, fill, simulate| take(&SECOND, fill, simulate)),
+                    )
+                    .unwrap();
+                    assert_eq!(ids(), ["mymod:first", "mymod:second"]);
+                    assert_eq!(cycle(&mut s), Some(250));
+                    assert_eq!(commits(), [250, 500, 0]);
+
+                    // The first declines what isn't its own: the second, kept through both
+                    // re-registrations, gets the cycle.
+                    register_basin_behaviour("mymod:first", Behaviour::new(|_, _, _| 0)).unwrap();
+                    assert_eq!(ids(), ["mymod:first", "mymod:second"]);
+                    assert_eq!(cycle(&mut s), None);
+                    assert_eq!(commits(), [250, 500, 250]);
                 });
             },
         );
