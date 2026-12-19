@@ -67,4 +67,5 @@ extension behavior in `create/src/engine/src/piston.rs` and `create/src/glue/con
 translates the sleeve behavior of Create: Bits n' Bobs' `EncasedPistonExtensionPoleBlock` and its
 `PistonContraption`, `MechanicalPistonBlock` and `ContraptionCollider` mixins. No assets or data from it
 are included. Source: <https://github.com/Industrialists-Of-Create/Create-Bits-n-Bobs>, `mod_license=MIT` in
-`gradle.properties`, authors Cake, Kipti, NormalGuy, Astral and Spydnel, with the permission notice above.
+`gradle.properties`, authors Cake, Kipti, NormalGuy, Astral and Spydnel. Its licence file gives
+"MIT License, Copyright (c) 2024 Cake, Kipti, NormalGuy, Astral, Spydnel", with the permission notice above.

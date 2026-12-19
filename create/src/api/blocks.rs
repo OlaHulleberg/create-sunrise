@@ -622,7 +622,9 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
 /// - When a moving piston pole returns to a cell holding a registered encased pole with
 ///   `empty=true` on the same axis, Create refills the sleeve in place (`empty=false`) rather than
 ///   colliding with or overwriting it. Collision checks pass only an aligned piston extension
-///   pole into an empty aligned sleeve; a piston head, pushed block or gantry load is stopped.
+///   pole into an empty aligned sleeve, so a leading piston head, pushed block or gantry load that
+///   enters one is stopped. Only leading blocks are checked, so other structure cells or stray
+///   landings can still land in an empty sleeve and destroy it.
 /// - Replacing the sleeve with another block while the piston is moving prevents refill without
 ///   overwriting the replacement block.
 /// - Breaking a mechanical piston, its head or an extension pole (pistons at rest) follows

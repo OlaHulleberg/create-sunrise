@@ -159,6 +159,9 @@ pub(super) fn aligned_pole_offsets(
     blocks: &[([i32; 3], u32)],
     axis: Axis,
 ) -> std::collections::HashSet<[i32; 3]> {
+    if !ANY_ENCASED_POLE.load(Ordering::Relaxed) {
+        return std::collections::HashSet::new();
+    }
     blocks
         .iter()
         .filter(|(_, state)| is_stock_pole_aligned(*state, axis))
@@ -486,6 +489,29 @@ mod tests {
         );
     }
 
+    /// Without a registered encased pole there is no collision offset to look up, so moving
+    /// structures skip the encased-pole work.
+    #[test]
+    fn aligned_pole_offsets_stop_without_registered_poles() {
+        isolated_assembly(
+            "glue::contraptions::poles::tests::aligned_pole_offsets_stop_without_registered_poles",
+            || {
+                let (s, world) = TestServer::with_extra_states(&[], &[], |_| {
+                    poles::clear();
+                });
+                with_test_world(world, || {
+                    let pole = crate::glue::contraptions::num(
+                        s.state(crate::glue::trains::test_server::POLE_EAST),
+                    );
+                    assert!(
+                        aligned_pole_offsets(&[([0, 0, 0], pole)], Axis::X).is_empty(),
+                        "no encased pole is registered, so there are no offsets to check"
+                    );
+                });
+            },
+        );
+    }
+
     /// Only an aligned stock piston extension pole may enter an empty aligned sleeve: a piston
     /// head, a pushed block and a gantry's leading load are all stopped by it in every collision
     /// check.
@@ -504,6 +530,10 @@ mod tests {
                     let pole = crate::glue::contraptions::num(s.state(POLE_EAST));
                     let head = crate::glue::contraptions::num(s.state(HEAD_EAST));
                     let stone = crate::glue::contraptions::num(s.state(STONE));
+                    assert!(
+                        aligned_pole_offsets(&[([0, 0, 0], pole)], Axis::X).contains(&[0, 0, 0]),
+                        "a registered pole's offset is reported for collision checks"
+                    );
                     place(&mut s, [1, 64, 0], EMPTY_EAST);
                     let cases = [(pole, false), (head, true), (stone, true)];
                     for (state, blocked) in cases {

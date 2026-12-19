@@ -618,9 +618,13 @@ variant without every such state is off in that world (it acts as an ordinary bl
   poles.
 - **Returning poles:** when a moving piston pole lands on an empty encased pole on the same axis, Create refills it
   in place (`empty=false`) instead of placing a stock pole or destroying it. Collision checks pass only an aligned
-  piston extension pole into an empty aligned sleeve, so a returning pole does not stop on its own sleeve; a piston
-  head, pushed block or gantry load is stopped by the empty sleeve and cannot destroy it. Bits n' Bobs' current
-  `ContraptionColliderMixin` lets any contraption block into an empty aligned sleeve instead.
+  piston extension pole into an empty aligned sleeve, so a returning pole does not stop on its own sleeve, while a
+  leading piston head, pushed block or gantry load that enters an empty aligned sleeve is stopped by it. Only
+  leading blocks are checked: other cells of a moving structure or a stray landing can still land in an empty
+  sleeve and destroy it (a sticky piston pulling its load back into an emptied front sleeve, a piston stopped on
+  its way in landing its head in its own emptied front sleeve, a stock pole carried as cargo passing through, or
+  a gantry's aligned pole ending its run in a sleeve). Bits n' Bobs' current `ContraptionColliderMixin` lets any
+  contraption block into an empty aligned sleeve instead.
 - **Replacement:** if the sleeve cell no longer holds an empty aligned sleeve when the pole lands (another block
   replaced it), refill is skipped and the normal landing rules apply, never refilling over the replacement.
 - **Breaking:** Create's piston, piston head and extension pole break rules (for pistons at rest) recognize
