@@ -61,6 +61,7 @@ pub(crate) fn forget_models() {
     tools::forget_models();
 }
 
+use super::decor::has_block_entity;
 use super::packages::{self, block_of, debug_verb, feedback, ints, text};
 use super::persist;
 use super::server::ServerLevel;
@@ -93,7 +94,7 @@ use create_engine::schematicannon::{
 };
 use saved_data::Access;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 const KEY: &str = "create_schematics";
@@ -277,6 +278,8 @@ fn lands_at(now: u64, left: i32) -> u64 {
 
 thread_local! {
     static TURNS: RefCell<sch::Turns> = RefCell::default();
+    /// The blocks and items [`name_unknown_item`] has logged.
+    static UNKNOWN: RefCell<HashSet<(String, String)>> = RefCell::default();
     /// Whether the table's screen drew this frame: the wheel then chooses its schematic.
     static TABLE_OPEN: Cell<bool> = const { Cell::new(false) };
 }
@@ -1049,12 +1052,11 @@ impl CannonWorld for World<'_, '_> {
             state: intern(state),
             unbreakable: facts.destroy_speed(state).is_some_and(|h| h < 0.0),
             conductor: self.lv.level.is_redstone_conductor(&*self.lv.host, pos) == Some(true),
-            // The game knows of none on Create's own blocks.
-            has_block_entity: facts.has_block_entity(state) == Some(true)
-                || states::id(state)
-                    .and_then(block_of)
-                    .is_some_and(Block::has_block_entity),
+            has_block_entity: has_block_entity(&*self.lv.host, state),
         }
+    }
+    fn same_block(&mut self, a: u32, b: u32) -> bool {
+        interned(a).map(BlockState::block) == interned(b).map(BlockState::block)
     }
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
         self.grab_like(item, &Like::Item, count, simulate)
@@ -1468,6 +1470,35 @@ fn addon_cost(answer: crate::api::schematics::ItemRequirement) -> Requirement {
     }
 }
 
+/// The items an addon's price names.
+fn asked_items(cost: &Requirement) -> impl Iterator<Item = &str> {
+    let (items, tool) = match cost {
+        Requirement::Items(items) => (items.as_slice(), None),
+        Requirement::Damage(tool) => (&[][..], Some(tool.as_str())),
+        _ => (&[][..], None),
+    };
+    items.iter().map(|(id, _)| id.as_str()).chain(tool)
+}
+
+/// Logs that the price an addon gives `block` names an item there isn't, which a cannon waits for
+/// in vain: once for both, and for so many, as the id may come from a schematic's data.
+fn name_unknown_item(host: &dyn Host, block: &str, id: &str) {
+    const MOST: usize = 64;
+    const LONGEST: usize = 128;
+    if packages::body::item_key(host, id).is_some() {
+        return;
+    }
+    UNKNOWN.with_borrow_mut(|seen| {
+        let short = |s: &str| s.chars().take(LONGEST).collect::<String>();
+        let (block, id) = (short(block), short(id));
+        if seen.len() < MOST && seen.insert((block.clone(), id.clone())) {
+            log::warn!(
+                "create: the schematic price of `{block}` names an item that doesn't exist: {id:?}"
+            );
+        }
+    });
+}
+
 /// What the block `state`, named `name`, costs (`ItemRequirement.of`): what Create's own block
 /// asks for, read from the state the game resolved, as a file may leave properties out or name
 /// values there aren't; else `need`.
@@ -1602,24 +1633,42 @@ fn is_clipboard(state: BlockState) -> bool {
     states::id(state).and_then(block_of) == Some(Block::Clipboard)
 }
 
-/// The states whose block entity data a print reads: a belt's for its casing, and an addon's
-/// block whose price its callback gives, which reads the cell's data.
+/// The states whose block entity data a print reads, beside what an addon's price reads
+/// ([`CellData`]): those it prints with their data, and a belt's for its casing.
 fn keeps_data(host: &dyn Host, p: &PaletteState) -> bool {
     p.name() == "create:belt"
-        || crate::api::schematics::is_registered(p.name())
         || host
             .block_state_id(p.name())
             .is_some_and(|state| safe_nbt(host, state))
 }
 
+/// The block entity data of the addons' blocks whose callbacks read it to price them, by where the
+/// print places each: as the file has it and only for the load, as a small file may hold 32 MiB.
+type CellData = HashMap<[i32; 3], Box<[u8]>>;
+
+/// Gathers into `cells` what a file read hands on ([`body::decode_structure_with`]).
+fn priced_data(
+    cells: &mut CellData,
+    (mirror, rotation): (Mirror, Rotation),
+) -> impl FnMut([i32; 3], &PaletteState, &[u8]) {
+    move |pos, state, payload| {
+        if crate::api::schematics::is_registered(state.name()) {
+            let rel = sch::transform(pos, mirror, rotation, [0; 3]);
+            cells.insert(rel, payload.into());
+        }
+    }
+}
+
 /// `SchematicPrinter.loadSchematic` from the server's uploaded copy.
 fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
+    let mut cells = CellData::new();
     let mut structure = match (&data.owner, &data.file) {
         (Some(o), Some(f)) => body::Uploaded::existing(o, f)
             .ok()
             .and_then(|target| {
                 let keep = |p: &PaletteState| keeps_data(&*lv.host, p);
-                body::read_uploaded(&lv.host.instance_dir(), target, keep)
+                let priced = priced_data(&mut cells, (data.mirror, data.rotation));
+                body::read_uploaded(&lv.host.instance_dir(), target, keep, priced)
             })
             .unwrap_or_default(),
         _ => Structure::default(),
@@ -1694,6 +1743,7 @@ fn load(lv: &ServerLevel<'_>, data: &SchematicData, access: Access) -> Loaded {
         &entries,
         anchor,
         (data.mirror, data.rotation),
+        &cells,
     );
     Loaded {
         printer,
@@ -1711,6 +1761,7 @@ fn printer_of(
     entries: &[Entry],
     anchor: [i32; 3],
     turn: (Mirror, Rotation),
+    cells: &CellData,
 ) -> Printer {
     for b in &mut structure.blocks {
         let Some(nbt) = &mut b.nbt else { continue };
@@ -1732,7 +1783,7 @@ fn printer_of(
     printer.held = held_items(lv, &printer, entries);
     count_panels(&mut printer, entries);
     track_curves(&mut printer, entries);
-    price_addons(lv, &mut printer, entries);
+    price_addons(lv, &mut printer, entries, cells);
     printer
 }
 
@@ -1742,7 +1793,12 @@ fn printer_of(
 /// keeps the entry's own price, and a banner or clipboard goes on to be priced with its
 /// components ([`price`]). Whether the block is ignored (`shouldIgnoreBlockState`) follows from
 /// the cell's final price.
-fn price_addons(lv: &ServerLevel<'_>, printer: &mut Printer, entries: &[Entry]) {
+fn price_addons(
+    lv: &ServerLevel<'_>,
+    printer: &mut Printer,
+    entries: &[Entry],
+    cell_data: &CellData,
+) {
     let host: &dyn Host = &*lv.host;
     let callbacks: Vec<Option<Asked>> = entries
         .iter()
@@ -1756,18 +1812,25 @@ fn price_addons(lv: &ServerLevel<'_>, printer: &mut Printer, entries: &[Entry]) 
         .map(|(rel, i)| (rel, i as usize))
         .filter(|(_, i)| callbacks.get(*i).is_some_and(Option::is_some))
         .collect();
+    let mut looked_up = HashSet::new();
     for (rel, i) in cells {
         let (Some(asked), Some(entry)) = (&callbacks[i], entries.get(i)) else {
             continue;
         };
-        let data =
-            printer
-                .schematic_data(rel)
-                .and_then(|data| match body::to_game(&data.unpack()) {
-                    Tag::Compound(data) => Some(data),
-                    _ => None,
-                });
+        let data = match printer.schematic_data(rel) {
+            Some(data) => match body::to_game(&data.unpack()) {
+                Tag::Compound(data) => Some(data),
+                _ => None,
+            },
+            None => cell_data.get(&rel).and_then(|data| body::block_data(data)),
+        };
         let cost = asked.price(host, data.as_ref());
+        for id in cost.iter().flat_map(asked_items) {
+            if !looked_up.contains(id) {
+                looked_up.insert(id.to_owned());
+                name_unknown_item(host, &asked.name, id);
+            }
+        }
         if entry.own_stack {
             price(host, printer, rel, entry);
         }
@@ -2569,7 +2632,7 @@ fn export_blocks(
         capture.add([0, 1, 2].map(|i| at[i] - min[i]), state, || {
             let text = host.block_state_string(state)?;
             let (name, props) = states::split(&text);
-            let class = if facts.has_block_entity(state) == Some(true) {
+            let class = if has_block_entity(host, state) {
                 Class::WithEntity
             } else if facts.is_solid_render(state) == Some(true) {
                 Class::Full
@@ -3890,6 +3953,7 @@ mod hardening_tests {
                                     &entries,
                                     anchor,
                                     (mirror, rotation),
+                                    &CellData::new(),
                                 );
                                 let paid =
                                     Requirement::Items(vec![("create:track".into(), 1 + cost)]);
@@ -4380,7 +4444,14 @@ mod hardening_tests {
                         own_stack: own_stack(&*lv.host, state),
                     }];
                     let turn = (Mirror::None, Rotation::None);
-                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    let printer = printer_of(
+                        &lv,
+                        &mut structure,
+                        &entries,
+                        [0, 64, 0],
+                        turn,
+                        &CellData::new(),
+                    );
                     let cost = [0, 1, 2, 3].map(|x| printer.required.get(&[x, 0, 0]).cloned());
                     let none = || Some(Requirement::Empty);
                     assert_eq!(cost, [Some(gauges(2)), Some(gauges(1)), none(), none()]);
@@ -4459,12 +4530,16 @@ mod hardening_tests {
     fn the_cannon_sees_the_block_entities_of_create_s_own_blocks() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         const SHAFT: &str = "create:shaft[axis=z,waterlogged=false]";
+        const TURNED: &str = "create:shaft[axis=x,waterlogged=false]";
         const CASING: &str = "create:andesite_casing";
         isolated_assembly(
             "glue::schematics::hardening_tests::the_cannon_sees_the_block_entities_of_create_s_own_blocks",
             || {
-                let (mut s, world) =
-                    TestServer::with_extra_states(&[], &[(SHAFT, 0), (CASING, 0)], |_| {});
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(SHAFT, 0), (TURNED, 1), (CASING, 0)],
+                    |_| {},
+                );
                 crate::glue::world::with_test_world(world, || {
                     for (state, has) in [(SHAFT, true), (CASING, false)] {
                         let state = s.state(state);
@@ -4480,6 +4555,35 @@ mod hardening_tests {
                         };
                         assert_eq!(w.spot([4, 64, 4]).has_block_entity, has);
                     }
+                    let [a, b, c] = [SHAFT, TURNED, CASING].map(|state| intern(s.state(state)));
+                    let mut lv = s.level();
+                    let mut w = World {
+                        access: Access::Ordinary,
+                        lv: &mut lv,
+                        pos: [0; 3],
+                        found: None,
+                        stock: Stock::default(),
+                        turn: None,
+                    };
+                    assert!(w.same_block(a, b) && !w.same_block(a, c));
+                    // A saved schematic lists blocks with one last (`fillFromWorld`).
+                    let (casing, shaft) = (s.state(CASING), s.state(SHAFT));
+                    let lv = s.level();
+                    let span = ([4, 64, 4], [5, 64, 4]);
+                    let (saved, _) = export_blocks(
+                        &*lv.host,
+                        lv.level,
+                        span,
+                        &Limits::UPLOAD,
+                        |_| false,
+                        |add| {
+                            add([4, 64, 4], shaft)?;
+                            add([5, 64, 4], casing)
+                        },
+                    )
+                    .unwrap();
+                    let at: Vec<_> = saved.blocks.iter().map(|b| b.pos).collect();
+                    assert_eq!(at, [[1, 0, 0], [0, 0, 0]]);
                 });
             },
         );
@@ -4616,7 +4720,14 @@ mod hardening_tests {
                     });
                     let lv = s.level();
                     let turn = (Mirror::None, Rotation::None);
-                    let mut printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    let mut printer = printer_of(
+                        &lv,
+                        &mut structure,
+                        &entries,
+                        [0, 64, 0],
+                        turn,
+                        &CellData::new(),
+                    );
                     assert!(printer.required.is_empty());
                     std::array::from_fn::<_, 11, _>(|x| {
                         let rel = [x as i32, 0, 0];
@@ -5697,25 +5808,40 @@ mod hardening_tests {
                     };
                     Some(engine(&data))
                 };
+                // Four kinds of cell, and more of them than a file may hold blocks with data that
+                // is printed.
+                const N: i32 = 6000;
                 let written = Structure {
                     data_version: None,
-                    size: [4, 1, 1],
+                    size: [4, 1, N],
                     palette: vec![palette_state(BLOCK)],
-                    blocks: [data(Some(3)), data(Some(0)), None, data(None)]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(x, nbt)| sch::BlockInfo {
-                            pos: [x as i32, 0, 0],
-                            state: 0,
-                            nbt,
+                    blocks: (0..N)
+                        .flat_map(|z| {
+                            let kinds = [data(Some(3)), data(Some(0)), None, data(None)];
+                            kinds
+                                .into_iter()
+                                .zip(0..)
+                                .map(move |(nbt, x)| sch::BlockInfo {
+                                    pos: [x, 0, z],
+                                    state: 0,
+                                    nbt,
+                                })
                         })
                         .collect(),
                     entities: Vec::new(),
                 };
+                assert!(3 * N as usize > Limits::UPLOAD.with_data);
                 let bytes = body::encode_structure(&written).unwrap();
-                let mut structure =
-                    body::decode_structure("addon.nbt", &bytes, |p| keeps_data(&s, p)).unwrap();
-                assert!(structure.blocks[0].nbt.is_some(), "the file keeps its data");
+                let mut cells = CellData::new();
+                let mut structure = body::decode_structure_with(
+                    "addon.nbt",
+                    &bytes,
+                    |p| keeps_data(&s, p),
+                    priced_data(&mut cells, (Mirror::None, Rotation::None)),
+                )
+                .unwrap();
+                assert!(structure.blocks.iter().all(|b| b.nbt.is_none()));
+                assert_eq!(cells.len(), 3 * N as usize);
                 crate::glue::world::with_test_world(world, || {
                     let lv = s.level();
                     let entries: Vec<Entry> = (structure.palette.iter())
@@ -5730,9 +5856,39 @@ mod hardening_tests {
                     assert_eq!(entries[0].requirement, own);
                     assert!(!entries[0].own_stack && !entries[0].safe_nbt);
                     let turn = (Mirror::None, Rotation::None);
-                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
-                    assert_eq!(ASKED.load(Ordering::Relaxed), 4, "asked once a cell");
-                    let cost = [0, 1, 2, 3].map(|x| printer.requirement([x, 0, 0], &entries[0]));
+                    let printer =
+                        printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn, &cells);
+                    let asked = ASKED.load(Ordering::Relaxed);
+                    assert_eq!(asked, 4 * N as usize, "asked once a cell");
+                    let cost =
+                        [0, 1, 2, 3].map(|x| printer.requirement([x, 0, N - 1], &entries[0]));
+                    // The items it named that there aren't, each logged once.
+                    let named =
+                        UNKNOWN.with_borrow(|seen| seen.iter().cloned().collect::<BTreeSet<_>>());
+                    let named: Vec<_> = named
+                        .iter()
+                        .map(|(b, i)| (b.as_str(), i.as_str()))
+                        .collect();
+                    assert_eq!(
+                        named,
+                        [(BLOCK, "mymod:no_data"), (BLOCK, "mymod:part_tier_3")]
+                    );
+                    name_unknown_item(&*lv.host, BLOCK, BLOCK);
+                    assert_eq!(UNKNOWN.with_borrow(HashSet::len), 2, "an item there is");
+                    UNKNOWN.with_borrow_mut(HashSet::clear);
+                    let long = format!("m:{}", "a".repeat(60_000));
+                    name_unknown_item(&*lv.host, BLOCK, &long);
+                    UNKNOWN.with_borrow(|seen| {
+                        assert!(
+                            seen.iter()
+                                .all(|(_, id)| id.len() == 128 && long.starts_with(id))
+                        );
+                        assert_eq!(seen.len(), 1);
+                    });
+                    let tool = Requirement::Damage("mymod:tool".into());
+                    assert_eq!(asked_items(&tool).collect::<Vec<_>>(), ["mymod:tool"]);
+                    (0..999).for_each(|i| name_unknown_item(&*lv.host, BLOCK, &format!("m:{i}")));
+                    assert_eq!(UNKNOWN.with_borrow(HashSet::len), 64);
                     assert_eq!(
                         cost,
                         [
@@ -5744,6 +5900,22 @@ mod hardening_tests {
                     );
                     // The data prices the block, but only `create:safe_nbt` prints it.
                     assert!(printer.block_data([0, 0, 0], &entries[0]).is_none());
+                    // Each cell keeps its price when the schematic is mirrored and turned.
+                    let turn = (Mirror::FrontBack, Rotation::Clockwise90);
+                    let mut cells = CellData::new();
+                    let mut structure = body::decode_structure_with(
+                        "addon.nbt",
+                        &bytes,
+                        |p| keeps_data(&*lv.host, p),
+                        priced_data(&mut cells, turn),
+                    )
+                    .unwrap();
+                    let turned =
+                        printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn, &cells);
+                    for z in [0, N - 1] {
+                        let at = [0, 1, 2, 3].map(|x| [-z, 0, -x]);
+                        assert_eq!(at.map(|rel| turned.requirement(rel, &entries[0])), cost);
+                    }
                 });
             },
         );
@@ -5810,7 +5982,14 @@ mod hardening_tests {
                     assert!(!entries[0].own_stack && entries[1].own_stack);
                     let lv = s.level();
                     let turn = (Mirror::None, Rotation::None);
-                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    let printer = printer_of(
+                        &lv,
+                        &mut structure,
+                        &entries,
+                        [0, 64, 0],
+                        turn,
+                        &CellData::new(),
+                    );
                     let cost = |x: i32| {
                         let rel = [x, 0, 0];
                         printer.requirement(rel, &entries[printer.at(rel).unwrap() as usize])
@@ -5908,7 +6087,14 @@ mod hardening_tests {
                         ];
                         let lv = s.level();
                         let turn = (Mirror::None, Rotation::None);
-                        let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                        let printer = printer_of(
+                            &lv,
+                            &mut structure,
+                            &entries,
+                            [0, 64, 0],
+                            turn,
+                            &CellData::new(),
+                        );
                         [0, 1].map(|y| {
                             let (rel, e) = ([0, y, 0], &entries[y as usize]);
                             (printer.requirement(rel, e).clone(), printer.ignores(rel, e))

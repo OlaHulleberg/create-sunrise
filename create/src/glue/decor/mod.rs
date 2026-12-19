@@ -178,6 +178,12 @@ pub(in crate::glue) fn create_block(host: &dyn Host, state: BlockState) -> Optio
         .and_then(Block::from_name)
 }
 
+/// `BlockState.hasBlockEntity`: the game knows of none on Create's own blocks.
+pub(in crate::glue) fn has_block_entity(host: &dyn Host, state: BlockState) -> bool {
+    host.block_states().has_block_entity(state) == Some(true)
+        || create_block(host, state).is_some_and(Block::has_block_entity)
+}
+
 /// Blocks a bracket goes on (`BracketedBlockEntityBehaviour`: shafts and cogs,
 /// `AbstractSimpleShaftBlock`; fluid pipes).
 fn bracketed(b: Block) -> bool {

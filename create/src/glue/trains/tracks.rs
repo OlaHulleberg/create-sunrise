@@ -668,18 +668,10 @@ fn paver(
     }
     let block = host.item_block(stack.item())?;
     let mut state = host.block_state_default(block)?;
-    let facts = host.block_states();
-    if facts.has_block_entity(state) == Some(true) {
+    if crate::glue::decor::has_block_entity(host, state) {
         return None;
     }
     let name = block.name(host);
-    if name
-        .strip_prefix("create:")
-        .and_then(Block::from_name)
-        .is_some_and(Block::has_block_entity)
-    {
-        return None;
-    }
     let collides = crate::glue::block_shape(
         level,
         host,
@@ -2543,6 +2535,36 @@ mod tests {
         );
         assert_eq!(curve_cost(curve_cell([0, 0], 64.25, true).unwrap().slab), 2);
         assert_eq!(curve_cost(curve_cell([0, 0], 64.5, true).unwrap().slab), 1);
+    }
+
+    #[test]
+    fn the_off_hand_paves_with_no_block_that_has_a_block_entity() {
+        const CASING: &str = "create:andesite_casing";
+        const SHAFT: &str = "create:shaft";
+        run(
+            "glue::trains::tracks::tests::the_off_hand_paves_with_no_block_that_has_a_block_entity",
+            &[(CASING, 0), (crate::glue::trains::test_server::SHAFT_X, 0)],
+            &[CASING, SHAFT],
+            |s| {
+                s.act(PLAYER, None);
+                for (id, state, paves) in [
+                    (CASING, CASING, true),
+                    (SHAFT, crate::glue::trains::test_server::SHAFT_X, false),
+                ] {
+                    let stack = s.stack(id, 1);
+                    s.block_items.push((s.state(state).block(), stack.item()));
+                    let slots = &mut s.fake.players.get_mut(PLAYER).unwrap().slots;
+                    slots.insert(-106, stack);
+                    let player = s.player(PLAYER).unwrap();
+                    let level = s.level().level;
+                    assert_eq!(
+                        super::paver(&*s, level, player, [0, 64, 0]).is_some(),
+                        paves,
+                        "{id}"
+                    );
+                }
+            },
+        );
     }
 
     #[test]
