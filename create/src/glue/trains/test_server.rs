@@ -1981,6 +1981,12 @@ impl BlockStatesBackend for TestServer {
         Some(false)
     }
 
+    /// Every state but air and the hollow ones conducts redstone.
+    fn block_state_is_redstone_conductor(&self, state: BlockState) -> Option<bool> {
+        let text = self.block_state_string(state)?;
+        Some(text != AIR && !self.hollow.contains(&state))
+    }
+
     /// Only air can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
         Some(self.block_state_string(state)? == AIR)

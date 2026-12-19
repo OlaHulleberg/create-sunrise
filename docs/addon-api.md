@@ -10,7 +10,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
-sources](addon-display.md), [filter matching](addon-filter.md) and [wrench items](addon-wrench.md).
+sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
+requirements](addon-schematics.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -942,7 +943,25 @@ stacks, opening their menus and the settings widgets are not exposed.
 
 ---
 
-## 14. What comes next
+## 14. Schematic item requirements (`create::api::schematics`)
+
+From the release after `6.0.11-0.2.4`. For an addon block whose price a schematicannon charges
+(`ISpecialBlockItemRequirement`, `ItemRequirement`), register a callback with
+`register_item_requirement(block, callback)` from `Hooks::register` on the server (or both
+sides). The callback receives a `RequirementQuery` (host, block id, resolved block state and
+properties, and the cell's block entity NBT when the schematic carries it) for each cell and
+returns `Some(ItemRequirement)` (`None`, `Invalid`, `Items`, `Damage`) or `None` to keep Create's
+own price for the block. Re-registering a block replaces its callback; malformed ids and blocks in
+`create:` or `minecraft:` are refused.
+
+See [Addon schematic item requirements](addon-schematics.md) for the checklist and per-shot
+pricing rules and the limits: only block-item requirements are exposed; block-entity and entity
+requirement registries, schematic state filters, pattern schematics and connected deployers are
+not.
+
+---
+
+## 15. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -955,7 +974,7 @@ addon needs, one area at a time.
 
 ---
 
-## 15. Mechanical crafting that keeps a source's data (`copy_from`)
+## 16. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
