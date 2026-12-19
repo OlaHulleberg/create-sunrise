@@ -555,6 +555,14 @@ fn assembles(block: create_engine::Block) -> bool {
     )
 }
 
+/// The name of block id `block` in the client's language, else the id.
+pub(crate) fn block_name(host: &dyn ClientHost, block: &str) -> String {
+    block
+        .split_once(':')
+        .and_then(|(ns, path)| host.translate(&format!("block.{ns}.{path}")))
+        .unwrap_or_else(|| block.to_owned())
+}
+
 /// The message of the last assembly the block at `pos` failed (`AssemblyException`), its
 /// arguments filled in (an unmovable block's name in the client's language).
 fn assembly_exception(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
@@ -581,11 +589,7 @@ fn assembly_exception(host: &dyn ClientHost, pos: [i32; 3]) -> Option<String> {
         _ => Vec::new(),
     };
     if let Some(block) = text("Block") {
-        let name = block
-            .split_once(':')
-            .and_then(|(ns, path)| host.translate(&format!("block.{ns}.{path}")))
-            .unwrap_or(block);
-        args.push(name);
+        args.push(block_name(host, &block));
     }
     let mut message = host.translate(&format!("create.gui.assembly.exception.{key}"))?;
     for (i, a) in args.iter().enumerate() {

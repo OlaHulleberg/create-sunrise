@@ -3,7 +3,7 @@
 use super::actors;
 use super::{anchor_turn, draw, num, put_back_blocks, put_back_removed, ropes};
 use crate::glue::server::update_all;
-use crate::glue::trains::assembly::assemble;
+use crate::glue::trains::assembly::{Failure, assemble, failure};
 use crate::glue::trains::test_server::{
     AIR, MAGNET, MOTOR_UP, PISTON_EAST, POLE_EAST, ROPE, ROPE_PULLEY_X, STONE, TestServer,
     isolated_assembly,
@@ -19,6 +19,7 @@ use create_engine::track::TrackShape;
 use create_engine::world::{BearingKind, Windmill};
 
 const WATER: &str = "minecraft:water";
+const OBSIDIAN: &str = "minecraft:obsidian";
 const WET_ROPE: &str = "create:rope[waterlogged=true]";
 const BEARING_EAST: &str = "create:mechanical_bearing[facing=east]";
 const BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
@@ -36,6 +37,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
     isolated_assembly(&format!("glue::contraptions::call_tests::{test}"), || {
         let extra = [
             (WATER, 0),
+            (OBSIDIAN, 0),
             (WET_ROPE, 1),
             (BEARING_EAST, 1),
             (BOGEY, 0),
@@ -48,6 +50,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
         ];
         let (mut s, world) = TestServer::with_extra_states(&[], &extra, |r| {
             r.block_key(WATER);
+            r.block_key(OBSIDIAN);
             r.block_key("test:stairs");
         });
         with_test_world(world, || {
@@ -98,6 +101,34 @@ fn a_train_leaves_what_lies_loose_under_it() {
         assert!(assemble(&mut s.level(), STATION));
         assert_eq!(block(s, [17, 66, 0]), AIR);
         assert_eq!(block(s, [17, 65, 0]), STONE);
+    });
+}
+
+/// `StationBlockEntity.assemble`'s `exception(e, contraptions.size() + 1)`.
+#[test]
+fn a_station_names_the_block_that_stops_a_carriage() {
+    run("a_station_names_the_block_that_stops_a_carriage", |s| {
+        train(s);
+        set(s, [20, 65, 0], BOGEY);
+        set(s, [20, 66, 0], STONE);
+        // At the end of the bogey's axle, which always joins.
+        set(s, [21, 65, 0], OBSIDIAN);
+        let glue = Glue::span([20, 65, 0], [20, 66, 0]);
+        with_world(|w| w.dims[0].glue.push(glue));
+        assert!(!assemble(&mut s.level(), STATION));
+        assert_eq!(
+            failure(0, STATION),
+            Some(Failure {
+                key: "create.gui.assembly.exception.unmovableBlock".into(),
+                args: ["21", "65", "0"].map(str::to_owned).to_vec(),
+                block: Some(OBSIDIAN.into()),
+                carriage: 2,
+            })
+        );
+        assert_eq!(block(s, [16, 66, 0]), STONE);
+        set(s, [21, 65, 0], STONE);
+        assert!(assemble(&mut s.level(), STATION));
+        assert_eq!(failure(0, STATION), None);
     });
 }
 

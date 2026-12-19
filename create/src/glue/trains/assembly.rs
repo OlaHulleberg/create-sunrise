@@ -9,6 +9,7 @@ use super::super::states;
 use super::super::world::with_world;
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
+use crate::glue::contraptions::{Exception, exception};
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockState, HostBlockStates, InteractionResult, PlayerRef, ServerHost,
@@ -175,10 +176,14 @@ fn bogey_size(state: u32) -> Option<BogeySize> {
 
 /// Why a station last failed to assemble (`lastException`, `failedCarriageIndex`), shown on
 /// its assembly screen.
-struct Failure {
-    key: String,
-    args: Vec<String>,
-    carriage: i32,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// The message's lang key and its arguments, followed by the name of `block` if it has one.
+    pub key: String,
+    pub args: Vec<String>,
+    pub block: Option<String>,
+    /// The carriage, -1 for none.
+    pub carriage: i32,
 }
 
 thread_local! {
@@ -191,13 +196,9 @@ pub fn forget() {
     FAILURES.with_borrow_mut(HashMap::clear);
 }
 
-/// The station's last failure as its screen shows it: the lang key, its arguments and the
-/// carriage (-1 for none).
-pub fn failure(dim: usize, pos: [i32; 3]) -> Option<(String, Vec<String>, i32)> {
-    FAILURES.with_borrow(|f| {
-        f.get(&(dim, pos))
-            .map(|f| (f.key.clone(), f.args.clone(), f.carriage))
-    })
+/// The station's last failure.
+pub fn failure(dim: usize, pos: [i32; 3]) -> Option<Failure> {
+    FAILURES.with_borrow(|f| f.get(&(dim, pos)).cloned())
 }
 
 /// `exception`: the station keeps why it failed (`create.train_assembly.*`).
@@ -205,7 +206,20 @@ fn assembly_failed(lv: &ServerLevel<'_>, pos: [i32; 3], e: AssemblyError) {
     let failure = Failure {
         key: format!("create.train_assembly.{}", e.key()),
         args: e.args(),
+        block: None,
         carriage: -1,
+    };
+    let dim = lv.dim;
+    FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
+}
+
+/// `exception` with the carriage whose structure was refused.
+fn carriage_refused(lv: &ServerLevel<'_>, pos: [i32; 3], e: Exception, carriage: i32) {
+    let failure = Failure {
+        key: format!("create.gui.assembly.exception.{}", e.key),
+        args: e.args,
+        block: e.block,
+        carriage,
     };
     let dim = lv.dim;
     FAILURES.with_borrow_mut(|f| f.insert((dim, pos), failure));
@@ -506,16 +520,18 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     // Each carriage's structure from its first bogey (`CarriageContraption.assemble`): what
     // sticks to it, not the track.
     let mut gathered: HashMap<usize, Vec<([i32; 3], u32)>> = HashMap::new();
-    let mut refused = false;
+    let mut refused = None;
     let controls = states::key(Block::Controls);
     let laid = layout(&locations, |i| {
         let b = bogeys[i].1;
         let on_track = |p| run.contains(&p);
-        let Ok((blocks, _)) =
-            create_engine::contraption::gather_from(b, b, on_track, |p| found_carrying(lv, p))
-        else {
-            refused = true;
-            return Structure::default();
+        let found = |p| found_carrying(lv, p);
+        let blocks = match create_engine::contraption::gather_from(b, b, on_track, found) {
+            Ok((blocks, _)) => blocks,
+            Err(r) => {
+                refused = exception(lv, &r).map(|e| (e, gathered.len() as i32 + 1));
+                return Structure::default();
+            }
         };
         let mut s = Structure {
             blocks: blocks.len(),
@@ -547,9 +563,11 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
         gathered.insert(i, blocks);
         s
     });
+    if let Some((e, carriage)) = refused {
+        carriage_refused(lv, pos, e, carriage);
+        return false;
+    }
     let laid = match laid {
-        // Something on it can't move: nothing is assembled.
-        Ok(_) if refused => return false,
         Ok(l) => l,
         Err(e) => {
             assembly_failed(lv, pos, e);

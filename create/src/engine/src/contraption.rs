@@ -1788,6 +1788,33 @@ mod tests {
     }
 
     #[test]
+    fn what_only_slides_takes_what_the_bearings_on_it_hold() {
+        let at = |p: [i32; 3]| match p {
+            [0, 0, 0] => Some(Found {
+                sticky: Some(Sticky::Slime),
+                ..solid(0)
+            }),
+            [0, 0, 1] => Some(a(Part::MechanicalBearing(Dir::East))),
+            [1, 0, 1] => Some(solid(0)),
+            _ => None,
+        };
+        let (start, east, loaded) = ([0; 3], Dir::East, |_| Reach::Loaded);
+        for (carrier, blocks) in [
+            ("pulley", crate::pulley::gather(start, 1, at)),
+            (
+                "piston",
+                crate::piston::gather_piston(start, east, false, false, &[], at),
+            ),
+            (
+                "gantry",
+                gather_gantry_loaded(start, Dir::Up, east, loaded, at),
+            ),
+        ] {
+            assert!(blocks.unwrap().contains(&([1, 0, 1], 3)), "{carrier}");
+        }
+    }
+
+    #[test]
     fn half_a_chest_takes_the_other_and_a_bogey_the_blocks_at_its_ends() {
         let chest = [(0, Part::Chest(Dir::East)), (1, Part::Chest(Dir::West))];
         assert_line(&chest, &[0, 1]);

@@ -103,8 +103,7 @@ pub(super) mod bearings;
 pub mod colliders;
 pub mod contacts;
 use crate::glue::names::Named as _;
-pub(crate) use bearings::LAST_EXCEPTION;
-use bearings::set_exception;
+pub(crate) use bearings::{Exception, LAST_EXCEPTION, exception, set_exception};
 
 /// The key of a moving structure in its anchor's block entity data.
 pub(crate) fn draw_key() -> &'static str {
