@@ -57,11 +57,14 @@ stopped after 380 to 430 blocks. The mod's own log showed the start's column go.
 | The same, with an interface | 14 diamonds, the dirt lost | Right |
 | Its start's column comes back as it runs, then it stops (before: server only) | 7 diamonds, the dirt lost | Right |
 | The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
-| The world closed and opened on the way | 7 diamonds, the dirt lost, the gantry back where it was when the column went | Right, going on from where it was |
+| The world closed and opened on the way | 7 diamonds, the dirt lost, the gantry back where it was when the column went | Right, stopped further on than where it was then |
 | The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
+| `save-all flush` on the way, the server killed right after, with and without an interface (server only) | Not run | Right |
 
-A short gantry, and a bearing and a pulley taken in a frozen game, were played again: nothing lost or doubled. `/data` on a
-moving anchor and a gantry in another level than the server is in (`API_GAPS.md`) were not played.
+A short gantry, and a bearing and a pulley taken in a frozen game, were played again: nothing lost or doubled. A moving
+piston stayed in memory when its column went; it goes with it now, and comes back and ends its way, or lands, with its chest
+(both played, only after the fix). `/data` on a moving anchor and a gantry in a level that isn't the one in place at
+the save (`API_GAPS.md`) were not played.
 
 The gantry was found on the way. It went on in a column that had been let go, found no shaft there and came apart, and
 the column came back with the one it had saved. It now waits for its column, as Create's entity does, and where it comes
