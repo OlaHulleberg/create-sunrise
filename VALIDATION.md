@@ -9,6 +9,89 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Bearings, pulleys and elevators removed while they move (branch `fix/removed-moving-bearings`, #1209), in game on Dev `814d486`
+
+The structure of a bearing, windmill, clockwork bearing, rope pulley or elevator that went while it moved waited in
+memory for the level's next tick. A frozen game (`/tick freeze`) has none, and a save before it didn't know of them, so
+they were gone once the world closed. They now wait in one queue with the pistons of #1188, in the order they went, and
+go back where those do: at the level's next turn, frozen or not, and before a save. What a landing breaks lands too,
+until nothing waits.
+
+Single player and a dedicated server with a joined client, survival, before (`a86eeb69`) and after. Every structure
+carried a chest of 7 diamonds; every block, diamond and item on the ground was counted. "Five" is a mechanical bearing (6
+blocks), a windmill (10), a rope pulley (4), an elevator (5) and a clockwork bearing (4); a piston and a gantry ran
+beside them.
+
+| Case | Before | After |
+|---|---|---|
+| Taken by `/setblock`, or mined by hand, in a frozen game, the world closed and opened | Five lost with their diamonds; the piston and the gantry right | All back, nothing lost or doubled |
+| The same, with another of its kind put in its place at once | Lost (the elevator wasn't tried before) | All back; a bearing, clock or pulley still driven takes its structure up again |
+| `/setblock` and `stop` (or Save and Quit) at once | Right | The same |
+| The same, the server killed right after a `save-all flush` in the removal's tick (server only) | Five lost | All back, five times of five, the piston's 6 poles too |
+| A clock and a piston taken in the tick of a save, after it, or a tick later, the server killed at once (server only) | Lost in one run of four, the piston too; right after a `stop` | **Still lost**, in two runs of four; right after a `stop` |
+| All of them taken in a frozen game, their columns let go, the player back later | Every block and diamond loose on the ground; the gantry doubled | All back, the gantry once |
+| Four taken in one tick (server only) | Right | The same |
+| A clock's hand lands on a windmill's bearing, which turns, in a frozen game | Four planks and the windmill lost | Both back, the broken bearing drops |
+| A stone set where a clock's plank lands, in the tick the clock goes (server only) | Right | The same: the hand lands, the stone drops |
+| A bearing in the Nether with the player in the Overworld, frozen | Its plank lost | Back; the piston beside it right |
+| The same, the Nether's columns let go with it and the server stopped at once (server only) | Its plank, and a piston's plank, head and poles, lost | **Still lost** (`API_GAPS.md`, a write to another level as the world is saved) |
+| A bearing with an arm of 60, its end in columns that aren't loaded (server only) | 60 planks | The same |
+| A vault with 7 diamonds on a bearing, frozen | Vault and diamonds lost | Back with its 7 diamonds |
+| A player standing on a windmill, and one on a seat on a bearing, frozen, leaving and joining again | Falls to the ground, the structure and the seat lost | Stands, or sits, where it landed, 20 health |
+| A still rope pulley with 8 blocks of rope out, removed, frozen | No rope left | The same |
+| A running gantry, nothing removed, the player leaves and comes back | **Doubled**, its chest and diamonds too | There once |
+| A gantry stops in a column it has gone to, its start's column not loaded | There once | There once, **but what it picked up on the way was lost**: see the next table |
+
+The last row was played with nothing picked up (branch `fix/gantry-live-storage`). The start's column holds the gantry as it
+was when that column went, and reading it put those contents over the moving one's. Data for a structure that moves now
+restores nothing of it (a gantry, or a bearing, piston, pulley or elevator given `/data`), and a save or a stop first writes
+a moving gantry into its start's column, loaded for it.
+
+Single player and the server again, survival: a line of 470 blocks, a chest of 7 diamonds and a drill with 20 dirt to mine,
+stopped after 380 to 430 blocks. The mod's own log showed the start's column go. The interface empties the chest on the way. Right is
+7 diamonds in all and 20 dirt.
+
+| Case | Before (`fbbe9d0f`) | After |
+|---|---|---|
+| Stops, its start's column still gone | 7 diamonds, the dirt lost | Right |
+| The same, with an interface | 14 diamonds, the dirt lost | Right |
+| Its start's column comes back as it runs, then it stops (before: server only) | 7 diamonds, the dirt lost | Right |
+| The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
+| The world closed and opened on the way | 7 diamonds, the dirt lost, the gantry back where it was when the column went | Right, stopped further on than where it was then |
+| The same, with an interface (before: server only) | 14 diamonds, the dirt lost | Right |
+| `save-all flush` on the way, the server killed right after, with and without an interface (server only) | Not run | Right |
+
+A short gantry, and a bearing and a pulley taken in a frozen game, were played again: nothing lost or doubled. A moving
+piston stayed in memory when its column went; it goes with it now, and comes back and ends its way, or lands, with its chest
+(both played, only after the fix). `/data` on a moving anchor and a gantry in a level that isn't the one in place at
+the save (`API_GAPS.md`) were not played.
+
+The gantry was found on the way. It went on in a column that had been let go, found no shaft there and came apart, and
+the column came back with the one it had saved. It now waits for its column, as Create's entity does, and where it comes
+apart its start's column is read first.
+
+#1188's pistons (normal and sticky; mined, by a creative player, `/setblock` with and without `destroy`, `/fill`, TNT, a drill) were
+played again on the final build, in single player and on the server: 6 poles each, the stone stays.
+
+The kill after a save: the game also writes a column by itself, sometimes between the removal and the landing at the end
+of the tick. If the process dies before that column is written again, the disk has neither the anchor nor what it moved. A stop, or Save
+and Quit, writes it again. In the other runs the disk still had the anchor, as before its removal.
+
+Where else a structure could wait: gantries are saved with their column, carts' structures go back at once, and trains
+and stations keep theirs in the railway's file. Carts and trains were read, not played.
+
+The final build ran every "after" but the Nether let go, which ran on the build before the gantry's fix. It was then rebased onto
+#1211 and #1214 (basins, schematics), and the checks ran again. Before the fix, the cases marked server only, the arm and the rope were tried
+on the server, the rest in single player too. Not played: a rider on a clock, pulley or elevator; sleeves (#1186); Create itself beside this.
+
+Fourteen tests (`removed_tests`) cover the landing, its order, what is written meanwhile, a landing that breaks another, a
+column that isn't loaded, the gantry and what it carries, and the calls at the level's turn, in a save and at a stop. Each of
+the 26 parts taken out in turn fails at least one.
+
+Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
+`test` for `create/` (1326 + 4 passed), the engine (1946 + 1), `tools/create-data` (76; its clippy was not run) and
+`tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
+
 ## Deployers and contacts work whichever way they move (branch `fix/actors-move-backwards`, #1226), in game on Dev `814d486`
 
 A riding deployer or redstone contact did nothing while its structure moved away from the way it faces. That rule is the breakers' own in Create
