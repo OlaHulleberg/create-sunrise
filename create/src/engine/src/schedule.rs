@@ -258,6 +258,10 @@ impl Op {
     }
 }
 
+/// Probe result codes for registered addon wait conditions (`Condition::Addon`).
+pub const WAIT_PENDING: i32 = 0;
+pub const WAIT_COMPLETE: i32 = 1;
+
 /// A wait condition (`Schedule.CONDITION_TYPES`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
@@ -373,13 +377,20 @@ impl Condition {
 
     /// Whether it reads the world through [`Probes`].
     pub fn probed(&self) -> bool {
-        matches!(
-            self,
+        self.probed_with(|_| false)
+    }
+
+    /// Whether it reads the world through [`Probes`], treating addon conditions matching
+    /// `cond_known` as runnable probes.
+    pub fn probed_with(&self, cond_known: impl Fn(&str) -> bool) -> bool {
+        match self {
             Condition::FluidThreshold { .. }
-                | Condition::ItemThreshold { .. }
-                | Condition::RedstoneLink { .. }
-                | Condition::Unloaded
-        )
+            | Condition::ItemThreshold { .. }
+            | Condition::RedstoneLink { .. }
+            | Condition::Unloaded => true,
+            Condition::Addon(p) => cond_known(&p.id),
+            _ => false,
+        }
     }
 
     /// `LazyTickedScheduleCondition`'s rate: the cargo thresholds look every 20 ticks.
@@ -467,13 +478,19 @@ impl Entry {
     /// Any unknown or unavailable part pauses the train before the entry starts or is waited on,
     /// so no column wins merely because another column's condition is missing.
     pub fn runnable(&self) -> bool {
+        self.runnable_with(|_| false)
+    }
+
+    /// Like [`Self::runnable`], allowing registered addon conditions where `cond_known(id)` is
+    /// `true`.
+    pub fn runnable_with(&self, cond_known: impl Fn(&str) -> bool) -> bool {
         self.instruction.addon().is_none()
             && (!self.instruction.supports_conditions()
                 || self
                     .conditions
                     .iter()
                     .flatten()
-                    .all(|c| c.addon().is_none()))
+                    .all(|c| c.addon().is_none_or(|p| cond_known(&p.id))))
     }
 
     /// Whether the entry has condition columns to display: an instruction that takes conditions,
@@ -568,10 +585,16 @@ pub struct Probes {
 
 impl Probes {
     fn measure(&self, at: (usize, usize)) -> i32 {
+        self.measured(at).unwrap_or(0)
+    }
+
+    /// The measure taken at `at`, or `None` if the glue took none (an addon condition whose
+    /// callback was not asked).
+    fn measured(&self, at: (usize, usize)) -> Option<i32> {
         self.measures
             .iter()
             .find(|(k, _)| *k == at)
-            .map_or(0, |(_, v)| *v)
+            .map(|(_, v)| *v)
     }
 }
 
@@ -658,6 +681,18 @@ impl Runtime {
     /// `submitPredictions`: when the train is next at each station of its schedule, from the
     /// transit times it measured and the delays it waits.
     pub fn predict(&self, schedule: &Schedule, at: &Whereabouts) -> Vec<Prediction> {
+        self.predict_with(schedule, at, |_| false)
+    }
+
+    /// Like [`Self::predict`], counting entries with registered addon conditions where
+    /// `cond_known(id)` is `true` as runnable.
+    pub fn predict_with(
+        &self,
+        schedule: &Schedule,
+        at: &Whereabouts,
+        cond_known: impl Fn(&str) -> bool,
+    ) -> Vec<Prediction> {
+        let known: &dyn Fn(&str) -> bool = &cond_known;
         let mut out: Vec<Option<Prediction>> = Vec::new();
         let count = schedule.entries.len();
         let mut time: i32 = 0;
@@ -666,7 +701,7 @@ impl Runtime {
             if let Some(station) = &at.station {
                 out.push(self.prediction(schedule, current, station, &self.title, 0));
             }
-            let stay = stay_duration(schedule, current);
+            let stay = stay_duration_with(schedule, current, known);
             time = if stay == INVALID {
                 INVALID
             } else {
@@ -684,14 +719,14 @@ impl Runtime {
             }
             time = time.wrapping_add(remaining);
             out.push(self.prediction(schedule, current, name, &self.title, time));
-            let stay = stay_duration(schedule, current);
+            let stay = stay_duration_with(schedule, current, known);
             time = if stay != INVALID {
                 time.wrapping_add(stay)
             } else {
                 INVALID
             };
         } else {
-            time = self.predict_entry(schedule, current, &self.title, time, &mut out);
+            time = self.predict_entry(schedule, current, &self.title, time, &mut out, known);
         }
         let mut title = self.title.clone();
         for i in 1..count {
@@ -700,7 +735,7 @@ impl Runtime {
                 break;
             }
             // An unrunnable entry pauses the train here: no ETA can be predicted at or after it.
-            if !schedule.entries[index].runnable() {
+            if !schedule.entries[index].runnable_with(known) {
                 time = INVALID;
                 continue;
             }
@@ -708,7 +743,7 @@ impl Runtime {
                 title.clone_from(t);
                 continue;
             }
-            time = self.predict_entry(schedule, index, &title, time, &mut out);
+            time = self.predict_entry(schedule, index, &title, time, &mut out, known);
         }
         out.into_iter().flatten().collect()
     }
@@ -721,11 +756,12 @@ impl Runtime {
         title: &str,
         mut time: i32,
         out: &mut Vec<Option<Prediction>>,
+        known: &dyn Fn(&str) -> bool,
     ) -> i32 {
         let Some(entry) = schedule.entries.get(index) else {
             return time;
         };
-        if !entry.runnable() {
+        if !entry.runnable_with(known) {
             return INVALID;
         }
         let Instruction::Destination(filter) = &entry.instruction else {
@@ -734,7 +770,7 @@ impl Runtime {
         if self.predictions.len() <= self.current {
             return time;
         }
-        let stay = stay_duration(schedule, index);
+        let stay = stay_duration_with(schedule, index, known);
         if time < 0 {
             out.push(self.prediction(schedule, index, filter, title, time));
             return time.min(stay);
@@ -804,6 +840,19 @@ impl Runtime {
         inputs: Inputs,
         probes: &Probes,
     ) -> Order {
+        self.tick_with(schedule, navigating, inputs, probes, |_| false)
+    }
+
+    /// Like [`Self::tick`], allowing registered addon conditions where `cond_known(id)` is
+    /// `true`.
+    pub fn tick_with(
+        &mut self,
+        schedule: &Schedule,
+        navigating: bool,
+        inputs: Inputs,
+        probes: &Probes,
+        cond_known: impl Fn(&str) -> bool,
+    ) -> Order {
         if self.paused {
             return Order::Nothing;
         }
@@ -822,10 +871,12 @@ impl Runtime {
         match self.state {
             State::InTransit => Order::Nothing,
             State::PostTransit => {
-                self.tick_conditions(schedule, inputs, probes);
+                self.tick_conditions_with(schedule, inputs, probes, cond_known);
                 Order::Nothing
             }
-            State::PreTransit => self.start_current(schedule, inputs.conductor, probes),
+            State::PreTransit => {
+                self.start_current_with(schedule, inputs.conductor, probes, cond_known)
+            }
         }
     }
 
@@ -833,47 +884,78 @@ impl Runtime {
     /// current condition that reads the world, when it will be looked at (a cargo threshold
     /// every 20 ticks, `LazyTickedScheduleCondition`).
     pub fn probes_wanted(&self, schedule: &Schedule) -> Vec<(usize, usize)> {
+        self.probes_wanted_with(schedule, |_| false)
+    }
+
+    /// Like [`Self::probes_wanted`], also returning registered addon conditions where
+    /// `cond_known(id)` is `true`.
+    pub fn probes_wanted_with(
+        &self,
+        schedule: &Schedule,
+        cond_known: impl Fn(&str) -> bool,
+    ) -> Vec<(usize, usize)> {
         if self.paused || self.state != State::PostTransit || self.cooldown > 0 {
             return Vec::new();
         }
         let Some(entry) = schedule.entries.get(self.current) else {
             return Vec::new();
         };
-        if !entry.runnable() {
+        if !entry.runnable_with(&cond_known) || !entry.instruction.supports_conditions() {
             return Vec::new();
         }
-        entry
-            .conditions
-            .iter()
-            .enumerate()
-            .filter_map(|(g, group)| {
-                let (done, time) = self.progress.get(g).copied().unwrap_or((0, 0));
-                let c = group.get(done)?;
-                (c.probed() && (!c.lazy() || time % LAZY == 0)).then_some((g, done))
-            })
-            .collect()
+        // `tickConditions` resets progress kept for another entry's columns.
+        let fresh = self.progress.len() != entry.conditions.len();
+        let mut wanted = Vec::new();
+        for (g, group) in entry.conditions.iter().enumerate() {
+            let (done, time) = if fresh { (0, 0) } else { self.progress[g] };
+            // `tickConditions` moves on at the first completed group: no later group is looked
+            // at this tick.
+            let Some(c) = group.get(done) else {
+                break;
+            };
+            if c.probed_with(&cond_known) && (!c.lazy() || time % LAZY == 0) {
+                wanted.push((g, done));
+            }
+        }
+        wanted
     }
 
     /// Whether the glue must find stations for a package instruction before this tick.
     pub fn packages_wanted(&self, schedule: &Schedule) -> bool {
+        self.packages_wanted_with(schedule, |_| false)
+    }
+
+    /// Like [`Self::packages_wanted`], allowing registered addon conditions where `cond_known(id)`
+    /// is `true`.
+    pub fn packages_wanted_with(
+        &self,
+        schedule: &Schedule,
+        cond_known: impl Fn(&str) -> bool,
+    ) -> bool {
         !self.paused
             && self.state == State::PreTransit
             && self.cooldown <= 0
             && schedule
                 .entries
                 .get(self.current)
-                .is_some_and(|e| e.instruction.packages() && e.runnable())
+                .is_some_and(|e| e.instruction.packages() && e.runnable_with(&cond_known))
     }
 
     /// `startCurrentInstruction`: a station is looked for; a title or throttle takes effect
     /// and the next entry follows. A station or package instruction first wants a conductor
     /// (`status.missingConductor`): without one it waits and looks again (`startCooldown`).
-    fn start_current(&mut self, schedule: &Schedule, conductor: bool, probes: &Probes) -> Order {
+    fn start_current_with(
+        &mut self,
+        schedule: &Schedule,
+        conductor: bool,
+        probes: &Probes,
+        cond_known: impl Fn(&str) -> bool,
+    ) -> Order {
         if self.end_reached(schedule) {
             return Order::Nothing;
         }
         // Pause before executing any entry that holds an unknown/unavailable part.
-        if !schedule.entries[self.current].runnable() {
+        if !schedule.entries[self.current].runnable_with(cond_known) {
             self.paused = true;
             return Order::Nothing;
         }
@@ -990,11 +1072,17 @@ impl Runtime {
 
     /// `tickConditions`: the first group whose conditions are all met moves on to the next
     /// entry; each group advances its current condition by one tick.
-    fn tick_conditions(&mut self, schedule: &Schedule, inputs: Inputs, probes: &Probes) {
+    fn tick_conditions_with(
+        &mut self,
+        schedule: &Schedule,
+        inputs: Inputs,
+        probes: &Probes,
+        cond_known: impl Fn(&str) -> bool,
+    ) {
         let entry = &schedule.entries[self.current];
         // Pause before evaluating conditions if any part in any column is unavailable;
         // preserve existing condition progress untouched.
-        if !entry.runnable() {
+        if !entry.runnable_with(&cond_known) {
             self.paused = true;
             return;
         }
@@ -1082,8 +1170,16 @@ impl Runtime {
                 }
                 Condition::RedstoneLink { inverted, .. } => (measure != 0) != *inverted,
                 Condition::Unloaded => measure != 0,
-                // Unrunnable: paused above.
-                Condition::Addon(_) => false,
+                // Registered (unregistered parts paused above). A condition the glue asked
+                // nothing of this tick neither waits nor completes.
+                Condition::Addon(_) => match probes.measured((g, *done)) {
+                    Some(WAIT_COMPLETE) => true,
+                    Some(_) => {
+                        *time = time.saturating_add(1);
+                        false
+                    }
+                    None => false,
+                },
             };
             if met {
                 *done += 1;
@@ -1098,6 +1194,16 @@ impl Runtime {
 /// group made only of delays (their sum), else [`INVALID`] (past the end: the first entry's of a
 /// cyclic schedule).
 pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
+    stay_duration_with(schedule, index, |_| false)
+}
+
+/// Like [`stay_duration`], counting entries with registered addon conditions where
+/// `cond_known(id)` is `true` as runnable (their columns are not delays, so they are skipped).
+pub fn stay_duration_with(
+    schedule: &Schedule,
+    index: usize,
+    cond_known: impl Fn(&str) -> bool,
+) -> i32 {
     let mut index = index;
     if index >= schedule.entries.len() {
         if !schedule.cyclic {
@@ -1108,7 +1214,7 @@ pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
     let Some(entry) = schedule.entries.get(index) else {
         return INVALID;
     };
-    if !entry.runnable() {
+    if !entry.runnable_with(cond_known) {
         return INVALID;
     }
     'groups: for group in &entry.conditions {
@@ -1130,11 +1236,21 @@ pub fn stay_duration(schedule: &Schedule, index: usize) -> i32 {
 /// a group made only of delays. Create's predictions leave this out (they count the whole stay);
 /// a mod that counts the stay down reads it.
 pub fn stayed(schedule: &Schedule, runtime: &Runtime) -> Option<i32> {
+    stayed_with(schedule, runtime, |_| false)
+}
+
+/// Like [`stayed`], counting entries with registered addon conditions where `cond_known(id)` is
+/// `true` as runnable.
+pub fn stayed_with(
+    schedule: &Schedule,
+    runtime: &Runtime,
+    cond_known: impl Fn(&str) -> bool,
+) -> Option<i32> {
     if runtime.state != State::PostTransit {
         return None;
     }
     let entry = schedule.entries.get(runtime.current)?;
-    if !entry.runnable() {
+    if !entry.runnable_with(cond_known) {
         return None;
     }
     let (g, group) = entry
@@ -1976,5 +2092,286 @@ mod tests {
         assert!(!r.paused);
         // Predictions on a marker-only cyclic schedule also terminate with no ETA invented.
         assert!(r.predict(&s, &Whereabouts::default()).is_empty());
+    }
+
+    fn addon_probes(measures: &[((usize, usize), i32)]) -> Probes {
+        Probes {
+            measures: measures.to_vec(),
+            ..Probes::default()
+        }
+    }
+
+    #[test]
+    fn registered_addon_condition_ticks_pending_and_complete() {
+        let s = Schedule {
+            entries: vec![
+                Entry::station(
+                    "Alpha",
+                    vec![
+                        vec![
+                            Condition::Addon(addon_part("mymod:ready", &[1])),
+                            Condition::Addon(addon_part("mymod:ready", &[3])),
+                        ],
+                        vec![Condition::Addon(addon_part("mymod:never", &[2]))],
+                    ],
+                ),
+                Entry::station("Beta", delay(5)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let known = |id: &str| id == "mymod:ready" || id == "mymod:never";
+        assert!(!s.entries[0].runnable());
+        assert!(s.entries[0].runnable_with(known));
+        assert!(!s.entries[0].runnable_with(|id| id == "mymod:ready"));
+
+        let mut r = Runtime {
+            state: State::PostTransit,
+            progress: vec![(0, 0), (0, 0)],
+            ..Runtime::default()
+        };
+        // Unregistered: nothing is asked of the glue.
+        assert!(r.probes_wanted(&s).is_empty());
+        assert_eq!(r.probes_wanted_with(&s, known), vec![(0, 0), (1, 0)]);
+
+        // Pending: each group's timer moves one tick; nothing completes and the train is held.
+        let pending = addon_probes(&[((0, 0), WAIT_PENDING), ((1, 0), WAIT_PENDING)]);
+        for _ in 0..3 {
+            r.tick_with(&s, false, idle(0), &pending, known);
+        }
+        assert!(!r.paused);
+        assert_eq!((r.current, r.state), (0, State::PostTransit));
+        assert_eq!(r.progress, vec![(0, 3), (0, 3)]);
+
+        // A group the glue asked nothing of neither waits nor completes.
+        r.tick_with(
+            &s,
+            false,
+            idle(0),
+            &addon_probes(&[((1, 0), WAIT_PENDING)]),
+            known,
+        );
+        assert_eq!(r.progress, vec![(0, 3), (0, 4)]);
+        assert!(!r.paused);
+
+        // Complete: its group moves to the next row and that row's timer starts at zero.
+        let complete = addon_probes(&[((0, 0), WAIT_COMPLETE), ((1, 0), WAIT_PENDING)]);
+        r.tick_with(&s, false, idle(0), &complete, known);
+        assert_eq!(r.progress, vec![(1, 0), (0, 5)]);
+        assert_eq!(r.probes_wanted_with(&s, known), vec![(0, 1), (1, 0)]);
+
+        // Both groups complete in one tick: neither completion is lost to the other.
+        let both = addon_probes(&[((0, 1), WAIT_COMPLETE), ((1, 0), WAIT_COMPLETE)]);
+        r.tick_with(&s, false, idle(0), &both, known);
+        assert_eq!(r.progress, vec![(2, 0), (1, 0)]);
+        assert!(!r.paused);
+        // `tickConditions` moves on at the first completed group: later groups are not looked at.
+        assert!(r.probes_wanted_with(&s, known).is_empty());
+        r.tick_with(&s, false, idle(0), &Probes::default(), known);
+        assert_eq!((r.current, r.state), (1, State::PreTransit));
+
+        // A later group completing while an earlier one is pending keeps its completion: the
+        // earlier group is still asked next tick, and then the train moves on.
+        let mut r = Runtime {
+            state: State::PostTransit,
+            progress: vec![(1, 2), (0, 2)],
+            ..Runtime::default()
+        };
+        let late = addon_probes(&[((0, 1), WAIT_PENDING), ((1, 0), WAIT_COMPLETE)]);
+        r.tick_with(&s, false, idle(0), &late, known);
+        assert_eq!(r.progress, vec![(1, 3), (1, 0)]);
+        assert_eq!(r.probes_wanted_with(&s, known), vec![(0, 1)]);
+        r.tick_with(
+            &s,
+            false,
+            idle(0),
+            &addon_probes(&[((0, 1), WAIT_PENDING)]),
+            known,
+        );
+        assert_eq!((r.current, r.state), (1, State::PreTransit));
+
+        // Unregistered after all (a callback gone on a reload): pauses, progress kept.
+        let mut r = Runtime {
+            state: State::PostTransit,
+            progress: vec![(1, 7), (0, 9)],
+            ..Runtime::default()
+        };
+        r.tick_with(&s, false, idle(0), &pending, |id| id == "mymod:ready");
+        assert!(r.paused);
+        assert_eq!(r.progress, vec![(1, 7), (0, 9)]);
+        // Paused: nothing is asked and a tick changes nothing, whatever the glue measured.
+        assert!(r.probes_wanted_with(&s, known).is_empty());
+        r.tick_with(&s, false, idle(0), &both, known);
+        assert_eq!((r.current, r.progress.clone()), (0, vec![(1, 7), (0, 9)]));
+        // Resumed (the driver's `run_on`) with the condition registered: the wait goes on.
+        r.paused = false;
+        r.tick_with(&s, false, idle(0), &late, known);
+        assert_eq!(r.progress, vec![(1, 8), (1, 0)]);
+    }
+
+    #[test]
+    fn an_entry_with_a_registered_addon_condition_starts_and_an_unregistered_one_pauses() {
+        let addon = || vec![vec![Condition::Addon(addon_part("m:c", &[]))]];
+        let s = Schedule {
+            entries: vec![Entry::station("Alpha", addon())],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let known = |id: &str| id == "m:c";
+        // Registered: the station entry looks for its station, as one of Create's own does.
+        let mut r = Runtime::for_schedule(&s, false);
+        assert_eq!(r.state, State::PreTransit);
+        assert_eq!(
+            r.tick_with(&s, false, idle(0), &none(), known),
+            Order::Navigate("Alpha".into())
+        );
+        assert!(!r.paused);
+        r.already_there(&s);
+        assert_eq!(r.state, State::PostTransit);
+        assert_eq!(r.probes_wanted_with(&s, known), vec![(0, 0)]);
+
+        // Unregistered: paused before the entry starts; nothing is looked for.
+        let mut r = Runtime::for_schedule(&s, false);
+        assert_eq!(
+            r.tick_with(&s, false, idle(0), &none(), |_| false),
+            Order::Nothing
+        );
+        assert!(r.paused);
+        assert_eq!((r.current, r.state), (0, State::PreTransit));
+        assert_eq!(
+            r.tick_with(&s, false, idle(0), &none(), known),
+            Order::Nothing
+        );
+
+        // A package entry is looked up for only with its condition registered.
+        let packages = Schedule {
+            entries: vec![Entry {
+                instruction: Instruction::DeliverPackages,
+                conditions: addon(),
+            }],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let r = Runtime::for_schedule(&packages, false);
+        assert!(r.packages_wanted_with(&packages, known));
+        assert!(!r.packages_wanted(&packages));
+    }
+
+    #[test]
+    fn a_registered_addon_condition_is_not_asked_outside_its_wait() {
+        let s = Schedule {
+            entries: vec![
+                Entry::station(
+                    "Alpha",
+                    vec![vec![Condition::Addon(addon_part("m:c", &[]))]],
+                ),
+                Entry {
+                    instruction: Instruction::Rename("T".into()),
+                    conditions: vec![vec![Condition::Addon(addon_part("m:c", &[]))]],
+                },
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let known = |id: &str| id == "m:c";
+        let wanted = |state, cooldown, paused, current| {
+            Runtime {
+                state,
+                cooldown,
+                paused,
+                current,
+                ..Runtime::default()
+            }
+            .probes_wanted_with(&s, known)
+        };
+        assert_eq!(wanted(State::PostTransit, 0, false, 0), vec![(0, 0)]);
+        assert!(
+            wanted(State::InTransit, 0, false, 0).is_empty(),
+            "in transit"
+        );
+        assert!(
+            wanted(State::PreTransit, 0, false, 0).is_empty(),
+            "before transit"
+        );
+        assert!(
+            wanted(State::PostTransit, 5, false, 0).is_empty(),
+            "cooling down"
+        );
+        assert!(wanted(State::PostTransit, 0, true, 0).is_empty(), "paused");
+        assert!(
+            wanted(State::PostTransit, 0, false, 1).is_empty(),
+            "an instruction without conditions"
+        );
+        // Progress kept from another entry reads as a fresh one.
+        let r = Runtime {
+            state: State::PostTransit,
+            progress: vec![(3, 50), (1, 2)],
+            ..Runtime::default()
+        };
+        assert_eq!(r.probes_wanted_with(&s, known), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn a_pending_addon_condition_s_timer_saturates() {
+        let s = Schedule {
+            entries: vec![Entry::station(
+                "Alpha",
+                vec![vec![Condition::Addon(addon_part("m:c", &[]))]],
+            )],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let mut r = Runtime {
+            state: State::PostTransit,
+            progress: vec![(0, i32::MAX - 1)],
+            ..Runtime::default()
+        };
+        let pending = addon_probes(&[((0, 0), WAIT_PENDING)]);
+        for _ in 0..3 {
+            r.tick_with(&s, false, idle(0), &pending, |_| true);
+        }
+        assert_eq!(r.progress, vec![(0, i32::MAX)]);
+        assert!(!r.paused);
+    }
+
+    #[test]
+    fn a_registered_addon_condition_keeps_predictions_and_the_delay_stay() {
+        let s = Schedule {
+            entries: vec![
+                Entry::station(
+                    "Alpha",
+                    vec![
+                        vec![Condition::Delay {
+                            value: 10,
+                            unit: TimeUnit::Ticks,
+                        }],
+                        vec![Condition::Addon(addon_part("m:c", &[]))],
+                    ],
+                ),
+                Entry::station("Beta", delay(5)),
+            ],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let known = |id: &str| id == "m:c";
+        assert_eq!(stay_duration(&s, 0), INVALID);
+        assert_eq!(stay_duration_with(&s, 0, known), 10);
+        let mut r = Runtime::for_schedule(&s, false);
+        r.state = State::PostTransit;
+        r.predictions = vec![100, 100];
+        r.progress = vec![(0, 4), (0, 4)];
+        assert_eq!(stayed(&s, &r), None);
+        assert_eq!(stayed_with(&s, &r, known), Some(4));
+        let at = Whereabouts {
+            station: Some("Alpha".into()),
+            ..Whereabouts::default()
+        };
+        assert!(r.predict(&s, &at).iter().all(|p| p.destination != "Beta"));
+        let beta = r
+            .predict_with(&s, &at, known)
+            .into_iter()
+            .find(|p| p.destination == "Beta")
+            .map(|p| p.ticks);
+        assert_eq!(beta, Some(10 + 100));
     }
 }

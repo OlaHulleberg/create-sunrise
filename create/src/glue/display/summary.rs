@@ -60,7 +60,8 @@ pub(super) fn tick(lv: &ServerLevel<'_>) {
             } else {
                 t.name.clone()
             };
-            for p in t.runtime.predict(schedule, &at) {
+            let known = crate::api::trains::schedule::condition_registered;
+            for p in t.runtime.predict_with(schedule, &at, known) {
                 map.entry(p.destination.clone()).or_default().push(Arrival {
                     ticks: p.ticks,
                     train: name.clone(),

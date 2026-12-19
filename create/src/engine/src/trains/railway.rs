@@ -342,6 +342,16 @@ impl Railway {
     /// controls are held drive by hand, the others coast to a stop; then the signals' states.
     /// Nothing is done without trains unless a signal changed.
     pub fn tick(&mut self, events: &mut Vec<Event>) {
+        self.tick_with_conditions(events, |_| false);
+    }
+
+    /// Like [`Self::tick`], allowing registered addon schedule wait conditions where
+    /// `cond_known(id)` is `true`.
+    pub fn tick_with_conditions(
+        &mut self,
+        events: &mut Vec<Event>,
+        cond_known: impl Fn(&str) -> bool,
+    ) {
         events.clear();
         if self.trains.is_empty() && !self.signals_dirty && !self.observers_active {
             return;
@@ -389,9 +399,13 @@ impl Railway {
                 conductor: t.has_conductor(true) || t.has_conductor(false),
             };
             let probes = std::mem::take(&mut t.probes);
-            let order = t
-                .runtime
-                .tick(&schedule, t.train.nav.is_some(), inputs, &probes);
+            let order = t.runtime.tick_with(
+                &schedule,
+                t.train.nav.is_some(),
+                inputs,
+                &probes,
+                &cond_known,
+            );
             if let Order::Throttle(p) = order {
                 // `ChangeThrottleInstruction`: `train.throttle`.
                 t.train.throttle = f64::from(p.clamp(5, 100) as f32 / 100.0);
