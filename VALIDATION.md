@@ -136,7 +136,7 @@ an aliased block and a `*_sign` block with a block entity resolving as addon tar
 exchange test checks `TargetQuery.link`, `TargetText.pos`/`link`/`line`/`text` and the stats
 query's link position. `docs/addon-display.md` and `docs/addon-api.md` state the release after
 `6.0.11-0.2.4`, the bounds and the requirement to check or clamp `line`; `VALIDATION.md`'s
-`copy_from` references now name §15.
+`copy_from` references now name §16.
 
 Single player, world `DisplaySPReview2`, native image `native-814d486-f6ac9d5ad255` built from
 this branch with a temporary `displayprobe` mod (not committed) registering two sources on
@@ -236,8 +236,8 @@ potion fluid by contents and bottle, a deny list holding only a water bucket pas
 and lava but not water, an unregistered fluid returning false, NBT round-trips, plain item id
 strings and unknown-item NBT. `docs/addon-filter.md` and `docs/addon-api.md` state the release
 after `6.0.11-0.2.4`; `docs/addon-api.md` adds §13 and links the filter page in "See also", with
-`What comes next` renumbered to §14 and `copy_from` to §15; `VALIDATION.md`'s `copy_from`
-references are updated.
+`What comes next` now §15 and `copy_from` now §16; `VALIDATION.md`'s `copy_from` references are
+updated.
 
 Single player, world `FilterSPReview3`, native image `native-814d486-35dd8cb80ee2` built from this branch with a
 temporary `filterprobe` mod (not committed) registering a right-click block `filterprobe:test`
@@ -276,6 +276,87 @@ that runs self-tests and evaluates the held item as a filter against iron, gold,
 Not tested in game: a dedicated server, filter editing, filter menus and settings widgets (not
 exposed by this slice), or Create-on-Java filter tags. Only the Rust checks above ran;
 `./run.sh fuzz check` against a running server was not run.
+
+---
+
+## Addon API: schematic item requirements (branch `feat/api-schematics`), in game on Dev `814d486`
+
+`create::api::schematics` adds `register_item_requirement(block, callback)` for Create's
+`ISpecialBlockItemRequirement` hook and `ItemRequirement` result. A callback receives a
+`RequirementQuery` (host, block id, resolved block state, state properties and the schematic's
+block entity NBT when the cell has it) and returns `Some(ItemRequirement)` (`None`, `Invalid`,
+`Items`, `Damage`) or `None` to fall back to Create's default block-item cost. Registers outside
+`create:`/`minecraft:` with a valid id; registering the same block id replaces the callback.
+Empty item ids and zero counts are dropped from `Items`, and an empty result is `None`.
+
+The engine adds `Printer::schematic_data`, which returns the loaded template's NBT for a cell
+whether or not its state keeps NBT for printing. The glue resolves registered blocks at load,
+pre-prices every registered position from the template NBT (so the material checklist and the
+print use the same cost), still writes printed NBT only when Create's `create:safe_nbt` or
+partial-safe rule keeps it, and reports `Invalid` entries as unplaceable. Only block-item
+requirements are exposed: block-entity and entity requirement registries, schematic state
+filters, pattern schematics and connected deployers are not.
+
+Checks on this worktree off `origin/main` `c74215d8` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1277 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1927 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+Tests: `api::schematics::tests::registration_validates_ids_and_reserved_namespaces` covers id
+validation and reserved namespaces.
+`glue::schematics::hardening_tests::an_addon_s_answer_is_read_from_the_state_and_an_empty_one_costs_nothing`
+covers state properties, `Items`/`None`/`Invalid`/`Damage`, empty lists and empty ids, and
+replacement;
+`a_schematic_file_s_data_prices_an_addon_s_block` encodes and decodes a schematic file with a
+registered block's NBT (`keeps_data`), checks that palette resolution keeps Create's own price
+without asking the callback, that each cell asks once and receives its NBT, and that
+`block_data` stays empty outside `create:safe_nbt`;
+`a_callback_that_answers_none_leaves_the_cell_to_create_s_price` checks `None` falls back to
+the block's item and a registered banner's component stack;
+`each_half_of_an_addon_s_door_is_ignored_as_its_own_price_decides` checks each door half's
+per-cell price and ignore answer (paid halves, free upper halves and `None`);
+`a_block_wearing_down_a_tool_is_counted_on_the_checklist` (engine) checks two `Damage` prices
+count 2/2 and wear the tool twice, while `a_cell_priced_on_its_own_is_ignored_as_its_price_decides`
+and `a_block_is_ignored_at_its_price_as_create_asks_it` cover the per-cell ignore rules.
+`docs/addon-schematics.md` states the release after `6.0.11-0.2.4`, the callback timing and the
+`create:safe_nbt` datapack note; `docs/addon-api.md` adds §14, links the page in "See also" and
+renumbers `What comes next` to §15 and `copy_from` to §16, with `VALIDATION.md`'s `copy_from`
+references updated.
+
+Single player, world `SchematicSPFinal5`, native image `native-814d486-74fe9e31583e` built from this branch with a
+temporary `schemprobe` mod (not committed) registering `schemprobe:lectern` (boolean state property
+`has_controller`, a block entity) with a requirement callback returning `Items(minecraft:lectern
+1 + minecraft:diamond 3)` for `has_controller=true` with NBT `Tier: 3`, `Invalid` for
+`has_controller=true` with another `Tier`, and `None` otherwise; the callback logged the block
+state, property, NBT presence and `Tier`:
+
+- **Registration:** the probe log recorded `register ok=Ok(()) invalid=Err(InvalidId { id: "bad" })
+  reserved=Err(ReservedNamespace { block: "create:basin" })`.
+- **NBT and checklist:** a saved schematic with two `schemprobe:lectern[has_controller=true]`
+  blocks carrying `Tier: 3` and `Tier: 5` was loaded into a schematicannon with the target cleared.
+  The callback logged only the per-cell pricing calls with `data=true tier=Some(3)` and
+  `data=true tier=Some(5)` (no palette-resolution call). The cannon's description after loading
+  showed `PAUSED ready fuel=400 placed=0/1`, counting only the `Tier: 3` block as needing
+  placement (the `Tier: 5` block priced `Invalid`).
+- **Cost and print:** with a chest beside the cannon holding gunpowder 1, lectern 1 and diamond 2,
+  `play` burnt the gunpowder (fuel 400) and stopped `PAUSED missingBlock ... placed=0/1
+  missing=Some("minecraft:diamond")`, leaving the lectern and two diamonds untouched in the chest.
+  Adding one more diamond and `play` printed only the `Tier: 3` block at `[0, 100, 0]` as
+  `schemprobe:lectern[has_controller=true]`, emptied the chest (one lectern and three diamonds
+  consumed), and left the `Tier: 5` block at `[2, 100, 0]` air. `data get block 0 100 0` showed no
+  `Tier`, as the block is not in `create:safe_nbt`. An earlier run with a creative crate beside
+  the cannon printed the same block.
+- **Errors:** no probe errors or panics appeared.
+
+Not tested in game: a dedicated server, the `Damage` result (unit tested), and NBT written to a
+printed registered block tagged `create:safe_nbt` (the tag rule is covered by the unit tests, not a
+tagged probe block). Only the Rust checks above ran; `./run.sh fuzz check` against a running server
+was not run.
 
 ---
 
@@ -2065,7 +2146,7 @@ Not done or limited:
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §15): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §16): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -2085,7 +2166,7 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §15 documents the field and says its item's defaults are deliberately not
+fake. `docs/addon-api.md` §16 documents the field and says its item's defaults are deliberately not
 copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
 jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
 Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own

@@ -17,6 +17,7 @@ pub mod goggles;
 pub mod kinetics;
 pub mod links;
 pub mod processing;
+pub mod schematics;
 pub mod spouting;
 pub mod trains;
 pub mod wrench;

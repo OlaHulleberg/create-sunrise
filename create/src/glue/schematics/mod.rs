@@ -1402,6 +1402,72 @@ fn resolve_state(
     Some(s)
 }
 
+/// An addon's block whose price its callback gives (`ISpecialBlockItemRequirement`): the state
+/// it prints, by name and properties.
+struct Asked {
+    callback: crate::api::schematics::ItemRequirementFn,
+    state: BlockState,
+    name: String,
+    props: BTreeMap<String, String>,
+}
+
+impl Asked {
+    /// The callback registered for `state`'s block, if an addon registered one.
+    fn of(host: &dyn Host, state: BlockState) -> Option<Self> {
+        let name = state.block().name(host);
+        let callback = crate::api::schematics::lookup(&name)?;
+        let props = super::contraptions::state_name_props(host, state)
+            .map(|(_, p)| p.into_iter().collect())
+            .unwrap_or_default();
+        Some(Self {
+            callback,
+            state,
+            name,
+            props,
+        })
+    }
+
+    /// `getRequiredItems` of the block with the cell's block entity `data`: none where the
+    /// callback leaves it to Create's own price.
+    fn price(&self, host: &dyn Host, data: Option<&Compound>) -> Option<Requirement> {
+        use crate::api::schematics::RequirementQuery;
+        let props: Vec<(&str, &str)> = self
+            .props
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let query = RequirementQuery {
+            host,
+            block: &self.name,
+            state: Some(self.state),
+            properties: &props,
+            data,
+        };
+        Some(addon_cost((self.callback)(&query)?))
+    }
+}
+
+/// What an addon's answer costs: no items asks for nothing, no tool's id wears nothing down.
+fn addon_cost(answer: crate::api::schematics::ItemRequirement) -> Requirement {
+    use crate::api::schematics::ItemRequirement;
+    match answer {
+        ItemRequirement::Invalid => Requirement::Invalid,
+        ItemRequirement::Items(items) => {
+            let items: Vec<(String, u32)> = items
+                .into_iter()
+                .filter(|(id, count)| !id.is_empty() && *count > 0)
+                .collect();
+            if items.is_empty() {
+                Requirement::Empty
+            } else {
+                Requirement::Items(items)
+            }
+        }
+        ItemRequirement::Damage(item) if !item.is_empty() => Requirement::Damage(item),
+        _ => Requirement::Empty,
+    }
+}
+
 /// What the block `state`, named `name`, costs (`ItemRequirement.of`): what Create's own block
 /// asks for, read from the state the game resolved, as a file may leave properties out or name
 /// values there aren't; else `need`.
@@ -1536,9 +1602,11 @@ fn is_clipboard(state: BlockState) -> bool {
     states::id(state).and_then(block_of) == Some(Block::Clipboard)
 }
 
-/// The states whose block entity data a print reads: a belt's for its casing.
+/// The states whose block entity data a print reads: a belt's for its casing, and an addon's
+/// block whose price its callback gives, which reads the cell's data.
 fn keeps_data(host: &dyn Host, p: &PaletteState) -> bool {
     p.name() == "create:belt"
+        || crate::api::schematics::is_registered(p.name())
         || host
             .block_state_id(p.name())
             .is_some_and(|state| safe_nbt(host, state))
@@ -1664,7 +1732,51 @@ fn printer_of(
     printer.held = held_items(lv, &printer, entries);
     count_panels(&mut printer, entries);
     track_curves(&mut printer, entries);
+    price_addons(lv, &mut printer, entries);
     printer
+}
+
+/// `ItemRequirement.of` of each block whose price an addon's callback gives, asked once a cell
+/// with its block entity data, once the loaded printer has the schematic's data: the checklist,
+/// each shot and the creative print then use that price. A callback that leaves it to Create
+/// keeps the entry's own price, and a banner or clipboard goes on to be priced with its
+/// components ([`price`]). Whether the block is ignored (`shouldIgnoreBlockState`) follows from
+/// the cell's final price.
+fn price_addons(lv: &ServerLevel<'_>, printer: &mut Printer, entries: &[Entry]) {
+    let host: &dyn Host = &*lv.host;
+    let callbacks: Vec<Option<Asked>> = entries
+        .iter()
+        .map(|e| Asked::of(host, interned(e.state)?))
+        .collect();
+    if callbacks.iter().all(Option::is_none) {
+        return;
+    }
+    let cells: Vec<([i32; 3], usize)> = printer
+        .positions()
+        .map(|(rel, i)| (rel, i as usize))
+        .filter(|(_, i)| callbacks.get(*i).is_some_and(Option::is_some))
+        .collect();
+    for (rel, i) in cells {
+        let (Some(asked), Some(entry)) = (&callbacks[i], entries.get(i)) else {
+            continue;
+        };
+        let data =
+            printer
+                .schematic_data(rel)
+                .and_then(|data| match body::to_game(&data.unpack()) {
+                    Tag::Compound(data) => Some(data),
+                    _ => None,
+                });
+        let cost = asked.price(host, data.as_ref());
+        if entry.own_stack {
+            price(host, printer, rel, entry);
+        }
+        if let Some(cost) = cost {
+            printer.required.insert(rel, cost);
+        }
+        let ignore = cn::ignored(&asked.name, &asked.props, printer.requirement(rel, entry));
+        printer.ignored.insert(rel, ignore);
+    }
 }
 
 /// The curves of the tracks `printer` prints: each also at its other end's track, as Java's file
@@ -3014,10 +3126,10 @@ pub(super) fn printed(host: &mut dyn ServerHost, player: PlayerRef, rest: &[u8])
         }
         // What the port's cannon leaves to a block placed with another: a door's upper half, a
         // bed's head, a piston's head, a belt's middle.
-        if entry.ignore {
+        if printer.ignores(rel, entry) {
             continue;
         }
-        if entry.own_stack {
+        if entry.own_stack && !printer.required.contains_key(&rel) {
             w.price(&mut printer, rel, entry);
         }
         let (state, belt_to, casings) = cn::launch(&printer, &entries, rel, target, entry);
@@ -5410,6 +5522,414 @@ mod hardening_tests {
                 for name in ["create:small_bogey", "create:large_bogey"] {
                     assert_eq!(requirement(&s, name, None, &need), casing, "{name}");
                 }
+            },
+        );
+    }
+
+    /// A test's addon block entry: Create's own price for the palette state, as [`entry`] keeps.
+    fn addon_entry(
+        host: &dyn Host,
+        state: BlockState,
+        requirement: Requirement,
+        ignore: bool,
+        other: Option<[i32; 3]>,
+    ) -> Entry {
+        Entry {
+            state: intern(state),
+            placed: intern(state),
+            air: false,
+            plain_air: false,
+            conductor: false,
+            requirement,
+            ignore,
+            defer: false,
+            other,
+            belt: None,
+            safe_nbt: safe_nbt(host, state),
+            own_stack: own_stack(host, state),
+        }
+    }
+
+    /// A test's palette state from its text.
+    fn palette_state(text: &str) -> PaletteState {
+        let (name, props) = states::split(text);
+        let props = props.into_iter();
+        let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
+        PaletteState::new(name.to_owned(), props.collect()).unwrap()
+    }
+
+    /// The registered block's own item in a test game.
+    fn give_item(s: &mut crate::glue::trains::test_server::TestServer, state: &str, item: &str) {
+        let id = crate::platform::Identifier::parse(item).unwrap();
+        let key = crate::platform::prelude::ItemsHost::item_key(&*s, &id).unwrap();
+        let block = s.state(state).block();
+        s.block_items.push((block, key));
+    }
+
+    #[test]
+    fn an_addon_s_answer_is_read_from_the_state_and_an_empty_one_costs_nothing() {
+        use crate::api::schematics::{
+            ItemRequirement, RequirementQuery, register_item_requirement,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::schematics::hardening_tests::an_addon_s_answer_is_read_from_the_state_and_an_empty_one_costs_nothing",
+            || {
+                fn lectern(q: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    assert!(q.data.is_none());
+                    Some(match q.property("has_controller") {
+                        Some("true") => ItemRequirement::Items(vec![
+                            ("minecraft:lectern".into(), 1),
+                            ("mymod:tweaked_controller".into(), 1),
+                            ("mymod:ignored".into(), 0),
+                            ("".into(), 4),
+                        ]),
+                        Some("free") => ItemRequirement::None,
+                        _ => ItemRequirement::Invalid,
+                    })
+                }
+                fn no_items(_: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(ItemRequirement::Items(vec![
+                        ("".into(), 3),
+                        ("mymod:part".into(), 0),
+                    ]))
+                }
+                fn empty_list(_: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(ItemRequirement::Items(Vec::new()))
+                }
+                fn no_tool(_: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(ItemRequirement::Damage(String::new()))
+                }
+                fn tool(_: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(ItemRequirement::Damage("mymod:tool".into()))
+                }
+
+                const BLOCK: &str = "mymod:tweaked_lectern";
+                const FULL: &str = "mymod:tweaked_lectern[has_controller=true]";
+                const FREE: &str = "mymod:tweaked_lectern[has_controller=free]";
+                const BAD: &str = "mymod:tweaked_lectern[has_controller=bad]";
+                const OTHER: &str = "mymod:other";
+                let (mut s, _world) = TestServer::with_extra_states_and_items(
+                    &[(FULL, 0), (FREE, 1), (BAD, 2), (OTHER, 0)],
+                    &[BLOCK],
+                    |r| {
+                        r.block_key(BLOCK);
+                        r.block_key(OTHER);
+                    },
+                );
+                give_item(&mut s, FULL, BLOCK);
+                register_item_requirement(BLOCK, lectern).unwrap();
+                let need = Need::Item {
+                    count: 1,
+                    item: None,
+                };
+                // The palette keeps Create's own price: the callback is asked per cell.
+                assert_eq!(
+                    requirement(&s, BLOCK, Some(s.state(FULL)), &need),
+                    Requirement::Items(vec![(BLOCK.into(), 1)])
+                );
+                assert!(Asked::of(&s, s.state(OTHER)).is_none());
+                let answer = |state: &str| Asked::of(&s, s.state(state)).unwrap().price(&s, None);
+                assert_eq!(
+                    answer(FULL),
+                    Some(Requirement::Items(vec![
+                        ("minecraft:lectern".into(), 1),
+                        ("mymod:tweaked_controller".into(), 1),
+                    ]))
+                );
+                assert_eq!(answer(FREE), Some(Requirement::Empty));
+                assert_eq!(answer(BAD), Some(Requirement::Invalid));
+                let answers: [(crate::api::schematics::ItemRequirementFn, Requirement); 4] = [
+                    (no_items, Requirement::Empty),
+                    (empty_list, Requirement::Empty),
+                    (no_tool, Requirement::Empty),
+                    (tool, Requirement::Damage("mymod:tool".into())),
+                ];
+                for (callback, cost) in answers {
+                    register_item_requirement(BLOCK, callback).unwrap();
+                    assert_eq!(answer(FULL), Some(cost));
+                }
+            },
+        );
+    }
+
+    /// From a schematic file to each cell's price: the file keeps an addon's block's data for its
+    /// callback, which is asked once a cell and never while the palette is resolved.
+    #[test]
+    fn a_schematic_file_s_data_prices_an_addon_s_block() {
+        use crate::api::schematics::{
+            ItemRequirement, RequirementQuery, register_item_requirement,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_schematic_file_s_data_prices_an_addon_s_block",
+            || {
+                static ASKED: AtomicUsize = AtomicUsize::new(0);
+                fn tiered(q: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    ASKED.fetch_add(1, Ordering::Relaxed);
+                    let Some(data) = q.data else {
+                        return Some(ItemRequirement::Items(vec![("mymod:no_data".into(), 1)]));
+                    };
+                    match data.get(&"Tier".into()) {
+                        Some(Tag::Int(tier)) if *tier > 0 => Some(ItemRequirement::Items(vec![(
+                            format!("mymod:part_tier_{tier}"),
+                            *tier as u32,
+                        )])),
+                        Some(_) => Some(ItemRequirement::Invalid),
+                        None => None,
+                    }
+                }
+
+                const BLOCK: &str = "mymod:tiered_block";
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&[(BLOCK, 0)], &[BLOCK], |r| {
+                        r.block_key(BLOCK);
+                    });
+                give_item(&mut s, BLOCK, BLOCK);
+                register_item_requirement(BLOCK, tiered).unwrap();
+                let data = |tier: Option<i32>| {
+                    let data = match tier {
+                        Some(tier) => nbt(&[("Tier", Tag::Int(tier))]),
+                        None => nbt(&[("Other", Tag::Int(1))]),
+                    };
+                    Some(engine(&data))
+                };
+                let written = Structure {
+                    data_version: None,
+                    size: [4, 1, 1],
+                    palette: vec![palette_state(BLOCK)],
+                    blocks: [data(Some(3)), data(Some(0)), None, data(None)]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(x, nbt)| sch::BlockInfo {
+                            pos: [x as i32, 0, 0],
+                            state: 0,
+                            nbt,
+                        })
+                        .collect(),
+                    entities: Vec::new(),
+                };
+                let bytes = body::encode_structure(&written).unwrap();
+                let mut structure =
+                    body::decode_structure("addon.nbt", &bytes, |p| keeps_data(&s, p)).unwrap();
+                assert!(structure.blocks[0].nbt.is_some(), "the file keeps its data");
+                crate::glue::world::with_test_world(world, || {
+                    let lv = s.level();
+                    let entries: Vec<Entry> = (structure.palette.iter())
+                        .map(|p| entry(&lv, p, Rotation::None, Mirror::None))
+                        .collect();
+                    assert_eq!(
+                        ASKED.load(Ordering::Relaxed),
+                        0,
+                        "not asked for the palette"
+                    );
+                    let own = Requirement::Items(vec![(BLOCK.into(), 1)]);
+                    assert_eq!(entries[0].requirement, own);
+                    assert!(!entries[0].own_stack && !entries[0].safe_nbt);
+                    let turn = (Mirror::None, Rotation::None);
+                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    assert_eq!(ASKED.load(Ordering::Relaxed), 4, "asked once a cell");
+                    let cost = [0, 1, 2, 3].map(|x| printer.requirement([x, 0, 0], &entries[0]));
+                    assert_eq!(
+                        cost,
+                        [
+                            &Requirement::Items(vec![("mymod:part_tier_3".into(), 3)]),
+                            &Requirement::Invalid,
+                            &Requirement::Items(vec![("mymod:no_data".into(), 1)]),
+                            &own,
+                        ]
+                    );
+                    // The data prices the block, but only `create:safe_nbt` prints it.
+                    assert!(printer.block_data([0, 0, 0], &entries[0]).is_none());
+                });
+            },
+        );
+    }
+
+    /// A callback that answers `None` leaves the cell to Create's own price: the block's own item,
+    /// or a banner with its components.
+    #[test]
+    fn a_callback_that_answers_none_leaves_the_cell_to_create_s_price() {
+        use crate::api::schematics::{
+            ItemRequirement, RequirementQuery, register_item_requirement,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_callback_that_answers_none_leaves_the_cell_to_create_s_price",
+            || {
+                fn diamonds_without_data(q: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    q.data
+                        .is_none()
+                        .then(|| ItemRequirement::Items(vec![("minecraft:diamond".into(), 5)]))
+                }
+
+                const PLAIN: &str = "mymod:plain";
+                const FLAG: &str = "mymod:flag[rotation=0]";
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(PLAIN, 0), (FLAG, 0)],
+                    &[PLAIN, "mymod:flag"],
+                    |r| {
+                        r.block_key(PLAIN);
+                        r.block_key("mymod:flag");
+                    },
+                );
+                give_item(&mut s, PLAIN, PLAIN);
+                give_item(&mut s, FLAG, "mymod:flag");
+                for tag in ["minecraft:banners", "create:safe_nbt"] {
+                    s.tag_block(tag, FLAG);
+                }
+                for block in [PLAIN, "mymod:flag"] {
+                    register_item_requirement(block, diamonds_without_data).unwrap();
+                }
+                let named = nbt(&[("CustomName", Tag::String("Flag".into()))]);
+                let note = nbt(&[("Note", Tag::Int(1))]);
+                let mut structure = Structure {
+                    data_version: Some(3955),
+                    size: [4, 1, 1],
+                    palette: vec![palette_state(PLAIN), palette_state(FLAG)],
+                    blocks: [(0, Some(note)), (0, None), (1, Some(named)), (1, None)]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(x, (state, data))| sch::BlockInfo {
+                            pos: [x as i32, 0, 0],
+                            state,
+                            nbt: data.as_ref().map(engine),
+                        })
+                        .collect(),
+                    entities: Vec::new(),
+                };
+                crate::glue::world::with_test_world(world, || {
+                    let entries = [(PLAIN, PLAIN), (FLAG, "mymod:flag")].map(|(state, item)| {
+                        let own = Requirement::Items(vec![(item.into(), 1)]);
+                        addon_entry(&s, s.state(state), own, false, None)
+                    });
+                    assert!(!entries[0].own_stack && entries[1].own_stack);
+                    let lv = s.level();
+                    let turn = (Mirror::None, Rotation::None);
+                    let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                    let cost = |x: i32| {
+                        let rel = [x, 0, 0];
+                        printer.requirement(rel, &entries[printer.at(rel).unwrap() as usize])
+                    };
+                    let diamonds = Requirement::Items(vec![("minecraft:diamond".into(), 5)]);
+                    assert_eq!(cost(0), &Requirement::Items(vec![(PLAIN.into(), 1)]));
+                    assert_eq!(cost(1), &diamonds);
+                    let Requirement::Stacks(held) = cost(2) else {
+                        panic!("a banner's own stack: {:?}", cost(2));
+                    };
+                    assert_eq!(held[0].item, "mymod:flag");
+                    let Tag::Compound(stack) = missing_tag(&held[0]) else {
+                        panic!("{:?}", held[0]);
+                    };
+                    let components = match stack.get(&"components".into()) {
+                        Some(Tag::Compound(c)) => c,
+                        other => panic!("no components: {other:?}"),
+                    };
+                    assert!(components.get(&"minecraft:custom_name".into()).is_some());
+                    assert_eq!(cost(3), &diamonds);
+                    assert!(printer.ignored.values().all(|ignored| !ignored));
+                });
+            },
+        );
+    }
+
+    /// `shouldIgnoreBlockState` asks each cell with its block entity: a door's upper half is
+    /// left to the lower half only where its own price costs something.
+    #[test]
+    fn each_half_of_an_addon_s_door_is_ignored_as_its_own_price_decides() {
+        use crate::api::schematics::{
+            ItemRequirement, RequirementQuery, register_item_requirement,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::schematics::hardening_tests::each_half_of_an_addon_s_door_is_ignored_as_its_own_price_decides",
+            || {
+                fn iron() -> ItemRequirement {
+                    ItemRequirement::Items(vec![("minecraft:iron_ingot".into(), 3)])
+                }
+                fn invalid_without_data(q: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(match q.data {
+                        Some(_) => iron(),
+                        None => ItemRequirement::Invalid,
+                    })
+                }
+                fn upper_free(q: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    Some(match q.property("half") {
+                        Some("upper") => ItemRequirement::None,
+                        _ => iron(),
+                    })
+                }
+                fn create_s_own(_: &RequirementQuery<'_>) -> Option<ItemRequirement> {
+                    None
+                }
+
+                type Callback = crate::api::schematics::ItemRequirementFn;
+                const DOOR: &str = "mymod:door";
+                const LOWER: &str = "mymod:door[half=lower]";
+                const UPPER: &str = "mymod:door[half=upper]";
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(LOWER, 0), (UPPER, 1)],
+                    &[DOOR],
+                    |r| {
+                        r.block_key(DOOR);
+                    },
+                );
+                give_item(&mut s, LOWER, DOOR);
+                let iron = Requirement::Items(vec![("minecraft:iron_ingot".into(), 3)]);
+                let own = Requirement::Items(vec![(DOOR.into(), 1)]);
+                crate::glue::world::with_test_world(world, || {
+                    // Each half priced: what it costs, and whether the cannon and the creative
+                    // print leave it to the other half.
+                    let print = |s: &mut TestServer, callback: Callback| {
+                        register_item_requirement(DOOR, callback).unwrap();
+                        let mut structure = Structure {
+                            data_version: None,
+                            size: [1, 2, 1],
+                            palette: vec![palette_state(LOWER), palette_state(UPPER)],
+                            blocks: (0..2)
+                                .map(|y| sch::BlockInfo {
+                                    pos: [0, y, 0],
+                                    state: y as usize,
+                                    nbt: Some(engine(&nbt(&[("Locked", Tag::Byte(0))]))),
+                                })
+                                .collect(),
+                            entities: Vec::new(),
+                        };
+                        // Create's own price and `shouldIgnoreBlockState` for the palette.
+                        let (lower, upper) = (s.state(LOWER), s.state(UPPER));
+                        let entries = [
+                            addon_entry(&*s, lower, own.clone(), false, Some([0, 1, 0])),
+                            addon_entry(&*s, upper, own.clone(), true, None),
+                        ];
+                        let lv = s.level();
+                        let turn = (Mirror::None, Rotation::None);
+                        let printer = printer_of(&lv, &mut structure, &entries, [0, 64, 0], turn);
+                        [0, 1].map(|y| {
+                            let (rel, e) = ([0, y, 0], &entries[y as usize]);
+                            (printer.requirement(rel, e).clone(), printer.ignores(rel, e))
+                        })
+                    };
+                    // Only the lower half is paid for: 3 iron, not 6.
+                    assert_eq!(
+                        print(&mut s, invalid_without_data as Callback),
+                        [(iron.clone(), false), (iron.clone(), true)]
+                    );
+                    // A free upper half is placed, as Create places it.
+                    assert_eq!(
+                        print(&mut s, upper_free as Callback),
+                        [(iron.clone(), false), (Requirement::Empty, false)]
+                    );
+                    // Left to Create, the door's item, and the upper half goes with the lower.
+                    assert_eq!(
+                        print(&mut s, create_s_own as Callback),
+                        [(own.clone(), false), (own.clone(), true)]
+                    );
+                });
             },
         );
     }

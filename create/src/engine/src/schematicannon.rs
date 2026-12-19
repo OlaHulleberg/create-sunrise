@@ -10,7 +10,7 @@
 use crate::glue::Glue;
 use crate::pos::checked_add;
 use crate::schematic::{
-    Mirror, Nbt, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
+    Mirror, Nbt, Need, Packed, Rotation, SUPER_GLUE, SchematicData, Structure, transform,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -197,7 +197,8 @@ pub struct Entry {
     /// `isRedstoneConductor` (Create's `isNormalCube`).
     pub conductor: bool,
     pub requirement: Requirement,
-    /// `shouldIgnoreBlockState`.
+    /// `shouldIgnoreBlockState` at `requirement`; a block priced on its own may decide otherwise
+    /// ([`Printer::ignores`]).
     pub ignore: bool,
     /// `shouldDeferBlock`.
     pub defer: bool,
@@ -336,6 +337,9 @@ pub struct Printer {
     /// What a printed block costs where its data changes that (`ItemRequirement.of(state, be)`:
     /// a track's curves), by where it is placed.
     pub required: std::collections::HashMap<[i32; 3], Requirement>,
+    /// `shouldIgnoreBlockState` of a block priced on its own whose price decides it (an addon's,
+    /// [`ignored`]), by where it is placed.
+    pub ignored: std::collections::HashMap<[i32; 3], bool>,
     /// The game's version that wrote the template's data.
     pub data_version: Option<i32>,
     /// A hash of which blocks and entities the template places where.
@@ -561,6 +565,12 @@ impl Printer {
         self.required.get(&rel).unwrap_or(&entry.requirement)
     }
 
+    /// `shouldIgnoreBlockState` for the block at `rel`: what its own price decided, else its
+    /// palette entry's.
+    pub fn ignores(&self, rel: [i32; 3], entry: &Entry) -> bool {
+        self.ignored.get(&rel).copied().unwrap_or(entry.ignore)
+    }
+
     /// `prepareBlockEntityData` for the block at `rel`: the template's data when its state
     /// keeps it (`Entry::safe_nbt`).
     pub fn block_data(&self, rel: [i32; 3], entry: &Entry) -> Option<Packed> {
@@ -568,6 +578,12 @@ impl Printer {
             .safe_nbt
             .then(|| self.data.get(&rel).cloned())
             .flatten()
+    }
+
+    /// The template's block entity data at `rel`, whether or not its state keeps it for printing,
+    /// for requirement callbacks that read the schematic's data.
+    pub fn schematic_data(&self, rel: [i32; 3]) -> Option<Packed> {
+        self.data.get(&rel).cloned()
     }
 
     /// `SchematicPrinter.loadSchematic`: the recorded blocks placed relative to the anchor,
@@ -591,6 +607,7 @@ impl Printer {
             data: Default::default(),
             held: Default::default(),
             required: Default::default(),
+            ignored: Default::default(),
             data_version: s.data_version,
             print: 0,
         };
@@ -767,12 +784,14 @@ pub struct Spot {
 
 /// `SchematicannonBlockEntity.shouldPlace` with `SchematicPrinter.shouldPlaceBlock`'s checks
 /// before it (the world's state there, the other half's, both breakable): whether the printer
-/// shoots `entry` at `pos`.
+/// shoots `entry` at `pos`, where `ignore` is the block's `shouldIgnoreBlockState`
+/// ([`Printer::ignores`]).
 pub fn should_place(
     cannon: [i32; 3],
     options: &Options,
     pos: [i32; 3],
     entry: &Entry,
+    ignore: bool,
     here: Spot,
     other: Option<Spot>,
 ) -> bool {
@@ -791,7 +810,7 @@ pub fn should_place(
     {
         return false;
     }
-    if entry.ignore {
+    if ignore {
         return false;
     }
     let open = !here.conductor && other.is_none_or(|o| !o.conductor);
@@ -802,6 +821,18 @@ pub fn should_place(
         DONT_REPLACE => open && !entry.air,
         _ => false,
     }
+}
+
+/// `shouldIgnoreBlockState` of the state `name` with `props` at the price `requirement`: a
+/// structure void always; a block that costs nothing or can't be printed never; else the halves
+/// another block places ([`crate::schematic::ignored`]).
+pub fn ignored(name: &str, props: &BTreeMap<String, String>, requirement: &Requirement) -> bool {
+    let costs = !matches!(requirement, Requirement::Empty | Requirement::Invalid);
+    let need = Need::Item {
+        count: 1,
+        item: None,
+    };
+    crate::schematic::ignored(name, props, costs.then_some(&need))
 }
 
 /// `LaunchedItem.ticksForDistance`.
@@ -1505,11 +1536,11 @@ impl Cannon {
                     continue;
                 }
                 let e = &l.entries[i as usize];
-                if !self.should_place_at(w, pos, e) {
+                if !self.should_place_at(w, pos, e, l.printer.ignores(rel, e)) {
                     continue;
                 }
                 let requirement = l.printer.requirement(rel, e);
-                if matches!(requirement, Requirement::Items(_) | Requirement::Stacks(_)) {
+                if !matches!(requirement, Requirement::Empty | Requirement::Invalid) {
                     c.require(requirement);
                     for h in l.printer.held.get(&rel).into_iter().flatten() {
                         c.require(&Requirement::Items(vec![(h.item.clone(), h.count)]));
@@ -1531,7 +1562,13 @@ impl Cannon {
         self.checklist = c;
     }
 
-    fn should_place_at(&self, w: &mut impl CannonWorld, pos: [i32; 3], e: &Entry) -> bool {
+    fn should_place_at(
+        &self,
+        w: &mut impl CannonWorld,
+        pos: [i32; 3],
+        e: &Entry,
+        ignore: bool,
+    ) -> bool {
         if !w.loaded(pos) {
             return false;
         }
@@ -1544,7 +1581,7 @@ impl Cannon {
         } else {
             None
         };
-        should_place(self.pos, &self.options, pos, e, here, other)
+        should_place(self.pos, &self.options, pos, e, ignore, here, other)
     }
 
     /// `tickPrinter`: true when the target was skipped (the tick goes on to the next one).
@@ -1678,7 +1715,8 @@ impl Cannon {
         } else {
             None
         };
-        let placed = entity.is_some() || self.should_place_at(w, target, entry);
+        let placed = entity.is_some()
+            || self.should_place_at(w, target, entry, l.printer.ignores(rel, entry));
         if placed && entity.is_none() && entry.own_stack && !l.printer.required.contains_key(&rel) {
             w.price(&mut l.printer, rel, entry);
         }
@@ -2348,6 +2386,7 @@ mod tests {
             &mode(DONT_REPLACE),
             far,
             &stone,
+            false,
             solid,
             None
         ));
@@ -2356,6 +2395,7 @@ mod tests {
             &mode(DONT_REPLACE),
             far,
             &stone,
+            false,
             Spot { state: 3, ..empty },
             None
         ));
@@ -2365,6 +2405,7 @@ mod tests {
             &mode(REPLACE_SOLID),
             far,
             &stone,
+            false,
             solid,
             None
         ));
@@ -2377,6 +2418,7 @@ mod tests {
             &mode(REPLACE_SOLID),
             far,
             &glass,
+            false,
             solid,
             None
         ));
@@ -2386,6 +2428,7 @@ mod tests {
             &mode(REPLACE_ANY),
             far,
             &stone,
+            false,
             solid,
             None
         ));
@@ -2394,6 +2437,7 @@ mod tests {
             &mode(REPLACE_ANY),
             far,
             &air_entry,
+            false,
             solid,
             None
         ));
@@ -2402,6 +2446,7 @@ mod tests {
             &mode(REPLACE_EMPTY),
             far,
             &air_entry,
+            false,
             solid,
             None
         ));
@@ -2412,6 +2457,7 @@ mod tests {
             &mode(REPLACE_EMPTY),
             far,
             &stone,
+            false,
             Spot { state: 5, ..empty },
             None
         ));
@@ -2420,6 +2466,7 @@ mod tests {
             &mode(REPLACE_EMPTY),
             far,
             &stone,
+            false,
             Spot {
                 unbreakable: true,
                 ..solid
@@ -2435,6 +2482,7 @@ mod tests {
             &mode(REPLACE_EMPTY),
             far,
             &stone,
+            false,
             chest,
             None
         ));
@@ -2442,12 +2490,13 @@ mod tests {
             replace_block_entities: true,
             ..mode(REPLACE_EMPTY)
         };
-        assert!(should_place(cannon, &be, far, &stone, chest, None));
+        assert!(should_place(cannon, &be, far, &stone, false, chest, None));
         assert!(!should_place(
             cannon,
             &mode(REPLACE_EMPTY),
             [1, 1, 0],
             &stone,
+            false,
             empty,
             None
         ));
@@ -2456,6 +2505,7 @@ mod tests {
             &mode(REPLACE_EMPTY),
             [2, 0, 0],
             &stone,
+            false,
             empty,
             None
         ));
@@ -2468,6 +2518,17 @@ mod tests {
             &mode(REPLACE_EMPTY),
             far,
             &upper,
+            upper.ignore,
+            empty,
+            None
+        ));
+        // A block priced on its own may not be ignored where its entry is.
+        assert!(should_place(
+            cannon,
+            &mode(REPLACE_EMPTY),
+            far,
+            &upper,
+            false,
             empty,
             None
         ));
@@ -2796,6 +2857,83 @@ mod tests {
         let (c, _) = shoot(0);
         assert!(c.flying.is_empty());
         assert!(c.missing.unwrap().stack().is_some());
+    }
+
+    /// `markAllBlockRequirements`: every price that is neither empty nor invalid is counted, a
+    /// tool's uses too.
+    #[test]
+    fn a_block_wearing_down_a_tool_is_counted_on_the_checklist() {
+        let mut f = fake(4);
+        f.items = HashMap::from([("tool".to_owned(), 5)]);
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        let printer = &mut c.loaded.as_mut().unwrap().printer;
+        for (x, cost) in [
+            Requirement::Damage("tool".into()),
+            Requirement::Damage("tool".into()),
+            Requirement::Empty,
+            Requirement::Invalid,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            printer.required.insert([x as i32, 0, 0], cost);
+        }
+        c.update_checklist(&mut f);
+        assert_eq!(c.blocks_to_place, 2);
+        assert_eq!(c.checklist.damage_required["tool"], 2);
+        assert!(c.checklist.required.is_empty());
+        let (missing, done) = c.checklist.entries(str::to_owned, |_| 1);
+        assert_eq!(missing, vec![("tool".to_owned(), 2)]);
+        assert_eq!(done, Vec::new());
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 200);
+        assert_eq!(f.items["tool"], 3);
+        assert_eq!(f.blocks.len(), 3);
+    }
+
+    /// `shouldIgnoreBlockState` asks each block: a cell's own price decides over its entry's.
+    #[test]
+    fn a_cell_priced_on_its_own_is_ignored_as_its_price_decides() {
+        let mut f = fake(2);
+        f.entries = vec![Entry {
+            ignore: true,
+            ..entry(5, false)
+        }];
+        let mut c = Cannon::new([0, 0, 0], Options::default());
+        c.tick(1, &mut f);
+        c.update_checklist(&mut f);
+        assert_eq!(c.blocks_to_place, 0);
+        let printer = &mut c.loaded.as_mut().unwrap().printer;
+        printer.ignored.insert([0, 0, 0], false);
+        printer.ignored.insert([1, 0, 0], true);
+        printer.required.insert([0, 0, 0], Requirement::Empty);
+        c.update_checklist(&mut f);
+        // A free block is placed but not counted, as Create's checklist leaves it out.
+        assert_eq!(c.blocks_to_place, 0);
+        c.configure(2, Configure::Play);
+        run(&mut c, &mut f, 2, 200);
+        assert_eq!(f.blocks.get(&[10, 0, 0]), Some(&5));
+        assert_eq!(f.blocks.get(&[11, 0, 0]), None);
+        assert_eq!(f.items["item5"], 64);
+    }
+
+    #[test]
+    fn a_block_is_ignored_at_its_price_as_create_asks_it() {
+        let upper = BTreeMap::from([("half".to_owned(), "upper".to_owned())]);
+        let lower = BTreeMap::from([("half".to_owned(), "lower".to_owned())]);
+        let iron = Requirement::Items(vec![("iron".into(), 3)]);
+        assert!(ignored("mymod:door", &upper, &iron));
+        assert!(ignored(
+            "mymod:door",
+            &upper,
+            &Requirement::Damage("tool".into())
+        ));
+        assert!(!ignored("mymod:door", &upper, &Requirement::Empty));
+        assert!(!ignored("mymod:door", &upper, &Requirement::Invalid));
+        assert!(!ignored("mymod:door", &lower, &iron));
+        let void = crate::schematic::STRUCTURE_VOID;
+        assert!(ignored(void, &BTreeMap::new(), &Requirement::Invalid));
     }
 
     /// A file may hold thousands of banners, each with its own components.
