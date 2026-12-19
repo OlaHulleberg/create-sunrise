@@ -10,7 +10,7 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
-sources](addon-display.md) and [wrench items](addon-wrench.md).
+sources](addon-display.md), [filter matching](addon-filter.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -922,7 +922,27 @@ line-option text, multiblock bounds and reservation, and block-entity-type regis
 
 ---
 
-## 13. What comes next
+## 13. Filter matching (`create::api::filter`)
+
+From the release after `6.0.11-0.2.4`. Use `create::api::filter` to compile and evaluate Create's
+filters (`FilterItemStack`): list filters (`create:filter`), attribute filters (`create:attribute_filter`),
+package filters (`create:package_filter`) and plain item stacks, in addon machines and menus.
+
+`CompiledFilter::compile(host, stack)` compiles the filter once, to keep and reuse; `test` and
+`test_exact(host, candidate, match_components)` test item stacks, and `test_fluid(host, fluid)` tests a
+whole `FluidStack`, components included, so potions are told apart. `to_nbt` and `from_nbt` save and
+restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
+`CompiledFilter::is_filter_item` check Create's filter items. No filter (an empty slot, a `None`) means
+accept everything, as Create's empty filter does. Decide on the server: recipe and creative tab
+attributes are always false on a client.
+
+See [Addon filter matching](addon-filter.md) for the rules each filter type applies, fluids (deny lists
+and potion bottles), keeping a filter in a block entity, and the read-only limits: editing filter
+stacks, opening their menus and the settings widgets are not exposed.
+
+---
+
+## 14. What comes next
 
 The planned order of the next API areas, and progress on each, is kept on
 [issue #814](https://github.com/OlaHulleberg/create-sunrise/issues/814). `create::api` grows only for what a ported
@@ -935,7 +955,7 @@ addon needs, one area at a time.
 
 ---
 
-## 14. Mechanical crafting that keeps a source's data (`copy_from`)
+## 15. Mechanical crafting that keeps a source's data (`copy_from`)
 
 From `6.0.11-0.2.4`. Data only, no Rust: a `create:mechanical_crafting` recipe may name one symbol of its pattern
 in `copy_from`; the stack in that cell lends its components to the result, as Create: Jetpack's
