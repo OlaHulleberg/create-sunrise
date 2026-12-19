@@ -221,7 +221,7 @@ impl Hooks for Create {
         glue::redstone::addon_links::removed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::ropes::changed(level, dim, pos, event.old, event.new, event.flags);
         glue::contraptions::poles::changed(level, dim, pos, event.new);
-        world::with_world(|w| w.removed_piston_written(dim, pos));
+        world::with_world(|w| w.removed_anchor_written(dim, pos));
         if old == 0 && new == 0 {
             world::with_world(|w| {
                 w.fluid_neighbour_changed(dim, pos);

@@ -6,7 +6,8 @@ use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
     actors, add, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
-    put_back_blocks, state_of_text, state_text, state_with, take_blocks, turned_state,
+    put_back_blocks, put_back_over, state_of_text, state_text, state_with, take_blocks,
+    turned_state,
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -531,14 +532,42 @@ fn take_apart(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
     let Some(w) = disassemble_bearing(lv, pos) else {
         return false;
     };
-    match w.kind {
-        BearingKind::Windmill => put_back(lv, pos, w),
-        BearingKind::Mechanical => {
-            let quarter = contraption::quarter(w.turn.angle);
-            put_back_turned(lv, pos, facing, quarter, w);
-        }
-    }
+    land(lv, pos, Some(facing), w, &HashSet::new());
     true
+}
+
+/// `MechanicalBearingBlockEntity.remove` of a bearing that went while it turned.
+pub(super) fn land_removed(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Option<Dir>,
+    w: create_engine::world::Windmill,
+    written: &HashSet<[i32; 3]>,
+) {
+    // Its actors stop first, and go with it.
+    cancel_bearing_actors(lv, pos);
+    land(lv, pos, facing, w, written);
+    draw::hide(lv, pos);
+}
+
+/// What the bearing at `pos` turned goes back, its cells `written` since the bearing went left as
+/// they are. A mechanical bearing leaves its structure where it had turned to (the entity keeps
+/// its angle, as its bearing's last tick left it). A windmill zeroes its angle first
+/// (`disassemble`'s `applyRotation`), so its sails go back where they were taken from.
+fn land(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    facing: Option<Dir>,
+    w: create_engine::world::Windmill,
+    written: &HashSet<[i32; 3]>,
+) {
+    match (w.kind, facing) {
+        (BearingKind::Mechanical, Some(facing)) => {
+            let quarter = contraption::quarter(w.turn.angle);
+            put_back_turned(lv, pos, facing, quarter, w, written);
+        }
+        _ => put_back(lv, pos, w, written),
+    }
 }
 
 /// `BearingBlock.onWrenched` and `ClockworkBearingBlock.onWrenched` after the turn, which may
@@ -556,7 +585,12 @@ pub(crate) fn bearing_wrenched(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: B
 
 /// `ControlledContraptionEntity.disassemble` at angle 0 (a windmill turns back first): each
 /// block where it was, or dropped where something else took its place.
-fn put_back(lv: &mut ServerLevel<'_>, bearing: [i32; 3], mut w: create_engine::world::Windmill) {
+fn put_back(
+    lv: &mut ServerLevel<'_>,
+    bearing: [i32; 3],
+    mut w: create_engine::world::Windmill,
+    written: &HashSet<[i32; 3]>,
+) {
     super::contraption_sound(lv, bearing, false);
     let blocks: Vec<([i32; 3], u32)> = w
         .blocks
@@ -566,11 +600,11 @@ fn put_back(lv: &mut ServerLevel<'_>, bearing: [i32; 3], mut w: create_engine::w
     let place = |o| add(bearing, o);
     let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, place, |p| planned.contains(&p));
-    let written = put_back_blocks(lv, &blocks);
+    let landed = put_back_over(lv, &blocks, written);
     let placed = Pose::translated(bearing.map(f64::from));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
-    actors::release_storage(lv, bearing, |o| add(bearing, o), |p| written.contains(&p));
-    actors::release_extras(lv, &mut w.extras, place, |p| written.contains(&p));
+    actors::release_storage(lv, bearing, |o| add(bearing, o), |p| landed.contains(&p));
+    actors::release_extras(lv, &mut w.extras, place, |p| landed.contains(&p));
 }
 
 /// The facing of the Create block `block` at `pos`.
@@ -697,33 +731,9 @@ fn sequence_limit(dim: usize, pos: [i32; 3], distance: bool) -> Option<f32> {
     with_world(|w| w.dims[dim].kinetics.sequence_limit(pos, distance)).flatten()
 }
 
-/// Windmills: structures whose bearing broke go back; clients see the changes. Right-clicked
-/// bearings assemble at their own turns ([`windmill_turn`]).
-pub(super) fn tick_windmills(lv: &mut ServerLevel<'_>) {
-    let dim = lv.dim;
-    let orphans =
-        with_world(|w| std::mem::take(&mut w.dims[dim].windmill_orphans)).unwrap_or_default();
-    for (pos, facing, w) in orphans {
-        // Its actors stop first, and go with it.
-        cancel_bearing_actors(lv, pos);
-        // A mechanical bearing broken mid-turn leaves its structure where it had turned to
-        // (`remove` → `disassemble`: the entity keeps its angle, as its bearing's last tick left
-        // it). A windmill zeroes its angle first (`disassemble`'s `applyRotation`), so its sails
-        // go back where they were taken from.
-        match (w.kind, facing) {
-            (BearingKind::Mechanical, Some(facing)) => {
-                let quarter = contraption::quarter(w.turn.angle);
-                put_back_turned(lv, pos, facing, quarter, w);
-            }
-            _ => put_back(lv, pos, w),
-        }
-    }
-    show_windmill_changes(lv);
-}
-
 /// The bearings whose structure changed (assembled, turning anew, stopped, taken apart), to
 /// their clients and saved: `MechanicalBearingBlockEntity.write` saves its angle.
-fn show_windmill_changes(lv: &mut ServerLevel<'_>) {
+pub(super) fn show_windmill_changes(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let changed = with_world(|w| {
         let mut v = std::mem::take(&mut w.dims[dim].windmill_changes);
@@ -965,10 +975,7 @@ pub(super) fn bearing_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let mode = bearing::RotationMode::from_index(super::option_at(dim, pos) as u8);
     match bearing::assemble_next_tick(running.is_some(), theoretical(dim, pos), mode, angle) {
         bearing::Assembly::Disassemble => {
-            let quarter = contraption::quarter(angle);
-            if let Some(w) = disassemble_bearing(lv, pos) {
-                put_back_turned(lv, pos, facing, quarter, w);
-            }
+            take_apart(lv, pos, facing);
         }
         bearing::Assembly::Assemble => assemble_bearing(lv, pos, facing, rpm, now),
         bearing::Assembly::Keep => {}
@@ -1046,6 +1053,7 @@ fn put_back_turned(
     facing: Dir,
     quarter: i32,
     mut w: create_engine::world::Windmill,
+    written: &HashSet<[i32; 3]>,
 ) {
     super::contraption_sound(lv, bearing, false);
     let axis = facing.axis();
@@ -1064,11 +1072,11 @@ fn put_back_turned(
         .collect();
     let planned: HashSet<[i32; 3]> = turned.iter().map(|(p, _)| *p).collect();
     actors::expect_back(lv, bearing, turn, |p| planned.contains(&p));
-    let written = put_back_blocks(lv, &turned);
+    let landed = put_back_over(lv, &turned, written);
     let placed = Pose::turned(bearing, axis, f64::from(quarter));
     colliders::lift_riders(lv, Owner::Anchor(bearing, 0), placed);
-    actors::release_storage(lv, bearing, turn, |p| written.contains(&p));
-    actors::release_extras(lv, &mut w.extras, turn, |p| written.contains(&p));
+    actors::release_storage(lv, bearing, turn, |p| landed.contains(&p));
+    actors::release_extras(lv, &mut w.extras, turn, |p| landed.contains(&p));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1241,7 +1249,13 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
     }
     let list = with_world(|w| std::mem::take(&mut w.dims[dim].gantries)).unwrap_or_default();
     let mut keep = Vec::new();
+    let mut landed = Vec::new();
     for mut g in list {
+        // An entity doesn't tick in a column that isn't loaded.
+        if !lv.is_loaded(g.carriage()) {
+            keep.push(g);
+            continue;
+        }
         // Its actors first; while one stalls, the gantry holds (`isStalled`).
         if !g.carried.actors.is_empty() {
             let o = g.shaft_facing.offset();
@@ -1292,6 +1306,13 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 keep.push(g);
             }
             Step::Stop => {
+                // Its start's column, gone since, still holds it as saved: read now, not once it
+                // has landed.
+                if !lv.is_loaded(g.start) {
+                    super::load_columns(lv, &[(g.start, 0)]);
+                    crate::glue::ensure_column_in(lv, [g.start[0] >> 4, g.start[2] >> 4]);
+                }
+                landed.push(g.start);
                 // `disassemble` at `BlockPos.containing(anchor + .5)`.
                 let at = g.carriage();
                 super::contraption_sound(lv, at, false);
@@ -1304,7 +1325,7 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                 let place = |o| add(at, o);
                 let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
                 actors::expect_back(lv, g.start, place, |p| planned.contains(&p));
-                let written = put_back_blocks(lv, &blocks);
+                let written = put_back_over(lv, &blocks, &HashSet::new());
                 let placed = Pose::translated(at.map(f64::from));
                 colliders::lift_riders(lv, Owner::Gantry(g.start), placed);
                 actors::release(lv, g.start, at, &mut g.carried, |p| written.contains(&p));
@@ -1315,7 +1336,10 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
     }
     with_world(|w| {
         let d = &mut w.dims[dim];
-        keep.extend(std::mem::take(&mut d.gantries));
+        // A column loaded meanwhile brings no second one of those above.
+        d.gantries
+            .retain(|g| !landed.contains(&g.start) && keep.iter().all(|k| k.start != g.start));
+        keep.append(&mut d.gantries);
         d.gantries = keep;
     });
 }
@@ -1499,30 +1523,32 @@ pub(super) fn broken(host: &mut dyn ServerHost, player: u128, pos: [i32; 3]) {
     }
 }
 
-/// `LinearActuatorBlockEntity.remove` of the pistons that went while they moved, whatever took
-/// them: the structure goes back and the piston's line breaks, always with drops
+/// `LinearActuatorBlockEntity.remove` of a piston that went while it moved: the structure goes
+/// back and the piston's line breaks, always with drops
 /// (`MechanicalPistonBlockEntity.disassemble`).
-pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
+pub(super) fn land_removed_piston(
+    lv: &mut ServerLevel<'_>,
+    pos: [i32; 3],
+    moving: create_engine::world::Moving,
+    written: &HashSet<[i32; 3]>,
+) {
     use create_engine::piston::PoleCell;
-    let removed = with_world(|w| std::mem::take(&mut w.dims[lv.dim].removed_pistons));
-    for r in removed.unwrap_or_default() {
-        let Some(facing) = r.moving.facing else {
-            continue;
-        };
-        let structure = piston_cells(r.pos, &r.moving, facing);
-        let landed = put_back_piston(lv, r.pos, r.moving, Some(&r.written));
-        let line = create_engine::piston::piston_breaks(r.pos, facing, |p| {
-            if landed.contains(&p) || !r.written.contains(&p) {
-                return super::poles::pole_cell(lv, p);
-            }
-            // Written over: what it was written over still counts.
-            let under = structure.iter().find(|(q, _)| *q == p);
-            under.map_or(PoleCell::Other, |(_, s)| super::poles::line_cell(*s))
-        });
-        for p in line {
-            if landed.contains(&p) || !r.written.contains(&p) {
-                lv.destroy_block(p, true);
-            }
+    let Some(facing) = moving.facing else {
+        return;
+    };
+    let structure = piston_cells(pos, &moving, facing);
+    let landed = put_back_piston(lv, pos, moving, Some(written));
+    let line = create_engine::piston::piston_breaks(pos, facing, |p| {
+        if landed.contains(&p) || !written.contains(&p) {
+            return super::poles::pole_cell(lv, p);
+        }
+        // Written over: what it was written over still counts.
+        let under = structure.iter().find(|(q, _)| *q == p);
+        under.map_or(PoleCell::Other, |(_, s)| super::poles::line_cell(*s))
+    });
+    for p in line {
+        if landed.contains(&p) || !written.contains(&p) {
+            lv.destroy_block(p, true);
         }
     }
 }
@@ -1929,13 +1955,7 @@ fn put_back_piston(
     let own = written.is_none();
     let grid = m.offset.round() as i32;
     let cells = piston_cells(pos, &m, facing);
-    // `Level.setBlock` loads the chunk it writes to.
-    let chunks: HashSet<[i32; 2]> = cells.iter().map(|(p, _)| [p[0] >> 4, p[2] >> 4]).collect();
-    for chunk in chunks {
-        if !lv.is_loaded([chunk[0] << 4, pos[1], chunk[1] << 4]) {
-            let _ = lv.level.load_chunk(&mut *lv.host, chunk);
-        }
-    }
+    super::load_columns(lv, &cells);
     let origin = piston_world(m.anchor, [0; 3], facing, grid);
     let place = |l| add(origin, l);
     let planned: HashSet<[i32; 3]> = cells.iter().map(|(p, _)| *p).collect();
@@ -1946,12 +1966,12 @@ fn put_back_piston(
     let mut rest = Vec::with_capacity(cells.len());
     let mut refilled = HashSet::new();
     let refill_flags = super::super::server::update_all() | BlockUpdateFlags::MOVE_BY_PISTON;
+    let cells = match written {
+        Some(written) => super::not_written_over(lv, &cells, written),
+        None => cells,
+    };
     for &(p, state) in &cells {
-        if written.is_some_and(|w| w.contains(&p)) && !super::passable(lv, p) {
-            if let Some(state) = super::unnum(state) {
-                lv.drop_block(p, state);
-            }
-        } else if super::poles::is_stock_pole_aligned(state, facing.axis())
+        if super::poles::is_stock_pole_aligned(state, facing.axis())
             && let Some(filled) = super::poles::refill_sleeve_state(lv, p, facing.axis())
             && lv.set_state(p, filled, refill_flags)
         {
@@ -2986,8 +3006,9 @@ mod nbt_tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::{chunk_load, chunk_save, tick_windmills};
+    use super::{chunk_load, chunk_save};
     use crate::glue::contraptions::num;
+    use crate::glue::contraptions::put_back_removed;
     use crate::glue::server::ServerLevel;
     use crate::glue::trains::test_server::{
         AIR, BEARING_UP, COG_Y, MOTOR_UP, SLIME, STONE, TestServer, isolated_assembly,
@@ -3496,7 +3517,7 @@ mod stop_tests {
                         };
                         w.apply_block_change(0, BEARING, bearing, air, false);
                     });
-                    tick_windmills(&mut s.level());
+                    put_back_removed(&mut s.level());
                     let (slime, stone, air) = (s.state(SLIME), s.state(STONE), s.state(AIR));
                     assert_eq!(
                         (

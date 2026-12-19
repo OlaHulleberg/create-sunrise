@@ -538,13 +538,16 @@ pub fn loaded_entity<'a>(
 /// Gives the subsystems column `chunk`'s saved data, once while it is loaded: when the column
 /// loads, or earlier when one of its block entities loads first.
 pub fn ensure_column(host: &mut dyn ServerHost, dimension: &str, chunk: [i32; 2]) {
-    let Some(mut lv) = ServerLevel::new(host, dimension) else {
-        return;
-    };
-    if !COLUMNS.with_borrow_mut(|c| c.insert((lv.dim, chunk))) {
-        return;
+    if let Some(mut lv) = ServerLevel::new(host, dimension) {
+        ensure_column_in(&mut lv, chunk);
     }
-    load_column(&mut lv, chunk);
+}
+
+/// [`ensure_column`] of a level at hand.
+pub fn ensure_column_in(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+    if COLUMNS.with_borrow_mut(|c| c.insert((lv.dim, chunk))) {
+        load_column(lv, chunk);
+    }
 }
 
 fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {

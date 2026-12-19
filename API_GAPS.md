@@ -310,6 +310,13 @@ API, and remove it once the API has it and the port uses it.
   they went at once and are put back by those writes. Create uses: `Level.destroyBlock` from `onRemove`
   ([`PulleyBlock.java:52`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/pulley/PulleyBlock.java#L52)).
   sunrise#5286.
+- **A write to another level as the world is saved**: `world_save_start` runs in one level, and a write to any other is
+  refused. A bearing, piston, pulley or elevator that goes while it moves has its structure put back at its level's next
+  turn, or in a save before it. In a level the server isn't in, the structure waits on after that save; if the game stops
+  before that level has another turn, its blocks and what they carry are lost. That takes a removal and a stop within a
+  tick, or a removal in a level that no longer ticks. Create uses: `BlockEntity.remove`, which puts it back inside the
+  removing write ([`MechanicalBearingBlockEntity.java:70`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/bearing/MechanicalBearingBlockEntity.java#L70)).
+  Not asked upstream yet.
 - **A rail block's velocity edit inside the minecart rail step, with the cart's speed cap**: a controller rail sets the
   cart's speed outside the rail step: `minecart_pass` is delivered after the cart's batch has ticked, and
   `minecart_max_speed` is `getMaxSpeed`, not the rail's cap. Create uses: overrides `onMinecartPass`, reading

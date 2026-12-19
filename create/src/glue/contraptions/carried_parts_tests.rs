@@ -5,7 +5,7 @@
 //! As Create's `Contraption.capture` and `addBlocksToWorld` with `KineticBlockEntity.wasMoved`:
 //! a block entity's own data rides and comes back, its speed, source and network don't.
 
-use super::bearings::{chunk_load, chunk_save, tick_windmills};
+use super::bearings::{chunk_load, chunk_save};
 use super::{actors, num};
 use crate::api::kinetics::{Axis, KineticPart, PartQuery};
 use crate::glue::kinetics;
@@ -248,7 +248,6 @@ fn landed(s: &mut TestServer) {
     );
     with_world(|w| w.flush_kinetic_callbacks(0));
     tick_bearings(s);
-    tick_windmills(&mut s.level());
     assert!(
         with_world(|w| w.dims[0].windmills.contains_key(&BEARING)) == Some(false),
         "the structure came apart"

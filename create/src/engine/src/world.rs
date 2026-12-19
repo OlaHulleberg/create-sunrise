@@ -338,7 +338,6 @@ pub struct Dimension {
     windmill_saved: HashMap<[i32; 3], Windmill>,
     pub windmill_assemble: Vec<[i32; 3]>,
     pub windmill_changes: Vec<[i32; 3]>,
-    pub windmill_orphans: Vec<([i32; 3], Option<crate::kinetics::Dir>, Windmill)>,
     /// Encased fans, and the ones turning: only those tick.
     pub fans: HashMap<[i32; 3], Fan>,
     pub running_fans: HashSet<[i32; 3]>,
@@ -488,9 +487,9 @@ pub struct Dimension {
     /// Anchors whose structure was turned round or stopped (`Contraption.stop` in
     /// `onSpeedChanged`): the host stops its actors before they tick again.
     pub turned_structures: Vec<[i32; 3]>,
-    /// Moving pistons whose block went (`remove` → `disassemble`): their structures go back and
-    /// their lines break.
-    pub removed_pistons: Vec<RemovedPiston>,
+    /// Bearings, pistons, pulleys and elevators whose block went while they moved, in that order:
+    /// their structures go back (`remove` → `disassemble`).
+    pub removed_anchors: Vec<RemovedAnchor>,
     /// Super glue areas (`SuperGlueEntity`), saved with the column holding each.
     pub glue: Vec<crate::glue::Glue>,
     /// Stickers whose neighbour changed: their power is read again after the level's tick.
@@ -812,17 +811,44 @@ impl Dimension {
             _ => None,
         }
     }
+
+    fn anchor_removed(&mut self, pos: [i32; 3], structure: Structure) {
+        self.removed_anchors.push(RemovedAnchor {
+            pos,
+            structure,
+            written: HashSet::new(),
+        });
+    }
+
+    /// The most structures that can go back before any starts again: those whose anchors went,
+    /// and those whose anchors a landing could still break. None while no anchor went.
+    pub fn landings(&self) -> Option<usize> {
+        let l = &self.lifts;
+        let moving = self.pistons.len() + self.windmills.len();
+        let lifts = l.clocks.len() + l.pulleys.len() + l.elevators.len();
+        let removed = self.removed_anchors.len();
+        (removed > 0).then_some(removed + moving + lifts)
+    }
 }
 
 pub use crate::trains::TrainOnTrack;
 
-/// A piston removed while it moved, its structure not back yet.
+/// An anchor removed while it moved, its structure not back yet.
 #[derive(Clone, Debug)]
-pub struct RemovedPiston {
+pub struct RemovedAnchor {
     pub pos: [i32; 3],
-    pub moving: Moving,
-    /// Cells written since it went ([`CreateWorld::removed_piston_written`]).
+    pub structure: Structure,
+    /// Cells written since it went ([`CreateWorld::removed_anchor_written`]).
     pub written: HashSet<[i32; 3]>,
+}
+
+/// What a removed anchor moved.
+#[derive(Clone, Debug)]
+pub enum Structure {
+    Piston(Moving),
+    /// A mechanical or windmill bearing's, and the way the bearing faced.
+    Bearing(Option<crate::kinetics::Dir>, Windmill),
+    Lift(crate::lifts::Held),
 }
 
 /// A piston's moving structure (`ControlledContraptionEntity` of a `PistonContraption`): its
@@ -2263,10 +2289,10 @@ impl CreateWorld {
         }
     }
 
-    /// A block was written at `pos`. Java puts a removed piston's structure back inside the write
+    /// A block was written at `pos`. Java puts a removed anchor's structure back inside the write
     /// that removes it, so what is written before the host does is written over it.
-    pub fn removed_piston_written(&mut self, dim: usize, pos: [i32; 3]) {
-        for removed in &mut self.dims[dim].removed_pistons {
+    pub fn removed_anchor_written(&mut self, dim: usize, pos: [i32; 3]) {
+        for removed in &mut self.dims[dim].removed_anchors {
             removed.written.insert(pos);
         }
     }
@@ -2421,9 +2447,13 @@ impl CreateWorld {
             let info = *info;
             self.plumbing_removed(dim, pos, Some((gone, info)));
         }
-        self.dims[dim]
+        let d = &mut self.dims[dim];
+        if let Some(held) = d
             .lifts
-            .changed(pos, self.table.get(old), self.table.get(new));
+            .changed(pos, self.table.get(old), self.table.get(new))
+        {
+            d.anchor_removed(pos, Structure::Lift(held));
+        }
         if let Some((gone, _)) = self.table.get(old)
             && Some(gone) != new_block
         {
@@ -3028,14 +3058,10 @@ impl CreateWorld {
         }
         d.nozzles.remove(&pos);
         if let Some(m) = d.pistons.remove(&pos) {
-            d.removed_pistons.push(RemovedPiston {
-                pos,
-                moving: m,
-                written: HashSet::new(),
-            });
+            d.anchor_removed(pos, Structure::Piston(m));
         }
         if let Some(w) = d.windmills.remove(&pos) {
-            d.windmill_orphans.push((pos, facing, w));
+            d.anchor_removed(pos, Structure::Bearing(facing, w));
             d.windmill_changes.push(pos);
             d.unsaved.push(column);
         }
@@ -10701,7 +10727,7 @@ mod tests {
     }
 
     #[test]
-    fn broken_bearing_orphan_keeps_old_facing_without_front_block() {
+    fn a_removed_bearing_keeps_its_facing_without_a_front_block() {
         let bearing = 10;
         let names = [("create:mechanical_bearing", vec![("facing", "east")])];
         let mut w = CreateWorld::new(StateTable::new(
@@ -10726,10 +10752,14 @@ mod tests {
             },
         );
         w.apply_block_change(0, pos, bearing, 0, false);
-        assert_eq!(w.dims[0].windmill_orphans.len(), 1);
-        let orphan = &w.dims[0].windmill_orphans[0];
-        assert_eq!(orphan.0, pos);
-        assert_eq!(orphan.1, Some(crate::kinetics::Dir::East));
+        let [removed] = &w.dims[0].removed_anchors[..] else {
+            panic!("{:?}", w.dims[0].removed_anchors);
+        };
+        assert_eq!(removed.pos, pos);
+        assert!(matches!(
+            removed.structure,
+            super::Structure::Bearing(Some(crate::kinetics::Dir::East), _)
+        ));
     }
 
     #[test]
