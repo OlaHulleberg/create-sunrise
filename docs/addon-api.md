@@ -11,7 +11,8 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
-requirements](addon-schematics.md) and [wrench items](addon-wrench.md).
+requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md) and
+[wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -674,6 +675,7 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `stations()` | `Option<Vec<Station>>` | Each track graph's `EdgePointType.STATION` points (`GlobalStation`) — sorted by `(dimension, pos)` |
 | `trains()` | `Option<Vec<Train>>` | `GlobalRailwayManager.trains` (`Train`, `getCurrentStation`, `navigation.destination`) — sorted by `id` |
 | `schedule::entries(train_id)` | `Option<Vec<EntryView>>` | `Schedule.entries` (`ScheduleEntry`, `ScheduleInstruction`, `ScheduleWaitCondition`) — owned copies of definition data only |
+| `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -696,15 +698,34 @@ without touching `trains()`'s lightweight summary cost. All exported types are `
 Unknown, addon, versioned or malformed schedule instructions, conditions, columns and entries are kept losslessly
 across items, station auto-schedules, the railway save and the schedule screen: each part keeps its original compound
 verbatim (including any `Version` or extra siblings, or malformed `Id`/`Data`/column tags), and no `Version` is written
-for parts built in code. Their `PartView.available` is `false`. A train pauses before executing or evaluating any
-entry whose instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it
-keeps condition progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
+for parts built in code. Their `PartView.available` is `false`, except a condition whose id an addon registered
+(below); Create's own parts are always available. A train pauses before executing or evaluating any entry whose
+instruction, or whose condition when the instruction takes conditions, holds an unavailable part; it keeps condition
+progress and never resumes by itself; `dwell` and `waited` are `None` for such entries. The screen
 shows condition columns on marker entries only when one of their conditions is unknown, and unknown parts can only be
 removed deliberately, never silently dropped, mutated or forged. Create Java instead coerces an unknown instruction to a blank
-destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Slice 1 does not
-yet register executable addon parts or waits, so every addon part is unavailable; dynamic editor controls, metadata
-entries, navigation/waypoint routing and timed effects are also left for later slices. Key durable addon state such as
-departure history by `Train::key`, not the live `Train::id` handle.
+destination and drops or nulls unknown conditions, so this port deliberately preserves more than Java. Key durable
+addon state such as departure history by `Train::key`, not the live `Train::id` handle.
+
+From the release after `6.0.11-0.2.4`, `schedule::register_condition(id, callback)` makes an addon wait condition
+run. Call it from `Hooks::register`; ids in `create:` or `minecraft:` and malformed ids are refused, and
+re-registering an id replaces its callback. The callback is a plain function pointer, asked on the server only during
+the railway's condition evaluation (`ScheduleRuntime.tickConditions`), once a tick for each column it heads while its
+train waits at a station, and never while the train is paused, travelling, cooling down or on an entry holding an
+unregistered part. It gets a `ConditionContext` (the live `train_id`, the durable `key` as `Train::key`, the `entry`
+index, the `Station` it stands at, the overworld's `day_time`, the `elapsed_ticks` it has waited before this evaluation
+and `station_entity_ticking`) and the condition's saved `Data` compound. `station_entity_ticking` is read as Create's
+`Unloaded` condition reads the station, without loading its chunk: `Some(false)` when the chunk is unloaded or doesn't
+tick entities, and `None` only when the train stands at no station. `Wait::Pending` holds the train and adds one
+saturating tick to its column's timer; `Wait::Complete` moves its column on and resets the timer. A train held by
+`Pending` still gives its schedule back to an empty-handed click on its conductor, as with Create's own conditions. The
+callback must be pure: it is asked while the railway is held, so reads of `create::api::trains` from it answer `None`,
+and it must not change the world. It must not panic either: a panic switches off Create's level tick for the rest of
+the session, and every train stops. A registered condition reads `available: true` and keeps its entry's `dwell`,
+`waited` and predictions; an unregistered one still pauses its train with its data and progress kept. Editor
+controls, labels and status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
+routing and timed effects are left for later slices. See [Addon schedule wait conditions](addon-schedule-conditions.md)
+for an example and the full semantics.
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {

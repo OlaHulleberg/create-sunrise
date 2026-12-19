@@ -200,7 +200,7 @@ pub fn trains() -> Option<Vec<Train>> {
     Some(out)
 }
 
-fn station(place: Place, name: &str) -> Option<Station> {
+pub(crate) fn station(place: Place, name: &str) -> Option<Station> {
     Some(Station {
         dimension: level_id(place.dim)?,
         pos: place.pos,
@@ -215,14 +215,17 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let stop = e.instruction.supports_conditions() && e.runnable();
+            let stop = e.instruction.supports_conditions()
+                && e.runnable_with(schedule::condition_registered);
             Entry {
                 instruction: instruction(&e.instruction),
                 transit: stop
                     .then(|| rt.predictions.get(i).copied())
                     .flatten()
                     .and_then(known),
-                dwell: stop.then(|| s::stay_duration(sc, i)).and_then(known),
+                dwell: stop
+                    .then(|| s::stay_duration_with(sc, i, schedule::condition_registered))
+                    .and_then(known),
             }
         })
         .collect();
@@ -230,7 +233,7 @@ fn schedule(sc: &s::Schedule, rt: &s::Runtime) -> Schedule {
     let waited = entries
         .get(rt.current)
         .and_then(|e| e.dwell)
-        .zip(s::stayed(sc, rt))
+        .zip(s::stayed_with(sc, rt, schedule::condition_registered))
         .map(|(dwell, waited)| waited.clamp(0, dwell));
     Schedule {
         entries,
@@ -262,6 +265,124 @@ fn instruction(i: &s::Instruction) -> Instruction {
 /// `ScheduleInstruction`, `ScheduleWaitCondition`).
 pub mod schedule {
     use super::*;
+    use std::sync::RwLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Why [`register_condition`] refused a condition id.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// Not a `namespace:path` resource location.
+        InvalidId { id: String },
+        /// In `create:` or `minecraft:`, which addons can't register conditions in.
+        ReservedNamespace { id: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced condition id"),
+                Self::ReservedNamespace { id } => write!(
+                    f,
+                    "`{id}` is in a namespace another mod can't register schedule conditions in"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
+
+    /// What a registered wait condition answers for one tick
+    /// (`ScheduleWaitCondition.tickCompletion`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum Wait {
+        /// Not met yet (`false`): the train stays, and the condition's elapsed ticks grow by one,
+        /// saturating.
+        Pending,
+        /// Met (`true`): its column moves on to the next condition, whose timer starts at zero.
+        Complete,
+    }
+
+    /// What a registered [`ConditionFn`] is told of the train waiting on it (the `Level` and
+    /// `Train` given to `ScheduleWaitCondition.tickCompletion`). A copy: nothing in it reaches
+    /// back into the railway.
+    #[non_exhaustive]
+    pub struct ConditionContext<'a> {
+        /// The train's live id, as [`Train::id`] (reassigned on reload).
+        pub train_id: u32,
+        /// The train's durable key, as [`Train::key`]: key saved addon state by it.
+        pub key: TrainKey,
+        /// Index of the schedule entry being waited at (`ScheduleRuntime.currentEntry`).
+        pub entry: usize,
+        /// The station the train stands at (`Train.getCurrentStation`), if any.
+        pub station: Option<&'a Station>,
+        /// The overworld's day time (`Level.getDayTime`, the level the railway ticks with).
+        pub day_time: i64,
+        /// Ticks this condition has answered [`Wait::Pending`] since its column reached it,
+        /// before this evaluation; kept across a pause and a reload.
+        pub elapsed_ticks: u32,
+        /// Whether the station's position ticks entities in its own level
+        /// (`isPositionEntityTicking`), read as Create's `StationUnloadedCondition` reads it,
+        /// without loading the chunk. `Some(false)` when the chunk is unloaded or doesn't tick
+        /// entities; `None` only when the train stands at no station.
+        pub station_entity_ticking: Option<bool>,
+    }
+
+    /// Evaluates a registered wait condition with the condition's saved `Data` compound.
+    pub type ConditionFn = fn(&ConditionContext<'_>, &Compound) -> Wait;
+
+    static CONDITIONS: RwLock<Vec<(String, ConditionFn)>> = RwLock::new(Vec::new());
+    static ANY_CONDITION: AtomicBool = AtomicBool::new(false);
+
+    /// Registers a wait condition callback under `id` (`Schedule.CONDITION_TYPES`), so saved
+    /// conditions with that `Id` run instead of pausing their train.
+    ///
+    /// The callback is asked on the server only, once a tick for each train waiting on it at the
+    /// head of a column, while the railway evaluates conditions (`ScheduleRuntime.tickConditions`):
+    /// never while the train is paused, travelling, cooling down or on an entry holding an
+    /// unregistered part. It must be pure: it is asked while the railway is held, so reads of
+    /// this module answer `None`, and it may not change the world. It must not panic: a panic
+    /// switches Create's level tick off for the rest of the session, and every train stops.
+    ///
+    /// Re-registering `id` replaces the previous callback. Ids in `create:` or `minecraft:` and
+    /// malformed ids are refused.
+    pub fn register_condition(id: &str, callback: ConditionFn) -> Result<(), RegisterError> {
+        if !crate::api::is_id(id) {
+            return Err(RegisterError::InvalidId { id: id.to_owned() });
+        }
+        if id.starts_with("create:") || id.starts_with("minecraft:") {
+            return Err(RegisterError::ReservedNamespace { id: id.to_owned() });
+        }
+        let mut list = CONDITIONS.write().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(existing, _)| existing != id);
+        list.push((id.to_owned(), callback));
+        ANY_CONDITION.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn condition_registered(id: &str) -> bool {
+        if !ANY_CONDITION.load(Ordering::Relaxed) {
+            return false;
+        }
+        CONDITIONS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|(existing, _)| existing == id)
+    }
+
+    pub(crate) fn condition_fn(id: &str) -> Option<ConditionFn> {
+        if !ANY_CONDITION.load(Ordering::Relaxed) {
+            return None;
+        }
+        CONDITIONS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(existing, _)| existing == id)
+            .map(|(_, f)| *f)
+    }
 
     /// Owned definition view of one schedule instruction or wait condition.
     ///
@@ -316,8 +437,9 @@ pub mod schedule {
                         .map(|col| {
                             col.iter()
                                 .map(|c| {
-                                    let (id, data, available) =
+                                    let (id, data, builtin) =
                                         crate::glue::trains::saved::condition_view(c);
+                                    let available = builtin || condition_registered(&id);
                                     PartView {
                                         id,
                                         data,
@@ -782,6 +904,115 @@ mod tests {
             // Absent train or train without a schedule -> None.
             assert_eq!(schedule::entries(99), None);
             assert_eq!(schedule::entries(12345), None);
+        });
+    }
+
+    fn context() -> schedule::ConditionContext<'static> {
+        schedule::ConditionContext {
+            train_id: 1,
+            key: TrainKey(7),
+            entry: 0,
+            station: None,
+            day_time: 0,
+            elapsed_ticks: 0,
+            station_entity_ticking: None,
+        }
+    }
+
+    #[test]
+    fn register_condition_refuses_malformed_and_reserved_ids_and_replaces_a_callback() {
+        use schedule::{RegisterError, Wait, register_condition};
+        fn pending(_: &schedule::ConditionContext<'_>, _: &Compound) -> Wait {
+            Wait::Pending
+        }
+        fn complete(_: &schedule::ConditionContext<'_>, _: &Compound) -> Wait {
+            Wait::Complete
+        }
+        for id in [
+            "",
+            "ready",
+            "api_test:",
+            ":ready",
+            "Api_Test:ready",
+            "api test:ready",
+        ] {
+            assert_eq!(
+                register_condition(id, pending),
+                Err(RegisterError::InvalidId { id: id.into() }),
+                "{id:?}"
+            );
+            assert!(!schedule::condition_registered(id));
+        }
+        for id in ["create:ready", "minecraft:ready"] {
+            assert_eq!(
+                register_condition(id, pending),
+                Err(RegisterError::ReservedNamespace { id: id.into() })
+            );
+            assert!(schedule::condition_fn(id).is_none(), "{id}");
+        }
+        let id = "api_test_register:ready";
+        assert!(!schedule::condition_registered(id));
+        assert_eq!(register_condition(id, pending), Ok(()));
+        assert!(schedule::condition_registered(id));
+        let ask = || schedule::condition_fn(id).map(|f| f(&context(), &Compound::new()));
+        assert_eq!(ask(), Some(Wait::Pending));
+        // Registering the id again replaces its callback.
+        assert_eq!(register_condition(id, complete), Ok(()));
+        assert_eq!(ask(), Some(Wait::Complete));
+        assert!(schedule::condition_fn("api_test_register:other").is_none());
+    }
+
+    #[test]
+    fn a_registered_addon_condition_is_available_and_keeps_its_train_s_estimates() {
+        use crate::glue::trains::saved::compound_to_bytes;
+        use crate::platform::Tag;
+        use schedule::{Wait, register_condition};
+        fn complete(_: &schedule::ConditionContext<'_>, _: &Compound) -> Wait {
+            Wait::Complete
+        }
+        let registered = "api_test_available:registered";
+        let unregistered = "api_test_available:unregistered";
+        register_condition(registered, complete).unwrap();
+        let mut data = Compound::new();
+        data.insert("Count".into(), Tag::Int(3));
+        let addon = |id| Condition::Addon(s::Part::new(id, compound_to_bytes(&data)));
+        let delay = |value| Condition::Delay {
+            value,
+            unit: TimeUnit::Ticks,
+        };
+        with_test_world(world(), || {
+            crate::glue::trains::mark_railway_loaded();
+            with_world(|w| {
+                let mut t = train(5, Some(ALPHA), None);
+                t.schedule = Some(s::Schedule {
+                    entries: vec![
+                        s::Entry::station("Alpha", vec![vec![delay(20)], vec![addon(registered)]]),
+                        s::Entry::station("Beta", vec![vec![delay(30)], vec![addon(unregistered)]]),
+                    ],
+                    cyclic: true,
+                    saved_progress: 0,
+                });
+                t.runtime.state = s::State::PostTransit;
+                t.runtime.progress = vec![(0, 6), (0, 6)];
+                w.railway.trains.push(t);
+            });
+            let views = schedule::entries(5).unwrap();
+            let col = |e: usize, g: usize| &views[e].conditions[g][0];
+            assert!(col(0, 0).available, "built in");
+            assert_eq!(col(0, 1).id, registered);
+            assert!(col(0, 1).available, "registered");
+            assert_eq!(col(0, 1).data.get(&"Count".into()), Some(&Tag::Int(3)));
+            assert_eq!(col(1, 1).id, unregistered);
+            assert!(!col(1, 1).available, "not registered");
+            assert_eq!(col(1, 1).data.get(&"Count".into()), Some(&Tag::Int(3)));
+
+            // The entry with a registered condition still has its delay stay and wait; the one
+            // with an unregistered condition has none.
+            let list = trains().unwrap();
+            let sc = list[0].schedule.as_ref().unwrap();
+            assert_eq!(sc.entries[0].dwell, Some(20));
+            assert_eq!(sc.waited, Some(6));
+            assert_eq!(sc.entries[1].dwell, None);
         });
     }
 }

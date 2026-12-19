@@ -104,6 +104,31 @@ still loses its held item, as on main (#1222).
 
 Not played: Create itself, read only.
 
+## Addon API: schedule wait conditions (branch `feat/api-schedule-conditions`), in game on Dev `814d486`
+
+`create::api::trains::schedule::register_condition(id, callback)` runs a saved addon wait condition (`tickCompletion`)
+with `ConditionContext` (`train_id`, `key`, `entry`, `station`, `day_time`, `elapsed_ticks`, `station_entity_ticking`) and
+its `Data`, answering `Wait::Pending` or `Wait::Complete`. It is asked only on the server while waiting; an unregistered
+condition still pauses with progress kept. `station_entity_ticking` matches `Unloaded` in any dimension without loading a
+chunk and is `None` only away from a station. Documented in `docs/addon-schedule-conditions.md` and `docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `e3ee70e0` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test --locked`
+(1317 tests + 4 doctests, 5 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (1951 + 1); fuzz fmt, clippy,
+tests (173 + 1); data fmt, clippy, tests (76) and `registry --check`. New tests cover refused/replaced ids, `available`,
+Pending/Complete (including two columns in one tick), missing measure, saturation, registered vs unregistered station
+entries, context/`Data`, the held railway, and `station_entity_ticking` matching `Unloaded` in every case. Breaking the
+`start_current_with` known check, `with_world` hold or old ticking read each fails a test.
+
+In game, single player copied world `ScheduleCondSP`, image `native-814d486-8897f6d63a19` with temporary `scheduleprobe`
+mod (not committed): registration/refusals/replacement; a train at Alpha asked 13 then 7 times (`elapsed` 0..12, 0..6) met
+both conditions and a 5-tick delay, then paused at an unregistered entry (`available=false`); a train at Gamma waiting on a
+registered condition was asked as `elapsed` climbed, and after quit/reopen its first ask was `elapsed=598` (saved timer)
+with the same key, `Data`, station view and `ticking=Some(true)` (live ids `8 -> 10`, `9 -> 11`). Every ask saw
+`recursive_trains_none=true`, `recursive_entries_none=true`. Logs `/work/.tmp/opencode/schedule-conditions-probe-{first,reload}.log`; no errors.
+
+Not tested in game: another-dimension station or `ticking=false`, conductor resume/re-registration, dedicated server
+(covered by unit tests). `./run.sh fuzz check` against a running server was not run.
+
 ## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
 
 - **Fluids (#1201).** A plain stack's fluid was looked up once, as the filter was made, among the fluids Create had met and the recipes there were

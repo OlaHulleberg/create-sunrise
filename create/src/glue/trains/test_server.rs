@@ -377,6 +377,8 @@ pub(in crate::glue) struct TestServer {
     pub(super) unreadable: bool,
     /// The level's game time.
     pub(in crate::glue) game_time: i64,
+    /// The level's day time (`getDayTime`).
+    pub(in crate::glue) day_time: i64,
     pub(in crate::glue) spawned: Vec<String>,
     pub(super) rider: Option<EntityRef>,
     pub(in crate::glue) mounted: Option<(EntityRef, EntityRef)>,
@@ -554,6 +556,7 @@ impl TestServer {
             frozen: false,
             unreadable: false,
             game_time: 0,
+            day_time: 0,
             spawned: Vec::new(),
             rider: None,
             mounted: None,
@@ -3299,7 +3302,7 @@ impl LevelTimeBackend for TestServer {
     }
 
     fn level_day_time(&self, _: LevelRef) -> Option<i64> {
-        Some(0)
+        Some(self.day_time)
     }
 }
 
