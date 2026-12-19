@@ -2433,7 +2433,7 @@ fn encode_payload(
                 .enumerate()
                 .filter_map(|(i, s)| {
                     let s = s.as_ref()?;
-                    let mut c = stack_nbt(s, &item_name(s.item())?);
+                    let mut c = crate::glue::items::stack_nbt(s, &item_name(s.item())?);
                     c.insert("Slot".into(), Tag::Int(i as i32));
                     Some(Tag::Compound(c))
                 })
@@ -2481,25 +2481,6 @@ fn encode_payload(
             "Length".into(),
             Tag::Double(f64::from(link.length).to_bits()),
         );
-    }
-    c
-}
-
-/// `ItemStack.CODEC`'s form of `stack` (`ItemStack::to_nbt`), with its item named `id`.
-fn stack_nbt(stack: &ItemStack, id: &str) -> Compound {
-    let count = |n: u32| i32::try_from(n).map_or(Tag::Long(i64::from(n)), Tag::Int);
-    let mut c = Compound::new();
-    c.insert("id".into(), Tag::String(id.into()));
-    c.insert("count".into(), count(stack.count()));
-    let mut patch = stack
-        .components()
-        .map(|patch| patch.as_nbt().clone())
-        .unwrap_or_default();
-    if let Some(damage) = stack.damage_component() {
-        patch.insert("minecraft:damage".into(), count(damage));
-    }
-    if !patch.is_empty() {
-        c.insert("components".into(), Tag::Compound(patch));
     }
     c
 }
@@ -2607,7 +2588,7 @@ fn contraption_of(
             .collect(),
         _ => Vec::new(),
     };
-    let mut extras = crate::glue::contraptions::actors::extras_from_nbt(c);
+    let mut extras = crate::glue::contraptions::actors::extras_from_nbt(host, c);
     extras.glue.clear();
     let carried = crate::glue::contraptions::actors::with_extras(
         crate::glue::contraptions::actors::structure_actors(host, &m.blocks, super::car_state),
@@ -4231,7 +4212,7 @@ mod tests {
 
     /// The configured settings the roller tests give their rollers.
     fn configured(filter: &str, mode: RollingMode) -> RollerSettings {
-        (Some(filter.to_owned()), mode)
+        (Some(filter.into()), mode)
     }
 
     #[test]
@@ -4743,12 +4724,15 @@ mod tests {
         ]);
         let stack = ItemStack::from_nbt(&host, &written).unwrap();
         assert_eq!(stack.damage_component(), Some(17));
-        let saved = stack_nbt(&stack, "minecraft:diamond_sword");
+        let saved = crate::glue::items::stack_nbt(&stack, "minecraft:diamond_sword");
         assert_eq!(Some(&saved), stack.to_nbt(&host).as_ref());
         assert_eq!(ItemStack::from_nbt(&host, &saved), Some(stack.clone()));
         let plain = ItemStack::new(stack.item(), 5).unwrap();
         assert_eq!(
-            Some(stack_nbt(&plain, "minecraft:diamond_sword")),
+            Some(crate::glue::items::stack_nbt(
+                &plain,
+                "minecraft:diamond_sword"
+            )),
             plain.to_nbt(&host)
         );
     }
@@ -5377,7 +5361,7 @@ mod tests {
                 vec![None, Some(ItemStack::new(diamond, 3).unwrap())].into(),
             )];
             on.glue = vec![Glue::span([0, 1, 0], [1, 2, 3])];
-            on.carried.disabled = vec![Some("create:mechanical_drill".into())];
+            on.carried.disabled = vec![Some("minecraft:diamond".into())];
             assert!(save_rider(&mut s, rider, Arc::new(on)));
             then(&mut s, nc, rider);
         });

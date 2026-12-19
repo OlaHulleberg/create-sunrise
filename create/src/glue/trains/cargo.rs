@@ -220,7 +220,7 @@ pub fn from_nbt(lv: &ServerLevel<'_>, train: u32, tag: Option<&Tag>) {
         let car = key(train, usize::try_from(*c).unwrap_or(0));
         actors::storage_from_nbt(lv, car, k.get(&"Storage".into()));
         if let Some(Tag::Compound(e)) = k.get(&"Extras".into()) {
-            keep_extras(car, actors::extras_from_nbt(e));
+            keep_extras(car, actors::extras_from_nbt(&*lv.host, e));
         }
     }
 }
@@ -403,7 +403,7 @@ mod tests {
 
     fn controls(filter: &str, disabled: bool) -> Controls {
         Controls {
-            filter: Some(filter.to_owned()),
+            filter: Some(filter.into()),
             disabled,
             powered: false,
         }
@@ -429,7 +429,7 @@ mod tests {
         keep_extras(k, carried());
         assert_eq!(
             EXTRAS.with_borrow(|m| m[&k].disabled.clone()),
-            vec![Some("b".to_owned())]
+            vec![Some("b".into())]
         );
         let mut blocks = vec![([0, 0, 0], 1), ([1, 0, 0], 2), ([2, 0, 0], 3)];
 
@@ -483,7 +483,7 @@ mod tests {
             ..Carried::default()
         };
         create_engine::actors::start_moving(&mut carried, &[control]);
-        assert_eq!(carried.disabled, vec![Some("a".to_owned())]);
+        assert_eq!(carried.disabled, vec![Some("a".into())]);
         keep_extras(k, carried);
         let mut blocks = vec![([0, 0, 0], 1), ([1, 0, 0], 2)];
 
@@ -553,7 +553,7 @@ mod tests {
                     EXTRAS.with_borrow(|m| {
                         let c = &m[&key(train, car)];
                         assert_eq!(c.controls, vec![([0, 0, 0], cleared.clone())]);
-                        assert_eq!(c.disabled, vec![Some("create:mechanical_saw".to_owned())]);
+                        assert_eq!(c.disabled, vec![Some("create:mechanical_saw".into())]);
                     });
                     with_world(|w| {
                         assert_eq!(w.dims[0].controls.get(&refused_at), Some(&refused));

@@ -128,7 +128,7 @@ impl crate::platform::BlockPart for DecorBlock {
 }
 
 /// `DecorBlock`'s `useWithoutItem` on the server.
-pub(super) fn use_empty(
+pub(in crate::glue) fn use_empty(
     host: &mut dyn crate::platform::ServerHost,
     state: crate::platform::BlockState,
     click: &crate::platform::BlockClick<'_>,
@@ -405,8 +405,8 @@ fn keeps_filter(held: Option<&str>) -> bool {
     held.is_some_and(|id| id == "create:mechanical_arm" || crate::glue::items::is_wrench_id(id))
 }
 
-/// `FilteringBehaviour` on the creative crate's top: an item sets its supply, an empty hand
-/// clears it.
+/// `FilteringBehaviour.onShortInteract` on the creative crate's top: an item sets its supply, an
+/// empty hand clears it; a filter item leaves the hand and the one held before comes back.
 fn use_crate(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -429,12 +429,11 @@ fn use_crate(
         return None;
     }
     let pos = click.pos;
-    with(lv.dim, |d| match held {
-        Some(item) => d.supplies.insert(pos, item),
-        None => d.supplies.remove(&pos),
-    });
-    persist::mark_pos_unsaved(lv.dim, pos);
-    lv.block_sound("minecraft:entity.item_frame.add_item", pos, 0.25, 0.1);
+    let Some(filter) = crate::glue::items::filters::take_filter(lv.host, player, click.hand) else {
+        return Some(InteractionResult::Fail);
+    };
+    let old = super::set_crate_supply(lv.dim, pos, filter);
+    crate::glue::items::filters::return_filter(lv, player, pos, old);
     Some(InteractionResult::Success)
 }
 

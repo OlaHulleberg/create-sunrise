@@ -354,7 +354,7 @@ mod tests {
             || {
                 let (train, car, origin) = (7, 1, [10, 64, 20]);
                 let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
-                let roller = Some(Kind::Roller.item().to_owned());
+                let roller = Some(Kind::Roller.item().into());
                 s.place([11, 64, 20], CONTROLS);
                 world.dims[0].controls.insert(
                     [11, 64, 20],

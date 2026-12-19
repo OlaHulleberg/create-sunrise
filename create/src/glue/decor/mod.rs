@@ -106,7 +106,8 @@ enum Timer {
 struct Dim {
     brackets: HashMap<[i32; 3], Bracket>,
     placards: HashMap<[i32; 3], ItemStack>,
-    supplies: HashMap<[i32; 3], String>,
+    /// `CreativeCrateBlockEntity.filtering`: what the crate gives.
+    supplies: HashMap<[i32; 3], create_engine::filter::Filter>,
     /// `ItemHatchBlockEntity.filtering`: a filter item's list and attributes, or a plain item.
     hatch_filters: HashMap<[i32; 3], create_engine::filter::Filter>,
     clipboards: HashMap<[i32; 3], ItemStack>,
@@ -368,6 +369,10 @@ impl Subsystem for Decor {
 
     fn carry_out(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], b: Block, out: &mut Compound) {
         carried::carry_out(lv, pos, b, out);
+    }
+
+    fn carry_drops(&self, lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
+        carried::carry_drops(lv, data)
     }
 
     fn forget_carried(&self, positions: &[[i32; 3]]) {
@@ -676,17 +681,22 @@ pub(crate) fn set_hatch_filter(
     super::persist::mark_pos_unsaved(dim, pos);
 }
 
-/// `FilteringBehaviour.setFilter` on the creative crate at `pos`: its supply.
-pub(crate) fn set_crate_supply(dim: usize, pos: [i32; 3], item: Option<String>) {
-    with(dim, |d| match item {
-        Some(item) => d.supplies.insert(pos, item),
+/// `FilteringBehaviour.setFilter` on the creative crate at `pos`: its supply. Returns the old one.
+pub(crate) fn set_crate_supply(
+    dim: usize,
+    pos: [i32; 3],
+    filter: Option<create_engine::filter::Filter>,
+) -> Option<create_engine::filter::Filter> {
+    let old = with(dim, |d| match filter {
+        Some(f) => d.supplies.insert(pos, f),
         None => d.supplies.remove(&pos),
     });
     super::persist::mark_pos_unsaved(dim, pos);
+    old
 }
 
 /// The creative crate's supply at `pos` (by level).
-pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<String> {
+pub(crate) fn crate_supply_of(dim: usize, pos: [i32; 3]) -> Option<create_engine::filter::Filter> {
     read(dim, |d| d.supplies.get(&pos).cloned())
 }
 
@@ -744,8 +754,9 @@ pub(crate) fn set_placed_clipboard(
     true
 }
 
-/// `BottomlessItemHandler` of a creative crate at `pos`: Some(supply) when one is there.
-pub fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Option<String>> {
+/// `BottomlessItemHandler` of a creative crate at `pos`: the stack it gives, its components too.
+fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
     let (b, _) = block_of(lv.block(pos))?;
-    (b == Block::CreativeCrate).then(|| read(lv.dim, |d| d.supplies.get(&pos).cloned()))
+    let supply = (b == Block::CreativeCrate).then(|| crate_supply_of(lv.dim, pos))??;
+    super::items::filters::filter_stack(&*lv.host, &supply)
 }

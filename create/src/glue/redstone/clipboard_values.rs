@@ -57,10 +57,12 @@ enum Slot {
     Tunnel,
     /// Item hatches' (`decor`).
     Hatch,
-    /// The rest, kept as an item: smart pipes, contraption controls, rollers, crates.
+    /// Smart pipes' (`fluids`).
     Pipe,
+    /// Contraption controls' and rollers' (`contraptions::actors`), which take some items only.
     Controls,
     Roller,
+    /// Creative crates' (`decor`).
     Crate,
     /// Track observers' (`observer_filters`).
     Observer,
@@ -149,14 +151,6 @@ fn sub<'a>(c: &'a Compound, key: &str) -> Option<&'a Compound> {
     }
 }
 
-/// An item id's stack (`ItemStack.EMPTY` for none or an unknown id).
-fn stack_of(host: &dyn crate::platform::Host, item: &str) -> Option<ItemStack> {
-    crate::platform::Identifier::parse(item)
-        .ok()
-        .and_then(|i| host.item_key(&i))
-        .map(ItemStack::of)
-}
-
 /// `ItemStack.saveOptional`: an empty compound for none.
 fn save(host: &dyn crate::platform::Host, stack: Option<&ItemStack>) -> Tag {
     Tag::Compound(stack.and_then(|s| s.to_nbt(host)).unwrap_or_default())
@@ -198,7 +192,6 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
     let dim = lv.dim;
     let host: &dyn crate::platform::Host = &*lv.host;
     let filter = |f: Option<Filter>| f.and_then(|f| filters::filter_stack(host, &f));
-    let item = |i: Option<String>| i.and_then(|i| stack_of(host, &i));
     match slot {
         Slot::Shared => {
             filter(with_world(|w| w.dims[dim].chute_filters.get(&pos).cloned()).flatten())
@@ -213,13 +206,13 @@ fn filter_now(lv: &ServerLevel<'_>, pos: [i32; 3], slot: Slot, side: Dir) -> Opt
             filter(with_world(|w| w.dims[dim].observer_filters.get(&pos).cloned()).flatten())
         }
         Slot::Pipe => filter(crate::glue::fluids::clicks::smart_pipe_filter(dim, pos)),
-        Slot::Controls | Slot::Roller => item(crate::glue::contraptions::actors::mounted_filter(
+        Slot::Controls | Slot::Roller => filter(crate::glue::contraptions::actors::mounted_filter(
             dim,
             pos,
             slot == Slot::Roller,
         )),
         Slot::Hatch => filter(crate::glue::decor::hatch_filter(dim, pos)),
-        Slot::Crate => item(crate::glue::decor::crate_supply_of(dim, pos)),
+        Slot::Crate => filter(crate::glue::decor::crate_supply_of(dim, pos)),
         Slot::Price => crate::glue::stock::shop::price_of(dim, pos),
     }
 }
@@ -235,7 +228,6 @@ fn set_filter(
 ) -> bool {
     let dim = lv.dim;
     let f = stack.as_ref().map(|s| filters::filter_of(&*lv.host, s));
-    let id = stack.as_ref().map(|s| s.item().name(&*lv.host));
     match slot {
         Slot::Shared => {
             let max = crate::glue::logistics::amount::filter_max(&*lv.host, f.as_ref());
@@ -306,14 +298,15 @@ fn set_filter(
             true
         }
         Slot::Controls | Slot::Roller => {
-            crate::glue::contraptions::actors::set_mounted_filter(lv, pos, slot == Slot::Roller, id)
+            crate::glue::contraptions::actors::set_mounted_filter(lv, pos, slot == Slot::Roller, f);
+            true
         }
         Slot::Hatch => {
             crate::glue::decor::set_hatch_filter(dim, pos, f);
             true
         }
         Slot::Crate => {
-            crate::glue::decor::set_crate_supply(dim, pos, id);
+            crate::glue::decor::set_crate_supply(dim, pos, f);
             true
         }
         Slot::Price => crate::glue::stock::shop::paste_price(lv, pos, stack),
@@ -327,7 +320,8 @@ fn is_filter_item(host: &dyn crate::platform::Host, stack: &ItemStack) -> bool {
 
 /// `FilteringBehaviour.readFromClipboard`'s filter: outside creative, a filter item copied
 /// comes out of the inventory (stacks without data first; unless the slot's own is of its
-/// kind), or the paste fails with Create's message; the slot's own filter item goes back.
+/// kind), or the paste fails with Create's message; the slot's own filter item goes back. What
+/// the slot refuses moves nothing, where Create takes or gives the filter items all the same.
 fn paste_filter(
     lv: &mut ServerLevel<'_>,
     player: PlayerRef,
@@ -337,6 +331,13 @@ fn paste_filter(
     side: Dir,
     copied: Option<ItemStack>,
 ) -> bool {
+    if matches!(slot, Slot::Controls | Slot::Roller) {
+        let item = copied.as_ref().map(|s| s.item().name(&*lv.host));
+        let roller = slot == Slot::Roller;
+        if !crate::glue::contraptions::actors::mounted_takes(lv, roller, item.as_deref()) {
+            return false;
+        }
+    }
     let creative = items::creative(&*lv.host, player);
     let refund =
         filter_now(lv, pos, slot, side).filter(|s| !creative && is_filter_item(&*lv.host, s));
@@ -382,18 +383,7 @@ fn paste_filter(
                 )
                 .with_style(red),
             );
-            if let Some(at) = player.entity().position(&*lv.host) {
-                let at = at.map(|v| v.floor() + 0.5);
-                lv.level.play_sound(
-                    &mut *lv.host,
-                    "create:deny",
-                    at,
-                    crate::platform::SoundSource::Blocks,
-                    1.0,
-                    1.0,
-                    None,
-                );
-            }
+            filters::deny(lv, player);
             return false;
         }
         if let Some(r) = refund.filter(|r| r.item() != kind) {
@@ -955,6 +945,21 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
 fn has_frequencies(tag: &Compound) -> bool {
     sub(tag, "Frequencies")
         .is_some_and(|c| c.contains_key(&"First".into()) && c.contains_key(&"Last".into()))
+}
+
+/// The filter of the first block copied to `clipboard` and pasted on the second.
+#[cfg(test)]
+pub(in crate::glue) fn copy_paste(
+    lv: &mut ServerLevel<'_>,
+    player: PlayerRef,
+    [from, to]: [[i32; 3]; 2],
+    side: Dir,
+    clipboard: &ItemStack,
+) {
+    let mut tag = write(lv, player, from, side).expect("copied");
+    tag.retain(|key, _| *key == "Filtering".into());
+    let held = clipboard::with_copied_values(&*lv.host, clipboard, tag);
+    paste(lv, player, to, side, &held);
 }
 
 #[cfg(test)]

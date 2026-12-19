@@ -662,6 +662,28 @@ fn list(tag: Option<&Tag>) -> &[Tag] {
     }
 }
 
+/// `NBTProcessors.itemProcessor`: the components a saved stack keeps. The settings of Create's
+/// filter items aren't among them.
+fn keep_item_settings(stack: &mut Compound) {
+    let Some(Tag::Compound(components)) = stack.get_mut(&"components".into()) else {
+        return;
+    };
+    components.retain(|name, _| {
+        Identifier::parse(&name.to_string_lossy()).is_ok_and(|id| {
+            matches!(
+                id.as_str(),
+                "minecraft:enchantments"
+                    | "minecraft:potion_contents"
+                    | "minecraft:damage"
+                    | "minecraft:custom_name"
+            )
+        })
+    });
+    if components.is_empty() {
+        stack.remove(&"components".into());
+    }
+}
+
 /// Catnip runs type-specific processors before the operator-only fallback. `kind` comes from
 /// the actual block entity, never from the saved `id` field.
 fn process_block(
@@ -701,22 +723,10 @@ fn process_block(
             }
         }
         "create:creative_crate" => {
-            if let Some(Tag::Compound(filter)) = data.get_mut(&"Filter".into())
-                && let Some(Tag::Compound(components)) = filter.get_mut(&"components".into())
-            {
-                components.retain(|name, _| {
-                    Identifier::parse(&name.to_string_lossy()).is_ok_and(|id| {
-                        matches!(
-                            id.as_str(),
-                            "minecraft:enchantments"
-                                | "minecraft:potion_contents"
-                                | "minecraft:damage"
-                                | "minecraft:custom_name"
-                        )
-                    })
-                });
-                if components.is_empty() {
-                    filter.remove(&"components".into());
+            // Java's key and the port's own.
+            for key in [FILTER, SUPPLY] {
+                if let Some(Tag::Compound(filter)) = data.get_mut(&key.into()) {
+                    keep_item_settings(filter);
                 }
             }
         }
@@ -1087,9 +1097,9 @@ mod tests {
             process_block("minecraft:mob_spawner", false, data.clone(), |_| false),
             Some(data)
         );
-        let filter = |fields: &[(&str, Tag)]| {
+        let filter = |key: &str, fields: &[(&str, Tag)]| {
             Compound::from([(
-                "Filter".into(),
+                key.into(),
                 Tag::compound([("components", Tag::compound(fields.iter().cloned()))]),
             )])
         };
@@ -1097,10 +1107,14 @@ mod tests {
             ("minecraft:custom_data", Tag::Byte(1)),
             ("minecraft:damage", Tag::Int(2)),
         ];
-        let clean = filter(&[("minecraft:damage", Tag::Int(2))]);
-        assert_eq!(
-            process_block("create:creative_crate", false, filter(&fields), |_| false),
-            Some(clean)
-        );
+        for key in [FILTER, SUPPLY] {
+            let clean = filter(key, &[("minecraft:damage", Tag::Int(2))]);
+            assert_eq!(
+                process_block("create:creative_crate", false, filter(key, &fields), |_| {
+                    false
+                }),
+                Some(clean)
+            );
+        }
     }
 }

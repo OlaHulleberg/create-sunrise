@@ -679,7 +679,7 @@ fn a_held_filter_is_shown() {
             assert_eq!(shown(s, POS).as_deref(), Some(""));
 
             with_world(|w| {
-                let drill = Some("create:mechanical_drill".to_owned());
+                let drill = Some("create:mechanical_drill".into());
                 w.dims[0].controls.entry(AT).or_default().filter = drill;
             });
             crate::glue::logistics::show_held_filter(&mut s.level(), AT);
@@ -712,7 +712,7 @@ fn a_copied_filter_shows_the_held_one() {
                 s.entity_data.insert(at(dx), data);
             }
             with_world(|w| {
-                let drill = Some("create:mechanical_drill".to_owned());
+                let drill = Some("create:mechanical_drill".into());
                 w.dims[0].controls.entry(at(2)).or_default().filter = drill;
             });
             let level = s.level().level;

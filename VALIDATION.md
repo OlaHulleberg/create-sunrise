@@ -9,6 +9,49 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Creative crates, contraption controls and rollers keep whole filters (branch `fix/filter-settings`, #1164, #1103, #1215), in game on Dev `814d486`
+
+The three blocks kept their filter's item id alone. A list filter came back from a save, a ride or a schematic without its settings, stayed in the
+player's hand when a crate took it, and never dropped. They now hold the shared `Filter`, as smart pipes do since #1212: saved as the item's NBT,
+drawn by clients from its id. The whole item goes to a client only with the settings a schematic needs.
+
+- **By hand (`FilteringBehaviour.onShortInteract`).** A crate takes a filter item out of the hand and gives the old one back. Controls and rollers
+  refuse filter items (`create:contraption_controlled`, `isValidMaterial`), but one a schematic or a command put there comes back. In Create a refused
+  click gives the old filter item back *and* keeps it, and a refused paste takes one for nothing (lines 305-321 and 409). Here neither moves an item.
+- **Crates** give their stack with its components. A crate a cannon prints has a blank filter: Create strips its settings (`CreateNBTProcessors`).
+- **Controls** compare the whole item, as `isSameFilter` does: a drill named Bob turns no drill off. Their message names the item instead of its id.
+- **Rollers** with a filter item pave with air, as `getStateToPaveWith` gives for an item that is no block.
+- **Drops.** Crates and controls are `Clearable`: `/setblock`, `/fill` and `/clone` empty them. A roller isn't, so its filter item drops. A block a
+  structure can't put back drops its filter item, where Create loses it; an item hatch does so too.
+- **Block entities (#1215).** A roller asked only the game which blocks have one, which knows of none on Create's. It now uses `has_block_entity`.
+  No other actor asks the game that question.
+- **#1103.** The settings have been in files saved on a server since #1098. The whole filter was what still went missing.
+  Train controls (`create:controls`) have no block entity in Create, so there is nothing to keep for them.
+
+Played in single player and on a dedicated server with a joined client, in survival with full health for every click. "Main" is `e3ee70e0`,
+played in both modes too.
+
+| What | Main | Now |
+|---|---|---|
+| By hand, 44 checks: lists, an attribute filter and plain items in and out, refused clicks, hand break, wrench, `/setblock`, `/fill`, `/clone ... move` | 21 | 44 in both modes |
+| A crate over a hopper, holding a named coal or a deny list | gives nothing for an item set by `/setblock` as NBT | gives them whole |
+| A roller on a piston with cobblestone and dirt aboard | paves; a deny list comes back blank | paves from the chest; with a deny list it paves nothing, and the list lands whole |
+| Controls off for a drill, and for a drill named Bob | both stop the drill | the plain one stops it, until switched on while riding (by a debug command); Bob doesn't |
+| Left and rejoined while riding, landed, restarted | item ids | the crate's list and the controls' item whole |
+| A file saved by the client on the server, printed in survival: ten blocks, five with lists | - | settings and modes kept, five filters charged; both modes' files are equal |
+| A written book, a list holding it, a drill and cobblestone, each over 65,535 bytes, put in by a survival click | - | whole in the client's schematic, riding, rejoined, landed and restarted; a second client joins; both stay connected |
+| Clipboard from block to block | - | whole; a crate's list costs one filter, a refused list none |
+| A world from main, with a structure under way | - | every item and mode kept, saved anew whole; 17 of 17 |
+
+A filter item saved by main has no settings left to read, so it comes back as a blank one. On main a roller paved with `create:fluid_tank`; it refuses
+that and seven more of Create's blocks with a block entity now. The slots' pictures were looked at in both modes.
+
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 21 parts of the change taken out, a test fails. A filter
+holding a 45-page book (over 65,535 bytes) goes through saves and a structure's record in the tests only.
+
+Not played: Create itself, read only; trains and minecarts carrying these blocks, other mods' actors and a deployer's click (tests only). Not there,
+on main either: a crate giving its item while it rides a structure (`CreativeCrateMountedStorage`).
+
 ## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
 
 Where Create adds to a block's loot (`getDrops`: a belt end's shaft, an assembler's rail, a clipboard with its pages, a programmed cloth), the
