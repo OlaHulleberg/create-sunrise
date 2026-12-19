@@ -65,6 +65,58 @@ such a bearing holds stays where it is, as before. A running windmill's sails do
 Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
 pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
 
+## Who walks over a train down a slope isn't dropped between two carriages (branch `fix/walkers-main`), in game on Dev `814d486`
+
+Since #1159 (`d0048486`), who walked or sprinted ahead along a train going down a slope often fell between two carriages where the
+slope levels out, and the next carriage ran them over. Its rules are for who stands at a carriage's end. The client's own player
+on foot now gets the rules from before it while their movement keys move them: the carriages in the train's order, only
+the motion theirs lacks, and no sinking with it. Who stands, mobs, items and vehicles keep #1159's. Create makes no such difference:
+the split is the port's. With the keys held, the engine goes 0.2.3's way tick for tick on 98 logged rides of 0.2.3.
+
+Survival, 20 health, no resistance, a train of four carriages, the same starts on each build, two games at a time. Lost: off the train or dead.
+
+| Rides lost (died) | 0.2.3 | `a946bd43` | Walk fix alone | Main with the walk fix alone |
+|---|---|---|---|---|
+| Down, 84 starts, single player | 4 of 84 (1) | 41 of 84 (30) | 4 of 84 (4) | - |
+| Down, 24 starts, single player | 4 of 24 (1) | 12 of 24 (8) | 0 of 24 | 1 of 24 |
+| Down, the same starts, server | 0 of 24 | 8 of 24 (7) | 3 of 24 (2) | 1 of 24 (1) |
+| Down, one start, single player | 0 of 12 | 9 of 12 (7) | 0 of 12 | 0 of 12 |
+| Down, one start, server | 0 of 12 | 7 of 12 (5) | 0 of 12 | 0 of 12 |
+| Up, 24 starts, single player | 22 of 24 | 20 of 24 | 16 of 24 | - |
+| Up, the same starts, server | 11 of 24 | 11 of 24 | 12 of 24 | - |
+| Down, to a ladder and up it, both modes | 10 of 10 | 1 of 10 | 10 of 10 | - |
+
+This table was ridden before the second fix below. An independent review then rode the final code, both fixes in, on three other sets of starts and two more trains (13 to 5
+blocks a carriage, and one starting at a curve), 144 rides each way on each build, both modes together. Lost (died) down: 0.2.3 55 (5), the release branch 52 (5), main 53 (4);
+up: 44 (4), 31 (3), 36 (4); standing 0 of 96 on each. One ride in 864 was struck by the train. A difference of a few rides would not show in these numbers.
+
+Down, the fix of the walk alone lost as many as 0.2.3 (7 and 8 of 156), but 6 of them died and 2 on 0.2.3. Five of 0.2.3's eight were
+never struck. The drop is 0.2.3's own; what came after it was not: see the next table. **As on 0.2.3:** climbing a ladder on the way down
+fails, and most who walk uphill are lost.
+
+**Who falls between two carriages.** Since #1096 (`f4dee8bd`) the ground ended a player's ride also within the train's reach, so the carriage behind
+struck who fell in front of it. 0.2.3 spared them for as long as it took them along. They are spared again; who was just let off a seat onto the
+ground beside the train still isn't, which is what #1096 was for. Create strikes whoever stands on the ground and isn't on the carriage: sparing them is the port's.
+
+Each build left the same player at the same 24 places in the gap, at the same point of the way down, 12 with a key held and 12 without (put there by a test build):
+
+| 24 drops a mode: struck (died) | 0.2.3 | Walk fix alone | With #1096's line put back | Both fixes | Main with both |
+|---|---|---|---|---|---|
+| Single player | 6 (4) | 12 (8) | 6 (5) | 5 (4) | 6 (5) |
+| Server | 5 (2) | 11 (8) | 4 (2) | 6 (3) | 3 (2) |
+
+By the server's log that rule alone spared the player in 11 of 48 drops on 0.2.3, in none with the walk fix alone and in 14 with both. With both fixes the 24 starts down lost 1 in
+single player and 1 on a server (0 died), on main 0 and 2 (1 died). Sitting, standing up at speed and sitting down at speed: 72 of 72 rides on the
+train and unhurt. A seated player teleported onto the track 12 and 16 blocks ahead is struck in 8 of 8, as on 0.2.3.
+
+Level on the three builds, in both modes: standing at the middle and the ends of carriages (28 rides each, none off), jumping on the slopes and at a block, seats, and standing,
+walking and jumping on an elevator, a gantry, a piston pushing sideways and up, a bearing and a rope pulley. The fix does nothing on these platforms: it takes two structures
+at once, or one that sinks and goes over 0.3 blocks a tick sideways.
+
+The table's other columns were ridden on the release branch's commit, which has the same code; main alone was not ridden again. Checks: `cargo sunrise-mod check`, formatting, clippy, and the tests of the mod (1262), the engine (1910), `create-data` (76) and `create-fuzz` (173).
+Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
+a walk to the rear on its own, more than one player.
+
 ## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
 
 The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
@@ -1248,8 +1300,8 @@ the Nether, two players, a schematicannon printing beside and over a rope, an el
 Java compared by its source, no running Create. Its own loader is vanilla's and wasn't read or run: if it writes in the
 order seen here, `PulleyBlock.onRemove` runs inside the load and Create loses the rope there; keeping it is main's
 behaviour. Left: a queued break isn't saved, so if the server stops between a break and the level's next turn, that
-rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. A
-structure that took an extended pulley still left its rope standing; see "A structure takes a lowered rope pulley with its rope".
+rope stays (the review's finding 5). Its finding 4, magnets filled over a rope, came right with the new rule. As on main, a
+structure that takes an extended pulley still leaves its rope standing: `Contraption.movePulley` isn't ported.
 
 ## A clipboard taken down is given once (branch `fix/clipboard-dupe`, #1182), in game on Dev `814d486`
 
