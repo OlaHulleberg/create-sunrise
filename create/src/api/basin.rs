@@ -7,12 +7,15 @@
 //! `heat_requirement`).
 //!
 //! Addon machines operating on a Create basin can check [`is_basin`], [`can_continue`], and
-//! [`heat_level`], find matching recipes with [`matching_recipes`], re-check a chosen recipe with
-//! [`recipe_matches`], and run it with [`apply_recipe`].
+//! [`heat_level`], read what is in it with [`contents`], find matching recipes with
+//! [`matching_recipes`], re-check a chosen recipe with [`recipe_matches`], and run it with
+//! [`apply_recipe`]. An addon reads its recipes' own JSON fields with [`recipe_json`] and adds a
+//! condition of its own to its recipe type with [`register_recipe_predicate`].
 
-use crate::platform::{LevelRef, Registrar, ServerHost};
+use crate::platform::{FluidStack, ItemStack, LevelRef, Registrar, ServerHost};
 use create_engine::basin::HeatReq;
 use create_engine::fan::Heat;
+use std::sync::RwLock;
 
 /// Why [`register_recipe_type`] or [`register_press_recipe_type`] refused a recipe type id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +183,112 @@ pub(crate) fn summary(recipe_type: &str, r: &create_engine::basin::Recipe) -> Ba
     }
 }
 
+/// Snapshot of a basin's item slots and fluid tanks (`BasinBlockEntity`), as [`contents`] reads
+/// them. Empty slots and empty tanks are left out, so the lists hold only what is there.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct BasinContents {
+    /// Non-empty item stacks in the basin's input slots (`0..9`), in slot order.
+    pub inputs: Vec<ItemStack>,
+    /// Non-empty item stacks in the basin's output slots (`9..18`), in slot order.
+    pub outputs: Vec<ItemStack>,
+    /// Non-empty fluids in the basin's input tanks, in tank order, components included (a
+    /// potion's contents and bottle), as [`CompiledFilter::test_fluid`] takes them.
+    ///
+    /// [`CompiledFilter::test_fluid`]: crate::api::filter::CompiledFilter::test_fluid
+    pub input_fluids: Vec<FluidStack>,
+    /// Non-empty fluids in the basin's output tanks, in tank order, components included.
+    pub output_fluids: Vec<FluidStack>,
+}
+
+/// Snapshot of the item stacks and fluids currently in the basin at `pos`: its input and output
+/// slots and tanks.
+///
+/// Empty slots and tanks are left out. Results waiting in the spout buffers of a basin facing
+/// sideways (see [`can_continue`]) are not in the basin and are not in the snapshot. Takes
+/// `&dyn ServerHost`, so a predicate registered with [`register_recipe_predicate`] can call it
+/// from [`RecipeCheck::host`].
+///
+/// Server thread only; returns `None` when `pos` is not a loaded basin, no world is open, or
+/// called re-entrantly from inside one of Create's own writes.
+pub fn contents(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<BasinContents> {
+    crate::glue::processing::basin::api_contents(host, level, pos)
+}
+
+/// Raw JSON text of a loaded addon basin recipe (`recipe_type`, `recipe_id`), allowing addons to
+/// read custom fields outside Create's standard `BasinRecipe` schema.
+///
+/// Returns `None` before recipes load or when the recipe is not a loaded recipe of the addon
+/// basin recipe type `recipe_type` (asking by `create:compacting` for a recipe of an addon press
+/// type gives `None`: ask by its own type).
+pub fn recipe_json(recipe_type: &str, recipe_id: &str) -> Option<String> {
+    crate::glue::processing::recipes::with(|r| {
+        r.addon_basin
+            .get(recipe_id)
+            .filter(|addon| addon.recipe_type == recipe_type)
+            .map(|addon| addon.json.clone())
+    })
+    .flatten()
+}
+
+/// Context passed to a per-recipe predicate registered with [`register_recipe_predicate`].
+#[non_exhaustive]
+pub struct RecipeCheck<'a> {
+    /// The server, for reading the world: [`contents`], [`heat_level`] and [`can_continue`]
+    /// take it.
+    pub host: &'a dyn ServerHost,
+    /// The level the basin is in.
+    pub level: LevelRef,
+    /// The basin's position.
+    pub pos: [i32; 3],
+    /// The recipe asked about, under its own addon recipe type (the one the predicate was
+    /// registered for), even when Create's press found it among `create:compacting`.
+    pub recipe: &'a BasinRecipe,
+    /// Raw JSON text of the recipe, as [`recipe_json`] gives it.
+    pub raw_json: Option<&'a str>,
+}
+
+/// Additional per-recipe condition for an addon basin recipe type. Return `false` to reject the
+/// recipe for this basin even though its ingredients, heat and outputs fit.
+pub type RecipePredicateFn = fn(&RecipeCheck<'_>) -> bool;
+
+static PREDICATES: RwLock<Vec<(String, RecipePredicateFn)>> = RwLock::new(Vec::new());
+
+/// Registers a per-recipe predicate for an addon basin `recipe_type`.
+///
+/// The predicate belongs to the recipes of `recipe_type` wherever they are found: Create's
+/// mechanical press asks it when it looks for a recipe over a basin, when it re-checks the
+/// recipe to run again and when it applies the recipe at the bottom of its stroke (for a type
+/// registered with [`register_press_recipe_type`]), and [`matching_recipes`], [`recipe_matches`]
+/// and [`apply_recipe`] ask it whichever recipe type the recipe is asked for by (its own or
+/// `create:compacting`).
+///
+/// It is asked last, only for a recipe that could otherwise run: once the basin's ingredients,
+/// heat and room for the outputs fit (and the basin's filter, where the caller checks it). It is
+/// never asked for a recipe whose ingredients are missing.
+///
+/// A recipe type has one predicate: a second call for the same `recipe_type` replaces the
+/// first. Refuses malformed ids and `create:`/`minecraft:` namespaces.
+pub fn register_recipe_predicate(
+    recipe_type: &str,
+    predicate: RecipePredicateFn,
+) -> Result<(), RegisterRecipeTypeError> {
+    validate_recipe_type(recipe_type)?;
+    let mut list = PREDICATES.write().unwrap_or_else(|e| e.into_inner());
+    list.retain(|(id, _)| id != recipe_type);
+    list.push((recipe_type.to_owned(), predicate));
+    Ok(())
+}
+
+pub(crate) fn predicate_of(recipe_type: &str) -> Option<RecipePredicateFn> {
+    PREDICATES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(id, _)| id == recipe_type)
+        .map(|(_, f)| *f)
+}
+
 /// All loaded recipes of `recipe_type` (`create:basin`, `create:compacting`, `create:mixing`, or
 /// a registered addon basin recipe type). Returns `None` before recipes load or for an unknown
 /// recipe type.
@@ -219,8 +328,8 @@ pub fn heat_level(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Opti
 /// (`BasinOperatingBlockEntity.getMatchingRecipes` + `BasinRecipe.match`), sorted stably by
 /// descending item-ingredient count.
 ///
-/// Checks the basin's recipe filter, heat, ingredients, and whether outputs can be routed.
-/// A recipe in more than one requested book appears once, under the first type that lists it.
+/// Checks the basin's recipe filter, heat, ingredients, and whether outputs can be routed, then
+/// asks the recipe's predicate ([`register_recipe_predicate`]) of a recipe that passes. A recipe in more than one requested book appears once, under the first type that lists it.
 /// Returns `Some(vec![])` when the basin is empty or no recipe matches; returns `None` when a
 /// type is unknown, recipes aren't loaded, `pos` isn't a loaded basin, or called re-entrantly.
 pub fn matching_recipes(
@@ -232,7 +341,9 @@ pub fn matching_recipes(
     crate::glue::processing::basin::api_matching_recipes(host, level, pos, recipe_types)
 }
 
-/// Whether `recipe_id` of `recipe_type` matches the basin at `pos` (`BasinRecipe.match`).
+/// Whether `recipe_id` of `recipe_type` matches the basin at `pos` (`BasinRecipe.match`): the
+/// basin's recipe filter, heat, ingredients and room for the outputs, then the recipe's predicate
+/// ([`register_recipe_predicate`]), asked only when the rest fits.
 ///
 /// Server thread only; returns `None` when recipes aren't loaded, the recipe type/id is unknown,
 /// `pos` isn't a loaded basin, or called re-entrantly.
@@ -251,7 +362,9 @@ pub fn recipe_matches(
 ///
 /// Consumes ingredients, produces and routes item/fluid outputs (into output slots/tanks or the
 /// spout buffers when facing sideways), syncs basin updates to clients, and notifies operators on
-/// success. Check [`recipe_matches`] first when honoring the basin's recipe filter.
+/// success. Check [`recipe_matches`] first when honoring the basin's recipe filter. The recipe's
+/// predicate ([`register_recipe_predicate`]) is asked once its ingredients, heat and outputs fit
+/// (not the filter); when it refuses, nothing changes and this returns `Some(false)`.
 ///
 /// Server thread only; returns `Some(true)` on success, `Some(false)` if the recipe failed to
 /// apply, or `None` when recipes aren't loaded, the recipe type/id is unknown, `pos` isn't a

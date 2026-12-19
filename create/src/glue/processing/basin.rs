@@ -744,10 +744,14 @@ pub(super) fn press_on_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             .find(|c| !basin::matching(std::slice::from_ref(c), &slots, &tanks, cx).is_empty());
         (book, crafted)
     });
+    // An addon press type's predicate last, once the recipe would otherwise run.
     let found = candidates
         .0
         .into_iter()
-        .find(|(_, recipe)| can_accept_outputs(lv, basin_pos, &slots, &tanks, recipe))
+        .find(|(_, recipe)| {
+            can_accept_outputs(lv, basin_pos, &slots, &tanks, recipe)
+                && predicate_allows(&*lv.host, lv.level, basin_pos, recipe)
+        })
         .map(|(i, recipe)| (i, recipe.ingredients.len()));
     // Square crafting recipes of one item (`canCompress`), with the compacting ones: the one
     // with the most ingredients first (`getMatchingRecipes`' order).
@@ -836,8 +840,10 @@ pub fn compact_in_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// Applies `recipe` to the basin at `basin_pos` (`BasinRecipe.apply`) and writes back slots,
-/// fluids, spout buffers, and content notifications. Returns `None` if `basin_pos` has no
-/// loaded basin inventory, `Some(true)` if the recipe succeeded, or `Some(false)` otherwise.
+/// fluids, spout buffers, and content notifications. The predicate of the recipe's addon recipe
+/// type is asked last, once the pass would take its ingredients and its results have somewhere
+/// to go; refused, nothing is written. Returns `None` if `basin_pos` has no loaded basin
+/// inventory, `Some(true)` if the recipe succeeded, or `Some(false)` otherwise.
 fn apply_loaded_recipe(
     lv: &mut ServerLevel<'_>,
     machine_pos: [i32; 3],
@@ -866,6 +872,9 @@ fn apply_loaded_recipe(
         .as_ref()
         .is_some_and(|made| !super::spoutput::accepts(lv, basin_pos, made))
     {
+        return Some(false);
+    }
+    if made.is_some() && !predicate_allows(&*lv.host, lv.level, basin_pos, recipe) {
         return Some(false);
     }
     let ok = made.is_some();
@@ -907,8 +916,9 @@ pub(super) fn press_recipe_fits(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool
 }
 
 /// `BasinOperatingBlockEntity.matchBasinRecipe` / `BasinRecipe.match`: whether `recipe` matches
-/// the basin at `basin_pos` (filter, heat, items, fluids, and output/spout room). When
-/// `require_can_continue` is true, also checks `canContinueProcessing`.
+/// the basin at `basin_pos` (filter, heat, items, fluids, and output/spout room), and then the
+/// predicate of its addon recipe type. When `require_can_continue` is true, also checks
+/// `canContinueProcessing`.
 fn basin_recipe_matches(
     lv: &mut ServerLevel<'_>,
     basin_pos: [i32; 3],
@@ -943,7 +953,8 @@ fn basin_recipe_matches(
     let Some(made) = made else {
         return false;
     };
-    made.is_empty() || super::spoutput::accepts(lv, basin_pos, &made)
+    (made.is_empty() || super::spoutput::accepts(lv, basin_pos, &made))
+        && predicate_allows(&*lv.host, lv.level, basin_pos, recipe)
 }
 
 /// A basin before and after `basin::apply`, and the item results when it succeeded.
@@ -1052,6 +1063,78 @@ pub(crate) fn api_heat_level(
     Some(basin_heat_of(host, level, pos))
 }
 
+/// `create::api::basin::contents`: item stacks and fluids in the loaded basin at `pos`, empty
+/// slots and tanks left out. Only reads, so a recipe predicate can ask it.
+pub(crate) fn api_contents(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+) -> Option<crate::api::basin::BasinContents> {
+    if !api_is_basin(host, level, pos) {
+        return None;
+    }
+    let dim = crate::glue::world::known_level_index(level.dimension().id(host)?)?;
+    let tanks = crate::glue::world::try_with_world(|w| {
+        w.dims
+            .get(dim)
+            .and_then(|d| d.basin_fluids.get(&pos).copied())
+    })?
+    .unwrap_or_default();
+    let entity = host.block_entity(level, pos)?;
+    let stacks = |slots: std::ops::Range<usize>| {
+        slots
+            .filter_map(|slot| entity.item_slot(host, slot as u32).ok().flatten())
+            .filter(|stack| stack.count() > 0)
+            .collect::<Vec<_>>()
+    };
+    let fluids = |tanks: &[Option<(create_engine::tank::Fluid, u32)>]| {
+        tanks
+            .iter()
+            .flatten()
+            .filter(|(_, amount)| *amount > 0)
+            .filter_map(|&(fluid, amount)| {
+                crate::glue::fluids::handler::stack_of(host, fluid, amount)
+            })
+            .collect::<Vec<_>>()
+    };
+    Some(crate::api::basin::BasinContents {
+        inputs: stacks(0..basin::OUTPUTS.start),
+        outputs: stacks(basin::OUTPUTS),
+        input_fluids: fluids(&tanks.input),
+        output_fluids: fluids(&tanks.output),
+    })
+}
+
+/// Whether the predicate of `recipe`'s own addon recipe type (`register_recipe_predicate`) lets
+/// it run in the basin at `basin_pos`; `true` for a recipe of no addon type, or of one without a
+/// predicate. The type is the recipe's own wherever it was found (the press's compacting book,
+/// or an API query by `create:compacting`). Asked last, once everything else about the recipe
+/// fits.
+fn predicate_allows(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    basin_pos: [i32; 3],
+    recipe: &basin::Recipe,
+) -> bool {
+    recipes::with(|r| {
+        let Some(addon) = r.addon_basin.get(&recipe.id) else {
+            return true;
+        };
+        let Some(predicate) = crate::api::basin::predicate_of(&addon.recipe_type) else {
+            return true;
+        };
+        let info = summary(&addon.recipe_type, recipe);
+        predicate(&crate::api::basin::RecipeCheck {
+            host,
+            level,
+            pos: basin_pos,
+            recipe: &info,
+            raw_json: Some(&addon.json),
+        })
+    })
+    .unwrap_or(true)
+}
+
 /// `create::api::basin::matching_recipes`: matching recipes for `recipe_types` in the basin at
 /// `pos`, in Create's `RecipeTrie` + descending item-ingredient-count order.
 pub(crate) fn api_matching_recipes(
@@ -1082,7 +1165,10 @@ pub(crate) fn api_matching_recipes(
             });
             candidates
                 .into_iter()
-                .filter(|&(_, recipe)| can_accept_outputs(lv, pos, &slots, &tanks, recipe))
+                .filter(|&(_, recipe)| {
+                    can_accept_outputs(lv, pos, &slots, &tanks, recipe)
+                        && predicate_allows(&*lv.host, lv.level, pos, recipe)
+                })
                 .map(|(kind, recipe)| summary(kind, recipe))
                 .collect()
         })
@@ -1699,6 +1785,7 @@ mod addon_basin_tests {
             mixing,
             compacting,
             basin_types,
+            addon_basin: HashMap::new(),
             splashing: Book::default(),
             haunting: Book::default(),
             smoking: Book::default(),
@@ -2990,6 +3077,489 @@ mod addon_basin_tests {
                     );
                     assert!(COMPRESSED.with_borrow(HashMap::is_empty));
                     assert!(PRESS_CRAFTED.with_borrow(HashMap::is_empty));
+                });
+            },
+        );
+    }
+
+    /// The molding recipe with a field of the addon's own beside Create's.
+    fn molding_json() -> crate::platform::serde_json::Value {
+        json!({
+            "ingredients": [{"item": IRON}, {"item": MOLD}],
+            "results": [{"id": PLATE}],
+            "mold": "createdieselgenerators:bar_mold",
+        })
+    }
+
+    /// A turning press over an empty basin, with `createdieselgenerators:compression_molding`
+    /// registered for the press and its one recipe published through the reload (`publish`).
+    fn with_molding(f: impl FnOnce(&mut TestServer)) {
+        clear_addon_basin_types_for_test();
+        let extra = [
+            (PRESS, 0),
+            (BASIN_DOWN, 0),
+            (BASIN_EAST, 1),
+            (BURNER_NONE, 0),
+        ];
+        let items = [IRON, IRON_BLOCK, IRON_SHEET, MOLD, PLATE, SUGAR];
+        let (mut s, world) = TestServer::with_create_and_addon(
+            &extra,
+            &items,
+            Some(crate::platform::ModEntry::new(
+                "createdieselgenerators",
+                Box::new(MoldingAddon),
+            )),
+        );
+        with_test_world(world, || {
+            s.whole_transactions = true;
+            let level = s.level().level;
+            note_level(level, 0);
+            setup_basin(&mut s, BASIN_DOWN);
+            setup_press(&mut s);
+            set_pressing(&mut s);
+            s.set_recipes(MOLDING, &[(MOLDING_RECIPE, molding_json())]);
+            crate::glue::processing::Processing.tags_updated(&s);
+            seed_compressed(&items);
+            f(&mut s);
+            recipes::clear();
+        });
+    }
+
+    /// Whether the molding predicate allows, how often it was asked, and the basin's input count
+    /// it read through `contents` the last time.
+    static ALLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static SEEN_INPUTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn molding_predicate(check: &crate::api::basin::RecipeCheck<'_>) -> bool {
+        use std::sync::atomic::Ordering;
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        // The recipe's own type and JSON, wherever it was found.
+        assert_eq!(check.recipe.id, MOLDING_RECIPE);
+        assert_eq!(check.recipe.recipe_type, MOLDING);
+        let raw: crate::platform::serde_json::Value =
+            crate::platform::serde_json::from_str(check.raw_json.expect("raw JSON")).unwrap();
+        assert_eq!(raw["mold"], "createdieselgenerators:bar_mold");
+        assert_eq!(check.pos, BASIN_POS);
+        // `contents` takes the predicate's `&dyn ServerHost`.
+        let c = crate::api::basin::contents(check.host, check.level, check.pos)
+            .expect("contents from inside a predicate");
+        SEEN_INPUTS.store(
+            c.inputs.iter().map(|s| s.count() as usize).sum(),
+            Ordering::SeqCst,
+        );
+        ALLOW.load(Ordering::SeqCst)
+    }
+
+    fn asked() -> usize {
+        ASKED.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn allow(yes: bool) {
+        ALLOW.store(yes, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn put_molding_inputs(s: &mut TestServer, n: u32) {
+        let iron = s.stack(IRON, n);
+        let mold = s.stack(MOLD, n);
+        s.put_slot(BASIN_POS, 0, Some(iron));
+        s.put_slot(BASIN_POS, 1, Some(mold));
+    }
+
+    fn plates(s: &mut TestServer) -> u32 {
+        s.level()
+            .slot(BASIN_POS, 9)
+            .filter(|out| stacks::id(&*s, out) == PLATE)
+            .map_or(0, |out| out.count())
+    }
+
+    fn press_running() -> bool {
+        with_world(|w| w.dims[0].presses[&PRESS_POS].running).unwrap()
+    }
+
+    #[test]
+    fn publish_keeps_each_loaded_addon_recipes_json_under_its_own_type() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::publish_keeps_each_loaded_addon_recipes_json_under_its_own_type",
+            || {
+                with_molding(|s| {
+                    use crate::api::basin::recipe_json;
+                    let raw = recipe_json(MOLDING, MOLDING_RECIPE).expect("published JSON");
+                    let raw: crate::platform::serde_json::Value =
+                        crate::platform::serde_json::from_str(&raw).unwrap();
+                    assert_eq!(raw, molding_json());
+                    assert_eq!(
+                        recipes::with(|r| r.addon_basin[MOLDING_RECIPE].recipe_type.clone()),
+                        Some(MOLDING.to_owned())
+                    );
+                    // In the press's book too, but its JSON is its own type's.
+                    assert!(
+                        recipes::with(|r| r.compacting.iter().any(|c| c.id == MOLDING_RECIPE))
+                            .unwrap()
+                    );
+                    assert_eq!(recipe_json("create:compacting", MOLDING_RECIPE), None);
+                    assert_eq!(recipe_json(MOLDING, "createdieselgenerators:missing"), None);
+
+                    // A file the reload can't read as a basin recipe keeps no JSON; another one
+                    // still does.
+                    let broken = "createdieselgenerators:compression_molding/broken";
+                    s.set_recipes(
+                        MOLDING,
+                        &[
+                            (MOLDING_RECIPE, molding_json()),
+                            (broken, json!({"ingredients": [{"item": IRON}]})),
+                        ],
+                    );
+                    crate::glue::processing::Processing.tags_updated(&*s);
+                    assert!(recipe_json(MOLDING, MOLDING_RECIPE).is_some());
+                    assert_eq!(recipe_json(MOLDING, broken), None);
+
+                    // Gone after a reload without it.
+                    s.set_recipes(MOLDING, &[]);
+                    crate::glue::processing::Processing.tags_updated(&*s);
+                    assert_eq!(recipe_json(MOLDING, MOLDING_RECIPE), None);
+                    assert!(recipes::with(|r| r.addon_basin.is_empty()).unwrap());
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn the_press_asks_an_addon_press_types_predicate_last() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::the_press_asks_an_addon_press_types_predicate_last",
+            || {
+                crate::api::basin::register_recipe_predicate(MOLDING, molding_predicate).unwrap();
+                with_molding(|s| {
+                    // Iron alone: no recipe fits, so the predicate is not asked.
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 1)));
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..4 {
+                        step_press(s);
+                    }
+                    assert_eq!(asked(), 0, "asked only for a recipe that could run");
+                    assert!(!press_running());
+                    // Facing sideways with nothing to take the plate: not asked either.
+                    setup_basin(s, BASIN_EAST);
+                    put_molding_inputs(s, 1);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..4 {
+                        step_press(s);
+                    }
+                    assert_eq!(asked(), 0, "asked only once the spout has a taker");
+                    assert!(!press_running());
+                    setup_basin(s, BASIN_DOWN);
+
+                    // Denied: the press does not start, and the basin keeps its inputs.
+                    allow(false);
+                    put_molding_inputs(s, 1);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..4 {
+                        step_press(s);
+                    }
+                    assert!(asked() > 0, "the press's search asks the predicate");
+                    assert_eq!(SEEN_INPUTS.load(std::sync::atomic::Ordering::SeqCst), 2);
+                    assert!(!press_running());
+                    assert_eq!(plates(s), 0);
+
+                    // Allowed: it starts with the molding recipe...
+                    allow(true);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    step_press(s);
+                    let started = with_world(|w| w.dims[0].presses[&PRESS_POS]).unwrap();
+                    assert_eq!((started.running, started.mode), (true, Mode::Basin));
+                    // ...but denied again before the head is down, nothing is pressed at the
+                    // bottom and the press does not run again.
+                    allow(false);
+                    let before = asked();
+                    for _ in 0..260 {
+                        step_press(s);
+                        if !press_running() {
+                            break;
+                        }
+                    }
+                    assert!(asked() > before, "asked when it applies at the bottom");
+                    assert!(!press_running());
+                    assert_eq!(plates(s), 0);
+                    assert_eq!(s.level().slot(BASIN_POS, 0).map(|i| i.count()), Some(1));
+                    assert_eq!(s.level().slot(BASIN_POS, 1).map(|i| i.count()), Some(1));
+
+                    // Allowed throughout: two molds make two plates, the second cycle a restart.
+                    allow(true);
+                    put_molding_inputs(s, 2);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..400 {
+                        step_press(s);
+                        if s.level().slot(BASIN_POS, 0).is_none() && !press_running() {
+                            break;
+                        }
+                    }
+                    assert_eq!(plates(s), 2);
+
+                    // Denied once the first plate is out: no second one.
+                    s.put_slot(BASIN_POS, 9, None);
+                    put_molding_inputs(s, 2);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..400 {
+                        step_press(s);
+                        if plates(s) == 1 {
+                            allow(false);
+                        }
+                        if plates(s) >= 1 && !press_running() {
+                            break;
+                        }
+                    }
+                    assert_eq!(plates(s), 1, "the restart check asks the predicate");
+                    assert!(!press_running());
+                    assert_eq!(s.level().slot(BASIN_POS, 0).map(|i| i.count()), Some(1));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn an_addon_press_recipe_asked_for_as_compacting_keeps_its_own_predicate() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::an_addon_press_recipe_asked_for_as_compacting_keeps_its_own_predicate",
+            || {
+                use crate::api::basin::{
+                    RecipeCheck, apply_recipe, matching_recipes, recipe_matches,
+                    register_recipe_predicate,
+                };
+                fn refuse(_: &RecipeCheck<'_>) -> bool {
+                    false
+                }
+                with_molding(|s| {
+                    let level = s.level().level;
+                    let ids = |m: Option<Vec<crate::api::basin::BasinRecipe>>| -> Vec<String> {
+                        m.unwrap().into_iter().map(|r| r.id).collect()
+                    };
+                    // Missing a mold: the predicate is not asked by any of the three calls.
+                    register_recipe_predicate(MOLDING, molding_predicate).unwrap();
+                    allow(true);
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(IRON, 1)));
+                    for kind in ["create:compacting", MOLDING] {
+                        assert!(ids(matching_recipes(s, level, BASIN_POS, &[kind])).is_empty());
+                        assert_eq!(
+                            recipe_matches(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                        assert_eq!(
+                            apply_recipe(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                    }
+                    assert_eq!(asked(), 0, "asked only once the ingredients fit");
+
+                    // Ingredients there but every output slot full: not asked either.
+                    put_molding_inputs(s, 1);
+                    for slot in basin::OUTPUTS {
+                        s.put_slot(BASIN_POS, slot, Some(s.stack(SUGAR, 64)));
+                    }
+                    for kind in ["create:compacting", MOLDING] {
+                        assert!(ids(matching_recipes(s, level, BASIN_POS, &[kind])).is_empty());
+                        assert_eq!(
+                            recipe_matches(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                        assert_eq!(
+                            apply_recipe(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                    }
+                    assert_eq!(asked(), 0, "asked only once the outputs fit");
+                    // Facing sideways with nothing to take the plate: not asked either.
+                    setup_basin(s, BASIN_EAST);
+                    put_molding_inputs(s, 1);
+                    for kind in ["create:compacting", MOLDING] {
+                        assert!(ids(matching_recipes(s, level, BASIN_POS, &[kind])).is_empty());
+                        assert_eq!(
+                            recipe_matches(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                        assert_eq!(
+                            apply_recipe(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                    }
+                    assert_eq!(asked(), 0, "asked only once the spout has a taker");
+                    setup_basin(s, BASIN_DOWN);
+                    put_molding_inputs(s, 1);
+
+                    for kind in ["create:compacting", MOLDING] {
+                        // Denied, by either type.
+                        allow(false);
+                        let before = asked();
+                        assert!(ids(matching_recipes(s, level, BASIN_POS, &[kind])).is_empty());
+                        assert_eq!(
+                            recipe_matches(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                        assert_eq!(
+                            apply_recipe(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(false)
+                        );
+                        assert_eq!(asked(), before + 3, "{kind}");
+                        assert_eq!(plates(s), 0);
+                        assert_eq!(s.level().slot(BASIN_POS, 0).map(|i| i.count()), Some(1));
+
+                        // Allowed, by either type.
+                        allow(true);
+                        assert_eq!(
+                            ids(matching_recipes(s, level, BASIN_POS, &[kind])),
+                            vec![MOLDING_RECIPE.to_owned()]
+                        );
+                        assert_eq!(
+                            recipe_matches(s, level, BASIN_POS, kind, MOLDING_RECIPE),
+                            Some(true)
+                        );
+                    }
+                    assert_eq!(
+                        apply_recipe(s, level, BASIN_POS, "create:compacting", MOLDING_RECIPE),
+                        Some(true)
+                    );
+                    assert_eq!(plates(s), 1);
+
+                    // A second registration replaces the first; registering the first again
+                    // brings it back.
+                    put_molding_inputs(s, 1);
+                    register_recipe_predicate(MOLDING, refuse).unwrap();
+                    let before = asked();
+                    assert_eq!(
+                        recipe_matches(s, level, BASIN_POS, "create:compacting", MOLDING_RECIPE),
+                        Some(false)
+                    );
+                    assert_eq!(
+                        apply_recipe(s, level, BASIN_POS, MOLDING, MOLDING_RECIPE),
+                        Some(false)
+                    );
+                    assert_eq!(asked(), before, "the replaced predicate is not asked");
+                    register_recipe_predicate(MOLDING, molding_predicate).unwrap();
+                    assert_eq!(
+                        recipe_matches(s, level, BASIN_POS, MOLDING, MOLDING_RECIPE),
+                        Some(true)
+                    );
+                    assert_eq!(asked(), before + 1);
+
+                    // Ids it refuses leave the registered one alone.
+                    use crate::api::basin::RegisterRecipeTypeError;
+                    assert_eq!(
+                        register_recipe_predicate("create:compacting", refuse),
+                        Err(RegisterRecipeTypeError::ReservedNamespace {
+                            recipe_type: "create:compacting".into()
+                        })
+                    );
+                    assert_eq!(
+                        register_recipe_predicate("Molding", refuse),
+                        Err(RegisterRecipeTypeError::InvalidId {
+                            recipe_type: "Molding".into()
+                        })
+                    );
+                    assert_eq!(
+                        recipe_matches(s, level, BASIN_POS, "create:compacting", MOLDING_RECIPE),
+                        Some(true)
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn api_contents_reads_inputs_outputs_and_tanks_as_fluid_stacks() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::api_contents_reads_inputs_outputs_and_tanks_as_fluid_stacks",
+            || {
+                use crate::api::basin::contents;
+                use crate::api::filter::CompiledFilter;
+                use crate::glue::fluids::handler::stack_of;
+                use create_engine::potion::Contents;
+                use create_engine::tank::{Bottle, Potion};
+
+                let items = [
+                    SUGAR,
+                    IRON,
+                    PLATE,
+                    "minecraft:water_bucket",
+                    "minecraft:splash_potion",
+                ];
+                let (mut s, world) =
+                    TestServer::with_create_and_addon(&[(BASIN_DOWN, 0)], &items, None);
+                let mut fluid_ids: Vec<String> =
+                    ["minecraft:water", "minecraft:lava", Fluid::POTION_ID]
+                        .map(str::to_owned)
+                        .into();
+                if let Err(unknown) = s
+                    .fake
+                    .registries
+                    .resolve_fluids(fluid_ids.iter().map(String::as_str))
+                {
+                    fluid_ids.extend(unknown.into_iter().map(|e| e.id));
+                    s.fake
+                        .registries
+                        .resolve_fluids(fluid_ids.iter().map(String::as_str))
+                        .unwrap();
+                }
+                with_test_world(world, || {
+                    let level = s.level().level;
+                    note_level(level, 0);
+                    assert!(contents(&s, level, BASIN_POS).is_none(), "no basin yet");
+                    setup_basin(&mut s, BASIN_DOWN);
+                    let empty = contents(&s, level, BASIN_POS).expect("an empty basin");
+                    assert!(empty.inputs.is_empty() && empty.outputs.is_empty());
+                    assert!(empty.input_fluids.is_empty() && empty.output_fluids.is_empty());
+
+                    // Inputs with an empty slot between them, an output, and tanks: water in,
+                    // an empty lava tank, and a splash potion out.
+                    s.put_slot(BASIN_POS, 0, Some(s.stack(SUGAR, 2)));
+                    s.put_slot(BASIN_POS, 2, Some(s.stack(IRON, 3)));
+                    s.put_slot(BASIN_POS, 10, Some(s.stack(PLATE, 4)));
+                    let swiftness =
+                        Potion::new(Contents::of("minecraft:swiftness"), Bottle::Splash);
+                    with_world(|w| {
+                        let mut tanks = basin::Tanks::default();
+                        tanks.input[0] = Some((Fluid::Water, 500));
+                        tanks.input[1] = Some((Fluid::Lava, 0));
+                        tanks.output[1] = Some((Fluid::Potion(swiftness), 250));
+                        w.dims[0].basin_fluids.insert(BASIN_POS, tanks);
+                    });
+                    let c = contents(&s, level, BASIN_POS).expect("basin contents");
+                    let read = |v: &[ItemStack]| -> Vec<(String, u32)> {
+                        v.iter().map(|i| (stacks::id(&s, i), i.count())).collect()
+                    };
+                    assert_eq!(
+                        read(&c.inputs),
+                        vec![(SUGAR.to_owned(), 2), (IRON.to_owned(), 3)]
+                    );
+                    assert_eq!(read(&c.outputs), vec![(PLATE.to_owned(), 4)]);
+                    assert_eq!(
+                        c.input_fluids,
+                        vec![stack_of(&s, Fluid::Water, 500).unwrap()]
+                    );
+                    let potion = stack_of(&s, Fluid::Potion(swiftness), 250).unwrap();
+                    assert_eq!(c.output_fluids, vec![potion]);
+                    assert_eq!(c.output_fluids[0].amount, 250);
+                    assert!(
+                        c.output_fluids[0].components.is_some(),
+                        "the potion's contents"
+                    );
+
+                    // Fit for the filter API as they are.
+                    let bucket = CompiledFilter::compile(&s, &s.stack("minecraft:water_bucket", 1));
+                    assert!(bucket.test_fluid(&s, &c.input_fluids[0]));
+                    assert!(!bucket.test_fluid(&s, &c.output_fluids[0]));
+                    let mut bottle = s.stack("minecraft:splash_potion", 1);
+                    let mut patch = Compound::new();
+                    patch.insert(
+                        "minecraft:potion_contents".into(),
+                        crate::glue::logistics::items::contents_tag(&Contents::of(
+                            "minecraft:swiftness",
+                        ))
+                        .unwrap(),
+                    );
+                    bottle.apply_components(&patch).unwrap();
+                    let bottle = CompiledFilter::compile(&s, &bottle);
+                    assert!(bottle.test_fluid(&s, &c.output_fluids[0]));
+                    assert!(!bottle.test_fluid(&s, &c.input_fluids[0]));
                 });
             },
         );
