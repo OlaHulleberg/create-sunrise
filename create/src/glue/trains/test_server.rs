@@ -319,6 +319,8 @@ pub(in crate::glue) struct TestServer {
     fill: Option<BlockState>,
     pub(in crate::glue) blocks: HashMap<[i32; 3], BlockState>,
     pub(in crate::glue) unloaded: HashSet<[i32; 2]>,
+    /// Whether columns still load: the last save of a server that stops loads none.
+    pub(in crate::glue) loads: bool,
     pub(in crate::glue) refuse: HashSet<[i32; 3]>,
     /// The block entities whose item slots refuse writes, so a transaction on them aborts.
     pub(in crate::glue) refuse_slots: HashSet<[i32; 3]>,
@@ -528,6 +530,7 @@ impl TestServer {
             fill: None,
             blocks: HashMap::new(),
             unloaded: HashSet::new(),
+            loads: true,
             refuse: HashSet::new(),
             refuse_slots: HashSet::new(),
             unavailable: HashSet::new(),
@@ -2721,6 +2724,14 @@ impl LevelDimensionBackend for TestServer {
 }
 
 impl LevelChunksBackend for TestServer {
+    fn level_chunk_ref(&self, level: LevelRef, pos: [i32; 2]) -> Option<crate::platform::ChunkRef> {
+        Some(crate::platform::ChunkRef::new(level, pos))
+    }
+
+    fn chunk_loaded(&self, chunk: crate::platform::ChunkRef) -> bool {
+        !self.unloaded.contains(&chunk.pos())
+    }
+
     fn level_is_loaded(&self, _: LevelRef, pos: [i32; 3]) -> bool {
         (MIN_Y..MIN_Y + HEIGHT).contains(&pos[1])
             && !self.unloaded.contains(&[pos[0] >> 4, pos[2] >> 4])
@@ -2793,6 +2804,9 @@ impl LevelChunksBackendMut for TestServer {
         _: LevelRef,
         chunk: [i32; 2],
     ) -> Result<(), crate::platform::ChunkLoadError> {
+        if !self.loads {
+            return Err(crate::platform::ChunkLoadError::Unloaded);
+        }
         self.unloaded.remove(&chunk);
         Ok(())
     }

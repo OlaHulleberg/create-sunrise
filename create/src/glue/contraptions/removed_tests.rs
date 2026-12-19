@@ -1,0 +1,529 @@
+//! Anchors that go while they move: their structures back at the level's next turn, or as the
+//! world is saved before it. And data saved of a structure that is there, read again.
+
+use super::actors::{self, Stored};
+use super::bearings::tick_gantries;
+use super::{num, put_back_removed, save_moving};
+use crate::glue::persist;
+use crate::glue::server::update_all;
+use crate::glue::trains::test_server::{
+    AIR, BEARING_UP, HEAD_EAST, PISTON_EAST_MOVING, ROPE_PULLEY_X, SLIME, STONE, TestServer,
+    isolated_assembly,
+};
+use crate::glue::world::{note_level, with_test_world, with_world};
+use crate::platform::prelude::BlockStatesHost as _;
+use crate::platform::{
+    BlockPos, Compound, LevelDimension, dispatch_block_changed, dispatch_chunk_load,
+    dispatch_server_stopping, dispatch_world_save_start,
+};
+use create_engine::bearing::Turn;
+use create_engine::kinetics::{Axis, Dir};
+use create_engine::lifts::RunningClock;
+use create_engine::world::{BearingKind, Moving, Windmill};
+
+const WINDMILL: &str = "create:windmill_bearing[facing=up]";
+const CLOCK: &str = "create:clockwork_bearing[facing=up]";
+const ELEVATOR: &str = "create:elevator_pulley[facing=south]";
+
+const AT: [i32; 3] = [4, 64, 4];
+
+fn run(test: &str, body: fn(&mut TestServer)) {
+    isolated_assembly(
+        &format!("glue::contraptions::removed_tests::{test}"),
+        || {
+            let extra = [(WINDMILL, 0), (CLOCK, 0), (ELEVATOR, 0)];
+            let (mut s, world) = TestServer::with_create(&extra, &[]);
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                body(&mut s);
+            });
+        },
+    );
+}
+
+fn set(s: &mut TestServer, pos: [i32; 3], name: &str) {
+    let state = s.state(name);
+    assert!(s.level().set_state(pos, state, update_all()));
+}
+
+fn block(s: &mut TestServer, pos: [i32; 3]) -> String {
+    let state = s.level().block_state(pos).unwrap();
+    s.block_state_string(state).unwrap()
+}
+
+/// `anchor` at `pos` with a stone out on it; where the stone goes back to.
+fn moving(s: &mut TestServer, anchor: &str, pos: [i32; 3]) -> [i32; 3] {
+    set(s, pos, anchor);
+    let stone = num(s.state(STONE));
+    let [x, y, z] = pos;
+    let turning = |kind, o, angle| Windmill {
+        blocks: vec![(o, stone)],
+        sails: 8,
+        clockwise: true,
+        kind,
+        turn: Turn {
+            angle,
+            ..Turn::default()
+        },
+        stalled: false,
+        extras: Default::default(),
+    };
+    with_world(|w| {
+        let d = &mut w.dims[0];
+        match anchor {
+            BEARING_UP => {
+                let w = turning(BearingKind::Mechanical, [1, 1, 0], 88.0);
+                d.windmills.insert(pos, w);
+                let [a, b, c] = create_engine::contraption::rotate([1, 0, 0], 90, Axis::Y);
+                [x + a, y + 1 + b, z + c]
+            }
+            WINDMILL => {
+                let w = turning(BearingKind::Windmill, [0, 1, 0], 88.0);
+                d.windmills.insert(pos, w);
+                [x, y + 1, z]
+            }
+            CLOCK => {
+                let clock = RunningClock {
+                    clock: Default::default(),
+                    facing: Dir::Up,
+                    rpm: 4.0,
+                    hour: vec![([0, 1, 0], stone)],
+                    minute: None,
+                };
+                d.lifts.clocks.insert(pos, clock);
+                [x, y + 1, z]
+            }
+            ROPE_PULLEY_X => {
+                let blocks = vec![([0, 0, 0], stone)];
+                let mut p = create_engine::pulley::Pulley::new([x, y - 1, z], 0, 9, blocks);
+                p.offset = 2.4;
+                d.lifts.pulleys.insert(pos, p);
+                [x, y - 3, z]
+            }
+            ELEVATOR => {
+                let column = create_engine::elevator::column_of([x + 1, 0, z], Dir::West);
+                let blocks = vec![([0, 0, 0], stone)];
+                let anchor = [x, y - 3, z];
+                let e = create_engine::elevator::Elevator::new(y, anchor, 2, 9, column, 0, blocks);
+                d.lifts.elevators.insert(pos, e);
+                [x, y - 3, z]
+            }
+            _ => panic!("{anchor}"),
+        }
+    })
+    .unwrap()
+}
+
+const ANCHORS: [&str; 5] = [BEARING_UP, WINDMILL, CLOCK, ROPE_PULLEY_X, ELEVATOR];
+
+/// Each goes back at the level's next turn, with nothing of the game running (a frozen one), where
+/// Create's `remove` puts it; once. A save from another level leaves it waiting for that turn.
+#[test]
+fn a_removed_anchor_s_structure_goes_back_at_the_next_turn() {
+    run(
+        "a_removed_anchor_s_structure_goes_back_at_the_next_turn",
+        |s| {
+            let mut back = Vec::new();
+            for (i, anchor) in (0..).zip(ANCHORS) {
+                back.push(moving(s, anchor, [16 * i, 64, 4]));
+            }
+            for i in 0..5 {
+                set(s, [16 * i, 64, 4], AIR);
+            }
+            s.writes.clear();
+            s.parked = true;
+            save_moving(s);
+            assert!(s.writes.is_empty());
+            s.parked = false;
+            for _ in 0..2 {
+                put_back_removed(&mut s.level());
+            }
+            let written: Vec<_> = s.writes.iter().map(|w| w.0).collect();
+            assert_eq!(written, back);
+            for (p, anchor) in back.into_iter().zip(ANCHORS) {
+                assert_eq!(block(s, p), STONE, "{anchor}");
+            }
+        },
+    );
+}
+
+/// A landing breaks another moving bearing, and that one's a third: all land at once.
+#[test]
+fn a_landing_that_breaks_a_moving_anchor_lands_that_one_s_too() {
+    run(
+        "a_landing_that_breaks_a_moving_anchor_lands_that_one_s_too",
+        |s| {
+            let [x, y, z] = AT;
+            for i in 0..3 {
+                moving(s, WINDMILL, [x, y + i, z]);
+            }
+            set(s, AT, AIR);
+            put_back_removed(&mut s.level());
+            for i in 1..4 {
+                assert_eq!(block(s, [x, y + i, z]), STONE, "{i}");
+            }
+            let broken: Vec<_> = (1..3).map(|i| ([x, y + i, z], true)).collect();
+            assert_eq!(s.destroyed, broken);
+        },
+    );
+}
+
+/// A cell written since the anchor went stays as written, and the block that stood there drops.
+#[test]
+fn what_is_written_after_an_anchor_went_stays() {
+    run("what_is_written_after_an_anchor_went_stays", |s| {
+        for anchor in ANCHORS {
+            let back = moving(s, anchor, AT);
+            set(s, AT, AIR);
+            set(s, back, SLIME);
+            with_world(|w| w.removed_anchor_written(0, back));
+            put_back_removed(&mut s.level());
+            assert_eq!(block(s, back), SLIME, "{anchor}");
+            assert!(s.destroyed.is_empty(), "{anchor}: {:?}", s.destroyed);
+            set(s, back, AIR);
+        }
+    });
+}
+
+/// `Level.setBlock` loads the chunk it writes to.
+#[test]
+fn a_structure_goes_back_into_a_column_that_is_not_loaded() {
+    run(
+        "a_structure_goes_back_into_a_column_that_is_not_loaded",
+        |s| {
+            // At 270°, a block out to the east of a bearing at its column's edge is beyond it.
+            let anchor = [4, 64, 0];
+            let back = moving(s, BEARING_UP, anchor);
+            assert_eq!(back, [4, 65, -1]);
+            set(s, anchor, AIR);
+            s.unloaded.insert([0, -1]);
+            put_back_removed(&mut s.level());
+            assert!(!s.unloaded.contains(&[0, -1]));
+            assert_eq!(block(s, back), STONE);
+        },
+    );
+}
+
+/// A removed piston lands between two others as they went: the last one's stone takes the cell.
+#[test]
+fn anchors_go_back_in_the_order_they_went() {
+    run("anchors_go_back_in_the_order_they_went", |s| {
+        let [x, y, z] = AT;
+        moving(s, CLOCK, AT);
+        let piston = [x - 1, y + 1, z];
+        set(s, piston, PISTON_EAST_MOVING);
+        let (head, slime) = (num(s.state(HEAD_EAST)), num(s.state(SLIME)));
+        with_world(|w| {
+            let m = Moving {
+                anchor: piston,
+                blocks: vec![([0, 0, 0], head), ([1, 0, 0], slime)],
+                facing: Some(Dir::East),
+                range: 1,
+                ..Moving::default()
+            };
+            w.dims[0].pistons.insert(piston, m);
+        });
+        set(s, AT, AIR);
+        set(s, piston, AIR);
+        put_back_removed(&mut s.level());
+        assert_eq!(block(s, [x, y + 1, z]), SLIME);
+        assert_eq!(s.destroyed, [([x, y + 1, z], true)]);
+    });
+}
+
+/// The end of the level's tick has the structure back, and leaves what the game told of writing
+/// where it lands.
+#[test]
+fn the_level_s_turn_puts_a_structure_back_beside_what_the_game_wrote() {
+    run(
+        "the_level_s_turn_puts_a_structure_back_beside_what_the_game_wrote",
+        |s| {
+            let (there, free) = (AT, [AT[0], AT[1], AT[2] + 4]);
+            let [taken, back] = [there, free].map(|p| moving(s, WINDMILL, p));
+            set(s, there, AIR);
+            set(s, free, AIR);
+            set(s, taken, SLIME);
+            let [air, slime] = [AIR, SLIME].map(|n| s.state(n));
+            let [x, y, z] = taken;
+            let flags = update_all();
+            let at = BlockPos::new(x, y, z);
+            let told = &s.level_view();
+            dispatch_block_changed(told, LevelDimension::Overworld, at, air, slime, flags);
+            s.server_tick(false, &["minecraft:overworld"]);
+            assert_eq!([taken, back].map(|p| block(s, p)), [SLIME, STONE]);
+        },
+    );
+}
+
+/// The game's save has the structure back first, and its column written with it.
+#[test]
+fn a_save_puts_a_structure_back_and_writes_its_column() {
+    run("a_save_puts_a_structure_back_and_writes_its_column", |s| {
+        let back = moving(s, BEARING_UP, AT);
+        with_world(|w| {
+            let w = w.dims[0].windmills.get_mut(&AT).unwrap();
+            w.extras.glue = vec![create_engine::glue::Glue::span([0, 1, 0], [1, 1, 0])];
+        });
+        set(s, AT, AIR);
+        s.whole_transactions = true;
+        dispatch_world_save_start(s, true);
+        assert_eq!(block(s, back), STONE);
+        let saved = persist::read(&mut s.level(), [0, 0]);
+        assert!(saved.contains_key(&"create_glue".into()), "{saved:?}");
+    });
+}
+
+const START: [i32; 3] = [15, 64, 4];
+const ITEMS: [&str; 3] = [
+    "minecraft:slime_ball",
+    "minecraft:diamond",
+    "minecraft:coal",
+];
+
+/// A gantry with a stone, `offset` blocks east of `start`.
+fn gantry(s: &TestServer, start: [i32; 3], offset: f32) {
+    let gantry = create_engine::gantry::Moving {
+        start,
+        carriage_facing: Dir::Up,
+        shaft_facing: Dir::East,
+        offset,
+        per_tick: 0.0,
+        blocks: vec![([0, 1, 0], num(s.state(STONE)))],
+        carried: Default::default(),
+        limit: None,
+    };
+    with_world(|w| w.dims[0].gantries.push(gantry));
+}
+
+/// The structure keyed at `key` carries the first `n` of [`ITEMS`].
+fn hold(s: &TestServer, key: [i32; 3], n: usize) {
+    let mut slots = vec![None; ITEMS.len()];
+    for (slot, item) in slots.iter_mut().zip(&ITEMS[..n]) {
+        *slot = Some(s.stack_of(item, 1));
+    }
+    let stored = Stored {
+        slots,
+        internal: false,
+    };
+    actors::set_carried_storage(0, key, vec![([0, 1, 0], stored)]);
+}
+
+fn held(key: [i32; 3]) -> usize {
+    actors::storage_stacks(0, key).len()
+}
+
+/// Column 0 is written as it is now and let go.
+fn column_goes(s: &mut TestServer) {
+    persist::mark_unsaved(0, [0, 0]);
+    persist::publish(&mut s.level());
+    crate::glue::forget_column(0, [0, 0]);
+    s.unloaded.insert([0, 0]);
+}
+
+/// Picked up (or unloaded) since its start's column went: a gantry lands with what it carries
+/// then, and the column holds no second one, read by the landing or by the game after it.
+#[test]
+fn a_gantry_lands_with_what_it_carries_and_not_what_its_start_s_column_saved() {
+    run(
+        "a_gantry_lands_with_what_it_carries_and_not_what_its_start_s_column_saved",
+        |s| {
+            for (saved, live) in [(1, 3), (3, 0)] {
+                gantry(s, START, 2.0);
+                hold(s, START, saved);
+                column_goes(s);
+                hold(s, START, live);
+                s.dropped_items.clear();
+                tick_gantries(&mut s.level());
+                dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+                assert!(!s.unloaded.contains(&[0, 0]));
+                assert_eq!(block(s, [17, 65, 4]), STONE);
+                let dropped: Vec<_> = s.dropped_items.iter().map(|d| d.1.as_str()).collect();
+                assert_eq!(dropped, ITEMS[..live], "its stone holds nothing");
+                assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(0));
+                persist::publish(&mut s.level());
+                assert!(persist::read(&mut s.level(), [0, 0]).is_empty());
+                set(s, [17, 65, 4], AIR);
+            }
+        },
+    );
+}
+
+/// Another that started in that column, and waits elsewhere, stays as it is.
+#[test]
+fn a_gantry_s_landing_brings_back_nothing_of_one_that_still_moves() {
+    run(
+        "a_gantry_s_landing_brings_back_nothing_of_one_that_still_moves",
+        |s| {
+            let other = [15, 64, 8];
+            for first in [START, other] {
+                let last = if first == START { other } else { START };
+                for start in [first, last] {
+                    gantry(s, start, if start == START { 2.0 } else { 80.0 });
+                    hold(s, start, 1);
+                }
+                column_goes(s);
+                s.unloaded.insert([5, 0]);
+                hold(s, other, 3);
+                tick_gantries(&mut s.level());
+                assert_eq!(block(s, [17, 65, 4]), STONE);
+                let left = with_world(|w| std::mem::take(&mut w.dims[0].gantries)).unwrap();
+                let left: Vec<_> = left.iter().map(|g| (g.start, g.offset)).collect();
+                assert_eq!(left, [(other, 80.0)]);
+                assert_eq!(held(other), 3);
+                set(s, [17, 65, 4], AIR);
+            }
+        },
+    );
+}
+
+/// The start's column comes back while the gantry runs, then after the game was closed.
+#[test]
+fn a_gantry_s_start_s_column_restores_it_only_where_it_is_not_there() {
+    run(
+        "a_gantry_s_start_s_column_restores_it_only_where_it_is_not_there",
+        |s| {
+            gantry(s, START, 2.0);
+            hold(s, START, 1);
+            column_goes(s);
+            hold(s, START, 3);
+            with_world(|w| w.dims[0].gantries[0].offset = 40.0);
+            let gantries = || {
+                let all = with_world(|w| w.dims[0].gantries.clone()).unwrap();
+                all.iter().map(|g| (g.start, g.offset)).collect::<Vec<_>>()
+            };
+            dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+            assert_eq!((gantries(), held(START)), (vec![(START, 40.0)], 3));
+
+            with_world(|w| w.dims[0].gantries.clear());
+            actors::retain_storage(0, |_| false);
+            crate::glue::forget_column(0, [0, 0]);
+            dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+            assert_eq!((gantries(), held(START)), (vec![(START, 2.0)], 1));
+        },
+    );
+}
+
+/// The game's save writes a gantry with its start's column as it is then, though the column went
+/// long before; so does a stop, whose own save loads no column.
+#[test]
+fn a_save_and_a_stop_write_a_gantry_whose_start_s_column_is_gone_as_it_is_now() {
+    run(
+        "a_save_and_a_stop_write_a_gantry_whose_start_s_column_is_gone_as_it_is_now",
+        |s| {
+            for stops in [false, true] {
+                gantry(s, START, 2.0);
+                hold(s, START, 1);
+                column_goes(s);
+                hold(s, START, 3);
+                with_world(|w| w.dims[0].gantries[0].offset = 40.0);
+                s.whole_transactions = true;
+                if stops {
+                    dispatch_server_stopping(s, true);
+                    s.loads = false;
+                }
+                dispatch_world_save_start(s, true);
+
+                let back = comes_back(s);
+                assert_eq!((back, held(START)), (Some(40.0), 3), "stops: {stops}");
+                with_world(|w| w.dims[0].gantries.clear());
+                s.whole_transactions = false;
+            }
+        },
+    );
+}
+
+/// A column that couldn't be loaded isn't taken for an empty one: it is read once it is there.
+#[test]
+fn a_start_s_column_that_did_not_load_is_read_when_it_does() {
+    run(
+        "a_start_s_column_that_did_not_load_is_read_when_it_does",
+        |s| {
+            gantry(s, START, 2.0);
+            column_goes(s);
+            s.whole_transactions = true;
+            s.loads = false;
+            dispatch_world_save_start(s, true);
+
+            with_world(|w| w.dims[0].gantries.clear());
+            s.unloaded.clear();
+            dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+            assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(1));
+        },
+    );
+}
+
+/// The world opened again, as far as [`START`]'s column goes: where its gantry is then.
+fn comes_back(s: &mut TestServer) -> Option<f32> {
+    with_world(|w| w.dims[0].gantries.clear());
+    actors::retain_storage(0, |_| false);
+    crate::glue::forget_column(0, [0, 0]);
+    dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+    with_world(|w| w.dims[0].gantries.first().map(|g| g.offset)).flatten()
+}
+
+/// `read` of a block entity given data (`/data`) reaches its block entity, not the entity that
+/// moves; one whose column was away has its structure back as saved.
+#[test]
+fn data_given_to_a_moving_anchor_brings_back_nothing_it_carried() {
+    run(
+        "data_given_to_a_moving_anchor_brings_back_nothing_it_carried",
+        |s| {
+            let load = |s: &mut TestServer, data: &Compound| {
+                super::bearings::chunk_load(&mut s.level(), data);
+                super::lifts::chunk_load(&mut s.level(), data);
+            };
+            let anchors = ANCHORS.into_iter().chain([PISTON_EAST_MOVING]);
+            for anchor in anchors {
+                if anchor == PISTON_EAST_MOVING {
+                    set(s, AT, anchor);
+                    let m = Moving {
+                        anchor: AT,
+                        blocks: vec![([1, 0, 0], num(s.state(STONE)))],
+                        facing: Some(Dir::East),
+                        range: 1,
+                        ..Moving::default()
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(AT, m));
+                } else {
+                    moving(s, anchor, AT);
+                }
+                hold(s, AT, 1);
+                let mut saved = Compound::new();
+                super::bearings::chunk_save(&s.level(), [0, 0], &mut saved);
+                super::lifts::chunk_save(&s.level(), [0, 0], &mut saved);
+                hold(s, AT, 3);
+                load(s, &saved);
+                assert_eq!(held(AT), 3, "{anchor}");
+                let again = with_world(|w| w.dims[0].lifts.column(0, 0).len()).unwrap();
+                assert!(again < 2, "{anchor}");
+
+                with_world(|w| w.column_unloaded(0, 0, 0));
+                actors::retain_storage(0, |_| false);
+                load(s, &saved);
+                assert_eq!(held(AT), 1, "{anchor}");
+                with_world(|w| w.column_unloaded(0, 0, 0));
+                set(s, AT, AIR);
+            }
+        },
+    );
+}
+
+/// A gantry comes apart where its column is loaded, its start's column with it, so that one no
+/// longer holds it as saved.
+#[test]
+fn a_gantry_waits_for_its_column_and_lands_with_its_start_s() {
+    run(
+        "a_gantry_waits_for_its_column_and_lands_with_its_start_s",
+        |s| {
+            gantry(s, START, 2.0);
+            s.unloaded.extend([[0, 0], [1, 0]]);
+            tick_gantries(&mut s.level());
+            assert!(s.writes.is_empty());
+            s.unloaded.remove(&[1, 0]);
+            tick_gantries(&mut s.level());
+            assert!(s.unloaded.is_empty());
+            assert_eq!(block(s, [17, 65, 4]), STONE);
+            assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(0));
+        },
+    );
+}
