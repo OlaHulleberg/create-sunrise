@@ -12,6 +12,7 @@ pub mod boiler;
 pub mod contraptions;
 pub mod display;
 pub mod fan;
+pub mod filter;
 pub mod goggles;
 pub mod kinetics;
 pub mod links;

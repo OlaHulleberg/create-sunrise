@@ -136,7 +136,7 @@ an aliased block and a `*_sign` block with a block entity resolving as addon tar
 exchange test checks `TargetQuery.link`, `TargetText.pos`/`link`/`line`/`text` and the stats
 query's link position. `docs/addon-display.md` and `docs/addon-api.md` state the release after
 `6.0.11-0.2.4`, the bounds and the requirement to check or clamp `line`; `VALIDATION.md`'s
-`copy_from` references now name §14.
+`copy_from` references now name §15.
 
 Single player, world `DisplaySPReview2`, native image `native-814d486-f6ac9d5ad255` built from
 this branch with a temporary `displayprobe` mod (not committed) registering two sources on
@@ -194,6 +194,88 @@ Not tested in game: a dedicated server, contraption carrying of an addon source 
 the glue and engine tests), powering/unpowering a link, and the unexposed Java hooks listed in
 `docs/addon-display.md`. Only the Rust checks above ran; `./run.sh fuzz check` against a running
 server was not run.
+
+---
+
+## Addon API: filter matching (branch `feat/api-filter`), in game on Dev `814d486`
+
+`create::api::filter` compiles and evaluates Create's filters (`FilterItemStack`): list filters
+(`create:filter`), attribute filters (`create:attribute_filter`), package filters
+(`create:package_filter`) and plain item stacks. `CompiledFilter::compile(host, stack)` compiles
+`FilterItemStack.of` once; `test` evaluates `FilterItemStack.test(level, stack)` (`matchNBT =
+false`), `test_exact(host, candidate, match_components)` evaluates
+`FilterItemStack.test(level, stack, matchNBT)`, and `test_fluid(host, fluid)` evaluates
+`FilterItemStack.test(level, FluidStack)` for a whole `FluidStack` through
+`glue::fluids::handler::fluid_of`, components included. `to_nbt` and `from_nbt` save and restore
+a filter this port wrote (or a plain item id string), and `is_filter_item_id`, `is_filter_stack`
+and `CompiledFilter::is_filter_item` cover the remaining filter item checks. The API reuses the
+existing engine filter and glue conversion. It is read-only and does not expose editing filter
+stacks, reading a filter's stack back (`FilterItemStack.item()`), `FilterMenu` /
+`AttributeFilterMenu`, attribute lists or settings widgets. The docs note that no filter (`None`,
+an empty slot or `from_nbt` of an empty compound) accepts everything as Create's empty filter
+does, while an unreadable saved tag is different; tests belong on the server because recipe and
+creative-tab attributes are always false on clients; save `to_nbt` and keep the non-`Send`
+compiled filter beside it; `from_nbt` accepts any non-empty id string; the NBT round-trip covers
+only tags this port wrote; and fluids cover buckets, deny lists and potion bottles.
+
+Checks on this worktree off `origin/main` `da588a7a` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1270 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1913 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::items::filters::tests::api_compiled_filter_matches_items_fluids_and_nbt` covers plain and
+blank stacks (`plain.test(&s, &named)` is true while exact matching rejects the named iron),
+allow and deny lists, a list's stored `respect_nbt` overriding `test_exact`, attribute and
+package filters, `FluidStack` bucket and list matching, a potion bottle filter matching its
+potion fluid by contents and bottle, a deny list holding only a water bucket passing potions
+and lava but not water, an unregistered fluid returning false, NBT round-trips, plain item id
+strings and unknown-item NBT. `docs/addon-filter.md` and `docs/addon-api.md` state the release
+after `6.0.11-0.2.4`; `docs/addon-api.md` adds §13 and links the filter page in "See also", with
+`What comes next` renumbered to §14 and `copy_from` to §15; `VALIDATION.md`'s `copy_from`
+references are updated.
+
+Single player, world `FilterSPReview3`, native image `native-814d486-35dd8cb80ee2` built from this branch with a
+temporary `filterprobe` mod (not committed) registering a right-click block `filterprobe:test`
+that runs self-tests and evaluates the held item as a filter against iron, gold, named iron
+(`Probe Iron`), a package addressed `North Hub` and water/lava/swiftness potion fluids:
+
+- **Self-tests:** the probe logged `self ids is_filter_item_id filter=true attr=true pkg=true
+  iron=false wrench=false | is_filter_stack blank=true pkg_item=false`; `self plain
+  is_filter=false iron=true gold=false named_loose=true named_exact=false test_named=true`;
+  `self blank is_filter=true itself=true iron=false water=false potion=false`; `self allow
+  iron=true gold=true dirt=false exact_named=true roundtrip=Some((true, true, false))`; `self
+  deny iron=false dirt=true nbt_named=true nbt_plain_iron=false attr_named=true attr_iron=false
+  attr_water=false`; `self pkg north=true south=false iron=false fluid water=true lava=false
+  potion=false`; `self fluids bucket water=true lava=false potion=false | deny_bucket
+  water=false lava=true potion=true unregistered=false | potion_filter swiftness=true
+  splash=false water=false | no_components=true`; and `self nbt plain_restore=Some((true,
+  false)) string_restore=Some(true) empty_none=true bad_id_never=true malformed_none=true`.
+- **List filters:** `create_debug filter hand list allow minecraft:iron_ingot` gave `iron=true
+  gold=false named=true exact_named=true pkg=false water=false lava=false potion=false`; the
+  deny list set with `nbt` gave `iron=false gold=true named=true exact_named=true pkg=true
+  water=true lava=true potion=true`. After NBT round-trip the held allow list kept
+  `iron=true named=true gold=false` (`Some("iron=true gold=false named=true exact_named=true")`).
+- **Attribute and package filters:** `create_debug filter hand attribute any renamed` gave
+  `named=true exact_named=true` with the other candidates false; `create_debug filter hand
+  address North*` gave `pkg=true` with the other candidates false.
+- **Fluids and plain stacks:** a held water bucket gave `water=true lava=false potion=false`
+  with `is_filter_item=false`; a `create:filter` holding only a water bucket gave `water=true
+  lava=false potion=false`; a blank `create:filter` gave `is_filter_item=true` with every
+  candidate false. The self-test checked `Fluid::Water`, `Fluid::Lava`, a splash swiftness
+  potion, a regular swiftness potion filter, a deny list holding only a water bucket, an
+  unregistered fluid and a `create:potion` stack without components.
+- **Save and reload:** with an allow list of one iron ingot held, right-click logged the same
+  `iron=true gold=false named=true exact_named=true` line before saving and quitting and after
+  relaunching the same world without rebuilding the image; no probe errors or panics appeared.
+
+Not tested in game: a dedicated server, filter editing, filter menus and settings widgets (not
+exposed by this slice), or Create-on-Java filter tags. Only the Rust checks above ran;
+`./run.sh fuzz check` against a running server was not run.
 
 ---
 
@@ -1983,7 +2065,7 @@ Not done or limited:
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §14): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §15): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -2003,7 +2085,7 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §14 documents the field and says its item's defaults are deliberately not
+fake. `docs/addon-api.md` §15 documents the field and says its item's defaults are deliberately not
 copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
 jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
 Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own

@@ -1898,4 +1898,297 @@ mod tests {
         );
         assert_eq!(super::max_level(r##"{"text":"\"max_level\": 9"}"##), None);
     }
+
+    #[test]
+    fn api_compiled_filter_matches_items_fluids_and_nbt() {
+        use crate::api::filter::{CompiledFilter, is_filter_stack};
+        use crate::glue::fluids::handler::stack_of;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{FluidIdentity, FluidStack};
+        use create_engine::potion::Contents;
+        use create_engine::tank::{Bottle, Fluid, Potion};
+
+        isolated_assembly(
+            "glue::items::filters::tests::api_compiled_filter_matches_items_fluids_and_nbt",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &[
+                        "create:filter",
+                        "create:attribute_filter",
+                        "create:package_filter",
+                        "create:cardboard_package_10x12",
+                        "minecraft:iron_ingot",
+                        "minecraft:gold_ingot",
+                        "minecraft:dirt",
+                        "minecraft:water_bucket",
+                        "minecraft:splash_potion",
+                    ],
+                    |_| {},
+                );
+                // The whole mod may ask for more fluids than the test names; the error lists them.
+                let mut fluid_ids: Vec<String> =
+                    ["minecraft:water", "minecraft:lava", Fluid::POTION_ID]
+                        .map(str::to_owned)
+                        .into();
+                if let Err(unknown) = s
+                    .fake
+                    .registries
+                    .resolve_fluids(fluid_ids.iter().map(String::as_str))
+                {
+                    fluid_ids.extend(unknown.into_iter().map(|e| e.id));
+                    s.fake
+                        .registries
+                        .resolve_fluids(fluid_ids.iter().map(String::as_str))
+                        .unwrap();
+                }
+                let water = stack_of(&s, Fluid::Water, 1000).unwrap();
+                let lava = stack_of(&s, Fluid::Lava, 1000).unwrap();
+                let swiftness = Potion::new(Contents::of("minecraft:swiftness"), Bottle::Splash);
+                let potion = stack_of(&s, Fluid::Potion(swiftness), 250).unwrap();
+                let other_potion = stack_of(
+                    &s,
+                    Fluid::Potion(Potion::new(
+                        Contents::of("minecraft:healing"),
+                        Bottle::Regular,
+                    )),
+                    250,
+                )
+                .unwrap();
+                let missing = FluidStack {
+                    fluid: FluidIdentity::of_name("filterprobe:missing").unwrap(),
+                    amount: 1,
+                    components: None,
+                };
+                assert!(missing.key().is_none(), "the probe fluid is not registered");
+                let iron = s.stack("minecraft:iron_ingot", 1);
+                let gold = s.stack("minecraft:gold_ingot", 1);
+                let dirt = s.stack("minecraft:dirt", 1);
+                let water_bucket = s.stack("minecraft:water_bucket", 1);
+                let mut splash_swiftness = s.stack("minecraft:splash_potion", 1);
+                let mut contents = crate::platform::Compound::new();
+                contents.insert(
+                    "minecraft:potion_contents".into(),
+                    crate::glue::logistics::items::contents_tag(&Contents::of(
+                        "minecraft:swiftness",
+                    ))
+                    .unwrap(),
+                );
+                splash_swiftness.apply_components(&contents).unwrap();
+                let list_filter = s.stack("create:filter", 1);
+                let attr_filter = s.stack("create:attribute_filter", 1);
+                let pkg_filter = s.stack("create:package_filter", 1);
+                let mut named = iron.clone();
+                let mut patch = crate::platform::Compound::new();
+                patch.insert("minecraft:custom_name".into(), Tag::String("Iron".into()));
+                named.apply_components(&patch).unwrap();
+
+                assert!(!is_filter_stack(&s, &iron));
+                assert!(is_filter_stack(&s, &list_filter));
+                assert!(is_filter_stack(&s, &attr_filter));
+                assert!(is_filter_stack(&s, &pkg_filter));
+
+                let blank_filter = CompiledFilter::compile(&s, &list_filter);
+                assert!(blank_filter.is_filter_item());
+                assert!(blank_filter.test(&s, &list_filter));
+                assert!(!blank_filter.test(&s, &iron));
+                assert!(!blank_filter.test_fluid(&s, &water));
+
+                let plain = CompiledFilter::compile(&s, &iron);
+                assert!(!plain.is_filter_item());
+                assert!(plain.test(&s, &iron));
+                assert!(!plain.test(&s, &gold));
+                assert!(plain.test_exact(&s, &named, false));
+                assert!(!plain.test_exact(&s, &named, true));
+                // `test` ignores components: the named iron passes the plain iron.
+                assert!(plain.test(&s, &named));
+                assert!(!plain.test_fluid(&s, &water));
+
+                let bucket_filter = CompiledFilter::compile(&s, &water_bucket);
+                assert!(bucket_filter.test_fluid(&s, &water));
+                assert!(!bucket_filter.test_fluid(&s, &lava));
+                assert!(!bucket_filter.test_fluid(&s, &potion));
+                // A fluid the game doesn't have registered never matches.
+                assert!(!bucket_filter.test_fluid(&s, &missing));
+
+                // A potion bottle matches the potion fluid with its contents and bottle.
+                let potion_filter = CompiledFilter::compile(&s, &splash_swiftness);
+                assert!(potion_filter.test_fluid(&s, &potion));
+                assert!(!potion_filter.test_fluid(&s, &other_potion));
+                assert!(!potion_filter.test_fluid(&s, &water));
+                assert!(!potion_filter.test_fluid(&s, &missing));
+
+                // A list filter's allow/deny rules and NBT round-trip.
+                let mut list = list_filter.clone();
+                super::set_custom(
+                    &mut list,
+                    &[
+                        (
+                            ITEMS_KEY,
+                            Some(super::encode_items(
+                                &s,
+                                &[Some(iron.clone()), Some(gold.clone())],
+                            )),
+                        ),
+                        (RESPECT_NBT_KEY, Some(Tag::Byte(0))),
+                        (BLACKLIST_KEY, Some(Tag::Byte(0))),
+                    ],
+                );
+                let compiled_list = CompiledFilter::compile(&s, &list);
+                assert!(compiled_list.is_filter_item());
+                assert!(compiled_list.test(&s, &iron));
+                assert!(compiled_list.test(&s, &gold));
+                assert!(!compiled_list.test(&s, &dirt));
+                let saved_list = compiled_list.to_nbt(&s).expect("list filter serializes");
+                let restored_list =
+                    CompiledFilter::from_nbt(&s, &saved_list).expect("list filter restores");
+                assert!(restored_list.test(&s, &gold));
+                assert!(!restored_list.test(&s, &dirt));
+
+                // A deny list respecting components rejects the plain iron but lets the named
+                // iron through; a list entry's stored `respect_nbt` wins over `test_exact`.
+                let mut deny = list_filter.clone();
+                super::set_custom(
+                    &mut deny,
+                    &[
+                        (
+                            ITEMS_KEY,
+                            Some(super::encode_items(&s, &[Some(iron.clone())])),
+                        ),
+                        (RESPECT_NBT_KEY, Some(Tag::Byte(1))),
+                        (BLACKLIST_KEY, Some(Tag::Byte(1))),
+                    ],
+                );
+                let compiled_deny = CompiledFilter::compile(&s, &deny);
+                assert!(!compiled_deny.test(&s, &iron));
+                assert!(compiled_deny.test(&s, &named));
+                assert!(compiled_deny.test(&s, &gold));
+
+                let mut named_list = list_filter.clone();
+                super::set_custom(
+                    &mut named_list,
+                    &[
+                        (
+                            ITEMS_KEY,
+                            Some(super::encode_items(&s, &[Some(named.clone())])),
+                        ),
+                        (RESPECT_NBT_KEY, Some(Tag::Byte(1))),
+                        (BLACKLIST_KEY, Some(Tag::Byte(0))),
+                    ],
+                );
+                let compiled_named_list = CompiledFilter::compile(&s, &named_list);
+                assert!(!compiled_named_list.test_exact(&s, &iron, false));
+                assert!(compiled_named_list.test_exact(&s, &named, false));
+
+                let mut bucket_list = list_filter.clone();
+                super::set_custom(
+                    &mut bucket_list,
+                    &[
+                        (
+                            ITEMS_KEY,
+                            Some(super::encode_items(&s, &[Some(water_bucket.clone())])),
+                        ),
+                        (RESPECT_NBT_KEY, Some(Tag::Byte(0))),
+                        (BLACKLIST_KEY, Some(Tag::Byte(0))),
+                    ],
+                );
+                let compiled_bucket_list = CompiledFilter::compile(&s, &bucket_list);
+                assert!(compiled_bucket_list.test_fluid(&s, &water));
+                assert!(!compiled_bucket_list.test_fluid(&s, &lava));
+                assert!(!compiled_bucket_list.test_fluid(&s, &potion));
+                assert!(!compiled_bucket_list.test_fluid(&s, &missing));
+
+                // A deny list holding only a water bucket lets a potion through (Create's
+                // `ListFilterItemStack`), and lava, but not water.
+                let mut bucket_deny = list_filter.clone();
+                super::set_custom(
+                    &mut bucket_deny,
+                    &[
+                        (
+                            ITEMS_KEY,
+                            Some(super::encode_items(&s, &[Some(water_bucket.clone())])),
+                        ),
+                        (RESPECT_NBT_KEY, Some(Tag::Byte(0))),
+                        (BLACKLIST_KEY, Some(Tag::Byte(1))),
+                    ],
+                );
+                let compiled_bucket_deny = CompiledFilter::compile(&s, &bucket_deny);
+                assert!(compiled_bucket_deny.test_fluid(&s, &potion));
+                assert!(compiled_bucket_deny.test_fluid(&s, &lava));
+                assert!(!compiled_bucket_deny.test_fluid(&s, &water));
+
+                // A list's potion entry: with `respect_nbt` only that potion, without any potion.
+                for (respect, other_passes) in [(1, false), (0, true)] {
+                    let mut potion_list = list_filter.clone();
+                    super::set_custom(
+                        &mut potion_list,
+                        &[
+                            (
+                                ITEMS_KEY,
+                                Some(super::encode_items(&s, &[Some(splash_swiftness.clone())])),
+                            ),
+                            (RESPECT_NBT_KEY, Some(Tag::Byte(respect))),
+                            (BLACKLIST_KEY, Some(Tag::Byte(0))),
+                        ],
+                    );
+                    let compiled_potion_list = CompiledFilter::compile(&s, &potion_list);
+                    assert!(compiled_potion_list.test_fluid(&s, &potion));
+                    assert_eq!(
+                        compiled_potion_list.test_fluid(&s, &other_potion),
+                        other_passes
+                    );
+                    assert!(!compiled_potion_list.test_fluid(&s, &water));
+                }
+
+                // An attribute filter (whitelist of the `renamed` attribute).
+                let mut attr = attr_filter.clone();
+                super::write_attributes(
+                    &mut attr,
+                    Mode::WhitelistDisj,
+                    &[("create:renamed".into(), None, false)],
+                );
+                let compiled_attr = CompiledFilter::compile(&s, &attr);
+                assert!(compiled_attr.is_filter_item());
+                assert!(compiled_attr.test(&s, &named));
+                assert!(!compiled_attr.test(&s, &iron));
+
+                // A package filter matches packages by address.
+                let mut pkg = pkg_filter.clone();
+                super::set_custom(
+                    &mut pkg,
+                    &[(
+                        create_engine::package::ADDRESS_KEY,
+                        Some(Tag::String("North".into())),
+                    )],
+                );
+                let mut boxed = s.stack("create:cardboard_package_10x12", 1);
+                super::set_custom(
+                    &mut boxed,
+                    &[(
+                        create_engine::package::ADDRESS_KEY,
+                        Some(Tag::String("North".into())),
+                    )],
+                );
+                let compiled_pkg = CompiledFilter::compile(&s, &pkg);
+                assert!(compiled_pkg.is_filter_item());
+                assert!(compiled_pkg.test(&s, &boxed));
+                assert!(!compiled_pkg.test(&s, &iron));
+
+                let saved = plain.to_nbt(&s).expect("filter serializes to NBT");
+                let restored = CompiledFilter::from_nbt(&s, &saved).expect("filter restores");
+                assert!(restored.test(&s, &iron));
+                assert!(!restored.test(&s, &gold));
+                let old = CompiledFilter::from_nbt(&s, &Tag::String("minecraft:iron_ingot".into()))
+                    .expect("plain item id restores");
+                assert!(old.test(&s, &iron));
+                assert!(CompiledFilter::from_nbt(&s, &Tag::Int(1)).is_none());
+                let mut unknown = saved;
+                let Tag::Compound(c) = &mut unknown else {
+                    panic!("a saved stack is a compound");
+                };
+                c.insert("id".into(), Tag::String("filterprobe:missing".into()));
+                assert!(CompiledFilter::from_nbt(&s, &unknown).is_none());
+            },
+        );
+    }
 }
