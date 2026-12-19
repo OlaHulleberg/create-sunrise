@@ -40,14 +40,16 @@ use crate::glue::subsystem::CommandCall;
 use crate::platform::HostTransaction;
 use crate::platform::{
     CommandArgumentValue, CommandSource, Compound, CreativeModeTabs, CreativeTabPermissions, Hand,
-    Host, HostSide, Identifier, InteractionResult, ItemPart, ItemStack, MenuContainer,
-    MenuPickAllEvent, PlayerRef, ServerHost, SoundSource, Tag, Text, UseItemEvent, UseOnEvent,
+    Host, HostBlockStates as _, HostSide, Identifier, InteractionResult, ItemPart, ItemStack,
+    MenuContainer, MenuPickAllEvent, PlayerRef, ServerHost, SoundSource, Tag, Text, UseItemEvent,
+    UseOnEvent,
 };
 use create_engine::filter::{
-    self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Filter, ITEMS_KEY, LIST_SLOTS, MODE_KEY, Mode,
-    Passes, Probe, RESPECT_NBT_KEY, Spec,
+    self, ATTRIBUTES_KEY, Attribute, BLACKLIST_KEY, Empties, Filter, ITEMS_KEY, LIST_SLOTS,
+    MODE_KEY, Mode, Passes, Probe, RESPECT_NBT_KEY, Spec,
 };
 use create_engine::ghost_menu;
+use create_engine::tank::Fluid;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -95,6 +97,11 @@ fn text(t: Option<&Tag>) -> Option<String> {
     }
 }
 
+/// Whether the stack has components of its own (`isComponentsPatchEmpty` negated).
+fn has_components(stack: &ItemStack) -> bool {
+    stack.components().is_some() || stack.damage_component().is_some()
+}
+
 /// The stack's components as one canonical text (`isSameItemSameComponents`): its patch and
 /// damage, "" when it has neither.
 pub(crate) fn components(stack: &ItemStack) -> String {
@@ -109,19 +116,24 @@ pub(crate) fn address(stack: &ItemStack) -> String {
     text(custom(stack).get(&create_engine::package::ADDRESS_KEY.into())).unwrap_or_default()
 }
 
+/// The saved stacks of an `ItemContainerContents` list, each with its slot.
+fn slots_of(items: &[Tag]) -> impl Iterator<Item = (usize, &Compound)> {
+    items.iter().filter_map(|it| {
+        let Tag::Compound(c) = it else { return None };
+        let slot = match c.get(&"Slot".into()) {
+            Some(Tag::Byte(b)) => *b as u8 as usize,
+            Some(Tag::Int(i)) => *i as usize,
+            _ => 0,
+        };
+        Some((slot, c))
+    })
+}
+
 /// The stacks of an `ItemContainerContents` list, by slot.
 fn decode_items(host: &dyn Host, tag: Option<&Tag>, size: usize) -> Vec<Option<ItemStack>> {
     let mut slots = vec![None; size];
     if let Some(Tag::List(items)) = tag {
-        for it in items {
-            let Tag::Compound(c) = it else {
-                continue;
-            };
-            let slot = match c.get(&"Slot".into()) {
-                Some(Tag::Byte(b)) => *b as u8 as usize,
-                Some(Tag::Int(i)) => *i as usize,
-                _ => 0,
-            };
+        for (slot, c) in slots_of(items) {
             if let Some(cell) = slots.get_mut(slot) {
                 *cell = ItemStack::from_nbt(host, c);
             }
@@ -157,16 +169,44 @@ pub(crate) const SETTINGS: [&str; 6] = [
 
 /// What a filter slot's stack is (`FilterItemStack.of` reads it).
 pub(crate) fn spec(host: &dyn Host, stack: &ItemStack) -> Spec {
-    let c = custom(stack);
-    let list = c.get(&ITEMS_KEY.into());
+    let item = stack.item().name(host);
+    let typed = filter::FilterItem::of(&item).is_some() && has_components(stack);
+    if !typed {
+        return Spec {
+            item,
+            components: components(stack),
+            potion: crate::glue::logistics::items::potion_name(host, stack)
+                .and_then(|n| create_engine::tank::potion_fluid(&n)),
+            ..Spec::default()
+        };
+    }
+    let patch = stack.components().map(|p| p.as_nbt());
+    settings(host, item, patch)
+}
+
+/// A filter item's settings, read from its component patch in place: a list in a list is not
+/// copied at each step down.
+fn settings(host: &dyn Host, item: String, patch: Option<&Compound>) -> Spec {
+    let none = Compound::new();
+    let c = match patch.and_then(|p| p.get(&"minecraft:custom_data".into())) {
+        Some(Tag::Compound(c)) => c,
+        _ => &none,
+    };
+    let mut list = [None; LIST_SLOTS];
+    if let Some(Tag::List(items)) = c.get(&ITEMS_KEY.into()) {
+        for (slot, saved) in slots_of(items) {
+            if let Some(cell) = list.get_mut(slot) {
+                *cell = Some(saved);
+            }
+        }
+    }
     Spec {
-        item: stack.item().name(host),
-        components: components(stack),
-        has_list: list.is_some(),
-        list: decode_items(host, list, LIST_SLOTS)
+        item,
+        typed: true,
+        list: list
             .into_iter()
             .flatten()
-            .map(|s| spec(host, &s))
+            .filter_map(|saved| spec_of_saved(host, saved))
             .collect(),
         respect_nbt: flag(c.get(&RESPECT_NBT_KEY.into())),
         blacklist: flag(c.get(&BLACKLIST_KEY.into())),
@@ -187,10 +227,23 @@ pub(crate) fn spec(host: &dyn Host, stack: &ItemStack) -> Spec {
             ),
             _ => None,
         },
-        address: address(stack),
-        fluid: crate::glue::logistics::items::potion_name(host, stack)
-            .and_then(|n| create_engine::tank::potion_fluid(&n)),
+        address: text(c.get(&create_engine::package::ADDRESS_KEY.into())).unwrap_or_default(),
+        ..Spec::default()
     }
+}
+
+/// [`spec`] of a stack in a list, as it is saved there.
+fn spec_of_saved(host: &dyn Host, saved: &Compound) -> Option<Spec> {
+    if let Some(Tag::String(id)) = saved.get(&"id".into())
+        && let Some(Tag::Compound(patch)) = saved.get(&"components".into())
+        && !patch.is_empty()
+    {
+        let id = id.to_string_lossy();
+        if filter::FilterItem::of(&id).is_some() {
+            return Some(settings(host, id, Some(patch)));
+        }
+    }
+    ItemStack::from_nbt(host, saved).map(|s| spec(host, &s))
 }
 
 /// `FilterItemStack.of` on a copy of `stack` (a filter item one of it): the compiled filter,
@@ -201,6 +254,13 @@ pub(crate) fn filter_of(host: &dyn Host, stack: &ItemStack) -> Filter {
         let _ = s.set_count(1);
     }
     Filter::compile(&spec(host, &s)).with_source(Rc::new(s))
+}
+
+/// The filter a belt item's name stands for (`logistics::items::key_of`), as an older version
+/// saved a smart pipe's.
+pub(crate) fn filter_named(host: &dyn Host, item: &str) -> Option<Filter> {
+    let stack = crate::glue::logistics::items::stack_of(host, item, 1)?;
+    Some(filter_of(host, &stack))
 }
 
 /// The stack a filter came from (its item alone for one saved before filter items).
@@ -246,16 +306,23 @@ pub(crate) fn component(host: &dyn Host, stack: &ItemStack, id: &str) -> Option<
     host.item_default_component(stack.item(), id)
 }
 
-/// The enchantment ids of an `ItemEnchantments` component (`{levels: {..}}` or the map).
 /// `FLUID_CONTAINER`: the item has a fluid handler (`Capabilities.FluidHandler.ITEM`): the
-/// buckets, empty or of a fluid (vanilla's, milk and Create's honey and chocolate).
-fn fluid_container(id: &str) -> bool {
-    id == "minecraft:bucket" || create_engine::tank::Fluid::of_bucket(id).is_some()
+/// buckets, empty or of a fluid.
+fn fluid_container(host: &dyn Host, id: &str) -> bool {
+    id == "minecraft:bucket" || held_fluid(host, id).is_some()
 }
 
-/// `FluidContentsAttribute.extractFluids`: the fluid an item's handler holds, by id.
-fn held_fluid(id: &str) -> Option<String> {
-    create_engine::tank::Fluid::of_bucket(id).map(|f| f.id().to_owned())
+/// The fluid in bucket `id` (its `Capabilities.FluidHandler.ITEM`): what the game says, else one
+/// of a fluid that names the bucket as its own.
+fn held_fluid(host: &dyn Host, id: &str) -> Option<Fluid> {
+    let game = || {
+        let states = host.block_states();
+        let bucket = host.item_key(&Identifier::parse(id).ok()?)?;
+        let fluid = bucket.bucket_fluid(&states)?.name(host);
+        crate::glue::fluids::handler::learn(host, &fluid);
+        Fluid::of_registry_id(&fluid)
+    };
+    game().or_else(|| Fluid::of_bucket(id))
 }
 
 /// `DyeColor.byFireworkColor`'s colours: the colour each dye gives a firework star, a vanilla fact
@@ -406,6 +473,7 @@ pub(crate) fn enchanted(host: &dyn Host, stack: &ItemStack) -> bool {
     !enchantment_ids(component(host, stack, "minecraft:enchantments")).is_empty()
 }
 
+/// The enchantment ids of an `ItemEnchantments` component (`{levels: {..}}` or the map).
 fn enchantment_ids(tag: Option<Tag>) -> Vec<String> {
     let Some(Tag::Compound(c)) = tag else {
         return Vec::new();
@@ -532,8 +600,8 @@ impl Probe for Looked<'_> {
             Attribute::Smeltable => recipe(&self.id, |r| &r.smelting),
             Attribute::Smokable => recipe(&self.id, |r| &r.smoking),
             Attribute::Blastable => recipe(&self.id, |r| &r.blasting),
-            Attribute::FluidContainer => fluid_container(&self.id),
-            Attribute::HasFluid(f) => held_fluid(&self.id).is_some_and(|h| h == *f),
+            Attribute::FluidContainer => fluid_container(self.host, &self.id),
+            Attribute::HasFluid(f) => held_fluid(self.host, &self.id).is_some_and(|h| h.id() == f),
             Attribute::HasColor(c) => colors_of(host, stack, &self.id).contains(c),
             Attribute::ShulkerFillLevel(l) => shulker_level(host, stack, &self.id)
                 .is_some_and(|size| shulker_level_holds(l, size)),
@@ -589,6 +657,28 @@ pub(crate) fn passes_item(host: &dyn Host, filter: Option<&Filter>, item: &str) 
     f.test(&Looked::new(host, &stack))
 }
 
+/// `GenericItemEmptying` for the filters' items, from the recipes in force and the game.
+struct Emptied<'a>(&'a dyn Host);
+
+impl Empties for Emptied<'_> {
+    fn fluid(&self, item: &str) -> Option<Fluid> {
+        recipes::with(|r| {
+            let (_, e) = r.emptying.iter().find(|(i, _)| i == item)?;
+            Some(e.fluid)
+        })
+        .flatten()
+        .or_else(|| held_fluid(self.0, item))
+    }
+    fn recipes(&self) -> Option<u64> {
+        recipes::version()
+    }
+}
+
+/// `FilteringBehaviour.test(fluidStack)`: any fluid with no filter.
+pub(crate) fn passes_fluid(host: &dyn Host, filter: Option<&Filter>, fluid: Fluid) -> bool {
+    filter.is_none_or(|f| f.test_fluid(fluid, &Emptied(host)))
+}
+
 /// A detector's filter with the host to read attributes.
 pub(crate) struct Detector<'a> {
     pub(crate) host: &'a dyn Host,
@@ -602,8 +692,8 @@ impl Passes for Detector<'_> {
     fn item(&self, item: &str) -> bool {
         passes_item(self.host, self.filter, item)
     }
-    fn fluid(&self, fluid: create_engine::tank::Fluid) -> bool {
-        self.filter.is_none_or(|f| f.test_fluid(fluid))
+    fn fluid(&self, fluid: Fluid) -> bool {
+        passes_fluid(self.host, self.filter, fluid)
     }
 }
 
@@ -1660,8 +1750,8 @@ fn attributes_of(host: &dyn Host, stack: &ItemStack) -> Vec<filter_screen::AttrL
     for c in colors_of(host, stack, &id) {
         out.push(attr_line(host, "create:has_color", Some(c)));
     }
-    if let Some(f) = held_fluid(&id) {
-        out.push(attr_line(host, "create:has_fluid", Some(f)));
+    if let Some(f) = held_fluid(host, &id) {
+        out.push(attr_line(host, "create:has_fluid", Some(f.id().to_owned())));
     }
     let renamed = stack
         .components()
@@ -1899,6 +1989,174 @@ mod tests {
         assert_eq!(super::max_level(r##"{"text":"\"max_level\": 9"}"##), None);
     }
 
+    /// Puts `more` in the fluid registry with the fluids the whole mod asks for, which the error
+    /// lists.
+    fn resolve_fluids(s: &mut crate::glue::trains::test_server::TestServer, more: &[&str]) {
+        let mut ids: Vec<String> = more.iter().map(|id| (*id).to_owned()).collect();
+        let registries = &mut s.fake.registries;
+        if let Err(unknown) = registries.resolve_fluids(ids.iter().map(String::as_str)) {
+            ids.extend(unknown.into_iter().map(|e| e.id));
+            registries
+                .resolve_fluids(ids.iter().map(String::as_str))
+                .unwrap();
+        }
+        s.fluids = ids;
+    }
+
+    fn custom_filter(
+        s: &crate::glue::trains::test_server::TestServer,
+        entries: &[(&str, Option<Tag>)],
+    ) -> ItemStack {
+        let mut list = s.stack("create:filter", 1);
+        super::set_custom(&mut list, entries);
+        list
+    }
+
+    /// #1201: another mod's bucket, its fluid met by nobody, and the recipes' items, whose
+    /// recipes come after the filter was made.
+    #[test]
+    fn a_filter_finds_its_fluid_from_the_game_and_the_recipes_in_force() {
+        use crate::api::filter::CompiledFilter;
+        use crate::glue::fluids::handler::stack_of;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::FluidStack;
+
+        isolated_assembly(
+            "glue::items::filters::tests::a_filter_finds_its_fluid_from_the_game_and_the_recipes_in_force",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &[
+                        "create:filter",
+                        "create:attribute_filter",
+                        "minecraft:honey_bottle",
+                        "filterprobe:oil_bucket",
+                    ],
+                    |_| {},
+                );
+                s.fake
+                    .registries
+                    .fluid_bucket("filterprobe:oil", "filterprobe:oil_bucket");
+                resolve_fluids(&mut s, &["filterprobe:oil", "create:honey"]);
+                let oil = FluidStack::new(s.fluid_key("filterprobe:oil").unwrap(), 1);
+                let honey = stack_of(&s, Fluid::Honey, 1).unwrap();
+                let bucket = s.stack("filterprobe:oil_bucket", 1);
+                assert_eq!(Fluid::of_bucket("filterprobe:oil_bucket"), None);
+
+                let mut holds_oil = s.stack("create:attribute_filter", 1);
+                super::write_attributes(
+                    &mut holds_oil,
+                    Mode::WhitelistDisj,
+                    &[(
+                        "create:has_fluid".into(),
+                        Some("filterprobe:oil".into()),
+                        false,
+                    )],
+                );
+                assert!(CompiledFilter::compile(&s, &holds_oil).test(&s, &bucket));
+
+                let of_bucket = CompiledFilter::compile(&s, &bucket);
+                assert!(!of_bucket.test_fluid(&s, &honey));
+                assert!(of_bucket.test_fluid(&s, &oil));
+                let encoded = super::encode_items(&s, &[Some(bucket)]);
+                let deny = custom_filter(
+                    &s,
+                    &[
+                        (ITEMS_KEY, Some(encoded)),
+                        (BLACKLIST_KEY, Some(Tag::Byte(1))),
+                    ],
+                );
+                let deny = CompiledFilter::compile(&s, &deny);
+                assert!(!deny.test_fluid(&s, &oil) && deny.test_fluid(&s, &honey));
+
+                let bottle = CompiledFilter::compile(&s, &s.stack("minecraft:honey_bottle", 1));
+                assert!(!bottle.test_fluid(&s, &honey));
+                recipes::install_emptying(&[("minecraft:honey_bottle", Fluid::Honey)]);
+                assert!(bottle.test_fluid(&s, &honey) && !bottle.test_fluid(&s, &oil));
+                recipes::install_emptying(&[]);
+                assert!(!bottle.test_fluid(&s, &honey));
+            },
+        );
+    }
+
+    /// #1202: what the menu saves once every item is taken out of a deny list.
+    #[test]
+    fn an_emptied_deny_list_passes_everything() {
+        use crate::api::filter::CompiledFilter;
+        use crate::glue::fluids::handler::stack_of;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::items::filters::tests::an_emptied_deny_list_passes_everything",
+            || {
+                let (mut s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["create:filter", "minecraft:iron_ingot"],
+                    |_| {},
+                );
+                resolve_fluids(&mut s, &["minecraft:water"]);
+                let iron = s.stack("minecraft:iron_ingot", 1);
+                let water = stack_of(&s, Fluid::Water, 1).unwrap();
+                for deny in [true, false] {
+                    let emptied = custom_filter(
+                        &s,
+                        &[
+                            (ITEMS_KEY, None),
+                            (RESPECT_NBT_KEY, Some(Tag::Byte(0))),
+                            (BLACKLIST_KEY, Some(Tag::Byte(i8::from(deny)))),
+                        ],
+                    );
+                    let filter = CompiledFilter::compile(&s, &emptied);
+                    assert_eq!(filter.test(&s, &iron), deny);
+                    assert_eq!(filter.test_fluid(&s, &water), deny);
+                    assert_eq!(
+                        filter.item(&s).map(|i| super::components(&i)),
+                        Some(super::components(&emptied))
+                    );
+                }
+            },
+        );
+    }
+
+    /// Lists in lists, each read as it is when it stands in a slot itself.
+    #[test]
+    fn a_list_in_a_list_keeps_its_settings() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::items::filters::tests::a_list_in_a_list_keeps_its_settings",
+            || {
+                let (s, _) = TestServer::with_extra_states_and_items(
+                    &[],
+                    &["create:filter", "minecraft:iron_ingot", "minecraft:dirt"],
+                    |_| {},
+                );
+                let (iron, dirt) = (
+                    s.stack("minecraft:iron_ingot", 1),
+                    s.stack("minecraft:dirt", 1),
+                );
+                let list = |held: ItemStack, deny| {
+                    let held = super::encode_items(&s, &[None, Some(held)]);
+                    let deny = Tag::Byte(i8::from(deny));
+                    custom_filter(&s, &[(ITEMS_KEY, Some(held)), (BLACKLIST_KEY, Some(deny))])
+                };
+                let mut nested = list(iron.clone(), true);
+                for _ in 0..100 {
+                    nested = list(nested, false);
+                }
+                let passes =
+                    |f: &ItemStack, item| super::filter_of(&s, f).test(&Looked::new(&s, item));
+                assert!(passes(&nested, &dirt) && !passes(&nested, &iron));
+                let nested = list(nested, true);
+                assert!(!passes(&nested, &dirt) && passes(&nested, &iron));
+                // A blank filter in a list matches itself, as one in a slot does.
+                let blank = s.stack("create:filter", 1);
+                let held = list(blank.clone(), false);
+                assert!(passes(&held, &blank) && !passes(&held, &dirt));
+            },
+        );
+    }
+
     #[test]
     fn api_compiled_filter_matches_items_fluids_and_nbt() {
         use crate::api::filter::{CompiledFilter, is_filter_stack};
@@ -1926,22 +2184,10 @@ mod tests {
                     ],
                     |_| {},
                 );
-                // The whole mod may ask for more fluids than the test names; the error lists them.
-                let mut fluid_ids: Vec<String> =
-                    ["minecraft:water", "minecraft:lava", Fluid::POTION_ID]
-                        .map(str::to_owned)
-                        .into();
-                if let Err(unknown) = s
-                    .fake
-                    .registries
-                    .resolve_fluids(fluid_ids.iter().map(String::as_str))
-                {
-                    fluid_ids.extend(unknown.into_iter().map(|e| e.id));
-                    s.fake
-                        .registries
-                        .resolve_fluids(fluid_ids.iter().map(String::as_str))
-                        .unwrap();
-                }
+                resolve_fluids(
+                    &mut s,
+                    &["minecraft:water", "minecraft:lava", Fluid::POTION_ID],
+                );
                 let water = stack_of(&s, Fluid::Water, 1000).unwrap();
                 let lava = stack_of(&s, Fluid::Lava, 1000).unwrap();
                 let swiftness = Potion::new(Contents::of("minecraft:swiftness"), Bottle::Splash);
@@ -2178,6 +2424,11 @@ mod tests {
                 let restored = CompiledFilter::from_nbt(&s, &saved).expect("filter restores");
                 assert!(restored.test(&s, &iron));
                 assert!(!restored.test(&s, &gold));
+                // The stack comes back: any with its count, a filter item as one.
+                let several = CompiledFilter::compile(&s, &s.stack("minecraft:iron_ingot", 5));
+                assert_eq!(several.item(&s).map(|i| i.count()), Some(5));
+                let filters = CompiledFilter::compile(&s, &s.stack("create:filter", 5));
+                assert_eq!(filters.item(&s).map(|i| i.count()), Some(1));
                 let old = CompiledFilter::from_nbt(&s, &Tag::String("minecraft:iron_ingot".into()))
                     .expect("plain item id restores");
                 assert!(old.test(&s, &iron));

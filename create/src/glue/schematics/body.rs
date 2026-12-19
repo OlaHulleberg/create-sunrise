@@ -126,10 +126,22 @@ pub(crate) fn to_game(t: &Nbt) -> Tag {
 }
 
 /// One tag of a file from its type and payload, which is how the API reads a nameless root.
-fn decode_tag(kind: u8, payload: &[u8]) -> Option<Nbt> {
+fn game_tag(kind: u8, payload: &[u8]) -> Option<Tag> {
     let nameless = [&[kind], payload].concat();
     let (tag, _) = Tag::from_network_bytes(&nameless, Some(Limits::FILE.unpacked as u64)).ok()?;
-    Some(to_engine(&tag))
+    Some(tag)
+}
+
+fn decode_tag(kind: u8, payload: &[u8]) -> Option<Nbt> {
+    game_tag(kind, payload).map(|tag| to_engine(&tag))
+}
+
+/// A block's data as a file has it ([`decode_structure_with`]).
+pub(super) fn block_data(payload: &[u8]) -> Option<crate::platform::Compound> {
+    match game_tag(10, payload)? {
+        Tag::Compound(data) => Some(data),
+        _ => None,
+    }
 }
 
 /// `tag` as a file's root, named "" (`NbtIo.write`).
@@ -149,6 +161,17 @@ pub(super) fn decode_structure(
     bytes: &[u8],
     keep: impl Fn(&PaletteState) -> bool,
 ) -> Option<Structure> {
+    decode_structure_with(file, bytes, keep, |_, _, _| {})
+}
+
+/// [`decode_structure`], which hands `other` the block entity data of the other states
+/// ([`schematic_file::read_with`], [`block_data`]).
+pub(super) fn decode_structure_with(
+    file: &str,
+    bytes: &[u8],
+    keep: impl Fn(&PaletteState) -> bool,
+    other: impl FnMut([i32; 3], &PaletteState, &[u8]),
+) -> Option<Structure> {
     let limits = Limits::of_packed(bytes.len() as u64);
     let raw = match gzip::decode(bytes, limits.unpacked) {
         Ok(raw) => raw,
@@ -157,7 +180,7 @@ pub(super) fn decode_structure(
             return None;
         }
     };
-    let structure = schematic_file::read(&raw, limits, keep, decode_tag);
+    let structure = schematic_file::read_with(&raw, limits, keep, other, decode_tag);
     if structure.is_none() {
         crate::create_log!(
             "[create] Failed to read schematic {file}: invalid structure NBT or over the limits"
@@ -172,6 +195,7 @@ fn read_structure(
     dir: &DataDir,
     file: Leaf<'_>,
     keep: impl Fn(&PaletteState) -> bool,
+    other: impl FnMut([i32; 3], &PaletteState, &[u8]),
 ) -> Option<Structure> {
     let (handle, _) = dir.read_file(file).ok()?;
     let bytes = read_at_most(handle, Limits::FILE.unpacked as u64).ok()?;
@@ -182,15 +206,21 @@ fn read_structure(
         );
     }
     let bytes = bytes?;
-    decode_structure(file.name(), &bytes, keep)
+    decode_structure_with(file.name(), &bytes, keep, other)
 }
 
 pub(super) fn read_uploaded(
     instance: &Path,
     target: Uploaded<'_>,
     keep: impl Fn(&PaletteState) -> bool,
+    other: impl FnMut([i32; 3], &PaletteState, &[u8]),
 ) -> Option<Structure> {
-    read_structure(&target.folder(instance, false).ok()?, target.file, keep)
+    read_structure(
+        &target.folder(instance, false).ok()?,
+        target.file,
+        keep,
+        other,
+    )
 }
 
 pub(super) fn encode_structure(structure: &Structure) -> Option<Vec<u8>> {
@@ -256,7 +286,7 @@ pub(super) fn preview_structure(
     if let Some(owner) = owner
         && integrated_owner(host).as_deref() == Some(owner)
         && let Ok(target) = Uploaded::existing(owner, file)
-        && let Some(structure) = read_uploaded(&instance, target, |_| false)
+        && let Some(structure) = read_uploaded(&instance, target, |_| false, |_, _, _| {})
     {
         return Some(structure);
     }
@@ -264,6 +294,7 @@ pub(super) fn preview_structure(
         &folder(&instance, false).ok()?,
         existing_leaf(file).ok()?,
         |_| false,
+        |_, _, _| {},
     )
 }
 
@@ -571,14 +602,17 @@ mod tests {
         root.write_new(target.file, &bytes).unwrap();
         saved.write_new(target.file, &bytes).unwrap();
 
-        let loaded = read_uploaded(instance.path(), target, |_| true).unwrap();
+        let loaded = read_uploaded(instance.path(), target, |_| true, |_, _, _| {}).unwrap();
         assert_eq!(loaded.size, [1; 3]);
         assert_eq!(loaded.blocks.len(), 1);
         assert_eq!(
             loaded.palette[loaded.blocks[0].state].name(),
             "minecraft:stone"
         );
-        assert_eq!(read_structure(&root, target.file, |_| true), Some(loaded));
+        assert_eq!(
+            read_structure(&root, target.file, |_| true, |_, _, _| {}),
+            Some(loaded)
+        );
         assert!(matches!(
             read_for_table(instance.path(), target.file.name()),
             Err(UploadError::TooLarge(n)) if n == size
@@ -768,7 +802,7 @@ mod tests {
         let root = folder(instance.path(), false).unwrap();
         for file in ["build.nbt", "build_1.nbt"] {
             assert_eq!(
-                read_structure(&root, file_leaf(file).unwrap(), |_| true),
+                read_structure(&root, file_leaf(file).unwrap(), |_| true, |_, _, _| {}),
                 Some(structure.clone())
             );
         }
@@ -852,7 +886,7 @@ mod tests {
         };
         assert!(save(Limits::UPLOAD.entities + 1).is_err());
         let saved = Uploaded::new("Alex", "stands.nbt").unwrap();
-        assert!(read_uploaded(instance.path(), saved, |_| true).is_none());
+        assert!(read_uploaded(instance.path(), saved, |_| true, |_, _, _| {}).is_none());
         assert!(save(Limits::UPLOAD.entities).is_ok());
     }
 

@@ -53,6 +53,104 @@ ejector's stacks in flight, a tunnel's side filters and a station's schedule und
 
 Not played: Create itself, read only.
 
+## Filters find their fluids when asked, and smart pipes keep whole filters (branch `fix/filter-fluids`, #1201, #1202), in game on Dev `814d486`
+
+- **Fluids (#1201).** A plain stack's fluid was looked up once, as the filter was made, among the fluids Create had met and the recipes there were
+  then. A bucket of another mod, or a honey bottle in a filter loaded before the recipes, stayed without a fluid for good. Now it is found at the first
+  fluid test (potion, then `create:emptying` recipe, then the game's bucket), kept, and asked again only after the recipes are reloaded.
+- **Emptied deny lists (#1202).** The menu saves a list without items as its two settings alone, which were read only beside a list. Now they count.
+- **Smart pipes** had their own copy of the filter: the item's id and one fluid. Every list filter was shut and lost its settings at a save, and the
+  player's filter item stayed in the hand and never dropped. They now hold the filter like every other slot, and take, return and drop the item.
+- **Nested lists** copied everything below them at each step down. They are now read in place: a list 400 deep compiles in 0.7 ms, before in 820 to
+  990 ms; 100 deep in 0.2 to 0.3 ms, before in 52 to 83 ms. A train's cargo condition compiled its filter once for each stack aboard, now once a look.
+- `CompiledFilter::item(host)` gives back the stack (`FilterItemStack.item()`).
+
+Single player and a dedicated server with a joined client, fresh and after a restart; a smart pipe pumping from a creative tank into a tank, and a smart
+observer on the creative tank. A test mod had a world fluid with the game's bucket (oil) and a tank-only fluid with its own `bucket_item` (gas).
+
+| Filter | Main (`f337888c`) | Now |
+|---|---|---|
+| Oil bucket, its fluid never met | pipe shut, also after a restart; with oil met by then, the observer is off after a restart | passes |
+| Gas's own bucket | passes once gas was met; observer off after a restart | passes |
+| Honey bottle on honey, Builder's Tea on tea | pipe passes, observer off | passes |
+| Honey bottle on water, blank filter | shut | shut |
+| Deny list emptied in the filter's screen | pipe shut, brass funnel shut | passes water and items |
+| Allow list with a honey bottle, on honey | pipe shut, observer off | passes |
+| Deny list with a water bucket | pipe shut to honey too | honey passes, water doesn't |
+| Deny list put in a smart pipe in survival, taken back, pipe broken | stays in the hand, nothing back, no drop | leaves the hand, comes back whole, drops whole |
+| A datapack makes the honey bottle empty into water, `/reload`, then without it, `/reload` | pipe stays on honey, observer off | pipe and observer follow both times |
+| Smart pipe with the emptied deny list moved by a piston | settings already lost | lands with its filter whole |
+
+In the deny list rows only the pipe tells about fluids: an observer tests its target's own block item first, as Create's does, and a tank is no water
+bucket. So it is on for the water bucket's deny list whatever the fluid, on main too. The last two rows were played on main in single player only, as was the filter's screen.
+
+The API gave the same answers from the first server tick. 10,000 fluid tests of one filter on the server, its fluid already found, take 1.2 to 2.7 ms
+(main 1.2 to 1.7 ms).
+
+A world saved on main was opened: single items in smart pipes work. A list filter there was saved without its settings, so it comes back blank and shut and
+must be set again; since main left the player the item, breaking that pipe gives a spare blank filter.
+
+`check.sh` passed (SDK check, format, clippy, 1286 mod, 1933 engine, 76 `create-data` and 173 fuzz tests). With any of eleven parts of the change taken out, a
+test fails. `./run.sh fuzz check` against a running server was not run.
+
+**After the review.** The slot's whole item went to clients as one NBT string, which holds 65,535 bytes: a 45-page book in a smart pipe kept its chunk from
+every client. Now its id goes, as from the other slots, and a potion with its contents, or with its colour alone where they pass 1 KB. The item itself is saved,
+carried, copied and printed as NBT, never as one string. Played in single player and on a dedicated server with a joined client: the book, and a list filter
+holding it, put in by a survival click; rejoined and restarted (the chunk arrives, both filters whole, the list given back whole); both on a moving piston,
+rejoined under way, landed and restarted; the list copied with a clipboard and pasted for one filter, also after a restart. A second client got the chunk on the
+server. The slots show the book, a bucket, two potions, the list and nothing. Honey bottle, unmet bucket and emptied deny list again, fresh and restarted.
+`check.sh` passed on the branch with main `ea687321` merged in (1296 mod, 1934 engine, 76 `create-data`, 173 fuzz tests). Each new test fails without the line it guards.
+Not played: a bearing, an older moving structure (a test reads one), a potion too long for a string (a test; a name of 900 letters was played). An item drain still sends and saves the item
+on it as one string, as on main: the book lying on one can't be sent either.
+
+Tests only, not played: a smart pipe dropped by a structure that can't put it down, its filter read from a Java schematic. The basin's recipe filter, the
+train conditions, the clipboard and the Schematicannon were played in the review, both modes. Create itself was read, not run. An item with its own fluid handler that is no bucket still matches no fluid, where Create asks the handler.
+Outside filters, an item drain still doesn't empty another mod's bucket until its fluid is met, on main and here.
+
+## A waiting Schematicannon keeps its place and leaves no hole, and addon prices without a count limit (branch `fix/cannon-leftovers`, #1203, #1204, #1207), in game on Dev `814d486`
+
+- **Gunpowder before the schematic is read (#1203).** A loaded cannon waits its turn to read its file. It burned powder it was given meanwhile, so
+  it no longer looked like one that had waited, and Play started over. Now it burns none until the file is read.
+- **A block at the awaited spot for a moment (#1203).** The cannon went on past a target it couldn't print, and left a hole. Create stays on it. So does
+  the port now, with one exception: once the awaited block itself, in any state, has stood there for 100 ticks, the cannon goes on, as a player set
+  it. Another block holds it until it is gone or "skip missing" is switched on. Create would stay in both cases.
+- **The worldshaper (#1204)** picked shafts and cogwheels, as the game says Create's blocks have no block entity. The cannon, the worldshaper, the
+  track paver and the saving of schematics now ask one function. Create's own blocks in `create:safe_nbt` can be picked, without their data. The
+  symmetry wand doesn't ask, and neither does Create's.
+- **Addon blocks with data (#1207).** The data of blocks with a registered price no longer counts towards the 16,384 blocks whose data is kept, unless the block is also in `create:safe_nbt`. It stays as
+  the file has it, is unpacked one block at a time and is dropped after the load. What limits it is the file: 256 KB packed, 32 MiB unpacked,
+  4,194,304 tags and 131,072 blocks. The worst files found (60,000 blocks, 22 MiB, 3.4 million tags) took 0.29 s a load in an optimised build,
+  against 0.04 s for a similar one of plain blocks; a player's loads still get at most a tenth of the server's time.
+- **A price naming an item that doesn't exist** is warned about once for each block and item, at most 64.
+
+Survival, single player and a dedicated server with a joined client, main (`f337888c`) against the branch, the same results on both:
+
+| Case | Main | Now |
+|---|---|---|
+| The awaited block, another, or first one and then the other at the awaited spot for 2.5 to 4.5 s, then gone and the item given | a hole | whole, each paid once |
+| The awaited block set by hand and left | finishes | finishes, the item kept |
+| Another block left there | skipped | stays; goes on with "skip missing" |
+| 24 cannons out of gunpowder, the first block changed, given powder as soon as they load | 8 of 24 paused, 6 on the server; Play replaces the block and pays again | 24 of 24 go on, the block stays, each paid once |
+| The worldshaper on a shaft, a cogwheel and a large cogwheel | picked | refused |
+| On a basin, a sign, a chest; a creative motor, a casing, stone | refused; picked | the same |
+| 20,000 addon blocks with data (61 KB) uploaded at the table | refused | uploaded; 16 printed for 33 iron at 2 each, priced by their data |
+| Prices naming two items that don't exist, one of them in two schematics | no log | two lines |
+| The schematic deleted or replaced while the cannon waits | prints on as read; after a load: deleted, expired and an empty schematic back; another, paused and ready; the same again or with other data, goes on | the same |
+| `kill -9` of the game, or of the server and client, with six cannons waiting or printing | nothing printed, paid or replaced by the load, nothing paid twice, no entity twice | the same |
+
+After a kill one block of a running print sometimes stood unpaid, on main and the branch. That fits a chunk saved later than the cannon's; the cause
+wasn't traced.
+
+As before, and as in Create: a cannon that was played but never had gunpowder, so nothing is printed, is paused and ready after a load.
+
+After these runs two lines that had no effect were removed from the engine. An independent review played that build, survival, in both modes: other
+blocks at the awaited spot (doors, beds, belts, chests), a stop and a load while one stands, prices in all 12 turns and mirrors, the track paver, the
+worldshaper, and 286 blocks saved by the port and printed with a restart in between, each paid once. After the review the missing item became a plain
+warning, and tests were added; only that line changed, and it wasn't played again.
+
+Not played: Create itself, read only. Play pressed after a load, but before the schematic is read, is forgotten; place and payment stay right.
+The mechanical roller's paving still asks only the game whether a block has a block entity.
+
 ## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`
 
 - **Stuck after a load (#1177).** Create saves where the printer stands and its missing item, but `loadSchematic` starts the print over, and the
@@ -66,9 +164,7 @@ Not played: Create itself, read only.
 - **Protect block entities** didn't know Create's own blocks: the game says they have no block entity. So a restart also printed a belt that had
   landed again when it lay the other way round than in the file. The cannon now leaves Create's block entities alone too, unless told to replace them.
 - **Other than Create, from its Java:** a creative crate given to a waiting cannon supplies the block it waits for, where Create leaves that block
-  out. A cannon whose awaited block is set by hand, or no longer wanted in its mode, goes on and doesn't come back to it, where Create
-  stays and prints it once the spot is free again. Stop clears "target not
-  loaded", so the next print doesn't take the block beside it in "replace with empty".
+  out. Stop clears "target not loaded", so the next print doesn't take the block beside it in "replace with empty".
 
 Survival, single player and a dedicated server with a joined client, the same results on both; blocks, entities and items in the chest counted.
 Main is `b32967c4`, before #1197. "Three loads" is walking away and back twice, then a restart.
@@ -99,8 +195,7 @@ The review played it again, main against the branch, single player and server: 1
 printed, stopped and restarted, and loaded while waiting, 85 of 85 whole and paid once on both (main 56 and 48); 15 cannons through every kind of
 wait, five quick loads and damaged places, all right on both; "protect block entities" as Create's in all modes.
 
-Known: a cannon out of gunpowder that gets some after a load but before its schematic is read again is paused and ready, and Play starts over
-(engine test). Not played: Create itself, read only; a world from 0.2.3; a schematic file deleted or uploaded again; a crash instead of a stop.
+Not played: Create itself, read only; a world from 0.2.3. What else was left is in the section of `fix/cannon-leftovers`.
 
 ## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
 
@@ -466,6 +561,83 @@ behaviour is registered (covered by the glue test), re-registration in the middl
 (covered by the glue test), block entity targets, target removal mid-cycle, or a dedicated
 server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server was not
 run.
+
+---
+
+## Addon API: basin contents, raw addon recipe JSON and recipe predicates (branch `feat/api-basin-r2`), in game on Dev `814d486`
+
+`create::api::basin` adds three helpers for addon basin machines:
+
+- `contents(host, level, pos)` takes `&dyn ServerHost` like `is_basin`, `can_continue` and
+  `heat_level`, so a recipe predicate can call it. It returns `BasinContents` with the non-empty
+  input and output item slots and input and output tanks as `FluidStack`s (with potion contents and
+  bottle components, ready for `CompiledFilter::test_fluid`). Empty slots and tanks are left out;
+  results waiting in a sideways basin's spout buffers are not in the basin and not in the snapshot.
+- `recipe_json(recipe_type, recipe_id)` returns the raw JSON text of a loaded addon basin recipe
+  under its own addon recipe type (asking by `create:compacting` for an addon press recipe gives
+  `None`). Raw JSON is stored only for recipes the last reload actually read as basin recipes.
+- `register_recipe_predicate(recipe_type, predicate)` registers one predicate per addon recipe
+  type (a second call replaces the first; invalid or `create:`/`minecraft:` ids are refused). The
+  `RecipeCheck` gives `host`, `level`, basin `pos`, the `BasinRecipe` under its own addon type and
+  its raw JSON. The predicate belongs to the recipe's own type wherever it is found: Create's press
+  asks it when looking for a recipe, when checking whether to restart and when applying at the
+  bottom of its stroke, and `matching_recipes`, `recipe_matches` and `apply_recipe` ask it whether
+  the recipe is queried by its own type or by `create:compacting`. It is asked last, only after the
+  recipe's ingredients, heat, outputs and (where applicable) filter fit; asking for
+  `create:compacting` no longer bypasses it. `publish` fetches each addon type's recipe list once
+  rather than once per recipe.
+
+Checks on this worktree off `origin/main` `f337888c` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1286 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1930 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::processing::basin::addon_basin_tests::publish_keeps_each_loaded_addon_recipes_json_under_its_own_type`
+covers raw JSON stored through a real recipe publish, a readable recipe beside an unparseable one,
+the recipe in the press book, querying by `create:compacting` giving `None`, and removal on reload.
+`the_press_asks_an_addon_press_types_predicate_last` covers the press refusing to start, refusing
+at the bottom without consuming inputs, running and restarting when allowed, and not asking the
+predicate before ingredients or spout room fit.
+`an_addon_press_recipe_asked_for_as_compacting_keeps_its_own_predicate` covers
+`matching_recipes`, `recipe_matches` and `apply_recipe` under both the own type and
+`create:compacting`, asking last, replacing the predicate, keeping it on refused ids, and calling
+`contents` from inside the predicate.
+`api_contents_reads_inputs_outputs_and_tanks_as_fluid_stacks` covers input and output slots with
+an empty slot omitted, an empty tank omitted, water and a splash potion as `FluidStack`s with
+potion components, and `CompiledFilter::test_fluid` matching them. `docs/addon-basin.md` and
+`docs/addon-api.md` §10 document the new helpers, timing and limits.
+
+Single player, world `BasinR2SPFinal2`, native image `native-814d486-cf243df861df` built from this branch with a
+temporary `basinprobe` mod (not committed) defining a `basinprobe:fermenting` recipe type, two
+recipes (`basinprobe:fermenting/sugar_allow` and `.../sugar_deny`) with a custom `mold` field, and
+a predicate that accepts only `sugar_allow` when `raw_json` contains `basinprobe:bar`, `pos` is
+the basin and `contents(check.host, check.level, check.pos)` succeeds:
+
+- **Registration:** the probe logged `register recipe_type=Ok(()) pred=Ok(()) bad=Err(InvalidId
+  { recipe_type: "bad" }) reserved=Err(ReservedNamespace { recipe_type: "create:basin" })`.
+- **Raw JSON:** with an empty basin, `recipe_json` returned the raw text for both loaded recipes
+  (including `"mold":"basinprobe:bar"`) and `None` for `basinprobe:fermenting/missing`.
+- **Empty basin:** `contents` reported `inputs=[] outputs=[] input_fluids=[] output_fluids=[]`;
+  `matching_recipes` returned `Some([])`, and `recipe_matches` / `apply_recipe` were false for
+  both recipes; the predicate was not asked for any of them (ingredients missing).
+- **Sugar in basin:** after dropping one `minecraft:sugar` onto the basin, `contents` reported
+  `inputs=["minecraft:sugarx1"]`, `matching_recipes` ran the predicate on both matching recipes
+  (the predicate read `contents` through `check.host` and logged `contents_inputs=1
+  contents_fluids=0`) and returned `Some(["basinprobe:fermenting/sugar_allow"])`; `recipe_matches`
+  returned `Some(true)` for `sugar_allow` and `Some(false)` for `sugar_deny`; `apply_recipe`
+  returned `Some(false)` for `sugar_deny` and `Some(true)` for `sugar_allow`, leaving `contents`
+  with `outputs=["minecraft:emeraldx1"]` and no input items.
+- **Errors:** no probe errors or panics appeared.
+
+Not tested in game: fluid/potion snapshots in `contents` (covered by the unit test), the press
+predicate paths (covered by the unit tests), a predicate that changes across a reload, or a
+dedicated server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server
+was not run.
 
 ---
 

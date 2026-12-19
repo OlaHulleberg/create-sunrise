@@ -893,7 +893,13 @@ JSON, press selection and the query/apply table. Registration is `register_recip
 `register_press_recipe_type(r, "mymod:compression_molding")` from `Hooks::register` on both sides, after which
 `recipes`, `matching_recipes`, `recipe_matches` and `apply_recipe` read the same books Create's machines run.
 If any registration for a type opts into the press, the type is accepted; this extends the built-in Java press,
-which only accepts compacting and square crafting recipes over a basin.
+which only accepts compacting and square crafting recipes over a basin. `contents(host, level, pos)` (taking
+`&dyn ServerHost`) snapshots a loaded basin's non-empty input and output slots and tanks, its fluids as `FluidStack`s;
+results waiting in a sideways basin's spout buffers aren't in it. `recipe_json` reads a loaded addon recipe's raw JSON
+under its own type. `register_recipe_predicate` gives an addon recipe type one predicate (a second registration
+replaces the first), asked wherever the type's recipes are found: by Create's press over a basin when it looks, applies
+and restarts, and by `matching_recipes`, `recipe_matches` and `apply_recipe` whether asked for by the recipe's own type
+or `create:compacting`. It is asked last, only about a recipe whose ingredients, heat and outputs fit.
 
 ---
 
@@ -939,8 +945,8 @@ package filters (`create:package_filter`) and plain item stacks, in addon machin
 
 `CompiledFilter::compile(host, stack)` compiles the filter once, to keep and reuse; `test` and
 `test_exact(host, candidate, match_components)` test item stacks, and `test_fluid(host, fluid)` tests a
-whole `FluidStack`, components included, so potions are told apart. `to_nbt` and `from_nbt` save and
-restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
+whole `FluidStack`, components included, so potions are told apart. `item(host)` gives the stack it was
+compiled from, `to_nbt` and `from_nbt` save and restore a filter this port wrote, and `is_filter_item_id`, `is_filter_stack` and
 `CompiledFilter::is_filter_item` check Create's filter items. No filter (an empty slot, a `None`) means
 accept everything, as Create's empty filter does. Decide on the server: recipe and creative tab
 attributes are always false on a client.

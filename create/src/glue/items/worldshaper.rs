@@ -12,6 +12,8 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::worldshaper_screen::{self as screen, Configure};
 use super::{Item, action_bar, custom, held, is, set_custom, set_held, sneaking};
+use crate::glue::block_in_tag;
+use crate::glue::decor::has_block_entity;
 use crate::glue::names::Named as _;
 use crate::glue::outline::{Lines, cluster_faces};
 use crate::glue::owned::OwnedEquipment as _;
@@ -202,10 +204,18 @@ fn is_air(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::is_air(state.block().name(host).as_str())
 }
 
+/// Whether `trySelect` takes `state` for what its block entity is: none, or one of Create's in
+/// `create:safe_nbt`. Create takes the game's own there too (a sign, a banner), with their data,
+/// which the port doesn't copy.
+fn block_entity_allows(host: &dyn Host, state: BlockState) -> bool {
+    !has_block_entity(host, state)
+        || (host.block_states().has_block_entity(state) != Some(true)
+            && block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true))
+}
+
 /// `ZapperInteractionHandler.leftClickingBlocksWithTheZapperSelectsTheBlock` → `trySelect`: the
 /// worldshaper in the main hand (not sneaking) picks the block it looks at within 128 blocks,
-/// unless it can't be picked (no item, a block entity: Create takes those of `create:safe_nbt`
-/// with their data, which the port doesn't copy) or it already uses that state; the click
+/// unless it can't be picked (no item, its block entity) or it already uses that state; the click
 /// then breaks nothing. Whether it picked.
 pub(super) fn left_click(lv: &mut ServerLevel<'_>, player: PlayerRef) -> bool {
     select(lv, player).is_some()
@@ -218,8 +228,7 @@ fn select(lv: &mut ServerLevel<'_>, player: PlayerRef) -> Option<()> {
     }
     let (hit, _) = aimed(lv, player)?;
     let state = lv.block_state(hit)?;
-    let facts = lv.host.block_states();
-    if lv.host.block_item(state.block()).is_none() || facts.has_block_entity(state) == Some(true) {
+    if lv.host.block_item(state.block()).is_none() || !block_entity_allows(&*lv.host, state) {
         return None;
     }
     let text = lv.host.block_state_string(picked(&*lv.host, state)?)?;
@@ -543,3 +552,27 @@ pub(super) fn submit_custom_geometry(
 }
 
 const OUTLINE: u32 = 0xBF_BFBF;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+    #[test]
+    fn a_pick_refuses_create_s_block_entities_but_the_tagged_ones() {
+        isolated_assembly(
+            "glue::items::worldshaper::tests::a_pick_refuses_create_s_block_entities_but_the_tagged_ones",
+            || {
+                const SHAFT: &str = "create:shaft[axis=z,waterlogged=false]";
+                const MOTOR: &str = "create:creative_motor[facing=north]";
+                const CASING: &str = "create:andesite_casing";
+                let states = [(SHAFT, 0), (MOTOR, 0), (CASING, 0)];
+                let (mut s, _world) = TestServer::with_extra_states(&[], &states, |_| {});
+                s.tag_block("create:safe_nbt", MOTOR);
+                for (state, picks) in [(SHAFT, false), (MOTOR, true), (CASING, true)] {
+                    assert_eq!(block_entity_allows(&s, s.state(state)), picks, "{state}");
+                }
+            },
+        );
+    }
+}

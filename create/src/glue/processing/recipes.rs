@@ -9,7 +9,7 @@ use crate::platform::serde_json::Value;
 use crate::platform::{Identifier, ItemStack, RecipeInput, RecipeMatch, RecipeRule, ReloadContext};
 use create_engine::processing::{Book, Output, Recipe, Slot, can_be_automated};
 use create_engine::{basin, deployer, drain, fan, runtime_data, sequenced, spout, tank};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Mutex, RwLock};
@@ -32,6 +32,10 @@ pub struct Recipes {
     /// Loaded basin recipes by recipe type id (`create:basin`, `create:compacting`,
     /// `create:mixing`, and any registered addon basin recipe types).
     pub basin_types: HashMap<String, Vec<basin::Recipe>>,
+    /// Loaded addon basin recipes by recipe id: the addon recipe type each was read from, and its
+    /// file as JSON text. A recipe of an addon press type is in `compacting` as well, and is still
+    /// its own type's here.
+    pub addon_basin: HashMap<String, AddonRecipe>,
     /// The fan's: Create's washing and haunting, vanilla's cooking.
     pub splashing: Book,
     pub haunting: Book,
@@ -67,6 +71,15 @@ impl Recipes {
             blasting: &self.blasting,
         }
     }
+}
+
+/// A loaded recipe of an addon basin recipe type (`create::api::basin`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddonRecipe {
+    /// The addon recipe type it was read as (`mymod:compression_molding`).
+    pub recipe_type: String,
+    /// Its file as the game holds it, as JSON text.
+    pub json: String,
 }
 
 /// A `create:mechanical_crafting` recipe: its shape as the engine matches it, and its result
@@ -198,9 +211,16 @@ struct PublishedRecipes {
 
 thread_local! {
     static RECIPES: RefCell<Option<PublishedRecipes>> = const { RefCell::new(None) };
+    static VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The number of the recipes in force, each set read having its own; None while there are none.
+pub fn version() -> Option<u64> {
+    ready().then(|| VERSION.get())
 }
 
 fn replace(books: Recipes) {
+    VERSION.set(VERSION.get() + 1);
     RECIPES.with_borrow_mut(|r| {
         *r = Some(PublishedRecipes {
             books,
@@ -237,6 +257,7 @@ pub fn install_empty() {
         mixing: Vec::new(),
         compacting: Vec::new(),
         basin_types: HashMap::new(),
+        addon_basin: HashMap::new(),
         splashing: book(),
         haunting: book(),
         smoking: book(),
@@ -400,6 +421,26 @@ pub(crate) fn set_test_recipes(next: Recipes) {
     replace(next);
 }
 
+/// Installs `create:emptying` recipes alone in a test: each item and the fluid it gives.
+#[cfg(test)]
+pub(crate) fn install_emptying(recipes: &[(&str, tank::Fluid)]) {
+    install_empty();
+    RECIPES.with_borrow_mut(|r| {
+        let books = &mut r.as_mut().unwrap().books;
+        books.emptying = recipes
+            .iter()
+            .map(|(item, fluid)| {
+                let e = drain::Emptying {
+                    fluid: *fluid,
+                    amount: 250,
+                    leftover: None,
+                };
+                ((*item).to_owned(), e)
+            })
+            .collect();
+    });
+}
+
 #[cfg(test)]
 pub(crate) fn clear_addon_basin_types_for_test() {
     ADDON_BASIN_TYPES
@@ -441,8 +482,24 @@ pub fn publish(host: &dyn ReloadContext) {
         ("create:compacting".to_owned(), create_compacting),
         ("create:mixing".to_owned(), create_mixing.clone()),
     ]);
+    let mut addon_basin = HashMap::new();
     for addon in addon_basin_types() {
-        let loaded = read_basin(host, &addon.id);
+        // Fetched once per type: the books and the JSON are read from the same list.
+        let files = host.recipes_of_type(&addon.id);
+        let loaded = basin_of(host, &files);
+        let json: HashMap<&str, &crate::platform::Recipe> =
+            files.iter().map(|raw| (raw.id.as_str(), raw)).collect();
+        for recipe in &loaded {
+            if let Some(raw) = json.get(recipe.id.as_str()) {
+                addon_basin.insert(
+                    recipe.id.clone(),
+                    AddonRecipe {
+                        recipe_type: addon.id.clone(),
+                        json: raw.json.to_string(),
+                    },
+                );
+            }
+        }
         if addon.press {
             compacting.extend(loaded.iter().cloned());
         }
@@ -460,6 +517,7 @@ pub fn publish(host: &dyn ReloadContext) {
         mixing,
         compacting,
         basin_types,
+        addon_basin,
         splashing: Book::new(splashing),
         haunting: read_book(host, "create:haunting"),
         smoking: read_cooking(host, "minecraft:smoking"),
@@ -795,7 +853,12 @@ fn read_potion_mixing(host: &dyn ReloadContext) -> Vec<basin::Recipe> {
 
 /// A basin recipe type: item and fluid ingredients and results, with its `heat_requirement`.
 fn read_basin(host: &dyn ReloadContext, kind: &str) -> Vec<basin::Recipe> {
-    host.recipes_of_type(kind)
+    basin_of(host, &host.recipes_of_type(kind))
+}
+
+/// [`read_basin`] of a list of recipe files already fetched.
+fn basin_of(host: &dyn ReloadContext, files: &[crate::platform::Recipe]) -> Vec<basin::Recipe> {
+    files
         .iter()
         .filter_map(|r| {
             parse_basin_recipe(
@@ -1322,6 +1385,7 @@ mod tests {
                         ("create:mixing".into(), Vec::new()),
                         ("create:compacting".into(), Vec::new()),
                     ]),
+                    addon_basin: HashMap::new(),
                     splashing: Book::default(),
                     haunting: Book::default(),
                     smoking: Book::default(),

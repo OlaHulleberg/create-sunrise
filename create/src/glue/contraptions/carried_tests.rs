@@ -223,6 +223,21 @@ const CASES: &[Case] = &[
         },
         drops: &["create:package_filter", "create:filter"],
     },
+    Case {
+        name: "create:smart_fluid_pipe[face=floor,facing=north,waterlogged=false]",
+        fill: |s, pos| {
+            let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
+            with_world(|w| w.dims[0].plumbing.filters.insert(pos, filter));
+        },
+        held: |_, pos| {
+            with_world(|w| {
+                assert!(w.dims[0].dropped_filters.is_empty());
+                Some(w.dims[0].plumbing.filters.get(&pos)?.describe())
+            })
+            .flatten()
+        },
+        drops: &["create:filter"],
+    },
 ];
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
@@ -741,6 +756,10 @@ fn what_lands_and_goes_before_the_next_pass_leaves_nothing() {
             for (stood, gone_before_the_notice) in
                 [(name, false), (name, true), (AIR, false), (AIR, true)]
             {
+                // A face-attached block is brittle: it drops where another one stands.
+                if stood != AIR && name.starts_with("create:smart_fluid_pipe") {
+                    continue;
+                }
                 let what = format!("{name} on {stood}, {gone_before_the_notice}");
                 stand(s, case, A);
                 actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);

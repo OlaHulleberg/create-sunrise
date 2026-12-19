@@ -7827,7 +7827,7 @@ impl CreateWorld {
     /// pitch again, the extension above may fall.
     fn plumbing_removed(&mut self, dim: usize, pos: [i32; 3], old: Option<(Block, StateInfo)>) {
         let d = &mut self.dims[dim];
-        if d.plumbing.removed(pos) {
+        if d.plumbing.removed(pos, &mut d.dropped_filters) {
             d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         }
         match old {

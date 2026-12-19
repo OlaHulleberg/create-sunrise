@@ -46,6 +46,9 @@ impl Machine {
   `FluidStack`, components included; the amount is ignored. See [Fluids](#fluids).
 - `to_nbt(host)` / `from_nbt(host, tag)` save and restore a filter; see
   [Keeping a filter](#keeping-a-filter).
+- `item(host)` gives back the stack the filter was compiled from (`FilterItemStack.item()`), to
+  return it to a player or drop it: one of a filter item, any other stack with its count. It is
+  `None` only for a filter restored from an id string that names no item.
 - `is_filter_item_id(id)` and `is_filter_stack(host, stack)` check whether an item is one of
   Create's filter items. `CompiledFilter::is_filter_item` reports whether a compiled filter came
   from one.
@@ -54,7 +57,8 @@ How each filter type tests a stack follows Create:
 
 - **List filters** allow only their listed entries or, in deny mode, reject them. Each entry is
   itself compiled as a filter; empty slots are skipped. `respect_nbt` makes an allow or deny
-  entry compare components too.
+  entry compare components too. A deny list whose entries were all taken out again passes
+  everything, an allow list nothing.
 - **Attribute filters** test Create's item attributes from the stack and the host's data
   (items, tags, recipes, creative tabs, enchantments, colours and fluids), in any-of
   (`whitelist_disj`), all-of (`whitelist_conj`) or none-of (`blacklist`) mode.
@@ -96,8 +100,15 @@ was compiled from (`FilterItemStack.serializeNBT`), and `from_nbt` compiles it a
 `test_fluid` takes the fluid as a `FluidStack` with its components, the way the game hands it to
 you, so potion fluids are told apart by their contents and bottle.
 
-- A water or lava bucket matches its fluid. A potion bottle (potion, splash or lingering) matches
-  the potion fluid with the same contents and bottle.
+- A plain stack matches the fluid it empties into (`GenericItemEmptying`): a potion bottle
+  (potion, splash or lingering) the potion fluid with the same contents and bottle; an item of a
+  `create:emptying` recipe its fluid (a honey bottle honey, Builder's Tea tea); a bucket its
+  fluid, another mod's too, whether the game makes the bucket or the fluid names it
+  (`bucket_item`).
+- The fluid is looked up at the first fluid test, as in Create, and again after the server's
+  recipes are reloaded. A client has no recipes, so a honey bottle matches nothing there.
+- An item that holds its fluid another way (its own `ITEM_FLUIDS` handler) matches none, where
+  Create asks the handler: asking needs the server mutably, and a fluid test only borrows the host.
 - A list filter tests its entries as Create does. An allow list passes a fluid one of its entries
   matches; a deny list passes any fluid none of its entries matches, so a deny list holding only a
   water bucket lets lava and potions through. Without `respect_nbt` a potion entry matches any
@@ -108,7 +119,6 @@ you, so potion fluids are told apart by their contents and bottle.
 ## Limits compared with Create
 
 This slice evaluates filters; it is read-only. It does not expose editing or building filter
-stacks, reading a filter's stack back (`FilterItemStack.item()`), opening or saving
-`FilterMenu`/`AttributeFilterMenu`, the attribute list, or the settings widgets addons reuse
-(`ScrollValueBehaviour`, `ValueBoxTransform`). Fluid matching is only promised for the cases under
-[Fluids](#fluids); filter tags written by Create on Java aren't read.
+stacks, opening or saving `FilterMenu`/`AttributeFilterMenu`, the attribute list, or the settings
+widgets addons reuse (`ScrollValueBehaviour`, `ValueBoxTransform`). Fluid matching is only promised
+for the cases under [Fluids](#fluids); filter tags written by Create on Java aren't read.
