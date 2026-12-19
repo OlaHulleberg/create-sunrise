@@ -1,8 +1,8 @@
 //! The schematicannon's screen (`SchematicannonScreen`): Create's panel round the menu's five
 //! slots, the printing progress, the gunpowder bar, the status line, play, pause and stop, and
 //! (behind the settings button) the replace modes and the two skip options. What it shows
-//! comes in the block entity's menu data slots (`data`), set by the server after each of the
-//! cannon's ticks; its buttons are menu buttons (`ConfigureSchematicannonPacket`).
+//! comes in the block entity's data (`data`), sent by the server as the cannon's ticks change it;
+//! its buttons are menu buttons (`ConfigureSchematicannonPacket`).
 
 use crate::platform::{
     ClientHost, DrawContext, ItemStack, MenuScreenLayout, Text, text::TextStyle,
@@ -15,7 +15,7 @@ const WIDGETS: &str = "create:gui/widgets";
 const ICONS: &str = "create:gui/icons";
 const INVENTORY: &str = "create:gui/player_inventory";
 
-/// What the cannon's screen shows of `c`, its data slots: state, replace mode, skip missing,
+/// What the cannon's screen shows of `c`: state, replace mode, skip missing,
 /// replace block entities, progress in thousandths, fuel (shots), status, a creative crate.
 pub(super) fn cannon_data(c: &Cannon) -> Vec<i32> {
     let progress = if c.blocks_to_place > 0 {
@@ -177,7 +177,7 @@ pub(super) fn draw_cannon(
     host: &dyn ClientHost,
     draw: &mut dyn DrawContext,
     data: &[i32],
-    missing: Option<&(ItemStack, Status)>,
+    missing: Option<&ItemStack>,
     origin: [f32; 2],
 ) {
     let [x, y] = origin;
@@ -242,17 +242,14 @@ pub(super) fn draw_cannon(
         false,
     );
     // The status line.
-    let status = match missing {
-        Some((_, status)) => *status,
-        None => Status::ALL
-            .get(get(data, 6).max(0) as usize)
-            .copied()
-            .unwrap_or_default(),
-    };
+    let status = Status::ALL
+        .get(get(data, 6).max(0) as usize)
+        .copied()
+        .unwrap_or_default();
     let key = format!("create.schematicannon.status.{}", status.name());
     let msg = host.translate(&key).unwrap_or(key);
     let mut mw = draw.text_width(&msg);
-    if let Some((missing, _)) = missing {
+    if let Some(missing) = missing {
         mw += 16.0;
         draw.item_stack(missing, [x + MISSING_AT[0], y + MISSING_AT[1]], 16.0);
     }
@@ -451,12 +448,14 @@ pub(super) enum CannonOption {
 }
 
 impl CannonOption {
-    /// `ConfigureSchematicannonPacket`: resolve toggles using the server's menu data.
-    pub(super) fn configure(self, data: &[i32]) -> Configure {
+    /// `ConfigureSchematicannonPacket`: a toggle flips what `cannon` has.
+    pub(super) fn configure(self, cannon: &Cannon) -> Configure {
         match self {
             Self::Set(option) => option,
-            Self::ToggleSkipMissing => Configure::SkipMissing(get(data, 2) == 0),
-            Self::ToggleBlockEntities => Configure::ReplaceBlockEntities(get(data, 3) == 0),
+            Self::ToggleSkipMissing => Configure::SkipMissing(!cannon.options.skip_missing),
+            Self::ToggleBlockEntities => {
+                Configure::ReplaceBlockEntities(!cannon.options.replace_block_entities)
+            }
         }
     }
 }
@@ -679,12 +678,19 @@ pub(super) fn tooltip_table(host: &dyn ClientHost, at: [f32; 2], lines: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::schematicannon::Options;
 
     #[test]
     fn buttons_send_create_s_options() {
         let running = [2, 2, 0, 1];
-        let configure = |id, data: &[i32]| match CannonAction::decode(id) {
-            Some(CannonAction::Configure(option)) => option.configure(data),
+        let options = |skip_missing, replace_block_entities| Options {
+            skip_missing,
+            replace_block_entities,
+            ..Options::default()
+        };
+        let cannon = |skip, replace| Cannon::new([0; 3], options(skip, replace));
+        let configure = |id, c: &Cannon| match CannonAction::decode(id) {
+            Some(CannonAction::Configure(option)) => option.configure(c),
             action => panic!("expected a configuration option, got {action:?}"),
         };
         for (id, option) in [
@@ -692,28 +698,28 @@ mod tests {
             (PAUSE, Configure::Pause),
             (STOP, Configure::Stop),
         ] {
-            assert_eq!(configure(id, &running), option);
+            assert_eq!(configure(id, &cannon(false, true)), option);
         }
         for mode in 0..4_u8 {
             assert_eq!(
-                configure(MODE + i32::from(mode), &running),
+                configure(MODE + i32::from(mode), &cannon(false, true)),
                 Configure::Mode(mode)
             );
         }
         assert_eq!(
-            configure(SKIP_MISSING, &running),
+            configure(SKIP_MISSING, &cannon(false, true)),
             Configure::SkipMissing(true)
         );
         assert_eq!(
-            configure(SKIP_MISSING, &[2, 2, 1, 0]),
+            configure(SKIP_MISSING, &cannon(true, false)),
             Configure::SkipMissing(false)
         );
         assert_eq!(
-            configure(SKIP_BLOCK_ENTITIES, &running),
+            configure(SKIP_BLOCK_ENTITIES, &cannon(false, true)),
             Configure::ReplaceBlockEntities(false)
         );
         assert_eq!(
-            configure(SKIP_BLOCK_ENTITIES, &[2, 2, 1, 0]),
+            configure(SKIP_BLOCK_ENTITIES, &cannon(true, false)),
             Configure::ReplaceBlockEntities(true)
         );
         assert_eq!(CannonAction::decode(CONFIRM), Some(CannonAction::Confirm));
