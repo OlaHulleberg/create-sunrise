@@ -514,13 +514,19 @@ impl Actor {
                     || length(self.relative_motion) > 0.0))
     }
 
-    /// `isActive`: not turned off, and (a breaker) not moving away from its facing; a roller only
-    /// while it moves the way it faces.
+    /// `isActive`: not turned off; a drill, saw, plough or harvester not moving away from its
+    /// facing either, a roller only while it moves the way it faces.
     pub fn active(&self) -> bool {
         match self.kind {
             Kind::Roller => !self.disabled && pointing_towards(self.relative_motion, self.facing),
-            Kind::Interface { .. } | Kind::Campfire { .. } | Kind::Addon { .. } => !self.disabled,
-            _ => !self.disabled && !pointing_towards(self.relative_motion, self.facing.opposite()),
+            Kind::Drill | Kind::Saw | Kind::Plough | Kind::Harvester => {
+                !self.disabled && !pointing_towards(self.relative_motion, self.facing.opposite())
+            }
+            Kind::Deployer
+            | Kind::Contact
+            | Kind::Interface { .. }
+            | Kind::Campfire { .. }
+            | Kind::Addon { .. } => !self.disabled,
         }
     }
 
@@ -2098,6 +2104,113 @@ mod tests {
             }
         }
         assert_eq!(punches, vec![21, 42]);
+    }
+
+    /// The effects of an actor facing `facing` as it moves one block at a time along `way`.
+    fn along(kind: Kind, facing: Dir, way: Dir, steps: i32) -> Vec<Vec<Effect>> {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], kind, facing, -1);
+        (0..=steps)
+            .map(|k| {
+                let at = way.offset().map(|o| f64::from(o * k));
+                let mut effects = Vec::new();
+                let position = translated_position(&a, at);
+                a.tick(position, facing, CONTROLLED_LOWER, &world, &mut effects);
+                effects
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deployers_and_contacts_work_whichever_way_they_move() {
+        for facing in Dir::ALL {
+            for way in Dir::ALL {
+                let cell = |reach: i32, k: i32| {
+                    let (f, w) = (facing.offset(), way.offset());
+                    [0, 1, 2].map(|i| f[i] * reach + w[i] * k)
+                };
+                let deployed: Vec<Vec<Effect>> = (0..=3)
+                    .map(|k| {
+                        (k > 0)
+                            .then(|| Effect::Deploy(cell(2, k)))
+                            .into_iter()
+                            .collect()
+                    })
+                    .collect();
+                assert_eq!(
+                    along(Kind::Deployer, facing, way, 3),
+                    deployed,
+                    "a deployer facing {facing:?} moving {way:?}"
+                );
+                assert_eq!(
+                    along(Kind::Contact, facing, way, 3),
+                    [
+                        vec![],
+                        vec![],
+                        vec![Effect::Contact(cell(1, 2))],
+                        vec![Effect::ContactLeft(cell(1, 2)), Effect::Contact(cell(1, 3))],
+                    ],
+                    "a contact facing {facing:?} moving {way:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deployers_and_contacts_turned_off_do_nothing() {
+        for kind in [Kind::Deployer, Kind::Contact] {
+            for way in [Dir::East, Dir::West] {
+                let world = World(HashMap::new());
+                let mut a = Actor::new([0; 3], kind, Dir::East, -1);
+                a.disabled = true;
+                let mut effects = Vec::new();
+                for k in 0..4 {
+                    let at = way.offset().map(|o| f64::from(o * k));
+                    let position = translated_position(&a, at);
+                    a.tick(position, Dir::East, CONTROLLED_LOWER, &world, &mut effects);
+                }
+                assert!(!a.active() && effects.is_empty(), "{kind:?} {way:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_deployer_holding_its_structure_as_it_moves_away_punches_on_and_lets_go() {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], Kind::Deployer, Dir::East, -1);
+        let tick = |a: &mut Actor, x: f64| {
+            let mut e = Vec::new();
+            let held = a.tick([x, 0.5, 0.5], Dir::East, 0.0, &world, &mut e);
+            (held, e)
+        };
+        tick(&mut a, 2.5);
+        assert_eq!(tick(&mut a, 1.5).1, [Effect::Deploy([1, 0, 0])]);
+        a.stall = true;
+        for k in 1..=20 {
+            assert_eq!(tick(&mut a, 1.5), (true, vec![]), "tick {k}");
+        }
+        assert_eq!(tick(&mut a, 1.5), (true, vec![Effect::Redeploy]));
+        a.stall = false;
+        assert_eq!(tick(&mut a, 1.4), (false, vec![]));
+        assert_eq!(tick(&mut a, 0.9), (false, vec![Effect::Deploy([0, 0, 0])]));
+    }
+
+    #[test]
+    fn a_contact_turned_round_lets_go_of_what_it_powered() {
+        let world = World(HashMap::new());
+        let mut a = Actor::new([0; 3], Kind::Contact, Dir::East, -1);
+        let mut tick = |x: f64| {
+            let mut e = Vec::new();
+            a.tick([x, 0.5, 0.5], Dir::East, 0.0, &world, &mut e);
+            e
+        };
+        tick(1.15);
+        tick(1.4);
+        assert_eq!(tick(2.1), [Effect::Contact([2, 0, 0])]);
+        assert_eq!(
+            tick(1.9),
+            [Effect::ContactLeft([2, 0, 0]), Effect::Contact([1, 0, 0])]
+        );
     }
 
     #[test]
