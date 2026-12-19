@@ -367,13 +367,8 @@ fn rebuild(
 ) -> Option<Result<ItemStack, ItemStack>> {
     let mut s = make(&st.item, u32::from(st.count))?;
     let restored = st.components.is_empty()
-        || if let Ok((crate::platform::Tag::Compound(c), _)) =
-            crate::platform::Tag::from_network_bytes(&st.components, None)
-        {
-            s.set_components(c).is_ok()
-        } else {
-            false
-        };
+        || crate::glue::logistics::names::kept(&st.components)
+            .is_some_and(|c| s.set_components(c).is_ok());
     if st.damage > 0 {
         s.set_damage(st.damage);
     }
@@ -1917,6 +1912,20 @@ mod tests {
         const FAKE: u128 = deployer::FAKE_UUID;
         assert_eq!(s.acted, [(FAKE, ONLINE), (FAKE, 0xB0B), (FAKE, FAKE)]);
         assert_eq!(acting_for(FAKE), FAKE);
+    }
+
+    #[test]
+    fn a_deployer_holds_a_stack_of_any_size() {
+        use crate::glue::logistics::{items, names::testing::shulker};
+        use crate::platform::Identifier;
+        let mut host = crate::platform::testing::FakeHost::new();
+        let id = Identifier::parse("minecraft:shulker_box").unwrap();
+        host.registries.resolve_items([id]).unwrap();
+        let stack = items::stack_of(&host, &shulker(), 1).unwrap();
+        let mut d = Deployer::default();
+        set_held_stack(&host, &mut d, Some(&stack));
+        let held = held_stack(&d, |id, n| stacks::stack(&host, id, n)).unwrap();
+        assert!(held.same_components(&stack));
     }
 
     #[test]

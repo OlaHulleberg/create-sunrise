@@ -29,6 +29,7 @@ use super::depot::depot_items;
 use super::funnel::funnel_at;
 use super::info_at;
 use super::items::{self, face, random_angle, stack_limit, upright};
+use super::names;
 use crate::api::arms as addon;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
@@ -1373,33 +1374,47 @@ fn wake_on_speed(dim: usize, pos: [i32; 3]) {
     });
 }
 
+/// A stack's name as an arm's or ejector's clients are sent it.
+fn shown_name(name: &str) -> String {
+    names::shown(name, arm::SHOWN_NAME_MAX).into_owned()
+}
+
+fn shown_arm(pos: [i32; 3], a: &arm::Arm) -> arm::Shown {
+    arm::Shown {
+        held: a.held.as_ref().map(|h| shown_name(&h.0)),
+        ..arm::Shown::of(pos, a)
+    }
+}
+
+fn shown_ejector(pos: [i32; 3], e: &ejector::Ejector, speed: f32) -> ejector::Shown {
+    let flying = e.flying.iter().map(|f| (f.time, shown_name(&f.item)));
+    ejector::Shown {
+        flying: flying.collect(),
+        ..ejector::Shown::of(pos, e, speed)
+    }
+}
+
 /// Arms to `players`.
 fn send_arms(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 3]]) {
     let dim = lv.dim;
     let shown: Vec<arm::Shown> = list
         .iter()
         .map(|&pos| {
-            with_world(|w| {
-                w.dims[dim]
-                    .arms
-                    .arms
-                    .get(&pos)
-                    .map(|a| arm::Shown::of(pos, a))
-            })
-            .flatten()
-            .unwrap_or(arm::Shown {
-                pos,
-                gone: true,
-                ceiling: false,
-                goggles: false,
-                phase: arm::Phase::SearchInputs,
-                progress: 1.0,
-                from: None,
-                to: None,
-                from_base: 0.0,
-                held: None,
-                points: Vec::new(),
-            })
+            with_world(|w| w.dims[dim].arms.arms.get(&pos).map(|a| shown_arm(pos, a)))
+                .flatten()
+                .unwrap_or(arm::Shown {
+                    pos,
+                    gone: true,
+                    ceiling: false,
+                    goggles: false,
+                    phase: arm::Phase::SearchInputs,
+                    progress: 1.0,
+                    from: None,
+                    to: None,
+                    from_base: 0.0,
+                    held: None,
+                    points: Vec::new(),
+                })
         })
         .collect();
     for m in arm::encode(&shown) {
@@ -1904,7 +1919,7 @@ fn send_ejectors(lv: &mut ServerLevel<'_>, players: &[PlayerRef], list: &[[i32; 
                 w.dims[dim]
                     .ejectors
                     .get(&pos)
-                    .map(|e| ejector::Shown::of(pos, e, speed))
+                    .map(|e| shown_ejector(pos, e, speed))
             })
             .flatten()
             .unwrap_or(ejector::Shown {
@@ -2029,7 +2044,7 @@ fn arm_to_tag(p: [i32; 3], a: &arm::Arm) -> Compound {
         c.insert("PointTypes".into(), Tag::Compound(types));
     }
     let held = a.held.as_ref().map_or("", |h| h.0.as_str());
-    c.insert("held".into(), Tag::String(held.into()));
+    c.insert("held".into(), names::saved(held));
     if a.goggles {
         c.insert("Goggles".into(), Tag::Byte(1));
     }
@@ -2085,11 +2100,7 @@ fn ejector_to_tag(pos: [i32; 3], e: &ejector::Ejector) -> Compound {
     }
     let mut c = Compound::new();
     c.insert("v".into(), Tag::IntArray(v));
-    let items = e
-        .flying
-        .iter()
-        .map(|f| Tag::String(f.item.as_str().into()))
-        .collect();
+    let items = e.flying.iter().map(|f| names::saved(&f.item)).collect();
     c.insert("flying".into(), Tag::List(items));
     // `EarlyTarget`, `EarlyTargetPos` and `EarlyTargetTime`.
     if let Some(early) = e.early {
@@ -2120,10 +2131,6 @@ fn ejector_of(horizontal: i32, vertical: i32, max_stack: i32) -> ejector::Ejecto
 
 /// What [`ejector_to_tag`] wrote: the ejector's position and the ejector.
 fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
-    let text = |t: Option<&Tag>| match t {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => String::new(),
-    };
     let Some(Tag::IntArray(v)) = c.get(&"v".into()) else {
         return None;
     };
@@ -2139,7 +2146,10 @@ fn ejector_from_tag(c: &Compound) -> Option<([i32; 3], ejector::Ejector)> {
     e.lid.target = lid;
     e.powered = v[7] != 0;
     let items: Vec<String> = match c.get(&"flying".into()) {
-        Some(Tag::List(l)) => l.iter().map(|t| text(Some(t))).collect(),
+        Some(Tag::List(l)) => l
+            .iter()
+            .map(|t| names::read(Some(t)).unwrap_or_default())
+            .collect(),
         _ => Vec::new(),
     };
     let flying = crate::glue::records::<2, _>(&v[9..])?;
@@ -2204,7 +2214,7 @@ pub(super) fn arm_from_tag(c: &Compound) -> Option<([i32; 3], arm::Arm)> {
         2 => arm::Selection::PreferFirst,
         _ => arm::Selection::RoundRobin,
     };
-    let held = text(c.get(&"held".into()));
+    let held = names::read(c.get(&"held".into())).unwrap_or_default();
     let n = v[8].clamp(0, 64) as u8;
     a.held = (!held.is_empty() && n > 0).then_some((held, n));
     let inputs = v[9].max(0) as usize;
@@ -3325,6 +3335,32 @@ mod hardening_tests {
         };
         let (_, back) = ejector_from_tag(&ejector_to_tag([0, 8, 0], &e)).expect("saved");
         assert_eq!(back.early, Some(early));
+    }
+
+    #[test]
+    fn a_long_item_is_saved_whole_and_shown_short() {
+        use crate::glue::logistics::names::testing::{assert_drawn_the_same, chestplate, written};
+        let a = arm::Arm {
+            held: Some((chestplate(), 2)),
+            ..arm::Arm::default()
+        };
+        let (_, back) = arm_from_tag(&written(&arm_to_tag([0, 8, 0], &a))).expect("saved");
+        assert_eq!(back.held, a.held);
+        let shown = arm::decode(&arm::encode(&[shown_arm([0, 8, 0], &a)])[0]);
+        assert_drawn_the_same(shown[0].held.as_deref().unwrap(), arm::SHOWN_NAME_MAX);
+        let e = ejector::Ejector {
+            flying: vec![ejector::Flying {
+                id: 0,
+                time: 3,
+                item: chestplate(),
+                count: 2,
+            }],
+            ..ejector::Ejector::default()
+        };
+        let (_, back) = ejector_from_tag(&written(&ejector_to_tag([0, 8, 0], &e))).expect("saved");
+        assert_eq!(back.flying[0].item, e.flying[0].item);
+        let shown = ejector::decode(&ejector::encode(&[shown_ejector([0, 8, 0], &e, 0.0)])[0]);
+        assert_drawn_the_same(&shown[0].flying[0].1, arm::SHOWN_NAME_MAX);
     }
 
     #[test]

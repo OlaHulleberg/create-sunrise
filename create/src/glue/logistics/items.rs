@@ -48,9 +48,7 @@ pub fn key_of(host: &dyn Host, stack: &ItemStack) -> String {
     };
     let mut key = potion.unwrap_or(id);
     key.push('#');
-    for b in bytes {
-        key.push_str(&format!("{b:02x}"));
-    }
+    super::names::push_hex(&mut key, &bytes);
     key
 }
 
@@ -58,15 +56,8 @@ pub fn key_of(host: &dyn Host, stack: &ItemStack) -> String {
 /// named with its contents, `tank::potion_item`, as a spout fills one on a belt); None for an
 /// unknown item or a zero count.
 pub fn stack_of(host: &dyn Host, id: &str, count: u32) -> Option<ItemStack> {
-    if let Some((_, hex)) = id.split_once('#') {
-        let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
-            .map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
-            .collect();
-        let (tag, _) = crate::platform::Tag::from_network_bytes(&bytes?, None).ok()?;
-        let crate::platform::Tag::Compound(nbt) = tag else {
-            return None;
-        };
-        let stack = ItemStack::from_nbt(host, &nbt)?;
+    if id.contains('#') {
+        let stack = ItemStack::from_nbt(host, &super::names::held_nbt(id)?)?;
         return with_count(&stack, count);
     }
     let (id, contents) = match create_engine::tank::split_potion_item(id) {

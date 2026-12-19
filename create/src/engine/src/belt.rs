@@ -2275,7 +2275,24 @@ pub const NAME_MAX: usize = 8192;
 
 // Mod messages carry at most 30,000 bytes (client.rs:649-652).
 const PAYLOAD_MAX: usize = 30_000;
+const BELT_HEADER: usize = 12 + 5 + 2 + 2;
 const ITEM_HEADER: usize = 4 + 4 + 2 + 1 + 1 + 2;
+
+/// The longest name, of at most [`NAME_MAX`] bytes, with which the items of a belt fit one message,
+/// when those with longer ones are cut to it: `lengths` are their names'.
+pub fn name_room(lengths: impl Iterator<Item = usize>) -> usize {
+    let mut lengths: Vec<usize> = lengths.collect();
+    lengths.sort_unstable();
+    let mut left = PAYLOAD_MAX.saturating_sub(BELT_HEADER + ITEM_HEADER * lengths.len());
+    for (i, &n) in lengths.iter().enumerate() {
+        let share = left / (lengths.len() - i);
+        if n > share {
+            return share.min(NAME_MAX);
+        }
+        left -= n;
+    }
+    NAME_MAX
+}
 
 fn encode_one(c: &Contents, out: &mut Vec<u8>) {
     for v in c.controller {

@@ -697,6 +697,7 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
         .as_ref()
         .map(|s| items::key_of(&*lv.host, s))
         .unwrap_or_default();
+    let id = super::names::shown(&id, super::names::SHOWN_MAX);
     let motion = if moving.is_some() && stack.is_some() {
         motion.unwrap_or_else(|| chute_motion(lv, pos))
     } else {
@@ -726,7 +727,7 @@ fn show_chute_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], motion: Option<f32>)
     let _ = e.merge_data(
         &mut *lv.host,
         crate::platform::Compound::from([
-            (CHUTE_ITEM.into(), Tag::String(id.as_str().into())),
+            (CHUTE_ITEM.into(), Tag::String(id.as_ref().into())),
             (CHUTE_POSITION.into(), Tag::Float(position.to_bits())),
             (CHUTE_MOTION.into(), Tag::Float(motion.to_bits())),
         ]),
@@ -1133,6 +1134,29 @@ mod tests {
                 forget_at(0, at(0));
                 put(s, 0, 0.5);
                 assert_eq!(shown(s, at(0)).as_deref(), Some(""));
+            },
+        );
+    }
+
+    #[test]
+    fn a_long_item_in_a_chute_is_shown_short() {
+        use crate::glue::logistics::names::testing::{assert_drawn_the_same, chestplate, written};
+        run(
+            "glue::logistics::chute::tests::a_long_item_in_a_chute_is_shown_short",
+            &[(PLAIN, 0), (WINDOW, 1)],
+            &["minecraft:leather_chestplate"],
+            |s| {
+                s.container(at(0), WINDOW, 1);
+                s.entity_data.insert(at(0), Default::default());
+                let stack = items::stack_of(&s.fake, &chestplate(), 1);
+                assert!(stack.is_some());
+                s.put_slot(at(0), 0, stack);
+                put(s, 0, 0.5);
+                written(&s.entity_data[&at(0)]);
+                assert_drawn_the_same(
+                    &shown(s, at(0)).unwrap(),
+                    crate::glue::logistics::names::SHOWN_MAX,
+                );
             },
         );
     }

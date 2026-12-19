@@ -6,6 +6,7 @@
 use super::connections;
 use crate::glue::entity_data::Entities;
 use crate::glue::items::filters;
+use crate::glue::logistics::names;
 use crate::glue::server::ServerLevel;
 use crate::glue::unit_f32;
 use crate::glue::world::with_world;
@@ -145,13 +146,7 @@ pub(super) const MAX_HELD_COUNT: i32 = 99;
 /// loader and a carried drain): none without an item; `Count` is `1..=`[`MAX_HELD_COUNT`] and
 /// `BeltPosition` runs 0 to 1 (0 when not a finite number).
 pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
-    let Some(Tag::String(item)) = h.get(&"Item".into()) else {
-        return None;
-    };
-    let item = item.to_string_lossy();
-    if item.is_empty() {
-        return None;
-    }
+    let item = names::read(h.get(&"Item".into()))?;
     let position = unit_f32(float(h, "BeltPosition"));
     Some(create_engine::drain::Held {
         item,
@@ -160,6 +155,16 @@ pub(super) fn held_of(h: &Compound) -> Option<create_engine::drain::Held> {
         prev: position,
         from: create_engine::kinetics::Dir::from_index(int(h, "From").clamp(0, 5))?,
     })
+}
+
+/// What [`held_of`] reads.
+pub(super) fn held_to_tag(h: &create_engine::drain::Held) -> Compound {
+    Compound::from([
+        ("Item".into(), names::saved(&h.item)),
+        ("Count".into(), Tag::Int(i32::from(h.count))),
+        ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
+        ("From".into(), Tag::Int(h.from.index())),
+    ])
 }
 
 /// A drain's `ProcessingTicks` in `c`: they count down from zero, so never negative.
@@ -301,15 +306,7 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
             let held = w.committed_fluid(dim, Store::Drain, *p, dr.fluid);
             let mut c = fluid_tank(held, Some(dr.processing));
             if let Some(h) = &dr.held {
-                c.insert(
-                    "HeldItem".into(),
-                    Tag::Compound(Compound::from([
-                        ("Item".into(), Tag::String(h.item.as_str().into())),
-                        ("Count".into(), Tag::Int(i32::from(h.count))),
-                        ("BeltPosition".into(), Tag::Float(h.position.to_bits())),
-                        ("From".into(), Tag::Int(h.from.index())),
-                    ])),
-                );
+                c.insert("HeldItem".into(), Tag::Compound(held_to_tag(h)));
             }
             out.entry(*p)
                 .or_default()
@@ -475,6 +472,16 @@ mod tests {
         assert_eq!(from(-1), Dir::Down);
         assert_eq!(from(3), Dir::South);
         assert_eq!(from(6), Dir::East);
+    }
+
+    #[test]
+    fn a_long_item_on_a_drain_is_saved_whole() {
+        use crate::glue::logistics::names::testing::{book, written};
+        let held = create_engine::drain::Held {
+            item: book(),
+            ..drain_of(&drain_with(Tag::Float(0), 0)).held.unwrap()
+        };
+        assert_eq!(held_of(&written(&held_to_tag(&held))), Some(held));
     }
 
     #[test]

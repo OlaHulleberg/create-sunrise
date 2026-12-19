@@ -1,0 +1,540 @@
+//! An engine stack's name ([`super::items::key_of`]) outside the engine. It holds the stack's whole
+//! data as text, and an NBT string at most 65,535 bytes: so a long one is saved as the item's own
+//! compound ([`saved`]), and sent to clients cut to what its picture needs ([`shown`]).
+
+use super::items::{POTION_CONTENTS, contents_of_tag, contents_tag};
+use crate::platform::{Compound, Tag};
+use create_engine::potion::Contents;
+use create_engine::tank;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+/// The longest name a client is sent: a longer one loses what no picture shows.
+pub const SHOWN_MAX: usize = create_engine::belt::NAME_MAX;
+
+/// The same of an item's data, as network bytes.
+pub const SHOWN_BYTES: usize = SHOWN_MAX / 2;
+
+const COMPONENTS: &str = "components";
+
+/// The components an item model, its tints or its special renderer read, kept the longest when a
+/// shown item is cut.
+const PICTURE: [&str; 25] = [
+    "banner_patterns",
+    "base_color",
+    "block_state",
+    "bundle_contents",
+    "charged_projectiles",
+    "custom_model_data",
+    "damage",
+    "dyed_color",
+    "enchantment_glint_override",
+    "enchantments",
+    "firework_explosion",
+    "fireworks",
+    "intangible_projectile",
+    "item_model",
+    "lodestone_tracker",
+    "map_color",
+    "map_decorations",
+    "map_id",
+    "max_damage",
+    "pot_decorations",
+    "potion_contents",
+    "profile",
+    "stored_enchantments",
+    "trim",
+    "unbreakable",
+];
+
+fn pictured(component: &str) -> bool {
+    let name = component.trim_start_matches('!');
+    PICTURE.contains(&name.strip_prefix("minecraft:").unwrap_or(name))
+}
+
+/// `bytes` in hex, as a name holds them.
+pub(super) fn push_hex(name: &mut String, bytes: &[u8]) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    name.reserve(2 * bytes.len());
+    for b in bytes {
+        name.push(char::from(DIGITS[usize::from(b >> 4)]));
+        name.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+}
+
+/// The item NBT (without its count) a name holds after its `#`.
+pub(super) fn held_nbt(name: &str) -> Option<Compound> {
+    fn digit(c: u8) -> Option<u8> {
+        char::from(c).to_digit(16).map(|d| d as u8)
+    }
+    let (_, hex) = name.split_once('#')?;
+    let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let bytes: Option<Vec<u8>> = pairs
+        .iter()
+        .map(|&[a, b]| Some(digit(a)? << 4 | digit(b)?))
+        .collect();
+    kept(&bytes?)
+}
+
+/// The compound of a stack's NBT the engine keeps as bytes, however big: a packet's quota (2 MiB as
+/// the game counts, which a shulker box of written books passes) is not for what the server holds.
+pub(crate) fn kept(bytes: &[u8]) -> Option<Compound> {
+    match Tag::from_network_bytes(bytes, Some(u64::MAX)).ok()?.0 {
+        Tag::Compound(nbt) => Some(nbt),
+        _ => None,
+    }
+}
+
+/// The item compound (`id`, `components`, `count` 1) of the stack `name` names; an empty one for no
+/// name. Needs no item registry.
+pub(crate) fn to_nbt(name: &str) -> Compound {
+    if name.is_empty() {
+        return Compound::new();
+    }
+    if let Some(mut nbt) = held_nbt(name) {
+        nbt.entry("count".into()).or_insert(Tag::Int(1));
+        return nbt;
+    }
+    // A potion named by its contents is saved as the bottle item holding them, as Java saves one,
+    // so the id is always a real item id.
+    let potion = tank::split_potion_item(name)
+        .and_then(|(bottle, c)| Some((bottle, contents_tag(&Contents::decode(c)?)?)));
+    let mut nbt = Compound::from([("count".into(), Tag::Int(1))]);
+    let id = match potion {
+        Some((bottle, contents)) => {
+            let components = Compound::from([(POTION_CONTENTS.into(), contents)]);
+            nbt.insert(COMPONENTS.into(), Tag::Compound(components));
+            bottle
+        }
+        None => name,
+    };
+    nbt.insert("id".into(), Tag::String(id.into()));
+    nbt
+}
+
+/// The name [`super::items::key_of`] gives the stack whose item compound is `nbt`, whatever its
+/// count; empty for none. Needs no item registry.
+pub(crate) fn from_nbt(nbt: &Compound) -> String {
+    let id = match nbt.get(&"id".into()) {
+        Some(Tag::String(s)) => s.to_string_lossy(),
+        _ => return String::new(),
+    };
+    let Some(Tag::Compound(components)) = nbt.get(&COMPONENTS.into()) else {
+        return id;
+    };
+    let contents = components.get(&POTION_CONTENTS.into());
+    let potion = tank::Bottle::of_item(&id).map(|_| {
+        let contents = contents.map(contents_of_tag).unwrap_or_default();
+        tank::potion_item(&id, &contents.encode())
+    });
+    let only_contents = components.len() == 1 && contents.is_some();
+    let mut name = match potion {
+        Some(potion) if only_contents => return potion,
+        Some(potion) => potion,
+        None => id.clone(),
+    };
+    let mut nbt = nbt.clone();
+    nbt.remove(&"count".into());
+    let Ok(bytes) = Tag::Compound(nbt).to_network_bytes() else {
+        return id;
+    };
+    name.push('#');
+    push_hex(&mut name, &bytes);
+    name
+}
+
+/// The longest name saved as it is, sure to fit an NBT string whatever its characters; a longer one
+/// is saved as its item's compound. A belt's data is made every tick that its items move, and the
+/// string is the cheaper of the two.
+const SAVED_MAX: usize = u16::MAX as usize / 2;
+
+/// A stack's name as it is saved, read back by [`read`].
+pub(crate) fn saved(name: &str) -> Tag {
+    if name.len() <= SAVED_MAX {
+        Tag::String(name.into())
+    } else {
+        Tag::Compound(to_nbt(name))
+    }
+}
+
+/// A name as [`saved`] wrote it, or as versions before it did (a string of any length); None for
+/// neither or an empty one.
+pub(crate) fn read(tag: Option<&Tag>) -> Option<String> {
+    let name = match tag? {
+        Tag::String(s) => s.to_string_lossy(),
+        Tag::Compound(nbt) => from_nbt(nbt),
+        _ => return None,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// Cuts the item compound `nbt` to at most `most` network bytes: the biggest components no picture
+/// shows go first, then the biggest of the others.
+pub(crate) fn cut(nbt: &mut Compound, most: usize) {
+    let size = |t: Tag| t.to_network_bytes().map_or(usize::MAX, |b| b.len());
+    let mut left = size(Tag::Compound(nbt.clone()));
+    if left <= most {
+        return;
+    }
+    let Some(Tag::Compound(components)) = nbt.get_mut(&COMPONENTS.into()) else {
+        return;
+    };
+    let mut parts: Vec<_> = components
+        .iter()
+        .map(|(k, v)| {
+            let name = k.to_string_lossy();
+            let one = Compound::from([(k.clone(), v.clone())]);
+            (pictured(&name), size(Tag::Compound(one)), k.clone())
+        })
+        .collect();
+    parts.sort_by_key(|(pictured, size, _)| (*pictured, std::cmp::Reverse(*size)));
+    for (_, size, key) in parts {
+        if left <= most {
+            break;
+        }
+        components.remove(&key);
+        // Its size counts a compound's own bytes too.
+        left = left.saturating_sub(size.saturating_sub(16));
+    }
+    if components.is_empty() {
+        nbt.remove(&COMPONENTS.into());
+    }
+}
+
+/// The bytes of long names kept with what they were cut to.
+const CUT_KEPT: usize = 32 << 20;
+
+/// Long names last shown, each with what it was cut to.
+#[derive(Default)]
+struct Cuts {
+    bytes: usize,
+    known: HashMap<u64, (String, String)>,
+}
+
+thread_local! {
+    static CUTS: RefCell<Cuts> = RefCell::default();
+}
+
+/// A key of `name` cut to `most`, from parts of it: names run to megabytes, and some are asked for
+/// every tick.
+fn cut_key(name: &str, most: usize) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (name.len(), most).hash(&mut hash);
+    for part in name.as_bytes().chunks(name.len() / 32 + 1) {
+        part[..part.len().min(64)].hash(&mut hash);
+    }
+    hash.finish()
+}
+
+/// `name` as clients are sent it, at most `most` bytes long: itself when it fits, else of the same
+/// item without what its picture doesn't need ([`cut`]).
+pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
+    if name.len() <= most {
+        return Cow::Borrowed(name);
+    }
+    let key = cut_key(name, most);
+    let known = CUTS.with_borrow(|c| {
+        let (whole, short) = c.known.get(&key)?;
+        (whole == name).then(|| short.clone())
+    });
+    Cow::Owned(known.unwrap_or_else(|| {
+        let short = shorten(name, most);
+        CUTS.with_borrow_mut(|c| {
+            if c.bytes + name.len() > CUT_KEPT {
+                *c = Cuts::default();
+            }
+            c.bytes += name.len();
+            c.known.insert(key, (name.to_owned(), short.clone()));
+        });
+        short
+    }))
+}
+
+fn shorten(name: &str, most: usize) -> String {
+    let mut nbt = to_nbt(name);
+    nbt.remove(&"count".into());
+    // A potion's picture is its colour.
+    if let Some(Tag::Compound(components)) = nbt.get_mut(&COMPONENTS.into())
+        && let Some(tag) = components.get_mut(&POTION_CONTENTS.into())
+    {
+        let contents = contents_of_tag(tag);
+        if contents.encode().len() > most / 4 {
+            let colour = Contents {
+                custom_color: Some(contents.color() as i32),
+                ..Contents::default()
+            };
+            if let Some(short) = contents_tag(&colour) {
+                *tag = short;
+            }
+        }
+    }
+    // In hex, and beside it a potion's contents.
+    cut(&mut nbt, (most - most / 4) / 2);
+    let short = from_nbt(&nbt);
+    if short.len() <= most {
+        return short;
+    }
+    create_engine::arm::item_id(&short)
+        .split('|')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A belt's items as its clients are sent them: their names cut as far as one message needs to hold
+/// them all ([`create_engine::belt::name_room`]).
+pub(crate) fn shown_belt(
+    mut items: create_engine::belt::Inventory,
+) -> create_engine::belt::Inventory {
+    let room = create_engine::belt::name_room(items.items.iter().map(|i| i.item.len()));
+    for i in &mut items.items {
+        if i.item.len() > room {
+            i.item = shown(&i.item, room).into_owned();
+        }
+    }
+    items
+}
+
+/// What clients are sent of the data `tag` of a block that moves: each item in it, a compound with
+/// `id` and `components`, cut to [`SHOWN_BYTES`].
+pub(crate) fn cut_items(tag: &mut Tag) {
+    match tag {
+        Tag::Compound(c) => cut_items_in(c),
+        Tag::List(list) => list.iter_mut().for_each(cut_items),
+        _ => {}
+    }
+}
+
+/// [`cut_items`] of a compound.
+pub(crate) fn cut_items_in(c: &mut Compound) {
+    let item = matches!(c.get(&"id".into()), Some(Tag::String(_)))
+        && matches!(c.get(&COMPONENTS.into()), Some(Tag::Compound(_)));
+    if item {
+        cut(c, SHOWN_BYTES);
+    } else {
+        c.for_each_mut(|_, tag| cut_items(tag));
+    }
+}
+
+/// What the tests of the places that save or send a name share.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    fn name_of(id: &str, components: Compound) -> String {
+        from_nbt(&Compound::from([
+            ("id".into(), Tag::String(id.into())),
+            (COMPONENTS.into(), Tag::Compound(components)),
+        ]))
+    }
+
+    /// 45 pages of 800 letters: the name is longer than any NBT string.
+    pub(crate) fn pages() -> Tag {
+        let page = |k| {
+            Compound::from([(
+                "raw".into(),
+                Tag::String(format!("{k:0800}").as_str().into()),
+            )])
+        };
+        let pages = (0..45).map(|k| Tag::Compound(page(k))).collect();
+        Tag::Compound(Compound::from([("pages".into(), Tag::List(pages))]))
+    }
+
+    /// A written book too long for an NBT string.
+    pub(crate) fn book() -> String {
+        let name = name_of(
+            "minecraft:written_book",
+            Compound::from([("minecraft:written_book_content".into(), pages())]),
+        );
+        assert!(name.len() > 65_535);
+        name
+    }
+
+    /// A shulker box of 27 such books: more than a packet's NBT may hold.
+    pub(crate) fn shulker() -> String {
+        let slot = |k| {
+            Compound::from([
+                ("slot".into(), Tag::Int(k)),
+                ("item".into(), Tag::Compound(to_nbt(&book()))),
+            ])
+        };
+        let slots = (0..27).map(|k| Tag::Compound(slot(k))).collect();
+        let box_of = Compound::from([("minecraft:container".into(), Tag::List(slots))]);
+        let name = name_of("minecraft:shulker_box", box_of);
+        let bytes = Tag::Compound(to_nbt(&name)).to_network_bytes().unwrap();
+        assert!(Tag::from_network_bytes(&bytes, None).is_err());
+        name
+    }
+
+    /// An enchanted, dyed chestplate holding as much.
+    pub(crate) fn chestplate() -> String {
+        let levels = Compound::from([("minecraft:protection".into(), Tag::Int(4))]);
+        name_of(
+            "minecraft:leather_chestplate",
+            Compound::from([
+                ("minecraft:custom_data".into(), pages()),
+                ("minecraft:dyed_color".into(), Tag::Int(0x33_66_99)),
+                ("minecraft:enchantments".into(), Tag::Compound(levels)),
+            ]),
+        )
+    }
+
+    /// `c` as it comes back from a chunk or a packet; panics when it can't be written.
+    pub(crate) fn written(c: &Compound) -> Compound {
+        let bytes = Tag::Compound(c.clone())
+            .to_network_bytes()
+            .expect("it fits");
+        kept(&bytes).expect("read back")
+    }
+
+    /// `shown` draws as `chestplate` does, within `most` bytes.
+    pub(crate) fn assert_drawn_the_same(shown: &str, most: usize) {
+        assert!(shown.len() <= most, "{}", shown.len());
+        let nbt = to_nbt(shown);
+        let Some(Tag::Compound(c)) = nbt.get(&COMPONENTS.into()) else {
+            panic!("no components: {shown}");
+        };
+        assert_eq!(
+            c.get(&"minecraft:dyed_color".into()),
+            Some(&Tag::Int(0x33_66_99))
+        );
+        assert!(c.contains_key(&"minecraft:enchantments".into()));
+        assert!(!c.contains_key(&"minecraft:custom_data".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{assert_drawn_the_same, book, chestplate, shulker, written};
+    use super::*;
+
+    const POTION: &str = "minecraft:potion|minecraft:strong_healing";
+
+    fn round_trip(name: &str) -> Option<String> {
+        read(written(&Compound::from([("Item".into(), saved(name))])).get(&"Item".into()))
+    }
+
+    #[test]
+    fn a_name_is_saved_whole_and_read_back_the_same() {
+        for name in [
+            book(),
+            shulker(),
+            chestplate(),
+            POTION.into(),
+            "minecraft:stone".into(),
+        ] {
+            assert_eq!(round_trip(&name), Some(name));
+        }
+        assert_eq!(
+            saved("minecraft:stone"),
+            Tag::String("minecraft:stone".into())
+        );
+        assert_eq!(round_trip(""), None);
+    }
+
+    /// Worlds saved before names were compounds hold them as strings.
+    #[test]
+    fn a_name_saved_as_a_string_is_read() {
+        let long = book();
+        for name in [&long, POTION, "minecraft:stone"] {
+            assert_eq!(read(Some(&Tag::String(name.into()))).as_deref(), Some(name));
+        }
+        assert_eq!(read(Some(&Tag::Int(3))), None);
+        assert_eq!(read(None), None);
+    }
+
+    #[test]
+    fn a_list_of_plain_and_named_items_keeps_its_order() {
+        let names = [
+            "minecraft:stone".to_owned(),
+            book(),
+            POTION.into(),
+            "minecraft:air".into(),
+        ];
+        let list = Tag::List(names.iter().map(|n| saved(n)).collect());
+        let back = written(&Compound::from([("ids".into(), list)]));
+        let Some(Tag::List(l)) = back.get(&"ids".into()) else {
+            panic!("a list");
+        };
+        let read: Vec<_> = l.iter().filter_map(|t| read(Some(t))).collect();
+        assert_eq!(read, names);
+    }
+
+    #[test]
+    fn a_name_that_fits_is_shown_unchanged() {
+        assert!(matches!(shown(POTION, SHOWN_MAX), Cow::Borrowed(POTION)));
+        let named = from_nbt(&to_nbt(&shown(&chestplate(), SHOWN_MAX)));
+        assert_eq!(shown(&named, SHOWN_MAX), named);
+    }
+
+    #[test]
+    fn a_long_name_is_shown_with_what_its_picture_needs() {
+        for most in [SHOWN_MAX, create_engine::arm::SHOWN_NAME_MAX] {
+            assert_drawn_the_same(&shown(&chestplate(), most), most);
+            assert_eq!(shown(&book(), most), "minecraft:written_book");
+        }
+        assert_eq!(shown(&chestplate(), 40), "minecraft:leather_chestplate");
+    }
+
+    #[test]
+    fn a_long_potion_keeps_its_colour() {
+        let contents = Contents {
+            custom_color: Some(0x12_34_56),
+            custom_name: Some("n".repeat(40_000)),
+            ..Contents::default()
+        };
+        let name = tank::potion_item("minecraft:potion", &contents.encode());
+        assert_eq!(round_trip(&name), Some(name.clone()));
+        let short = shown(&name, SHOWN_MAX);
+        assert!(short.len() <= SHOWN_MAX);
+        let (_, c) = tank::split_potion_item(&short).unwrap();
+        assert_eq!(Contents::decode(c).unwrap().color(), contents.color());
+    }
+
+    #[test]
+    fn a_belt_shows_every_item_it_holds() {
+        use create_engine::belt::{Contents, Ending, Inventory, Item, decode, encode};
+        let names = [book(), chestplate(), "minecraft:stone".into()];
+        let items = (0..40)
+            .map(|k| Item::new(&names[k % 3], 1, 0, false))
+            .collect();
+        let shown = shown_belt(Inventory::from_saved(items, true));
+        let sent = encode(&[Contents {
+            controller: [0, 8, 0],
+            segment: create_engine::belt::Segment {
+                facing: create_engine::kinetics::Dir::East,
+                slope: create_engine::belt::Slope::Horizontal,
+                part: create_engine::belt::Part::Start,
+            },
+            length: 20,
+            ending: Ending::Eject,
+            items: shown,
+        }]);
+        let got = decode(&sent[0]);
+        assert_eq!(got[0].items.items.len(), 40);
+        assert_eq!(got[0].items.items[0].item, "minecraft:written_book");
+        assert_drawn_the_same(&got[0].items.items[1].item, SHOWN_MAX);
+    }
+
+    #[test]
+    fn items_in_a_moving_blocks_data_are_cut_where_they_are() {
+        let mut c = Compound::from([
+            (
+                "Items".into(),
+                Tag::List(vec![saved(&chestplate()), saved(&book())]),
+            ),
+            ("Name".into(), Tag::String("kept".into())),
+        ]);
+        cut_items_in(&mut c);
+        assert_eq!(c.get(&"Name".into()), Some(&Tag::String("kept".into())));
+        let Some(Tag::List(l)) = c.get(&"Items".into()) else {
+            panic!("a list");
+        };
+        assert_drawn_the_same(&read(l.first()).unwrap(), SHOWN_MAX);
+        assert_eq!(read(l.get(1)).as_deref(), Some("minecraft:written_book"));
+    }
+}
