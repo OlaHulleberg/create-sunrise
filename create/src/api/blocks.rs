@@ -621,16 +621,16 @@ pub fn register_bracket(r: &mut dyn Registrar, bracket: &str) -> Result<(), Fami
 ///   assembly and leaves the sleeve behind with `empty=true` instead of replacing it with air.
 /// - When a moving piston pole returns to a cell holding a registered encased pole with
 ///   `empty=true` on the same axis, Create refills the sleeve in place (`empty=false`) rather than
-///   colliding with or overwriting it. Collision checks pass only an aligned piston extension
-///   pole into an empty aligned sleeve, so a leading piston head, pushed block or gantry load that
-///   enters one is stopped. Only leading blocks are checked, so other structure cells or stray
-///   landings can still land in an empty sleeve and destroy it.
+///   overwriting it. Only the piston's own poles pass an empty aligned sleeve: its head, what it
+///   carries and any other contraption's blocks stop in front of it. A piston with a sleeve in
+///   front goes back until its head meets the sleeve and rests there, `extended`.
 /// - Replacing the sleeve with another block while the piston is moving prevents refill without
 ///   overwriting the replacement block.
-/// - Breaking a mechanical piston, its head or an extension pole (pistons at rest) follows
-///   Create's break rules and recognizes registered encased poles as extension poles, empty
-///   sleeves included. The rules run from `BlockPart::on_destroyed_by_player`, once the break is
-///   allowed, so a cancelled break leaves the line standing.
+/// - Breaking a mechanical piston, its head or an extension pole follows Create's break rules and
+///   recognizes registered encased poles as extension poles, empty sleeves included; a piston
+///   removed while it moves breaks its line once its structure is back. The rules run from
+///   `BlockPart::on_destroyed_by_player`, once the break is allowed, so a cancelled break leaves
+///   the line standing.
 /// - The block is checked when a world opens: it must declare every `facing` and `empty` state,
 ///   else it is off in that world (an ordinary block) and the game's log says why.
 ///

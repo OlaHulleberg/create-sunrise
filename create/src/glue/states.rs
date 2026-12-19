@@ -356,6 +356,14 @@ pub fn block_part<P: BlockPart>(r: &mut dyn Registrar, block: Block, part: P) {
         .push((block, kind, part));
 }
 
+/// The parts of type `P` attached to `block` through [`block_part`].
+#[cfg(test)]
+pub fn recorded<P: BlockPart>(block: Block) -> Vec<Arc<dyn BlockPart>> {
+    let parts = BLOCK_PARTS.lock().unwrap_or_else(|e| e.into_inner());
+    let of = |(b, kind, _): &&Recorded| *b == block && *kind == std::any::type_name::<P>();
+    parts.iter().filter(of).map(|(.., p)| p.clone()).collect()
+}
+
 /// Why a block can't act as one of Create's.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AliasRefusal {

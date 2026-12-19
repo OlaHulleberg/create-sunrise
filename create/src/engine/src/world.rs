@@ -488,8 +488,9 @@ pub struct Dimension {
     /// Anchors whose structure was turned round or stopped (`Contraption.stop` in
     /// `onSpeedChanged`): the host stops its actors before they tick again.
     pub turned_structures: Vec<[i32; 3]>,
-    /// Moving pistons whose block went (`remove` → `disassemble`): their structures go back.
-    pub piston_orphans: Vec<([i32; 3], Moving)>,
+    /// Moving pistons whose block went (`remove` → `disassemble`): their structures go back and
+    /// their lines break.
+    pub removed_pistons: Vec<RemovedPiston>,
     /// Super glue areas (`SuperGlueEntity`), saved with the column holding each.
     pub glue: Vec<crate::glue::Glue>,
     /// Stickers whose neighbour changed: their power is read again after the level's tick.
@@ -814,6 +815,15 @@ impl Dimension {
 }
 
 pub use crate::trains::TrainOnTrack;
+
+/// A piston removed while it moved, its structure not back yet.
+#[derive(Clone, Debug)]
+pub struct RemovedPiston {
+    pub pos: [i32; 3],
+    pub moving: Moving,
+    /// Cells written since it went ([`CreateWorld::removed_piston_written`]).
+    pub written: HashSet<[i32; 3]>,
+}
 
 /// A piston's moving structure (`ControlledContraptionEntity` of a `PistonContraption`): its
 /// blocks (offset from the anchor at offset 0, state), how far it is out and can go.
@@ -2229,6 +2239,38 @@ impl CreateWorld {
         }
     }
 
+    /// `MechanicalPistonBlock.neighborChanged` and `tick`: an extension pole along `axis` placed at
+    /// `pos`, behind a piston, has it forget the failure it last showed, before it starts again.
+    pub fn pole_placed(&mut self, dim: usize, pos: [i32; 3], axis: crate::kinetics::Axis) {
+        for d in crate::kinetics::Dir::ALL {
+            if d.axis() != axis {
+                continue;
+            }
+            let o = d.offset();
+            let piston_pos = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
+            let piston = self.dims[dim]
+                .states
+                .get(&piston_pos)
+                .and_then(|state| self.table.get(*state));
+            if piston.is_some_and(|(block, info)| {
+                matches!(
+                    block,
+                    Block::MechanicalPiston | Block::StickyMechanicalPiston
+                ) && info.facing == Some(d)
+            }) {
+                self.dims[dim].piston_exception_clears.push(piston_pos);
+            }
+        }
+    }
+
+    /// A block was written at `pos`. Java puts a removed piston's structure back inside the write
+    /// that removes it, so what is written before the host does is written over it.
+    pub fn removed_piston_written(&mut self, dim: usize, pos: [i32; 3]) {
+        for removed in &mut self.dims[dim].removed_pistons {
+            removed.written.insert(pos);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn block_changed(&mut self, dim: usize, pos: [i32; 3], old: u32, new: u32) {
         self.chain_shapes_due(dim, pos, old, new);
@@ -2250,31 +2292,10 @@ impl CreateWorld {
             self.table.get(old).map(|(b, _)| b),
             self.table.get(new).map(|(b, _)| b),
         );
-        // `MechanicalPistonBlock.neighborChanged` and `tick`: a pole placed behind a piston
-        // forgets the failure it last showed, before it starts again.
         if new_block == Some(Block::PistonExtensionPole)
-            && let Some((_, pole)) = self.table.get(new)
-            && let Some(axis) = pole.facing.map(|f| f.axis())
+            && let Some(facing) = self.table.get(new).and_then(|(_, pole)| pole.facing)
         {
-            for d in crate::kinetics::Dir::ALL {
-                if d.axis() != axis {
-                    continue;
-                }
-                let o = d.offset();
-                let piston_pos = [pos[0] + o[0], pos[1] + o[1], pos[2] + o[2]];
-                let piston = self.dims[dim]
-                    .states
-                    .get(&piston_pos)
-                    .and_then(|state| self.table.get(*state));
-                if piston.is_some_and(|(block, info)| {
-                    matches!(
-                        block,
-                        Block::MechanicalPiston | Block::StickyMechanicalPiston
-                    ) && info.facing == Some(d)
-                }) {
-                    self.dims[dim].piston_exception_clears.push(piston_pos);
-                }
-            }
+            self.pole_placed(dim, pos, facing.axis());
         }
         // `BeltInventory.eject` reads the speed the belt turned at before the segment left.
         let belt_rpm = self
@@ -3007,7 +3028,11 @@ impl CreateWorld {
         }
         d.nozzles.remove(&pos);
         if let Some(m) = d.pistons.remove(&pos) {
-            d.piston_orphans.push((pos, m));
+            d.removed_pistons.push(RemovedPiston {
+                pos,
+                moving: m,
+                written: HashSet::new(),
+            });
         }
         if let Some(w) = d.windmills.remove(&pos) {
             d.windmill_orphans.push((pos, facing, w));

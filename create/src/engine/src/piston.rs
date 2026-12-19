@@ -24,6 +24,8 @@ pub enum PoleCell {
     },
     /// A piston head facing a direction.
     Head(Dir),
+    /// A mechanical piston, sticky or not, facing a direction.
+    Piston(Dir),
     Other,
 }
 
@@ -35,6 +37,15 @@ impl PoleCell {
             self,
             Self::Pole(a) | Self::EncasedPole { axis: a, empty: false } if a == axis
         )
+    }
+
+    /// The axis of an extension pole here, an encased one included whether it holds its pole or not
+    /// (`MechanicalPistonBlock.isExtensionPole`).
+    fn extension_axis(self) -> Option<Axis> {
+        match self {
+            Self::Pole(axis) | Self::EncasedPole { axis, .. } => Some(axis),
+            _ => None,
+        }
     }
 
     /// Whether this cell is an empty encased sleeve aligned with `axis`.
@@ -78,7 +89,7 @@ pub fn collect(
             let next = add(at, facing, 1);
             match cell(next) {
                 // An occupied encased pole aligned with the piston's axis joins the line in
-                // front too, so an extended piston whose pole was cased retracts whole.
+                // front too, where the head going back stops at it ([`Line::stops`]).
                 PoleCell::Pole(a)
                 | PoleCell::EncasedPole {
                     axis: a,
@@ -135,6 +146,102 @@ pub fn collect(
     })
 }
 
+/// What breaks with a block of a piston's line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Breaks {
+    /// `destroyBlock`ed, in this order.
+    pub cells: Vec<[i32; 3]>,
+    /// The piston left standing, which retracts.
+    pub retracts: Option<[i32; 3]>,
+    /// `onLengthBroken`: the piston's offset is reset as well.
+    pub resets: bool,
+}
+
+/// The first cell from `pos` along `dir` that holds no extension pole along it, within
+/// `maxAllowedPistonPoles`.
+fn past_poles(
+    pos: [i32; 3],
+    dir: Dir,
+    cell: &impl Fn([i32; 3]) -> PoleCell,
+) -> Option<(i32, PoleCell)> {
+    (1..MAX_POLES)
+        .map(|n| (n, cell(add(pos, dir, n))))
+        .find(|(_, c)| c.extension_axis() != Some(dir.axis()))
+}
+
+/// `playerWillDestroy` of the piston, head or extension pole at `pos`: what else of its line
+/// breaks.
+pub fn breaks(pos: [i32; 3], cell: impl Fn([i32; 3]) -> PoleCell) -> Breaks {
+    match cell(pos) {
+        PoleCell::Piston(facing) => Breaks {
+            cells: piston_breaks(pos, facing, cell),
+            ..Breaks::default()
+        },
+        PoleCell::Head(facing) => head_breaks(pos, facing, &cell),
+        PoleCell::Pole(axis) | PoleCell::EncasedPole { axis, .. } => pole_breaks(pos, axis, &cell),
+        PoleCell::Other => Breaks::default(),
+    }
+}
+
+/// `MechanicalPistonBlock.playerWillDestroy` of a piston that stood at `pos` facing `facing`: the
+/// poles in front with its head, where there is one, and those behind. Also what breaks once a
+/// piston removed while it moved has put its structure back (`MechanicalPistonBlockEntity.disassemble`).
+pub fn piston_breaks(
+    pos: [i32; 3],
+    facing: Dir,
+    cell: impl Fn([i32; 3]) -> PoleCell,
+) -> Vec<[i32; 3]> {
+    let front = match past_poles(pos, facing, &cell) {
+        Some((n, PoleCell::Head(f))) if f == facing => n,
+        _ => 0,
+    };
+    let back = past_poles(pos, facing.opposite(), &cell).map_or(MAX_POLES, |(n, _)| n);
+    (1..=front)
+        .map(|n| add(pos, facing, n))
+        .chain((1..back).map(|n| add(pos, facing.opposite(), n)))
+        .collect()
+}
+
+/// `MechanicalPistonHeadBlock.playerWillDestroy`: the poles back to its piston.
+fn head_breaks(pos: [i32; 3], facing: Dir, cell: &impl Fn([i32; 3]) -> PoleCell) -> Breaks {
+    match past_poles(pos, facing.opposite(), cell) {
+        Some((n, PoleCell::Piston(f))) if f == facing => Breaks {
+            cells: (1..n).rev().map(|i| add(pos, facing, -i)).collect(),
+            retracts: Some(add(pos, facing, -n)),
+            resets: false,
+        },
+        _ => Breaks::default(),
+    }
+}
+
+/// `PistonExtensionPoleBlock.playerWillDestroy`: between a piston and its head, all but the
+/// piston.
+fn pole_breaks(pos: [i32; 3], axis: Axis, cell: &impl Fn([i32; 3]) -> PoleCell) -> Breaks {
+    let (mut base, mut head) = (None, None);
+    for dir in Dir::ALL.into_iter().filter(|d| d.axis() == axis) {
+        match past_poles(pos, dir, cell) {
+            Some((n, PoleCell::Piston(f))) if f.axis() == axis => base = Some((n, dir, f)),
+            Some((n, PoleCell::Head(f))) if f.axis() == axis => head = Some((n, f)),
+            _ => {}
+        }
+    }
+    let (Some((back, dir, facing)), Some((front, head_facing))) = (base, head) else {
+        return Breaks::default();
+    };
+    if facing != head_facing {
+        return Breaks::default();
+    }
+    let base = add(pos, dir, back);
+    Breaks {
+        cells: (1..=back + front)
+            .filter(|n| *n != back)
+            .map(|n| add(base, dir.opposite(), n))
+            .collect(),
+        retracts: Some(base),
+        resets: true,
+    }
+}
+
 /// `TranslatingContraption.createColliders`: the blocks of a structure (offsets) with no block
 /// of it next to them going `dir`, the ones that meet the world first.
 pub fn colliders(blocks: &[([i32; 3], u32)], dir: Dir) -> Vec<[i32; 3]> {
@@ -144,6 +251,59 @@ pub fn colliders(blocks: &[([i32; 3], u32)], dir: Dir) -> Vec<[i32; 3]> {
         .map(|(p, _)| *p)
         .filter(|p| !set.contains(&add(*p, dir, 1)))
         .collect()
+}
+
+/// The head and poles of a moving piston among its blocks, whose offsets are from the anchor: the
+/// head is as far behind that as the piston was out when it started (`initial`), and its `range`
+/// poles follow it.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub facing: Dir,
+    pub range: i32,
+    pub initial: i32,
+}
+
+impl Line {
+    /// The offset of the head.
+    fn head(self) -> [i32; 3] {
+        add([0; 3], self.facing, -1 - self.initial)
+    }
+
+    /// Whether the block at `local` is one of the piston's own poles, not one it carries.
+    fn has_pole(self, local: [i32; 3]) -> bool {
+        let o = self.facing.offset();
+        let head = self.head();
+        let behind = (0..3).map(|i| (head[i] - local[i]) * o[i]).sum::<i32>();
+        (1..=self.range).contains(&behind) && add(head, self.facing, -behind) == local
+    }
+
+    /// [`colliders`] of the piston's structure, and its head going back: it follows the poles into
+    /// the cells of their sleeves.
+    pub fn colliders(self, blocks: &[([i32; 3], u32)], dir: Dir) -> Vec<[i32; 3]> {
+        let mut leading = colliders(blocks, dir);
+        if dir != self.facing {
+            leading.push(self.head());
+        }
+        leading
+    }
+
+    /// Whether the block at `local`, of [`Self::colliders`], stops at the world cell it enters
+    /// going `dir`. An encased pole's sleeve lets the piston's own poles through it and nothing
+    /// else, so whatever stops has a pole in each sleeve and nothing lands in one. `blocked` is
+    /// whether a leading block can't pass what is there.
+    pub fn stops(
+        self,
+        dir: Dir,
+        local: [i32; 3],
+        cell: impl FnOnce() -> PoleCell,
+        blocked: impl FnOnce() -> bool,
+    ) -> bool {
+        let axis = self.facing.axis();
+        if dir != self.facing && local == self.head() {
+            return matches!(cell(), PoleCell::EncasedPole { axis: a, .. } if a == axis);
+        }
+        !(self.has_pole(local) && cell().is_empty_sleeve(axis)) && blocked()
+    }
 }
 
 /// `ContraptionCollider.collideBlocks` for a piston's structure (offsets from `anchor` at
@@ -170,17 +330,17 @@ pub fn entered_cells(
 
 /// `ContraptionCollider.isCollidingWithWorld` as a piston's `assemble`, a gantry carriage's
 /// `tryAssemble` and a pulley ask it before a structure starts: the world cells its leading
-/// blocks (offsets from `anchor`) would enter one block on going `dir`, each with its block's
-/// offset. A structure that would collide there doesn't start.
+/// blocks ([`colliders`], offsets from `anchor`) would enter one block on going `dir`, each with
+/// its block's offset. A structure that would collide there doesn't start.
 pub fn start_cells(
     anchor: [i32; 3],
     dir: Dir,
-    blocks: &[([i32; 3], u32)],
+    colliders: &[[i32; 3]],
 ) -> Vec<([i32; 3], [i32; 3])> {
     let ahead = add(anchor, dir, 1);
-    colliders(blocks, dir)
-        .into_iter()
-        .map(|l| ([ahead[0] + l[0], ahead[1] + l[1], ahead[2] + l[2]], l))
+    colliders
+        .iter()
+        .map(|l| ([ahead[0] + l[0], ahead[1] + l[1], ahead[2] + l[2]], *l))
         .collect()
 }
 
@@ -412,11 +572,11 @@ mod tests {
         let cells = entered_cells([10, 0, 0], Dir::East, 0.3, Dir::West, &[[0, 0, 0]]);
         assert_eq!(cells, vec![([10, 0, 0], [0, 0, 0])]);
         // Before it starts, either way, its leading blocks are asked a block on.
-        let mut ahead = start_cells([10, 0, 0], Dir::West, &blocks);
+        let mut ahead = start_cells([10, 0, 0], Dir::West, &west);
         ahead.sort();
         assert_eq!(ahead, vec![([9, 0, 0], [0, 0, 0]), ([9, 1, 0], [0, 1, 0])]);
         assert_eq!(
-            start_cells([10, 0, 0], Dir::Up, &[([0, 0, 0], 1)]),
+            start_cells([10, 0, 0], Dir::Up, &[[0, 0, 0]]),
             vec![([10, 1, 0], [0, 0, 0])]
         );
         assert_eq!(grid_offset(2.4, 4), 2.0);
@@ -754,5 +914,117 @@ mod tests {
             }),
             Err(Refused::NoPistonPoles)
         );
+    }
+
+    /// A line along x from its cells, west to east, the piston at 0: `E` and `<` pistons facing east
+    /// and west, `H` a head facing east, `p` poles, `|` one across, `O` and `o` filled and empty
+    /// sleeves.
+    fn line(text: &'static str) -> impl Fn([i32; 3]) -> PoleCell {
+        let zero = text.find(['E', '<']).unwrap_or(0) as i32;
+        move |p| match usize::try_from(p[0] + zero)
+            .ok()
+            .filter(|_| p[1] == 0 && p[2] == 0)
+            .and_then(|i| text.as_bytes().get(i))
+        {
+            Some(b'E') => PoleCell::Piston(Dir::East),
+            Some(b'<') => PoleCell::Piston(Dir::West),
+            Some(b'H') => PoleCell::Head(Dir::East),
+            Some(b'p') => PoleCell::Pole(Axis::X),
+            Some(b'|') => PoleCell::Pole(Axis::Y),
+            Some(b'O') => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: false,
+            },
+            Some(b'o') => PoleCell::EncasedPole {
+                axis: Axis::X,
+                empty: true,
+            },
+            _ => PoleCell::Other,
+        }
+    }
+
+    #[test]
+    fn a_broken_block_takes_the_rest_of_its_pistons_line() {
+        let cases: [(&str, i32, &[i32], Option<i32>); 12] = [
+            ("SppEpoHpp", 0, &[1, 2, 3, -1, -2], None),
+            // No head at the end of the poles in front: they stay.
+            ("pEpp", 0, &[-1], None),
+            ("pEp|H", 0, &[-1], None),
+            ("<pHS", 0, &[1], None),
+            ("ppEpOH", 3, &[1, 2], Some(0)),
+            ("EppH", 1, &[2, 3], Some(0)),
+            ("EppH", 2, &[1, 3], Some(0)),
+            ("EoH", 1, &[2], Some(0)),
+            // Behind the piston, or without both ends facing one way: only itself.
+            ("ppEpH", -1, &[], None),
+            ("<ppH", 1, &[], None),
+            ("Ep|H", 3, &[], None),
+            ("EpS", 1, &[], None),
+        ];
+        for (text, at, cells, retracts) in cases {
+            let got = breaks([at, 0, 0], line(text));
+            let want: Vec<_> = cells.iter().map(|x| [*x, 0, 0]).collect();
+            assert_eq!(got.cells, want, "{text} at {at}");
+            assert_eq!(got.retracts, retracts.map(|x| [x, 0, 0]), "{text} at {at}");
+        }
+        assert!(breaks([1, 0, 0], line("EpH")).resets);
+        assert!(!breaks([2, 0, 0], line("EpH")).resets);
+        // It looks no further than `maxAllowedPistonPoles`.
+        let endless = |p: [i32; 3]| match p[0] {
+            0 => PoleCell::Piston(Dir::East),
+            _ => PoleCell::Pole(Axis::X),
+        };
+        assert_eq!(breaks([0; 3], endless).cells.len() as i32, MAX_POLES - 1);
+    }
+
+    #[test]
+    fn a_line_runs_up_and_down_too() {
+        let cell = |p: [i32; 3]| match p {
+            [0, 0, 0] => PoleCell::Piston(Dir::Down),
+            [0, -1 | 1, 0] => PoleCell::Pole(Axis::Y),
+            [0, -2, 0] => PoleCell::Head(Dir::Down),
+            _ => PoleCell::Other,
+        };
+        assert_eq!(
+            breaks([0; 3], cell).cells,
+            [[0, -1, 0], [0, -2, 0], [0, 1, 0]]
+        );
+        assert_eq!(breaks([0, -1, 0], cell).cells, [[0, -2, 0]]);
+        assert_eq!(breaks([0, -2, 0], cell).retracts, Some([0; 3]));
+    }
+
+    #[test]
+    fn only_a_pistons_own_poles_pass_a_sleeve() {
+        let empty = || PoleCell::EncasedPole {
+            axis: Axis::Z,
+            empty: true,
+        };
+        let filled = || PoleCell::EncasedPole {
+            axis: Axis::Z,
+            empty: false,
+        };
+        // Facing north, so behind the anchor is +z: the head at 1, its three poles at 2 to 4.
+        let (out, back) = (Dir::North, Dir::South);
+        let at = |z| [0, 0, z];
+        // The head and poles of one that started two blocks out are two blocks further back.
+        for initial in [0, 2] {
+            let line = Line {
+                facing: Dir::North,
+                range: 3,
+                initial,
+            };
+            let own = |z| at(z + initial);
+            let stops = |dir, local, cell: fn() -> PoleCell| line.stops(dir, local, cell, || true);
+            assert!(!stops(back, own(4), empty));
+            assert!(stops(back, own(4), filled));
+            assert!(stops(back, own(1), empty) && stops(back, own(1), filled));
+            assert!(!stops(back, own(1), || PoleCell::Other), "its piston, home");
+            for local in [own(1), own(0), own(-1), own(5), [1, 0, 2 + initial]] {
+                assert!(stops(out, local, empty), "{local:?}");
+            }
+            let blocks = [0, 1, 2, 3, 4].map(|z| (own(z), 1));
+            assert_eq!(line.colliders(&blocks, out), [own(0)]);
+            assert_eq!(line.colliders(&blocks, back), [own(4), own(1)]);
+        }
     }
 }

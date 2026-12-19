@@ -149,7 +149,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 pub use super::kinetics::dir_name;
-pub(crate) use bearings::bearing_wrenched;
+pub(crate) use bearings::{bearing_wrenched, put_back_removed};
 pub(crate) use lifts::{contact_floor, contact_wrenched};
 
 pub struct Contraptions;
@@ -862,6 +862,32 @@ fn is_passable_name(name: Option<&str>) -> bool {
     })
 }
 
+/// The world is saved before the next turn of a level where a piston went as it moved: its
+/// structure goes back first, as it is in no block entity any more.
+pub(crate) fn save_removed(host: &mut dyn ServerHost) {
+    let waiting = with_world(|w| {
+        let dims = w.dims.iter().enumerate();
+        dims.filter(|(_, d)| !d.removed_pistons.is_empty())
+            .map(|(dim, _)| dim)
+            .collect::<Vec<_>>()
+    });
+    for dim in waiting.unwrap_or_default() {
+        let Some(id) = super::world::level_id(dim) else {
+            continue;
+        };
+        let Some(mut lv) = ServerLevel::new(host, &id) else {
+            continue;
+        };
+        put_back_removed(&mut lv);
+        super::persist::publish(&mut lv);
+    }
+}
+
+/// Whether a landing block takes the cell at `p` without breaking anything.
+fn passable(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
+    is_passable_name(lv.block_name(p).as_deref())
+}
+
 impl ServerLevel<'_> {
     /// The state at `pos`, numbered; None where nothing is loaded.
     pub fn state_num(&self, pos: [i32; 3]) -> Option<u32> {
@@ -1345,20 +1371,24 @@ pub(super) fn collides_at_start(
     dir: Dir,
     blocks: &[([i32; 3], u32)],
 ) -> bool {
-    let pole_offsets = poles::aligned_pole_offsets(blocks, dir.axis());
-    create_engine::piston::start_cells(anchor, dir, blocks)
+    use create_engine::piston::{colliders, start_cells};
+    start_cells(anchor, dir, &colliders(blocks, dir))
         .into_iter()
-        .any(|(cell, local)| {
-            // Only an aligned piston extension pole passes an empty aligned encased sleeve
-            // (`ContraptionCollider.isCollidingWithWorld` with an empty collider).
-            let sleeve =
-                pole_offsets.contains(&local) && poles::is_empty_sleeve_at(lv, cell, dir.axis());
-            !lv.is_loaded(cell)
-                || (!sleeve
-                    && lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
-                    && !lv.moved_through(cell)
-                    && !breaker_at(lv, blocks, anchor, local, cell))
-        })
+        .any(|(cell, local)| blocked_at_start(lv, anchor, blocks, cell, local))
+}
+
+/// [`collides_at_start`] for the block at `local`, which would enter `cell`.
+fn blocked_at_start(
+    lv: &ServerLevel<'_>,
+    anchor: [i32; 3],
+    blocks: &[([i32; 3], u32)],
+    cell: [i32; 3],
+    local: [i32; 3],
+) -> bool {
+    !lv.is_loaded(cell)
+        || (lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
+            && !lv.moved_through(cell)
+            && !breaker_at(lv, blocks, anchor, local, cell))
 }
 
 pub(super) fn preflight_cells(
@@ -1415,62 +1445,21 @@ fn take_blocks(
 /// with no drops and no neighbour updates (nothing hanging on them breaks off), then their
 /// neighbours hear of it, and a tank over one reads its boiler's heat again. The cells in
 /// `standing` are not touched and count as refused.
-fn remove_piston_cells(
-    lv: &mut ServerLevel<'_>,
-    cells: &[Cell],
-    air: BlockState,
-    standing: &HashSet<[i32; 3]>,
-    axis: create_engine::kinetics::Axis,
-) -> HashSet<[i32; 3]> {
-    let flags = BlockUpdateFlags::MOVE_BY_PISTON
-        | BlockUpdateFlags::SUPPRESS_DROPS
-        | BlockUpdateFlags::KNOWN_SHAPE
-        | BlockUpdateFlags::CLIENTS;
-    let brittle: Vec<bool> = cells
-        .iter()
-        .map(|&(_, state)| brittle_state(&*lv.host, state))
-        .collect();
-    let sleeve_cells: HashSet<[i32; 3]> = cells
-        .iter()
-        .filter(|(_, state)| poles::is_stock_pole_aligned(*state, axis))
-        .map(|(p, _)| *p)
-        .collect();
-    let refused = remove_cells_with(
-        cells,
-        &brittle,
-        standing,
-        |p| {
-            let replacement = if sleeve_cells.contains(&p) {
-                poles::empty_sleeve_state(lv, p, axis).unwrap_or(air)
-            } else {
-                air
-            };
-            lv.set_state(p, replacement, flags)
-        },
-        |p| crate::create_log!("[create] refused removing block at {p:?} during piston assembly"),
-    );
-    if refused.len() != cells.len() {
-        for &(p, _) in cells {
-            if !refused.contains(&p) {
-                lv.update_signal_neighbors(p);
-            }
-        }
-        let taken: Vec<[i32; 3]> = cells
-            .iter()
-            .map(|&(p, _)| p)
-            .filter(|p| !refused.contains(p))
-            .collect();
-        crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
-        crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
-    }
-    refused
-}
-
 fn remove_cells(
     lv: &mut ServerLevel<'_>,
     cells: &[Cell],
     air: BlockState,
     standing: &HashSet<[i32; 3]>,
+) -> HashSet<[i32; 3]> {
+    remove_cells_leaving(lv, cells, standing, |_, _, _| air)
+}
+
+/// [`remove_cells`], each cell left as `left` says of it and the block taken.
+fn remove_cells_leaving(
+    lv: &mut ServerLevel<'_>,
+    cells: &[Cell],
+    standing: &HashSet<[i32; 3]>,
+    left: impl Fn(&ServerLevel<'_>, [i32; 3], u32) -> BlockState,
 ) -> HashSet<[i32; 3]> {
     // Create's `UPDATE_IMMEDIATE` has no API flag (API_GAPS.md).
     let flags = BlockUpdateFlags::MOVE_BY_PISTON
@@ -1481,11 +1470,15 @@ fn remove_cells(
         .iter()
         .map(|&(_, state)| brittle_state(&*lv.host, state))
         .collect();
+    let left: HashMap<[i32; 3], BlockState> = cells
+        .iter()
+        .map(|&(p, state)| (p, left(lv, p, state)))
+        .collect();
     let refused = remove_cells_with(
         cells,
         &brittle,
         standing,
-        |p| lv.set_state(p, air, flags),
+        |p| lv.set_state(p, left[&p], flags),
         |p| {
             crate::create_log!(
                 "[create] refused removing block at {p:?} during contraption assembly"
@@ -1493,16 +1486,14 @@ fn remove_cells(
         },
     );
     if refused.len() != cells.len() {
-        for &(p, _) in cells {
-            if !refused.contains(&p) {
-                lv.update_signal_neighbors(p);
-            }
-        }
         let taken: Vec<[i32; 3]> = cells
             .iter()
             .map(|&(p, _)| p)
             .filter(|p| !refused.contains(p))
             .collect();
+        for p in &taken {
+            lv.update_signal_neighbors(*p);
+        }
         crate::glue::chain_drives::cells_taken(lv, taken.iter().copied());
         crate::glue::fluids::pipes::cells_taken_under_tanks(lv, taken);
     }
