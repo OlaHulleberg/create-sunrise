@@ -360,6 +360,71 @@ was not run.
 
 ---
 
+## Addon API: spouting onto Create's basin (branch `feat/api-spout-basin`), in game on Dev `814d486`
+
+`create::api::spouting` adds `register_basin_behaviour(id, Behaviour::new(fill))` so addons can
+spout fluid into Create's own `create:basin` (for example casting into a basin mould). `id` names
+the registration and is a namespaced addon identifier outside `create:` and, for this call only,
+`minecraft:`; several addons can coexist on `create:basin`. Re-registering the same `id`
+replaces its behaviour where it stands in the order, with a fresh generation. `register_block` and
+`register_block_entity` accept `minecraft:` ids, and `ReservedNamespace`'s message says which
+namespace was refused. When an idle spout holds fluid two blocks above a `create:basin`,
+registered basin behaviours are simulated in registration order until one returns `> 0`; 15 ticks
+later that registration's generation commits. Re-registering the id invalidates its earlier
+generation, so an in-flight cycle from the replaced callback commits nothing while other addons
+stay registered. Existing block and block-entity target registration is unchanged, and basins are
+handled by block id before those lookups.
+
+Checks on this worktree off `origin/main` `db390dda` (Linux x86_64, Rust 1.99.1; Sunrise Dev
+`814d486a73389a36d02a4e5b1e04e43edd13a439`):
+
+| Where | Check | Result |
+|---|---|---|
+| `create/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `cargo sunrise-mod check` | Pass; 1279 unit tests + 4 doctests (5 ignored) passed; usual generated-data warnings only |
+| `create/src/engine` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked` | Pass; 1927 + 1 passed |
+| `tools/create-fuzz/rust/` | `cargo +1.99.1 fmt --check`, `clippy --locked --release --all-targets -- -D warnings`, `test --release --locked` | Pass; 173 + 1 passed |
+| `tools/create-data/` | `cargo +1.99.1 fmt --check`, `clippy --all-targets --locked -- -D warnings`, `test --locked`, `run --locked -- registry --out ../../create --check` | Pass; 76 passed; registry outputs check clean |
+
+`glue::fluids::spouting::tests::basin_behaviours_are_asked_in_registration_order_and_keep_their_place`
+registers two addons that answer the same fluid: the first registered gets the cycle, keeps its
+place after registering again with the other still present, and the second gets the cycle once
+the first declines.
+`glue::fluids::spouting::tests::basin_behaviours_coexist_and_commit_only_matching_generation`
+covers registration-order fallback through a returning-zero callback to the next one, commit
+timing, replacement of the same id invalidating an in-flight cycle, and the replacement's own
+later commit. `api::spouting::tests` covers basin-id validation, `create:`/`minecraft:` refusals
+and the `ReservedNamespace` message. `docs/addon-spouting.md` states the release after
+`6.0.11-0.2.4`, the fluid-and-basin example, answering `0` for what isn't its own, the ordering
+promise, the simulate-above-zero/commit-zero warning, writing to the basin and in-place
+re-registration; `docs/addon-api.md` §11 mentions the helper and reserved namespaces.
+
+Single player, world `SpoutBasinSPFinal3`, native image `native-814d486-452cb6677088` built from this branch before
+the review changes to registration order and error text, with a temporary `spoutprobe` mod (not committed)
+registering two basin behaviours, `spoutprobe:water`
+(answer 250 mB for water, 0 otherwise) and `spoutprobe:lava` (answer 500 mB for lava, 0 otherwise):
+
+- **Registration:** the probe logged `register water=Ok(()) lava=Ok(()) invalid=Err(InvalidId {
+  target: "bad" }) reserved=Err(ReservedNamespace { target: "create:casting" })
+  minecraft=Err(ReservedNamespace { target: "minecraft:casting" })`.
+- **Water cycles:** a `create:spout` at `[0, 100, 0]` with `SpoutTank` water 1000 mB over a
+  `create:basin` at `[0, 98, 0]` logged `water ... available=1000 simulate=true ... take=250`,
+  then `available=1000 simulate=false`, and the same pair at 750, 500 and 250 mB; the saved spout
+  data ended `SpoutTank: {Amount: 0, ProcessingTicks: -1}`.
+- **Order and coexist:** replacing the spout fluid with 1000 mB of lava logged the first
+  registration called and answering 0 (`water fluid=minecraft:lava ... take=0`), then the second
+  called with `available=1000 ... take=500` and committed `500`, then another cycle committed the
+  remaining 500; the saved spout ended at amount 0.
+- **Errors:** no probe errors or panics appeared.
+
+The review changes to registration order and error text were covered by the Rust checks above;
+no new in-game run was made. Not tested in game: re-registering an id while another basin
+behaviour is registered (covered by the glue test), re-registration in the middle of a cycle
+(covered by the glue test), block entity targets, target removal mid-cycle, or a dedicated
+server. Only the Rust checks above ran; `./run.sh fuzz check` against a running server was not
+run.
+
+---
+
 ## Riders stay on when the connection stalls on a slope or curve (branch `fix/stalled-trains`, #1052), in game on Dev `814d486`
 
 Cause, each logged in game on a dedicated server whose link a proxy holds up:
