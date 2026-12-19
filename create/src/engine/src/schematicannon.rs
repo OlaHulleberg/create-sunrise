@@ -24,6 +24,8 @@ pub const SHOTS_PER_GUNPOWDER: i32 = 400;
 pub const MAX_ANCHOR_DISTANCE: f64 = 256.0;
 /// Skips a tick may go through (`skipsLeft`).
 pub const SKIPS_PER_TICK: u32 = 1000;
+/// Ticks the block a cannon waits to print must have stood there, set by hand, for it to go on.
+pub const STOOD: u64 = 100;
 
 /// `SchematicannonBlockEntity.State`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1076,6 +1078,8 @@ pub trait CannonWorld {
     fn price(&mut self, printer: &mut Printer, rel: [i32; 3], entry: &Entry);
     fn loaded(&mut self, pos: [i32; 3]) -> bool;
     fn spot(&mut self, pos: [i32; 3]) -> Spot;
+    /// Whether two states are of one block.
+    fn same_block(&mut self, a: u32, b: u32) -> bool;
     /// `grabItemsFromAttachedInventories` of a consumed item.
     fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool;
     /// `grabItemsFromAttachedInventories` of what a block holds: whether all of it was there (or
@@ -1147,6 +1151,8 @@ pub struct Cannon {
     /// `missingItem`.
     pub missing: Option<Held>,
     pub position_not_loaded: bool,
+    /// While it waits for an item: since when the block it waits to print has stood there.
+    stood: Option<u64>,
     pub creative: bool,
     /// `printerCooldown`.
     pub cooldown: u32,
@@ -1398,7 +1404,9 @@ impl Cannon {
                 if self.fuel <= 0 && !self.creative {
                     at(now + 1);
                 }
-            } else if matches!(self.status, Status::Searching | Status::Skipping) {
+            } else if matches!(self.status, Status::Searching | Status::Skipping)
+                && self.missing.is_none()
+            {
                 at(now + 1);
             } else {
                 at(now + u64::from(DELAY) + 1);
@@ -1413,9 +1421,11 @@ impl Cannon {
         wake
     }
 
-    /// `refillFuelIfPossible`.
+    /// `refillFuelIfPossible`. A cannon back from a save burns none before its schematic is read:
+    /// that it has no fuel tells `initialize` that it waited.
     fn refill(&mut self, w: &mut impl CannonWorld) {
-        if self.creative {
+        let unread = self.loaded.is_none() && self.place.is_some();
+        if self.creative || (unread && self.has_blueprint && self.state != State::Stopped) {
             return;
         }
         if self.fuel > SHOTS_PER_GUNPOWDER {
@@ -1645,7 +1655,33 @@ impl Cannon {
         present
     }
 
-    /// The target is passed by. Create goes on waiting for its item, if it did, and never ends.
+    /// Whether a cannon that waits for an item stays on a target it can't print now, as Create
+    /// does. Create stays for good; here it goes on once the awaited block has stood there for
+    /// [`STOOD`], as a player set it, and when it needn't wait for items any more.
+    fn stays(
+        &mut self,
+        now: u64,
+        w: &mut impl CannonWorld,
+        target: [i32; 3],
+        shot: &[u32],
+    ) -> bool {
+        let stood = self.stood.take();
+        if self.missing.is_none() || self.creative || self.options.skip_missing {
+            return false;
+        }
+        let here = w.spot(target).state;
+        if shot.iter().any(|state| w.same_block(here, *state)) {
+            let since = stood.unwrap_or(now);
+            if now - since >= STOOD {
+                return false;
+            }
+            self.stood = Some(since);
+        }
+        self.status = Status::Searching;
+        true
+    }
+
+    /// The target is passed by.
     fn pass(&mut self) -> bool {
         self.status = Status::Searching;
         if self.missing.take().is_some() {
@@ -1696,6 +1732,7 @@ impl Cannon {
         }
         let target = l.printer.target();
         if !w.loaded(target) {
+            self.stood = None;
             self.position_not_loaded = true;
             self.status = Status::TargetNotLoaded;
             self.state = State::Paused;
@@ -1721,9 +1758,15 @@ impl Cannon {
             w.price(&mut l.printer, rel, entry);
         }
         let requirement = entity.map_or_else(|| l.printer.requirement(rel, entry), |e| &e.0);
-        if !placed || *requirement == Requirement::Invalid {
+        if *requirement == Requirement::Invalid {
             return self.pass();
         }
+        if !placed {
+            let (state, belt_to, _) = l.launch(rel, target, entry);
+            let shaft = belt_to.map_or(state, |_| entry.state);
+            return !self.stays(now, w, target, &[entry.state, shaft]) && self.pass();
+        }
+        self.stood = None;
         if entity.is_none() && self.underway(w, l, target, entry) {
             return self.pass();
         }
@@ -2534,6 +2577,9 @@ mod tests {
         ));
     }
 
+    /// Added to a state in the small world: the same block, turned.
+    const TURNED: u32 = 1000;
+
     /// A small world: blocks by position, items in one inventory, gunpowder in slot 4.
     struct Fake {
         blueprint: Blueprint,
@@ -2558,6 +2604,8 @@ mod tests {
         fired: Vec<u64>,
         now: u64,
         crate_beside: bool,
+        /// Its blocks can't be built over.
+        solid: bool,
         /// A position that isn't loaded.
         far: Option<[i32; 3]>,
     }
@@ -2619,10 +2667,15 @@ mod tests {
             self.far != Some(pos)
         }
         fn spot(&mut self, pos: [i32; 3]) -> Spot {
+            let state = self.blocks.get(&pos).copied().unwrap_or(0);
             Spot {
-                state: self.blocks.get(&pos).copied().unwrap_or(0),
+                state,
+                conductor: self.solid && state != 0,
                 ..Default::default()
             }
+        }
+        fn same_block(&mut self, a: u32, b: u32) -> bool {
+            a % TURNED == b % TURNED
         }
         fn grab(&mut self, item: &str, count: u32, simulate: bool) -> bool {
             self.asked += 1;
@@ -2698,6 +2751,7 @@ mod tests {
             fired: Vec::new(),
             now: 0,
             crate_beside: false,
+            solid: false,
             far: None,
         }
     }
@@ -3755,10 +3809,155 @@ mod tests {
                 if load {
                     c = reloaded(&c, 60);
                 }
-                run(&mut c, &mut f, 61, 200);
+                run(&mut c, &mut f, 61, 300);
                 assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
             }
         }
+    }
+
+    #[test]
+    fn a_block_at_the_awaited_spot_for_a_moment_leaves_no_hole() {
+        // The awaited block, the same turned, and another, where nothing is replaced.
+        for there in [6, 6 + TURNED, 9] {
+            for (load, stopped) in [(false, false), (true, false), (false, true)] {
+                let mut f = fake_waiting();
+                f.solid = true;
+                let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+                let mut ticks = 0;
+                // Twice, each for less than `STOOD`.
+                for from in [61, 200] {
+                    f.blocks.insert([11, 0, 0], there);
+                    ticks += run(&mut c, &mut f, from, from + 80);
+                    assert_eq!((c.state, c.status), (State::Paused, Status::Searching));
+                    assert_eq!(missing(&c), Some("item6"));
+                    if load {
+                        c = reloaded(&c, from + 80);
+                    }
+                    // Looks stop while its target isn't loaded.
+                    if stopped {
+                        f.far = Some([11, 0, 0]);
+                        run(&mut c, &mut f, from + 81, from + 100);
+                        f.far = None;
+                    }
+                    f.blocks.remove(&[11, 0, 0]);
+                    run(&mut c, &mut f, from + 101, from + 120);
+                    assert_eq!((c.state, c.status), (State::Paused, Status::MissingBlock));
+                }
+                assert!(ticks < 30, "it looks once a shot's time: {ticks}");
+                assert_eq!(f.fired.len(), 1);
+                f.items.insert("item6".into(), 1);
+                run(&mut c, &mut f, 330, 500);
+                assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+                assert_eq!((f.items["item5"], f.items["item6"]), (62, 0));
+                assert_eq!(f.blocks[&[11, 0, 0]], 6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cannon_stays_on_a_spot_another_block_takes_until_told_to_skip() {
+        let mut f = fake_waiting();
+        f.solid = true;
+        let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+        f.blocks.insert([11, 0, 0], 9);
+        f.items.insert("item6".into(), 1);
+        run(&mut c, &mut f, 61, 2000);
+        assert_eq!(
+            (c.status, c.target()),
+            (Status::Searching, Some([11, 0, 0]))
+        );
+        c.configure(2001, Configure::SkipMissing(true));
+        run(&mut c, &mut f, 2001, 2100);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
+        assert_eq!((f.blocks[&[11, 0, 0]], f.items["item6"]), (9, 1));
+    }
+
+    #[test]
+    fn a_creative_crate_lets_a_cannon_go_on_past_another_block() {
+        let mut f = fake_waiting();
+        f.solid = true;
+        let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+        f.blocks.insert([11, 0, 0], 9);
+        run(&mut c, &mut f, 61, 60 + 2 * STOOD);
+        assert_eq!(c.status, Status::Searching);
+        f.crate_beside = true;
+        run(&mut c, &mut f, 61 + 2 * STOOD, 200 + 2 * STOOD);
+        assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
+        assert_eq!(f.blocks[&[11, 0, 0]], 9);
+    }
+
+    #[test]
+    fn an_awaited_belt_end_set_by_hand_is_passed_as_a_belt_or_as_its_shaft() {
+        // The near end's belt and shaft, then another block.
+        for (there, passed) in [(1, true), (9, true), (7, false)] {
+            let mut f = fake_belt(2);
+            f.solid = true;
+            f.items.remove("item1");
+            let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+            assert_eq!(missing(&c), Some("item1"));
+            f.blocks.insert([10, 0, 0], there);
+            run(&mut c, &mut f, 61, 50 + STOOD);
+            assert_eq!((c.status, f.fired.len()), (Status::Searching, 0));
+            run(&mut c, &mut f, 51 + STOOD, 300 + STOOD);
+            assert_eq!(c.status == Status::Finished, passed, "{there}");
+            assert_eq!(f.fired.len(), usize::from(passed), "{there}");
+        }
+    }
+
+    #[test]
+    fn a_block_set_by_hand_is_passed_when_it_has_stood() {
+        for there in [6, 6 + TURNED] {
+            let mut f = fake_waiting();
+            f.solid = true;
+            let mut c = played(&mut f, mode(DONT_REPLACE), 60);
+            f.blocks.insert([11, 0, 0], there);
+            run(&mut c, &mut f, 61, 60 + STOOD);
+            assert_eq!(f.fired.len(), 1);
+            // Time it isn't loaded doesn't count.
+            f.far = Some([11, 0, 0]);
+            run(&mut c, &mut f, 61 + STOOD, 100 + STOOD);
+            f.far = None;
+            run(&mut c, &mut f, 101 + STOOD, 150 + STOOD);
+            assert_eq!(f.fired.len(), 1);
+            run(&mut c, &mut f, 151 + STOOD, 300 + STOOD);
+            assert_eq!((c.status, f.fired.len()), (Status::Finished, 2));
+            assert_eq!(f.blocks[&[11, 0, 0]], there);
+        }
+    }
+
+    #[test]
+    fn gunpowder_given_before_the_schematic_is_read_keeps_the_place() {
+        for (waits, again) in [(1, false), (5, false), (5, true)] {
+            let mut f = fake(3);
+            let mut c = played(&mut f, Options::default(), 1);
+            c.fuel = 1;
+            run(&mut c, &mut f, 2, 60);
+            assert_eq!((c.status, f.fired.len()), (Status::NoGunpowder, 1));
+            f.blocks.insert([10, 0, 0], 3);
+            let mut c = reloaded(&c, 100);
+            f.gunpowder = 1;
+            f.busy = true;
+            run(&mut c, &mut f, 101, 100 + waits);
+            assert_eq!((c.status, f.gunpowder), (Status::NoGunpowder, 1));
+            if again {
+                c = reloaded(&c, 110);
+                run(&mut c, &mut f, 111, 115);
+            }
+            f.busy = false;
+            run(&mut c, &mut f, 120, 250);
+            assert_eq!((c.status, f.fired.len()), (Status::Finished, 3));
+            assert_eq!((f.blocks[&[10, 0, 0]], f.items["item5"]), (3, 61));
+        }
+        // Without a schematic to read it burns gunpowder as any other.
+        let mut f = fake(3);
+        let mut c = played(&mut f, Options::default(), 1);
+        c.fuel = 1;
+        run(&mut c, &mut f, 2, 60);
+        let mut c = reloaded(&c, 100);
+        f.blueprint = Blueprint::Empty;
+        f.gunpowder = 1;
+        run(&mut c, &mut f, 101, 110);
+        assert_eq!((c.status, f.gunpowder), (Status::Idle, 0));
     }
 
     #[test]

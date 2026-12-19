@@ -9,6 +9,50 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A waiting Schematicannon keeps its place and leaves no hole, and addon prices without a count limit (branch `fix/cannon-leftovers`, #1203, #1204, #1207), in game on Dev `814d486`
+
+- **Gunpowder before the schematic is read (#1203).** A loaded cannon waits its turn to read its file. It burned powder it was given meanwhile, so
+  it no longer looked like one that had waited, and Play started over. Now it burns none until the file is read.
+- **A block at the awaited spot for a moment (#1203).** The cannon went on past a target it couldn't print, and left a hole. Create stays on it. So does
+  the port now, with one exception: once the awaited block itself, in any state, has stood there for 100 ticks, the cannon goes on, as a player set
+  it. Another block holds it until it is gone or "skip missing" is switched on. Create would stay in both cases.
+- **The worldshaper (#1204)** picked shafts and cogwheels, as the game says Create's blocks have no block entity. The cannon, the worldshaper, the
+  track paver and the saving of schematics now ask one function. Create's own blocks in `create:safe_nbt` can be picked, without their data. The
+  symmetry wand doesn't ask, and neither does Create's.
+- **Addon blocks with data (#1207).** The data of blocks with a registered price no longer counts towards the 16,384 blocks whose data is kept, unless the block is also in `create:safe_nbt`. It stays as
+  the file has it, is unpacked one block at a time and is dropped after the load. What limits it is the file: 256 KB packed, 32 MiB unpacked,
+  4,194,304 tags and 131,072 blocks. The worst files found (60,000 blocks, 22 MiB, 3.4 million tags) took 0.29 s a load in an optimised build,
+  against 0.04 s for a similar one of plain blocks; a player's loads still get at most a tenth of the server's time.
+- **A price naming an item that doesn't exist** is warned about once for each block and item, at most 64.
+
+Survival, single player and a dedicated server with a joined client, main (`f337888c`) against the branch, the same results on both:
+
+| Case | Main | Now |
+|---|---|---|
+| The awaited block, another, or first one and then the other at the awaited spot for 2.5 to 4.5 s, then gone and the item given | a hole | whole, each paid once |
+| The awaited block set by hand and left | finishes | finishes, the item kept |
+| Another block left there | skipped | stays; goes on with "skip missing" |
+| 24 cannons out of gunpowder, the first block changed, given powder as soon as they load | 8 of 24 paused, 6 on the server; Play replaces the block and pays again | 24 of 24 go on, the block stays, each paid once |
+| The worldshaper on a shaft, a cogwheel and a large cogwheel | picked | refused |
+| On a basin, a sign, a chest; a creative motor, a casing, stone | refused; picked | the same |
+| 20,000 addon blocks with data (61 KB) uploaded at the table | refused | uploaded; 16 printed for 33 iron at 2 each, priced by their data |
+| Prices naming two items that don't exist, one of them in two schematics | no log | two lines |
+| The schematic deleted or replaced while the cannon waits | prints on as read; after a load: deleted, expired and an empty schematic back; another, paused and ready; the same again or with other data, goes on | the same |
+| `kill -9` of the game, or of the server and client, with six cannons waiting or printing | nothing printed, paid or replaced by the load, nothing paid twice, no entity twice | the same |
+
+After a kill one block of a running print sometimes stood unpaid, on main and the branch. That fits a chunk saved later than the cannon's; the cause
+wasn't traced.
+
+As before, and as in Create: a cannon that was played but never had gunpowder, so nothing is printed, is paused and ready after a load.
+
+After these runs two lines that had no effect were removed from the engine. An independent review played that build, survival, in both modes: other
+blocks at the awaited spot (doors, beds, belts, chests), a stop and a load while one stands, prices in all 12 turns and mirrors, the track paver, the
+worldshaper, and 286 blocks saved by the port and printed with a restart in between, each paid once. After the review the missing item became a plain
+warning, and tests were added; only that line changed, and it wasn't played again.
+
+Not played: Create itself, read only. Play pressed after a load, but before the schematic is read, is forgotten; place and payment stay right.
+The mechanical roller's paving still asks only the game whether a block has a block entity.
+
 ## A Schematicannon loaded while it waits goes on from where it was (branch `fix/cannon-waits`, #1177, #1198), in game on Dev `814d486`
 
 - **Stuck after a load (#1177).** Create saves where the printer stands and its missing item, but `loadSchematic` starts the print over, and the
@@ -22,9 +66,7 @@ running server was not. Earlier in-game results below are historical, from the b
 - **Protect block entities** didn't know Create's own blocks: the game says they have no block entity. So a restart also printed a belt that had
   landed again when it lay the other way round than in the file. The cannon now leaves Create's block entities alone too, unless told to replace them.
 - **Other than Create, from its Java:** a creative crate given to a waiting cannon supplies the block it waits for, where Create leaves that block
-  out. A cannon whose awaited block is set by hand, or no longer wanted in its mode, goes on and doesn't come back to it, where Create
-  stays and prints it once the spot is free again. Stop clears "target not
-  loaded", so the next print doesn't take the block beside it in "replace with empty".
+  out. Stop clears "target not loaded", so the next print doesn't take the block beside it in "replace with empty".
 
 Survival, single player and a dedicated server with a joined client, the same results on both; blocks, entities and items in the chest counted.
 Main is `b32967c4`, before #1197. "Three loads" is walking away and back twice, then a restart.
@@ -55,8 +97,7 @@ The review played it again, main against the branch, single player and server: 1
 printed, stopped and restarted, and loaded while waiting, 85 of 85 whole and paid once on both (main 56 and 48); 15 cannons through every kind of
 wait, five quick loads and damaged places, all right on both; "protect block entities" as Create's in all modes.
 
-Known: a cannon out of gunpowder that gets some after a load but before its schematic is read again is paused and ready, and Play starts over
-(engine test). Not played: Create itself, read only; a world from 0.2.3; a schematic file deleted or uploaded again; a crash instead of a stop.
+Not played: Create itself, read only; a world from 0.2.3. What else was left is in the section of `fix/cannon-leftovers`.
 
 ## A restarted Schematicannon pays once, and its screen shows what it does (branch `fix/cannon-resume`, #1177, #1178, #1192), in game on Dev `814d486`
 
