@@ -247,6 +247,104 @@ fn a_roller_paves_with_no_block_that_has_a_block_entity() {
     );
 }
 
+/// `RollerBlockEntity.acceptSharedValues`: rollers in line take a plain filter and the mode, and
+/// no filter item; one whose place is taken falls once.
+#[test]
+fn rollers_in_line_make_no_second_filter_item() {
+    use create_engine::actors::RollingMode;
+    with_slots("rollers_in_line_make_no_second_filter_item", |s| {
+        let [.., slot] = slots();
+        let line = [-1, 0, 1].map(|x| [POS[0] + x, POS[1], POS[2]]);
+        let list = deny_list(s);
+        let coal = s.stack(COAL, 1);
+        let modes =
+            || line.map(|p| with_world(|w| w.dims[0].rollers.get(&p).map(|r| r.1)).flatten());
+        let fell = |s: &TestServer| -> Vec<_> {
+            let fell = with_world(|w| std::mem::take(&mut w.dims[0].dropped_filters)).unwrap();
+            fell.iter()
+                .map(|(p, f)| {
+                    let stack = filters::filter_stack(s, f).unwrap();
+                    (*p, stack.is_stackable_with(&list))
+                })
+                .collect()
+        };
+        for p in line {
+            place(s, p, ROLLER);
+            slot.set(s, p, None);
+        }
+
+        // A mode picked on the one with the list, whose own filter stays.
+        with_world(|w| {
+            w.dims[0].rollers.entry(line[1]).or_default().0 = Some(filters::filter_of(s, &list))
+        });
+        actors::set_roller_mode(&mut s.level(), line[1], 2);
+        assert_eq!(modes(), [Some(RollingMode::ALL[2]); 3]);
+        assert!(slot.get(line[0]).is_none() && slot.get(line[2]).is_none());
+        assert!(slot.holds(s, line[1], &list));
+        assert_eq!(fell(s), []);
+
+        // A plain filter goes to all; the list falls where it was.
+        slot.set(s, line[0], Some(&coal));
+        assert!(line.iter().all(|p| slot.holds(s, *p, &coal)));
+        assert_eq!(fell(s), [(line[1], true)]);
+
+        // One placed beside a list takes the mode alone, then shares its empty filter.
+        slot.set(s, line[0], None);
+        place(s, line[2], ROLLER);
+        with_world(|w| {
+            w.dims[0].rollers.remove(&line[2]);
+            let held = w.dims[0].rollers.entry(line[1]).or_default();
+            *held = (Some(filters::filter_of(s, &list)), RollingMode::ALL[1]);
+        });
+        actors::ROLLERS_PLACED.with_borrow_mut(|r| *r = vec![(0, line[2])]);
+        actors::tick_mounted(&mut s.level());
+        assert_eq!(modes(), [Some(RollingMode::ALL[1]); 3]);
+        assert!(line.iter().all(|p| slot.get(*p).is_none()));
+        assert_eq!(fell(s), [(line[1], true)]);
+    });
+}
+
+/// A roller counts and takes only what its filter passes, the components of a filter item's
+/// entries and its deny setting too.
+#[test]
+fn a_roller_counts_and_takes_what_its_filter_passes() {
+    use create_engine::actors::{Actor, Kind, Probe as _};
+    with_slots("a_roller_counts_and_takes_what_its_filter_passes", |s| {
+        let key = [40, 64, 0];
+        let stacks = [s.stack(DRILL, 5), s.stack(COAL, 3)];
+        actors::set_carried_storage(0, key, vec![([0; 3], stacks.map(Some).to_vec().into())]);
+        let mut roller = Actor::new([0; 3], Kind::Roller, Dir::North, -1);
+        for (filter, count, left) in [
+            (filters::filter_of(s, &s.stack(COAL, 1)), 3, [5, 2]),
+            (filters::filter_of(s, &deny_list(s)), 5, [4, 2]),
+        ] {
+            let lv = s.level();
+            let counted = actors::Reader { lv: &lv, key }.material(Some(&filter));
+            assert_eq!(counted, count);
+            roller.filter = Some(filter);
+            actors::pave(&mut s.level(), key, &roller, [40, 60, 0]);
+            let has = actors::storage_stacks(0, key);
+            assert_eq!(has.iter().map(|i| i.count()).collect::<Vec<_>>(), left);
+        }
+    });
+}
+
+/// `BottomlessItemHandler`: a crate gives its supply with its components.
+#[test]
+fn a_crate_gives_its_supply_whole() {
+    with_slots("a_crate_gives_its_supply_whole", |s| {
+        let [slot, ..] = slots();
+        place(s, POS, CRATE);
+        let mut named = s.stack(COAL, 1);
+        crate::glue::items::set_custom(&mut named, &[("Other", Some(Tag::Int(7)))]);
+        for stack in [named, deny_list(s)] {
+            slot.set(s, POS, Some(&stack));
+            let given = decor::crate_supply(&s.level(), POS).unwrap();
+            assert!(given.is_stackable_with(&stack));
+        }
+    });
+}
+
 /// A filter item of any size is saved whole, and the id older versions saved is read.
 #[test]
 fn a_slot_s_filter_is_saved_whole_and_read_from_older_saves() {

@@ -755,7 +755,7 @@ pub(crate) fn set_placed_clipboard(
 }
 
 /// `BottomlessItemHandler` of a creative crate at `pos`: the stack it gives, its components too.
-fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
+pub(in crate::glue) fn crate_supply(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<ItemStack> {
     let (b, _) = block_of(lv.block(pos))?;
     let supply = (b == Block::CreativeCrate).then(|| crate_supply_of(lv.dim, pos))??;
     super::items::filters::filter_stack(&*lv.host, &supply)

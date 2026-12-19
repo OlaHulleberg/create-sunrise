@@ -20,7 +20,8 @@ drawn by clients from its id. The whole item goes to a client only with the sett
   click gives the old filter item back *and* keeps it, and a refused paste takes one for nothing (lines 305-321 and 409). Here neither moves an item.
 - **Crates** give their stack with its components. A crate a cannon prints has a blank filter: Create strips its settings (`CreateNBTProcessors`).
 - **Controls** compare the whole item, as `isSameFilter` does: a drill named Bob turns no drill off. Their message names the item instead of its id.
-- **Rollers** with a filter item pave with air, as `getStateToPaveWith` gives for an item that is no block.
+- **Rollers** with a filter item pave with air, as `getStateToPaveWith` gives for an item that is no block. Rollers in line share their mode and a
+  plain filter but no filter item, as `acceptSharedValues` does. A filter item replaced that way falls to the ground, where Create loses it.
 - **Drops.** Crates and controls are `Clearable`: `/setblock`, `/fill` and `/clone` empty them. A roller isn't, so its filter item drops. A block a
   structure can't put back drops its filter item, where Create loses it; an item hatch does so too.
 - **Block entities (#1215).** A roller asked only the game which blocks have one, which knows of none on Create's. It now uses `has_block_entity`.
@@ -43,14 +44,14 @@ played in both modes too.
 | Clipboard from block to block | - | whole; a crate's list costs one filter, a refused list none |
 | A world from main, with a structure under way | - | every item and mode kept, saved anew whole; 17 of 17 |
 
-A filter item saved by main has no settings left to read, so it comes back as a blank one. On main a roller paved with `create:fluid_tank`; it refuses
-that and seven more of Create's blocks with a block entity now. The slots' pictures were looked at in both modes.
+A filter item saved by main has no settings left to read, so it comes back as a blank one. On 0.2.3 a roller paved with 43 of
+Create's blocks with a block entity, `create:fluid_tank` among them; it refuses them all now (eight of them clicked). The slots' pictures were looked at in both modes.
 
-`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). With any of 21 parts of the change taken out, a test fails. A filter
+`check.sh` passed (format, clippy, mod, engine, `create-data` and fuzz tests). Tests fail with parts of the change taken out. A filter
 holding a 45-page book (over 65,535 bytes) goes through saves and a structure's record in the tests only.
 
-Not played: Create itself, read only; trains and minecarts carrying these blocks, other mods' actors and a deployer's click (tests only). Not there,
-on main either: a crate giving its item while it rides a structure (`CreativeCrateMountedStorage`).
+An independent review played trains and minecarts carrying these blocks and deployers clicking them, in both modes. Not played: Create itself, read
+only, and other mods' actors. Not there, on main either: a crate giving its item while it rides a structure (`CreativeCrateMountedStorage`).
 
 ## What a block drops, whatever breaks it (branch `fix/lost-drops`, #1116, #1044, #1184), in game on Dev `814d486`
 

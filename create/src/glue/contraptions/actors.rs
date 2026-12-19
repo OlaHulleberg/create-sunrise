@@ -110,7 +110,7 @@ thread_local! {
     /// `BlockBreakingKineticBlockEntity.NEXT_BREAKER_ID`.
     static NEXT_BREAKER: Cell<i32> = const { Cell::new(0) };
     /// Rollers placed this tick (`setPlacedBy` → `searchForSharedValues`).
-    static ROLLERS_PLACED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
+    pub(super) static ROLLERS_PLACED: RefCell<Vec<(usize, [i32; 3])>> = const { RefCell::new(Vec::new()) };
     /// What the other block entities of moving contraptions held, by dimension and
     /// contraption, as `STORAGE`: each block's offset and its data.
     static HELD: RefCell<HashMap<Home, Carrying>> = RefCell::new(HashMap::new());
@@ -2911,9 +2911,9 @@ pub(super) fn release(
 // What actors read of the world
 
 /// What an actor reads of the world (`canBreak`, `FallingBlock`), and the contraption's storage.
-struct Reader<'a, 'b> {
-    lv: &'a ServerLevel<'b>,
-    key: [i32; 3],
+pub(super) struct Reader<'a, 'b> {
+    pub(super) lv: &'a ServerLevel<'b>,
+    pub(super) key: [i32; 3],
 }
 
 impl ServerLevel<'_> {
@@ -4101,7 +4101,7 @@ fn harvest(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
 /// A roller's `tryFill` placing: one item its filter passes out of the contraption's storage
 /// (`ItemHelper.extract(..., 1, false)`), its block set (`setBlockAndUpdate`; air with no
 /// filter or one that is no block item, `getStateToPaveWith`).
-fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
+pub(super) fn pave(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, p: [i32; 3]) {
     let filter = a.filter.as_ref();
     let state = filter
         .and_then(|f| pave_state(lv, f.id()))
@@ -4498,6 +4498,24 @@ pub(crate) fn set_mounted_filter(
     mark_pos_unsaved(dim, pos);
 }
 
+/// `acceptSharedValues`: the roller at `pos` takes another's mode, and its filter if the slot
+/// takes it. A filter item it held falls there, where Create loses it.
+fn accept_shared(lv: &mut ServerLevel<'_>, pos: [i32; 3], (filter, mode): RollerSettings) {
+    let dim = lv.dim;
+    let takes = mounted_takes(lv, true, filter.as_ref().map(Filter::id));
+    let old = with_world(|w| {
+        let held = w.dims[dim].rollers.entry(pos).or_default();
+        held.1 = mode;
+        takes.then(|| std::mem::replace(&mut held.0, filter))
+    })
+    .flatten();
+    if let Some(old) = old {
+        drop_filter(dim, pos, old);
+    }
+    crate::glue::logistics::show_held_filter(lv, pos);
+    mark_pos_unsaved(dim, pos);
+}
+
 /// `shareValuesToAdjacent`: the rollers in line across its facing, of the same state, up to 99
 /// each way, take its filter and mode.
 fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: u32, facing: Dir) {
@@ -4512,7 +4530,7 @@ fn share_roller(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: u32, facing: Dir
             if lv.block(p) != state {
                 break;
             }
-            put_roller(lv, p, v.clone());
+            accept_shared(lv, p, v.clone());
         }
     }
     mark_pos_unsaved(dim, pos);
@@ -4562,7 +4580,7 @@ pub(super) fn tick_mounted(lv: &mut ServerLevel<'_>) {
             let Some(v) = with_world(|w| w.dims[dim].rollers.get(&p).cloned()).flatten() else {
                 continue;
             };
-            put_roller(lv, pos, v);
+            accept_shared(lv, pos, v);
             share_roller(lv, pos, state, facing);
             break;
         }
