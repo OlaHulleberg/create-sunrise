@@ -19,7 +19,7 @@ the split is the port's. With the keys held, the engine goes 0.2.3's way tick fo
 
 Survival, 20 health, no resistance, a train of four carriages, the same starts on each build, two games at a time. Lost: off the train or dead.
 
-| Rides lost (died) | 0.2.3 | `a946bd43` | Fix | Main with the fix |
+| Rides lost (died) | 0.2.3 | `a946bd43` | Walk fix alone | Main with the walk fix alone |
 |---|---|---|---|---|
 | Down, 84 starts, single player | 4 of 84 (1) | 41 of 84 (30) | 4 of 84 (4) | - |
 | Down, 24 starts, single player | 4 of 24 (1) | 12 of 24 (8) | 0 of 24 | 1 of 24 |
@@ -29,6 +29,10 @@ Survival, 20 health, no resistance, a train of four carriages, the same starts o
 | Up, 24 starts, single player | 22 of 24 | 20 of 24 | 16 of 24 | - |
 | Up, the same starts, server | 11 of 24 | 11 of 24 | 12 of 24 | - |
 | Down, to a ladder and up it, both modes | 10 of 10 | 1 of 10 | 10 of 10 | - |
+
+This table was ridden before the second fix below. An independent review then rode the final code, both fixes in, on three other sets of starts and two more trains (13 to 5
+blocks a carriage, and one starting at a curve), 144 rides each way on each build, both modes together. Lost (died) down: 0.2.3 55 (5), the release branch 52 (5), main 53 (4);
+up: 44 (4), 31 (3), 36 (4); standing 0 of 96 on each. One ride in 864 was struck by the train. A difference of a few rides would not show in these numbers.
 
 Down, the fix of the walk alone lost as many as 0.2.3 (7 and 8 of 156), but 6 of them died and 2 on 0.2.3. Five of 0.2.3's eight were
 never struck. The drop is 0.2.3's own; what came after it was not: see the next table. **As on 0.2.3:** climbing a ladder on the way down
