@@ -3596,6 +3596,7 @@ impl CreateWorld {
                         }
                     }
                     if (c[0] >> 4, c[2] >> 4) != (cx, cz) {
+                        d.belt_saved_changes.insert(c);
                         d.belt_saved.insert(
                             c,
                             StagedBelt {
@@ -5897,9 +5898,13 @@ impl CreateWorld {
         std::mem::take(&mut self.dims[dim].belt_moves)
     }
 
-    /// The items of the belt whose controller is at `pos`, to save.
+    /// The items of the belt whose controller is at `pos`, to save, also while its chain is not
+    /// whole.
     pub fn belt_to_save(&self, dim: usize, pos: [i32; 3]) -> Option<crate::belt::Inventory> {
-        let belt = self.dims[dim].belts.get(&pos)?;
+        let d = &self.dims[dim];
+        let Some(belt) = d.belts.get(&pos) else {
+            return Some(d.belt_saved.get(&pos)?.items.to_save());
+        };
         let items = match self.tx_committed(dim, crate::journal::Store::Belt, pos) {
             Some(crate::journal::Image::Belt { items, .. }) => items,
             _ => &belt.items,
@@ -10327,6 +10332,22 @@ mod tests {
         assert_eq!(belt.chain.len(), 18);
         assert_eq!(belt.items.items, [item]);
         assert!(d.belt_saved.is_empty());
+    }
+
+    /// The far end's column leaves as the items move: the controller's record is made again with
+    /// them where they are, and so is any save from then on.
+    #[test]
+    fn a_belt_whose_far_column_leaves_is_saved_with_its_items_where_they_are() {
+        let (mut w, item) = split_belt_world();
+        w.take_belt_saved_changes(0);
+        w.column_unloaded(0, 1, 0);
+        assert_eq!(w.take_belt_saved_changes(0), [SPLIT_CONTROLLER].into());
+        let saved = w.belt_to_save(0, SPLIT_CONTROLLER).unwrap();
+        assert_eq!(saved.items, std::slice::from_ref(&item));
+        assert_eq!(w.column_belts(0, 0, 0), [(SPLIT_CONTROLLER, saved)]);
+        // With its own column gone, nothing is left to save.
+        w.column_unloaded(0, 0, 0);
+        assert!(w.belt_to_save(0, SPLIT_CONTROLLER).is_none());
     }
 
     #[test]
