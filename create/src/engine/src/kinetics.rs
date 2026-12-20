@@ -770,6 +770,11 @@ impl Kinetics {
         self.loaded_columns.insert((cx, cz));
     }
 
+    /// `Level.isLoaded` of a position in the column.
+    pub fn is_column_loaded(&self, cx: i32, cz: i32) -> bool {
+        self.loaded_columns.contains(&(cx, cz))
+    }
+
     /// A column left the level: its positions no longer answer `Level.isLoaded`.
     pub fn column_unloaded(&mut self, cx: i32, cz: i32) {
         self.loaded_columns.remove(&(cx, cz));
