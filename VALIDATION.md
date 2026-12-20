@@ -61,6 +61,49 @@ The table's other columns were ridden on the release branch's commit, which has 
 Each of the parts of both fixes in the engine was taken out in turn and a test failed; that the glue reads the keys is only seen in game. Not tried: other trains and tracks,
 a walk to the rear on its own, more than one player.
 
+## Items with a lot of data on trains, in toolboxes, screens, orders and fluids, and their cost on belts (branch `fix/big-items-rest`, #1236), in game on Dev `814d486`
+
+The rest of #1219, with its way of naming, saving and cutting such items.
+
+- **Kept**: a schedule's filter, a filter's items in its screen and a potion's effects were read back under a packet's quota (2 MiB), and lost over it.
+- **Saved**: a fluid's key in drains, spouts, tanks, pipes and basins is saved as an item's name is: whole, as its compound when no string holds it. Clients get it cut.
+- **Sent and named back**: lists of stacks (stock keeper, requester, gauge, filter and schedule screens) hold 64 KB an item, and what came after a longer
+  one was unreadable. An item over 16 KB now goes out cut and marked. When the client names it, the server takes the whole one it has kept under that mark. It
+  keeps up to 64 MiB of them, and one message may name as much. What a client sends is still read under the packet's quota.
+- **Belts**: a moving belt made a new record of its items every tick. Now a belt whose items only moved is marked unsaved, and the chunk's save takes their
+  places from the belt. Any other change makes a new record as before.
+
+Single player and a dedicated server with a joined client, clicks by hand in survival; the rest set up in creative. Main is `aa0eba67`. "The box" is a shulker box of
+27 books of 45 full pages.
+
+| | Main | Now |
+|---|---|---|
+| Train with the box in a chest, vault, toolbox and a rider's hand; saved, reopened, driven, taken apart | whole | whole |
+| The box as that train's schedule filter | lost when reopened; also by opening and closing the schedule's screen | whole |
+| Toolbox with a 100-page book | its wheel doesn't open | opens |
+| Stock keeper with the box, a 100-page book, a 45-page book and diamonds | lists two, the others can't be ordered | all four; ordered, and whole out of their packages |
+| Requester and package filter with the box in the inventory | no inventory shown | shown |
+| Basin, drain and a pumped tank with a potion of a 40,000-letter name | "could not be encoded" in the log, the fluid gone after a restart (the tank not tried) | whole, log clean |
+| Three such boxes and 7 named ingots riding a belt; restart, then the chunk left and came back | in place and whole | in place and whole |
+
+Worlds from 0.2.3 and main, opened with this branch in both modes: the trains, belts and potions come through with every item in place, counted, as far as that
+version had saved it. The train's filter had been lost by then, and 0.2.3 doesn't save the box on a belt; there, belts carried boxes it can hold.
+
+Server CPU a tick, builds in turn with nothing else of this work running; other work on the machine makes the figures noisy:
+
+| | 0.2.3 | Main | Now |
+|---|---|---|---|
+| 4 such boxes moving on a belt | 35 to 44 ms | 56 to 67 ms, 15 to 18 ticks a second | 10 to 15 ms, 20 ticks a second |
+| 1,000 plainly named stacks moving on 50 belts, three runs | 7.1 to 8.3 ms, the third 11.0 to 12.7 | 8.6 to 12.9 ms | 8.5 to 10.1 ms |
+
+Of the 4 boxes' tick on main, 15 ms went to copying the record and 8 to making it.
+
+`check.sh` passed. Twenty-one parts of the change were taken out, and a test failed for each. That a moving belt's chunk is marked for its save is seen in game. Not tried: a potion with that many effects from an open pipe,
+and several players ordering at once.
+
+Limits: what main already saved without its filter stays lost. A big item's tooltip in these screens lacks what was cut (a box's contents; a book keeps its title). An
+order naming more than 64 MiB of big items at once is refused, and a schedule with an addon part over 1 MiB can't be opened in its screen. A fluid of another mod with that much data wasn't tried: Create and vanilla have none.
+
 ## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
 
 The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
@@ -100,7 +143,7 @@ and the log is clean.
 - **Cost** (measured with strings up to 8 KB, the same form for these short names), server CPU a tick with about 950 named
   stacks on belts, two runs each in turn: 12.7 and 13.0 ms on main, 12.5 and 12.2 ms now. Ten saves: about 1 s on both.
   Very large items cost more than in 0.2.3, which lost them: 4 shulker boxes of 27 such books moving on a belt take 58 to 64 ms a tick against 36 to 38, 12
-  take 175 against 101, and 18 single books 11.4 to 12.1 against 8.3 to 9.4. Standing belts cost the same.
+  take 175 against 101, and 18 single books 11.4 to 12.1 against 8.3 to 9.4. Standing belts cost the same. That cost is gone since #1236.
 - **A server world from 0.2.3** whose two chutes' chunks reached nobody: opened with this branch both arrive, with the book and the shulker box whole. What an
   older version already saved without its item (the drains') can't be brought back.
 

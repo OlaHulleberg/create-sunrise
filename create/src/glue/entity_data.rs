@@ -494,6 +494,16 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
     }
 }
 
+/// The block entity at `pos` changed only what its chunk's save takes from the live state
+/// (`Subsystem::live_fields`). False where it has no record for that.
+pub fn went_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
+    RECORDS.with_borrow(|r| r.contains_key(&(lv.level, pos)))
+        && lv
+            .host
+            .block_entity(lv.level, pos)
+            .is_some_and(|e| e.set_changed(&mut *lv.host).is_ok())
+}
+
 /// What a copy of the `block` that saved `fields` has of them.
 fn copied(systems: &[&dyn Subsystem], block: Block, fields: &Compound) -> Compound {
     let mut fields = fields.clone();
@@ -505,20 +515,40 @@ fn copied(systems: &[&dyn Subsystem], block: Block, fields: &Compound) -> Compou
 
 /// Whether copies of a block are to have `now` written for them, which had `was`.
 fn worth_writing(systems: &[&dyn Subsystem], was: &Record, now: &Record) -> bool {
-    let changed = |record: &Record, other: &Record| {
-        let mut fields: Compound = record
-            .fields
-            .iter()
-            .filter(|(key, tag)| other.fields.get(key) != Some(*tag))
-            .map(|(key, tag)| (key.clone(), tag.clone()))
-            .collect();
+    let settled = |block: Block, mut fields: Compound| {
         for s in systems {
-            s.copied(record.block, &mut fields);
-            s.steady(record.block, &mut fields);
+            s.copied(block, &mut fields);
+            s.steady(block, &mut fields);
         }
         fields
     };
-    was.block != now.block || changed(was, now) != changed(now, was)
+    let (a, b) = differing(&was.fields, &now.fields);
+    was.block != now.block || settled(was.block, a) != settled(now.block, b)
+}
+
+/// What `a` and `b` have that the other doesn't, down into the compounds both have: what they share
+/// may be megabytes of an item's data.
+fn differing(a: &Compound, b: &Compound) -> (Compound, Compound) {
+    let (mut of_a, mut of_b) = (Compound::new(), Compound::new());
+    for (key, tag) in a.iter() {
+        match (tag, b.get(key)) {
+            (Tag::Compound(one), Some(Tag::Compound(other))) => {
+                let (one, other) = differing(one, other);
+                if !one.is_empty() || !other.is_empty() {
+                    of_a.insert(key.clone(), Tag::Compound(one));
+                    of_b.insert(key.clone(), Tag::Compound(other));
+                }
+            }
+            (tag, other) if other != Some(tag) => {
+                of_a.insert(key.clone(), tag.clone());
+                of_b.extend(other.map(|other| (key.clone(), other.clone())));
+            }
+            _ => {}
+        }
+    }
+    let new = b.iter().filter(|(key, _)| !a.contains_key(key));
+    of_b.extend(new.map(|(key, tag)| (key.clone(), tag.clone())));
+    (of_a, of_b)
 }
 
 /// Takes what is at `path` out of `fields`; `*` is every entry of a compound or list.
@@ -988,6 +1018,32 @@ mod tests {
                 set_assembler_mode(lv.dim, FROM, 1);
                 assert!(load(lv));
             },
+        );
+    }
+
+    #[test]
+    fn only_what_differs_is_compared() {
+        let of = |entries: &[(&str, i32)]| -> Compound {
+            entries
+                .iter()
+                .map(|(k, v)| ((*k).into(), Tag::Int(*v)))
+                .collect()
+        };
+        let within = |c: Compound| Compound::from([("in".into(), Tag::Compound(c))]);
+        let both = |a, b| differing(&within(a), &within(b));
+        let empty = Compound::new;
+        assert_eq!(both(of(&[("x", 1)]), of(&[("x", 1)])), (empty(), empty()));
+        assert_eq!(
+            both(of(&[("x", 1), ("y", 2)]), of(&[("x", 1), ("y", 3)])),
+            (within(of(&[("y", 2)])), within(of(&[("y", 3)])))
+        );
+        assert_eq!(
+            both(of(&[("x", 1)]), of(&[("x", 1), ("z", 4)])),
+            (within(empty()), within(of(&[("z", 4)])))
+        );
+        assert_eq!(
+            differing(&of(&[("x", 1)]), &empty()),
+            (of(&[("x", 1)]), empty())
         );
     }
 

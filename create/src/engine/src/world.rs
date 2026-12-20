@@ -256,6 +256,8 @@ pub struct Dimension {
     pub belt_changes: Vec<[i32; 3]>,
     /// Controllers whose persisted inventory changed since publication.
     belt_saved_changes: std::collections::HashSet<[i32; 3]>,
+    /// Controllers whose items only moved since publication.
+    belt_moves: std::collections::HashSet<[i32; 3]>,
     /// Committed images of stores a host transaction is writing: what a save writes until the
     /// outermost transaction closes.
     pub(crate) tx_committed: HashMap<(crate::journal::Store, [i32; 3]), crate::journal::Image>,
@@ -5796,9 +5798,13 @@ impl CreateWorld {
     }
 
     /// Journal a mutation of `BeltInventory.write`'s items or PositiveOrder.
-    /// Unlike client notifications, this includes ordinary transport each tick.
     pub fn belt_inventory_changed(&mut self, dim: usize, controller: [i32; 3]) {
         self.dims[dim].belt_saved_changes.insert(controller);
+    }
+
+    /// Journal ordinary transport, each tick: the items are the same, elsewhere on the belt.
+    pub fn belt_items_moved(&mut self, dim: usize, controller: [i32; 3]) {
+        self.dims[dim].belt_moves.insert(controller);
     }
 
     /// `ItemHandlerBeltSegment.insertItem` inside a host transaction: `item` onto segment
@@ -5880,6 +5886,21 @@ impl CreateWorld {
         std::mem::take(&mut self.dims[dim].belt_saved_changes)
     }
 
+    /// The same of the belts whose items only moved.
+    pub fn take_belt_moves(&mut self, dim: usize) -> std::collections::HashSet<[i32; 3]> {
+        std::mem::take(&mut self.dims[dim].belt_moves)
+    }
+
+    /// The items of the belt whose controller is at `pos`, to save.
+    pub fn belt_to_save(&self, dim: usize, pos: [i32; 3]) -> Option<crate::belt::Inventory> {
+        let belt = self.dims[dim].belts.get(&pos)?;
+        let items = match self.tx_committed(dim, crate::journal::Store::Belt, pos) {
+            Some(crate::journal::Image::Belt { items, .. }) => items,
+            _ => &belt.items,
+        };
+        Some(items.to_save())
+    }
+
     /// The belts whose controller is in a column, with their items, to save.
     pub fn column_belts(
         &self,
@@ -5891,15 +5912,9 @@ impl CreateWorld {
         let inside = |c: &[i32; 3]| (c[0] >> 4, c[2] >> 4) == (cx, cz);
         let mut out: Vec<_> = d
             .belts
-            .iter()
-            .filter(|(c, _)| inside(c))
-            .map(|(c, b)| {
-                let items = match self.tx_committed(dim, crate::journal::Store::Belt, *c) {
-                    Some(crate::journal::Image::Belt { items, .. }) => items,
-                    _ => &b.items,
-                };
-                (*c, items.to_save())
-            })
+            .keys()
+            .filter(|c| inside(c))
+            .filter_map(|c| Some((*c, self.belt_to_save(dim, *c)?)))
             .collect();
         // A controller whose chain is not whole keeps its inventory (`BeltBlockEntity.write`).
         out.extend(

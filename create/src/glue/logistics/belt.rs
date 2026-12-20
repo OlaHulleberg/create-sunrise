@@ -17,7 +17,7 @@ use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::{
-    BlockFace, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType,
+    BlockFace, Compound, HostBlockStates, ItemStack, PlayerRef, StateConstraint, SupportType, Tag,
 };
 use create_engine::belt;
 use create_engine::block_use::{Answer, BeltUse};
@@ -924,12 +924,47 @@ impl belt::BreakWorld for BeltBreakWorld<'_, '_> {
 }
 
 /// Publish only changed inventories after every subsystem has finished mutating them.
-/// The column codec writes the current `BeltInventory.write` snapshot.
+/// The column codec writes the current `BeltInventory.write` snapshot. Where only the items' places
+/// changed, the chunk's save takes them from the belt ([`live_places`]).
 pub fn save_belts(lv: &mut ServerLevel<'_>) {
-    let changed = with_world(|w| w.take_belt_saved_changes(lv.dim)).unwrap_or_default();
-    for c in changed {
-        crate::glue::persist::mark_pos_unsaved(lv.dim, c);
+    let dim = lv.dim;
+    let (changed, moved) = with_world(|w| (w.take_belt_saved_changes(dim), w.take_belt_moves(dim)))
+        .unwrap_or_default();
+    for &c in &changed {
+        crate::glue::persist::mark_pos_unsaved(dim, c);
     }
+    for c in moved {
+        if !changed.contains(&c) && !crate::glue::entity_data::went_on(lv, c) {
+            crate::glue::persist::mark_pos_unsaved(dim, c);
+        }
+    }
+}
+
+/// Where the items of the belt at `pos` are now, in its saved `inventory`.
+pub(super) fn live_places(dim: usize, pos: [i32; 3], inventory: &mut Compound) {
+    let Some(Tag::IntArray(numbers)) = inventory.get_mut(&"items".into()) else {
+        return;
+    };
+    let Some(now) = with_world(|w| w.belt_to_save(dim, pos)).flatten() else {
+        return;
+    };
+    let (saved, []) = numbers.as_chunks_mut::<5>() else {
+        return;
+    };
+    if saved.len() == now.items.len() {
+        for (saved, item) in saved.iter_mut().zip(&now.items) {
+            saved[..3].copy_from_slice(&places(item));
+        }
+    }
+}
+
+/// Where an item is on its belt, as saved.
+pub(super) fn places(item: &belt::Item) -> [i32; 3] {
+    [
+        item.position.to_bits() as i32,
+        item.side_offset.to_bits() as i32,
+        item.angle,
+    ]
 }
 
 /// Belts: segments broken next to a broken one become shafts or air (water where they were
@@ -1106,7 +1141,9 @@ pub fn tick_transport(lv: &mut ServerLevel<'_>) {
         let ticked = belt_items.tick(length, speed, horizontal, &mut side);
         let broken = with_world(|w| {
             let broken = w.belt_turn_done(dim, c, belt_items, seg, length, rpm);
-            if ticked.saved_changed {
+            if ticked.only_moved {
+                w.belt_items_moved(dim, c);
+            } else if ticked.saved_changed {
                 w.belt_inventory_changed(dim, c);
             }
             if ticked.changed {
@@ -2273,6 +2310,74 @@ mod tests {
                     passengers: Default::default(),
                 },
             );
+        });
+    }
+
+    /// Items that only moved still have their belt saved: whole while it has no record yet.
+    #[test]
+    fn a_belt_whose_items_moved_is_saved() {
+        use crate::glue::persist;
+        let pos = [0, 64, 0];
+        let (mut s, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            lone_belt(pos);
+            persist::clear();
+            save_belts(&mut s.level());
+            assert!(!persist::marked(0, pos));
+            with_world(|w| w.belt_items_moved(0, pos));
+            save_belts(&mut s.level());
+            assert!(persist::marked(0, pos));
+        });
+    }
+
+    /// A chunk's save has the items where they are, though the record was made before they moved.
+    #[test]
+    fn a_moving_belt_is_saved_with_its_items_where_they_are() {
+        use crate::glue::subsystem::Subsystem as _;
+        let pos = [0, 64, 0];
+        let (_, world) = TestServer::with_carts(&[], |_| {});
+        with_test_world(world, || {
+            lone_belt(pos);
+            let put = |places: &[f32]| {
+                let item = |at: &f32| belt::Item {
+                    position: *at,
+                    ..belt::Item::new("minecraft:iron_ingot", 3, 0, false)
+                };
+                let items = places.iter().map(item).collect();
+                with_world(|w| {
+                    let b = w.dims[0].belts.get_mut(&pos).unwrap();
+                    b.items = belt::Inventory::fresh(items);
+                });
+            };
+            put(&[0.75, 0.25]);
+            let inventory = with_world(|w| w.belt_to_save(0, pos)).flatten().unwrap();
+            let record = Compound::from([(
+                super::super::INVENTORY.into(),
+                Tag::Compound(super::super::belt_to_tag(&inventory)),
+            )]);
+            let saved = || {
+                let mut fields = record.clone();
+                super::super::Logistics.live_fields(
+                    0,
+                    0,
+                    pos,
+                    create_engine::Block::Belt,
+                    &mut fields,
+                );
+                let Some(Tag::Compound(c)) = fields.get(&super::super::INVENTORY.into()) else {
+                    panic!("{fields:?}");
+                };
+                let items = super::super::belt_from_tag(c).unwrap().items;
+                items
+                    .iter()
+                    .map(|i| (i.position, i.count))
+                    .collect::<Vec<_>>()
+            };
+            put(&[0.875, 0.375]);
+            assert_eq!(saved(), [(0.875, 3), (0.375, 3)]);
+            // Another number of items is not the record's: that is saved whole first.
+            put(&[0.5]);
+            assert_eq!(saved(), [(0.75, 3), (0.25, 3)]);
         });
     }
 
