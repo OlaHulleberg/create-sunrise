@@ -776,6 +776,14 @@ pub(crate) fn deny(lv: &mut ServerLevel<'_>, player: PlayerRef) {
     }
 }
 
+/// What was set in a slot of the block gone from `pos` drops if it is a filter item, as
+/// [`level_tick`] drops them.
+pub(crate) fn drop_filter(dim: usize, pos: [i32; 3], filter: Option<Filter>) {
+    if let Some(f) = filter.filter(Filter::is_filter_item) {
+        with_world(|w| w.dims[dim].dropped_filters.push((pos, f)));
+    }
+}
+
 /// `FilteringBehaviour.destroy`: filter items of broken blocks drop at their centre.
 pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;

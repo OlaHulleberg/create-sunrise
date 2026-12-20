@@ -1519,7 +1519,7 @@ pub(super) fn printed(list: &[Tag]) -> Vec<Tag> {
         .collect()
 }
 
-fn slot_of(panel: &Compound) -> u8 {
+pub(super) fn slot_of(panel: &Compound) -> u8 {
     match panel.get(&"Slot".into()) {
         Some(Tag::Byte(b)) => (*b as u8).min(3),
         // A gauge saved before its panels: its one panel bottom left.

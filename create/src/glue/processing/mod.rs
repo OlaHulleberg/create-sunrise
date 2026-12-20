@@ -687,6 +687,18 @@ impl Subsystem for Processing {
         persist::load_entity(lv.dim, pos, block, tag);
     }
 
+    fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
+        if matches!(
+            block,
+            Block::Deployer
+                | Block::MechanicalSaw
+                | Block::CrushingWheelController
+                | Block::MechanicalCrafter
+        ) {
+            persist::load_entity(dim, pos, block, tag);
+        }
+    }
+
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         persist::saved_keys(block)
     }
@@ -1696,6 +1708,71 @@ mod tests {
             assert_eq!(removed_deployer(None, pos), None);
             assert_eq!(removed_inventory(None, pos), None);
         });
+    }
+
+    /// `/clone` sets a block over a deployer with the flags of any write, and the host runs no side
+    /// effects of the removal: its stacks drop at the next tick, unless the side effects took them
+    /// or `/clone … move` took it away.
+    #[test]
+    fn a_deployer_cloned_over_throws_its_stacks_out_once() {
+        use crate::glue::trains::test_server::AIR;
+        use crate::platform::BlockUpdateFlags as Flags;
+        const AT: [i32; 3] = [4, 64, 4];
+        const NAME: &str = "create:deployer[facing=down,axis_along_first=false]";
+        isolated_assembly(
+            "glue::processing::tests::a_deployer_cloned_over_throws_its_stacks_out_once",
+            || {
+                let (mut s, world) = TestServer::with_extra_states_and_items(
+                    &[(NAME, 0)],
+                    &["minecraft:stone"],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                    },
+                );
+                crate::glue::world::with_test_world(world, || {
+                    stacks::publish_test_items(&s, &["minecraft:stone"]);
+                    let cleared = Flags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                    let moved = cleared | Flags::SUPPRESS_DROPS;
+                    let any = Flags::NEIGHBORS;
+                    let write = |s: &mut TestServer, is: &str, flags| {
+                        let old = s.level().block(AT);
+                        s.place(AT, is);
+                        let new = s.level().block(AT);
+                        crate::glue::block_changed(0, AT, old, new, flags);
+                        if new != 0 {
+                            with_world(|w| {
+                                let d = w.dims[0].deployers.get_mut(&AT).unwrap();
+                                d.held = Some(("minecraft:stone".to_owned(), 5));
+                            });
+                        }
+                    };
+                    // How it goes, whether the side effects run, and whether another one set there
+                    // is moved away in the same tick.
+                    for (flags, effects, again, want) in [
+                        (any, false, false, 1),
+                        (any, true, false, 0),
+                        (cleared, false, false, 1),
+                        (moved, false, false, 0),
+                        (any, false, true, 0),
+                    ] {
+                        write(&mut s, NAME, any);
+                        write(&mut s, AIR, flags);
+                        if effects {
+                            assert!(removed_deployer(Some(0), AT).is_some());
+                        }
+                        if again {
+                            write(&mut s, NAME, any);
+                            write(&mut s, AIR, moved);
+                        }
+                        for _ in 0..2 {
+                            Processing.level_tick(&mut s.level());
+                        }
+                        let fell = std::mem::take(&mut s.dropped).len();
+                        assert_eq!(fell, want, "{flags:?} {effects} {again}");
+                    }
+                });
+            },
+        );
     }
 
     const PLAYER: u128 = 0xA11CE;

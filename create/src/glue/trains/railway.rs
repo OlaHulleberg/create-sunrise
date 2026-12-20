@@ -271,6 +271,10 @@ impl Subsystem for Trains {
         }
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     /// `TrackBlockEntity.read`.
     fn load_entity(
         &self,

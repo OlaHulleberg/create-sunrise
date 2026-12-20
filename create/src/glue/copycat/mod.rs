@@ -365,6 +365,10 @@ impl Subsystem for Copycats {
         save_entities(lv, chunk, out);
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
             load_entity(lv, pos, block, tag);

@@ -9,6 +9,51 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a block held when a command breaks or replaces it (branch `fix/command-losses`, #1222, #1218), in game on Dev `814d486`
+
+- **Broken in the tick it was set.** A placed block's data is read at the next tick, so a block gone by then lost what it held, and the next block
+  of its kind there took it up. What it held is read as it goes now (`entity_data::leaving`), also where another of its kind is put over it.
+- **`/clone` over a deployer** tells flags without `SKIP_BLOCK_ENTITY_SIDE_EFFECTS` and runs no side effects, so nobody dropped its stacks.
+- **A lectern's controller** was lost when a command replaced the lectern in the tick it was set, and doubled by `/clone ... move`.
+- **`/loot ... mine`** tells no hook of a block's drops. The tables of the belt, cart assembler and clipboard have the shaft, the rail and the pages now.
+
+The branch was played in single player and on a dedicated server with a joined client, main `b0133bb7` as noted. 38 kinds were set by a function with what
+they hold, then broken, set over, cloned over (by stone and by a plain one of their kind) and moved with `/clone`, each a second later and in the same tick,
+ticks frozen and running, every item counted:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Broken in the tick it was set: deployer, drain, arm, saw, crusher, crafter, ejector, belt, stock ticker, gauge, and the filters of basin, smart chute, brass funnel, tunnel, roller, controls, smart pipe, observer, switch, track observer | what they held is lost | the same drops as a second later |
+| A plain one set there after that: deployer, arm, saw, crusher, ejector, observer, switch | has what the one before held | empty |
+| A block cloned over a deployer that holds 5 gold, 3 coal and a filter | the filter drops | all of it drops |
+| A deployer, crafter, ejector, belt, tunnel, roller, gauge, placard or lectern with another of its kind cloned over it in the tick it was set (server) | what they held is lost | drops, as a second later |
+| A lectern with a controller, set over in the tick it was set; moved by `/clone ... move` | lost; one drops and one is in the copy | drops; only in the copy |
+| Depot, chute, crate, hatch, placard, copycat, packager, toolbox, vault, millstone, schematicannon and table, broken or set over | nothing lost | the same |
+| `/loot spawn` and `/loot give ... mine` of a belt's pulleys and middle, an assembler on each of the five rails, a clipboard blank, written and placed by hand (main: server) | no shaft, no rail, no clipboard | shaft at pulleys only, the rail, the clipboard with its pages |
+| The same blocks broken by command, hand, TNT, sneak-wrench, drill, piston and as a structure lands, assembler and clipboard by a deployer too (main: server) | as Create's | the same |
+| 80 assemblers, 160 belts of two and 80 clipboards blown up with decaying drops (server) | 15 rails, 74 shafts, 80 clipboards | 19, 75, 80 |
+| 36 of the kinds mined in survival, blown up and pushed by a piston, 33 of them ridden on a bearing and landed, also onto three more of their kind (main: server) | nothing lost or doubled | the same |
+
+A crushing wheel controller can't be mined, a vault stood the TNT, and the schematic table stays behind when the bearing starts, on both.
+
+As before:
+
+- A frogport or postbox set with hand-written data that has its package in `PackagePort` but not in `Items` loses it when broken in that tick. A copy made with
+  `/clone` has both and loses nothing.
+- `/clone` over a block that Create empties first drops what it held (API_GAPS.md). Over a clipboard in the tick it was set the clipboard drops, a second
+  later it doesn't.
+- A structure that lands on bedrock drops a connector for each segment of a belt, and a written clipboard blank.
+
+The independent review played it again in survival and by commands, in both modes: breaking 14 kinds by hand gave what main gives, line for line, and
+structures that land and break at once, a printed schematic and `/clone ... move` (server) doubled nothing. 30,720 blocks filled cost the same as on main. It
+found one doubling that main didn't have: a block changed with `/data` and broken or set over in the same tick dropped its filter, payments or gauges twice (14
+kinds, and a lectern set over). Fixed and played again in both modes: each drops once, and a broken lectern too, which doubled on main.
+
+Left, as on main: a machine broken in the tick its chunk loads loses what the mod keeps for it (#1252), and a crate, hatch, placard, clipboard or copycat changed with
+`/data` and broken in that tick drops twice (#1253).
+
+Not played: another mod's belt acting as Create's (tested without the game), and what the tank and spout hold, as fluids don't drop.
+
 ## Pulleys and elevators go through what has no collision box (branch `fix/pulley-through`, #1231), in game on Dev `814d486`
 
 A rope pulley let only air and fluids through, where pistons and gantries pass whatever can be replaced or has no collision shape. All of them now ask one
