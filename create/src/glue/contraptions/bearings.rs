@@ -1478,7 +1478,7 @@ pub(super) fn gantry_collides(
     g: &create_engine::gantry::Moving,
     v: f32,
 ) -> bool {
-    use create_engine::piston::{colliders, entered_cells};
+    use create_engine::piston::{colliders, entered_cells, stopped};
     let dir = if v > 0.0 {
         g.shaft_facing
     } else {
@@ -1488,7 +1488,8 @@ pub(super) fn gantry_collides(
     entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !lv.moved_through(cell) && !actors::breaker_clears(lv, g.key(), &g.carried, local, cell)
+            let breaks = || actors::breaker_clears(lv, g.key(), &g.carried, local, cell);
+            stopped(lv, (cell, local), dir, breaks)
         })
 }
 
@@ -1737,7 +1738,7 @@ fn move_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
 /// (`ContraptionCollider.isCollidingWithWorld`): a cell its leading blocks enter holds a block
 /// with a collision shape that can't be replaced, and that no breaker there can break.
 pub(super) fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, rpm: f32) -> bool {
-    use create_engine::piston::{Line, entered_cells};
+    use create_engine::piston::{Line, entered_cells, stopped};
     let dim = lv.dim;
     let Some(m) = with_world(|w| w.dims[dim].pistons.get(&pos).cloned()).flatten() else {
         return false;
@@ -1757,9 +1758,8 @@ pub(super) fn piston_collides(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir, 
     entered_cells(m.anchor, facing, to, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            let blocked = || {
-                !lv.moved_through(cell) && !actors::breaker_clears(lv, pos, &m.carried, local, cell)
-            };
+            let breaks = || actors::breaker_clears(lv, pos, &m.carried, local, cell);
+            let blocked = || stopped(lv, (cell, local), dir, breaks);
             line.stops(dir, local, || super::poles::pole_cell(lv, cell), blocked)
         })
 }
@@ -1923,7 +1923,7 @@ fn assemble_piston(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     let collides = piston::start_cells(origin, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            let blocked = || super::blocked_at_start(lv, origin, &blocks, cell, local);
+            let blocked = || super::blocked_at_start(lv, origin, &blocks, (cell, local), dir);
             line.stops(dir, local, || super::poles::pole_cell(lv, cell), blocked)
         });
     if collides {
