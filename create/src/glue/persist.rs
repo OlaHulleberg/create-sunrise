@@ -144,6 +144,43 @@ pub fn holds_legacy(data: &Compound) -> bool {
     LEGACY_KEYS.iter().any(|k| data.contains_key(&(*k).into()))
 }
 
+/// The game writes column `chunk` of level `dim`, whose saved data is `saved`: what it holds only
+/// on disk goes in (`contraptions::kept`).
+pub fn written(dim: usize, chunk: [i32; 2], saved: &mut crate::platform::ChunkDiskData) {
+    let Some(change) = super::contraptions::kept::written(dim, chunk) else {
+        return;
+    };
+    let Some(key) = column_key() else {
+        return;
+    };
+    let result = saved.get(&key).and_then(|mut data| {
+        change(&mut data);
+        if data.is_empty() {
+            saved.remove(&key).map(|_| ())
+        } else {
+            saved.set(&key, data)
+        }
+    });
+    if let Err(e) = result {
+        crate::create_log!("[create] writing column {chunk:?} of level {dim}: {e:?}");
+    }
+}
+
+/// Has the game write column `chunk` again though nothing in it changed.
+pub fn rewrite(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+    mark_unsaved(lv.dim, chunk);
+    let loaded = lv.level.chunk_ref(&*lv.host, chunk);
+    if !loaded.is_some_and(|c| c.loaded(&*lv.host)) {
+        return;
+    }
+    let data = read(lv, chunk);
+    if let Some(key) = column_key()
+        && let Err(e) = key.set(&mut *lv.host, Holder::Chunk(chunk), data)
+    {
+        crate::create_log!("[create] column {chunk:?} of {}: {e:?}", lv.dimension);
+    }
+}
+
 /// Writes every marked column of `lv` that is still loaded, asking each subsystem for its part.
 pub fn flush(lv: &mut ServerLevel<'_>, systems: &[&dyn Subsystem]) {
     let dim = lv.dim;
@@ -197,4 +234,58 @@ pub(crate) fn publish(lv: &mut ServerLevel<'_>) {
         s.write_entities(lv);
     }
     flush(lv, super::SUBSYSTEMS);
+}
+
+/// The game's own write of a column, for tests.
+#[cfg(test)]
+pub(in crate::glue) mod test_disk {
+    use crate::glue::trains::test_server::TestServer;
+    use crate::platform::__private::{WorldgenReader, shared_codec_context};
+    use crate::platform::{
+        Attachments, ChunkDiskContext, ChunkDiskJob, ChunkDiskKind, ChunkDiskPhase, Compound,
+        Identifier, OwningWorldgen, Tag,
+    };
+
+    struct Nothing;
+
+    impl WorldgenReader for Nothing {
+        fn registry(&self, _: &str) -> Option<&[String]> {
+            None
+        }
+        fn setting(&self, _: &str, _: &str) -> Option<&str> {
+            None
+        }
+    }
+
+    /// What is on disk once the game writes column `chunk` of the overworld, whose saved data is
+    /// `live`.
+    pub(in crate::glue) fn written(
+        s: &mut TestServer,
+        chunk: [i32; 2],
+        live: &Compound,
+    ) -> Compound {
+        let in_one = |key: &str, t| Compound::from([(key.into(), Tag::Compound(t))]);
+        let mut store = Compound::new();
+        if !live.is_empty() {
+            store = in_one("create", in_one("column", in_one("value", live.clone())));
+        }
+        let context = ChunkDiskContext::new(
+            s.level().level.epoch(),
+            Identifier::parse("minecraft:overworld").unwrap(),
+            chunk,
+            ChunkDiskKind::Full,
+            ChunkDiskPhase::Save,
+        );
+        let store = Attachments::from_nbt(store);
+        let job = ChunkDiskJob::capture(&context, &store, shared_codec_context(None)).unwrap();
+        let resources = OwningWorldgen::new(&Nothing, &|_, _, _| None, &|_, _| None);
+        let mut saved = job.run(&resources, |_, _, nbt| Ok(nbt)).clone();
+        for key in ["create", "column", "value"] {
+            match saved.remove(&key.into()) {
+                Some(Tag::Compound(c)) => saved = c,
+                _ => return Compound::new(),
+            }
+        }
+        saved
+    }
 }

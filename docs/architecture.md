@@ -86,6 +86,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
    the logistics networks, the station ports, the cart couplings) is written to files in the world's folder
    (`glue/world_data.rs`), when it changed, as the server starts a world save (`world_save_start`).
+   The game also writes a column by itself, in the middle of a tick. One written while the structure of an anchor that went
+   waits to land has that structure put in its record alone (the game's `chunk_data_save`, `contraptions/kept.rs`), and a
+   column written after the landing names it, so that a game that dies in between neither loses nor doubles it.
 
 ## Adding a block
 
