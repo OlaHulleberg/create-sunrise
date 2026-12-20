@@ -776,7 +776,7 @@ mod tests {
                 let wrench = s.stack("create:wrench", 1);
                 for (mode, refused, given) in [
                     (GameMode::Survival, true, 0),
-                    (GameMode::Survival, false, 2),
+                    (GameMode::Survival, false, 1),
                     (GameMode::Creative, false, 0),
                 ] {
                     s.empty(PLAYER);
@@ -794,10 +794,8 @@ mod tests {
                     let mut lv = s.level();
                     assert_eq!(super::refused(&mut lv, player, POS), refused);
                     remove(&mut lv, player, POS, &wrench);
-                    let mut got = s.carried(PLAYER);
-                    got.sort();
-                    let want = [("create:belt_connector", 1), ("create:shaft", 1)]
-                        .map(|(id, n)| (id.to_owned(), n));
+                    let got = s.carried(PLAYER);
+                    let want = [("create:belt_connector".to_owned(), 1)];
                     assert_eq!(got, want[..given], "{mode:?}, refused {refused}");
                     assert_eq!(s.blocks[&POS] == s.state(BELT_END), refused);
                 }

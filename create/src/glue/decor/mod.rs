@@ -731,6 +731,13 @@ pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> 
     if kept.is_some() || super::entity_data::unread(dim, pos) {
         return kept;
     }
+    plain_clipboard()
+}
+
+pub(crate) use saved::CLIPBOARD as CLIPBOARD_ITEM_KEY;
+
+/// `create:clipboard`, nothing on it.
+pub(crate) fn plain_clipboard() -> Option<ItemStack> {
     CLIPBOARD_ITEM.get().copied().map(ItemStack::of)
 }
 
