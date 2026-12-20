@@ -370,7 +370,7 @@ API, and remove it once the API has it and the port uses it.
   player's command and as a block breaks (`entity_data::arrive`). Still lost: what a block held that a command of the
   server's console sets another over in that moment, as no hook comes before it and the old block entity is gone by
   `block_changed`. A chunk told of as it enters its level, or the old block entity lent to `block_changed` (above), would
-  close this. Nearest request: sunrise-org/sunrise#8349.
+  close this. Asked for in sunrise-org/sunrise#8427.
 - **`/clone` asks no `save_additional`**: it copies the data the game itself holds for a block entity, without what the
   mod's `block_entity_save_additional` adds (Dev `814d486`). So the port also writes every block entity's fields into the
   game's data whenever they change (`entity_data::keep_copy`), at some 2 µs a tick for each working machine. What only
