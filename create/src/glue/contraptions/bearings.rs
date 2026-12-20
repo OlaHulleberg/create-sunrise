@@ -1254,15 +1254,33 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
     if checks.is_empty() && !moving {
         return;
     }
+    // Those across a column's border: they may have been told as this column wasn't loaded.
+    for pos in checks.clone() {
+        if let Some((facing, ..)) = gantry_shaft(lv, pos) {
+            let next = [facing, facing.opposite()].map(|d| add(pos, d.offset()));
+            checks.extend(
+                next.into_iter()
+                    .filter(|n| [n[0] >> 4, n[2] >> 4] != [pos[0] >> 4, pos[2] >> 4]),
+            );
+        }
+    }
     checks.sort();
     checks.dedup();
     for pos in checks {
         let Some((facing, part, _)) = gantry_shaft(lv, pos) else {
             continue;
         };
-        let along =
-            |d: Dir| gantry_shaft(lv, add(pos, d.offset())).is_some_and(|(f, ..)| f == facing);
-        let now = gantry::Part::of(along(facing), along(facing.opposite()));
+        // A side in a column that isn't loaded stays as it was: nothing changed there.
+        let along = |d: Dir, was: bool| {
+            let next = add(pos, d.offset());
+            if lv.is_loaded(next) {
+                gantry_shaft(lv, next).is_some_and(|(f, ..)| f == facing)
+            } else {
+                was
+            }
+        };
+        let (ahead, behind) = part.sides();
+        let now = gantry::Part::of(along(facing, ahead), along(facing.opposite(), behind));
         if now != part && !lv.set_property(pos, "part", now.name(), update_all()) {
             // The shaft keeps its old part until a neighbour update asks again.
             crate::create_log!("[create] gantry shaft {pos:?}: the write of its part was refused");
@@ -1310,8 +1328,19 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             powered,
             speed: speed(dim, sp),
         });
+        let step = g.step(shaft);
+        // Nor does it come apart at a column that isn't loaded: it waits for it.
+        if matches!(step, Step::Move(v) if gantry_enters(&g, v).1.iter().any(|&(p, _)| !lv.is_loaded(p)))
+        {
+            if g.per_tick != Some(0.0) {
+                g.per_tick = Some(0.0);
+                show_gantry(lv, &g);
+            }
+            keep.push(g);
+            continue;
+        }
         // `ContraptionCollider.collideBlocks`: run into the world, it comes apart.
-        let step = match g.step(shaft) {
+        let step = match step {
             Step::Move(v) if gantry_collides(lv, &g, v) => Step::Stop,
             step => step,
         };
@@ -1471,6 +1500,22 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     with_world(|w| w.dims[dim].gantries.push(g));
 }
 
+/// A cell of the world and the block of a structure, as its offset, that enters it.
+type Entered = ([i32; 3], [i32; 3]);
+
+/// The way gantry `g` goes moving `v` a tick along its shaft, and the cells its leading blocks enter.
+fn gantry_enters(g: &create_engine::gantry::Moving, v: f32) -> (Dir, Vec<Entered>) {
+    use create_engine::piston::{colliders, entered_cells};
+    let dir = if v > 0.0 {
+        g.shaft_facing
+    } else {
+        g.shaft_facing.opposite()
+    };
+    let leading = colliders(&g.blocks, dir);
+    let cells = entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading);
+    (dir, cells)
+}
+
 /// Whether gantry `g`, moving `v` a tick along its shaft, meets the world where it is
 /// (`isCollidingWithWorld`, as a piston's structure does).
 pub(super) fn gantry_collides(
@@ -1478,19 +1523,11 @@ pub(super) fn gantry_collides(
     g: &create_engine::gantry::Moving,
     v: f32,
 ) -> bool {
-    use create_engine::piston::{colliders, entered_cells, stopped};
-    let dir = if v > 0.0 {
-        g.shaft_facing
-    } else {
-        g.shaft_facing.opposite()
-    };
-    let leading = colliders(&g.blocks, dir);
-    entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading)
-        .into_iter()
-        .any(|(cell, local)| {
-            let breaks = || actors::breaker_clears(lv, g.key(), &g.carried, local, cell);
-            stopped(lv, (cell, local), dir, breaks)
-        })
+    let (dir, cells) = gantry_enters(g, v);
+    cells.into_iter().any(|(cell, local)| {
+        let breaks = || actors::breaker_clears(lv, g.key(), &g.carried, local, cell);
+        create_engine::piston::stopped(lv, (cell, local), dir, breaks)
+    })
 }
 
 /// What tells clients of a moving gantry: the shaft its carriage started on.
@@ -2681,6 +2718,92 @@ mod gantry_tests {
                         s.criteria,
                         [(PLAYER, "create:contraption_actors_builtin".to_owned())],
                     );
+                });
+            },
+        );
+    }
+
+    /// A shaft at a column's border keeps its place in the line while the next column is away, and
+    /// one that an older save has wrong there is right once that column is back.
+    #[test]
+    fn a_shaft_keeps_its_part_beside_a_column_that_is_away() {
+        isolated_assembly(
+            "glue::contraptions::bearings::gantry_tests::a_shaft_keeps_its_part_beside_a_column_that_is_away",
+            || {
+                let (last, first) = ([15, 64, 20], [16, 64, 20]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                with_test_world(world, || {
+                    s.place([14, 64, 20], GANTRY_START);
+                    s.place([17, 64, 20], GANTRY_END);
+                    let checked = |s: &mut TestServer, pos| {
+                        with_world(|w| w.dims[0].gantry_checks.push(pos));
+                        super::tick_gantries(&mut s.level());
+                        let part =
+                            |s: &mut TestServer, p| super::gantry_shaft(&s.level(), p).map(|g| g.1);
+                        (part(s, last), part(s, first))
+                    };
+                    let middle = Some(create_engine::gantry::Part::Middle);
+                    s.place(last, GANTRY_MIDDLE);
+                    s.place(first, GANTRY_MIDDLE);
+                    s.unloaded.insert([1, 1]);
+                    assert_eq!(checked(&mut s, last).0, middle);
+                    s.unloaded.clear();
+                    s.place(last, GANTRY_END);
+                    assert_eq!(checked(&mut s, first), (middle, middle));
+                    s.place(first, crate::glue::trains::test_server::AIR);
+                    let end = Some(create_engine::gantry::Part::End);
+                    assert_eq!(checked(&mut s, last), (end, None));
+                });
+            },
+        );
+    }
+
+    /// A gantry waits in front of a column that isn't loaded, and goes on once it is.
+    #[test]
+    fn a_gantry_waits_for_the_column_ahead() {
+        isolated_assembly(
+            "glue::contraptions::bearings::gantry_tests::a_gantry_waits_for_the_column_ahead",
+            || {
+                let (carriage, shaft) = ([8, 65, 20], [8, 64, 20]);
+                let mut cells = vec![([-9, 64, 20], MOTOR), ([-8, 64, 20], GANTRY_START)];
+                cells.extend((-7..24).map(|x| ([x, 64, 20], GANTRY_MIDDLE)));
+                cells.extend([([24, 64, 20], GANTRY_END), (carriage, GANTRY_CARRIAGE)]);
+                let (mut s, world) = TestServer::with_carts(&[], |_| {});
+                for &(pos, name) in &cells {
+                    s.place(pos, name);
+                }
+                let placed: Vec<_> = cells
+                    .iter()
+                    .map(|&(pos, name)| (pos, num(s.state(name))))
+                    .collect();
+                with_test_world(world, || {
+                    with_world(|w| {
+                        for (pos, id) in placed {
+                            w.apply_block_change(0, pos, 0, id, false);
+                        }
+                        w.tick(0, &mut Vec::new());
+                    });
+                    let mut lv = s.level();
+                    gantry_carriages_on(&lv, shaft);
+                    crate::glue::contraptions::anchor_turn(&mut lv, carriage);
+                    // Whichever way the motor turns it, the next column is away.
+                    s.unloaded.extend([[-1, 1], [1, 1]]);
+                    let run = |s: &mut TestServer| {
+                        for _ in 0..400 {
+                            super::tick_gantries(&mut s.level());
+                        }
+                        with_world(|w| w.dims[0].gantries.first().map(|g| (g.offset, g.per_tick)))
+                            .flatten()
+                    };
+                    let (offset, per_tick) = run(&mut s).expect("it still moves");
+                    assert!((7.0..9.0).contains(&offset.abs()), "{offset}");
+                    assert_eq!(per_tick, Some(0.0));
+                    s.unloaded.clear();
+                    assert_eq!(run(&mut s), None, "it went on to the end of its line");
+                    let mut there =
+                        |x| s.level().block_state([x, 65, 20]) == Some(s.state(GANTRY_CARRIAGE));
+                    assert!(!there(0) && !there(15));
+                    assert!(there(-8) || there(24));
                 });
             },
         );

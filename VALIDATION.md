@@ -12,8 +12,9 @@ running server was not. Earlier in-game results below are historical, from the b
 ## Pulleys and elevators go through what has no collision box (branch `fix/pulley-through`, #1231), in game on Dev `814d486`
 
 A rope pulley let only air and fluids through, where pistons and gantries pass whatever can be replaced or has no collision shape. All of them now ask one
-engine rule, `piston::stopped` (`ContraptionCollider.isCollidingWithWorld` for one block). With it a moving piston or gantry also stops at a column that
-isn't loaded, a harvester that can't harvest deep snow stops at it, and a pulley magnet over the block at the anchor lets it up.
+engine rule, `piston::stopped` (`ContraptionCollider.isCollidingWithWorld` for one block). With it a moving piston stops at a column that
+isn't loaded, a harvester that can't harvest deep snow stops at it, and a pulley magnet over the block at the anchor lets it up. A gantry waits in front of
+such a column and goes on once it is loaded: Create's is an entity, and the game stops ticking it before it gets there.
 
 - **Elevators** never collide while they move, as before. Their search for the floor under them now looks past the same blocks.
 - **A rope that starts right above a brittle block** (lever, torch, rail, carpet, pressure plate) goes on bare; it used to take the block along (`searchMovedStructure`).
@@ -32,9 +33,16 @@ grass, carpet, stone pressure plate, water, a slab and nothing in the way; snow 
 | Elevator, the thing between pulley and floor as it assembles | refused but for water | assembles; refused over carpet and slab |
 | Piston, gantry | stop at carpet and slab | the same |
 
+**Gantries at the edge of what is loaded.** The independent review found that with the shared rule a gantry riding out of the loaded columns landed there for good. It waits now. An
+older fault showed beside it: the last shaft before a column that isn't loaded was marked the end of its line, so on main a gantry landed and set off again at column borders. A shaft
+now keeps its place while the next column is away, and is looked at again once that column is back. Played with a log on a line of 600 shafts at 256 rpm, a barrel of 7
+diamonds on the gantry, the player following it later, in single player and on a server, with and without the world reopened on the way: main landed 9 times on the way, this branch once,
+at the line's end, with the diamonds, in 4 of 4 rides.
+
 As in Create, a carpet in the bare rope's column is gone without an item where the rope is laid (`destroyBlock` drops only what has no collision shape).
 A drill on a rope, down and up, still goes through stone (branch only). After #1244 came in, all but the snow were played again: the same. Not played: a column that isn't loaded, cocoa and the magnet rule (engine and glue tests only);
 Create itself was read, not run.
+
 ## What a moving structure collects, and gantries started from one block (branch `fix/moving-storage-saves`, #1232, #1225), in game on Dev `814d486`
 
 A harvester, drill, deployer or roller changed what its structure carries without the column being saved for it, so a bearing

@@ -3619,6 +3619,36 @@ mod family_tests {
         );
     }
 
+    /// A block on the rope with a solid one right under it doesn't set off.
+    #[test]
+    fn a_structure_does_not_start_into_a_block() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_structure_does_not_start_into_a_block",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    place(&mut s, at(69), STONE);
+                    place(&mut s, at(68), STONE);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    for _ in 0..40 {
+                        game_tick(&mut s);
+                        assert!(!running(&s));
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].lifts.pulleys.is_empty()),
+                        Some(true)
+                    );
+                    assert_eq!(column(&s, 69, 68), [STONE, STONE]);
+                    place(&mut s, at(68), AIR);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 32));
+                    tick_until(&mut s, true, 40);
+                });
+            },
+        );
+    }
+
     /// A moving structure stops at a column that isn't loaded, though no shape is read there.
     #[test]
     fn a_structure_stops_at_what_is_not_loaded() {

@@ -56,6 +56,14 @@ impl Part {
             .find(|p| p.name() == name)
     }
 
+    /// Whether the line goes on ahead (along the facing) and behind.
+    pub fn sides(self) -> (bool, bool) {
+        (
+            matches!(self, Part::Start | Part::Middle),
+            matches!(self, Part::End | Part::Middle),
+        )
+    }
+
     /// `updateShape` settled: a shaft of the same facing ahead (along the facing) and behind.
     pub fn of(ahead: bool, behind: bool) -> Part {
         match (ahead, behind) {

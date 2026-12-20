@@ -496,6 +496,23 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn its_lowest_blocks_meet_the_world_going_down_and_its_highest_going_up() {
+        let asked = |rpm| {
+            let blocks = vec![([0, 0, 0], 1), ([0, 1, 0], 2)];
+            let mut p = Pulley::new([0, 5, 0], 2, 50, blocks);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let stops = |_: [i32; 3], local: [i32; 3], dir: Dir| {
+                asked.borrow_mut().push((local, dir));
+                false
+            };
+            p.step(rpm, [0, 10, 0], stops, |_| false);
+            asked.into_inner()
+        };
+        assert_eq!(asked(64.0), [([0, 0, 0], Dir::Down)]);
+        assert_eq!(asked(-64.0), [([0, 1, 0], Dir::Up)]);
+    }
+
+    #[test]
     fn a_sequenced_limit_holds_the_rope() {
         let mut p = Pulley::new([0, 5, 0], 2, 50, Vec::new());
         p.limit = Some(0.6);
