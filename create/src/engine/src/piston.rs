@@ -318,7 +318,10 @@ pub fn entered_cells(
     colliders: &[[i32; 3]],
 ) -> Vec<([i32; 3], [i32; 3])> {
     let f = facing.offset();
-    let mut grid = [0, 1, 2].map(|i| (anchor[i] as f32 + f[i] as f32 * to).floor() as i32);
+    let mut grid = [0, 1, 2].map(|i| match f[i] {
+        0 => anchor[i],
+        way => (anchor[i] as f32 + way as f32 * to).floor() as i32,
+    });
     if dir.positive() {
         grid = add(grid, dir, 1);
     }
@@ -342,6 +345,36 @@ pub fn start_cells(
         .iter()
         .map(|l| ([ahead[0] + l[0], ahead[1] + l[1], ahead[2] + l[2]], *l))
         .collect()
+}
+
+/// The level as a moving structure meets it.
+pub trait Ahead {
+    fn loaded(&self, cell: [i32; 3]) -> bool;
+    fn cocoa(&self, cell: [i32; 3]) -> bool;
+    /// `canBeReplaced`.
+    fn replaceable(&self, cell: [i32; 3]) -> bool;
+    /// Whether the block has no collision shape.
+    fn hollow(&self, cell: [i32; 3]) -> bool;
+    /// Create's own pulley magnet.
+    fn magnet(&self, cell: [i32; 3]) -> bool;
+}
+
+/// `ContraptionCollider.isCollidingWithWorld` for one leading block of a structure, at `local`,
+/// and the world cell it enters going `dir`. `breaks` is whether that block, a breaker or
+/// harvester, takes what is there; none for any other block. What it doesn't take stops it even
+/// where it could be replaced, as deep snow.
+pub fn stopped(
+    world: &impl Ahead,
+    (cell, local): ([i32; 3], [i32; 3]),
+    dir: Dir,
+    breaks: impl FnOnce() -> Option<bool>,
+) -> bool {
+    let free = world.loaded(cell)
+        && (breaks().unwrap_or_else(|| {
+            world.replaceable(cell) || (dir == Dir::Up && local == [0; 3] && world.magnet(cell))
+        }) || world.hollow(cell)
+            || world.cocoa(cell));
+    !free
 }
 
 /// `LinearActuatorBlockEntity.getGridOffset`.
@@ -486,6 +519,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_structure_stops_only_at_what_has_a_collision_shape_and_stays() {
+        #[derive(Default)]
+        struct Cell {
+            unloaded: bool,
+            cocoa: bool,
+            replaceable: bool,
+            hollow: bool,
+            magnet: bool,
+        }
+        impl Ahead for Cell {
+            fn loaded(&self, _: [i32; 3]) -> bool {
+                !self.unloaded
+            }
+            fn cocoa(&self, _: [i32; 3]) -> bool {
+                self.cocoa
+            }
+            fn replaceable(&self, _: [i32; 3]) -> bool {
+                self.replaceable
+            }
+            fn hollow(&self, _: [i32; 3]) -> bool {
+                self.hollow
+            }
+            fn magnet(&self, _: [i32; 3]) -> bool {
+                self.magnet
+            }
+        }
+        let met = |cell: Cell, dir, local, breaks| stopped(&cell, ([5; 3], local), dir, || breaks);
+        let solid = Cell::default;
+        let snow = || Cell {
+            replaceable: true,
+            ..solid()
+        };
+        for dir in Dir::ALL {
+            let at = |cell| met(cell, dir, [0; 3], None);
+            assert!(at(solid()));
+            assert!(!met(solid(), dir, [0; 3], Some(true)));
+            assert!(met(snow(), dir, [0; 3], Some(false)));
+            assert!(!at(Cell {
+                hollow: true,
+                ..solid()
+            }));
+            assert!(!at(snow()));
+            assert!(!at(Cell {
+                cocoa: true,
+                ..solid()
+            }));
+            let unloaded = Cell {
+                unloaded: true,
+                hollow: true,
+                ..solid()
+            };
+            assert!(met(unloaded, dir, [0; 3], Some(true)));
+            // A magnet stands over the block at the anchor, and only going up lets it through.
+            let magnet = || Cell {
+                magnet: true,
+                ..solid()
+            };
+            assert_eq!(at(magnet()), dir != Dir::Up);
+            assert!(met(magnet(), dir, [1, 0, 0], None));
+        }
+    }
+
+    #[test]
     fn an_empty_hand_assembles_and_a_slime_ball_makes_a_retracted_piston_sticky() {
         assert_eq!(
             click(true, false, None, false, false, false),
@@ -549,6 +645,15 @@ mod tests {
         let cells = entered_cells([10, 0, 0], Dir::East, 0.3, Dir::West, &[[0, 0, 0]]);
         assert_eq!(cells, vec![([10, 0, 0], [0, 0, 0])]);
         // Before it starts, either way, its leading blocks are asked a block on.
+        // Far out, where an `f32` no longer tells blocks apart, the column is still its own.
+        let far = entered_cells(
+            [20_000_001, 64, -20_000_001],
+            Dir::Down,
+            0.5,
+            Dir::Down,
+            &[[0; 3]],
+        );
+        assert_eq!(far, vec![([20_000_001, 63, -20_000_001], [0; 3])]);
         let mut ahead = start_cells([10, 0, 0], Dir::West, &west);
         ahead.sort();
         assert_eq!(ahead, vec![([9, 0, 0], [0, 0, 0]), ([9, 1, 0], [0, 1, 0])]);

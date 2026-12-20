@@ -4,6 +4,8 @@
 //! between it and the pulley.
 
 use crate::contraption::{Found, Reach, Refused, Steadies, gather_from_loaded};
+use crate::kinetics::Dir;
+use crate::piston::{colliders, entered_cells};
 use std::collections::{BTreeMap, HashSet};
 
 /// `kinetics.maxRopeLength`.
@@ -41,16 +43,21 @@ pub fn gather(
     initial: i32,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
-    gather_loaded(anchor, initial, |_| Reach::Loaded, at)
+    gather_loaded(anchor, initial, false, |_| Reach::Loaded, at)
 }
 
-/// [`gather`] with `chunk` saying whether a cell's chunk is loaded.
+/// [`gather`] with `chunk` saying whether a cell's chunk is loaded. Nothing is taken from a
+/// `brittle` block at the anchor (`searchMovedStructure`): the rope goes on without it.
 pub fn gather_loaded(
     anchor: [i32; 3],
     initial: i32,
+    brittle: bool,
     chunk: impl Fn([i32; 3]) -> Reach,
     at: impl Fn([i32; 3]) -> Option<Found>,
 ) -> Result<Vec<([i32; 3], u32)>, Refused> {
+    if brittle {
+        return Ok(Vec::new());
+    }
     let rope = |p: [i32; 3]| {
         p[0] == anchor[0]
             && p[2] == anchor[2]
@@ -58,18 +65,6 @@ pub fn gather_loaded(
             && p[1] <= anchor[1] + initial + 1
     };
     Ok(gather_from_loaded(anchor, anchor, Steadies::Nothing, rope, chunk, at)?.0)
-}
-
-/// `getOrCreateColliders`: the blocks of a structure with no block of it next to them in a
-/// direction (`up` true: above), the ones that meet the world first moving that way.
-pub fn colliders(blocks: &[([i32; 3], u32)], up: bool) -> Vec<[i32; 3]> {
-    let set: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
-    let dy = if up { 1 } else { -1 };
-    blocks
-        .iter()
-        .map(|(p, _)| *p)
-        .filter(|p| !set.contains(&[p[0], p[1] + dy, p[2]]))
-        .collect()
 }
 
 /// A running pulley (`running`, `offset`) and the structure it moves (`movedContraption`).
@@ -123,8 +118,8 @@ impl Pulley {
             offset: initial as f32,
             range,
             rpm: 0.0,
-            down: colliders(&blocks, false),
-            up: colliders(&blocks, true),
+            down: colliders(&blocks, Dir::Down),
+            up: colliders(&blocks, Dir::Up),
             blocks,
             waiting: false,
             stalled: false,
@@ -154,11 +149,6 @@ impl Pulley {
         self.rpm = speed;
     }
 
-    /// `toPosition`: the world y of its anchor's row at `offset`.
-    pub fn base(&self, offset: f32) -> f32 {
-        (self.anchor[1] + self.initial) as f32 - offset
-    }
-
     /// Where its anchor is when it stops at whole offset `grid`.
     pub fn placed_at(&self, grid: i32) -> [i32; 3] {
         [
@@ -168,35 +158,32 @@ impl Pulley {
         ]
     }
 
-    /// Whether the structure at `offset` overlaps a world cell that isn't free
-    /// (`ContraptionCollider.collideBlocks`), its leading blocks the way it moves.
-    pub fn collides(
+    /// `ContraptionCollider.collideBlocks` for the structure moved to `offset` going `dir`:
+    /// `stops` is asked of each cell a leading block enters and that block's offset.
+    fn collides(
         &self,
         offset: f32,
-        down: bool,
-        free: &impl Fn([i32; 3], [i32; 3]) -> bool,
+        dir: Dir,
+        stops: impl Fn([i32; 3], [i32; 3], Dir) -> bool,
     ) -> bool {
-        let base = self.base(offset);
-        let leading = if down { &self.down } else { &self.up };
-        leading.iter().any(|l| {
-            let y0 = base + l[1] as f32;
-            let cell = if down {
-                y0.floor() as i32
-            } else {
-                (y0 + 1.0).ceil() as i32 - 1
-            };
-            !free([self.anchor[0] + l[0], cell, self.anchor[2] + l[2]], *l)
-        })
+        let leading = if dir == Dir::Down {
+            &self.down
+        } else {
+            &self.up
+        };
+        entered_cells(self.placed_at(0), Dir::Down, offset, dir, leading)
+            .into_iter()
+            .any(|(cell, local)| stops(cell, local, dir))
     }
 
-    /// One tick (`LinearActuatorBlockEntity.tick` while running). `free` says whether a world
-    /// cell lets the structure's block (its offset from the anchor) through; `grab` whether an empty rope's magnet takes the block
+    /// One tick (`LinearActuatorBlockEntity.tick` while running). `stops` says whether a world
+    /// cell stops the structure's block (its offset from the anchor) that enters it; `grab` whether an empty rope's magnet takes the block
     /// at a cell (`isMovementNecessary`, not brittle). `pulley` is the pulley's position.
     pub fn step(
         &mut self,
         rpm: f32,
         pulley: [i32; 3],
-        free: impl Fn([i32; 3], [i32; 3]) -> bool,
+        stops: impl Fn([i32; 3], [i32; 3], Dir) -> bool,
         grab: impl Fn([i32; 3]) -> bool,
     ) -> Step {
         let speed = self.speed(rpm);
@@ -216,7 +203,7 @@ impl Pulley {
         if !self.stalled
             && !self.blocks.is_empty()
             && speed != 0.0
-            && self.collides(new, speed > 0.0, &free)
+            && self.collides(new, if speed > 0.0 { Dir::Down } else { Dir::Up }, stops)
         {
             let at = grid_offset(self.offset, self.range) as f32;
             return Step::Stop(grid_offset(at - speed, self.range));
@@ -509,17 +496,37 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn its_lowest_blocks_meet_the_world_going_down_and_its_highest_going_up() {
+        let asked = |rpm| {
+            let blocks = vec![([0, 0, 0], 1), ([0, 1, 0], 2)];
+            let mut p = Pulley::new([0, 5, 0], 2, 50, blocks);
+            let asked = std::cell::RefCell::new(Vec::new());
+            let stops = |_: [i32; 3], local: [i32; 3], dir: Dir| {
+                asked.borrow_mut().push((local, dir));
+                false
+            };
+            p.step(rpm, [0, 10, 0], stops, |_| false);
+            asked.into_inner()
+        };
+        assert_eq!(asked(64.0), [([0, 0, 0], Dir::Down)]);
+        assert_eq!(asked(-64.0), [([0, 1, 0], Dir::Up)]);
+    }
+
+    #[test]
     fn a_sequenced_limit_holds_the_rope() {
         let mut p = Pulley::new([0, 5, 0], 2, 50, Vec::new());
         p.limit = Some(0.6);
         // 256 RPM: 0.49 a tick, then what is left, then nothing.
-        let free = |_: [i32; 3], _: [i32; 3]| true;
-        assert_eq!(p.step(256.0, [0, 10, 0], free, |_| false), Step::Move(0.49));
-        let Step::Move(v) = p.step(256.0, [0, 10, 0], free, |_| false) else {
+        let stops = |_: [i32; 3], _: [i32; 3], _: Dir| false;
+        assert_eq!(
+            p.step(256.0, [0, 10, 0], stops, |_| false),
+            Step::Move(0.49)
+        );
+        let Step::Move(v) = p.step(256.0, [0, 10, 0], stops, |_| false) else {
             panic!()
         };
         assert!((v - 0.11).abs() < 1e-5);
-        assert_eq!(p.step(256.0, [0, 10, 0], free, |_| false), Step::Move(0.0));
+        assert_eq!(p.step(256.0, [0, 10, 0], stops, |_| false), Step::Move(0.0));
         assert!((p.offset - 2.6).abs() < 1e-5);
     }
 
@@ -560,7 +567,7 @@ mod tests {
         };
         let got = gather([0, 6, 0], 3, at).unwrap();
         assert_eq!(got, vec![([0, 0, 0], 1), ([1, 0, 0], 2)]);
-        assert_eq!(colliders(&got, false), vec![[0, 0, 0], [1, 0, 0]]);
+        assert_eq!(colliders(&got, Dir::Down), vec![[0, 0, 0], [1, 0, 0]]);
     }
 
     #[test]
@@ -569,11 +576,11 @@ mod tests {
         // 0.125 a tick at 64 rpm and stops resting on the floor, its anchor at y 5.
         let pulley = [0, 10, 0];
         let mut p = Pulley::new([0, 9, 0], 0, extension_range(10, -64), vec![([0, 0, 0], 1)]);
-        let free = |c: [i32; 3], _: [i32; 3]| c[1] > 4;
+        let stops = |c: [i32; 3], _: [i32; 3], _: Dir| c[1] <= 4;
         let mut ticks = 0;
         let stop = loop {
             ticks += 1;
-            match p.step(64.0, pulley, free, |_| false) {
+            match p.step(64.0, pulley, stops, |_| false) {
                 Step::Move(v) => assert_eq!(v, 0.125),
                 Step::Stop(at) => break at,
                 Step::Grab(_) => unreachable!(),
@@ -595,7 +602,7 @@ mod tests {
         assert_eq!(range, 3);
         let mut p = Pulley::new([0, -61, 0], 0, range, vec![([0, 0, 0], 1)]);
         let stop = loop {
-            if let Step::Stop(at) = p.step(256.0, pulley, |_, _| true, |_| false) {
+            if let Step::Stop(at) = p.step(256.0, pulley, |_, _, _| false, |_| false) {
                 break at;
             }
         };
@@ -603,7 +610,7 @@ mod tests {
         // Going up from offset 2: back to 0, the structure under the pulley.
         let mut up = Pulley::new([0, -63, 0], 2, range, vec![([0, 0, 0], 1)]);
         let stop = loop {
-            if let Step::Stop(at) = up.step(-128.0, pulley, |_, _| true, |_| false) {
+            if let Step::Stop(at) = up.step(-128.0, pulley, |_, _, _| false, |_| false) {
                 break at;
             }
         };
@@ -617,7 +624,7 @@ mod tests {
         let mut p = Pulley::new([0, 9, 0], 0, 20, Vec::new());
         let grab = |c: [i32; 3]| c[1] == 7;
         let at = loop {
-            match p.step(64.0, pulley, |_, _| true, grab) {
+            match p.step(64.0, pulley, |_, _, _| false, grab) {
                 Step::Grab(at) => break at,
                 Step::Stop(_) => unreachable!(),
                 Step::Move(_) => {}
