@@ -44,6 +44,14 @@ As before:
   later it doesn't.
 - A structure that lands on bedrock drops a connector for each segment of a belt, and a written clipboard blank.
 
+The independent review played it again in survival and by commands, in both modes: breaking 14 kinds by hand gave what main gives, line for line, and
+structures that land and break at once, a printed schematic and `/clone ... move` (server) doubled nothing. 30,720 blocks filled cost the same as on main. It
+found one doubling that main didn't have: a block changed with `/data` and broken or set over in the same tick dropped its filter, payments or gauges twice (14
+kinds, and a lectern set over). Fixed and played again in both modes: each drops once, and a broken lectern too, which doubled on main.
+
+Left, as on main: a machine broken in the tick its chunk loads loses what the mod keeps for it (#1252), and a crate, hatch, placard, clipboard or copycat changed with
+`/data` and broken in that tick drops twice (#1253).
+
 Not played: another mod's belt acting as Create's (tested without the game), and what the tank and spout hold, as fluids don't drop.
 
 ## Pulleys and elevators go through what has no collision box (branch `fix/pulley-through`, #1231), in game on Dev `814d486`
