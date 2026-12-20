@@ -757,7 +757,8 @@ pub mod track {
         pub item: String,
         /// Block whose default state's model is drawn for each sleeper of a curve of this
         /// material, posed as Create's `part_track_tie` (`TrackModelHolder.tie`). `None`, or a
-        /// block that is not in the game or is air, draws Create's own tie.
+        /// block that is not in the game or is air, draws Create's own tie. The block needs an
+        /// ordinary, non-empty block model: one that is empty (a barrier) draws nothing.
         pub tie: Option<String>,
         /// Block drawn for each segment of a curve's left rail, as Create's
         /// `part_track_segment_left` (`TrackModelHolder.segment_left`); Create's own when `None`
@@ -786,7 +787,9 @@ pub mod track {
         /// `right_rail` (`mymod:copper_tie`, ...): each block's default state's model is drawn
         /// where Create draws its own piece's partial model (which faces south), stretched and
         /// turned along the curve as that piece is. A block that is not in the game, or is air,
-        /// draws Create's own piece instead.
+        /// draws Create's own piece instead. Each block needs an ordinary, non-empty block model:
+        /// the mod API does not say when a model is empty, so a barrier or structure void draws
+        /// nothing and a chest or water leaves its piece out.
         pub fn with_curve_models(
             mut self,
             tie: impl Into<String>,
@@ -806,13 +809,14 @@ pub mod track {
     /// item is not in that game, or the block lacks Create's track states. The material then
     /// stays inactive, with a diagnostic logged once: its block is not a track and its item
     /// places nothing, while its curves work as Create's own track and keep its id. A curve
-    /// model block that is not in the game is no refusal: Create's own piece is drawn for it,
-    /// with a diagnostic logged once.
+    /// model block that is not in the game or is air is no refusal: Create's own piece is drawn
+    /// for it, with a diagnostic logged once.
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
         /// The material id, block or item id, or a curve model block id, is not a
-        /// `namespace:path` id.
+        /// `namespace:path` id, or the material id is longer than a curve keeps
+        /// (1024 bytes, `create_engine::track::MATERIAL_MAX`).
         InvalidId { id: String },
         /// The material id, block or item id is in `create:` or `minecraft:`, which addons
         /// can't register track materials in.

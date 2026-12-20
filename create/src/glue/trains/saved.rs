@@ -1260,8 +1260,11 @@ fn listed(tag: Option<&Tag>, primary: bool) -> Vec<Saved> {
                 .collect();
             let mut s = Saved::from_numbers(i, f.try_into().ok()?);
             s.girder = matches!(c.get(&"Girder".into()), Some(Tag::Byte(1)));
-            // Legacy curves without Material (or blank, Create 0.5) read as stock andesite; an
-            // unknown id is kept as written, neither substituted nor traversed.
+            // Legacy curves without Material (or blank, Create 0.5) read as stock andesite, as
+            // does one that is no id or is too long to keep (`TrackMaterial.deserialize`). A
+            // well-formed id no active material has is kept as written, in saves too; while it
+            // is unknown or inactive the curve is crossed, drawn, dropped and refunded as
+            // Create's own track.
             let material = match c.get(&"Material".into()) {
                 Some(Tag::String(id)) => id.to_string_lossy(),
                 _ => String::new(),
@@ -2134,6 +2137,34 @@ mod tests {
             curves_of(Some(&Tag::List(vec![Tag::Compound(blank)])))[0].material,
             create_engine::track::STOCK_MATERIAL
         );
+        // What is no id, or too long to keep, reads (and is saved again) as Create's track; a
+        // well-formed id no material has stays.
+        let long = format!("mymod:{}", "a".repeat(create_engine::track::MATERIAL_MAX));
+        let read = |material: &str| {
+            let mut file = tag.clone();
+            file.insert("Material".into(), Tag::String(material.into()));
+            curves_of(Some(&Tag::List(vec![Tag::Compound(file)])))
+        };
+        for bad in [
+            "copper",
+            "MyMod:Copper",
+            "mymod:copper track",
+            "mymod:a:b",
+            &long,
+        ] {
+            let curves = read(bad);
+            let stock = create_engine::track::STOCK_MATERIAL;
+            assert_eq!(curves[0].material, stock, "{bad:?}");
+            let Tag::List(again) = curves_to_nbt(&curves) else {
+                panic!("list")
+            };
+            let Tag::Compound(again) = &again[0] else {
+                panic!("compound")
+            };
+            let saved = Tag::String(stock.into());
+            assert_eq!(again.get(&"Material".into()), Some(&saved), "{bad:?}");
+        }
+        assert_eq!(read("mymod:removed")[0].material, "mymod:removed");
     }
 
     #[test]

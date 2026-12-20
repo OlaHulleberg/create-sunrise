@@ -115,6 +115,10 @@ pub(crate) fn register(
     material: Material,
 ) -> Result<(), RegisterError> {
     validate(id)?;
+    // A curve keeps no longer id: one would read back as Create's track.
+    if !create_engine::track::is_material_id(id) {
+        return Err(RegisterError::InvalidId { id: id.to_owned() });
+    }
     validate(&material.block)?;
     validate(&material.item)?;
     let models = [material.tie, material.left_rail, material.right_rail];
@@ -238,7 +242,8 @@ pub(crate) fn warned() -> Vec<String> {
     WARNED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The default state of curve model block `id`, if it is in the game and has a model.
+/// The default state of curve model block `id`, if it is in the game and is not air (`isAir`: air,
+/// cave air, void air). Whether its model draws anything the mod API does not say.
 fn model_state(host: &dyn Host, id: &str) -> Option<BlockState> {
     if AIR.contains(&id) {
         return None;
@@ -249,8 +254,8 @@ fn model_state(host: &dyn Host, id: &str) -> Option<BlockState> {
 /// Checks every registered material as a world opens (and as a client's level loads) and marks
 /// it active or inactive: its block and item must be in the game, its item must place its block,
 /// and its block's states must act as Create's track. An active material's curve model blocks
-/// are looked up too; one that is not there draws Create's own piece, logged once. Returns the
-/// active addon material ids.
+/// are looked up too; one that is not there or is air draws Create's own piece, logged once.
+/// Returns the active addon material ids.
 pub(crate) fn check(host: &dyn Host) -> Vec<String> {
     let mut list = MATERIALS.write().unwrap_or_else(|e| e.into_inner());
     let mut active = Vec::new();
@@ -293,7 +298,7 @@ pub(crate) fn check(host: &dyn Host) -> Vec<String> {
             m.drawn[i] = model_state(host, named);
             if m.drawn[i].is_none() {
                 log_once(format!(
-                    "track material `{}`'s {} block `{named}` is not in this game or has no model: Create's own {} is drawn",
+                    "track material `{}`'s {} block `{named}` is not in this game or is air: Create's own {} is drawn",
                     m.id, PIECES[i], PIECES[i]
                 ));
             }
@@ -376,8 +381,9 @@ pub(crate) fn item_id_for_material(material: &str) -> String {
 
 /// What a curve of `material` draws for its tie, left rail and right rail (`TrackModelHolder`):
 /// each curve model block of an active addon material the last check found, else the piece of
-/// `create` (Create's own partials) in its place, so a curve is never left undrawn for want of a
-/// block. Stock and unknown or inactive materials draw `create` whole.
+/// `create` (Create's own partials) in its place for one that is not in the game or is air. A block
+/// whose model is empty (a barrier) draws nothing: the mod API does not say when a model is empty.
+/// Stock and unknown or inactive materials draw `create` whole.
 pub(crate) fn curve_blocks(
     material: &str,
     create: [Option<BlockState>; 3],
@@ -603,6 +609,15 @@ mod tests {
             register_material(r, "copper", &kind, Material::new("mymod:a", "mymod:a")),
         );
         ok(
+            "too long id",
+            register_material(
+                r,
+                &too_long_id(),
+                &kind,
+                Material::new("mymod:a", "mymod:a"),
+            ),
+        );
+        ok(
             "reserved id create",
             register_material(
                 r,
@@ -823,6 +838,12 @@ mod tests {
         OTHERS.lock().unwrap().extend(others);
     }
 
+    /// A material id one byte longer than a curve keeps.
+    fn too_long_id() -> String {
+        let max = create_engine::track::MATERIAL_MAX;
+        format!("mymod:{}", "a".repeat(max + 1 - "mymod:".len()))
+    }
+
     fn material_server() -> (TestServer, CreateWorld) {
         let (mut s, world) = TestServer::with_create_and_addon(
             extra_states(),
@@ -948,6 +969,9 @@ mod tests {
                     })
                 );
                 assert!(!is_registered_id("mymod:half_block"));
+                // Its curves would read back as Create's track.
+                let id = too_long_id();
+                assert_eq!(answer("too long id"), Err(RegisterError::InvalidId { id }));
                 for (name, id) in [
                     ("bad id", "copper"),
                     ("reserved id create", "create:copper"),
@@ -1017,7 +1041,9 @@ mod tests {
                             .iter()
                             .filter(
                                 |l| l.contains(&format!("`{BIRCH}`'s {piece} block `{block}`"))
-                                    && l.contains(&format!("Create's own {piece} is drawn"))
+                                    && l.contains(&format!(
+                                        "is not in this game or is air: Create's own {piece} is drawn"
+                                    ))
                             )
                             .count(),
                         1,
@@ -1646,6 +1672,37 @@ mod tests {
                 ));
                 assert_eq!(curve_blocks(COPPER, create), own);
                 assert_eq!(item_id_for_material("mymod:missing_item"), "create:track");
+                assert!(
+                    warned().iter().any(|l| l.contains("mymod:missing_item")),
+                    "{:?}",
+                    warned()
+                );
+            },
+        );
+    }
+
+    /// A client that joins a server runs no `world_opened`: Create's own `client_level_load`
+    /// checks the materials there, so one that fails is no track on that client and its curves
+    /// draw the curve model blocks.
+    #[test]
+    fn a_client_s_level_load_checks_the_materials_and_their_curve_models() {
+        unopened_material_world(
+            "glue::trains::track_materials::tests::a_client_s_level_load_checks_the_materials_and_their_curve_models",
+            |s| {
+                let missing = s.state(&state_name(MISSING_TRACK, "xo", false));
+                let create = CREATE_PIECES.map(|p| Some(s.state(p)));
+                let own = [TIE, LEFT, RIGHT].map(|b| Some(s.state(b)));
+                assert!(is_track_state(&*s, missing));
+                assert_eq!(curve_blocks(COPPER, create), create);
+                assert!(warned().is_empty(), "{:?}", warned());
+                // The game's dispatch, to the `Create` hooks the test game installed.
+                crate::platform::dispatch_client_level_load(s, "minecraft:overworld");
+                assert!(!is_track_state(&*s, missing));
+                assert!(is_track_state(
+                    &*s,
+                    s.state(&state_name(COPPER_BLOCK, "xo", false))
+                ));
+                assert_eq!(curve_blocks(COPPER, create), own);
                 assert!(
                     warned().iter().any(|l| l.contains("mymod:missing_item")),
                     "{:?}",

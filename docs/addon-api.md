@@ -766,13 +766,16 @@ not ported. See [Railway bogeys](addon-bogeys.md).
 placing and refunding item (`Material::new(block, item)`) and, optionally, the blocks drawn for its curves' tie, left
 rail and right rail (`with_curve_models`). The block must declare Create's `shape`, `turn` and `waterlogged` track
 states with all their values, and its item must place the block; synchronous refusals are malformed ids (curve model
-blocks included), material, block or item ids in `create:` or `minecraft:`, duplicates and blocks or block entity
+blocks included) and material ids over 1024 bytes, material, block or item ids in `create:` or `minecraft:`, duplicates and blocks or block entity
 types with another Create role. Missing blocks or items, an item not placing the block and incompatible states are
 checked when a world opens: the material is then inactive with one diagnostic in Create's opt-in log, its block is not
 track and its item lays nothing. A curve takes the material of the stack that laid it at both ends, whichever end is
 picked up or wrenched, costs, drops and refunds that material's item and draws its curve model blocks where Create
-draws its own pieces; a model block that is missing or air draws Create's own piece, so a curve is never invisible.
-Mixed-material joins keep each endpoint's block. Untyped legacy curves read as stock `create:andesite`. A curve whose
+draws its own pieces; a model block that is missing or air draws Create's own piece. The three blocks need an
+ordinary, non-empty block model: a barrier or structure void draws nothing and a chest or water as a rail leaves that
+rail out, as the mod API does not say when a model is empty.
+Mixed-material joins keep each endpoint's block. Untyped legacy curves read as stock `create:andesite`, and so does
+a saved `Material` that is not a `namespace:path` id or is over 1024 bytes. A curve whose
 material is unknown or inactive keeps its id in saves and otherwise works as Create's own track, as Create falls back
 to andesite: trains cross it, Create's pieces draw it and it is charged, dropped and refunded in `create:track`.
 `material_at` reports the loaded block's material, not every curve crossing the cell. Gauges and bogey physical

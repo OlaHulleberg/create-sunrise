@@ -355,8 +355,9 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     );
 }
 
-/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it
-/// (`alias`) keeps that mod's own keys too. `fluid` says whether the game has a fluid id.
+/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it that the
+/// mod tags `create:safe_nbt` (`alias`) keeps that mod's own keys too. `fluid` says whether the
+/// game has a fluid id.
 pub(super) fn keep_printed(
     block: Block,
     alias: bool,

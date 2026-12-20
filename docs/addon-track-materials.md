@@ -46,7 +46,8 @@ parts are attached once.
 
 Refused synchronously:
 
-- `InvalidId`: the material id, block id or item id, or a curve model block id, is not a `namespace:path` id.
+- `InvalidId`: the material id, block id or item id, or a curve model block id, is not a `namespace:path` id, or
+  the material id is longer than 1024 bytes, the longest a curve keeps.
 - `ReservedNamespace`: the material id, block id or item id is in `create:` or `minecraft:`. Curve model blocks may
   be any block, the game's and Create's included.
 - `Duplicate`: the material id, block id or item id is registered already, or the block or its block entity type has
@@ -71,7 +72,10 @@ The checks run as the server's world opens (`world_opened`) and again as a clien
 
 The same checks look up an active material's curve model blocks. They are resolved when a world opens, not requested at
 registration, so naming a block from an addon that is not installed is safe. A named block that is not in the game, or
-is air, draws Create's own piece in its place, with one line in the diagnostic log; the material stays active.
+is air, draws Create's own piece in its place, with one line in the diagnostic log; the material stays active. Any
+other block is drawn by its default state's block model, so the three blocks need an ordinary, non-empty block model:
+the mod API does not say when a model is empty, so a barrier or structure void draws nothing and a block drawn by its
+own renderer or as a fluid (a chest, water) leaves that piece out.
 
 ## Placement and curves
 
@@ -90,6 +94,9 @@ mixed-material curve joins them.
   `create:metal_girder`. A printed addon track keeps its curves, turned and mirrored with the print, at either end.
 - **Legacy curves:** a saved curve with no `Material` (or a blank one) reads as stock `create:andesite`. New saves
   always write `Material` at both ends of a curve (`Connections`).
+- **Malformed material ids:** a saved `Material` that is not a `namespace:path` id (`ResourceLocation`'s characters,
+  with a namespace of its own) or is longer than 1024 bytes reads as stock `create:andesite` and is saved as that,
+  as Create reads it as andesite.
 - **Unknown or inactive material ids:** a curve whose material id is not registered (its mod was removed) or is
   registered but inactive in this game works as Create's own track, as Create's `TrackMaterial.deserialize` falls back
   to andesite: trains cross it, Create's tie and rails draw it, and it drops, refunds and is charged in `create:track`.
@@ -98,8 +105,8 @@ mixed-material curve joins them.
 - **Drawing:** a curve draws its material's curve model blocks, each block's default state drawn where Create draws its
   own piece (Create's partials face south) and stretched and turned along the curve as that piece is, in the same loop
   and with the same girder beams. A curve of stock, of a material that names no curve models, or of an unknown or
-  inactive material draws Create's own tie and rails; so does any one piece whose block is missing. A curve is never
-  left undrawn. The addon block's own model is drawn at its blocks.
+  inactive material draws Create's own tie and rails; so does any one piece whose block is missing or air. A piece
+  whose block's model is empty draws nothing (see Registration). The addon block's own model is drawn at its blocks.
 
 `material_at(host, level, pos)` reads the loaded block at `pos`: `Some("create:andesite")` for Create's own track,
 the registered active material id for an addon material block that is active, and `None` for any other block,

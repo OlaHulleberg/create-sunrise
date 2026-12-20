@@ -1359,7 +1359,11 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         data.remove(&k.into());
     }
     if let Some(block) = lv.create_block(pos) {
-        let alias = state.block() != states::key(block);
+        // Another mod's block acting as Create's keeps its own keys only when that mod tags it
+        // `create:safe_nbt`; one untagged prints only what Create's `writeSafe` does.
+        let alias = state.block() != states::key(block)
+            && crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt")
+                == Some(true);
         let fluid = |id: &str| host.fluid_key(id).is_some();
         saved_data::keep_printed(block, alias, &mut data, fluid);
         super::entity_data::merged(lv, pos, block, &data);
@@ -4935,6 +4939,61 @@ mod hardening_tests {
         assert_eq!(
             keys(true, Block::CopycatStep, &file),
             ["CopycatItem", "CopycatMaterial", "theirs"]
+        );
+    }
+
+    /// Another mod's block acting as one of Create's prints as Create's (`writeSafe`): what else
+    /// its file holds, its own key or a stack, is not printed unless the mod tags it
+    /// `create:safe_nbt`, which keeps its own keys too.
+    #[test]
+    fn a_printed_alias_keeps_its_own_keys_only_when_tagged() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const PLAIN: &str = "mymod:plain_deployer[axis_along_first=true,facing=north]";
+        const SAFE: &str = "mymod:safe_deployer[axis_along_first=true,facing=north]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_alias_keeps_its_own_keys_only_when_tagged",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(DEPLOYER, 0), (PLAIN, 0), (SAFE, 0)],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        for name in ["mymod:plain_deployer", "mymod:safe_deployer"] {
+                            states::add_alias(r, name, Block::Deployer).unwrap();
+                        }
+                    },
+                );
+                s.tag_block("create:safe_nbt", SAFE);
+                let mut file = filtered(DEPLOYER, item("minecraft:diamond", 1), &[]);
+                let stack = item("minecraft:diamond_block", 64);
+                file.insert("Items".into(), Tag::List(vec![stack]));
+                file.insert("MyModCharge".into(), Tag::Int(7));
+                with_test_world(world, || {
+                    let mut print = |x: i32, name: &str| {
+                        let pos = [x, 64, 0];
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                        s.entity_data.insert(pos, Compound::new());
+                        let state = s.state(name);
+                        merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                        let saved = s.entity_data[&pos].clone();
+                        let mut keys: Vec<_> = saved.keys().map(|k| k.to_string_lossy()).collect();
+                        keys.sort();
+                        (saved, keys)
+                    };
+                    let (create, kept) = print(1, DEPLOYER);
+                    assert!(create.contains_key(&"Filter".into()), "{create:?}");
+                    let (plain, plain_keys) = print(2, PLAIN);
+                    assert_eq!(plain_keys, kept, "untagged: {plain:?}");
+                    assert_eq!(plain.get(&"Filter".into()), create.get(&"Filter".into()));
+                    for key in ["Items", "MyModCharge"] {
+                        assert!(!plain.contains_key(&key.into()), "untagged keeps {key}");
+                    }
+                    let (safe, _) = print(3, SAFE);
+                    assert_eq!(safe.get(&"Filter".into()), create.get(&"Filter".into()));
+                    assert_eq!(safe.get(&"MyModCharge".into()), Some(&Tag::Int(7)));
+                });
+            },
         );
     }
 
