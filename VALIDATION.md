@@ -12,7 +12,7 @@ running server was not. Earlier in-game results below are historical, from the b
 ## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
 
 - **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's
-  inventory, which is gone at the respawn. A menu of ours is closed as the death ends now, and what the inventory got back goes on the ground, as from a chest.
+  inventory, which is gone at the respawn. A menu of ours is closed as the death ends now, and what the inventory got back goes on the ground at the end of that tick, as from a chest.
 - **A condition confirmed before its filter showed** took the filter of the one open before. The screen read the slots, which are the server's and follow a
   round trip later. It takes what the editor was opened with when the slots show that, and asks the server otherwise. Create's screen keeps its own copy.
 
@@ -32,6 +32,29 @@ delay is each way, from a TCP proxy.
 
 **Left:** with 300 ms and the box of books, clicks made about a second after the editor opened left the filter empty or as it was, on main (9 of 10) and
 the branch (10 of 10). After 5 s the branch is right, 10 of 10. The cause was not looked for.
+
+**The review of #1269** found two losses on the branch that 0.2.5 did not have. An explosion destroyed the item it made the player drop. And a schedule confirmed and
+closed before the server's answer left the client late, so opening it again or giving it to a conductor at once lost the session's edits. Fixed, and played
+again (5 emeralds on the cursor; schedule, filter and toolbox beside a chest; with and without `keep_inventory`; every item counted):
+
+| Scene | 0.2.5 | Reviewed `03b22188` | Now |
+| --- | --- | --- | --- |
+| TNT | lost; kept in the inventory with `keep_inventory` | destroyed | on the ground, as from the chest: single player, server with 0, 100 and 300 ms |
+| Creeper | on the ground | destroyed | on the ground, as from the chest |
+| A ghast's fireball (`mob_griefing` off, or its fire burns a chest's item too) | on the ground (single player) | not played | on the ground, as from the chest |
+| Respawn anchor in the Overworld, water on the floor against its fire (server) | on the ground | not played | on the ground, as from the chest |
+| Fall, `/kill` | fall: on the ground | on the ground | on the ground |
+| Lava | burnt; kept in the inventory with `keep_inventory` | not played | burnt, as from the chest |
+| A filter in hand, the same plain filter on the cursor, `keep_inventory`, a setting changed | not played | the held filter lost the setting | it keeps it, one plain filter on the ground |
+| Two filters set slowly, OK, Escape, schedule opened again 0.03, 0.24, 0.44 and 0.61 s after OK | kept | 100 ms: lost up to 0.24 s; 300 ms: lost in all four | kept, 3 of 3 each in single player and with 0, 100 and 300 ms |
+| The same, given to a conductor at once | kept (300 ms) | old filters (300 ms) | both new filters, the train at station B: single player, 0, 100 and 300 ms |
+| Conditions confirmed at once, after 0.2 s, replaced, closed at once, the next opened at once | not played again | right | right, 4 of 4 each in single player and with 0, 100 and 300 ms |
+
+The server ran one main-thread message a tick, and a player's other packets overtook the second: with the question and the schedule in one tick, using the
+schedule still came first in some runs, at 0.03 s. Messages are handed over from the network thread now, on the server as on the client.
+
+The last two scenes of the reviewed build are the review's; its filter row is played here. Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1452 mod tests, 2017 engine tests, 76
+`create-data` and 173 fuzzer tests pass. Thirteen parts of the fix taken out one at a time each fail a test; the server's hand-over is only shown in game.
 
 **Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
 
