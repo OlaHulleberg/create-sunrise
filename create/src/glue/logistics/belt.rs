@@ -2122,6 +2122,31 @@ mod tests {
 
     const DIAMOND: &str = "minecraft:diamond";
 
+    #[test]
+    fn belt_cuts_are_saved_with_their_column_and_read_back() {
+        let cuts = [([3, -60, 14], [3, -59, 15]), ([15, 8, 0], [16, 8, 0])];
+        let other = ([20, 8, 0], [19, 8, 0]);
+        let table = create_engine::world::StateTable::new(
+            1,
+            std::iter::empty::<(&str, std::iter::Empty<(&str, &str)>)>(),
+        );
+        let mut w = create_engine::world::CreateWorld::new(table);
+        w.load_belt_cuts(0, cuts.into_iter().chain([other]));
+        with_test_world(w, || {
+            let mut data = Compound::new();
+            cuts_to_nbt(0, [0, 0], &mut data);
+            assert_eq!(cuts_from_nbt(&data), cuts);
+            let mut none = Compound::new();
+            cuts_to_nbt(0, [5, 5], &mut none);
+            assert!(none.is_empty());
+            let Some(Tag::IntArray(v)) = data.get(&BELT_CUTS.into()).cloned() else {
+                panic!("{data:?}");
+            };
+            let ragged = Compound::from([(BELT_CUTS.into(), Tag::IntArray(v[..7].to_vec()))]);
+            assert!(cuts_from_nbt(&ragged).is_empty());
+        });
+    }
+
     /// Create's Java has the whole stack in one item entity; the game takes none over 64.
     #[test]
     fn more_than_a_stack_leaves_a_belt_as_full_stacks() {

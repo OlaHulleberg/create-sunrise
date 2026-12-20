@@ -4980,6 +4980,19 @@ impl CreateWorld {
             }
             d.belt_cuts.remove(&(cut, next));
             d.unsaved.push((cut[0] >> 4, cut[2] >> 4));
+            // A belt built across the cut since, kept by a column saved before the cut was settled.
+            let joins = |state: u32| {
+                let s = self.table.belt_segment(state);
+                s.is_some_and(|s| [true, false].iter().any(|f| s.next(cut, *f) == Some(next)))
+            };
+            if d.states
+                .get(&cut)
+                .copied()
+                .or_else(|| level(cut))
+                .is_some_and(joins)
+            {
+                continue;
+            }
             if segment.is_some_and(|s| [true, false].iter().any(|f| s.next(next, *f) == Some(cut)))
             {
                 d.belt_cuts_due.insert((cut, next));
@@ -10028,6 +10041,25 @@ mod tests {
         let d = &w.dims[0];
         assert_eq!(d.states.len(), 3);
         assert_eq!(d.belts[&[13, 8, 0]].chain.len(), 3);
+    }
+
+    #[test]
+    fn a_belt_built_over_an_old_cut_stands() {
+        for order in COLUMN_ORDERS {
+            let belt = SavedBelt::new("horizontal");
+            let mut w = SavedBelt::world("horizontal");
+            for cx in order {
+                // Kept with the column of the cell that broke.
+                if cx == 0 {
+                    w.load_belt_cuts(0, [([15, 8, 0], [16, 8, 0])].into_iter());
+                }
+                belt.load(&mut w, cx);
+                run_breaks(&mut w);
+                assert!(init_walk(&mut w).is_empty());
+            }
+            belt.assert_whole(&w);
+            assert!(w.dims[0].belt_cuts.is_empty());
+        }
     }
 
     #[test]

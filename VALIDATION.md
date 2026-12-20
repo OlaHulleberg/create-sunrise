@@ -12,7 +12,9 @@ running server was not. Earlier in-game results below are historical, from the b
 ## Issue #1271: a belt cut while its other part is unloaded (branch `fix/belt-cut-at-edge`)
 
 Checks, on `55488b4c`: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1443 mod tests, 2015 engine tests, 76 `create-data`
-tests and 173 fuzzer tests pass. The five new tests (four engine, one mod) each fail with their part of the fix taken out.
+tests and 173 fuzzer tests pass. The five new tests (four engine, one mod) each fail with their part of the fix taken out. After the review two more: a belt built across an old cut that a crash left saved stands (the engine kept breaking it), and the cuts
+are saved with their column and read back. Each fails with its part taken out. The review found nine other parts that no test notices, such as the wait for a block entity not
+read yet and the glue's changes in `arrive` and `untold`; those are seen only in game.
 
 Played on Dev `814d486` in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 over 13 columns with
 31 items on each, cut at the start, middle or end by `/setblock`, `/setblock ... destroy`, hand, wrench and TNT, the far part away. Then the whole length
