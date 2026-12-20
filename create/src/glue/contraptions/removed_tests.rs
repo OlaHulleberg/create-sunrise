@@ -17,6 +17,7 @@ use crate::platform::{
     dispatch_server_stopping, dispatch_world_save_start,
 };
 use create_engine::bearing::Turn;
+use create_engine::gantry::key;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::lifts::RunningClock;
 use create_engine::world::{BearingKind, Moving, Windmill};
@@ -282,17 +283,24 @@ const ITEMS: [&str; 3] = [
 
 /// A gantry with a stone, `offset` blocks east of `start`.
 fn gantry(s: &TestServer, start: [i32; 3], offset: f32) {
+    let nth = with_world(|w| w.dims[0].next_gantry(start)).unwrap();
     let gantry = create_engine::gantry::Moving {
         start,
+        nth,
         carriage_facing: Dir::Up,
         shaft_facing: Dir::East,
         offset,
-        per_tick: 0.0,
+        per_tick: None,
         blocks: vec![([0, 1, 0], num(s.state(STONE)))],
         carried: Default::default(),
         limit: None,
     };
     with_world(|w| w.dims[0].gantries.push(gantry));
+}
+
+/// What the only gantry from `start` goes by.
+fn only(start: [i32; 3]) -> [i32; 3] {
+    key(start, 1)
 }
 
 /// The structure keyed at `key` carries the first `n` of [`ITEMS`].
@@ -329,9 +337,9 @@ fn a_gantry_lands_with_what_it_carries_and_not_what_its_start_s_column_saved() {
         |s| {
             for (saved, live) in [(1, 3), (3, 0)] {
                 gantry(s, START, 2.0);
-                hold(s, START, saved);
+                hold(s, only(START), saved);
                 column_goes(s);
-                hold(s, START, live);
+                hold(s, only(START), live);
                 s.dropped_items.clear();
                 tick_gantries(&mut s.level());
                 dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
@@ -359,17 +367,17 @@ fn a_gantry_s_landing_brings_back_nothing_of_one_that_still_moves() {
                 let last = if first == START { other } else { START };
                 for start in [first, last] {
                     gantry(s, start, if start == START { 2.0 } else { 80.0 });
-                    hold(s, start, 1);
+                    hold(s, only(start), 1);
                 }
                 column_goes(s);
                 s.unloaded.insert([5, 0]);
-                hold(s, other, 3);
+                hold(s, only(other), 3);
                 tick_gantries(&mut s.level());
                 assert_eq!(block(s, [17, 65, 4]), STONE);
                 let left = with_world(|w| std::mem::take(&mut w.dims[0].gantries)).unwrap();
                 let left: Vec<_> = left.iter().map(|g| (g.start, g.offset)).collect();
                 assert_eq!(left, [(other, 80.0)]);
-                assert_eq!(held(other), 3);
+                assert_eq!(held(only(other)), 3);
                 set(s, [17, 65, 4], AIR);
             }
         },
@@ -383,22 +391,22 @@ fn a_gantry_s_start_s_column_restores_it_only_where_it_is_not_there() {
         "a_gantry_s_start_s_column_restores_it_only_where_it_is_not_there",
         |s| {
             gantry(s, START, 2.0);
-            hold(s, START, 1);
+            hold(s, only(START), 1);
             column_goes(s);
-            hold(s, START, 3);
+            hold(s, only(START), 3);
             with_world(|w| w.dims[0].gantries[0].offset = 40.0);
             let gantries = || {
                 let all = with_world(|w| w.dims[0].gantries.clone()).unwrap();
                 all.iter().map(|g| (g.start, g.offset)).collect::<Vec<_>>()
             };
             dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
-            assert_eq!((gantries(), held(START)), (vec![(START, 40.0)], 3));
+            assert_eq!((gantries(), held(only(START))), (vec![(START, 40.0)], 3));
 
             with_world(|w| w.dims[0].gantries.clear());
             actors::retain_storage(0, |_| false);
             crate::glue::forget_column(0, [0, 0]);
             dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
-            assert_eq!((gantries(), held(START)), (vec![(START, 2.0)], 1));
+            assert_eq!((gantries(), held(only(START))), (vec![(START, 2.0)], 1));
         },
     );
 }
@@ -412,9 +420,9 @@ fn a_save_and_a_stop_write_a_gantry_whose_start_s_column_is_gone_as_it_is_now() 
         |s| {
             for stops in [false, true] {
                 gantry(s, START, 2.0);
-                hold(s, START, 1);
+                hold(s, only(START), 1);
                 column_goes(s);
-                hold(s, START, 3);
+                hold(s, only(START), 3);
                 with_world(|w| w.dims[0].gantries[0].offset = 40.0);
                 s.whole_transactions = true;
                 if stops {
@@ -424,7 +432,7 @@ fn a_save_and_a_stop_write_a_gantry_whose_start_s_column_is_gone_as_it_is_now() 
                 dispatch_world_save_start(s, true);
 
                 let back = comes_back(s);
-                assert_eq!((back, held(START)), (Some(40.0), 3), "stops: {stops}");
+                assert_eq!((back, held(only(START))), (Some(40.0), 3), "stops: {stops}");
                 with_world(|w| w.dims[0].gantries.clear());
                 s.whole_transactions = false;
             }
@@ -448,6 +456,82 @@ fn a_start_s_column_that_did_not_load_is_read_when_it_does() {
             s.unloaded.clear();
             dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
             assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(1));
+        },
+    );
+}
+
+/// The gantries there are: which from [`START`] each is, how far it went and how much it holds.
+fn all_gantries() -> Vec<(i32, f32, usize)> {
+    let all = with_world(|w| w.dims[0].gantries.clone()).unwrap();
+    assert!(all.iter().all(|g| g.start == START));
+    all.iter()
+        .map(|g| (g.nth, g.offset, held(g.key())))
+        .collect()
+}
+
+/// Three that started from one block each keep their own: through a save, as the column comes
+/// back while they run, and as the first of them lands.
+#[test]
+fn gantries_from_one_block_keep_what_each_carries() {
+    run("gantries_from_one_block_keep_what_each_carries", |s| {
+        for (offset, n) in [(2.0, 1), (80.0, 2), (90.0, 3)] {
+            gantry(s, START, offset);
+            let nth = with_world(|w| w.dims[0].gantries.last().unwrap().nth).unwrap();
+            hold(s, key(START, nth), n);
+        }
+        let three = vec![(1, 2.0, 1), (2, 80.0, 2), (3, 90.0, 3)];
+        assert_eq!(all_gantries(), three);
+        column_goes(s);
+        dispatch_chunk_load(s, "minecraft:overworld", [0, 0], false);
+        assert_eq!(all_gantries(), three, "none of them twice");
+        comes_back(s);
+        assert_eq!(all_gantries(), three);
+
+        s.unloaded.extend([[5, 0], [6, 0]]);
+        s.dropped_items.clear();
+        tick_gantries(&mut s.level());
+        assert_eq!(block(s, [17, 65, 4]), STONE);
+        assert_eq!(s.dropped_items.len(), 1, "its stone holds nothing");
+        assert_eq!(all_gantries(), three[1..]);
+        gantry(s, START, 85.0);
+        assert_eq!(
+            all_gantries()[2],
+            (1, 85.0, 0),
+            "nothing of the one before it"
+        );
+    });
+}
+
+/// A save up to 0.2.4 told gantries by their start alone: every one it has comes back, and what
+/// it has of the last one's items under each is the last one's.
+#[test]
+fn an_older_save_s_gantries_all_come_back_and_double_nothing() {
+    use crate::platform::Tag;
+    run(
+        "an_older_save_s_gantries_all_come_back_and_double_nothing",
+        |s| {
+            for offset in [2.0, 80.0] {
+                gantry(s, START, offset);
+            }
+            for nth in [1, 2] {
+                hold(s, key(START, nth), 3);
+            }
+            let mut saved = Compound::new();
+            super::bearings::gantries_save(&s.level(), [0, 0], &mut saved);
+            let Some(Tag::List(list)) = saved.get_mut(&"gantries".into()) else {
+                panic!("no gantries");
+            };
+            for g in list {
+                let Tag::Compound(g) = g else { panic!() };
+                assert!(g.remove(&"nth".into()).is_some());
+            }
+            with_world(|w| w.dims[0].gantries.clear());
+            actors::retain_storage(0, |_| false);
+            super::bearings::chunk_load(&mut s.level(), &saved);
+            let both = vec![(1, 2.0, 0), (2, 80.0, 3)];
+            assert_eq!(all_gantries(), both);
+            super::bearings::chunk_load(&mut s.level(), &saved);
+            assert_eq!(all_gantries(), both, "none of them twice");
         },
     );
 }

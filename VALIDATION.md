@@ -46,6 +46,54 @@ As before:
 
 Not played: another mod's belt acting as Create's (tested without the game), and what the tank and spout hold, as fluids don't drop.
 
+## What a moving structure collects, and gantries started from one block (branch `fix/moving-storage-saves`, #1232, #1225), in game on Dev `814d486`
+
+A harvester, drill, deployer or roller changed what its structure carries without the column being saved for it, so a bearing
+or windmill that only turns was saved with what it carried when something else last saved it. Every such change now goes
+through one function that has the structure saved, and only when something moved. Gantries were known by the block they
+started on, so a second one from there took the first one's contents, collider and drawing. Each now has a number of its own.
+
+Single player and a dedicated server with a joined client, before (`29084ec8`) and after; every block, crop and item counted.
+Each structure carried a chest of 7 diamonds and harvesters. "Closed" is Save and Quit or `stop` after more was cut, on the
+server with a `save-all flush` on the way. Blocks were placed by commands, and the player was in creative
+except where the table says survival.
+
+| Case | Before | After |
+|---|---|---|
+| Bearing, closed twice | 2 of 34 wheat kept (single player), then none; none of 34 (server) | All |
+| Windmill, closed twice | 3 of 22 kept, then 14 lost (single player); 11 lost (server) | All |
+| Piston, closed | Right (single player); 1 wheat lost (server, twice) | All |
+| Gantry, rope pulley, elevator, closed | Right | The same |
+| The server killed right after the flush | Not tried | What was cut before the flush is all there |
+| Deployer on a bearing placing 128 cobblestone from the chest, closed | 9 (single player) and 10 (server) doubled | 128 |
+| Train with a harvester, closed | Right | The same |
+| Minecart with two harvesters, closed (server only) | Right | The same |
+| A survival player takes the 7 diamonds out of the chest on a turning bearing that cuts crops, closed at once | Diamonds right, 2 of 17 wheat lost (server) | Right |
+
+| Gantries (a chest each, the contents told apart) | Before | After |
+|---|---|---|
+| Three from one block, landed | Only the last one's contents, 7 diamonds and 5 emeralds gone | Each has its own |
+| Three, the line broken ahead of the first as they run | The same loss | Each has its own |
+| Two from both sides of one shaft | Right | The same |
+| Two under way, closed (three on the server too) | Only one comes back | All, each with its own |
+| A world of `0.2.3` and one of `29084ec8`, closed with two gantries from one block and a harvesting bearing under way | - | Both gantries and the bearing are back and run on, nothing doubled; what the old save had lost stays lost |
+| A survival player rides the second of three and empties its chest as it runs | Carried, the right chest; the other two's contents wrong | Carried to the end, the right chest, the others keep theirs |
+| A gantry of a `0.2.3` world, closed with a player on it (server only) | The player falls through it on joining | The same; it is solid, carries them when they stand on it again and opens its chest |
+| A second player joins as three run, then the first lands and the others after it (server only) | Not tried | Three drawn apart for both players, each lands with its own |
+
+Columns written, counted by a temporary log in `persist::flush` (server): a bearing that cut 17 crops in 10 seconds wrote
+its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill's
+writes came one to two seconds apart as it cut and stopped with the crops.
+
+The independent review played it again in survival, full health, in both modes, with the same result in each: a bearing (51 of 51 wheat) and a windmill (17 of 17)
+closed twice, three gantries started by hand and closed twice with a number used again and the starting shaft removed, a roller using up its chest (64 of 64), a
+deployer (128 of 128), a portable storage interface (128 of 128) and a fluid tank at one (6000 of 6000 mB) closed during transfers, and a 0.2.4 world with two
+gantries and a harvesting bearing: all came back, less the 7 diamonds and 17 wheat that its save files already lacked.
+
+Not played: a clock (it has no actors), and a filter changed by a click on a bearing that runs. By reading, someone seated on the second of two gantries from
+one block may come back on the first when a world from 0.2.4 or older is opened.
+A gantry world of this version opened with an older one wasn't tried either.
+
 ## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-rope`, #1161), in game on Dev `814d486`
 
 `Contraption.movePulley` wasn't ported. A structure that took a lowered pulley left its rope, magnet and the block under them standing; used again

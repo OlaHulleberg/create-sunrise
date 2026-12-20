@@ -711,6 +711,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             let view = View::default();
             let frame = actor_draw::Frame {
                 anchor: p.anchor,
+                key: p.anchor,
                 view: &view,
                 motion,
                 now: game_time as f64,

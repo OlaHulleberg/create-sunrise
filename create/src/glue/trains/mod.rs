@@ -104,6 +104,8 @@ pub(in crate::glue) mod tracks;
 
 pub(crate) use cargo::{carriage_of, key as cargo_key};
 pub(crate) use railway_data::mark_unsaved as mark_railway_unsaved;
+#[cfg(test)]
+pub(crate) use railway_data::take_unsaved as take_railway_unsaved;
 
 pub use carts::{CONTRAPTION, Carts, assembler_mode, assembler_turn, set_assembler_mode};
 pub(crate) use carts::{

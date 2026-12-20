@@ -26,6 +26,7 @@ use crate::platform::{
     RemovalReason, ServerHost, SpawnBody, Tag,
 };
 use create_engine::collider::{self, Aabb, Frame, Pose};
+use create_engine::gantry;
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,7 +59,7 @@ pub enum Owner {
     /// A structure its anchor block holds (a bearing, piston or pulley); a clock's hands by
     /// number.
     Anchor([i32; 3], u8),
-    /// A gantry carriage's, by the shaft block it started on.
+    /// A gantry carriage's, by its key (`gantry::Moving::key`).
     Gantry([i32; 3]),
     /// A train's carriage.
     Carriage(u32, usize),
@@ -71,7 +72,7 @@ pub enum Owner {
 pub enum Source {
     /// Its carrier, where the client has that entity (a cart's).
     Carrier,
-    /// The block entity there, a clock's hands by number (`draw::standing`).
+    /// The block entity there, or a gantry's key, a clock's hands by number (`draw::standing`).
     Anchor([i32; 3], u8),
     /// The train's last motion (`trains::carriage_standing`).
     Carriage(u32, usize),
@@ -167,7 +168,11 @@ fn carrying_codec() -> AttachmentCodec<Option<Owner>> {
             let n = int("N")?;
             Ok(match int("Kind")? {
                 0 => Some(Owner::Anchor(at, n.clamp(0, 255) as u8)),
-                1 => Some(Owner::Gantry(at)),
+                // Up to 0.2.4 they went by the block they started from alone.
+                1 => Some(Owner::Gantry(match gantry::started(at) {
+                    (start, 0) => gantry::key(start, 1),
+                    _ => at,
+                })),
                 _ => None,
             })
         },
@@ -382,27 +387,17 @@ fn sources(dim: usize) -> Vec<(u32, Source)> {
     PLACED.with_borrow(|m| {
         m.iter()
             .filter(|(k, _)| k.0 == dim)
-            .filter_map(|(k, p)| {
+            .map(|(k, p)| {
                 let source = match k.1 {
                     Owner::Anchor(at, hand) => Source::Anchor(at, hand),
-                    Owner::Gantry(start) => Source::Anchor(gantry_shaft(dim, start)?, 0),
+                    Owner::Gantry(key) => Source::Anchor(key, 0),
                     Owner::Carriage(train, car) => Source::Carriage(train, car),
                     Owner::Cart(_) => Source::Carrier,
                 };
-                Some((p.entity.id(), source))
+                (p.entity.id(), source)
             })
             .collect()
     })
-}
-
-/// The shaft the gantry that started at `start` is drawn by.
-fn gantry_shaft(dim: usize, start: [i32; 3]) -> Option<[i32; 3]> {
-    with_world(|w| {
-        let g = w.dims[dim].gantries.iter().find(|g| g.start == start)?;
-        let under = g.carriage_facing.opposite().offset();
-        Some([0, 1, 2].map(|i| start[i] + under[i]))
-    })
-    .flatten()
 }
 
 struct Carrying;
@@ -550,7 +545,7 @@ fn place_anchored(lv: &mut ServerLevel<'_>) {
         for g in &d.gantries {
             let corner = along(g.start, g.shaft_facing.offset(), f64::from(g.offset));
             put(
-                Owner::Gantry(g.start),
+                Owner::Gantry(g.key()),
                 GANTRY,
                 Pose::translated(corner),
                 &g.blocks,
@@ -610,10 +605,10 @@ fn anchored_blocks(dim: usize, owner: Owner) -> Vec<([i32; 3], u32)> {
                 .clocks
                 .get(&p)
                 .and_then(|c| c.minute.as_ref().map(|m| m.1.clone())),
-            Owner::Gantry(start) => d
+            Owner::Gantry(key) => d
                 .gantries
                 .iter()
-                .find(|g| g.start == start)
+                .find(|g| g.key() == key)
                 .map(|g| g.blocks.clone()),
             _ => None,
         }

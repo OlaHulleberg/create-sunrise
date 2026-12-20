@@ -900,7 +900,7 @@ pub(super) fn tick_bearing_actors(lv: &mut ServerLevel<'_>) {
         let was = carried.stalled;
         let stalled = actors::tick_turning_actors(lv, pos, &mut carried, pos, facing.axis(), deg);
         carried.stalled = stalled;
-        super::actor_draw::show_actors(lv, pos, pos, &carried);
+        super::actor_draw::show_actors(lv, pos, &carried);
         if stalled != was {
             // Held while an actor stalls it, and turning on at its speed after (`isStalled`).
             with_world(|w| {
@@ -1276,19 +1276,23 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
             keep.push(g);
             continue;
         }
+        if g.per_tick.is_none() {
+            g.per_tick = Some(0.0);
+            show_gantry(lv, &g);
+        }
+        let key = g.key();
         // Its actors first; while one stalls, the gantry holds (`isStalled`).
         if !g.carried.actors.is_empty() {
             let o = g.shaft_facing.offset();
             let at =
                 [0, 1, 2].map(|a| f64::from(g.start[a]) + f64::from(o[a]) * f64::from(g.offset));
-            let stalled = actors::tick_actors(lv, g.start, &mut g.carried, at);
+            let stalled = actors::tick_actors(lv, key, &mut g.carried, at);
             g.carried.stalled = stalled;
-            let shaft = add(g.start, g.carriage_facing.opposite().offset());
-            super::actor_draw::show_actors(lv, shaft, g.start, &g.carried);
+            super::actor_draw::show_actors(lv, gantry_anchor(&g), &g.carried);
             if stalled {
-                if g.per_tick != 0.0 {
-                    g.per_tick = 0.0;
-                    show_gantry(lv, &g, false);
+                if g.per_tick != Some(0.0) {
+                    g.per_tick = Some(0.0);
+                    show_gantry(lv, &g);
                 }
                 keep.push(g);
                 continue;
@@ -1313,9 +1317,9 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
         };
         match step {
             Step::Move(v) => {
-                if v != g.per_tick {
-                    g.per_tick = v;
-                    show_gantry(lv, &g, false);
+                if g.per_tick != Some(v) {
+                    g.per_tick = Some(v);
+                    show_gantry(lv, &g);
                 }
                 g.moved(v);
                 // Saved with the column it started from as it starts, now and then while it
@@ -1340,12 +1344,12 @@ pub(super) fn tick_gantries(lv: &mut ServerLevel<'_>) {
                     .collect();
                 let place = |o| add(at, o);
                 let planned: HashSet<[i32; 3]> = blocks.iter().map(|(p, _)| *p).collect();
-                actors::expect_back(lv, g.start, place, |p| planned.contains(&p));
+                actors::expect_back(lv, key, place, |p| planned.contains(&p));
                 let written = put_back_over(lv, &blocks, &HashSet::new());
                 let placed = Pose::translated(at.map(f64::from));
-                colliders::lift_riders(lv, Owner::Gantry(g.start), placed);
-                actors::release(lv, g.start, at, &mut g.carried, |p| written.contains(&p));
-                show_gantry(lv, &g, true);
+                colliders::lift_riders(lv, Owner::Gantry(key), placed);
+                actors::release(lv, key, at, &mut g.carried, |p| written.contains(&p));
+                draw::hide(lv, gantry_anchor(&g));
                 super::super::persist::mark_pos_unsaved(dim, g.start);
             }
         }
@@ -1421,6 +1425,8 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     let Some(air) = super::preflight_cells(lv, blocks.iter().map(|(o, _)| add(c, *o))) else {
         return;
     };
+    let nth = with_world(|w| w.dims[dim].next_gantry(c)).unwrap_or(1);
+    let key = gantry::key(c, nth);
     // The carriage is one of its own blocks: `carry` takes its owner with it.
     let placer = crate::glue::advancements::owner(dim, c);
     let (
@@ -1430,11 +1436,19 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
             failed_storage,
             original_glue,
         },
-    ) = actors::carry(lv, c, c, &blocks, |p| p == shaft);
+    ) = actors::carry(lv, key, c, &blocks, |p| p == shaft);
     let refused = take_blocks(lv, c, &blocks, air, &failed_storage);
-    super::drop_refused_for(lv, c, c, &refused, &taken_parts, &mut blocks, &mut carried);
+    super::drop_refused_for(
+        lv,
+        key,
+        c,
+        &refused,
+        &taken_parts,
+        &mut blocks,
+        &mut carried,
+    );
     if blocks.is_empty() {
-        actors::release_storage(lv, c, |o| add(c, o), |_| false);
+        actors::release_storage(lv, key, |o| add(c, o), |_| false);
         actors::return_original_glue(lv, &mut carried, original_glue);
         return;
     }
@@ -1443,15 +1457,16 @@ pub(super) fn gantry_turn(lv: &mut ServerLevel<'_>, c: [i32; 3]) {
     let limit = sequence_limit(dim, shaft, true);
     let g = Moving {
         start: c,
+        nth,
         carriage_facing: cf,
         shaft_facing: sf,
         offset: 0.0,
-        per_tick: 0.0,
+        per_tick: Some(0.0),
         blocks,
         carried,
         limit,
     };
-    show_gantry(lv, &g, false);
+    show_gantry(lv, &g);
     super::super::persist::mark_pos_unsaved(dim, c);
     with_world(|w| w.dims[dim].gantries.push(g));
 }
@@ -1473,29 +1488,44 @@ pub(super) fn gantry_collides(
     entered_cells(g.start, g.shaft_facing, g.offset, dir, &leading)
         .into_iter()
         .any(|(cell, local)| {
-            !lv.moved_through(cell) && !actors::breaker_clears(lv, g.start, &g.carried, local, cell)
+            !lv.moved_through(cell) && !actors::breaker_clears(lv, g.key(), &g.carried, local, cell)
         })
 }
 
-/// A moving gantry to its clients, through the shaft its carriage started on: gliding along the
-/// shaft line from its offset at its speed; `gone` clears it.
-fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving, gone: bool) {
-    let shaft = add(g.start, g.carriage_facing.opposite().offset());
-    if gone {
-        draw::hide(lv, shaft);
-        return;
+/// What tells clients of a moving gantry: the shaft its carriage started on.
+fn gantry_anchor(g: &create_engine::gantry::Moving) -> draw::Anchor {
+    draw::Anchor {
+        at: g.start_shaft(),
+        key: g.key(),
     }
+}
+
+/// The moving gantries that started on the shaft at `pos`, whose column came back, to their
+/// clients as they are now.
+pub(super) fn show_gantries_on(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+    let on = with_world(|w| {
+        let all = w.dims[lv.dim].gantries.iter();
+        all.filter(|g| g.start_shaft() == pos)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+    for g in on.unwrap_or_default() {
+        show_gantry(lv, &g);
+    }
+}
+
+/// A moving gantry to its clients, gliding along the shaft line from its offset at its speed.
+fn show_gantry(lv: &mut ServerLevel<'_>, g: &create_engine::gantry::Moving) {
     let origin = g.carriage_facing.offset();
     draw::show_glide(
         lv,
-        shaft,
+        gantry_anchor(g),
         draw::Glide {
-            key: g.start,
             origin,
             blocks: &g.blocks,
             dir: g.shaft_facing.offset(),
             offset: g.offset,
-            per_tick: g.per_tick,
+            per_tick: g.per_tick.unwrap_or(0.0),
             clamp: None,
             rope: false,
         },
@@ -1775,7 +1805,7 @@ fn tick_piston_actors(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir) {
     let stalled = actors::tick_actors(lv, pos, &mut carried, at);
     let changed = stalled != carried.stalled;
     carried.stalled = stalled;
-    super::actor_draw::show_actors(lv, pos, pos, &carried);
+    super::actor_draw::show_actors(lv, pos, &carried);
     with_world(|w| {
         let d = &mut w.dims[dim];
         if let Some(m) = d.pistons.get_mut(&pos) {
@@ -2061,7 +2091,6 @@ fn show_moving_piston(
         lv,
         pos,
         draw::Glide {
-            key: pos,
             origin,
             blocks: &m.blocks,
             dir: facing.offset(),
@@ -2101,7 +2130,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
         d.chassis_range.extend(ranges);
         d.scroll_options.extend(modes);
         for g in gantries {
-            if !d.gantries.iter().any(|m| m.start == g.start) {
+            if !d.gantry_moves(g.key()) {
                 d.gantries.push(g);
             }
         }
@@ -2398,14 +2427,17 @@ fn pistons_from_nbt(
 /// Moving gantries (`gantries`, in the column their carriage started from), as
 /// `GantryContraptionEntity` saves itself: where it started, its carriage's and shaft line's
 /// facings, how far it went, what is left of its sequenced limit, and the blocks. What they
-/// carry is saved and found again as a piston's is.
+/// carry is saved and found again as a piston's is. `nth` tells those from one block apart; one
+/// saved without it (up to 0.2.4) is as many as were saved from there before it, and of those
+/// only the last has what is under `storage`: they kept it in one place.
 fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) -> Tag {
     Tag::List(
         all.iter()
             .map(|g| {
                 let mut c = Compound::new();
                 c.insert("pos".into(), Tag::IntArray(g.start.to_vec()));
-                if let Some(t) = actors::storage_to_nbt(lv, g.start) {
+                c.insert("nth".into(), Tag::Int(g.nth));
+                if let Some(t) = actors::storage_to_nbt(lv, g.key()) {
                     c.insert("storage".into(), t);
                 }
                 structure_to_nbt(lv, &mut c, &g.blocks);
@@ -2429,8 +2461,16 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
     let Some(Tag::List(list)) = data.get(&"gantries".into()) else {
         return Vec::new();
     };
+    let unnumbered: Vec<Option<&Tag>> = list
+        .iter()
+        .map(|c| match c {
+            Tag::Compound(c) if !c.contains_key(&"nth".into()) => c.get(&"pos".into()),
+            _ => None,
+        })
+        .collect();
     list.iter()
-        .filter_map(|c| {
+        .enumerate()
+        .filter_map(|(i, c)| {
             let Tag::Compound(c) = c else { return None };
             let Some(Tag::IntArray(p)) = c.get(&"pos".into()) else {
                 return None;
@@ -2447,18 +2487,29 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
             let shaft_facing = Dir::from_index(shaft)?;
             let blocks = structure_from_nbt(lv, c)?;
             let start = [x, y, z];
+            let same = |o: &&Option<&Tag>| **o == unnumbered[i];
+            let (nth, storage) = match c.get(&"nth".into()) {
+                Some(Tag::Int(nth @ 1..)) => (*nth, true),
+                Some(_) => return None,
+                None => (
+                    unnumbered[..=i].iter().filter(same).count() as i32,
+                    unnumbered[i + 1..].iter().find(same).is_none(),
+                ),
+            };
+            let key = create_engine::gantry::key(start, nth);
             // A column loaded again while its gantry still runs brings nothing of it.
-            if with_world(|w| w.dims[lv.dim].gantry_moves(start)) == Some(true) {
+            if with_world(|w| w.dims[lv.dim].gantry_moves(key)) == Some(true) {
                 return None;
             }
-            actors::storage_from_nbt(lv, start, c.get(&"storage".into()));
+            let storage = c.get(&"storage".into()).filter(|_| storage);
+            actors::storage_from_nbt(lv, key, storage);
             Some(create_engine::gantry::Moving {
                 start,
+                nth,
                 carriage_facing,
                 shaft_facing,
                 offset: crate::glue::f32_from_int_bits(offset),
-                // Shown again at the speed of its first tick.
-                per_tick: 0.0,
+                per_tick: None,
                 carried: actors::with_extras(
                     actors::bearing_actors(&*lv.host, &blocks),
                     &actors::extras_from_nbt(&*lv.host, c),

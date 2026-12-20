@@ -523,10 +523,11 @@ mod tests {
                         ));
                         let gantry = create_engine::gantry::Moving {
                             start: [0, 64, 0],
+                            nth: 1,
                             carriage_facing: Dir::Up,
                             shaft_facing: Dir::East,
                             offset: 0.0,
-                            per_tick: 0.0,
+                            per_tick: None,
                             blocks,
                             carried: Default::default(),
                             limit: None,
