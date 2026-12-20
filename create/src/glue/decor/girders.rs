@@ -12,7 +12,6 @@
 use super::super::server::ServerLevel;
 use super::super::states;
 use super::{add, block_of, face_of, flag, prop, with, with_props};
-use crate::glue::names::Named as _;
 use crate::platform::{BlockKey, Registrar};
 use crate::platform::{
     BlockPart, BlockShapeKind, BlockState, LevelHost, LevelTicksHost, SupportType, UpdateShapeEvent,
@@ -215,12 +214,12 @@ fn side_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3], d: Dir) -> Option<S
     Some(side_of(d, state, &text, empty, bracket, full_face))
 }
 
-/// A girdable track (`create:track`) above beside `pos` across `d`'s axis, running along it
-/// (`TrackShape.XO` / `ZO`), as `read` names each block there.
+/// A girdable track (Create's own or an active addon material's) above beside `pos` across `d`'s
+/// axis, running along it (`TrackShape.XO` / `ZO`), as `read` answers each cell there.
 fn track_across(
     pos: [i32; 3],
     d: Dir,
-    read: impl Fn([i32; 3]) -> Option<(String, Option<String>)>,
+    read: impl Fn([i32; 3]) -> Option<(bool, Option<String>)>,
 ) -> bool {
     let axis = d.axis();
     if axis == Axis::Y {
@@ -233,8 +232,7 @@ fn track_across(
             [pos[0], pos[1] + 1, pos[2]],
             Dir::from_axis(across, positive),
         );
-        read(p)
-            .is_some_and(|(name, shape)| name == "create:track" && shape.as_deref() == Some(want))
+        read(p).is_some_and(|(track, shape)| track && shape.as_deref() == Some(want))
     })
 }
 
@@ -243,7 +241,10 @@ pub(super) fn track_beside(lv: &ServerLevel<'_>, pos: [i32; 3], d: Dir) -> bool 
     track_across(pos, d, |p| {
         let state = lv.block_state(p)?;
         let host = &*lv.host;
-        Some((state.block().name(host), prop(host, state, "shape")))
+        Some((
+            crate::glue::trains::tracks::is_track_state(host, state),
+            prop(host, state, "shape"),
+        ))
     })
 }
 
@@ -258,7 +259,10 @@ fn track_beside_at(level: &dyn LevelHost, pos: [i32; 3], d: Dir) -> bool {
                 .find(|(k, _)| *k == "shape")
                 .map(|(_, v)| (*v).to_owned())
         });
-        Some((level.state_block(state)?.to_owned(), shape))
+        Some((
+            states::level_block(level, state) == Some(create_engine::Block::Track),
+            shape,
+        ))
     })
 }
 

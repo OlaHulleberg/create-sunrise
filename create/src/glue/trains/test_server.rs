@@ -331,6 +331,9 @@ pub(in crate::glue) struct TestServer {
     pub(super) replaces: Vec<([i32; 3], [i32; 3], BlockState)>,
     /// The item each block is, for the blocks a test needs one of (`Block.asItem`).
     pub(in crate::glue) block_items: Vec<(BlockKey, ItemKey)>,
+    /// Items a test makes absent from the game (`ItemsHost::item_key`), even though their keys
+    /// were requested at registration.
+    pub(in crate::glue) missing_items: HashSet<String>,
     /// What a state becomes beside its neighbours; one not listed fits as it is.
     pub(in crate::glue) fitted: Vec<(BlockState, BlockState)>,
     pub(in crate::glue) writes: Vec<([i32; 3], BlockState, BlockUpdateFlags)>,
@@ -538,6 +541,7 @@ impl TestServer {
             unavailable: HashSet::new(),
             replaces: Vec::new(),
             block_items: Vec::new(),
+            missing_items: HashSet::new(),
             fitted: Vec::new(),
             writes: Vec::new(),
             destroyed: Vec::new(),
@@ -1418,6 +1422,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         level_datapacks,
         level_dimension,
         level_entities,
+        level_rules,
         level_signals,
         level_ticking,
         level_time,
@@ -1464,6 +1469,18 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         player_progress
     )
 );
+
+impl LevelRulesBackend for TestServer {
+    /// The fake level drops blocks unless a test asks otherwise.
+    fn level_game_rule(
+        &self,
+        _level: LevelRef,
+        rule: &str,
+    ) -> Result<Option<crate::platform::GameRuleValue>, LevelReadError> {
+        let name = rule.strip_prefix("minecraft:").unwrap_or(rule);
+        Ok((name == "block_drops").then_some(crate::platform::GameRuleValue::Bool(true)))
+    }
+}
 
 impl Host for TestServer {
     fn backend(&self) -> Option<BackendRef<'_>> {
@@ -2143,6 +2160,25 @@ impl BlockStatesBackend for TestServer {
         Ok(props.into_iter().find(|(k, _)| *k == name).map(|(_, v)| v))
     }
 
+    fn block_metadata_visit_properties(
+        &self,
+        state: BlockState,
+        visit: &mut dyn FnMut(&str, &str),
+    ) -> Result<(), BlockStateError> {
+        let Some(text) = self
+            .states
+            .iter()
+            .find_map(|&(text, s)| (s == state).then_some(text))
+        else {
+            return Err(BlockStateError::UnknownState);
+        };
+        let (_, props) = states::split(text);
+        for (k, v) in props {
+            visit(k, v);
+        }
+        Ok(())
+    }
+
     fn block_metadata_name(&self, block: BlockKey) -> Result<&str, BlockStateError> {
         self.states
             .iter()
@@ -2276,6 +2312,9 @@ impl ItemsHost for TestServer {
     }
 
     fn item_key(&self, id: &Identifier) -> Option<ItemKey> {
+        if self.missing_items.contains(id.as_str()) {
+            return None;
+        }
         self.fake.item_key(id)
     }
 

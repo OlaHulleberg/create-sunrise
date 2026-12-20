@@ -56,6 +56,7 @@ pub(super) fn l_curves() -> Curves {
         axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
         normals: [UP, UP],
         girder: false,
+        material: crate::track::STOCK_MATERIAL.to_owned(),
     });
     c
 }

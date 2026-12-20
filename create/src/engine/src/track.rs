@@ -904,6 +904,40 @@ fn degrees(angle: f64) -> f32 {
     }
 }
 
+/// Stock track material id (`TrackMaterial.ANDESITE`).
+pub const STOCK_MATERIAL: &str = "create:andesite";
+
+/// The longest material id a curve keeps, in bytes. A curve keeps an id no material has
+/// through saves and sends it to every client that sees it, so a longer one reads as stock.
+pub const MATERIAL_MAX: usize = 1024;
+
+/// Whether `id` is a material id a curve keeps: a namespaced id of lowercase letters, digits and
+/// `_-.` (and `/` in its path), `ResourceLocation`'s rules, as `mymod:copper`, of at most
+/// [`MATERIAL_MAX`] bytes. One without a namespace is refused, as an addon can register none.
+pub fn is_material_id(id: &str) -> bool {
+    let Some((namespace, path)) = id.split_once(':') else {
+        return false;
+    };
+    let valid = |s: &str, slash: bool| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.') || (slash && b == b'/')
+            })
+    };
+    id.len() <= MATERIAL_MAX && valid(namespace, false) && valid(path, true)
+}
+
+/// Resolves a saved curve's material id (`TrackMaterial.deserialize`): untyped legacy curves
+/// (no id, or a blank one) read as [`STOCK_MATERIAL`], and so does one that is not a material id
+/// ([`is_material_id`]: `ResourceLocation.tryParse` refuses it, it names no namespace or it is
+/// too long to keep), as Create reads it as andesite. A well-formed id no material has is kept
+/// as written, where Create reads that as andesite too.
+pub fn curve_material(saved: Option<&str>) -> &str {
+    saved
+        .filter(|s| is_material_id(s))
+        .unwrap_or(STOCK_MATERIAL)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,5 +1297,48 @@ mod tests {
             Failure::LeaveSlopeDescending.key(),
             "leave_slope_descending"
         );
+    }
+
+    #[test]
+    fn untyped_curves_read_as_stock_and_other_ids_are_kept() {
+        assert_eq!(curve_material(None), STOCK_MATERIAL);
+        assert_eq!(curve_material(Some("")), STOCK_MATERIAL);
+        assert_eq!(curve_material(Some("mymod:oak")), "mymod:oak");
+        assert_eq!(curve_material(Some("mymod:missing")), "mymod:missing");
+    }
+
+    /// `TrackMaterial.deserialize` reads any id but a material's as andesite. The port keeps a
+    /// well-formed id no material has, and reads as stock one `ResourceLocation.tryParse`
+    /// refuses, one with no namespace of its own and one too long to keep.
+    #[test]
+    fn a_malformed_or_overlong_material_reads_as_stock() {
+        for bad in [
+            " ",
+            "copper",
+            ":copper",
+            "mymod:",
+            "MyMod:Copper",
+            "mymod:copper track",
+            "my/mod:copper",
+            "mymod:copper:track",
+            "mymod:cöpper",
+            "mymod:copper\0",
+        ] {
+            assert!(!is_material_id(bad), "{bad:?}");
+            assert_eq!(curve_material(Some(bad)), STOCK_MATERIAL, "{bad:?}");
+        }
+        for kept in [
+            "mymod:removed",
+            "my-mod.2:rails/copper_v1",
+            "create:andesite",
+        ] {
+            assert_eq!(curve_material(Some(kept)), kept);
+        }
+        let longest = format!("mymod:{}", "a".repeat(MATERIAL_MAX - "mymod:".len()));
+        assert_eq!(curve_material(Some(&longest)), longest);
+        let over = format!("{longest}a");
+        assert_eq!(curve_material(Some(&over)), STOCK_MATERIAL);
+        let huge = format!("mymod:{}", "a".repeat(65_535));
+        assert_eq!(curve_material(Some(&huge)), STOCK_MATERIAL);
     }
 }

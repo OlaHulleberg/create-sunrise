@@ -76,11 +76,13 @@ pub(super) fn prepare_block(
     data: Compound,
 ) -> Option<Compound> {
     let tagged = block_in_tag(host.tags(), block, "create:safe_nbt") == Some(true);
+    // Create's own block, or another mod's block acting as it (an addon track material's).
     let own = || {
         Block::ALL
             .iter()
             .copied()
             .find(|b| states::key(*b) == block)
+            .or_else(|| states::aliased_key(block))
     };
     let data = if tagged || own().is_some_and(partly_safe) {
         data
@@ -353,8 +355,9 @@ fn turn_curves(pos: [i32; 3], (mirror, rotation): (Mirror, Rotation), data: &mut
     );
 }
 
-/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it
-/// (`alias`) keeps that mod's own keys too. `fluid` says whether the game has a fluid id.
+/// Leaves in `data` what a print gives a Create block; one of another mod's acting as it that the
+/// mod tags `create:safe_nbt` (`alias`) keeps that mod's own keys too. `fluid` says whether the
+/// game has a fluid id.
 pub(super) fn keep_printed(
     block: Block,
     alias: bool,

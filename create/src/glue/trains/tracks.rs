@@ -34,7 +34,7 @@ use create_engine::Block;
 use create_engine::kinetics::Dir;
 use create_engine::network::{Bezier, Overlap, Place, PointKind, Target};
 use create_engine::pos::{checked_add, checked_sub};
-use create_engine::track::{self, End, Failure, Request, TrackShape};
+use create_engine::track::{self, End, Failure, Request, STOCK_MATERIAL, TrackShape};
 use create_engine::track_curves::Saved;
 use create_engine::track_render::{Mat4, Piece, girder_parts, segment_parts};
 use create_engine::track_target::OverlayPose;
@@ -79,6 +79,7 @@ pub fn player_logged_out(player: u128) {
 
 pub fn register(r: &mut dyn Registrar) {
     let item = r.item_key("create:track");
+    super::track_materials::set_stock_item(item);
     r.item_part(item, TrackItem);
     for (kind, _, id) in TARGETING {
         let item = r.item_key(id);
@@ -86,12 +87,35 @@ pub fn register(r: &mut dyn Registrar) {
     }
 }
 
-/// The track shape of `state`, if it is Create's track.
+/// Whether `state` is a track block: Create's own, or an active addon material's block acting
+/// as it (`create::api::trains::track`).
+pub(in crate::glue) fn is_track_state(host: &dyn Host, state: BlockState) -> bool {
+    super::track_materials::is_track_state(host, state)
+}
+
+/// The track shape of `state`, if it is Create's track or an active addon material's block.
 pub(super) fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape> {
-    if state.block() != states::key(Block::Track) {
+    if !is_track_state(host, state) {
         return None;
     }
     TrackShape::read(&super::property(host, state, "shape")?)
+}
+
+/// The material id of the stack `stack` lays: its registered material's, or stock for a track
+/// tag item no material registered (Java's `TrackMaterial.fromItem` fallback).
+pub(super) fn material_of_stack(host: &dyn Host, stack: &crate::platform::ItemStack) -> String {
+    super::track_materials::material_of_item(host, stack.item())
+        .unwrap_or_else(|| STOCK_MATERIAL.to_owned())
+}
+
+/// `BlockHelper.copyProperties(from, to)`: `to` with each property `from` has and `to` accepts.
+pub(super) fn copy_properties(host: &dyn Host, from: BlockState, to: BlockState) -> BlockState {
+    let facts = host.block_states();
+    let mut props: Vec<(String, String)> = Vec::new();
+    let _ = from.visit_properties(&facts, &mut |k, v| props.push((k.to_owned(), v.to_owned())));
+    props.iter().fold(to, |state, (k, v)| {
+        state.with(&facts, k, v).unwrap_or(state)
+    })
 }
 
 /// `TrackBlockItem.useOn` with a track in hand, on the server: the first click on a track picks
@@ -101,7 +125,7 @@ pub(super) fn shape_of(host: &dyn Host, state: BlockState) -> Option<TrackShape>
 /// Create's message for a failure shows on the action bar. Outside creative the tracks laid are
 /// paid for (`pay_tracks`). A click with the off hand is the item's ordinary placement (`useOn`'s
 /// `if (pContext.getHand() == InteractionHand.OFF_HAND) return super.useOn(pContext)`).
-struct TrackItem;
+pub(super) struct TrackItem;
 
 #[crate::platform::sunrise_part]
 impl ItemPart for TrackItem {
@@ -128,7 +152,7 @@ impl ItemPart for TrackItem {
                 let on_track = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, event.pos))
-                    .is_some_and(|s| s.block() == states::key(Block::Track));
+                    .is_some_and(|s| is_track_state(&*host, s));
                 return (picked || on_track).then_some(InteractionResult::Success);
             }
         };
@@ -237,6 +261,7 @@ pub(super) fn placed_at(
     player: crate::platform::PlayerRef,
     look: [f64; 3],
     pos: [i32; 3],
+    material: &str,
 ) -> Option<BlockState> {
     let below = level.block_state(host, checked_sub(pos, [0, 1, 0])?)?;
     if shape_of(host, below).is_some() {
@@ -246,7 +271,7 @@ pub(super) fn placed_at(
     let shape = placement_shape(placement_look(look, yaw), pos, |p, face| {
         crate::glue::face_sturdy(level, host, p, face)
     });
-    let base = host.block_state_default(states::key(Block::Track))?;
+    let base = super::track_materials::block_default(host, material)?;
     super::with_props(host, base, &[("shape", shape.name())])
 }
 
@@ -341,9 +366,24 @@ pub fn extend_message(host: &dyn Host, player: crate::platform::PlayerRef, data:
     }
 }
 
-/// `AllTags.AllBlockTags.TRACKS.matches(stack)`.
+/// `AllTags.AllBlockTags.TRACKS.matches(stack)`, a registered material's item, or Create's
+/// own track item.
 pub(super) fn is_track_item(host: &dyn Host, stack: &crate::platform::ItemStack) -> bool {
-    host.item_block(stack.item())
+    is_track_item_key(host, stack.item())
+}
+
+/// Whether item key `item` is a track item: a registered material's item, Create's track item,
+/// or an item placing a block in `create:tracks`.
+pub(in crate::glue) fn is_track_item_key(host: &dyn Host, item: crate::platform::ItemKey) -> bool {
+    if super::track_materials::material_of_item(host, item).is_some() {
+        return true;
+    }
+    if let Some(block) = host.item_block(item)
+        && Some(block) == states::key_of(Block::Track)
+    {
+        return true;
+    }
+    host.item_block(item)
         .and_then(|b| crate::glue::block_in_tag(host.tags(), b, "create:tracks"))
         == Some(true)
 }
@@ -379,6 +419,7 @@ fn use_track(
         clear_selection(lv, player, Hand::Main);
         return true;
     }
+    let material = material_of_stack(&*lv.host, stack);
     // The second end: the track clicked, else a new one where the click places it.
     let (pos2, state2) = match shape_of(&*lv.host, here) {
         Some(_) => (pos, here),
@@ -386,7 +427,7 @@ fn use_track(
             let Some(p) = clicked_pos(lv, here, pos, face) else {
                 return true;
             };
-            let Some(s) = placed_at(&*lv.host, lv.level, player, look, p) else {
+            let Some(s) = placed_at(&*lv.host, lv.level, player, look, p, &material) else {
                 return true;
             };
             (p, s)
@@ -402,6 +443,7 @@ fn use_track(
             look,
             player,
             item: stack.item(),
+            material,
             extended,
             preview: false,
             joined: &|a, b| with_world(|w| w.dims[dim].track_curves.connected(a, b)) == Some(true),
@@ -443,6 +485,8 @@ pub(super) struct Second<'a> {
     pub(super) player: crate::platform::PlayerRef,
     /// The track paid with.
     pub(super) item: crate::platform::ItemKey,
+    /// The track material the stack lays (`TrackMaterial.fromItem`).
+    pub(super) material: String,
     /// `TRACK_EXTENDED_CURVE`: the turn as wide as the ends allow.
     pub(super) extended: bool,
     /// On the client: a failed curve is kept to be drawn.
@@ -455,6 +499,8 @@ pub(super) struct Second<'a> {
 /// track.
 pub(super) fn join(host: &dyn Host, level: LevelRef, from: End, to: &Second<'_>) -> Option<Join> {
     let shape2 = shape_of(host, to.state)?;
+    // A material whose block is missing or inactive lays nothing (never stock in its place).
+    super::track_materials::block_default(host, &to.material)?;
     let state1 = level.block_state(host, from.pos)?;
     let info = track::try_connect(
         from,
@@ -538,11 +584,15 @@ fn wet(host: &dyn Host, state: BlockState, at: Option<BlockState>) -> BlockState
 }
 
 /// What `placeTracks` puts at `p` of a straight run of `place`: a track there stays, crossed by
-/// the run where the two can cross (`TrackBlock.overlay`).
+/// the run where the two can cross (`TrackBlock.overlay`). A track of another material block is
+/// left as it is (`TrackBlock.overlay` refuses a `placed` block that isn't `this`).
 fn laid_over(lv: &ServerLevel<'_>, p: [i32; 3], place: BlockState) -> Option<BlockState> {
     let (host, at) = (&*lv.host, lv.block_state(p)?);
     match shape_of(host, at) {
         Some(existing) => {
+            if at.block() != place.block() {
+                return Some(at);
+            }
             let over = existing.overlay(shape_of(host, place)?);
             super::with_props(host, at, &[("shape", over.name())])
         }
@@ -554,7 +604,7 @@ fn laid_over(lv: &ServerLevel<'_>, p: [i32; 3], place: BlockState) -> Option<Blo
 /// runs and the curve between them laid, paid for in the track in the player's main hand. Ok
 /// with Create's message, if any; Err with the failure's message when they can't be joined (None
 /// when there is nothing to join). The curve is kept only when both its ends were written.
-fn lay_track(
+pub(super) fn lay_track(
     lv: &mut ServerLevel<'_>,
     from: End,
     to: &Second<'_>,
@@ -574,6 +624,10 @@ fn lay_track(
     if !info.valid {
         return Err(info.message);
     }
+    let Some(material_default) = super::track_materials::block_default(&*lv.host, &to.material)
+    else {
+        return Err(None);
+    };
     let player = to.player;
     // `TrackBlockItem.useOn`: metal girders in the off hand lay a girder curve.
     let girder = items::held(&*lv.host, player, crate::platform::Hand::Off)
@@ -592,17 +646,19 @@ fn lay_track(
     for (p, state) in paving {
         place_state(lv, p, state);
     }
-    // `placeTracks`: each end's state (a T junction's straight part) along its run.
+    // `placeTracks`: each end's state (a T junction's straight part) along its run, on the held
+    // material's block with the properties the end state shares (`copyProperties`).
     for (i, state) in [state1, state2].into_iter().enumerate() {
         let Some(shape) = shape_of(&*lv.host, state) else {
             continue;
         };
         let shape = shape.without_portal().name();
-        let Some(place) =
+        let Some(shaped) =
             super::with_props(&*lv.host, state, &[("shape", shape), ("turn", "false")])
         else {
             continue;
         };
+        let place = copy_properties(&*lv.host, shaped, material_default);
         for &(p, _) in &runs[i] {
             if let Some(laid) = laid_over(lv, p, place) {
                 place_state(lv, p, laid);
@@ -616,7 +672,10 @@ fn lay_track(
     for (t, state) in info.targets.into_iter().zip([state1, state2]) {
         let base = match lv.block_state(t) {
             Some(at) if shape_of(&*lv.host, at).is_some() => at,
-            at => wet(&*lv.host, state, at),
+            at => {
+                let base = copy_properties(&*lv.host, state, material_default);
+                wet(&*lv.host, base, at)
+            }
         };
         let written = super::with_props(&*lv.host, base, &[("turn", "true")])
             .is_some_and(|s| place_state(lv, t, s));
@@ -634,12 +693,14 @@ fn lay_track(
         axes: curve.axes,
         normals: curve.normals,
         girder,
+        material: to.material.clone(),
     };
     let dim = lv.dim;
+    let (from, to) = (saved.from, saved.to);
     with_world(|w| {
         w.dims[dim].track_curves.add(saved);
-        w.mark_unsaved(dim, saved.from);
-        w.mark_unsaved(dim, saved.to);
+        w.mark_unsaved(dim, from);
+        w.mark_unsaved(dim, to);
     });
     Ok(info.message)
 }
@@ -891,37 +952,49 @@ fn drop_curves(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing.
-fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
+/// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing. The
+/// track drops are of the curve's material item: Create's track for stock and for an unknown or
+/// inactive material.
+pub(super) fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
     let drops = lv.level.game_rule(&*lv.host, "minecraft:block_drops");
     if matches!(drops, Ok(Some(crate::platform::GameRuleValue::Bool(false)))) {
         return;
     }
     let curve = s.curve();
+    let track = super::track_materials::item_id_for_material(&s.material);
     for i in (0..curve.segments).step_by(2) {
         let p = curve.position(f64::from(curve.segment_t(i)));
         let at = [p[0], p[1] + f64::from(3.0f32 / 16.0), p[2]];
-        let ids: &[&str] = if s.girder {
-            &["create:track", "create:metal_girder", "create:metal_girder"]
-        } else {
-            &["create:track"]
-        };
-        for id in ids {
-            if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, 1) {
-                let _ = lv
-                    .level
-                    .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+        if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, &track, 1) {
+            let _ = lv
+                .level
+                .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+        }
+        if s.girder {
+            for _ in 0..2 {
+                if let Some(stack) =
+                    crate::glue::packages::body::new_stack(&*lv.host, "create:metal_girder", 1)
+                {
+                    let _ = lv
+                        .level
+                        .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
+                }
             }
         }
     }
 }
 
-/// `BezierConnection.addItemsToPlayer`: a track for every two segments, rounded up, and two
-/// metal girders for each on a girder curve, into `player`'s inventory in stacks of 64.
-fn give_curve_items(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef, s: &Saved) {
+/// `BezierConnection.addItemsToPlayer`: a track for every two segments, rounded up, of the
+/// curve's material item (Create's track for stock and for an unknown or inactive material), and
+/// two metal girders for each on a girder curve, into `player`'s inventory in stacks of 64.
+pub(super) fn give_curve_items(
+    lv: &mut ServerLevel<'_>,
+    player: crate::platform::PlayerRef,
+    s: &Saved,
+) {
     let tracks = (s.curve().segments as u32).div_ceil(2);
     let girders = if s.girder { tracks * 2 } else { 0 };
-    for (id, mut left) in [("create:track", tracks), ("create:metal_girder", girders)] {
+    let mut refund = |id: &str, mut left: u32| {
         while left > 0 {
             let n = left.min(64);
             left -= n;
@@ -929,7 +1002,12 @@ fn give_curve_items(lv: &mut ServerLevel<'_>, player: crate::platform::PlayerRef
                 items::give_back(&mut *lv.host, player, stack);
             }
         }
-    }
+    };
+    refund(
+        &super::track_materials::item_id_for_material(&s.material),
+        tracks,
+    );
+    refund("create:metal_girder", girders);
 }
 
 /// The key in the track stack's custom data marking its pick (`TRACK_CONNECTING_FROM`).
@@ -1632,10 +1710,8 @@ pub fn turn_start_message(
     let Some(mut lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
-    let holds_track = items::held(&*lv.host, player, Hand::Main)
-        .and_then(|s| lv.host.item_block(s.item()))
-        .and_then(|b| crate::glue::block_in_tag(lv.host.tags(), b, "create:tracks"))
-        == Some(true);
+    let holds_track =
+        items::held(&*lv.host, player, Hand::Main).is_some_and(|s| is_track_item(&*lv.host, &s));
     if holds_track {
         swing_for_others(&mut lv, player);
     }
@@ -2014,7 +2090,7 @@ impl ItemPart for TargetingItem {
                 let on_track = host
                     .level(host.dimension())
                     .and_then(|l| l.block_state(&*host, event.pos))
-                    .is_some_and(|s| s.block() == states::key(Block::Track));
+                    .is_some_and(|s| is_track_state(&*host, s));
                 if (picked && sneaking) || on_track {
                     return Some(InteractionResult::Success);
                 }
@@ -2245,14 +2321,14 @@ impl BlockEntityPart for TrackEntity {
         let Some(state) = level.block_state(&*host, pos) else {
             return;
         };
-        let ours = [
-            Block::Track,
-            Block::TrackSignal,
-            Block::TrackStation,
-            Block::TrackObserver,
-        ]
-        .into_iter()
-        .any(|b| state.block() == states::key(b));
+        let ours = shape_of(&*host, state).is_some()
+            || [
+                Block::TrackSignal,
+                Block::TrackStation,
+                Block::TrackObserver,
+            ]
+            .into_iter()
+            .any(|b| state.block() == states::key(b));
         if !ours {
             return;
         }
@@ -2277,7 +2353,11 @@ impl BlockEntityPart for TrackEntity {
         }
         let Some(pos) = event
             .subject
-            .with_view(|v| (v.state().block() == states::key(Block::Track)).then(|| v.position()))
+            .with_view(|v| {
+                (v.state().block() == states::key(Block::Track)
+                    || states::aliased(v.state()) == Some(Block::Track))
+                .then(|| v.position())
+            })
             .flatten()
         else {
             return;
@@ -2301,7 +2381,7 @@ impl BlockEntityPart for TrackEntity {
 
     fn block_entity_render_bounding_box(
         &self,
-        _host: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut BlockEntityRenderBoundingBoxEvent<'_>,
     ) {
         if event.state.block() == states::key(Block::TrackSignal) {
@@ -2315,7 +2395,7 @@ impl BlockEntityPart for TrackEntity {
             }
             return;
         }
-        if event.state.block() != states::key(Block::Track) {
+        if shape_of(host, event.state).is_none() {
             return;
         }
         let curves = saved::curves_of(event.entity.nbt().get(&CURVES.into()));
@@ -2333,7 +2413,7 @@ impl BlockEntityPart for TrackEntity {
         let Some(event) = &mut crate::glue::Submit::of(event) else {
             return;
         };
-        // Hot: every kept block's draw; three compares for any other block.
+        // Hot: every kept block's draw; a few compares for any other block.
         let block = event.state.block();
         if block == states::key(Block::TrackStation) {
             super::station_draw::draw(host, event.draw, event.pos, event.entity.nbt());
@@ -2343,11 +2423,12 @@ impl BlockEntityPart for TrackEntity {
             super::station_draw::draw_mark(host, event.draw, event.entity.nbt());
             return;
         }
-        if block != states::key(Block::Track) && block != states::key(Block::TrackSignal) {
+        let signal = block == states::key(Block::TrackSignal);
+        if !signal && shape_of(host, event.state).is_none() {
             return;
         }
         let nbt = event.entity.nbt();
-        if block == states::key(Block::TrackSignal) {
+        if signal {
             super::station_draw::draw_mark(host, event.draw, nbt);
         }
         if draw_light(host, event) {
@@ -2358,15 +2439,12 @@ impl BlockEntityPart for TrackEntity {
             return;
         }
         let part = |name: &str| partial_state(host, name, "south");
-        let (Some(tie), Some(left), Some(right)) = (
-            part("part_track_tie"),
-            part("part_track_segment_left"),
-            part("part_track_segment_right"),
-        ) else {
-            return;
-        };
-        // `renderBezierTurn`: a girder curve's beams and caps (`renderGirder`), then the
-        // sleepers and rails.
+        let track = [
+            "part_track_tie",
+            "part_track_segment_left",
+            "part_track_segment_right",
+        ]
+        .map(part);
         let girders = [
             "part_girder_segment_middle",
             "part_girder_segment_top",
@@ -2375,32 +2453,49 @@ impl BlockEntityPart for TrackEntity {
         .map(part);
         // `TrackVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
-        for s in &curves {
-            let curve = s.curve();
-            let mut pieces = if s.girder {
-                girder_parts(&curve, event.pos)
-            } else {
-                Vec::new()
-            };
-            pieces.extend(segment_parts(&curve, event.pos));
-            for (piece, m) in pieces {
-                let key = match piece {
-                    Piece::Tie => Some(tie),
-                    Piece::RailLeft => Some(left),
-                    Piece::RailRight => Some(right),
-                    Piece::GirderMiddle => girders[0],
-                    Piece::GirderTop => girders[1],
-                    Piece::GirderBottom => girders[2],
-                };
-                let Some(key) = key else {
-                    continue;
-                };
-                draw_posed(event.draw, &m, |d| {
-                    d.block(key);
-                });
-            }
-        }
+        draw_curves(event.draw, event.pos, &curves, track, girders);
         event.draw.keep();
+    }
+}
+
+/// `renderBezierTurn` of each of `curves`, drawn from the track at `origin`: a girder curve's
+/// beams and caps (`renderGirder`, with `girders`' middle, top and bottom), then the sleepers
+/// and rails. Each curve draws its material's tie, left rail and right rail blocks
+/// (`TrackMaterial`'s `TrackModelHolder`), and Create's own pieces in `track` (tie, left, right)
+/// for stock, for an unknown or inactive material, and for any piece whose block its material
+/// names none of or the game lacks.
+pub(super) fn draw_curves(
+    draw: &mut dyn BlockEntityDrawContext,
+    origin: [i32; 3],
+    curves: &[Saved],
+    track: [Option<BlockState>; 3],
+    girders: [Option<BlockState>; 3],
+) {
+    for s in curves {
+        let curve = s.curve();
+        let mut pieces = if s.girder {
+            girder_parts(&curve, origin)
+        } else {
+            Vec::new()
+        };
+        pieces.extend(segment_parts(&curve, origin));
+        let [tie, left, right] = super::track_materials::curve_blocks(&s.material, track);
+        for (piece, m) in pieces {
+            let key = match piece {
+                Piece::Tie => tie,
+                Piece::RailLeft => left,
+                Piece::RailRight => right,
+                Piece::GirderMiddle => girders[0],
+                Piece::GirderTop => girders[1],
+                Piece::GirderBottom => girders[2],
+            };
+            let Some(key) = key else {
+                continue;
+            };
+            draw_posed(draw, &m, |d| {
+                d.block(key);
+            });
+        }
     }
 }
 
@@ -2898,6 +2993,7 @@ mod tests {
             look,
             player,
             item: held.item(),
+            material: create_engine::track::STOCK_MATERIAL.to_owned(),
             extended: false,
             preview: false,
             joined: &|_, _| false,
