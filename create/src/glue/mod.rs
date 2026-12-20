@@ -1036,6 +1036,20 @@ mod close_menu_tests {
         );
     }
 
+    #[test]
+    fn who_leaves_in_the_tick_of_the_death_still_drops_it() {
+        in_game(
+            "glue::close_menu_tests::who_leaves_in_the_tick_of_the_death_still_drops_it",
+            |s, player| {
+                open(s, player);
+                die(s, player);
+                s.everyone_leaves();
+                s.server_tick(true, &[]);
+                assert_eq!(dropped(s), [5]);
+            },
+        );
+    }
+
     /// Killed by a projectile, a player gets the cursor's stack back only after its tick.
     #[test]
     fn what_comes_back_after_the_death_is_dropped_too() {

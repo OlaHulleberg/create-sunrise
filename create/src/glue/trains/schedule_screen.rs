@@ -3605,7 +3605,7 @@ mod tests {
     }
     fn wheel(s: &mut TestServer, mouse: [f32; 2]) {
         let view = view(mouse);
-        let scroll = [0.0, 1.0];
+        let scroll = [0.0, -1.0];
         crate::platform::dispatch_screen_mouse_scrolled_pre(s, &view, scroll, 0, &mut false);
     }
     fn click(s: &mut TestServer, mouse: [f32; 2]) -> bool {
@@ -3668,8 +3668,10 @@ mod tests {
                         assert!(!held_back);
                         click(s, threshold);
                         typed(s, '1');
+                        let unturned = field();
+                        wheel(s, operator);
                         let before = field();
-                        assert_ne!(before, None);
+                        assert_ne!(before, unturned);
                         assert!(key(s, "key.keyboard.enter"));
                         assert!(waiting());
                         assert_eq!(LATER.take().0.len(), 1);

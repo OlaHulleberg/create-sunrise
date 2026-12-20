@@ -53,8 +53,8 @@ again (5 emeralds on the cursor; schedule, filter and toolbox beside a chest; wi
 The server ran one main-thread message a tick, and a player's other packets overtook the second: with the question and the schedule in one tick, using the
 schedule still came first in some runs, at 0.03 s. Messages are handed over from the network thread now, on the server as on the client.
 
-The last two scenes of the reviewed build are the review's; its filter row is played here. Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1452 mod tests, 2017 engine tests, 76
-`create-data` and 173 fuzzer tests pass. Thirteen parts of the fix taken out one at a time each fail a test; the server's hand-over is only shown in game.
+The reviewed build's column is from the review, but for the filter row, played here. Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1453 mod tests, 2017 engine tests, 76
+`create-data` and 173 fuzzer tests pass. Nineteen parts of the fix taken out one at a time each fail a test; the server's hand-over is only shown in game.
 
 **Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
 

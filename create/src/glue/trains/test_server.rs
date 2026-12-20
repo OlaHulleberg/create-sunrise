@@ -1106,6 +1106,10 @@ impl TestServer {
         self.fake.join(uuid, 100);
     }
 
+    pub(in crate::glue) fn everyone_leaves(&mut self) {
+        self.fake.players = Default::default();
+    }
+
     pub(in crate::glue) fn set_game_mode(&mut self, uuid: u128, mode: crate::platform::GameMode) {
         self.fake.players.get_mut(uuid).unwrap().set_game_mode(mode);
     }
