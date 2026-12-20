@@ -102,32 +102,7 @@ pub(crate) fn fluid_of(host: &dyn Host, resource: &FluidResource) -> Option<Flui
     let Some(c) = components else {
         return Fluid::of_registry_id(&id);
     };
-    let bytes = canonical(&Tag::Compound(c.clone()))
-        .to_network_bytes()
-        .ok()?;
-    let mut name = id;
-    name.push('#');
-    for b in bytes {
-        name.push_str(&format!("{b:02x}"));
-    }
-    Fluid::of_key(&name)
-}
-
-/// `tag` with each compound's entries put in by name, so that equal patches encode alike.
-fn canonical(tag: &Tag) -> Tag {
-    match tag {
-        Tag::Compound(c) => {
-            let mut entries: Vec<_> = c.iter().collect();
-            entries.sort_by_key(|(k, _)| k.to_string_lossy());
-            let mut out = Compound::new();
-            for (k, v) in entries {
-                out.insert(k.clone(), canonical(v));
-            }
-            Tag::Compound(out)
-        }
-        Tag::List(l) => Tag::List(l.iter().map(canonical).collect()),
-        t => t.clone(),
-    }
+    Fluid::of_key(&names::fluid_key(&id, c)?)
 }
 
 /// Keeps what the game says of fluid `id` in the engine (`tank::learn`): its bucket, whether
@@ -581,6 +556,36 @@ mod tests {
                 Some(held_fluid)
             );
         });
+    }
+
+    /// What a tank was saved with joins more of the same from a handler, and nothing else, however
+    /// late in its data the other differs.
+    #[test]
+    fn a_big_fluid_saved_and_read_is_the_one_a_handler_gives() {
+        let host = host();
+        let given = |last: i8| {
+            let mut stack = stack_of(&host, Fluid::Water, 1).unwrap();
+            let data = |k: &str, n: usize| (k.into(), Tag::ByteArray(vec![7; n]));
+            let inner = Compound::from([data("z", 9), data("a", 200_000)]);
+            stack.components = Some(Box::new(Components::from(Compound::from([
+                ("y".into(), Tag::Compound(inner)),
+                (
+                    "b".into(),
+                    Tag::String("\u{e9}".repeat(20_000).as_str().into()),
+                ),
+                ("z".into(), Tag::Byte(last)),
+            ]))));
+            fluid_of(&host, &FluidResource::of(&stack)).unwrap()
+        };
+        let read = |f: Fluid| {
+            let c = Compound::from([("f".into(), names::saved_fluid(&f.key()))]);
+            let key = names::read_fluid(names::testing::written(&c).get(&"f".into()));
+            Fluid::of_key(&key.unwrap()).unwrap()
+        };
+        assert_eq!(read(given(1)), given(1));
+        assert_ne!(read(given(1)), given(2));
+        let back = stack_of(&host, read(given(1)), 1).unwrap();
+        assert_eq!(fluid_of(&host, &FluidResource::of(&back)), Some(given(1)));
     }
 
     #[test]

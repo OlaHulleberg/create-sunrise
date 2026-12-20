@@ -182,6 +182,87 @@ pub(crate) fn read(tag: Option<&Tag>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The key of fluid `id` with `components` ([`tank::Other::key`]): their entries go in by name, so
+/// that equal ones are one fluid. None for what NBT can't hold.
+pub(crate) fn fluid_key(id: &str, components: &Compound) -> Option<String> {
+    let bytes = by_name(&Tag::Compound(components.clone()))
+        .to_network_bytes()
+        .ok()?;
+    let mut key = format!("{id}#");
+    push_hex(&mut key, &bytes);
+    Some(key)
+}
+
+/// `tag` with each compound's entries put in by name.
+fn by_name(tag: &Tag) -> Tag {
+    match tag {
+        Tag::Compound(c) => {
+            let mut entries: Vec<_> = c.iter().collect();
+            entries.sort_by_key(|(k, _)| k.to_string_lossy());
+            Tag::Compound(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.clone(), by_name(v)))
+                    .collect(),
+            )
+        }
+        Tag::List(l) => Tag::List(l.iter().map(by_name).collect()),
+        t => t.clone(),
+    }
+}
+
+/// The compound (`id`, `components`) of the fluid `key` names; a potion's is its bottle's item.
+fn fluid_nbt(key: &str) -> Compound {
+    match key.split_once('#') {
+        Some((id, _)) if !key.contains('|') => Compound::from([
+            ("id".into(), Tag::String(id.into())),
+            (
+                COMPONENTS.into(),
+                Tag::Compound(held_nbt(key).unwrap_or_default()),
+            ),
+        ]),
+        _ => to_nbt(key),
+    }
+}
+
+/// The key of the fluid [`fluid_nbt`] made `nbt` of.
+fn fluid_from_nbt(nbt: &Compound) -> Option<String> {
+    let Some(Tag::String(id)) = nbt.get(&"id".into()) else {
+        return None;
+    };
+    let id = id.to_string_lossy();
+    if tank::Bottle::of_item(&id).is_some() {
+        return Some(from_nbt(nbt));
+    }
+    match nbt.get(&COMPONENTS.into()) {
+        Some(Tag::Compound(c)) if !c.is_empty() => fluid_key(&id, c),
+        _ => Some(id),
+    }
+}
+
+/// [`saved`] for a fluid's key ([`tank::Fluid::key`]), read back by [`read_fluid`].
+pub(crate) fn saved_fluid(key: &str) -> Tag {
+    if fits_string(key) {
+        Tag::String(key.into())
+    } else {
+        Tag::Compound(fluid_nbt(key))
+    }
+}
+
+/// A fluid's key as [`saved_fluid`] wrote it, or as versions before it did; None for no fluid.
+pub(crate) fn read_fluid(tag: Option<&Tag>) -> Option<String> {
+    let key = match tag? {
+        Tag::String(s) => s.to_string_lossy(),
+        Tag::Compound(nbt) => fluid_from_nbt(nbt).or_else(|| {
+            // 0.2.5 saved another mod's fluid of that size without its id.
+            log::error!("create: a saved fluid doesn't say which it is, so it is lost");
+            None
+        })?,
+        _ => return None,
+    };
+    (!key.is_empty()).then_some(key)
+}
+
 /// Cuts the item compound `nbt` to at most `most` network bytes: the biggest components no picture
 /// shows go first, then the biggest of the others.
 pub(crate) fn cut(nbt: &mut Compound, most: usize) {
@@ -246,12 +327,17 @@ pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
     if name.len() <= most {
         return Cow::Borrowed(name);
     }
+    Cow::Owned(once_cut(name, most, shorten))
+}
+
+/// What `shorten` makes of `name`, kept for when it is asked for again.
+fn once_cut(name: &str, most: usize, shorten: fn(&str, usize) -> String) -> String {
     let key = cut_key(name, most);
     let known = CUTS.with_borrow(|c| {
         let (whole, short) = c.known.get(&key)?;
         (whole == name).then(|| short.clone())
     });
-    Cow::Owned(known.unwrap_or_else(|| {
+    known.unwrap_or_else(|| {
         let short = shorten(name, most);
         CUTS.with_borrow_mut(|c| {
             if c.bytes + name.len() > CUT_KEPT {
@@ -262,19 +348,28 @@ pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
             c.bytes -= old.map_or(0, |(whole, _)| whole.len());
         });
         short
-    }))
+    })
 }
 
 /// A fluid's key as clients are sent it: a potion's as its bottle's ([`shown`]). What another
-/// mod's fluid needs of its data isn't known here, so that goes whole, or without it where no
-/// string holds it.
+/// mod's fluid needs of its data isn't known here, so that goes whole, or without its biggest
+/// components where no string holds it.
 pub(crate) fn shown_fluid(key: &str) -> Cow<'_, str> {
-    match key.split_once('#') {
-        Some((id, _)) if !key.contains('|') => {
-            Cow::Borrowed(if fits_string(key) { key } else { id })
-        }
-        _ => shown(key, SHOWN_MAX),
+    if key.contains('|') {
+        shown(key, SHOWN_MAX)
+    } else if fits_string(key) {
+        Cow::Borrowed(key)
+    } else {
+        Cow::Owned(once_cut(key, SHOWN_MAX, shorten_fluid))
     }
+}
+
+fn shorten_fluid(key: &str, most: usize) -> String {
+    let mut nbt = fluid_nbt(key);
+    cut(&mut nbt, most / 2);
+    fluid_from_nbt(&nbt)
+        .filter(|short| short.len() <= most)
+        .unwrap_or_else(|| key.split('#').next().unwrap_or_default().to_owned())
 }
 
 fn shorten(name: &str, most: usize) -> String {
@@ -606,6 +701,45 @@ pub(crate) mod testing {
         tank::potion_item("minecraft:potion", &contents.encode())
     }
 
+    /// The key of another mod's fluid with `components`.
+    pub(crate) fn goo(components: &[(&str, Tag)]) -> String {
+        let data = components.iter().map(|(k, v)| ((*k).into(), v.clone()));
+        let mut key = "addon:goo#".to_owned();
+        push_hex(
+            &mut key,
+            &Tag::Compound(data.collect()).to_network_bytes().unwrap(),
+        );
+        key
+    }
+
+    /// Such keys: the longest a string holds and the first it doesn't, two of 200,000 bytes that
+    /// differ in the last one, and one of text that isn't ASCII.
+    pub(crate) fn goos() -> Vec<String> {
+        let bytes = |n: usize, last: u8| {
+            let mut data = vec![7; n];
+            data[n - 1] = last;
+            goo(&[("addon:data", Tag::ByteArray(data))])
+        };
+        let most = (usize::from(u16::MAX) - bytes(1, 0).len()) / 2 + 1;
+        let keys = vec![
+            bytes(most, 1),
+            bytes(most + 1, 1),
+            bytes(200_000, 1),
+            bytes(200_000, 2),
+            goo(&[(
+                "addon:text",
+                Tag::List(vec![
+                    Tag::String(
+                        "\u{e9}\u{1f30a}\0".repeat(6_000).as_str().into()
+                    );
+                    3
+                ]),
+            )]),
+        ];
+        assert_eq!([keys[0].len(), keys[1].len()], [65_534, 65_536]);
+        keys
+    }
+
     /// The stack `name` names.
     pub(crate) fn stack(host: &dyn Host, name: &str) -> ItemStack {
         ItemStack::from_nbt(host, &to_nbt(name)).unwrap()
@@ -921,6 +1055,71 @@ mod tests {
         let short = shown_fluid(&potion()).into_owned();
         assert!(short.len() <= SHOWN_MAX);
         assert!(matches!(Fluid::of_key(&short), Some(Fluid::Potion(_))));
+    }
+
+    /// Cut for clients as an item is: what is small, and may be its colour, stays.
+    #[test]
+    fn another_mods_big_fluid_is_sent_without_its_biggest_data() {
+        use super::testing::{goo, goos};
+        let colour = ("addon:colour", Tag::Int(7));
+        let data = ("addon:data", Tag::ByteArray(vec![7; 200_000]));
+        assert_eq!(shown_fluid(&goo(&[data, colour.clone()])), goo(&[colour]));
+        for key in &goos()[1..] {
+            assert_eq!(shown_fluid(key), "addon:goo");
+        }
+    }
+
+    /// These two names share a hash, so a compound gives them in the order they came.
+    #[test]
+    fn a_fluids_key_is_the_same_in_whatever_order_its_data_came() {
+        let data = |names: [&str; 2]| -> Compound {
+            names.map(|n| (n.into(), Tag::Int(1))).into_iter().collect()
+        };
+        let (one, other) = (data(["Aa", "BB"]), data(["BB", "Aa"]));
+        let first = |c: &Compound| c.iter().next().unwrap().0.to_string_lossy();
+        assert_ne!(first(&one), first(&other));
+        assert_eq!(fluid_key("addon:goo", &one), fluid_key("addon:goo", &other));
+        let nested = |c: &Compound| Compound::from([("in".into(), Tag::Compound(c.clone()))]);
+        let listed = |c: &Compound| {
+            let list = Tag::List(vec![Tag::Compound(c.clone())]);
+            Compound::from([("in".into(), list)])
+        };
+        for (one, other) in [
+            (nested(&one), nested(&other)),
+            (listed(&one), listed(&other)),
+        ] {
+            let bytes = |c: &Compound| Tag::Compound(c.clone()).to_network_bytes().unwrap();
+            assert_ne!(bytes(&one), bytes(&other));
+            assert_eq!(fluid_key("addon:goo", &one), fluid_key("addon:goo", &other));
+        }
+    }
+
+    /// As older versions saved it: whole in a string, and without its id.
+    #[test]
+    fn a_fluid_saved_by_an_older_version_is_read() {
+        for key in [
+            super::testing::goos().swap_remove(0),
+            potion(),
+            POTION.into(),
+            "minecraft:water".into(),
+            "addon:goo".into(),
+        ] {
+            assert_eq!(read_fluid(Some(&saved(&key))), Some(key.clone()));
+            assert_eq!(saved_fluid(&key), saved(&key));
+        }
+        let key = super::testing::goos().swap_remove(1);
+        assert_eq!(read_fluid(Some(&saved(&key))), None);
+    }
+
+    /// 0.2.5 takes the new form for an item's, and saves what it made of it: the fluid is whole
+    /// again when a newer version reads that.
+    #[test]
+    fn a_big_fluid_is_whole_again_after_a_version_that_misread_it() {
+        for key in &super::testing::goos()[1..] {
+            let misread = read(Some(&saved_fluid(key))).unwrap();
+            assert_ne!(misread, *key);
+            assert_eq!(read_fluid(Some(&saved(&misread))), Some(key.clone()));
+        }
     }
 
     #[test]

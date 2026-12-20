@@ -267,6 +267,14 @@ pub struct Dimension {
     /// Segments a copy put in place of another's since the last breaks (`/clone`): the belts those
     /// were in don't break them.
     belt_copied: HashSet<[i32; 3]>,
+    /// Where a belt was cut and the rest of it was not loaded: the cell that broke, and the segment
+    /// after it, which breaks once its column is there ([`CreateWorld::cut_belts_came`]). Kept with
+    /// the column of the first.
+    belt_cuts: std::collections::BTreeSet<BeltCut>,
+    /// Those whose second cell breaks now: that doesn't reach back to the first.
+    belt_cuts_due: HashSet<BeltCut>,
+    /// A column loaded since the cut belts were last looked at.
+    belts_came: bool,
     /// Controllers of the belts those segments broke, whose items are to drop.
     belt_copied_over: HashSet<[i32; 3]>,
     /// Positions a write that suppresses drops cleared since the last tick, as `/clone move` does
@@ -1175,6 +1183,9 @@ pub struct Belt {
     pub items: crate::belt::Inventory,
     pub passengers: crate::belt::Passengers,
 }
+
+/// A cell a belt broke at, and the next one of that belt.
+pub type BeltCut = ([i32; 3], [i32; 3]);
 
 /// A saved belt's segments, and the cell its last one leads on to.
 type SavedChain = (Vec<[i32; 3]>, Option<[i32; 3]>);
@@ -2912,6 +2923,7 @@ impl CreateWorld {
         let d = &mut self.dims[dim];
         d.belt_copied.clear();
         d.belt_copied_over.clear();
+        d.belt_cuts_due.clear();
     }
 
     /// A write that suppresses drops clears the block entity at `pos`: `/clone move` does, and then
@@ -3390,7 +3402,9 @@ impl CreateWorld {
 
     /// A column loaded: kinetic positions in it answer `Level.isLoaded` (`validateKinetics`).
     pub fn column_loaded(&mut self, dim: usize, cx: i32, cz: i32) {
-        self.dims[dim].kinetics.column_loaded(cx, cz);
+        let d = &mut self.dims[dim];
+        d.kinetics.column_loaded(cx, cz);
+        d.belts_came = true;
     }
 
     /// A column left the level: invalidate entities without detaching their networks.
@@ -3627,6 +3641,8 @@ impl CreateWorld {
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_waiting
                 .retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.belt_cuts
+                .retain(|(cut, _)| (cut[0] >> 4, cut[2] >> 4) != (cx, cz));
             d.belt_stale
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_hidden
@@ -4922,7 +4938,7 @@ impl CreateWorld {
             if refused.as_ref().is_some_and(|r| r.contains(&next)) {
                 continue;
             }
-            if d.belt_copied.contains(&next) {
+            if d.belt_copied.contains(&next) || d.belt_cuts_due.remove(&(next, pos)) {
                 continue;
             }
             if d.states
@@ -4931,8 +4947,113 @@ impl CreateWorld {
                 .is_some()
             {
                 d.belt_breaks.push(next);
+            } else if !d.is_loaded(next) {
+                d.belt_cuts.insert((pos, next));
+                d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
             }
         }
+    }
+
+    /// `BeltBlock.onRemove` loads the next segment and breaks it at once. The port cannot, so the
+    /// rest of a belt that was cut breaks here, once the column it goes on in came. So does a part
+    /// left without its start by an older version, which did not keep where it was cut
+    /// ([`Self::orphaned_belt`]). `level`: the state the level has at a cell, None where its
+    /// column is not loaded.
+    pub fn cut_belts_came(&mut self, dim: usize, level: impl Fn([i32; 3]) -> Option<u32>) {
+        let d = &mut self.dims[dim];
+        if !std::mem::take(&mut d.belts_came) {
+            return;
+        }
+        for (cut, next) in d.belt_cuts.clone() {
+            let Some(state) = level(next) else {
+                continue;
+            };
+            let d = &mut self.dims[dim];
+            let segment = d
+                .states
+                .get(&next)
+                .and_then(|s| self.table.belt_segment(*s));
+            if segment.is_none() && self.table.belt_segment(state).is_some() {
+                // Its block entity is yet to be read.
+                d.belts_came = true;
+                continue;
+            }
+            d.belt_cuts.remove(&(cut, next));
+            d.unsaved.push((cut[0] >> 4, cut[2] >> 4));
+            // A belt built across the cut since, kept by a column saved before the cut was settled.
+            let joins = |state: u32| {
+                let s = self.table.belt_segment(state);
+                s.is_some_and(|s| [true, false].iter().any(|f| s.next(cut, *f) == Some(next)))
+            };
+            if d.states
+                .get(&cut)
+                .copied()
+                .or_else(|| level(cut))
+                .is_some_and(joins)
+            {
+                continue;
+            }
+            if segment.is_some_and(|s| [true, false].iter().any(|f| s.next(next, *f) == Some(cut)))
+            {
+                d.belt_cuts_due.insert((cut, next));
+                d.belt_breaks.push(next);
+            }
+        }
+        let orphans: Vec<[i32; 3]> = self.dims[dim]
+            .belt_stale
+            .iter()
+            .filter(|(p, s)| self.orphaned_belt(dim, **p, s, &level))
+            .map(|(p, _)| *p)
+            .collect();
+        self.dims[dim].belt_breaks.extend(orphans);
+    }
+
+    /// Whether the segment at `pos`, whose block entity reads `saved`, is the first of what is left
+    /// of a belt whose start is gone: the cell before it and the controller's are empty of belts,
+    /// and every column what is left reaches is there.
+    fn orphaned_belt(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        saved: &crate::belt::SavedSegment,
+        level: impl Fn([i32; 3]) -> Option<u32>,
+    ) -> bool {
+        let d = &self.dims[dim];
+        let segment = |p: [i32; 3]| {
+            let state = d.states.get(&p)?;
+            self.table.belt_segment(*state)
+        };
+        let belt_at = |p| Some(self.table.belt_segment(level(p)?).is_some());
+        let empty = |p| segment(p).is_none() && belt_at(p) == Some(false);
+        let before = segment(pos).and_then(|s| s.next(pos, false));
+        if !before.is_some_and(empty) || !empty(saved.controller) {
+            return false;
+        }
+        let mut at = pos;
+        for _ in 0..crate::belt::MAX_CHAIN_LENGTH {
+            let Some(next) = segment(at).and_then(|s| s.next(at, true)) else {
+                return true;
+            };
+            match belt_at(next) {
+                None => return false,
+                Some(false) => return true,
+                Some(true) => at = next,
+            }
+        }
+        false
+    }
+
+    /// The belts of column `chunk` cut where the rest was not loaded, to save with it.
+    pub fn belt_cuts(&self, dim: usize, chunk: [i32; 2]) -> impl Iterator<Item = BeltCut> + '_ {
+        let cuts = self.dims[dim].belt_cuts.iter().copied();
+        cuts.filter(move |(cut, _)| [cut[0] >> 4, cut[2] >> 4] == chunk)
+    }
+
+    /// What [`Self::belt_cuts`] saved.
+    pub fn load_belt_cuts(&mut self, dim: usize, saved: impl Iterator<Item = BeltCut>) {
+        let d = &mut self.dims[dim];
+        d.belt_cuts.extend(saved);
+        d.belts_came = true;
     }
 
     /// Whether the belt segment at `pos` goes with one broken since the last tick: there
@@ -9673,7 +9794,7 @@ mod tests {
         }
 
         fn controller(&self) -> [i32; 3] {
-            self.records[0].0
+            [8, 8, 0]
         }
 
         fn save(&mut self, w: &CreateWorld, columns: &[i32]) {
@@ -9683,7 +9804,7 @@ mod tests {
                 }
             }
             if columns.contains(&0) {
-                self.items = w.belt_to_save(0, self.controller()).unwrap();
+                self.items = w.belt_to_save(0, self.controller()).unwrap_or_default();
             }
         }
 
@@ -9753,6 +9874,7 @@ mod tests {
                     let mut w = SavedBelt::world(slope);
                     for (i, cx) in order.into_iter().enumerate() {
                         belt.load(&mut w, cx);
+                        run_breaks(&mut w);
                         assert!(init_walk(&mut w).is_empty());
                         assert_eq!(w.dims[0].belts.len(), usize::from(i == 2));
                         assert!(w.dims[0].belt_drops.is_empty());
@@ -9791,6 +9913,7 @@ mod tests {
                 }
                 for &cx in order[..leaving].iter().rev() {
                     belt.load(&mut w, cx);
+                    run_breaks(&mut w);
                     assert!(init_walk(&mut w).is_empty());
                 }
                 belt.assert_whole(&w);
@@ -9798,29 +9921,181 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_belt_cut_while_the_rest_is_away_drops_its_items_once() {
-        let mut belt = SavedBelt::new("horizontal");
-        let mut w = SavedBelt::world("horizontal");
-        belt.load(&mut w, 0);
-        assert!(init_walk(&mut w).is_empty());
-        w.block_changed(0, [11, 8, 0], 12, 0);
+    /// Breaks what is queued as the host does, pulleys leaving air here.
+    fn run_breaks(w: &mut CreateWorld) {
+        let states = w.dims[0].states.clone();
+        let loaded: Vec<bool> = (0..3)
+            .map(|cx| w.dims[0].kinetics.is_column_loaded(cx, 0))
+            .collect();
+        w.cut_belts_came(0, |p| {
+            let there = loaded.get((p[0] >> 4) as usize) == Some(&true);
+            there.then(|| states.get(&p).copied().unwrap_or(0))
+        });
         crate::belt::break_cascade(&mut BeltBreakGround(
-            &mut w,
+            w,
             |w: &mut CreateWorld, b: BeltBreak| {
                 let old = w.dims[0].states[&b.pos];
                 w.block_changed(0, b.pos, old, 0);
             },
         ));
-        assert!(w.dims[0].states.is_empty() && w.dims[0].belt_saved.is_empty());
-        assert_eq!(w.dims[0].belt_drops.len(), belt.items.items.len());
-        belt.records.drain(..8);
+        w.settle_belt_copies(0);
+    }
+
+    fn cut(w: &mut CreateWorld, x: i32) {
+        let old = w.dims[0].states[&[x, 8, 0]];
+        w.block_changed(0, [x, 8, 0], old, 0);
+        run_breaks(w);
+    }
+
+    /// Column `cx` leaves with what it holds, as the game saved it.
+    fn leave(
+        w: &mut CreateWorld,
+        belt: &mut SavedBelt,
+        cuts: &mut HashMap<i32, Vec<BeltCut>>,
+        cx: i32,
+    ) {
+        belt.save(w, &[cx]);
+        let d = &w.dims[0];
+        belt.records
+            .retain(|(p, ..)| p[0] >> 4 != cx || d.states.contains_key(p));
+        cuts.insert(cx, w.belt_cuts(0, [cx, 0]).collect());
+        w.column_unloaded(0, cx, 0);
+    }
+
+    fn come(w: &mut CreateWorld, belt: &SavedBelt, cuts: &mut HashMap<i32, Vec<BeltCut>>, cx: i32) {
+        w.load_belt_cuts(0, cuts.remove(&cx).unwrap_or_default().into_iter());
+        belt.load(w, cx);
+        run_breaks(w);
+        assert!(init_walk(w).is_empty());
+    }
+
+    #[test]
+    fn a_belt_cut_while_the_rest_is_away_breaks_whole_once_that_comes() {
+        // Which columns are there, where it is cut, and the order the columns come in after.
+        for (there, at) in [
+            (vec![0], 8),
+            (vec![0], 11),
+            (vec![0], 15),
+            (vec![1], 16),
+            (vec![1], 20),
+            (vec![2], 45),
+            (vec![2], 47),
+            (vec![0, 1], 20),
+            (vec![1, 2], 33),
+            (vec![0, 2], 8),
+            (vec![0, 2], 47),
+        ] {
+            for order in COLUMN_ORDERS {
+                for reopened in [false, true] {
+                    let mut belt = SavedBelt::new("horizontal");
+                    let count = belt.items.items.len();
+                    let mut w = SavedBelt::world("horizontal");
+                    let mut cuts = HashMap::new();
+                    for &cx in &there {
+                        belt.load(&mut w, cx);
+                    }
+                    assert!(init_walk(&mut w).is_empty());
+                    cut(&mut w, at);
+                    let mut dropped = std::mem::take(&mut w.dims[0].belt_drops);
+                    if reopened {
+                        for &cx in &there {
+                            leave(&mut w, &mut belt, &mut cuts, cx);
+                        }
+                        w = SavedBelt::world("horizontal");
+                    } else {
+                        belt.records.retain(|(p, ..)| !there.contains(&(p[0] >> 4)));
+                    }
+                    for cx in order {
+                        if reopened || !there.contains(&cx) {
+                            come(&mut w, &belt, &mut cuts, cx);
+                            dropped.append(&mut w.dims[0].belt_drops);
+                        }
+                    }
+                    let d = &w.dims[0];
+                    let case = format!("{there:?} cut at {at}, {order:?}, {reopened}");
+                    assert!(d.states.is_empty(), "{case}: {:?}", d.states.keys());
+                    assert!(d.belts.is_empty() && d.belt_saved.is_empty(), "{case}");
+                    assert!(d.belt_cuts.is_empty() && d.belt_stale.is_empty(), "{case}");
+                    assert_eq!(dropped.len(), count, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_belt_up_to_the_cut_stands_when_the_old_rest_breaks() {
+        let mut belt = SavedBelt::new("horizontal");
+        let mut w = SavedBelt::world("horizontal");
+        belt.load(&mut w, 0);
+        cut(&mut w, 11);
+        belt.records.retain(|(p, ..)| p[0] >= 16);
+        for (x, state) in [(13, 11), (14, 12), (15, 13)] {
+            w.block_changed(0, [x, 8, 0], 0, state);
+        }
+        assert!(init_walk(&mut w).is_empty());
         for cx in [1, 2] {
             belt.load(&mut w, cx);
+            run_breaks(&mut w);
             assert!(init_walk(&mut w).is_empty());
         }
-        assert!(w.dims[0].belts.is_empty());
-        assert_eq!(w.dims[0].belt_drops.len(), belt.items.items.len());
+        let d = &w.dims[0];
+        assert_eq!(d.states.len(), 3);
+        assert_eq!(d.belts[&[13, 8, 0]].chain.len(), 3);
+    }
+
+    #[test]
+    fn a_belt_built_over_an_old_cut_stands() {
+        for order in COLUMN_ORDERS {
+            let belt = SavedBelt::new("horizontal");
+            let mut w = SavedBelt::world("horizontal");
+            for cx in order {
+                // Kept with the column of the cell that broke.
+                if cx == 0 {
+                    w.load_belt_cuts(0, [([15, 8, 0], [16, 8, 0])].into_iter());
+                }
+                belt.load(&mut w, cx);
+                run_breaks(&mut w);
+                assert!(init_walk(&mut w).is_empty());
+            }
+            belt.assert_whole(&w);
+            assert!(w.dims[0].belt_cuts.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_rest_left_by_an_older_version_breaks_once_all_of_it_is_there() {
+        for order in COLUMN_ORDERS {
+            let mut belt = SavedBelt::new("horizontal");
+            belt.records.drain(..8);
+            let mut w = SavedBelt::world("horizontal");
+            for (i, cx) in order.into_iter().enumerate() {
+                belt.load(&mut w, cx);
+                run_breaks(&mut w);
+                assert!(init_walk(&mut w).is_empty());
+                let left = w.dims[0].states.len();
+                let came = belt.records.iter();
+                let came = came.filter(|(p, ..)| order[..=i].contains(&(p[0] >> 4)));
+                assert_eq!(left, if i == 2 { 0 } else { came.count() }, "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_whose_start_the_level_still_has_stands() {
+        let belt = SavedBelt::new("horizontal");
+        let mut w = SavedBelt::world("horizontal");
+        for cx in 0..3 {
+            w.column_loaded(0, cx, 0);
+        }
+        belt.load(&mut w, 1);
+        belt.load(&mut w, 2);
+        // The level has the first column, whose block entities are not read yet.
+        w.cut_belts_came(0, |p| Some(if p[0] < 16 { 12 } else { 0 }));
+        assert!(w.dims[0].belt_breaks.is_empty());
+        belt.load(&mut w, 0);
+        run_breaks(&mut w);
+        assert!(init_walk(&mut w).is_empty());
+        belt.assert_whole(&w);
     }
 
     #[test]

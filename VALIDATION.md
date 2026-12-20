@@ -58,6 +58,88 @@ The reviewed build's column is from the review, but for the filter row, played h
 
 **Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
 
+## Issue #1271: a belt cut while its other part is unloaded (branch `fix/belt-cut-at-edge`)
+
+Checks, on `55488b4c`: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1443 mod tests, 2015 engine tests, 76 `create-data`
+tests and 173 fuzzer tests pass. The five new tests (four engine, one mod) each fail with their part of the fix taken out. After the review two more: a belt built across an old cut that a crash left saved stands (the engine kept breaking it), and the cuts
+are saved with their column and read back. Each fails with its part taken out. The review found nine other parts that no test notices, such as the wait for a block entity not
+read yet and the glue's changes in `arrive` and `untold`; those are seen only in game.
+
+Played on Dev `814d486` in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 over 13 columns with
+31 items on each, cut at the start, middle or end by `/setblock`, `/setblock ... destroy`, hand, wrench and TNT, the far part away. Then the whole length
+was visited, every item counted and 40 cells of each belt looked at. "Before" is `20a5644d`, the branch of #1273.
+
+| Scene | Before | Fix |
+|---|---|---|
+| Cut at the start, rest away, then loaded | the rest stands (20 of 40 cells) | gone, 31 of 31 |
+| Cut at the end, start away, then loaded | the start's part stands (18 cells), items on it | gone, 31 of 31 |
+| Belts of 300 cut in the middle, both ends away; then loaded, opened again, or killed after a save and opened at either end | not played | gone, all items |
+| Cut beside a column in the first tick it is there, the cut cell loaded for long | the rest stands (7 to 13 cells) | gone, 31 of 31 |
+| Those worlds closed and opened again | not played | nothing left, 31 of 31 |
+| Cut at the end, the game killed, opened at the start | not played | gone, 31 of 31 |
+| Whole, then the rest left, cut at the start, killed after a save, opened at the end | not played killed; 31 of 31 closed and opened | 31 of 31 |
+| Cut by a function in the first tick its chunk is there | all 15 stand in parts, items on them | gone, 31 of 31 |
+| Worlds left by the old build (`20a5644d`) | parts stand | parts without a start go; a start without its end stands |
+| Two worlds of 0.2.5, their belts of 20 saved as 8 or without a length | | 20, with their items, three rounds away |
+| 30 uncut belts over chunk edges, ten rounds of leaving and coming back, then opened again | not played | all 778 segments stand, lengths and items the same each time |
+
+- `/setblock` with air on the start leaves 0 of 31, as in Create: the command clears the block entity first (`BeltBlockEntity.clearContent`). The items
+  first reported as lost were these.
+- Some stacks fall in columns that are not loaded. They are there when those load, after closing, and after a kill that follows a save (`save-all flush` on the
+  server, the pause screen in single player). Killed without a save, single player loses them, and what a vanilla chest broken beside them dropped.
+- A vanilla piston does not move a belt. A mechanical piston glued to a belt whose rest is away refuses (`chunkNotLoaded`), as Create does, and moves it
+  with its 31 items when all of it is loaded.
+- In worlds from before this fix, a part that has its start but lost its end stays and keeps its items: `BeltBlock.initBelt` lets such a belt
+  stand, so it can't be told from a good one. Breaking it drops them.
+
+Not played: a belt cut like this by 0.2.5 itself, `/clone` and structure blocks over the cut, belts with funnels or tunnels on them, and slopes cut this way (the 30 uncut ones include two).
+
+## Other mods' fluids with a lot of data (branch `fix/large-fluid-data`, #1254), in game on Dev `814d486`
+
+The engine names such a fluid `id#<its components in hex>`. Up to 65,535 bytes that is saved as one string. A longer one was saved as an item is, but an item's
+data has its id in it and a fluid's doesn't: so the id was missing and the fluid was read back as none. In a test a name of 65,534 bytes (about 32,760 of data) came
+back and one of 65,536 didn't.
+
+- **Saved** as `{id, components}` when no string holds it, by one pair of functions (`names::saved_fluid`, `read_fluid`) for tanks, creative tanks, basins, spouts,
+  drains, hose pulleys, pipes, a basin's waiting results and whatever of these moves. Shorter names and potions are saved as before.
+- **Read** with its entries by name, as a fluid from a handler is: more of the same joins it, and one that differs in its last byte doesn't.
+- **Sent to clients** without its biggest components when no string holds it. It went without any. A moving block's is cut as its items are.
+- One that 0.2.5 saved without its id can't be found again. The game's log now says so, once for each.
+
+A probe mod (not in the repository) had endless blocks of a fluid with 100, 40,000 and twice 200,000 bytes, the two differing in the last byte, and some text that
+isn't ASCII. A pump filled a tank, a basin and a spout from each, a command a drain. Each tank was copied with `/clone` and onto a piston's platform, which was under way
+when the world was saved. After that the tanks got more, and the copies were pumped into other tanks. "Old" is 0.2.5, whose code for this is main's. Every
+millibucket was counted.
+
+| | Old | Branch |
+| --- | --- | --- |
+| Server with a joined client, quit and reopened | 7 of 25: the 100-byte fluid, and three checks that don't depend on the save | all but the drains; the rig had filled those with 0 mB |
+| The same, engine and server killed after the save | not tried | 25 of 25 |
+| Single player, without spouts and drains | the three big fluids gone | all whole |
+| Single player, killed after what the game had saved by itself (it has no `save-all`) | not tried | 25 of 25 |
+| Branch, then 0.2.5, then the branch, single player | - | every amount kept in 0.2.5, all whole after; drains as above |
+| Water, lava, honey, chocolate, swiftness and a potion with a 40,000-letter name, saved by 0.2.5 and opened with the branch, both modes | 35 of 35 (0.2.5 alone, single player) | 35 of 35 each |
+
+**Going back to 0.2.5**: such a fluid stays in its tank, and the branch reads what 0.2.5 saves as the fluid it was (both in game). 0.2.5 takes it for one with other
+data, so more of it shouldn't join there (only in a test). 0.2.4 loses it, as it does long potions (from its code).
+
+**Limit, as before**: a name that fits a string goes to clients whole, and a moving structure is sent as one piece of data. Measured in a test with a spout each:
+16 with 32,700 bytes of data, 18 with 30,000 or 103 with 5,000 are over a packet's quota (2 MiB as the game counts). What a client does then wasn't tried. Longer
+names are cut: 200 with 40,000 bytes are 13 KB.
+
+`check.sh` passed. Ten parts of the change were taken out, and a test failed for each. One test was added after the play. Only in tests: a pipe's own fluid,
+strings as 0.2.4 wrote them, a moving spout's data for clients.
+
+**Played by the reviewer**, in single player and on a server with a joined client, quit and killed after a real save (the pause menu's in single player): a train
+with six tanks, a spout, a drain and a basin through a portal and back, fluid interfaces emptying and filling a platform, hose pulleys, creative tanks, pipes under
+way, a basin with four fluids and a cannon's print. Every millibucket was there. Drains, spouts, pulleys, creative tanks and the basin after a quit on the server: 99 of 99,
+on main 35 of 99. Worlds with ordinary fluids and all three bottles: 45 of 45 from 0.2.5 and 40 of 40 from 0.2.4, in both modes. A tick with 520 pipes of ordinary
+fluids took as long as on main (8.4 and 8.65 ms, main 8.55 and 8.2 ms); tanks that hold something weren't measured. Not tried: a save while a train is half through the
+portal, and a chunk with a fluid whose data is nested too deep to write (505 levels were saved and read).
+
+A creative tank in a schematic still prints empty when its fluid's name is over 1 KiB, a limit for files from others. Create's tanks drop no
+fluid when broken, so none was picked up.
+
 ## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
 
 Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1442 mod tests, 2011 engine tests, 76
