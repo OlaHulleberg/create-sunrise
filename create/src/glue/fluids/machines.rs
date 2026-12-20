@@ -191,7 +191,7 @@ pub(super) fn tell_splash(
     let players = lv.watchers(pos);
     let m = encode(&Told::Splash {
         pos,
-        fluid: names::shown(&fluid.key(), names::SHOWN_MAX).into_owned(),
+        fluid: names::shown_fluid(&fluid.key()).into_owned(),
     });
     crate::glue::net::send_to_players(lv.host, &players, CHANNEL, &m);
 }

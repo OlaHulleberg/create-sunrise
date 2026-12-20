@@ -180,7 +180,7 @@ fn saved_keys(codes: &Codes) -> Tag {
 
 /// The keys of `codes` as clients are sent them.
 pub(crate) fn shown_keys(codes: &Codes) -> Tag {
-    let shown = |k: &String| Tag::String(names::shown(k, names::SHOWN_MAX).as_ref().into());
+    let shown = |k: &String| Tag::String(names::shown_fluid(k).as_ref().into());
     Tag::List(codes.keys.iter().map(shown).collect())
 }
 

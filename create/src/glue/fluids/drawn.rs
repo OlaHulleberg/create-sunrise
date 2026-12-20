@@ -66,8 +66,7 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
                                 .flatten()
                     {
                         let key = fluid.key();
-                        let key = names::shown(&key, names::SHOWN_MAX);
-                        c.push(Tag::String(key.as_ref().into()));
+                        c.push(Tag::String(names::shown_fluid(&key).as_ref().into()));
                         c.push(Tag::Long(time - i64::from(FILLING_TIME - left)));
                     }
                     c

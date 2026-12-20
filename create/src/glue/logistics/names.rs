@@ -240,7 +240,7 @@ fn cut_key(name: &str, most: usize) -> u64 {
 }
 
 /// `name` as clients are sent it, at most `most` bytes long: itself when it fits, else of the same
-/// item without what its picture doesn't need ([`cut`]).
+/// item without what its picture doesn't need ([`cut`]). For a fluid's key see [`shown_fluid`].
 pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
     if name.len() <= most {
         return Cow::Borrowed(name);
@@ -262,6 +262,18 @@ pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
         });
         short
     }))
+}
+
+/// A fluid's key as clients are sent it: a potion's as its bottle's ([`shown`]). What another
+/// mod's fluid needs of its data isn't known here, so that goes whole, or without it where no
+/// string holds it.
+pub(crate) fn shown_fluid(key: &str) -> Cow<'_, str> {
+    match key.split_once('#') {
+        Some((id, _)) if !key.contains('|') => {
+            Cow::Borrowed(if fits_string(key) { key } else { id })
+        }
+        _ => shown(key, SHOWN_MAX),
+    }
 }
 
 fn shorten(name: &str, most: usize) -> String {
@@ -845,6 +857,29 @@ mod tests {
             );
             assert!(w.bytes <= WHOLE_BYTES);
         });
+    }
+
+    /// Another mod's fluid keeps its data as far as a string holds it.
+    #[test]
+    fn another_mods_fluid_is_sent_with_its_data() {
+        use create_engine::tank::Fluid;
+        let key = |letters: usize| {
+            let data = Compound::from([(
+                "minecraft:custom_name".into(),
+                Tag::String("n".repeat(letters).as_str().into()),
+            )]);
+            let mut key = "addon:goo#".to_owned();
+            push_hex(&mut key, &Tag::Compound(data).to_network_bytes().unwrap());
+            key
+        };
+        for letters in [100, 5_000, 20_000] {
+            assert_eq!(shown_fluid(&key(letters)), key(letters));
+        }
+        assert_eq!(shown_fluid(&key(40_000)), "addon:goo");
+        assert_eq!(shown_fluid("addon:goo"), "addon:goo");
+        let short = shown_fluid(&potion()).into_owned();
+        assert!(short.len() <= SHOWN_MAX);
+        assert!(matches!(Fluid::of_key(&short), Some(Fluid::Potion(_))));
     }
 
     #[test]
