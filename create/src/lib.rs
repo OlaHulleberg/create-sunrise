@@ -586,6 +586,14 @@ impl Hooks for Create {
         glue::drops::block_drops(level, event)
     }
 
+    fn loot_table_load(
+        &self,
+        _context: &dyn crate::platform::DataLoadContext,
+        event: &mut crate::platform::LootTableLoadEvent<'_>,
+    ) {
+        glue::drops::loot_table_load(event);
+    }
+
     fn loot_drops(
         &self,
         host: &mut dyn ServerHost,

@@ -20,7 +20,7 @@ const BRACKET: &str = "BracketState";
 /// Another mod's bracket's block id, in a saved or carried bracket.
 pub(super) const BLOCK: &str = "Block";
 const PLACARD: &str = "PlacardItem";
-const CLIPBOARD: &str = "ClipboardItem";
+pub(crate) const CLIPBOARD: &str = "ClipboardItem";
 const SUPPLY: &str = "Supply";
 const HATCH: &str = "HatchFilter";
 

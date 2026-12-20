@@ -224,6 +224,19 @@ enum Left {
     Gauges(usize),
 }
 
+/// How many stacks what went in level `dim` still has to drop, taken.
+#[cfg(test)]
+pub(super) fn dropping(dim: usize) -> usize {
+    with(dim, |n| {
+        let left = std::mem::take(&mut n.left).into_iter();
+        left.map(|(_, left)| match left {
+            Left::Ticker(t) => t.payments.len() + t.categories.iter().flatten().count(),
+            Left::Gauges(extra) => extra,
+        })
+        .sum()
+    })
+}
+
 impl Net {
     /// `getUnloadedLinkCount`.
     fn unloaded_links(&self, net: Network) -> usize {
@@ -1013,6 +1026,33 @@ impl Subsystem for Stock {
         let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {
             chunk_load(lv, &own);
+        }
+    }
+
+    /// A ticker's payments and categories, and a gauge's other panels.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        _block: create_engine::Block,
+        tag: &Compound,
+        _cleared: bool,
+    ) {
+        let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
+        let host: &dyn crate::platform::Host = &*lv.host;
+        let mut left: Vec<Left> = list(&own, "tickers")
+            .iter()
+            .map(|c| Left::Ticker(ticker_of(host, c)))
+            .collect();
+        let panels: std::collections::HashSet<u8> =
+            list(&own, "gauges").iter().map(gauge::slot_of).collect();
+        if panels.len() > 1 {
+            left.push(Left::Gauges(panels.len() - 1));
+        }
+        if !left.is_empty() {
+            with(lv.dim, |n| {
+                n.left.extend(left.into_iter().map(|l| (pos, l)))
+            });
         }
     }
 
@@ -2684,6 +2724,49 @@ fn lists(lv: &ServerLevel<'_>, inside: &dyn Fn(&[i32; 3]) -> bool) -> Option<Com
     ]))
 }
 
+/// A ticker's saved data.
+fn ticker_of(host: &dyn crate::platform::Host, c: &Compound) -> Ticker {
+    Ticker {
+        network: st::network_from_ints(&ints(c.get(&"Freq".into()))),
+        previous: text(c.get(&"PreviousAddress".into())),
+        // `read`: stacks that are not filters are left out.
+        categories: match c.get(&"Categories".into()) {
+            Some(Tag::List(l)) => l
+                .iter()
+                .map(|t| match t {
+                    Tag::Compound(t) => ItemStack::from_nbt(host, t),
+                    _ => None,
+                })
+                .filter(|s| s.as_ref().is_none_or(|s| categories::is_filter(host, s)))
+                .collect(),
+            _ => Vec::new(),
+        },
+        payments: match c.get(&"ReceivedPayments".into()) {
+            Some(Tag::List(l)) => l
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::Compound(t) => ItemStack::from_nbt(host, t),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        hidden: match c.get(&"HiddenCategories".into()) {
+            Some(Tag::List(l)) => l
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::Compound(t) => Some((
+                        st::network_from_ints(&ints(t.get(&"Id".into())))?,
+                        ints(t.get(&"Indices".into())),
+                    )),
+                    _ => None,
+                })
+                .collect(),
+            _ => HashMap::new(),
+        },
+    }
+}
+
 /// Links, tickers, requesters and gauges back (`read`): from an older version's column data, or
 /// one block entity's (`entity_data::join`).
 fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
@@ -2718,48 +2801,8 @@ fn chunk_load(lv: &ServerLevel<'_>, data: &Compound) {
         for c in list(data, "tickers") {
             let Some(pos) = pos_of(&c) else { continue };
             n.ticker_syncs.push(pos);
-            n.tickers.insert(
-                pos,
-                Ticker {
-                    network: net_of(&c),
-                    previous: text(c.get(&"PreviousAddress".into())),
-                    // `read`: stacks that are not filters are left out.
-                    categories: match c.get(&"Categories".into()) {
-                        Some(Tag::List(l)) => l
-                            .iter()
-                            .map(|t| match t {
-                                Tag::Compound(t) => ItemStack::from_nbt(host, t),
-                                _ => None,
-                            })
-                            .filter(|s| s.as_ref().is_none_or(|s| categories::is_filter(host, s)))
-                            .collect(),
-                        _ => Vec::new(),
-                    },
-                    payments: match c.get(&"ReceivedPayments".into()) {
-                        Some(Tag::List(l)) => l
-                            .iter()
-                            .filter_map(|t| match t {
-                                Tag::Compound(t) => ItemStack::from_nbt(host, t),
-                                _ => None,
-                            })
-                            .collect(),
-                        _ => Vec::new(),
-                    },
-                    hidden: match c.get(&"HiddenCategories".into()) {
-                        Some(Tag::List(l)) => l
-                            .iter()
-                            .filter_map(|t| match t {
-                                Tag::Compound(t) => Some((
-                                    st::network_from_ints(&ints(t.get(&"Id".into())))?,
-                                    ints(t.get(&"Indices".into())),
-                                )),
-                                _ => None,
-                            })
-                            .collect(),
-                        _ => HashMap::new(),
-                    },
-                },
-            );
+            let ticker = ticker_of(host, &c);
+            n.tickers.insert(pos, ticker);
         }
         for c in list(data, "requesters") {
             let Some(pos) = pos_of(&c) else { continue };

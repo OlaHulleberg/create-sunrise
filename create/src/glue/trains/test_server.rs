@@ -2942,7 +2942,8 @@ impl LevelBlocksBackendMut for TestServer {
         Ok(Some(Vec::new()))
     }
 
-    /// `Block.getDrops`: the loot alone, as no hook hears it.
+    /// `Block.getDrops`: the loot alone, with the pools the mod adds to the table, as no hook hears
+    /// it.
     fn level_block_drops(
         &mut self,
         level: LevelRef,
@@ -2950,13 +2951,40 @@ impl LevelBlocksBackendMut for TestServer {
         tool: Option<&ItemStack>,
         entity: Option<EntityRef>,
     ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
-        let name = self
+        let Some(name) = self
             .level_block_state(level, pos)
-            .and_then(|state| self.block_state_string(state));
-        let Some(table) = name.map(|n| states::split(&n).0.replacen(':', ":blocks/", 1)) else {
+            .and_then(|state| self.block_state_string(state))
+        else {
             return Ok(None);
         };
-        self.level_roll_loot(level, &table, pos.map(f64::from), tool, entity)
+        let (block, props) = states::split(&name);
+        let table = block.replacen(':', ":blocks/", 1);
+        let own = self.level_roll_loot(level, &table, pos.map(f64::from), tool, entity)?;
+        let mut added = crate::platform::serde_json::json!({ "pools": [] });
+        crate::glue::drops::add_pools(&table, &mut added);
+        let items: Vec<ItemStack> = added["pools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|pool| {
+                pool["condition"]["state"].as_object().is_none_or(|state| {
+                    state.iter().all(|(k, v)| {
+                        let has = props.iter().find(|(p, _)| *p == k.as_str());
+                        has.is_some_and(|(_, has)| v.as_str() == Some(&has[..]))
+                    })
+                })
+            })
+            .filter_map(|pool| {
+                let entry = &pool["entries"][0];
+                let item = entry["name"].as_str().or(entry["value"].as_str())?;
+                let item = Identifier::parse(&item.replace(":blocks/", ":")).unwrap();
+                ItemStack::new(self.item_key(&item)?, 1)
+            })
+            .collect();
+        if own.is_none() && items.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(own.into_iter().flatten().chain(items).collect()))
     }
 
     /// `Block.dropResources`: the block stays, its resources drop as `destroy_block`'s would.

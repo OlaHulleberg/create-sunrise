@@ -283,6 +283,40 @@ impl Subsystem for Logistics {
         load_entity(lv, pos, block, tag);
     }
 
+    fn read_leaving(&self, dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
+        if block == Block::Belt {
+            read_belt(dim, pos, tag);
+        }
+    }
+
+    /// Every filter kept under these keys drops alike (`FilteringBehaviour.destroy`): the
+    /// tunnels', and those of the blocks of other subsystems.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        tag: &Compound,
+        cleared: bool,
+    ) {
+        // `DeployerBlockEntity.clearContent` clears its filter alone.
+        if cleared && block == Block::Deployer {
+            return;
+        }
+        let sides = match tag.get(&SIDE_FILTERS.into()) {
+            Some(Tag::List(sides)) => sides.as_slice(),
+            _ => &[],
+        };
+        let sides = sides.iter().filter_map(|t| match t {
+            Tag::Compound(side) => side.get(&FILTER.into()),
+            _ => None,
+        });
+        for saved in tag.get(&FILTER.into()).into_iter().chain(sides) {
+            let filter = filters::filter_from_nbt(&*lv.host, saved);
+            filters::drop_filter(lv.dim, pos, filter);
+        }
+    }
+
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {
         saved_keys(block)
     }
@@ -1499,6 +1533,15 @@ pub(crate) fn printed_tunnel(saved: &Compound) -> Compound {
 
 const SELECTION_MODE: &str = "SelectionMode";
 
+/// The `read` of a belt's fields in `tag`.
+fn read_belt(dim: usize, pos: [i32; 3], tag: &Compound) {
+    if let Some(Tag::Compound(c)) = tag.get(&INVENTORY.into())
+        && let Some(inv) = belt_from_tag(c)
+    {
+        with_world(|w| w.read_belt_items(dim, pos, inv));
+    }
+}
+
 /// The `read`s of the fields [`save_entities`] writes.
 fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let dim = lv.dim;
@@ -1527,13 +1570,7 @@ fn load_entity(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Comp
         });
     }
     match block {
-        Block::Belt => {
-            if let Some(Tag::Compound(c)) = tag.get(&INVENTORY.into())
-                && let Some(inv) = belt_from_tag(c)
-            {
-                with_world(|w| w.read_belt_items(dim, pos, inv));
-            }
-        }
+        Block::Belt => read_belt(dim, pos, tag),
         Block::BrassTunnel => {
             let sides: Vec<(Dir, create_engine::filter::Filter)> =
                 match tag.get(&SIDE_FILTERS.into()) {

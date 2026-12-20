@@ -636,6 +636,10 @@ impl Subsystem for Packages {
         }
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         let mut own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         if !own.is_empty() {

@@ -113,7 +113,7 @@ pub(crate) use carts::{
     is_cart_key, put_cart_carried, set_cart_states, set_cart_storage, set_cart_tanks,
     take_cart_carried, with_cart_held, with_cart_storage,
 };
-pub(crate) use carts::{held_move, hold_stalled, rail_item, rider_logged_out};
+pub(crate) use carts::{held_move, hold_stalled, rider_logged_out};
 pub(crate) use client::standing as carriage_standing;
 pub use controls::TrainControls;
 pub(crate) use controls::drivers;

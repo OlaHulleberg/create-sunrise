@@ -1,17 +1,22 @@
 //! What Create's blocks drop besides their loot table (`create_engine::drops`), given to every way
 //! of breaking them: the game's breaks and the mod's own ([`block_drops`]), explosions
 //! ([`loot_drops`]) and what takes a block's drops without breaking it, as the wrench does
-//! ([`of_block`]).
+//! ([`of_block`]). The tables of Create's own belt, cart assembler and clipboard have their part of
+//! it themselves ([`loot_table_load`]), so `/loot … mine`, which tells no hook, gives it too.
 
 use super::server::ServerLevel;
-use super::{decor, logistics, states, stock, trains, world};
+use super::{decor, logistics, states, stock, world};
+use crate::platform::serde_json::{Value, json};
 use crate::platform::{
-    BlockInteraction, BlockPart, BlockState, CanDropFromExplosionEvent, Flow, ItemDrop, ItemStack,
-    LevelHost, Registrar, ServerHost, Tags, sunrise_part,
+    BlockInteraction, BlockPart, BlockState, CanDropFromExplosionEvent, Compound, Flow, Identifier,
+    ItemDrop, ItemStack, LevelHost, LootStackEditor, LootTableLoadEvent, LootTypeContext,
+    ModLootFunction, ModLootFunctionCodec, Registrar, ServerHost, Tag, Tags, sunrise_part,
 };
 use create_engine::Block;
+use create_engine::cart::RailType;
 use create_engine::drops::{self, Added};
 use std::cell::Cell;
+use std::sync::Arc;
 
 thread_local! {
     /// Where the explosion now breaking a block that decays more than its loot lets drops decay.
@@ -33,7 +38,139 @@ enum Change {
 
 fn added(broken: &Broken) -> Option<Added> {
     let id = states::id(broken.state)?;
-    world::with_world(|w| drops::added(&w.table, id, broken.entity)).flatten()
+    let added = world::with_world(|w| drops::added(&w.table, id, broken.entity)).flatten()?;
+    // Create's own belt has it in its table; another mod's acting as it has a table of its own.
+    let in_table = added == Added::Shaft && broken.state.block() == states::key(Block::Belt);
+    (!in_table).then_some(added)
+}
+
+/// Which of a block's table's drops go on: of the rest of a belt broken before, the shaft alone; of
+/// a clipboard, none of its own, as the world may know better.
+enum Keeps {
+    All,
+    But(Option<ItemStack>),
+    Only(Option<ItemStack>),
+}
+
+impl Keeps {
+    fn of(broken: &Broken, added: Option<&Added>) -> Self {
+        if gone_with_its_belt(broken) {
+            Self::Only(logistics::shaft_item())
+        } else if matches!(added, Some(Added::Clipboard)) {
+            Self::But(decor::plain_clipboard())
+        } else {
+            Self::All
+        }
+    }
+
+    fn keeps(&self, stack: Option<&ItemStack>) -> bool {
+        let is = |item: &Option<ItemStack>| {
+            item.as_ref()
+                .zip(stack)
+                .is_some_and(|(item, stack)| item.item() == stack.item())
+        };
+        match self {
+            Self::All => true,
+            Self::But(item) => !is(item),
+            Self::Only(item) => is(item),
+        }
+    }
+}
+
+const CLIPBOARD_PAGES: &str = "create:placed_clipboard";
+
+/// What `getDrops` of Create's own blocks adds to their loot: the shaft's and the rail's own
+/// tables, and the clipboard with its pages.
+pub(crate) fn loot_table_load(event: &mut LootTableLoadEvent<'_>) {
+    add_pools(event.id, event.table);
+}
+
+pub(in crate::glue) fn add_pools(id: &str, table: &mut Value) {
+    let nested = |table: String, block: &str, property: &str, value: &str| {
+        json!({
+            "rolls": 1.0,
+            "bonus_rolls": 0.0,
+            "entries": [{ "type": "minecraft:loot_table", "value": table }],
+            "condition": {
+                "type": "minecraft:match_block",
+                "blocks": block,
+                "state": { property: value },
+            },
+        })
+    };
+    let pools: Vec<Value> = match id {
+        "create:blocks/belt" => ["start", "end", "pulley"]
+            .map(|part| nested("create:blocks/shaft".into(), "create:belt", "part", part))
+            .into(),
+        "create:blocks/cart_assembler" => RailType::ALL
+            .map(|kind| {
+                let table = kind.item().replace(':', ":blocks/");
+                nested(table, "create:cart_assembler", "rail_type", kind.name())
+            })
+            .into(),
+        "create:blocks/clipboard" => vec![json!({
+            "rolls": 1.0,
+            "bonus_rolls": 0.0,
+            "entries": [{
+                "type": "minecraft:item",
+                "name": "create:clipboard",
+                "modifier": [{ "type": CLIPBOARD_PAGES }],
+            }],
+        })],
+        _ => return,
+    };
+    if let Some(table) = table.as_object_mut()
+        && let Some(all) = table
+            .entry("pools")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+    {
+        all.extend(pools);
+    }
+}
+
+/// `ClipboardBlock.getDrops`: the clipboard has the components its block entity keeps, and there is
+/// none without a block entity.
+struct ClipboardPages;
+
+impl ModLootFunctionCodec for ClipboardPages {
+    fn decode(&self, _: &Value) -> Result<Arc<dyn ModLootFunction>, String> {
+        Ok(Arc::new(ClipboardPages))
+    }
+}
+
+impl ModLootFunction for ClipboardPages {
+    fn apply(
+        &self,
+        stack: &mut LootStackEditor<'_>,
+        context: &mut dyn LootTypeContext,
+    ) -> Result<(), String> {
+        let Some(Tag::Compound(entity)) = context.params().block_entity() else {
+            stack.set_count(0);
+            return Ok(());
+        };
+        let Some(components) = pages(entity) else {
+            return Ok(());
+        };
+        let mut whole = stack.to_owned().map_err(|e| format!("{e:?}"))?;
+        whole.components.extend(
+            components
+                .iter()
+                .map(|(id, value)| (id.to_string_lossy(), Some(value.clone()))),
+        );
+        stack.replace(whole).map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// The components of the clipboard the saved block entity `entity` keeps.
+fn pages(entity: &Compound) -> Option<&Compound> {
+    let Some(Tag::Compound(item)) = entity.get(&decor::CLIPBOARD_ITEM_KEY.into()) else {
+        return None;
+    };
+    match item.get(&"components".into())? {
+        Tag::Compound(components) => Some(components),
+        _ => None,
+    }
 }
 
 /// Whether a belt broken before in the same tick has taken this segment: it drops no connector, and
@@ -52,7 +189,6 @@ fn change(
     let &Broken { dim, pos, .. } = broken;
     match added {
         Added::Shaft => logistics::shaft_item().map(Change::Add),
-        Added::Rail(kind) => trains::rail_item(kind).map(Change::Add),
         Added::Clipboard => decor::dropped_clipboard(dim, pos).map(Change::Add),
         Added::Program => {
             stock::shop::programmed(tags, dim, pos, drops).map(|(i, s)| Change::Set(i, s))
@@ -75,10 +211,15 @@ pub(crate) fn block_drops(
         state: event.state,
         entity: event.block_entity.is_some() || event.block_entity_data.is_some(),
     };
-    if gone_with_its_belt(&broken) {
-        event.drops.clear();
+    let added = added(&broken);
+    let keeps = Keeps::of(&broken, added.as_ref());
+    if !matches!(keeps, Keeps::All) {
+        event.drops.retain(|drop| {
+            let stack = drop.stack().and_then(|s| s.project());
+            keeps.keeps(stack.as_ref())
+        });
     }
-    let Some(added) = added(&broken) else {
+    let Some(added) = added else {
         return Flow::Continue;
     };
     let now = event.drops.iter().map(|d| d.stack()?.project());
@@ -118,10 +259,16 @@ pub(crate) fn loot_drops(
         state,
         entity: true,
     };
-    if gone_with_its_belt(&broken) {
-        event.drops.clear();
+    let added = added(&broken);
+    let keeps = Keeps::of(&broken, added.as_ref());
+    if !matches!(keeps, Keeps::All) {
+        for i in (0..event.drops.len()).rev() {
+            if !keeps.keeps(event.drops.get(i).as_ref()) {
+                event.drops.remove(i);
+            }
+        }
     }
-    let Some(added) = added(&broken) else {
+    let Some(added) = added else {
         return;
     };
     if decays && added.decays() {
@@ -164,6 +311,8 @@ pub(crate) fn of_block(
         entity: lv.host.block_entity(lv.level, pos).is_some(),
     };
     if let Some(added) = added(&broken) {
+        let keeps = Keeps::of(&broken, Some(&added));
+        drops.retain(|stack| keeps.keeps(Some(stack)));
         let now = drops.iter().cloned().map(Some);
         match change(lv.host.tags(), &broken, added, now) {
             Some(Change::Add(stack)) => drops.push(stack),
@@ -191,9 +340,9 @@ impl BlockPart for Exploded {
 }
 
 pub(crate) fn register(r: &mut dyn Registrar) {
-    for block in [Block::Belt, Block::CartAssembler] {
-        states::block_part(r, block, Exploded);
-    }
+    let id = Identifier::parse(CLIPBOARD_PAGES).expect("a valid id");
+    r.register_loot_function_type(&id, ClipboardPages);
+    states::block_part(r, Block::Belt, Exploded);
 }
 
 #[cfg(test)]
@@ -202,7 +351,7 @@ mod tests {
     use crate::glue::deployer_clicks::{PLAYER, POS, clear, place, run};
     use crate::glue::names::Named as _;
     use crate::glue::trains::test_server::{
-        AIR, ASSEMBLER, BELT, BELT_END, BELT_MIDDLE, TestServer,
+        AIR, ASSEMBLER_NORTH_SOUTH, BELT, BELT_END, BELT_MIDDLE, TestServer, isolated_assembly,
     };
     use crate::platform::__private::BlockDropsCall;
     use crate::platform::__private::built;
@@ -217,6 +366,155 @@ mod tests {
     const CLIPBOARD: &str = "create:clipboard[face=wall,facing=north,written=true]";
     const CLOTH: &str = "create:red_table_cloth[entity=true]";
     const ITEMS: &[&str] = &["create:red_table_cloth"];
+    const CONNECTOR: &str = "create:belt_connector";
+    const SHAFT: &str = "create:shaft";
+    const COPPER: &str = "mymod:copper_belt[facing=south,part=start,slope=horizontal]";
+
+    /// Another mod's belt acting as Create's, whose loot table is that mod's own.
+    struct CopperBelt;
+
+    #[crate::platform::__subscriptions]
+    impl crate::platform::Hooks for CopperBelt {
+        fn register(&self, r: &mut dyn Registrar, _: &crate::platform::RegistrationContext) {
+            states::add_alias(r, "mymod:copper_belt", Block::Belt).unwrap();
+        }
+    }
+
+    fn run_with_copper_belt(test: &str, f: impl FnOnce(&mut TestServer)) {
+        isolated_assembly(test, || {
+            let addon = crate::platform::ModEntry::new("mymod", Box::new(CopperBelt));
+            // One acts as Create's with all of the states the test's has.
+            let states = [
+                (COPPER, 0),
+                (
+                    "mymod:copper_belt[facing=south,part=end,slope=horizontal]",
+                    1,
+                ),
+                (
+                    "mymod:copper_belt[facing=east,part=start,slope=horizontal]",
+                    2,
+                ),
+                (
+                    "mymod:copper_belt[facing=east,part=middle,slope=horizontal]",
+                    3,
+                ),
+                (
+                    "mymod:copper_belt[facing=east,part=end,slope=horizontal]",
+                    4,
+                ),
+                (
+                    "mymod:copper_belt[facing=south,part=middle,slope=horizontal]",
+                    5,
+                ),
+                (
+                    "mymod:copper_belt[facing=south,part=start,slope=vertical]",
+                    6,
+                ),
+                ("mymod:copper_belt[facing=west,part=end,slope=vertical]", 7),
+                (CLIPBOARD, 0),
+            ];
+            let (mut s, world) = TestServer::with_create_and_addon(&states, &[], Some(addon));
+            world::with_test_world(world, || f(&mut s));
+        });
+    }
+
+    fn table(id: &str) -> Value {
+        let mut table = json!({ "type": "minecraft:block", "pools": [{ "rolls": 1.0 }] });
+        add_pools(id, &mut table);
+        assert_eq!(table["pools"][0], json!({ "rolls": 1.0 }), "its own stay");
+        table
+    }
+
+    /// The tables `/loot … mine` rolls, which tells no hook of a block's drops.
+    #[test]
+    fn create_s_tables_have_the_shaft_the_rail_and_the_clipboard() {
+        let nested = |id: &str, property: &str| -> Vec<(String, String)> {
+            let table = table(id);
+            let pools = table["pools"].as_array().unwrap()[1..].iter();
+            pools
+                .map(|pool| {
+                    assert_eq!(pool["entries"][0]["type"], "minecraft:loot_table");
+                    assert_eq!(pool["condition"]["type"], "minecraft:match_block");
+                    let text = |v: &Value| v.as_str().unwrap().to_owned();
+                    (
+                        text(&pool["condition"]["state"][property]),
+                        text(&pool["entries"][0]["value"]),
+                    )
+                })
+                .collect()
+        };
+        let own = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        let shaft = "create:blocks/shaft";
+        assert_eq!(
+            nested("create:blocks/belt", "part"),
+            own(&[("start", shaft), ("end", shaft), ("pulley", shaft)])
+        );
+        assert_eq!(
+            nested("create:blocks/cart_assembler", "rail_type"),
+            own(&[
+                ("regular", "minecraft:blocks/rail"),
+                ("powered_rail", "minecraft:blocks/powered_rail"),
+                ("detector_rail", "minecraft:blocks/detector_rail"),
+                ("activator_rail", "minecraft:blocks/activator_rail"),
+                ("controller_rail", "create:blocks/controller_rail"),
+            ])
+        );
+        let clipboard = table("create:blocks/clipboard");
+        let entry = &clipboard["pools"][1]["entries"][0];
+        assert_eq!(entry["name"], "create:clipboard");
+        assert_eq!(entry["modifier"][0]["type"], CLIPBOARD_PAGES);
+        let other = table("mymod:blocks/copper_belt");
+        assert_eq!(other["pools"].as_array().unwrap().len(), 1);
+    }
+
+    /// The game asks the mod's hook as it loads each table, and can read what that adds.
+    #[test]
+    fn the_game_s_tables_get_the_pools() {
+        struct Load;
+        impl crate::platform::LoadReader for Load {
+            fn registry(&self, _: &str) -> Option<&[String]> {
+                None
+            }
+            fn fluid_tags(&self) -> Option<&[(String, Arc<[String]>)]> {
+                None
+            }
+            fn setting(&self, _: &str, _: &str) -> Option<&str> {
+                None
+            }
+        }
+        run_with_copper_belt(
+            "glue::drops::tests::the_game_s_tables_get_the_pools",
+            |_| {
+                let origin = crate::platform::DataLoadOrigin::ServerDataLoad;
+                let context = crate::platform::OwningLoad::new(origin, &Load);
+                for (id, pools) in [("belt", 3), ("cart_assembler", 5), ("clipboard", 1)] {
+                    let mut table = json!({ "type": "minecraft:block" });
+                    let id = format!("create:blocks/{id}");
+                    crate::platform::dispatch_loot_table_load(&context, &id, &mut table);
+                    assert_eq!(table["pools"].as_array().map(Vec::len), Some(pools), "{id}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_dropped_clipboard_has_what_its_block_entity_keeps() {
+        let keeps = |item: Tag| Compound::from([("ClipboardItem".into(), item)]);
+        let written = Tag::compound([("create:clipboard_type", Tag::Int(1))]);
+        let item = Tag::compound([
+            ("id", Tag::String("create:clipboard".into())),
+            ("components", written.clone()),
+        ]);
+        let entity = keeps(item);
+        assert_eq!(pages(&entity).cloned().map(Tag::Compound), Some(written));
+        let blank = Tag::compound([("id", Tag::String("create:clipboard".into()))]);
+        assert_eq!(pages(&keeps(blank)), None);
+        assert_eq!(pages(&Compound::new()), None);
+    }
 
     /// What an explosion of `radius` (or none: a player's break) leaves of the block at [`POS`],
     /// of whose loot `kept` is left.
@@ -330,11 +628,12 @@ mod tests {
         fn clear(&mut self) {
             self.0.clear();
         }
-        fn truncate(&mut self, _: usize) {
-            unreachable!()
+        fn truncate(&mut self, len: usize) {
+            self.0.truncate(len);
         }
-        fn swap(&mut self, _: usize, _: usize) -> bool {
-            unreachable!()
+        fn swap(&mut self, a: usize, b: usize) -> bool {
+            self.0.swap(a, b);
+            true
         }
     }
 
@@ -381,12 +680,10 @@ mod tests {
             |s| {
                 s.tells_all = true;
                 s.tag_item("create:table_cloths", ITEMS[0]);
-                let connector = "create:belt_connector";
                 for (name, loot, want) in [
-                    (BELT, &[connector][..], &[connector, "create:shaft"][..]),
-                    (BELT_MIDDLE, &[connector], &[connector]),
-                    (ASSEMBLER, &[], &["minecraft:powered_rail"]),
-                    (CLIPBOARD, &[], &["create:clipboard"]),
+                    (BELT, &[CONNECTOR, SHAFT][..], &[CONNECTOR, SHAFT][..]),
+                    (BELT_MIDDLE, &[CONNECTOR], &[CONNECTOR]),
+                    (CLIPBOARD, &["create:clipboard"], &["create:clipboard"]),
                     (CLOTH, ITEMS, ITEMS),
                 ] {
                     place(s, POS, name);
@@ -407,35 +704,32 @@ mod tests {
                 place(s, POS, BELT);
                 s.set_entity_kind(POS, crate::glue::kinetics::kind().unwrap());
                 clear(s, next);
-                let drops = broken(s, &[connector]);
-                assert_eq!(names(s, &drops), ["create:shaft"]);
+                let drops = broken(s, &[CONNECTOR, SHAFT]);
+                assert_eq!(names(s, &drops), [SHAFT]);
             },
         );
     }
 
-    /// `getDrops` runs for an explosion too; a player's break is told its drops a second time,
-    /// and adds to them only then.
+    /// `getDrops` runs for an explosion too; a player's break is told its drops a second time, and
+    /// adds to them only then.
     #[test]
-    fn an_explosion_leaves_the_shaft_and_the_rail() {
-        run(
-            "glue::drops::tests::an_explosion_leaves_the_shaft_and_the_rail",
-            &[(CLIPBOARD, 0), (CLOTH, 0)],
-            ITEMS,
+    fn an_explosion_leaves_the_shaft_and_the_clipboard() {
+        run_with_copper_belt(
+            "glue::drops::tests::an_explosion_leaves_the_shaft_and_the_clipboard",
             |s| {
-                let connector = "create:belt_connector";
-                place(s, POS, BELT);
-                let left = exploded(s, Some(4.0), &[connector]);
-                assert_eq!(names(s, &left), [connector, "create:shaft"]);
-                let left = exploded(s, None, &[connector]);
-                assert_eq!(names(s, &left), [connector]);
-                place(s, POS, BELT_MIDDLE);
-                let left = exploded(s, Some(4.0), &[]);
-                assert!(left.is_empty());
-                clear(s, POS);
-                place(s, POS, ASSEMBLER);
-                let left = exploded(s, Some(4.0), &[]);
-                assert_eq!(names(s, &left), ["minecraft:powered_rail"]);
-                assert!(exploded(s, None, &[]).is_empty());
+                for (name, loot, blown) in [
+                    (BELT, &[CONNECTOR, SHAFT][..], &[CONNECTOR, SHAFT][..]),
+                    (COPPER, &[CONNECTOR], &[CONNECTOR, SHAFT]),
+                    (BELT_MIDDLE, &[], &[]),
+                    (CLIPBOARD, &["create:clipboard"], &["create:clipboard"]),
+                ] {
+                    place(s, POS, name);
+                    let left = exploded(s, Some(4.0), loot);
+                    assert_eq!(names(s, &left), blown, "{name}");
+                    let left = exploded(s, None, loot);
+                    assert_eq!(names(s, &left), loot, "{name}");
+                    clear(s, POS);
+                }
             },
         );
     }
@@ -450,35 +744,27 @@ mod tests {
             &[],
             &[],
             |s| {
-                let connector = "create:belt_connector";
                 s.tells_all = true;
                 place(s, NEXT, BELT);
                 place(s, POS, BELT_END);
                 clear(s, NEXT);
-                let left = exploded(s, Some(4.0), &[connector]);
-                assert_eq!(
-                    names(s, &left),
-                    [connector, "create:shaft"],
-                    "another belt's"
-                );
+                let left = exploded(s, Some(4.0), &[CONNECTOR, SHAFT]);
+                assert_eq!(names(s, &left), [CONNECTOR, SHAFT], "another belt's");
                 place(s, NEXT, BELT_END);
                 clear(s, POS);
                 place(s, POS, BELT);
                 clear(s, NEXT);
-                let left = exploded(s, Some(4.0), &[connector]);
-                assert_eq!(names(s, &left), ["create:shaft"]);
+                let left = exploded(s, Some(4.0), &[CONNECTOR, SHAFT]);
+                assert_eq!(names(s, &left), [SHAFT]);
             },
         );
     }
 
-    /// The shaft and the rail are rolled from loot tables with `survives_explosion`; a clipboard
-    /// isn't.
+    /// A shaft is rolled from its loot table with `survives_explosion`; a clipboard isn't.
     #[test]
     fn a_decaying_explosion_takes_some_of_the_shafts() {
-        run(
+        run_with_copper_belt(
             "glue::drops::tests::a_decaying_explosion_takes_some_of_the_shafts",
-            &[(CLIPBOARD, 0), (CLOTH, 0)],
-            ITEMS,
             |s| {
                 s.random = Some(crate::platform::LegacyRandomSource::new(1116));
                 let mut left = |name, at| {
@@ -492,9 +778,9 @@ mod tests {
                     clear(s, POS);
                     n
                 };
-                let some = left(BELT, POS);
+                let some = left(COPPER, POS);
                 assert!((1..40).contains(&some), "{some} of 64");
-                assert_eq!(left(BELT, [9, 9, 9]), 64, "another block's decay");
+                assert_eq!(left(COPPER, [9, 9, 9]), 64, "another block's decay");
                 assert_eq!(left(CLIPBOARD, POS), 64);
             },
         );
@@ -506,7 +792,7 @@ mod tests {
         run(
             "glue::drops::tests::what_takes_a_block_s_drops_gets_all_of_them",
             &[(CLIPBOARD, 0), (CLOTH, 0)],
-            ITEMS,
+            &["create:red_table_cloth", "minecraft:rail"],
             |s| {
                 s.tag_item("create:table_cloths", ITEMS[0]);
                 let wrench = s.stack("create:wrench", 1);
@@ -525,8 +811,9 @@ mod tests {
                     clear(s, POS);
                     (ids, drops)
                 };
-                assert_eq!(of(BELT).0, ["create:belt_connector", "create:shaft"]);
-                assert_eq!(of(ASSEMBLER).0, ["minecraft:powered_rail"]);
+                assert_eq!(of(BELT).0, [CONNECTOR, SHAFT]);
+                assert_eq!(of(BELT_MIDDLE).0, [CONNECTOR]);
+                assert_eq!(of(ASSEMBLER_NORTH_SOUTH).0, ["minecraft:rail"]);
                 assert_eq!(of(CLIPBOARD).0, ["create:clipboard"]);
                 let (ids, drops) = of(CLOTH);
                 assert_eq!(ids, ITEMS);

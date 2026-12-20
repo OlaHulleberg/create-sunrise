@@ -344,6 +344,27 @@ impl Subsystem for Fluids {
         saved::load(lv, pos, block, tag);
     }
 
+    fn read_leaving(
+        &self,
+        dim: usize,
+        pos: [i32; 3],
+        _block: create_engine::Block,
+        tag: &Compound,
+    ) {
+        saved::read_drain(dim, pos, tag);
+    }
+
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        _block: create_engine::Block,
+        tag: &Compound,
+        _cleared: bool,
+    ) {
+        saved::drop_pipe_filter(lv, pos, tag);
+    }
+
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         saved::saved_keys(block)
     }

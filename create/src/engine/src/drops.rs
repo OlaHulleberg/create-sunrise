@@ -2,7 +2,6 @@
 //! what of a block's contents `/setblock` empties before the block goes (`Clearable`).
 
 use crate::Block;
-use crate::cart::RailType;
 use crate::world::StateTable;
 
 /// What a block's `getDrops` adds to its loot table's drops.
@@ -10,8 +9,6 @@ use crate::world::StateTable;
 pub enum Added {
     /// `BeltBlock.getDrops`: the shaft of a segment with a pulley.
     Shaft,
-    /// `CartAssemblerBlock.getDrops`: the rail under the assembler.
-    Rail(RailType),
     /// `ClipboardBlock.getDrops`: the clipboard with its pages, of which the loot table has none.
     Clipboard,
     /// `TableClothBlock.getDrops`: a shop's cloth among the drops is programmed.
@@ -19,23 +16,22 @@ pub enum Added {
 }
 
 impl Added {
-    /// Whether an explosion whose drops decay may destroy it: the shaft and the rail are rolled
-    /// from their own loot tables, the others are put in as they are.
+    /// Whether an explosion whose drops decay may destroy it: the shaft is rolled from its own loot
+    /// table, the others are put in as they are.
     pub fn decays(self) -> bool {
-        matches!(self, Added::Shaft | Added::Rail(_))
+        matches!(self, Added::Shaft)
     }
 }
 
 /// What breaking the block `state` adds to its loot. `entity`: its block entity is known to what
 /// breaks it (`LootContextParams.BLOCK_ENTITY`).
 pub fn added(table: &StateTable, state: u32, entity: bool) -> Option<Added> {
-    let (block, info) = table.get(state)?;
+    let (block, _) = table.get(state)?;
     match block {
         Block::Belt if entity => table
             .belt_segment(state)?
             .has_pulley()
             .then_some(Added::Shaft),
-        Block::CartAssembler => Some(Added::Rail(info.rail_type.unwrap_or(RailType::PoweredRail))),
         Block::Clipboard if entity => Some(Added::Clipboard),
         b if entity && b.name().ends_with("_table_cloth") => Some(Added::Program),
         _ => None,
@@ -76,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn only_pulleys_assemblers_clipboards_and_cloths_add_to_their_loot() {
+    fn only_pulleys_clipboards_and_cloths_add_to_their_loot() {
         let belt = |part| {
             vec![
                 ("casing", "false"),
@@ -101,18 +97,17 @@ mod tests {
         ];
         let table = StateTable::new(10, names.iter().map(|(n, p)| (*n, p.iter().copied())));
         let of = |entity| [10, 11, 12, 13, 14, 15].map(|s| added(&table, s, entity));
-        let rail = Some(Added::Rail(RailType::Regular));
         assert_eq!(
             of(true),
             [
                 Some(Added::Shaft),
                 None,
-                rail,
+                None,
                 Some(Added::Clipboard),
                 Some(Added::Program),
                 None
             ]
         );
-        assert_eq!(of(false), [None, None, rail, None, None, None]);
+        assert_eq!(of(false), [None; 6]);
     }
 }

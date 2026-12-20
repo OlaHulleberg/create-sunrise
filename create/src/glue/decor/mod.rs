@@ -201,7 +201,7 @@ pub(in crate::glue) fn holds_placard(dim: usize, pos: [i32; 3]) -> bool {
 
 /// Whether what `b` holds drops whatever takes it, as no `clearContent` empties it first.
 pub(in crate::glue) fn drops_by_itself(b: Block) -> bool {
-    b == Block::Placard || bracketed(b)
+    matches!(b, Block::Placard | Block::LecternController) || bracketed(b)
 }
 
 /// The blocks whose changes this module looks at (besides bracketed ones holding a bracket).
@@ -584,6 +584,10 @@ impl Subsystem for Decor {
         saved::save(lv, chunk, out);
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         saved::load_entity(lv, pos, block, tag);
         // A copy broken before its data was read.
@@ -596,6 +600,22 @@ impl Subsystem for Decor {
             if let Some(clipboard) = held.clipboard.take() {
                 lv.drop_at(pos, clipboard);
             }
+            tick::drop_held(lv, pos, held);
+        }
+    }
+
+    /// Another of its kind stands there by now: what it held is put in and taken out again.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        tag: &Compound,
+        cleared: bool,
+    ) {
+        if !cleared || drops_by_itself(block) {
+            saved::load_entity(lv, pos, block, tag);
+            let held = tick::take(lv.dim, pos, block);
             tick::drop_held(lv, pos, held);
         }
     }
@@ -727,6 +747,13 @@ pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> 
     if kept.is_some() || super::entity_data::unread(dim, pos) {
         return kept;
     }
+    plain_clipboard()
+}
+
+pub(crate) use saved::CLIPBOARD as CLIPBOARD_ITEM_KEY;
+
+/// `create:clipboard`, nothing on it.
+pub(crate) fn plain_clipboard() -> Option<ItemStack> {
     CLIPBOARD_ITEM.get().copied().map(ItemStack::of)
 }
 

@@ -792,8 +792,6 @@ pub struct Carts;
 
 static END_ROD: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
 static DUST: std::sync::OnceLock<crate::platform::ParticleKey> = std::sync::OnceLock::new();
-/// The rail items by `RailType::ALL` order, requested at registration.
-static RAIL_ITEMS: std::sync::OnceLock<[crate::platform::ItemKey; 5]> = std::sync::OnceLock::new();
 
 impl Subsystem for Carts {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -819,7 +817,6 @@ impl Subsystem for Carts {
         r.entity_part(CONTRAPTION, ContraptionRider);
         let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
         let _ = DUST.set(r.particle_key("minecraft:dust"));
-        let _ = RAIL_ITEMS.set(RailType::ALL.map(|kind| r.item_key(kind.item())));
         states::block_part(r, Block::CartAssembler, AssemblerBlock);
         let item = r.item_key("create:cart_assembler");
         r.item_part(item, AssemblerItem);
@@ -1264,12 +1261,6 @@ fn assembler(state: u32) -> Option<create_engine::parts::StateInfo> {
         (b == Block::CartAssembler).then_some(*info)
     })
     .flatten()
-}
-
-/// The `kind` rail an assembler broken drops.
-pub(crate) fn rail_item(kind: RailType) -> Option<ItemStack> {
-    let index = RailType::ALL.iter().position(|k| *k == kind)?;
-    Some(ItemStack::of(*RAIL_ITEMS.get()?.get(index)?))
 }
 
 /// One of item `id`.
@@ -5566,29 +5557,6 @@ mod tests {
                 assert_eq!(s.dropped.iter().map(|d| d.1).collect::<Vec<_>>(), [1]);
                 let slots = &s.fake.players.get_mut(7).unwrap().slots;
                 assert_eq!(slots.values().map(ItemStack::count).sum::<u32>(), 36 * 64);
-            },
-        );
-    }
-
-    /// The five rail items' keys, set as registration sets them.
-    fn rail_keys() -> [crate::platform::ItemKey; 5] {
-        let mut host = FakeHost::new();
-        let ids = RailType::ALL.map(|kind| Identifier::parse(kind.item()).unwrap());
-        host.registries.resolve_items(ids.clone()).unwrap();
-        ids.map(|id| host.item_key(&id).unwrap())
-    }
-
-    #[test]
-    fn a_broken_assembler_drops_one_rail_of_its_type() {
-        isolated_assembly(
-            "glue::trains::carts::tests::a_broken_assembler_drops_one_rail_of_its_type",
-            || {
-                let keys = rail_keys();
-                RAIL_ITEMS.get_or_init(|| keys);
-                for (kind, key) in RailType::ALL.into_iter().zip(keys) {
-                    let rail = rail_item(kind).unwrap();
-                    assert_eq!((rail.item(), rail.count()), (key, 1), "{kind:?}");
-                }
             },
         );
     }

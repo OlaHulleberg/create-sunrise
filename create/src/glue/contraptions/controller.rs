@@ -306,8 +306,8 @@ const MAPPINGS: [&str; 6] = [
 ];
 
 /// A lectern controller placed or removed: its level, position, whether placed, old state, what
-/// one removed was.
-type Change = (usize, [i32; 3], bool, u32, Option<Lectern>);
+/// one removed was and whether its controller drops.
+type Change = (usize, [i32; 3], bool, u32, Option<(Lectern, bool)>);
 
 thread_local! {
     /// The client's controller (the window's thread) and whether it is active: the key hook's
@@ -407,14 +407,25 @@ impl Subsystem for Controller {
         pos: [i32; 3],
         old: u32,
         new: u32,
-        _: crate::platform::BlockUpdateFlags,
+        flags: crate::platform::BlockUpdateFlags,
     ) {
         let lectern = |s: u32| create_info(s).map(|(b, _)| b) == Some(Block::LecternController);
         let (was, is) = (lectern(old), lectern(new));
         if was != is {
             let gone = (was.then(|| with_world(|w| w.dims[dim].lecterns.remove(&pos))))
                 .flatten()
-                .flatten();
+                .flatten()
+                // `/clone move`: the copy has it.
+                .map(|l| {
+                    (
+                        l,
+                        !crate::glue::empties(Block::LecternController, old, new, flags),
+                    )
+                });
+            if gone.is_some() {
+                // `/data` on one that stood: it goes with that one.
+                crate::glue::entity_data::emptied(dim, pos, Block::LecternController);
+            }
             CHANGES.with_borrow_mut(|c| c.push((dim, pos, is, old, gone)));
             BUSY.set(true);
         }
@@ -437,9 +448,32 @@ impl Subsystem for Controller {
         save_entities(lv.dim, chunk, out);
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         if block == Block::LecternController {
             load_entity(lv.dim, pos, tag);
+        }
+    }
+
+    /// Another lectern controller stands there by now.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        tag: &Compound,
+        _cleared: bool,
+    ) {
+        if let (Block::LecternController, Some(data)) = (block, tag.get(&CONTROLLER_DATA.into())) {
+            let facing = facing_of(lv, lv.block(pos));
+            let lectern = Lectern {
+                items: items_of(Some(data)),
+                ..Lectern::default()
+            };
+            spawn_controller(lv, pos, &facing, &lectern);
         }
     }
 
@@ -1504,10 +1538,12 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
     let changes: Vec<Change> =
         CHANGES.with_borrow_mut(|c| c.extract_if(.., |x| x.0 == dim).collect());
     for (_, pos, placed, old, gone) in changes {
-        if let Some(mut l) = gone {
+        if let Some((mut l, drops)) = gone {
             stop_lectern(lv, pos, &mut l);
-            let facing = facing_of(lv, old);
-            spawn_controller(lv, pos, &facing, &l);
+            if drops {
+                let facing = facing_of(lv, old);
+                spawn_controller(lv, pos, &facing, &l);
+            }
         }
         let here = lv.create_block(pos) == Some(Block::LecternController);
         if placed && here {
