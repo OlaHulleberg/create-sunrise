@@ -24,8 +24,8 @@ use super::super::states;
 use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
-    actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
-    state_text, state_with, take_blocks,
+    Names, actors, add, clicker, create_info, dir_name, draw, found, in_click_level, state_of_text,
+    state_with, take_blocks,
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -50,7 +50,7 @@ type Floors = Vec<create_engine::elevator::Floor>;
 type HandSpeeds = (f32, f32);
 
 /// A saved structure, and its elevator column's floor call.
-type Saved = (
+pub(super) type Saved = (
     [i32; 3],
     Held,
     Option<(create_engine::elevator::ColumnKey, i32)>,
@@ -2215,60 +2215,71 @@ pub(super) fn chunk_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compo
         data.remove(&"create_lifts".into());
         return;
     }
-    let host = &*lv.host;
+    let list = all
+        .iter()
+        .zip(targets)
+        .map(|((pos, held), target)| Tag::Compound(lift_to_nbt(lv, *pos, held, target)))
+        .collect();
+    data.insert("create_lifts".into(), Tag::List(list));
+}
+
+/// One of them, its column called to floor `target`.
+pub(super) fn lift_to_nbt(
+    lv: &dyn Names,
+    pos: [i32; 3],
+    held: &Held,
+    target: Option<i32>,
+) -> Compound {
+    let key = (lv.dim(), pos);
     let blocks_tags = |c: &mut Compound, suffix: &str, blocks: &[([i32; 3], u32)]| {
         c.insert(
             format!("blocks{suffix}").as_str().into(),
             Tag::IntArray(blocks.iter().flat_map(|(o, _)| *o).collect()),
         );
-        c.insert(
-            format!("states{suffix}").as_str().into(),
-            Tag::List(
-                blocks
-                    .iter()
-                    .map(|(_, s)| {
-                        Tag::String(state_text(host, *s).unwrap_or_default().as_str().into())
-                    })
-                    .collect(),
-            ),
-        );
+        let states = blocks
+            .iter()
+            .map(|(_, s)| Tag::String(lv.state_text(*s).unwrap_or_default().as_str().into()))
+            .collect();
+        c.insert(format!("states{suffix}").as_str().into(), Tag::List(states));
     };
-    let list = all
-        .iter()
-        .zip(targets)
-        .map(|((pos, held), target)| {
-            let mut c = Compound::new();
-            c.insert("pos".into(), Tag::IntArray(pos.to_vec()));
-            // An elevator that moved since it assembled (`MovementContext.firstMovement`
-            // false, saved as `FirstMovement`): its doors open at floors again after a load.
-            if ELEVATOR_MOVED.with_borrow(|m| m.contains(&(dim, *pos))) {
-                c.insert("moved".into(), Tag::Byte(1));
+    let mut c = Compound::new();
+    c.insert("pos".into(), Tag::IntArray(pos.to_vec()));
+    // An elevator that moved since it assembled (`MovementContext.firstMovement` false, saved as
+    // `FirstMovement`): its doors open at floors again after a load.
+    if ELEVATOR_MOVED.with_borrow(|m| m.contains(&key)) {
+        c.insert("moved".into(), Tag::Byte(1));
+    }
+    // What its storage blocks hold (`MountedStorageManager`), and its glue, controls and the
+    // kinds they turned off.
+    if let Some(t) = actors::storage_to_nbt(lv, pos) {
+        c.insert("storage".into(), t);
+    }
+    PULLEY_CARRIED.with_borrow(|m| {
+        if let Some(k) = m.get(&key) {
+            actors::extras_to_nbt(&mut c, k);
+        }
+    });
+    match held {
+        Held::Clock(k) => {
+            blocks_tags(&mut c, "", &k.hour);
+            if let Some((_, m)) = &k.minute {
+                blocks_tags(&mut c, "2", m);
             }
-            // What its storage blocks hold (`MountedStorageManager`), and its glue, controls
-            // and the kinds they turned off.
-            if let Some(t) = actors::storage_to_nbt(lv, *pos) {
-                c.insert("storage".into(), t);
-            }
-            PULLEY_CARRIED.with_borrow(|m| {
-                if let Some(k) = m.get(&(dim, *pos)) {
-                    actors::extras_to_nbt(&mut c, k);
-                }
-            });
-            match held {
-                Held::Clock(k) => {
-                    blocks_tags(&mut c, "", &k.hour);
-                    if let Some((_, m)) = &k.minute {
-                        blocks_tags(&mut c, "2", m);
-                    }
-                }
-                Held::Pulley(p) => blocks_tags(&mut c, "", &p.blocks),
-                Held::Elevator(e) => blocks_tags(&mut c, "", &e.blocks),
-            }
-            lift_numbers(&mut c, held, target);
-            Tag::Compound(c)
-        })
-        .collect();
-    data.insert("create_lifts".into(), Tag::List(list));
+        }
+        Held::Pulley(p) => blocks_tags(&mut c, "", &p.blocks),
+        Held::Elevator(e) => blocks_tags(&mut c, "", &e.blocks),
+    }
+    lift_numbers(&mut c, held, target);
+    c
+}
+
+/// What rides the pulley, elevator or clock at `pos` besides its storage.
+pub(super) fn with_carried(dim: usize, pos: [i32; 3], change: impl FnOnce(&mut Carried)) {
+    PULLEY_CARRIED.with_borrow_mut(|m| {
+        if let Some(c) = m.get_mut(&(dim, pos)) {
+            change(c);
+        }
+    });
 }
 
 /// The numbers of a running clock, pulley or elevator (and the floor `target` its column is
@@ -2484,6 +2495,46 @@ fn decode_saved(host: &dyn crate::platform::Host, c: &Compound) -> Option<Saved>
     Some((pos, held, call))
 }
 
+/// One structure `chunk_save` wrote, with what it carries published under its position. None, and
+/// nothing published, for a damaged one and one whose anchor moves another.
+pub(super) fn read_saved(lv: &ServerLevel<'_>, c: &Compound) -> Option<Saved> {
+    let dim = lv.dim;
+    let Some((pos, mut held, call)) = decode_saved(&*lv.host, c) else {
+        crate::create_log!("[create] skipped a damaged saved lift in a column");
+        return None;
+    };
+    if super::anchor_moves(dim, pos) {
+        return None;
+    }
+    actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
+    if c.contains_key(&"moved".into()) {
+        ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
+    }
+    if let Held::Pulley(x) = &mut held {
+        x.limit = super::saved_limit(c);
+    }
+    // Its actors found again from its blocks, with what it carried besides.
+    let extras = actors::extras_from_nbt(&*lv.host, c);
+    let carried = match &held {
+        Held::Pulley(x) => {
+            actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
+        }
+        Held::Elevator(e) => {
+            actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
+        }
+        Held::Clock(_) => extras,
+    };
+    let empty = carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
+    PULLEY_CARRIED.with_borrow_mut(|m| {
+        if empty {
+            m.remove(&(dim, pos));
+        } else {
+            m.insert((dim, pos), carried);
+        }
+    });
+    Some((pos, held, call))
+}
+
 /// What `chunk_save` wrote: saved structures wait for their blocks; elevators' columns keep
 /// their floor calls (`lifts_from_nbt`, `load_lifts`). A damaged entry is skipped whole, and
 /// publishes nothing (its storage, carried extras and flags stay out).
@@ -2495,41 +2546,7 @@ pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, data: &Compound) {
     let mut saved: Vec<Saved> = Vec::with_capacity(list.len());
     for t in list {
         let Tag::Compound(c) = t else { continue };
-        let Some((pos, mut held, call)) = decode_saved(&*lv.host, c) else {
-            crate::create_log!("[create] skipped a damaged saved lift in a column");
-            continue;
-        };
-        if super::anchor_moves(dim, pos) {
-            continue;
-        }
-        actors::storage_from_nbt(lv, pos, c.get(&"storage".into()));
-        if c.contains_key(&"moved".into()) {
-            ELEVATOR_MOVED.with_borrow_mut(|m| m.insert((dim, pos)));
-        }
-        if let Held::Pulley(x) = &mut held {
-            x.limit = super::saved_limit(c);
-        }
-        // Its actors found again from its blocks, with what it carried besides.
-        let extras = actors::extras_from_nbt(&*lv.host, c);
-        let carried = match &held {
-            Held::Pulley(x) => {
-                actors::with_extras(actors::bearing_actors(&*lv.host, &x.blocks), &extras)
-            }
-            Held::Elevator(e) => {
-                actors::with_extras(actors::bearing_actors(&*lv.host, &e.blocks), &extras)
-            }
-            Held::Clock(_) => extras,
-        };
-        let empty =
-            carried.actors.is_empty() && carried.controls.is_empty() && carried.glue.is_empty();
-        PULLEY_CARRIED.with_borrow_mut(|m| {
-            if empty {
-                m.remove(&(dim, pos));
-            } else {
-                m.insert((dim, pos), carried);
-            }
-        });
-        saved.push((pos, held, call));
+        saved.extend(read_saved(lv, c));
     }
     with_world(|w| {
         let l = &mut w.dims[dim].lifts;

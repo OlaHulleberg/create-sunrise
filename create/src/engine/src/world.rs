@@ -495,6 +495,8 @@ pub struct Dimension {
     /// Bearings, pistons, pulleys and elevators whose block went while they moved, in that order:
     /// their structures go back (`remove` → `disassemble`).
     pub removed_anchors: Vec<RemovedAnchor>,
+    /// Which of them, and of those that landed since, the columns on disk still hold.
+    pub on_disk: crate::kept::OnDisk,
     /// Super glue areas (`SuperGlueEntity`), saved with the column holding each.
     pub glue: Vec<crate::glue::Glue>,
     /// Stickers whose neighbour changed: their power is read again after the level's tick.
@@ -819,10 +821,23 @@ impl Dimension {
 
     fn anchor_removed(&mut self, pos: [i32; 3], structure: Structure) {
         self.removed_anchors.push(RemovedAnchor {
+            id: 0,
             pos,
             structure,
             written: HashSet::new(),
         });
+    }
+
+    /// The anchors that went and have no number yet, given theirs from `first` on.
+    pub fn number_removed(&mut self, first: i64) -> Vec<RemovedAnchor> {
+        let unnumbered = self.removed_anchors.iter_mut().filter(|r| r.id == 0);
+        let mut numbered = Vec::new();
+        for (r, id) in unnumbered.zip(first..) {
+            r.id = id;
+            self.on_disk.waits(id, crate::kept::column(r.pos));
+            numbered.push(r.clone());
+        }
+        numbered
     }
 
     /// The moving gantries, out of [`Self::gantries`] for their tick, which
@@ -878,6 +893,8 @@ pub use crate::trains::TrainOnTrack;
 /// An anchor removed while it moved, its structure not back yet.
 #[derive(Clone, Debug)]
 pub struct RemovedAnchor {
+    /// Tells it from every other, in other games of this world too; 0 until it is numbered.
+    pub id: i64,
     pub pos: [i32; 3],
     pub structure: Structure,
     /// Cells written since it went ([`CreateWorld::removed_anchor_written`]).

@@ -70,6 +70,7 @@ pub mod gzip;
 pub mod hose;
 pub mod item_use_overrides;
 pub mod journal;
+pub mod kept;
 pub mod kinetics;
 pub mod ladder;
 pub mod lamp;

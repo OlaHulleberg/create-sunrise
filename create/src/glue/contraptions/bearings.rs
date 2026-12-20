@@ -5,9 +5,8 @@ use super::super::server::{ServerLevel, update_all};
 use super::super::world::with_world;
 use super::colliders::{self, Owner};
 use super::{
-    actors, add, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
-    put_back_blocks, put_back_over, state_of_text, state_text, state_with, take_blocks,
-    turned_state,
+    Names, actors, add, clicker, dir_name, dir_of, draw, flag, found, in_click_level, prop,
+    put_back_blocks, put_back_over, state_of_text, state_with, take_blocks, turned_state,
 };
 use crate::glue::names::Named as _;
 use crate::platform::{
@@ -2263,8 +2262,8 @@ pub(super) fn gantries_save(lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Co
     }
 }
 
-fn windmills_to_nbt(
-    lv: &ServerLevel<'_>,
+pub(super) fn windmills_to_nbt(
+    lv: &dyn Names,
     all: &[([i32; 3], create_engine::world::Windmill)],
 ) -> Tag {
     Tag::List(
@@ -2311,21 +2310,14 @@ fn windmills_to_nbt(
 }
 
 /// Blocks (offsets and states) as a save keeps them: `blocks` offsets, `states` texts.
-fn structure_to_nbt(lv: &ServerLevel<'_>, c: &mut Compound, blocks: &[([i32; 3], u32)]) {
+fn structure_to_nbt(lv: &dyn Names, c: &mut Compound, blocks: &[([i32; 3], u32)]) {
     c.insert(
         "blocks".into(),
         Tag::IntArray(blocks.iter().flat_map(|(o, _)| *o).collect()),
     );
     let states = blocks
         .iter()
-        .map(|(_, s)| {
-            Tag::String(
-                state_text(&*lv.host, *s)
-                    .unwrap_or_default()
-                    .as_str()
-                    .into(),
-            )
-        })
+        .map(|(_, s)| Tag::String(lv.state_text(*s).unwrap_or_default().as_str().into()))
         .collect();
     c.insert("states".into(), Tag::List(states));
 }
@@ -2358,7 +2350,10 @@ fn structure_from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<Vec<([i32; 3
 /// entity save them: anchor, offset, range, starting offset, waiting, facing, and the blocks.
 /// Their actors are found again from the blocks; their storage, controls, the kinds turned off
 /// and glue are saved with them.
-fn pistons_to_nbt(lv: &ServerLevel<'_>, all: &[([i32; 3], create_engine::world::Moving)]) -> Tag {
+pub(super) fn pistons_to_nbt(
+    lv: &dyn Names,
+    all: &[([i32; 3], create_engine::world::Moving)],
+) -> Tag {
     Tag::List(
         all.iter()
             .filter_map(|(p, m)| {
@@ -2407,7 +2402,7 @@ pub(super) fn live_piston(dim: usize, pos: [i32; 3], c: &mut Compound) {
     });
 }
 
-fn pistons_from_nbt(
+pub(super) fn pistons_from_nbt(
     lv: &ServerLevel<'_>,
     data: &Compound,
 ) -> Vec<([i32; 3], create_engine::world::Moving)> {
@@ -2559,7 +2554,7 @@ fn gantries_from_nbt(lv: &ServerLevel<'_>, data: &Compound) -> Vec<create_engine
         .collect()
 }
 
-fn windmills_from_nbt(
+pub(super) fn windmills_from_nbt(
     lv: &ServerLevel<'_>,
     data: &Compound,
 ) -> Vec<([i32; 3], create_engine::world::Windmill)> {
