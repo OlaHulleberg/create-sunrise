@@ -21,6 +21,9 @@ pub struct Spout {
     pub processing: i32,
     /// The addon behaviour a block-spouting cycle was started for, if any.
     pub custom_process: Option<u64>,
+    /// The addon item-filling callback a belt/depot cycle was started for, if any. Not saved:
+    /// a loaded spout lets the old cycle run out without a callback, as `custom_process` does.
+    pub item_fill: Option<u64>,
 }
 
 impl Default for Spout {
@@ -29,6 +32,7 @@ impl Default for Spout {
             fluid: None,
             processing: -1,
             custom_process: None,
+            item_fill: None,
         }
     }
 }
@@ -83,6 +87,7 @@ pub fn tick(s: &mut Spout) {
     }
     if s.processing < 5 {
         s.custom_process = None;
+        s.item_fill = None;
     }
 }
 
@@ -113,6 +118,7 @@ impl Spout {
                     return None;
                 }
                 self.custom_process = Some(process);
+                self.item_fill = None;
                 self.processing = FILLING_TIME;
                 None
             }
@@ -127,6 +133,47 @@ impl Spout {
             }
             _ => None,
         }
+    }
+
+    /// Whether an idle spout holding fluid can start a cycle for a dynamic item-filling
+    /// callback (`create::api::spouting::register_item_filling`).
+    pub fn ready_for_item_fill(&self) -> bool {
+        self.processing == -1 && self.fluid.is_some_and(|(_, available)| available > 0)
+    }
+
+    /// The dynamic item-filling callback a cycle is at its commit tick for (`processing == 5`),
+    /// if this spout's cycle was started by one.
+    pub fn item_fill_commit(&self) -> Option<u64> {
+        (self.processing == 5).then_some(self.item_fill).flatten()
+    }
+
+    /// Starts a cycle for dynamic item-filling callback `fill` when idle with fluid, remembering
+    /// it for the commit at the cycle's 5th-last tick. Returns whether the cycle started.
+    pub fn start_item_fill(&mut self, fill: u64) -> bool {
+        if !self.ready_for_item_fill() {
+            return false;
+        }
+        self.custom_process = None;
+        self.item_fill = Some(fill);
+        self.processing = FILLING_TIME;
+        true
+    }
+
+    /// Commits the cycle for dynamic item-filling callback `fill` at `processing == 5`, draining
+    /// `drain` capped to what is in the tank and returning the drained amount. The owner is
+    /// cleared even when nothing drains; another callback or any other tick answers `None`.
+    pub fn commit_item_fill(&mut self, fill: u64, drain: u32) -> Option<u32> {
+        let (fluid, available) = self.fluid?;
+        if self.processing != 5 || self.item_fill != Some(fill) {
+            return None;
+        }
+        self.item_fill = None;
+        let drained = drain.min(available);
+        if drained == 0 {
+            return None;
+        }
+        self.fluid = (available > drained).then_some((fluid, available - drained));
+        Some(drained)
     }
 }
 
@@ -184,12 +231,20 @@ pub fn on_depot(
     recipes: &[Filling],
 ) -> OnBelt {
     let result = on_belt(s, item, recipes, held.locked);
+    apply_to_depot(held, &result);
+    result
+}
+
+/// Applies a belt/depot callback result to the depot's held stack (`DepotBehaviour.tick`): a
+/// fill clears its fan processing and puts it back at the centre (`applyToAllItems` /
+/// `setCenteredHeldItem`); `held.locked` follows the result. Shared by Create's filling and an
+/// addon's dynamic item-filling callback.
+pub fn apply_to_depot(held: &mut crate::depot::Held, result: &OnBelt) {
     if matches!(result, OnBelt::Fill(_)) {
         held.fan.clear();
         *held = held.centred();
     }
-    held.locked = result != OnBelt::Pass;
-    result
+    held.locked = !matches!(result, OnBelt::Pass);
 }
 
 /// Fluid put into the spout's tank: what it took.
@@ -224,6 +279,7 @@ pub fn read(r: &[i32], keys: &[String]) -> ([i32; 3], Spout) {
             fluid,
             processing,
             custom_process: None,
+            item_fill: None,
         },
     )
 }
@@ -481,6 +537,7 @@ mod tests {
             fluid: Some((Fluid::Honey, 878)),
             processing: 1,
             custom_process: None,
+            item_fill: None,
         };
         let mut codes = Codes::default();
         let r = record([4, 6, 0], &saved, &mut codes);
@@ -536,5 +593,54 @@ mod tests {
         };
         assert_eq!((ticks, filled.as_str()), (15, "minecraft:water_bucket"));
         assert_eq!(s.fluid, None);
+    }
+
+    #[test]
+    fn a_dynamic_item_fill_owns_its_cycle_until_commit_and_is_not_saved() {
+        let mut s = Spout::default();
+        assert!(!s.ready_for_item_fill(), "empty");
+        fill(&mut s, Fluid::Water, 600);
+        assert!(s.ready_for_item_fill());
+        assert_eq!(s.item_fill_commit(), None);
+        assert!(s.start_item_fill(7));
+        assert!(!s.ready_for_item_fill(), "already running");
+        assert!(!s.start_item_fill(8), "another cycle can't start");
+        assert_eq!(s.processing, FILLING_TIME);
+        assert_eq!(s.item_fill, Some(7));
+        assert_eq!(s.block_request(), None, "not a block-spouting cycle");
+        for _ in 0..14 {
+            tick(&mut s);
+        }
+        assert_eq!(s.processing, 6);
+        assert_eq!(s.item_fill_commit(), None, "not yet");
+        tick(&mut s);
+        assert_eq!(s.processing, 5);
+        assert_eq!(s.item_fill_commit(), Some(7));
+        // A saved spout keeps ProcessingTicks but drops the callback owner.
+        let mut codes = Codes::default();
+        let saved = record([0; 3], &s, &mut codes);
+        let (_, reloaded) = read(&saved, &codes.keys);
+        assert_eq!(reloaded.processing, 5);
+        assert_eq!(reloaded.item_fill_commit(), None);
+        // Wrong owner cannot commit; the right one drains and clears the owner.
+        assert_eq!(s.commit_item_fill(8, 100), None);
+        assert_eq!(s.commit_item_fill(7, 600), Some(600), "capped to the tank");
+        assert_eq!(s.fluid, None);
+        assert_eq!(s.item_fill, None);
+        assert_eq!(s.commit_item_fill(7, 100), None, "already committed");
+        // The old cycle runs out before another can start.
+        while s.processing >= 0 {
+            tick(&mut s);
+        }
+        assert_eq!(s.processing, -1);
+        // A cycle that runs past tick 5 drops its owner and can't commit.
+        fill(&mut s, Fluid::Water, 300);
+        assert!(s.start_item_fill(9));
+        for _ in 0..16 {
+            tick(&mut s);
+        }
+        assert_eq!(s.processing, 4);
+        assert_eq!(s.item_fill, None);
+        assert_eq!(s.commit_item_fill(9, 100), None);
     }
 }

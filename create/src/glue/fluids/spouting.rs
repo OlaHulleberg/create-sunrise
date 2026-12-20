@@ -1,20 +1,29 @@
-use crate::api::spouting::{Behaviour, Fill};
+use crate::api::spouting::{Behaviour, Fill, ItemFillFn};
 use crate::glue::redstone::analog_touched;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::tank::Fluid;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 static BASIN_REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+static ITEM_FILLERS: RwLock<Vec<ItemFillerEntry>> = RwLock::new(Vec::new());
+static ITEM_GENERATION: AtomicU64 = AtomicU64::new(0);
+static ANY_ITEM_FILLER: AtomicBool = AtomicBool::new(false);
 
 struct Entry {
     id: String,
     entity: bool,
     generation: u64,
     behaviour: Behaviour,
+}
+
+struct ItemFillerEntry {
+    id: String,
+    generation: u64,
+    callback: ItemFillFn,
 }
 
 pub(crate) fn register(id: &str, entity: bool, behaviour: Behaviour) {
@@ -65,6 +74,51 @@ fn lookup(id: &str, entity: bool) -> Option<(u64, Behaviour)> {
         .iter()
         .find(|entry| entry.entity == entity && entry.id == id)
         .map(|entry| (entry.generation, entry.behaviour))
+}
+
+/// Registers dynamic item-filling callback `id`, asked in registration order after Create's
+/// filling recipes. Registering `id` again replaces its callback where it stands, with a new
+/// generation, so a cycle the earlier registration started never commits; the order of the
+/// other addons is kept.
+pub(crate) fn register_item_filler(id: &str, callback: ItemFillFn) {
+    let mut entries = ITEM_FILLERS.write().unwrap_or_else(|err| err.into_inner());
+    let generation = ITEM_GENERATION.fetch_add(1, Ordering::Release) + 1;
+    if let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) {
+        entry.generation = generation;
+        entry.callback = callback;
+    } else {
+        entries.push(ItemFillerEntry {
+            id: id.into(),
+            generation,
+            callback,
+        });
+    }
+    ANY_ITEM_FILLER.store(true, Ordering::Release);
+}
+
+/// Whether any dynamic item-filling callback is registered.
+pub(crate) fn has_item_fillers() -> bool {
+    ANY_ITEM_FILLER.load(Ordering::Acquire)
+}
+
+/// Every dynamic item-filling callback in registration order, with its generation.
+pub(crate) fn item_fillers() -> Vec<(u64, ItemFillFn)> {
+    ITEM_FILLERS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .map(|entry| (entry.generation, entry.callback))
+        .collect()
+}
+
+/// The dynamic item-filling callback registered under `generation`.
+pub(crate) fn item_filler(generation: u64) -> Option<ItemFillFn> {
+    ITEM_FILLERS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .find(|entry| entry.generation == generation)
+        .map(|entry| entry.callback)
 }
 
 /// Whether `id` is registered as a spouting target (block or block entity).
@@ -592,6 +646,67 @@ mod tests {
                         Ok(())
                     );
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn item_fillers_keep_order_and_replacing_one_changes_its_generation() {
+        isolated_assembly(
+            "glue::fluids::spouting::tests::item_fillers_keep_order_and_replacing_one_changes_its_generation",
+            || {
+                fn first(
+                    _: &crate::api::spouting::ItemFill<'_>,
+                    _: bool,
+                ) -> Option<crate::api::spouting::ItemFillResult> {
+                    None
+                }
+                fn second(
+                    _: &crate::api::spouting::ItemFill<'_>,
+                    _: bool,
+                ) -> Option<crate::api::spouting::ItemFillResult> {
+                    None
+                }
+                fn replacement(
+                    _: &crate::api::spouting::ItemFill<'_>,
+                    _: bool,
+                ) -> Option<crate::api::spouting::ItemFillResult> {
+                    None
+                }
+                register_item_filler("mymod:first", first);
+                register_item_filler("mymod:second", second);
+                let entries = item_fillers();
+                assert_eq!(entries.len(), 2);
+                assert!(std::ptr::fn_addr_eq(
+                    entries[0].1,
+                    first as crate::api::spouting::ItemFillFn
+                ));
+                assert!(std::ptr::fn_addr_eq(
+                    entries[1].1,
+                    second as crate::api::spouting::ItemFillFn
+                ));
+                let old = entries[0].0;
+                assert!(std::ptr::fn_addr_eq(
+                    item_filler(old).unwrap(),
+                    first as crate::api::spouting::ItemFillFn
+                ));
+                register_item_filler("mymod:first", replacement);
+                let entries = item_fillers();
+                assert_eq!(entries.len(), 2);
+                assert!(std::ptr::fn_addr_eq(
+                    entries[0].1,
+                    replacement as crate::api::spouting::ItemFillFn
+                ));
+                assert!(std::ptr::fn_addr_eq(
+                    entries[1].1,
+                    second as crate::api::spouting::ItemFillFn
+                ));
+                assert!(item_filler(old).is_none(), "old generation is gone");
+                assert!(std::ptr::fn_addr_eq(
+                    item_filler(entries[0].0).unwrap(),
+                    replacement as crate::api::spouting::ItemFillFn
+                ));
+                assert!(has_item_fillers());
             },
         );
     }

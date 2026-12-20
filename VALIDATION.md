@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
+
+`create::api::spouting::register_item_filling(id, callback)` registers an `ItemFillFn` (`fn(&ItemFill,
+bool) -> Option<ItemFillResult>`) under a namespaced id outside `create:` and `minecraft:`, asked in
+registration order on belts and depots under a `create:spout` after Create's `create:filling`,
+sequenced assembly filling steps, bottles and buckets pass an item. `ItemFill` gives the full stack
+(components kept), fluid registry id, whole `fluid_key` (a potion as its filled bottle), `available`,
+`level`, `spout` and read-only `host`. `ItemFillResult::new(drain, output)` supplies the fluid to drain
+and one replacement item (components kept); results with `drain == 0`, `drain > available`, another
+output count or air are ignored (at the start the next callback is asked; at the commit nothing is
+made). A valid start answer holds the item and starts the 20-tick cycle once it is locked; at tick 5
+only the callback registration that started the cycle (`item_fill` on the engine spout, not saved) is
+asked to commit. Re-registering the id replaces the callback in place and invalidates its old cycle;
+five ticks after passing tick 5 the owner is cleared. One item of a stack is replaced; belt items carry
+the output's components in their key, depot rest stacks keep their components, depot outputs stack or
+drop above the depot, and the depot rest/recentre/fan-clearing, spout sound, splash, comparator and
+spout advancement are shared with Create's filling. Full contract and limits are in
+`docs/addon-spout-items.md` and `docs/addon-api.md` §11.
+
+Checks on this worktree rebased onto `bcb95c9e` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
+(`--all-targets --locked -- -D warnings`), test --locked (1485 + 4 doctests passed, 8 ignored) and
+`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
+(`--locked`, 2021 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
+-- -D warnings`) and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are
+untouched and were not rerun. New tests cover API id/namespace validation
+(`api::spouting::tests`), registry order/replacement generations (`glue::fluids::spouting::tests`),
+the engine cycle owner/commit/cap/save drop (`spout::tests`), depot and belt fills preserving input and
+output components, a potion `fluid_key`, skipping zero/too-large/two-item/air answers to a later
+callback, Create's bucket filling taking precedence, mid-cycle replacement invalidating the old cycle
+while keeping order, and a commit returning `None` leaving the item and fluid
+(`glue::fluids::machines::addon_fill_tests`). Depot rest stacks now use the original held stack minus
+one (`with_count`) rather than reconstructing from the item name, so components survive consuming one
+of several.
+
+In game on final build `native-814d486-60256dc76100`, single-player creative world `SpoutProbeSP`
+(temporary uncommitted `spoutprobe` mod): registration logged `spoutprobe:sandwich -> Ok(())`,
+`bad -> Err(InvalidId { target: "bad" })`, `create:filling` and `minecraft:filling` as
+`ReservedNamespace`, and `spoutprobe:other -> Ok(())`. With a water spout at `[0, 73, 0]` over a depot
+at `[0, 71, 0]`, a diamond with `custom_data {spoutprobe:1b}` placed on the depot logged two
+`simulate=true` calls at `available=1000`, then one `simulate=false` commit; the spout's `SpoutTank`
+went from `1000` to `750` and the depot's slot 0 held `{spoutprobe: 2}`. Repeating with three marked
+diamonds from `1000` made three cycles (`available` 1000, 750, 500): after the first cycle the depot
+held slot 0 count 2 with `{spoutprobe:1b}` and slot 1 count 1 with `{spoutprobe:2}`, and after all
+three it held slot 0 count 1 and slot 1 count 2 with `{spoutprobe:2}`, with `SpoutTank` at `250`. On a
+three-segment belt at `[10, 71, 4..6]` driven by a creative motor at `[9, 71, 4]`, with the spout at
+`[10, 73, 5]`, a summoned diamond with `{spoutprobe:1b}` on the middle segment logged two
+`simulate=true` calls and one commit, drained `1000` to `750`, and left an item entity with
+`{spoutprobe:2}` past the belt end. An empty bucket on the depot under the water spout filled to
+`minecraft:water_bucket` with the spout at `0` and no callback log, as Create's own filling comes
+first. The world quit with no panic or crash report.
+
+Not tested in game: saving/reloading mid-cycle (the engine test checks the owner is dropped and
+`ProcessingTicks` kept), re-registering mid-cycle (unit-tested), a potion fluid (unit-tested
+`fluid_key`), depot output slots overflowing to a dropped stack, a dedicated server with a joined
+client, and `./run.sh fuzz check` against a running server.
+
 ## Issue #1271: a belt cut while its other part is unloaded (branch `fix/belt-cut-at-edge`)
 
 Checks, on `55488b4c`: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1443 mod tests, 2015 engine tests, 76 `create-data`

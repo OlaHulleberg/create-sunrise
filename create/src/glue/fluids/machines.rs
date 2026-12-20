@@ -8,6 +8,7 @@ use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::saved;
+use crate::api::spouting::{ItemFill, ItemFillResult};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
@@ -79,45 +80,60 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
     let was_locked = held_state.locked;
     let entity = lv.host.block_entity(lv.level, depot);
     // The depot's held stack (slot 0).
-    let held = entity
-        .and_then(|e| e.item_slot(&*lv.host, 0).ok().flatten())
-        .map(|stack| (item_name(&*lv.host, &stack), stack.count()));
-    let sequenced = held
+    let held_stack = entity.and_then(|e| e.item_slot(&*lv.host, 0).ok().flatten());
+    let sequenced_step = held_stack
         .as_ref()
-        .and_then(|_| processing::sequenced_on_depot(lv, depot, "create:filling", None))
-        .and_then(|(a, progress, step)| {
-            let (fluid, amount) = step.fluid?;
-            let fluid = create_engine::tank::Ingredient::of_key(&fluid)?;
-            s.fluid
-                .is_some_and(|f| fluid.test(f.0))
-                .then_some((a, progress, fluid, amount))
-        });
-    let filled = recipes::with(|r| {
-        let item = held.as_ref().map(|h| h.0.as_str());
+        .and_then(|_| processing::sequenced_on_depot(lv, depot, "create:filling", None));
+    let has_sequenced_fill = sequenced_step.is_some();
+    let sequenced = sequenced_step.and_then(|(a, progress, step)| {
+        let (fluid, amount) = step.fluid?;
+        let fluid = create_engine::tank::Ingredient::of_key(&fluid)?;
+        s.fluid
+            .is_some_and(|f| fluid.test(f.0))
+            .then_some((a, progress, fluid, amount))
+    });
+    let mut filled = recipes::with(|r| {
+        let item = held_stack.as_ref().map(|stack| item_name(&*lv.host, stack));
         match &sequenced {
             Some((a, _, fluid, amount)) => {
-                let step = step_filling(item?, a, *fluid, *amount);
-                item.map(|item| spout::on_depot(&mut s, &mut held_state, item, &step))
+                let step = step_filling(item.as_deref()?, a, *fluid, *amount);
+                item.map(|item| spout::on_depot(&mut s, &mut held_state, &item, &step))
             }
-            None => item.map(|item| spout::on_depot(&mut s, &mut held_state, item, &r.filling)),
+            None => item.map(|item| spout::on_depot(&mut s, &mut held_state, &item, &r.filling)),
         }
     })
     .flatten();
+    let mut dynamic_output: Option<ItemStack> = None;
+    if matches!(filled, Some(spout::OnBelt::Pass))
+        && !has_sequenced_fill
+        && let Some(stack) = held_stack.as_ref()
+        && let Some(next) = addon_item_fill(lv, pos, &mut s, stack, was_locked)
+    {
+        let result = match next {
+            AddonFill::Hold => spout::OnBelt::Hold,
+            AddonFill::Fill { key, output } => {
+                dynamic_output = Some(output);
+                spout::OnBelt::Fill(key)
+            }
+        };
+        spout::apply_to_depot(&mut held_state, &result);
+        filled = Some(result);
+    }
     let locked = held_state.locked;
-    let filled = match filled {
-        Some(spout::OnBelt::Fill(out)) => Some(out),
+    let filled_key = match &filled {
+        Some(spout::OnBelt::Fill(out)) => Some(out.clone()),
         _ => None,
     };
-    if let (Some(out), Some(_)) = (&filled, &held) {
+    if let (Some(out), Some(_)) = (&filled_key, &held_stack) {
         crate::glue::advancements::spouted(lv, pos, out);
         tell_splash(lv, pos, before.fluid.map(|f| f.0));
     }
-    match (filled, &sequenced, held, entity) {
-        (Some(_), Some((a, progress, _, _)), Some((_, count)), _) => {
+    match (filled_key, &sequenced, held_stack, entity) {
+        (Some(_), Some((a, progress, _, _)), Some(held), _) => {
             let state = with_world(|w| w.dims[dim].depots.get(&depot).copied().flatten()).flatten();
             if let Some(mut state) = state {
                 state.fan.clear();
-                let count = count.min(255) as u8;
+                let count = held.count().min(255) as u8;
                 let next = processing::sequenced_step_on_depot(
                     lv,
                     depot,
@@ -133,8 +149,11 @@ pub(crate) fn spout_on_depot(lv: &mut ServerLevel<'_>, depot: [i32; 3]) {
                 });
             }
         }
-        (Some(out), None, Some((item, count)), Some(entity)) => {
-            if let Some(over) = fill_held(lv.host, entity, &item, count, &out) {
+        (Some(out), None, Some(held), Some(entity)) => {
+            let out_stack = dynamic_output.or_else(|| stack_of(&*lv.host, &out, 1));
+            if let Some(out_stack) = out_stack
+                && let Some(over) = fill_held(lv.host, entity, &held, &out_stack)
+            {
                 // `applyToAllItems`: what the outputs can't take is dropped on the depot.
                 let c = depot.map(f64::from);
                 let _ = lv.level.spawn_item(
@@ -229,13 +248,23 @@ pub(super) fn spout_on_belt(
     }
     let sequenced = sequenced_filling(&item.item, item.progress.as_ref());
     let before = s;
-    let result = recipes::with(|r| match &sequenced {
+    let mut result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
             let step = step_filling(&item.item, a, *fluid, *amount);
             spout::on_belt(&mut s, &item.item, &step, locked)
         }
         None => spout::on_belt(&mut s, &item.item, &r.filling, locked),
     })?;
+    if result == OnBelt::Pass
+        && sequenced.is_none()
+        && let Some(stack) = crate::glue::logistics::belt_stack(lv, item)
+        && let Some(next) = addon_item_fill(lv, above, &mut s, &stack, locked)
+    {
+        result = match next {
+            AddonFill::Hold => OnBelt::Hold,
+            AddonFill::Fill { key, .. } => OnBelt::Fill(key),
+        };
+    }
     // `SpoutBlockEntity.whenItemHeld`: `SPOUTING` as a fill starts.
     if before.processing == -1 && s.processing != -1 {
         let roll = lv.random_float();
@@ -276,19 +305,107 @@ pub(super) fn spout_on_belt(
     })
 }
 
+/// What a registered dynamic item-filling callback (`create::api::spouting::register_item_filling`)
+/// answered for an item after Create's own filling passed.
+enum AddonFill {
+    Hold,
+    Fill { key: String, output: ItemStack },
+}
+
+/// A dynamic item-filling callback's valid answer: above zero and no more than the tank holds,
+/// one non-air output item.
+fn valid_addon_fill(
+    host: &dyn crate::platform::Host,
+    result: &ItemFillResult,
+    available: u32,
+) -> bool {
+    result.drain > 0
+        && result.drain <= available
+        && result.output.count() == 1
+        && crate::glue::logistics::items::id_of(host, &result.output) != "minecraft:air"
+}
+
+/// Asks the registered dynamic item-filling callbacks for `stack` under the spout `s` when
+/// Create's own filling passed (`OnBelt::Pass`). While idle, a valid answer holds the item and,
+/// once it is locked, starts the 20-tick cycle for that callback; at the commit tick only the
+/// callback that started it is asked, draining the fluid it answers from `s` and returning the
+/// replacement stack. Re-registering that callback invalidates the cycle.
+fn addon_item_fill(
+    lv: &ServerLevel<'_>,
+    spout_pos: [i32; 3],
+    s: &mut spout::Spout,
+    stack: &ItemStack,
+    locked: bool,
+) -> Option<AddonFill> {
+    if !super::spouting::has_item_fillers() {
+        return None;
+    }
+    let (fluid, available) = s.fluid?;
+    if available == 0 {
+        return None;
+    }
+    if let Some(owner) = s.item_fill_commit() {
+        let callback = super::spouting::item_filler(owner)?;
+        let query = ItemFill {
+            host: lv.host,
+            level: lv.level,
+            spout: spout_pos,
+            stack,
+            fluid: fluid.id(),
+            fluid_key: fluid.key(),
+            available,
+        };
+        let result = callback(&query, false)?;
+        if !valid_addon_fill(&*lv.host, &result, available) {
+            return None;
+        }
+        s.commit_item_fill(owner, result.drain)?;
+        let key = crate::glue::logistics::items::key_of(&*lv.host, &result.output);
+        return Some(AddonFill::Fill {
+            key,
+            output: result.output,
+        });
+    }
+    if !s.ready_for_item_fill() {
+        return None;
+    }
+    for (generation, callback) in super::spouting::item_fillers() {
+        let query = ItemFill {
+            host: lv.host,
+            level: lv.level,
+            spout: spout_pos,
+            stack,
+            fluid: fluid.id(),
+            fluid_key: fluid.key(),
+            available,
+        };
+        let Some(result) = callback(&query, true) else {
+            continue;
+        };
+        if !valid_addon_fill(&*lv.host, &result, available) {
+            continue;
+        }
+        if locked && !s.start_item_fill(generation) {
+            return None;
+        }
+        return Some(AddonFill::Hold);
+    }
+    None
+}
+
 /// `convertToAndLeaveHeld`: one of the `count` held `item`s becomes `out`; the rest stays held,
 /// the filled one goes to the outputs as the depot stacks them (`insertItemStacked`). The filled
 /// stack when the outputs are full, for the caller to drop.
 fn fill_held(
     host: &mut dyn ServerHost,
     entity: crate::platform::BlockEntityRef,
-    item: &str,
-    count: u32,
-    out: &str,
+    held: &ItemStack,
+    filled: &ItemStack,
 ) -> Option<ItemStack> {
-    let filled = stack_of(&*host, out, 1)?;
+    let count = held.count();
+    let filled = filled.clone();
     let rest = if count > 1 {
-        stack_of(&*host, item, count - 1)
+        crate::glue::logistics::items::with_count(held, count - 1)
     } else {
         None
     };
@@ -780,6 +897,687 @@ mod sound_tests {
                         spout_on_depot(&mut s.level(), depot);
                     }
                     assert!(s.sounds.is_empty(), "{:?}", s.sounds);
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod addon_fill_tests {
+    use super::*;
+    use crate::api::spouting::{ItemFill, ItemFillResult, register_item_filling};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use create_engine::fan::{Kind, Progress};
+    use create_engine::tank::{Bottle, Fluid, Potion};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const SPOUT: [i32; 3] = [0, 66, 0];
+    const DEPOT: [i32; 3] = [0, 64, 0];
+
+    fn named(stack: &ItemStack) -> Option<String> {
+        let tag = stack
+            .components()?
+            .as_nbt()
+            .get(&"minecraft:custom_name".into())?;
+        match tag {
+            Tag::String(s) => Some(s.to_string_lossy()),
+            _ => None,
+        }
+    }
+
+    fn named_stack(server: &TestServer, id: &str, name: &str) -> ItemStack {
+        let mut stack = server.stack_of(id, 1);
+        stack
+            .set_components(Compound::from([(
+                "minecraft:custom_name".into(),
+                Tag::String(name.into()),
+            )]))
+            .unwrap();
+        stack
+    }
+
+    /// `stack` as one named `name`.
+    fn named_like(stack: &ItemStack, name: &str) -> ItemStack {
+        let mut out = stack.clone();
+        out.set_count(1).unwrap();
+        out.set_components(Compound::from([(
+            "minecraft:custom_name".into(),
+            Tag::String(name.into()),
+        )]))
+        .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_dynamic_fill_holds_and_commits_on_a_depot() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::a_dynamic_fill_holds_and_commits_on_a_depot",
+            || {
+                static SIMULATE: AtomicU32 = AtomicU32::new(0);
+                static COMMIT: AtomicU32 = AtomicU32::new(0);
+                fn fill(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    assert_eq!(q.spout, SPOUT);
+                    assert_eq!(q.fluid, "minecraft:water");
+                    assert_eq!(q.fluid_key, "minecraft:water");
+                    assert_eq!(q.level.dimension_id(), "minecraft:overworld");
+                    if named(q.stack).as_deref() != Some("Bread") || q.available < 200 {
+                        return None;
+                    }
+                    if simulate {
+                        SIMULATE.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        COMMIT.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ItemFillResult::new(200, named_like(q.stack, "Sandwich")))
+                }
+
+                register_item_filling("mymod:sandwich", fill).unwrap();
+                let (mut s, world) = TestServer::with_create(
+                    &[("create:spout", 0), ("create:depot", 0)],
+                    &["minecraft:diamond"],
+                );
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    let mut stack = input.clone();
+                    stack.set_count(3).unwrap();
+                    s.put_slot(DEPOT, 0, Some(stack));
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                        let mut held = create_engine::depot::Held::new(0, false);
+                        held.position = 0.25;
+                        held.fan = Progress {
+                            by: Some(Kind::Haunting),
+                            time: 120,
+                        };
+                        w.dims[0].depots.insert(DEPOT, Some(held));
+                    });
+                    // First arrival holds the stack without starting the cycle.
+                    spout_on_depot(&mut s.level(), DEPOT);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(-1)
+                    );
+                    assert!(with_world(|w| w.dims[0].depots[&DEPOT].unwrap().locked).unwrap());
+                    assert!(s.sounds.is_empty());
+                    // Locked starts the 20-tick cycle and sounds once.
+                    spout_on_depot(&mut s.level(), DEPOT);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(20)
+                    );
+                    assert_eq!(s.sounds, ["create:spout"]);
+                    assert_eq!(SIMULATE.load(Ordering::Relaxed), 2);
+                    for i in 0..15 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        spout_on_depot(&mut s.level(), DEPOT);
+                        if i < 14 {
+                            assert_eq!(
+                                with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                                Some(20 - (i + 1))
+                            );
+                            let held = with_world(|w| w.dims[0].depots[&DEPOT].unwrap()).unwrap();
+                            assert_eq!(held.position, 0.25);
+                            assert_eq!(held.fan.time, 120);
+                        }
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        Some((Fluid::Water, 800))
+                    );
+                    assert_eq!(with_world(|w| w.dims[0].spouts[&SPOUT].processing), Some(5));
+                    assert_eq!(COMMIT.load(Ordering::Relaxed), 1);
+                    let held = with_world(|w| w.dims[0].depots[&DEPOT].unwrap()).unwrap();
+                    assert!(held.locked);
+                    assert_eq!(held.position, 0.5);
+                    assert_eq!(held.fan, Progress::default());
+                    let slots = crate::glue::logistics::items::slots(
+                        &s.level(),
+                        DEPOT,
+                        create_engine::depot::SLOTS as u32,
+                    )
+                    .unwrap();
+                    let rest = slots[0].as_ref().unwrap();
+                    assert_eq!(rest.count(), 2);
+                    assert_eq!(named(rest).as_deref(), Some("Bread"));
+                    let out = slots
+                        .iter()
+                        .skip(1)
+                        .flatten()
+                        .find(|s| named(s).as_deref() == Some("Sandwich"))
+                        .expect("filled stack in an output slot");
+                    assert_eq!(out.count(), 1);
+                    assert!(
+                        slots[1..]
+                            .iter()
+                            .flatten()
+                            .all(|s| named(s).as_deref() == Some("Sandwich"))
+                    );
+                    assert_eq!(s.sounds, ["create:spout"]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_dynamic_fill_on_a_depot_replaces_one_item_and_reads_a_potion_key() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::a_dynamic_fill_on_a_depot_replaces_one_item_and_reads_a_potion_key",
+            || {
+                fn fill(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    assert_eq!(q.fluid, "create:potion");
+                    assert!(
+                        q.fluid_key.starts_with("minecraft:potion|"),
+                        "{}",
+                        q.fluid_key
+                    );
+                    assert_eq!(named(q.stack).as_deref(), Some("Bread"));
+                    if simulate && q.available < 250 {
+                        return None;
+                    }
+                    Some(ItemFillResult::new(250, named_like(q.stack, "Sandwich")))
+                }
+
+                register_item_filling("mymod:potion_sandwich", fill).unwrap();
+                let (mut s, world) = TestServer::with_create(
+                    &[("create:spout", 0), ("create:depot", 0)],
+                    &["minecraft:diamond"],
+                );
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    s.container(DEPOT, "create:depot", create_engine::depot::SLOTS);
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    s.put_slot(DEPOT, 0, Some(input));
+                    let potion =
+                        Fluid::Potion(Potion::of("minecraft:water", Bottle::Regular).unwrap());
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((potion, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                        w.dims[0]
+                            .depots
+                            .insert(DEPOT, Some(create_engine::depot::Held::new(0, false)));
+                    });
+                    spout_on_depot(&mut s.level(), DEPOT);
+                    spout_on_depot(&mut s.level(), DEPOT);
+                    for _ in 0..15 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        spout_on_depot(&mut s.level(), DEPOT);
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        Some((potion, 750))
+                    );
+                    let slots = crate::glue::logistics::items::slots(
+                        &s.level(),
+                        DEPOT,
+                        create_engine::depot::SLOTS as u32,
+                    )
+                    .unwrap();
+                    let out = slots[0].as_ref().unwrap();
+                    assert_eq!(out.count(), 1);
+                    assert_eq!(named(out).as_deref(), Some("Sandwich"));
+                    assert!(slots[1..].iter().all(Option::is_none));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_dynamic_fill_holds_and_commits_on_a_belt() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::a_dynamic_fill_holds_and_commits_on_a_belt",
+            || {
+                static COMMIT: AtomicU32 = AtomicU32::new(0);
+                fn fill(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread")
+                        || q.fluid != "minecraft:water"
+                        || q.available < 250
+                    {
+                        return None;
+                    }
+                    if !simulate {
+                        COMMIT.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ItemFillResult::new(250, named_like(q.stack, "Sandwich")))
+                }
+
+                register_item_filling("mymod:belt_sandwich", fill).unwrap();
+                let (mut s, world) =
+                    TestServer::with_create(&[("create:spout", 0)], &["minecraft:diamond"]);
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    let input_key = crate::glue::logistics::items::key_of(&s, &input);
+                    let out_key =
+                        crate::glue::logistics::items::key_of(&s, &named_like(&input, "Sandwich"));
+                    let mut item = belt::Item::new(input_key.clone(), 3, 90, false);
+                    item.fan = Progress {
+                        by: Some(Kind::Haunting),
+                        time: 120,
+                    };
+                    let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap();
+                    assert_eq!(held, belt::Process::Hold);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(-1)
+                    );
+                    let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                    assert_eq!(held, belt::Process::Hold);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(20)
+                    );
+                    assert_eq!(s.sounds, ["create:spout"]);
+                    for _ in 0..14 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                        assert_eq!(held, belt::Process::Hold);
+                    }
+                    with_world(|w| w.tick_spout(0, SPOUT));
+                    let result = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                    let belt::Process::Convert { held, outputs } = result else {
+                        panic!("expected a conversion, got {result:?}");
+                    };
+                    assert_eq!(held.len(), 1);
+                    assert_eq!(held[0].item, input_key);
+                    assert_eq!(held[0].count, 2);
+                    assert!(held[0].fan.by.is_none());
+                    assert_eq!(outputs.len(), 1);
+                    assert_eq!(outputs[0].item, out_key);
+                    assert_eq!(outputs[0].count, 1);
+                    assert!(outputs[0].progress.is_none());
+                    assert!(outputs[0].fan.by.is_none());
+                    let stack =
+                        crate::glue::logistics::belt_stack(&s.level(), &outputs[0]).unwrap();
+                    assert_eq!(named(&stack).as_deref(), Some("Sandwich"));
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        Some((Fluid::Water, 750))
+                    );
+                    assert_eq!(COMMIT.load(Ordering::Relaxed), 1);
+                    assert_eq!(s.sounds, ["create:spout"]);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn invalid_answers_are_skipped_and_builtin_filling_comes_first() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::invalid_answers_are_skipped_and_builtin_filling_comes_first",
+            || {
+                static GOOD: AtomicU32 = AtomicU32::new(0);
+                static ASKED: AtomicU32 = AtomicU32::new(0);
+
+                fn bad_zero(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    ASKED.fetch_add(1, Ordering::Relaxed);
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    Some(ItemFillResult::new(0, named_like(q.stack, "Zero")))
+                }
+                fn bad_over(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    Some(ItemFillResult::new(
+                        q.available + 1,
+                        named_like(q.stack, "Over"),
+                    ))
+                }
+                fn bad_count(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    let mut out = named_like(q.stack, "Two");
+                    out.set_count(2).unwrap();
+                    Some(ItemFillResult::new(100, out))
+                }
+                fn bad_air(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    let air = crate::glue::logistics::items::stack_of(q.host, "minecraft:air", 1)?;
+                    Some(ItemFillResult::new(100, air))
+                }
+                fn good(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    if !simulate {
+                        GOOD.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ItemFillResult::new(100, named_like(q.stack, "Good")))
+                }
+                fn builtin(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).is_none() && q.stack.count() > 0 {
+                        ASKED.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ItemFillResult::new(100, named_like(q.stack, "Builtin")))
+                }
+
+                for (id, cb) in [
+                    (
+                        "mymod:bad_zero",
+                        bad_zero as crate::api::spouting::ItemFillFn,
+                    ),
+                    ("mymod:bad_over", bad_over),
+                    ("mymod:bad_count", bad_count),
+                    ("mymod:bad_air", bad_air),
+                    ("mymod:good", good),
+                    ("mymod:builtin", builtin),
+                ] {
+                    register_item_filling(id, cb).unwrap();
+                }
+                let (mut s, world) =
+                    TestServer::with_create(&[("create:spout", 0)], &["minecraft:diamond"]);
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    let input_key = crate::glue::logistics::items::key_of(&s, &input);
+                    let out_key =
+                        crate::glue::logistics::items::key_of(&s, &named_like(&input, "Good"));
+                    let mut item = belt::Item::new(input_key, 1, 0, false);
+                    let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap();
+                    assert_eq!(held, belt::Process::Hold);
+                    let held = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                    assert_eq!(held, belt::Process::Hold);
+                    for _ in 0..15 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        let result = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                        if let belt::Process::Convert { outputs, .. } = result {
+                            assert_eq!(outputs[0].item, out_key);
+                            assert_eq!(outputs[0].count, 1);
+                            assert_eq!(
+                                with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                                Some((Fluid::Water, 900))
+                            );
+                            assert_eq!(GOOD.load(Ordering::Relaxed), 1);
+                            assert!(
+                                ASKED.load(Ordering::Relaxed) >= 2,
+                                "invalid callbacks were asked"
+                            );
+                            break;
+                        }
+                        assert!(matches!(result, belt::Process::Hold));
+                    }
+                    assert_eq!(GOOD.load(Ordering::Relaxed), 1);
+
+                    // A bucket Create fills itself never reaches the addon callbacks.
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let asked_before = ASKED.load(Ordering::Relaxed);
+                    let mut bucket = belt::Item::new("minecraft:bucket", 1, 0, false);
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut bucket, false).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut bucket, true).unwrap(),
+                        belt::Process::Hold
+                    );
+                    let mut filled = None;
+                    for _ in 0..15 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        let result =
+                            spout_on_belt(&mut s.level(), SPOUT, &mut bucket, true).unwrap();
+                        if let belt::Process::Convert { outputs, .. } = result {
+                            filled = Some(outputs[0].item.clone());
+                            break;
+                        }
+                    }
+                    assert_eq!(filled.as_deref(), Some("minecraft:water_bucket"));
+                    assert_eq!(ASKED.load(Ordering::Relaxed), asked_before);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        None
+                    );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn replacing_a_filler_mid_cycle_invalidates_the_old_cycle_and_keeps_order() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::replacing_a_filler_mid_cycle_invalidates_the_old_cycle_and_keeps_order",
+            || {
+                static FIRST: AtomicU32 = AtomicU32::new(0);
+                static FIRST_OLD_COMMIT: AtomicU32 = AtomicU32::new(0);
+                static FIRST_NEW_CALLS: AtomicU32 = AtomicU32::new(0);
+                static SECOND: AtomicU32 = AtomicU32::new(0);
+
+                fn first(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    if simulate {
+                        FIRST.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        FIRST_OLD_COMMIT.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(ItemFillResult::new(100, named_like(q.stack, "First")))
+                }
+                fn first_new(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    FIRST_NEW_CALLS.fetch_add(1, Ordering::Relaxed);
+                    Some(ItemFillResult::new(100, named_like(q.stack, "New")))
+                }
+                fn second(q: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    SECOND.fetch_add(1, Ordering::Relaxed);
+                    Some(ItemFillResult::new(150, named_like(q.stack, "Second")))
+                }
+
+                register_item_filling("mymod:first", first).unwrap();
+                register_item_filling("mymod:second", second).unwrap();
+                let (mut s, world) =
+                    TestServer::with_create(&[("create:spout", 0)], &["minecraft:diamond"]);
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    let input_key = crate::glue::logistics::items::key_of(&s, &input);
+                    let mut item = belt::Item::new(input_key.clone(), 1, 0, false);
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(FIRST.load(Ordering::Relaxed), 2);
+                    for _ in 0..14 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        assert_eq!(
+                            spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                            belt::Process::Hold
+                        );
+                    }
+                    assert_eq!(with_world(|w| w.dims[0].spouts[&SPOUT].processing), Some(6));
+                    // Replacing the id invalidates the old generation; neither old nor new is
+                    // asked at the commit tick.
+                    register_item_filling("mymod:first", first_new).unwrap();
+                    let replaced_ids = {
+                        let entries = super::super::spouting::item_fillers();
+                        assert_eq!(entries.len(), 2, "replacement kept the entry count");
+                        entries.len()
+                    };
+                    assert_eq!(replaced_ids, 2);
+                    with_world(|w| w.tick_spout(0, SPOUT));
+                    let result = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                    assert_eq!(result, belt::Process::Pass);
+                    assert_eq!(FIRST_OLD_COMMIT.load(Ordering::Relaxed), 0);
+                    assert_eq!(FIRST_NEW_CALLS.load(Ordering::Relaxed), 0);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        Some((Fluid::Water, 1000))
+                    );
+                    // The new first callback owns order again: it is asked before second.
+                    // Finish the old cycle, then start a fresh one on the same item.
+                    for _ in 0..6 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(-1)
+                    );
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].processing),
+                        Some(20)
+                    );
+                    assert_eq!(FIRST_NEW_CALLS.load(Ordering::Relaxed), 2);
+                    for _ in 0..15 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        let result = spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap();
+                        if let belt::Process::Convert { outputs, .. } = result {
+                            assert_eq!(
+                                outputs[0].item,
+                                crate::glue::logistics::items::key_of(
+                                    &s,
+                                    &named_like(&input, "New")
+                                )
+                            );
+                            assert_eq!(SECOND.load(Ordering::Relaxed), 0);
+                            assert_eq!(
+                                with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                                Some((Fluid::Water, 900))
+                            );
+                            break;
+                        }
+                    }
+                    assert_eq!(FIRST_NEW_CALLS.load(Ordering::Relaxed), 3);
+                });
+            },
+        );
+    }
+    #[test]
+    fn a_commit_that_returns_none_leaves_the_item_and_fluid() {
+        isolated_assembly(
+            "glue::fluids::machines::addon_fill_tests::a_commit_that_returns_none_leaves_the_item_and_fluid",
+            || {
+                static COMMITS: AtomicU32 = AtomicU32::new(0);
+                fn fill(q: &ItemFill<'_>, simulate: bool) -> Option<ItemFillResult> {
+                    if named(q.stack).as_deref() != Some("Bread") {
+                        return None;
+                    }
+                    if !simulate {
+                        COMMITS.fetch_add(1, Ordering::Relaxed);
+                        return None;
+                    }
+                    Some(ItemFillResult::new(100, named_like(q.stack, "Never")))
+                }
+
+                register_item_filling("mymod:commit_none", fill).unwrap();
+                let (mut s, world) =
+                    TestServer::with_create(&[("create:spout", 0)], &["minecraft:diamond"]);
+                with_test_world(world, || {
+                    recipes::install_empty();
+                    s.place(SPOUT, "create:spout");
+                    with_world(|w| {
+                        w.dims[0].spouts.insert(
+                            SPOUT,
+                            spout::Spout {
+                                fluid: Some((Fluid::Water, 1000)),
+                                ..Default::default()
+                            },
+                        );
+                    });
+                    let input = named_stack(&s, "minecraft:diamond", "Bread");
+                    let key = crate::glue::logistics::items::key_of(&s, &input);
+                    let mut item = belt::Item::new(key, 1, 0, false);
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, false).unwrap(),
+                        belt::Process::Hold
+                    );
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                        belt::Process::Hold
+                    );
+                    for _ in 0..14 {
+                        with_world(|w| w.tick_spout(0, SPOUT));
+                        assert_eq!(
+                            spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                            belt::Process::Hold
+                        );
+                    }
+                    with_world(|w| w.tick_spout(0, SPOUT));
+                    assert_eq!(
+                        spout_on_belt(&mut s.level(), SPOUT, &mut item, true).unwrap(),
+                        belt::Process::Pass
+                    );
+                    assert_eq!(COMMITS.load(Ordering::Relaxed), 1);
+                    assert_eq!(
+                        with_world(|w| w.dims[0].spouts[&SPOUT].fluid).unwrap(),
+                        Some((Fluid::Water, 1000))
+                    );
                 });
             },
         );

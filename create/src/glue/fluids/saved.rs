@@ -192,6 +192,7 @@ fn spout_of(c: &Compound) -> create_engine::spout::Spout {
         fluid: fluid_tank_of(c),
         processing: int(c, "ProcessingTicks").max(-1),
         custom_process: None,
+        item_fill: None,
     }
 }
 
