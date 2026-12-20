@@ -6415,6 +6415,34 @@ mod tests {
         testing::assert_drawn_the_same(&name, names::SHOWN_MAX);
     }
 
+    /// A moving spout's fluid, kept whole for its landing.
+    #[test]
+    fn a_big_fluid_in_a_moving_block_is_shown_short() {
+        use crate::glue::logistics::names::testing::goos;
+        use create_engine::tank::{Codes, Fluid};
+        for key in &goos()[1..] {
+            let mut codes = Codes::default();
+            codes.code(Fluid::of_key(key));
+            let mut engine = Compound::new();
+            crate::glue::fluids::put_fluid_keys(&mut engine, "SpoutTank", codes);
+            let spout = BlockData::<crate::platform::ItemStack> {
+                block: Some(Block::Spout),
+                engine: Some(engine),
+                ..BlockData::default()
+            };
+            let host = crate::platform::testing::FakeHost::new();
+            let Some(Tag::Compound(shown)) =
+                shown_data(&host, &spout).remove(&SHOWN_CARRIED.into())
+            else {
+                panic!("what the engine kept");
+            };
+            assert_eq!(
+                crate::glue::fluids::fluid_keys(&shown, "SpoutTank"),
+                ["addon:goo"]
+            );
+        }
+    }
+
     #[test]
     fn saved_data_loads_into_a_block_entity_of_the_kind_it_came_from() {
         let mut world = Fake {

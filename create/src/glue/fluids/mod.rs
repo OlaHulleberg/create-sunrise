@@ -175,7 +175,7 @@ pub(crate) fn put_fluid_keys(data: &mut Compound, array: &str, codes: Codes) {
 
 /// The keys of `codes` as they are saved.
 fn saved_keys(codes: &Codes) -> Tag {
-    Tag::List(codes.keys.iter().map(|k| names::saved(k)).collect())
+    Tag::List(codes.keys.iter().map(|k| names::saved_fluid(k)).collect())
 }
 
 /// The keys of `codes` as clients are sent them.
@@ -189,7 +189,7 @@ fn keys_in(list: Option<&Tag>) -> Vec<String> {
     match list {
         Some(Tag::List(l)) => l
             .iter()
-            .map(|k| names::read(Some(k)).unwrap_or_default())
+            .map(|k| names::read_fluid(Some(k)).unwrap_or_default())
             .collect(),
         _ => Vec::new(),
     }
