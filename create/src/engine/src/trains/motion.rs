@@ -2,7 +2,7 @@
 //! rotation): the poses, their message, when to send them.
 
 use super::assembly::MAX_BOGEY_COUNT;
-use super::carriage::BogeySize;
+use super::carriage::{BogeySize, valid_geometry};
 use super::dimensional::{LocalRange, bogey_coord};
 use super::navigation::Control;
 use super::train::{CarBlocks, Run, Train, TrainOnTrack};
@@ -99,6 +99,19 @@ pub struct BogeyPose {
     pub shown: bool,
 }
 
+/// What clients draw a bogey as, told with a train's blocks: its wheels' radius and wheel point
+/// spacing (blocks), and for another mod's bogey the state drawn for it, its style's block for its
+/// size (the glue's number, as the carriages' blocks have; none for one of Create's, which is drawn
+/// by its size), and the cell of its placed block in its carriage's blocks (from the leading
+/// bogey's cell).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BogeyKind {
+    pub radius: f32,
+    pub spacing: f32,
+    pub block: Option<u32>,
+    pub cell: [i32; 3],
+}
+
 /// A train's motion in one level as clients there get it: each carriage's pose in that level (none
 /// where it is not in it), each bogey there (none where its carriage is not in the level), the way
 /// it faced when assembled, which bogeys each carriage stands on (its first bogey's index in
@@ -116,6 +129,8 @@ pub struct Motion {
     pub blocks: Option<Vec<CarBlocks>>,
     /// Empty without `blocks`.
     pub spacing: Vec<i32>,
+    /// Each bogey's kind; empty without `blocks`.
+    pub kinds: Vec<BogeyKind>,
     /// `CarriageContraptionEntity.hasSchedule`.
     pub scheduled: bool,
 }
@@ -128,6 +143,17 @@ const MAX_TRAIN_BLOCKS: usize = MAX_BOGEY_COUNT * MAX_BLOCKS;
 
 /// The most carriages, and bogeys, a message has: twice what a station assembles.
 const MAX_CARS: usize = 2 * MAX_BOGEY_COUNT;
+
+/// A bogey's kind when a message names none: Create's small bogey.
+const STOCK_KIND: BogeyKind = BogeyKind {
+    radius: (6.5 / 16.0) as f32,
+    spacing: 2.0,
+    block: None,
+    cell: [0; 3],
+};
+
+/// The bytes each bogey's kind takes in a message.
+const KIND_BYTES: usize = 24;
 
 /// How far a block is from its carriage's leading bogey at most, or a carriage from the next. A
 /// carriage's blocks hold together, so a real one is within `MAX_BLOCKS`.
@@ -216,8 +242,10 @@ impl Motion {
     /// (when present) its pose and the range that shows; each bogey's byte (0 not here, 1 small,
     /// 2 large, 2 more when hidden), then (when here) its pose; then each carriage's first bogey
     /// and whether it has a second; then each carriage's block count and blocks, and the gaps
-    /// between the carriages. A message of the id alone clears the train. Carriages, bogeys and
-    /// blocks over the number [`Motion::decode`] takes are left out.
+    /// between the carriages, and each bogey's wheel radius, wheel spacing (`f32`s), carried state
+    /// (0 for none) and block cell (`i32`s from its carriage's leading bogey). A message of the id
+    /// alone clears the train. Carriages, bogeys and blocks over the number [`Motion::decode`]
+    /// takes are left out.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             12 + (POSE_BYTES + 9) * self.cars.len() + (POSE_BYTES + 1) * self.bogeys.len(),
@@ -273,6 +301,15 @@ impl Motion {
             for gap in 1..self.cars.len().min(MAX_CARS) {
                 let gap = self.spacing.get(gap - 1).copied().unwrap_or(0);
                 out.extend_from_slice(&gap.to_le_bytes());
+            }
+            for b in 0..self.bogeys.len().min(MAX_CARS) {
+                let k = self.kinds.get(b).copied().unwrap_or(STOCK_KIND);
+                out.extend_from_slice(&k.radius.to_le_bytes());
+                out.extend_from_slice(&k.spacing.to_le_bytes());
+                out.extend_from_slice(&k.block.unwrap_or(0).to_le_bytes());
+                for v in k.cell {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
             }
         }
         out
@@ -356,6 +393,7 @@ impl Motion {
             k += 2;
         }
         let mut spacing = Vec::new();
+        let mut kinds = Vec::new();
         let blocks = if with_blocks {
             let near = |v: &i32| v.unsigned_abs() <= MAX_OFFSET;
             let mut left = MAX_TRAIN_BLOCKS;
@@ -381,6 +419,29 @@ impl Motion {
                 spacing.push(Some(i32::from_le_bytes(word(k)?)).filter(near)?);
                 k += 4;
             }
+            for _ in 0..n_bogeys {
+                let radius = f32::from_le_bytes(word(k)?);
+                let wheels = f32::from_le_bytes(word(k + 4)?);
+                if !valid_geometry(f64::from(radius), f64::from(wheels)) {
+                    return None;
+                }
+                let block = u32::from_le_bytes(word(k + 8)?);
+                let cell = [12, 16, 20].map(|o| word(k + o).map(i32::from_le_bytes));
+                let [Some(x), Some(y), Some(z)] = cell else {
+                    return None;
+                };
+                let cell = [x, y, z];
+                if !cell.iter().all(near) {
+                    return None;
+                }
+                kinds.push(BogeyKind {
+                    radius,
+                    spacing: wheels,
+                    block: (block != 0).then_some(block),
+                    cell,
+                });
+                k += KIND_BYTES;
+            }
             Some(all)
         } else {
             None
@@ -394,6 +455,7 @@ impl Motion {
             shapes,
             blocks,
             spacing,
+            kinds,
             scheduled,
         })
     }
@@ -471,7 +533,7 @@ impl TrainOnTrack {
                 let shown = !range.hides(bogey_coord(self.heading, shape.bogey_spacing, leading));
                 let at = pose(&|t| t.level_bogey_pose(g, c, b, dim, self.heading));
                 *slot = at.map(|pose| BogeyPose {
-                    size: self.train.bogeys[b],
+                    size: self.train.bogeys[b].size,
                     pose,
                     shown,
                 });
@@ -492,6 +554,30 @@ impl TrainOnTrack {
             blocks: full.then(|| self.cars.clone()),
             spacing: if full {
                 self.train.spacing.clone()
+            } else {
+                Vec::new()
+            },
+            kinds: if full {
+                let mut cells = vec![[0; 3]; self.train.bogeys.len()];
+                for shape in &self.train.carriages {
+                    if shape.two
+                        && let Some(cell) = cells.get_mut(shape.first + 1)
+                    {
+                        *cell = [
+                            -self.heading[0] * shape.bogey_spacing,
+                            0,
+                            -self.heading[1] * shape.bogey_spacing,
+                        ];
+                    }
+                }
+                (self.train.bogeys.iter().enumerate())
+                    .map(|(b, k)| BogeyKind {
+                        radius: k.radius as f32,
+                        spacing: k.spacing as f32,
+                        block: k.addon.as_ref().and_then(|a| a.shown),
+                        cell: cells.get(b).copied().unwrap_or([0; 3]),
+                    })
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -539,6 +625,7 @@ impl TrainOnTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trains::carriage::{MAX_WHEEL_RADIUS, MAX_WHEEL_SPACING};
     use crate::trains::geometry::distance;
     use crate::trains::test_support::{assemble, at, l_curves, l_shape};
 
@@ -584,12 +671,20 @@ mod tests {
             shapes: vec![(0, true), (2, false), (2, true)],
             blocks: None,
             spacing: Vec::new(),
+            kinds: Vec::new(),
             scheduled: true,
         };
         assert_eq!(Motion::decode(&motion.encode()), Ok(motion.clone()));
+        let addon = BogeyKind {
+            radius: 0.75,
+            spacing: 3.5,
+            block: Some(12),
+            cell: [4, 0, 0],
+        };
         let whole = Motion {
             blocks: Some(vec![vec![([0, 1, 2], 7)], vec![], vec![([0; 3], 9)]]),
             spacing: vec![3, 5],
+            kinds: vec![STOCK_KIND, addon, STOCK_KIND],
             scheduled: false,
             ..motion.clone()
         };
@@ -629,9 +724,11 @@ mod tests {
             bogey.at
         );
         assert_eq!(Motion::decode(&m.encode()), Ok(m.clone()));
+        assert_eq!(m.kinds, [STOCK_KIND]);
         let moving = Motion {
             blocks: None,
             spacing: Vec::new(),
+            kinds: Vec::new(),
             ..m
         };
         assert_eq!(Motion::decode(&moving.encode()), Ok(moving));
@@ -672,6 +769,7 @@ mod tests {
             cars: vec![Some(car); cars.len()],
             bogeys: vec![None; cars.len()],
             shapes: vec![(0, false); cars.len()],
+            kinds: vec![STOCK_KIND; cars.len()],
             blocks: Some(cars),
             spacing,
             scheduled: false,
@@ -726,7 +824,58 @@ mod tests {
             d.resize(d.len() + 16 * half, 0);
         }
         d.extend_from_slice(&6i32.to_le_bytes());
+        d.extend_from_slice(&bytes[bytes.len() - KIND_BYTES * 2..]);
         assert_eq!(Motion::decode(&d), Err(None));
+    }
+
+    #[test]
+    fn each_bogey_s_kind_comes_with_the_blocks_and_one_out_of_bounds_is_refused() {
+        let mut train = standing(vec![vec![([0, 1, 2], 7)], vec![]], vec![6]);
+        train.kinds[1] = BogeyKind {
+            radius: 0.5,
+            spacing: 3.0,
+            block: Some(40),
+            cell: [4, 0, 0],
+        };
+        let bytes = train.encode();
+        assert_eq!(Motion::decode(&bytes), Ok(train.clone()));
+        // The last kind's radius, spacing, block and cell are the message's last 24 bytes.
+        let radius_at = bytes.len() - KIND_BYTES;
+        let refused = |at: usize, v: f32| {
+            let mut d = bytes.clone();
+            d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            Motion::decode(&d)
+        };
+        for v in [
+            0.0,
+            -1.0,
+            1.0e-3,
+            f32::NAN,
+            f32::INFINITY,
+            (MAX_WHEEL_RADIUS + 1.0) as f32,
+        ] {
+            assert_eq!(refused(radius_at, v), Err(None), "radius {v}");
+        }
+        for v in [
+            0.0,
+            f32::NAN,
+            f32::NEG_INFINITY,
+            (MAX_WHEEL_SPACING * 2.0) as f32,
+        ] {
+            assert_eq!(refused(radius_at + 4, v), Err(None), "spacing {v}");
+        }
+        let mut d = bytes.clone();
+        let cell_at = bytes.len() - 12;
+        d[cell_at..cell_at + 4].copy_from_slice(&((MAX_OFFSET as i32) + 1).to_le_bytes());
+        assert_eq!(Motion::decode(&d), Err(None), "cell beyond its bound");
+        // Without its blocks a message has no kinds.
+        let moving = Motion {
+            blocks: None,
+            spacing: Vec::new(),
+            kinds: Vec::new(),
+            ..train
+        };
+        assert_eq!(Motion::decode(&moving.encode()), Ok(moving));
     }
 
     #[test]

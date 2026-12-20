@@ -487,6 +487,8 @@ pub fn register_link(
         || crate::glue::contraptions::poles::is_registered(block)
         || crate::glue::trains::points::is_registered_id(block)
         || crate::glue::trains::points::has_type(kind)
+        || crate::glue::trains::bogeys::is_registered_id(block)
+        || crate::glue::trains::bogeys::has_type(kind)
     {
         return Err(RegisterLinkError::ConflictingRole {
             block: block.to_owned(),

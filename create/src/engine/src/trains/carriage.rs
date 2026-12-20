@@ -7,11 +7,22 @@ use super::navigation::{Control, follow};
 use super::train::Train;
 use crate::bezier::Vec3;
 use crate::graph::Graph;
+use std::sync::Arc;
 
 /// `StandardBogeyBlock.getWheelPointSpacing` (both sizes).
 pub const WHEEL_SPACING: f64 = 2.0;
 
-/// `BogeySizes`: a standard bogey's size, by its block.
+/// The smallest wheel radius or wheel point spacing another mod's bogey may have, in blocks: a
+/// pixel.
+pub const MIN_WHEEL_GEOMETRY: f64 = 1.0 / 16.0;
+
+/// The largest wheel radius another mod's bogey may have, in blocks: a wheel 8 blocks across.
+pub const MAX_WHEEL_RADIUS: f64 = 4.0;
+
+/// The largest wheel point spacing another mod's bogey may have, in blocks.
+pub const MAX_WHEEL_SPACING: f64 = 8.0;
+
+/// `BogeySizes`: a bogey's size, by its block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BogeySize {
     #[default]
@@ -21,11 +32,116 @@ pub enum BogeySize {
 
 impl BogeySize {
     /// `StandardBogeyBlock.getWheelRadius`.
-    pub fn wheel_radius(self) -> f64 {
+    pub const fn wheel_radius(self) -> f64 {
         match self {
             BogeySize::Small => 6.5 / 16.0,
             BogeySize::Large => 12.5 / 16.0,
         }
+    }
+}
+
+/// Whether `radius` and `spacing` (blocks) can be a bogey's wheel radius and wheel point
+/// spacing: finite, at least [`MIN_WHEEL_GEOMETRY`] and no more than [`MAX_WHEEL_RADIUS`] and
+/// [`MAX_WHEEL_SPACING`].
+pub fn valid_geometry(radius: f64, spacing: f64) -> bool {
+    radius.is_finite()
+        && spacing.is_finite()
+        && radius >= MIN_WHEEL_GEOMETRY
+        && spacing >= MIN_WHEEL_GEOMETRY
+        && radius <= MAX_WHEEL_RADIUS
+        && spacing <= MAX_WHEEL_SPACING
+}
+
+/// A train's bogey (`CarriageBogey`): its size, its wheels' radius (`getWheelRadius`) and the
+/// spacing of its two wheel points (`getWheelPointSpacing`), in blocks, and for another mod's
+/// bogey what the glue keeps of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bogey {
+    pub size: BogeySize,
+    pub radius: f64,
+    pub spacing: f64,
+    pub addon: Option<Arc<AddonBogey>>,
+}
+
+/// What a train keeps of another mod's bogey (`CarriageBogey.type` and `bogeyData`), opaque to
+/// the engine but for whether its geometry is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddonBogey {
+    /// The placed block (`CarriageBogey.type`): the carriage carries it, the train takes its
+    /// geometry and it lands back when the train is taken apart.
+    pub block: String,
+    /// The style its `BogeyData` selects (`BogeyStyle`), kept as saved, registered or not.
+    pub style: String,
+    /// The placed block's state as assembled, as `/setblock` writes it.
+    pub state: String,
+    /// The glue's number for `state` on this side, none while this side can't name it.
+    pub carried: Option<u32>,
+    /// The state drawn for it (`BogeyStyle.getBlockForSize`): its style's block for its size,
+    /// with the properties it shares with the placed state, or the placed state when its style
+    /// is not registered or names the placed block.
+    pub model: String,
+    /// The glue's number for `model` on this side, none while this side can't name it.
+    pub shown: Option<u32>,
+    /// Its `BogeyData` compound, as the glue encodes it.
+    pub data: Vec<u8>,
+    /// Whether its block is registered with its geometry now: a train with a bogey whose block
+    /// is not (its mod is gone) stands still.
+    pub physical: bool,
+}
+
+impl Bogey {
+    /// Create's small bogey.
+    pub const SMALL: Bogey = Bogey::stock(BogeySize::Small);
+    /// Create's large bogey.
+    pub const LARGE: Bogey = Bogey::stock(BogeySize::Large);
+
+    /// One of Create's own bogeys of `size`.
+    pub const fn stock(size: BogeySize) -> Bogey {
+        Bogey {
+            size,
+            radius: size.wheel_radius(),
+            spacing: WHEEL_SPACING,
+            addon: None,
+        }
+    }
+
+    /// Another mod's bogey of `size` with wheels of `radius` and `spacing`, none when they can't
+    /// be ([`valid_geometry`]). A bogey whose geometry is not known (`addon.physical` false)
+    /// keeps the geometry it was saved with, or a stock one of its size when that is not valid.
+    pub fn addon(size: BogeySize, radius: f64, spacing: f64, addon: AddonBogey) -> Option<Bogey> {
+        if valid_geometry(radius, spacing) {
+            Some(Bogey {
+                size,
+                radius,
+                spacing,
+                addon: Some(Arc::new(addon)),
+            })
+        } else if !addon.physical {
+            let stock = Bogey::stock(size);
+            Some(Bogey {
+                addon: Some(Arc::new(addon)),
+                ..stock
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Whether the train may move on it: false for another mod's bogey whose geometry is not
+    /// known.
+    pub fn physical(&self) -> bool {
+        self.addon.as_ref().is_none_or(|a| a.physical)
+    }
+
+    /// Half its wheel point spacing: how far each wheel is from its anchor.
+    pub fn half(&self) -> f64 {
+        self.spacing / 2.0
+    }
+}
+
+impl From<BogeySize> for Bogey {
+    fn from(size: BogeySize) -> Bogey {
+        Bogey::stock(size)
     }
 }
 
@@ -95,13 +211,14 @@ impl Train {
         (!lead.crossing && !trail.crossing && lead.dim == trail.dim).then_some(lead.dim)
     }
 
-    /// `CarriageBogey.getStress`: the wheel spacing less how far apart the wheels are, none while
+    /// `CarriageBogey.getStress`: its wheel spacing less how far apart the wheels are, none while
     /// the bogey is in no one level.
     fn bogey_stress(&self, g: &Graph, b: usize) -> f64 {
         if self.bogey_dim(g, b).is_none() {
             return 0.0;
         }
-        WHEEL_SPACING - distance_between(self.points[2 * b].at(g), self.points[2 * b + 1].at(g))
+        let spacing = self.bogeys.get(b).map_or(WHEEL_SPACING, |k| k.spacing);
+        spacing - distance_between(self.points[2 * b].at(g), self.points[2 * b + 1].at(g))
     }
 
     /// What `Train.tick` takes the carriage's `maxStress` from once it has moved: its bogey
@@ -248,9 +365,10 @@ impl Train {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trains::assembly::{AssemblyError, layout_spaced};
     use crate::trains::motion::Motion;
     use crate::trains::test_support::{
-        assemble, at, l_curves, l_shape, portal_railway, push, three_carriage_layout,
+        assemble, at, l_curves, l_shape, portal_railway, push, structure, three_carriage_layout,
     };
     use crate::trains::train::Run;
 
@@ -266,7 +384,7 @@ mod tests {
             [-10.0, 64.0, 0.5],
             [-1.0, 0.0, 0.0],
             &three_carriage_layout(),
-            &[BogeySize::Small; 4],
+            &[Bogey::SMALL; 4],
         )
         .unwrap();
         let i = push(&mut r, train);
@@ -327,6 +445,175 @@ mod tests {
         let m = r.trains[i].motion(&r.net, 0, true, 0);
         assert_eq!((m.cars.len(), m.bogeys.len()), (3, 4));
         assert_eq!(Motion::decode(&m.encode()), Ok(m));
+    }
+
+    /// Another mod's large bogey with wheels `spacing` apart, `radius` round.
+    fn addon(radius: f64, spacing: f64, physical: bool) -> Bogey {
+        let record = AddonBogey {
+            block: "mymod:wide_bogey".into(),
+            style: "mymod:wide".into(),
+            state: "mymod:wide_bogey[axis=x]".into(),
+            carried: None,
+            model: "mymod:wide_bogey[axis=x]".into(),
+            shown: None,
+            data: Vec::new(),
+            physical,
+        };
+        Bogey::addon(BogeySize::Large, radius, spacing, record).unwrap()
+    }
+
+    #[test]
+    fn a_bogey_s_geometry_is_finite_and_in_bounds() {
+        assert!(valid_geometry(6.5 / 16.0, 2.0));
+        assert!(valid_geometry(MIN_WHEEL_GEOMETRY, MIN_WHEEL_GEOMETRY));
+        assert!(valid_geometry(MAX_WHEEL_RADIUS, MAX_WHEEL_SPACING));
+        for (radius, spacing) in [
+            (0.0, 2.0),
+            (-1.0, 2.0),
+            (0.5, 0.0),
+            (0.5, -3.0),
+            (1.0e-3, 2.0),
+            (f64::NAN, 2.0),
+            (0.5, f64::INFINITY),
+            (MAX_WHEEL_RADIUS * 2.0, 2.0),
+            (0.5, MAX_WHEEL_SPACING + 0.01),
+        ] {
+            assert!(!valid_geometry(radius, spacing), "{radius} {spacing}");
+        }
+        let record = |physical| AddonBogey {
+            block: "mymod:b".into(),
+            style: "mymod:s".into(),
+            state: "mymod:b".into(),
+            carried: None,
+            model: "mymod:b".into(),
+            shown: None,
+            data: Vec::new(),
+            physical,
+        };
+        assert!(Bogey::addon(BogeySize::Small, f64::NAN, 2.0, record(true)).is_none());
+        // One whose block is gone keeps a stock geometry of its size in place of a bad one.
+        let gone = Bogey::addon(BogeySize::Small, f64::NAN, 2.0, record(false)).unwrap();
+        assert_eq!((gone.radius, gone.spacing), (6.5 / 16.0, WHEEL_SPACING));
+        assert!(!gone.physical() && Bogey::SMALL.physical() && addon(1.0, 3.0, true).physical());
+        assert_eq!(Bogey::from(BogeySize::Large), Bogey::LARGE);
+    }
+
+    #[test]
+    fn bogeys_of_mixed_wheel_spacings_assemble_and_keep_their_own_on_a_curve() {
+        let spacings = [2.0, 3.0, 1.0, 2.5];
+        let structures = |i| match i {
+            0 => structure(6, &[0, 3], true),
+            2 => structure(3, &[8], false),
+            _ => structure(2, &[13], false),
+        };
+        let l = layout_spaced(&[0, 3, 8, 13], &spacings, structures).unwrap();
+        assert_eq!(l.offsets, [-0.5, 1.5, 2.0, 5.0, 8.0, 9.0, 12.25, 14.75]);
+        // Wheels that would meet the next bogey's are too close, as well as bogeys closer than 3.
+        let any = |_: usize| structure(5, &[], true);
+        assert_eq!(
+            layout_spaced(&[0, 3], &[2.0, 6.0], any),
+            Err(AssemblyError::BogeysTooClose(1, 2))
+        );
+        assert!(layout_spaced(&[0, 4], &[3.0, 3.0], any).is_ok());
+
+        let bogeys = [
+            Bogey::SMALL,
+            addon(0.75, 3.0, true),
+            addon(0.25, 1.0, true),
+            addon(1.0, 2.5, true),
+        ];
+        let mut r = l_shape();
+        r.add_station(at([11, 64, 40]));
+        r.ensure(std::iter::once((0, &l_curves())));
+        let train =
+            Train::assembled(&r.net, 0, [-10.0, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        // Each bogey's wheels its own spacing apart, its anchor where its block was.
+        let g = &r.net.graph;
+        for (b, s) in spacings.iter().enumerate() {
+            let w = distance(train.points[2 * b].at(g), train.points[2 * b + 1].at(g));
+            assert!((w - s).abs() < 1.0e-9, "{b}: {w}");
+        }
+        let anchors: Vec<f64> = (0..4).map(|b| train.anchor(g, b)[0]).collect();
+        assert_eq!(anchors, [-10.5, -13.5, -18.5, -23.5]);
+        let i = push(&mut r, train);
+        let south = r.station_index(at([11, 64, 40])).unwrap();
+        assert!(r.navigate(i, &[south]));
+        let mut events = Vec::new();
+        let mut worst = [0.0f64; 4];
+        for _ in 0..3000 {
+            r.tick(&mut events);
+            let t = &r.trains[i].train;
+            let g = &r.net.graph;
+            for (b, s) in spacings.iter().enumerate() {
+                let w = distance(t.points[2 * b].at(g), t.points[2 * b + 1].at(g));
+                worst[b] = worst[b].max((w - s).abs());
+            }
+            if events.iter().any(|e| e.run == Run::Arrived) {
+                break;
+            }
+        }
+        let t = &r.trains[i].train;
+        assert_eq!(t.at_station, Some(at([11, 64, 40])), "arrived");
+        assert!(!t.derailed);
+        assert!(
+            worst.iter().all(|w| *w < 0.05),
+            "wheels kept theirs: {worst:?}"
+        );
+        // Clients are told each bogey's own wheels.
+        let m = r.trains[i].motion(&r.net, 0, true, 0);
+        let told: Vec<(f32, f32)> = m.kinds.iter().map(|k| (k.radius, k.spacing)).collect();
+        assert_eq!(
+            told,
+            [(6.5 / 16.0, 2.0), (0.75, 3.0), (0.25, 1.0), (1.0, 2.5)]
+        );
+        // The leading bogey's block is its carriage's origin, the trailing one's cell as far
+        // behind it as their blocks stand.
+        let heading = r.trains[i].heading;
+        let first = r.trains[i].train.carriages[0];
+        assert_eq!(m.kinds[0].cell, [0; 3]);
+        assert_eq!(
+            m.kinds[1].cell,
+            [
+                -heading[0] * first.bogey_spacing,
+                0,
+                -heading[1] * first.bogey_spacing
+            ]
+        );
+        assert!(m.kinds[2..].iter().all(|k| k.cell == [0; 3]));
+        assert_eq!(Motion::decode(&m.encode()), Ok(m));
+    }
+
+    #[test]
+    fn a_train_on_a_bogey_of_unknown_geometry_stands_and_stays_together() {
+        let mut r = l_shape();
+        r.add_station(at([11, 64, 40]));
+        r.ensure(std::iter::once((0, &l_curves())));
+        let l = crate::trains::test_support::three_carriage_layout();
+        let bogeys = [
+            Bogey::SMALL,
+            addon(0.75, 2.0, false),
+            Bogey::SMALL,
+            Bogey::SMALL,
+        ];
+        let train =
+            Train::assembled(&r.net, 0, [-10.0, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        let i = push(&mut r, train);
+        let kept = r.trains[i].train.points.clone();
+        let south = r.station_index(at([11, 64, 40])).unwrap();
+        assert!(r.navigate(i, &[south]));
+        r.trains[i].train.speed = 0.5;
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            r.tick(&mut events);
+        }
+        let t = &r.trains[i].train;
+        assert!(t.immobile());
+        assert_eq!(t.points, kept, "it stands");
+        assert_eq!((t.speed, t.running_speed()), (0.0, 0.0));
+        assert!(!t.can_disassemble(&r.net.graph, r.trains[i].heading));
+        let m = r.trains[i].motion(&r.net, 0, false, 0);
+        let steps = m.cars[0].unwrap().pose.steps;
+        assert!(steps.iter().all(|s| s.by == [0.0; 3]));
     }
 
     #[test]

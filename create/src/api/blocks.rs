@@ -77,8 +77,8 @@ pub enum ActsAsError {
     /// Create's block is not one another block may act as yet.
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
-    /// Redstone Link participant, a spouting target or a railway edge point, or its block entity
-    /// type belongs to one.
+    /// Redstone Link participant, a spouting target, a railway edge point or a bogey, or its
+    /// block entity type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
     NoCreate,
@@ -254,6 +254,8 @@ pub fn acts_as_with(
         || crate::glue::contraptions::poles::is_registered(block)
         || crate::glue::trains::points::is_registered_id(block)
         || crate::glue::trains::points::has_type(kind)
+        || crate::glue::trains::bogeys::is_registered_id(block)
+        || crate::glue::trains::bogeys::has_type(kind)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -483,6 +485,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
         || crate::glue::trains::points::is_registered_id(block)
+        || crate::glue::trains::bogeys::is_registered_id(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft
@@ -547,6 +550,7 @@ pub fn register_girder(
         || crate::glue::contraptions::ropes::is_pulley_kind(shaft)
         || crate::glue::addon_parts::has_type(shaft)
         || crate::glue::redstone::addon_links::has_type(shaft)
+        || crate::glue::trains::bogeys::has_type(shaft)
     {
         return Err(FamilyError::ConflictingRole {
             id: encased.to_owned(),
@@ -736,6 +740,7 @@ pub fn register_rope_pulley(
         || crate::glue::kinetics::is_kind(Some(*kind))
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::redstone::addon_links::has_type(kind)
+        || crate::glue::trains::bogeys::has_type(kind)
     {
         return Err(FamilyError::ConflictingRole {
             id: pulley.to_owned(),

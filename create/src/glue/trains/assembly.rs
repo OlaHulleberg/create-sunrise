@@ -23,7 +23,7 @@ use create_engine::schedule::Runtime;
 use create_engine::track::TrackShape;
 use create_engine::trains::{
     AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Structure, Train,
-    TrainOnTrack, layout,
+    TrainOnTrack, layout_spaced,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -263,9 +263,24 @@ fn along(shape: TrackShape) -> [i32; 3] {
     }
 }
 
-/// A bogey standing on the track at `p`.
-fn bogey_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<BogeySize> {
-    bogey_size(lv.block([p[0], p[1] + 1, p[2]]))
+/// A bogey standing on the track at `p`: one of Create's, another mod's
+/// (`create::api::trains::bogeys`), or another mod's that doesn't resolve (none).
+fn bogey_at(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Option<create_engine::trains::Bogey>> {
+    let up = [p[0], p[1] + 1, p[2]];
+    if let Some(size) = bogey_size(lv.block(up)) {
+        return Some(Some(size.into()));
+    }
+    let state = lv.block_state(up)?;
+    let data = || {
+        lv.host
+            .block_entity(lv.level, up)
+            .and_then(|e| e.data(&*lv.host))
+    };
+    match super::bogeys::placed(&*lv.host, state, data) {
+        super::bogeys::Placed::No => None,
+        super::bogeys::Placed::Invalid => Some(None),
+        super::bogeys::Placed::Bogey(b) => Some(Some(b)),
+    }
 }
 
 /// Whether the station has a straight track to assemble on (`edgePoint.isOrthogonal`).
@@ -304,12 +319,14 @@ pub fn can_disassemble(dim: usize, pos: [i32; 3]) -> bool {
 }
 
 /// `tryDisassembleTrain`: the train standing at the station goes back into the world, each
-/// carriage where it stands (turned to its quarter); its name is kept for the next train
-/// assembled there. False when there is none, or it is not square to the grid.
+/// carriage turned to its quarter and counted in whole blocks from the station's track
+/// (`Train.disassemble`); its name is kept for the next train assembled there. False when there
+/// is none, it is not square to the grid, or the station has no track.
 pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<PlayerRef>) -> bool {
     let dim = lv.dim;
     railway_ready();
-    if !can_disassemble(dim, pos) {
+    let tracked = with_world(|w| w.railway.net.bound.contains_key(&Place { dim, pos }));
+    if !can_disassemble(dim, pos) || tracked != Some(true) {
         return false;
     }
     // `dropSchedule`: the train's schedule to the player's empty hand, else dropped above the
@@ -331,9 +348,15 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         let place = Place { dim, pos };
         let id = r.present_train(place)?.id;
         let i = r.trains.iter().position(|t| t.id == id)?;
+        let track = r.net.bound.get(&place)?.track;
         let g = &r.net.graph;
-        let poses: Vec<_> = (0..r.trains[i].train.carriages.len())
-            .map(|c| r.trains[i].train.carriage_pose(g, c))
+        let train = &r.trains[i].train;
+        // Each carriage's front, for the quarter it lands turned by, and the cell its leading
+        // bogey lands in, counted in whole blocks from the station's track
+        // (`Train.disassemble`).
+        let cells = train.disassembly_cells(g, track);
+        let poses: Vec<_> = (0..train.carriages.len())
+            .map(|c| (cells[c], train.carriage_pose(g, c).1))
             .collect();
         let t = r.trains.remove(i);
         if t.name.is_empty() {
@@ -349,19 +372,14 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     };
     // A train taken apart here: its comparators read `trainPresent` again.
     crate::glue::redstone::analog_touched(dim, pos);
-    for (c, (car, (pivot, front))) in t.cars.iter().zip(poses).enumerate() {
+    for (c, (car, (cell, front))) in t.cars.iter().zip(poses).enumerate() {
         let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
         let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
         let place = |o: [i32; 3]| {
             let r = create_engine::contraption::rotate([o[0], 0, o[2]], quarter, Axis::Y);
-            [
-                (pivot[0] + f64::from(r[0])).floor() as i32,
-                (pivot[1] + f64::from(o[1]) + 1.0).round() as i32,
-                (pivot[2] + f64::from(r[2])).floor() as i32,
-            ]
+            [cell[0] + r[0], cell[1] + o[1], cell[2] + r[2]]
         };
-        // Each block's centre from the pivot (the middle of the track under the carriage's
-        // leading bogey), turned about it; its height from the track.
+        // Each block from its leading bogey's cell, turned about it.
         let blocks: Vec<([i32; 3], u32)> = car
             .iter()
             .filter_map(|(o, s)| {
@@ -378,6 +396,24 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         let placed = crate::glue::contraptions::put_back_blocks(lv, &blocks);
         // The carriage's storage blocks take their items back, where a block was written.
         super::cargo::release(lv, t.id, c, place, |p| placed.contains(&p));
+        // Another mod's bogeys take back the `BogeyData` the train kept (`CarriageBogey`'s
+        // `bogeyData`, written into the block entity as the block is placed).
+        let shape = t.train.carriages[c];
+        let second = [
+            -t.heading[0] * shape.bogey_spacing,
+            0,
+            -t.heading[1] * shape.bogey_spacing,
+        ];
+        for (b, o) in [(shape.first, [0; 3]), (shape.first + 1, second)]
+            .into_iter()
+            .take(1 + usize::from(shape.two))
+        {
+            if let Some(record) = t.train.bogeys.get(b).and_then(|k| k.addon.as_deref())
+                && placed.contains(&place(o))
+            {
+                super::bogeys::landed(lv, place(o), record);
+            }
+        }
     }
     super::railway_data::mark_unsaved();
     super::super::persist::mark_pos_unsaved(dim, pos);
@@ -459,8 +495,14 @@ pub fn exit_assembly(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     was
 }
 
-/// A bogey on an assembly track: its place from the station's track, block and size.
-pub type Bogey = (i32, [i32; 3], BogeySize);
+/// A bogey on an assembly track: its place from the station's track and its block.
+#[derive(Clone, Debug)]
+pub struct Bogey {
+    pub at: i32,
+    pub pos: [i32; 3],
+    /// The bogey, none for another mod's that doesn't resolve: no train is assembled over it.
+    pub kind: Option<create_engine::trains::Bogey>,
+}
 
 /// The station's assembly track (`refreshAssemblyInfo`): the track on from the station's in
 /// its assembly direction while it runs the same way, and the bogeys on it, each with its place
@@ -485,9 +527,13 @@ pub fn assembly_track(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<(Vec<[i32; 
         }
         run.push(p);
         if bogeys.len() < MAX_BOGEY_COUNT
-            && let Some(size) = bogey_at(lv, p)
+            && let Some(kind) = bogey_at(lv, p)
         {
-            bogeys.push((i, [p[0], p[1] + 1, p[2]], size));
+            bogeys.push(Bogey {
+                at: i,
+                pos: [p[0], p[1] + 1, p[2]],
+                kind,
+            });
         }
     }
     Some((run, bogeys))
@@ -510,7 +556,27 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let Some((run, bogeys)) = assembly_track(lv, pos) else {
         return false;
     };
-    let locations: Vec<i32> = bogeys.iter().map(|b| b.0).collect();
+    // Another mod's bogey that doesn't resolve is no bogey to build a train on: nothing is taken
+    // from the world, the station says it can't move that block (`unmovableBlock`), and why is
+    // in the log, once.
+    if let Some(b) = bogeys.iter().find(|b| b.kind.is_none()) {
+        let e = Exception {
+            key: "unmovableBlock",
+            args: b.pos.iter().map(i32::to_string).collect(),
+            block: lv.name_props(b.pos).map(|(n, _)| n),
+            position: Some(b.pos),
+        };
+        carriage_refused(lv, pos, e, -1);
+        return false;
+    }
+    let locations: Vec<i32> = bogeys.iter().map(|b| b.at).collect();
+    let spacings: Vec<f64> = (bogeys.iter())
+        .map(|b| {
+            b.kind
+                .as_ref()
+                .map_or(create_engine::trains::WHEEL_SPACING, |k| k.spacing)
+        })
+        .collect();
     let dir_name = match direction {
         [1, _, 0] => "east",
         [-1, _, 0] => "west",
@@ -522,8 +588,8 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
     let mut gathered: HashMap<usize, Vec<([i32; 3], u32)>> = HashMap::new();
     let mut refused = None;
     let controls = states::key(Block::Controls);
-    let laid = layout(&locations, |i| {
-        let b = bogeys[i].1;
+    let laid = layout_spaced(&locations, &spacings, |i| {
+        let b = bogeys[i].pos;
         let on_track = |p| run.contains(&p);
         let found = |p| found_carrying(lv, p);
         let blocks = match create_engine::contraption::gather_from(b, b, on_track, found) {
@@ -539,8 +605,8 @@ pub fn assemble(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool {
         };
         for (o, state) in &blocks {
             let p = [b[0] + o[0], b[1] + o[1], b[2] + o[2]];
-            if let Some(k) = bogeys.iter().find(|f| f.1 == p) {
-                s.bogeys.push(k.0);
+            if let Some(k) = bogeys.iter().find(|f| f.pos == p) {
+                s.bogeys.push(k.at);
             }
             // `CarriageContraption.capture`: train controls by their facing.
             if let Some(st) = super::car_state(*state)
@@ -613,7 +679,13 @@ fn commit_assembly(
         direction,
     } = at;
     let dim = lv.dim;
-    let sizes: Vec<_> = bogeys.iter().map(|b| b.2).collect();
+    let Some(kinds) = bogeys
+        .iter()
+        .map(|b| b.kind.clone())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
     let dir = [f64::from(direction[0]), 0.0, f64::from(direction[2])];
     // The end of the station's track block toward the assembly direction.
     let origin = [
@@ -623,7 +695,7 @@ fn commit_assembly(
     ];
     let heading = [-direction[0], -direction[2]];
     let Some(mut train) =
-        with_world(|w| Train::assembled(&w.railway.net, dim, origin, dir, laid, &sizes)).flatten()
+        with_world(|w| Train::assembled(&w.railway.net, dim, origin, dir, laid, &kinds)).flatten()
     else {
         assembly_failed(lv, pos, AssemblyError::NoBogeys);
         return false;
@@ -633,7 +705,7 @@ fn commit_assembly(
     let Some(air) = crate::glue::contraptions::preflight_cells(
         lv,
         laid.carriages.iter().zip(&cars).flat_map(|(shape, car)| {
-            let b = bogeys[shape.first].1;
+            let b = bogeys[shape.first].pos;
             car.iter()
                 .map(move |(o, _)| [b[0] + o[0], b[1] + o[1], b[2] + o[2]])
         }),
@@ -643,7 +715,7 @@ fn commit_assembly(
     // `Contraption.addPassengersToWorld`: mobs sitting on the carriages' seats ride along.
     let mut riders = Vec::new();
     for (c, (shape, car)) in laid.carriages.iter().zip(&cars).enumerate() {
-        let b = bogeys[shape.first].1;
+        let b = bogeys[shape.first].pos;
         for (o, s) in car {
             let p = [b[0] + o[0], b[1] + o[1], b[2] + o[2]];
             if super::car_state(*s).is_some_and(|st| super::riding::is_seat(&*lv.host, st))
@@ -662,10 +734,10 @@ fn commit_assembly(
         .iter()
         .zip(&cars)
         .enumerate()
-        .map(|(c, (shape, car))| super::cargo::carry(lv, id, c, bogeys[shape.first].1, car))
+        .map(|(c, (shape, car))| super::cargo::carry(lv, id, c, bogeys[shape.first].pos, car))
         .collect();
     for (c, (shape, car)) in laid.carriages.iter().zip(cars.iter_mut()).enumerate() {
-        let b = bogeys[shape.first].1;
+        let b = bogeys[shape.first].pos;
         let refused = remove_carriage_blocks(lv, b, car, air, &rollbacks[c].failed_storage);
         if !refused.is_empty() {
             super::cargo::drop_refused(lv, id, c, b, &refused, &rollbacks[c].taken_parts, car);
@@ -676,7 +748,7 @@ fn commit_assembly(
         // Last carriage first: each took its glue out of what the previous ones left, so the
         // list comes back as it stood.
         for (c, (shape, rollback)) in laid.carriages.iter().zip(rollbacks).enumerate().rev() {
-            let b = bogeys[shape.first].1;
+            let b = bogeys[shape.first].pos;
             super::cargo::abort(
                 lv,
                 id,
@@ -908,7 +980,7 @@ fn bogey_clicked(
     offset: i32,
     found: &[Bogey],
 ) -> bool {
-    let bogeys: Vec<i32> = found.iter().map(|b| b.0).collect();
+    let bogeys: Vec<i32> = found.iter().map(|b| b.at).collect();
     let valid = !((offset < 3 || bogeys.is_empty()) && offset != 0)
         && !bogeys.iter().any(|&j| offset >= j - 2 && offset <= j + 2);
     if !valid {
@@ -1020,8 +1092,16 @@ mod tests {
         direction: [1, 0, 0],
     };
     const BOGEYS: [Bogey; 2] = [
-        (0, [15, 65, 0], BogeySize::Small),
-        (4, [19, 65, 0], BogeySize::Small),
+        Bogey {
+            at: 0,
+            pos: [15, 65, 0],
+            kind: Some(create_engine::trains::Bogey::SMALL),
+        },
+        Bogey {
+            at: 4,
+            pos: [19, 65, 0],
+            kind: Some(create_engine::trains::Bogey::SMALL),
+        },
     ];
 
     struct AssemblyState;
@@ -1071,7 +1151,7 @@ mod tests {
         let car0_glue = Glue::span([14, 65, 0], [15, 65, 0]);
         d.glue.push(car0_glue);
 
-        let laid = layout(&[0, 4], |i| Structure {
+        let laid = create_engine::trains::layout(&[0, 4], |i| Structure {
             blocks: 2,
             bogeys: vec![[0, 4][i]],
             forward: i == 0,
