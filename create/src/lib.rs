@@ -648,6 +648,16 @@ impl Hooks for Create {
         }
     }
 
+    fn living_death_post(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::LivingDeathPostEvent<'_>,
+    ) {
+        if let Some(player) = event.player.and_then(|uuid| host.player(uuid)) {
+            glue::close_dead_players_menu(host, player);
+        }
+    }
+
     fn living_drops(&self, host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
         until_cancel(|s| s.living_drops(host, event))
     }

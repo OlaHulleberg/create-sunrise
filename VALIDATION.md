@@ -9,6 +9,32 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
+
+- **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's
+  inventory, which is gone at the respawn. A menu of ours is closed as the death ends now, and what the inventory got back goes on the ground, as from a chest.
+- **A condition confirmed before its filter showed** took the filter of the one open before. The screen read the slots, which are the server's and follow a
+  round trip later. It takes what the editor was opened with when the slots show that, and asks the server otherwise. Create's screen keeps its own copy.
+
+Played with the real screens and clicks, in survival, in single player and on a dedicated server with a joined client, main `ee9fedab` as noted. The link's
+delay is each way, from a TCP proxy.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Died with 5 emeralds on the cursor: schedule, filter, attribute filter, linked controller, toolbox, schematicannon, postbox, a chest on a turning bearing | lost in single player; on the server too for the filters, toolbox and cannon, the postbox dropped it, the other three not played there | 5 lie on the ground, both modes and with 150 ms (the chest on a bearing: single player only) |
+| The same with `keep_inventory` | in the inventory | 5 lie on the ground, as from a chest |
+| Closed, walked off, held item gone or swapped, another dimension, left the game | 5 in the inventory or on the ground | the same |
+| Killed by another player's sword, and by their `/kill`, with a filter or toolbox open (server) | the sword: on the ground; `/kill`: lost | on the ground |
+| Conditions A, B, A opened and confirmed at once; after 0.2 s | 0 of 6; 6 of 6 | 6 of 6; 6 of 6 |
+| The same with 100 ms, after 0, 0.2 and 0.6 s | 0, 0 and 6 of 6 | 6 of 6 after 0 and 0.2 s; 0.6 s not played |
+| The same with 300 ms and a box of 27 long books as the second filter | not played | 4 of 4 after 0 and 0.2 s |
+| Filter replaced and confirmed at once; confirmed and closed at once; the next opened straight after (0 and 100 ms) | mostly wrong or empty filters | right, 6 of 6 each |
+
+**Left:** with 300 ms and the box of books, clicks made about a second after the editor opened left the filter empty or as it was, on main (9 of 10) and
+the branch (10 of 10). After 5 s the branch is right, 10 of 10. The cause was not looked for.
+
+**Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
+
 ## What a block held when a command breaks or replaces it (branch `fix/command-losses`, #1222, #1218), in game on Dev `814d486`
 
 - **Broken in the tick it was set.** A placed block's data is read at the next tick, so a block gone by then lost what it held, and the next block

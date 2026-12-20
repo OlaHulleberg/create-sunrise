@@ -358,6 +358,10 @@ pub(in crate::glue) struct TestServer {
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
+    /// The player with a menu open, and what its cursor carries.
+    pub(in crate::glue) menu: Option<(PlayerRef, Option<ItemStack>)>,
+    /// The players who died and have not respawned.
+    pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
@@ -550,6 +554,8 @@ impl TestServer {
             dropped_items: Vec::new(),
             dropped_stacks: Vec::new(),
             item_entities: None,
+            menu: None,
+            dead: Vec::new(),
             carts: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
@@ -1406,6 +1412,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_stance,
         items,
         keys,
+        menus,
         level_blocks,
         level_chunks,
         level_collision,
@@ -1441,6 +1448,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_physics,
         entity_position,
         entity_riding,
+        menus,
         level_block_updates,
         level_blocks,
         level_effects,
@@ -1772,10 +1780,37 @@ impl PlayerWorldBackend for TestServer {
     }
 }
 
-/// No player has a menu open.
 impl PlayerMenusBackend for TestServer {
-    fn player_container_menu(&self, _: PlayerRef) -> Option<crate::platform::MenuRef> {
-        None
+    fn player_container_menu(&self, player: PlayerRef) -> Option<crate::platform::MenuRef> {
+        let (owner, _) = self.menu.as_ref()?;
+        (*owner == player).then(|| crate::platform::__private::game::menu_ref(player, 1, 1))
+    }
+}
+
+impl MenusBackend for TestServer {
+    fn menu_carried(&self, _: crate::platform::MenuRef) -> Option<Option<ItemStack>> {
+        Some(self.menu.as_ref()?.1.clone())
+    }
+
+    fn menu_kind(&self, _: crate::platform::MenuRef) -> Option<Option<String>> {
+        Some(Some("create:filter".into()))
+    }
+}
+
+impl MenusClientBackend for TestServer {}
+
+impl MenusBackendMut for TestServer {
+    /// The carried stack goes to the inventory, a dead player's too, as the game does.
+    fn menu_close_container(&mut self, _: crate::platform::MenuRef) -> bool {
+        let Some((player, carried)) = self.menu.take() else {
+            return false;
+        };
+        if let Some(carried) = carried {
+            let slots = &mut self.fake.players.get_mut(player.uuid()).unwrap().slots;
+            let empty = (0..36).find(|i| !slots.contains_key(i)).unwrap();
+            slots.insert(empty, carried);
+        }
+        true
     }
 }
 
@@ -3609,6 +3644,10 @@ impl PlayerCooldownsBackendMut for TestServer {
 
 /// A player's eyes are 1.62 above their feet (`Player.STANDING_DIMENSIONS`).
 impl EntitySightBackend for TestServer {
+    fn entity_view_vector(&self, _: EntityRef) -> Option<[f64; 3]> {
+        Some([0.0, 0.0, 1.0])
+    }
+
     fn entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
         self.standing_at(entity).map(|[x, y, z]| [x, y + 1.62, z])
     }
@@ -3917,6 +3956,9 @@ impl EntityRidingBackendMut for TestServer {
 
 impl EntityLifetimeBackend for TestServer {
     fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
+        if self.dead.contains(&entity) {
+            return Some(false);
+        }
         Some(
             self.carts.iter().any(|c| c.entity == entity)
                 || self.mobs.iter().any(|m| m.entity == entity && !m.gone)

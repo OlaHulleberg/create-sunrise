@@ -26,6 +26,11 @@ API, and remove it once the API has it and the port uses it.
   a mob (tried on Dev `814d486`). `Carriage.removeAndSaveEntity` takes a mob off a carriage that leaves such a level, as
   it is. The port sends on the data the seat last read, up to a second old, and the mob left behind stands there until
   its level ticks again and it is removed; neither is ever saved or seen. Asked in sunrise-org/sunrise#8346.
+- **The cursor of a dead player**: a mod menu closed on a dead player puts its carried stack in the inventory, which has
+  dropped its items already (`MenuRef::close_container`, and the client's own close), where a chest drops it, as
+  `AbstractContainerMenu.removed` does. `MenuRef::cursor` and the player's slots give nothing through `ItemPlace` then, and
+  `LivingRef::drop` refuses (tried on Dev `814d486`). The port closes its menus as the death ends, takes what the
+  inventory gained out with `set_inventory_slot` and spawns it. Not asked upstream yet.
 - **A removal's reason on `entity_leave_level`**: the hook is told the dimension, entity and kind, not whether the
   entity was removed or its chunk unloaded (NeoForge's event has no reason either). The cart couplings tell the two
   apart by reading the dead cart's chunk: unloaded means it left with its column; a stopping server is flagged from

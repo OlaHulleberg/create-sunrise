@@ -827,13 +827,109 @@ pub fn open_menu(
     (menu.container_id(host) == Some(window)).then_some(menu)
 }
 
-/// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`).
+/// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`). A dead player drops
+/// what the cursor carries (`AbstractContainerMenu.removed`); the game puts it in the inventory,
+/// which has dropped its items already and is gone at the respawn, so it is taken out again.
 pub fn close_menu(host: &mut dyn crate::platform::ServerHost, uuid: u128) {
-    if let Some(menu) = host
-        .player(uuid)
-        .and_then(|player| player.container_menu(&*host))
-    {
+    use owned::OwnedInventory as _;
+    let Some(player) = host.player(uuid) else {
+        return;
+    };
+    let Some(menu) = player.container_menu(&*host) else {
+        return;
+    };
+    let dead = player.entity().is_alive(&*host) == Some(false);
+    let Some(mut carried) = menu.carried(&*host).flatten().filter(|_| dead) else {
         menu.close_container(host);
+        return;
+    };
+    let before = player.inventory_slots(&*host).unwrap_or_default();
+    menu.close_container(host);
+    let mut returned = 0;
+    for (slot, stack) in player.inventory_slots(&*host).unwrap_or_default() {
+        let had = before.iter().find(|(s, _)| *s == slot).map(|(_, s)| s);
+        let gained = stack
+            .count()
+            .saturating_sub(had.map_or(0, crate::platform::ItemStack::count));
+        if gained > 0 && player.set_inventory_slot(host, slot, had.cloned()).is_ok() {
+            returned += gained;
+        }
+    }
+    if returned > 0 && carried.set_count(returned).is_ok() {
+        drop_from_eyes(host, player, carried);
+    }
+}
+
+/// `Player.drop(stack, false)`, which the API refuses for a dead player.
+fn drop_from_eyes(
+    host: &mut dyn crate::platform::ServerHost,
+    player: crate::platform::PlayerRef,
+    stack: crate::platform::ItemStack,
+) {
+    let entity = player.entity();
+    let Some((level, at)) = player.level(&*host).zip(
+        entity
+            .eye_position(&*host)
+            .or_else(|| entity.position(&*host)),
+    ) else {
+        return;
+    };
+    let look = entity.view_vector(&*host).unwrap_or_default();
+    let motion = [look[0] * 0.3, look[1] * 0.3 + 0.1, look[2] * 0.3];
+    let _ = level.spawn_item_with_motion(host, at[0], at[1] - 0.3, at[2], stack, motion, 40);
+}
+
+/// A dead player's menu of ours is closed at once: the game closes it later, and loses what the
+/// cursor carries when the client asks for the close first.
+pub fn close_dead_players_menu(
+    host: &mut dyn crate::platform::ServerHost,
+    player: crate::platform::PlayerRef,
+) {
+    let ours = || {
+        let kind = player.container_menu(&*host)?.kind(&*host)??;
+        Some(kind.starts_with("create:"))
+    };
+    if player.entity().is_alive(&*host) == Some(false) && ours() == Some(true) {
+        close_menu(host, player.uuid());
+    }
+}
+
+#[cfg(test)]
+mod close_menu_tests {
+    use super::trains::test_server::{TestServer, isolated_assembly};
+
+    /// What the cursor carries as the menu closes: how much is dropped, and how much is then in
+    /// the inventory.
+    fn closed(s: &mut TestServer, dead: bool) -> (u32, u32) {
+        let player = (&*s as &dyn crate::platform::ServerHost).player(1).unwrap();
+        s.menu = Some((player, Some(s.stack("minecraft:coal", 5))));
+        s.dead = dead.then(|| player.entity()).into_iter().collect();
+        super::close_dead_players_menu(s, player);
+        assert_eq!(s.menu.is_none(), dead);
+        super::close_menu(s, 1);
+        assert!(s.menu.is_none());
+        let dropped = s.dropped_stacks.drain(..).map(|s| s.count()).sum();
+        (dropped, s.carried(1).iter().map(|c| c.1).sum())
+    }
+
+    #[test]
+    fn a_dead_player_drops_what_the_cursor_carries() {
+        isolated_assembly(
+            "glue::close_menu_tests::a_dead_player_drops_what_the_cursor_carries",
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&[], &["minecraft:coal"], |_| {});
+                crate::glue::world::with_test_world(world, || {
+                    s.whole_transactions = true;
+                    s.join(1);
+                    s.standing.push((1, [0.0; 3]));
+                    assert_eq!(closed(&mut s, true), (5, 0));
+                    assert_eq!(closed(&mut s, false), (0, 5));
+                    // What the inventory keeps (`keep_inventory`) stays in it.
+                    assert_eq!(closed(&mut s, true), (5, 5));
+                });
+            },
+        );
     }
 }
 

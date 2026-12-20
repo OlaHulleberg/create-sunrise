@@ -10,8 +10,10 @@
 //! as many ghost slots as the part offers, while one is (`set_screen_slot`, each frame).
 //!
 //! The ghost slots start empty on the server: the screen sends the edited part's stacks when it
-//! starts editing it (`startEditing`) and reads them back from the open menu when the editor
-//! closes (`stopEditing`).
+//! starts editing it (`startEditing`). Java's screen has the slots itself and reads them when the
+//! editor closes (`stopEditing`); here they are the server's, so a part confirmed before they show
+//! what it was opened with, or after a click, stays open until the server has said what they hold
+//! (`create_engine::ghost_menu::Edited`).
 
 use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, tooltip, tr};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
@@ -25,12 +27,14 @@ use crate::platform::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
     ScreenView, ServerHost, Tag, Text, UseItemEvent,
 };
+use create_engine::ghost_menu::{Confirm, Edited};
 use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Part, RawKind, Schedule, Stack, TimeUnit,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
-/// Client to server: the schedule written, and the edited part's ghost stacks.
+/// Client to server: the schedule written, the edited part's ghost stacks, and the question what
+/// they are now; server to client: the answer.
 pub const CHANNEL: &str = "create:schedule_screen";
 /// `AllMenuTypes.SCHEDULE`.
 pub(crate) const MENU: &str = "create:schedule";
@@ -215,6 +219,35 @@ fn decode(data: &[u8], mut from: Sender) -> Option<(u8, Schedule, Vec<Part>)> {
 /// message has its hotbar slot (0..9).
 const GHOSTS: u8 = 0xFF;
 
+/// The first byte of the question what the ghost slots hold, before its number.
+const CONFIRM: u8 = 0xFE;
+
+/// The answer to question `number`: the stacks the slots hold, none when the menu is closed.
+fn encode_held(host: &dyn Host, number: i32, held: Option<&[Option<ItemStack>]>) -> Vec<u8> {
+    let mut out = Vec::new();
+    put_i32(&mut out, number);
+    out.push(u8::from(held.is_some()));
+    for stack in held.unwrap_or_default() {
+        put_bytes(&mut out, &held_bytes(host, stack.as_ref()));
+    }
+    out
+}
+
+fn decode_held(data: &[u8]) -> Option<(i32, Option<Vec<Stack>>)> {
+    let mut r = Reader(data);
+    let number = r.i32()?;
+    if r.u8()? == 0 {
+        return Some((number, None));
+    }
+    let held: Option<Vec<Stack>> = (0..GHOST_SLOTS).map(|_| read_bytes(&mut r)).collect();
+    Some((number, Some(held?)))
+}
+
+/// A ghost slot's stack as a condition keeps it.
+fn held_bytes(host: &dyn Host, stack: Option<&ItemStack>) -> Stack {
+    stack.and_then(|s| stack_bytes(host, s)).unwrap_or_default()
+}
+
 /// The edited part's ghost stacks (`ScheduleScreen.startEditing`), each present or not, as the
 /// client holds them.
 fn encode_ghosts(host: &dyn ClientHost, ghosts: &[Option<ItemStack>; 2]) -> Vec<u8> {
@@ -354,6 +387,15 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         }
         return;
     }
+    if data.first() == Some(&CONFIRM) {
+        let Some(number) = Reader(&data[1..]).i32() else {
+            return;
+        };
+        let held = crate::glue::items::filters::schedule_ghosts(&*host, player);
+        let answer = encode_held(&*host, number, held.as_deref());
+        net::send_to_player(host, player, CHANNEL, &answer);
+        return;
+    }
     let Some(slot_u32) = data.first().map(|s| u32::from(*s)).filter(|s| *s < 9) else {
         return;
     };
@@ -423,6 +465,7 @@ struct Editing {
     allow_delete: bool,
     /// The text box has the focus.
     typing: bool,
+    ghosts: Edited<Stack>,
 }
 
 struct Open {
@@ -443,10 +486,16 @@ struct Open {
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     static LATER: RefCell<(Vec<Vec<u8>>, bool)> = const { RefCell::new((Vec::new(), false)) };
+    /// A schedule whose screen closed while the part confirmed last waits for its stacks: it goes
+    /// to the server once it has them.
+    static CLOSED: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// The number of the last editor opened.
+    static EDITS: Cell<i32> = const { Cell::new(0) };
 }
 
 pub fn reset() {
     OPEN.with_borrow_mut(|o| *o = None);
+    CLOSED.with_borrow_mut(|o| *o = None);
     LATER.with_borrow_mut(|l| *l = (Vec::new(), false));
 }
 
@@ -499,18 +548,6 @@ struct ScheduleMenu;
 
 #[crate::platform::sunrise_part]
 impl MenuPart for ScheduleMenu {
-    /// `HeldItemGhostItemMenu.stillValid`: the schedule it opened from is still in that hand
-    /// (the selected slot is checked each tick, `filters::player_tick`).
-    fn menu_still_valid(
-        &self,
-        _context: &dyn crate::platform::LoopContext,
-        event: &mut crate::platform::MenuStillValidEvent<'_>,
-    ) {
-        if let Some(opened) = &event.opening_item {
-            event.valid &= opened.stack_matches;
-        }
-    }
-
     fn menu_clicked(
         &self,
         host: &mut dyn crate::platform::ServerHost,
@@ -525,6 +562,18 @@ impl MenuPart for ScheduleMenu {
         event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
         crate::glue::items::filters::menu_removed(host, event);
+    }
+
+    /// `HeldItemGhostItemMenu.stillValid`: the schedule it opened from is still in that hand
+    /// (the selected slot is checked each tick, `filters::player_tick`).
+    fn menu_still_valid(
+        &self,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::MenuStillValidEvent<'_>,
+    ) {
+        if let Some(opened) = &event.opening_item {
+            event.valid &= opened.stack_matches;
+        }
     }
 
     /// The ghost slots take nothing from the cursor and give nothing up: the server's clicks
@@ -1702,11 +1751,15 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
                 Field::Instruction(_) => [None, None],
             };
             LATER.with_borrow_mut(|l| l.0.push(encode_ghosts(host, &ghosts)));
+            let number = EDITS.get().wrapping_add(1);
+            EDITS.set(number);
+            let stacks = ghosts.map(|g| held_bytes(host, g.as_ref()));
             o.editing = Some(Editing {
                 field,
                 target,
                 allow_delete,
                 typing: false,
+                ghosts: Edited::new(number, stacks.to_vec()),
             });
         }
     }
@@ -1718,19 +1771,72 @@ fn apply(host: &dyn ClientHost, o: &mut Open, change: Change) {
     };
 }
 
-/// `onEditorClose`: confirmed, the part goes where it was edited; deleted, it goes away. The
-/// ghost slots' stacks go to the part first (`stopEditing`).
-fn close_editor(host: &dyn ClientHost, o: &mut Open, confirmed: bool) {
+/// The editor's confirm button, or Enter: the part is kept with the ghost slots' stacks, at once
+/// or when the server has said what they are.
+fn confirm_editor(host: &dyn ClientHost, o: &mut Open) {
+    let Some(ed) = o.editing.as_mut() else {
+        return;
+    };
+    if slots_of(&ed.field) == 0 {
+        close_editor(o, Some(&[]));
+        return;
+    }
+    let shown: Vec<Stack> = (0..GHOST_SLOTS)
+        .map(|i| held_bytes(host, menu_slot(host, i).as_ref()))
+        .collect();
+    match ed.ghosts.confirm(&shown) {
+        Confirm::Take(stacks) => close_editor(o, Some(&stacks)),
+        Confirm::Ask(number) => {
+            let mut ask = vec![CONFIRM];
+            put_i32(&mut ask, number);
+            LATER.with_borrow_mut(|l| l.0.push(ask));
+        }
+        Confirm::Wait => {}
+    }
+}
+
+/// The server said what the ghost slots held when the part was confirmed.
+pub fn server_message(data: &[u8]) {
+    let Some((number, held)) = decode_held(data) else {
+        return;
+    };
+    let finish = |o: &mut Option<Open>| {
+        let Some(o) = o.as_mut() else {
+            return false;
+        };
+        let ghosts = o.editing.as_ref().map(|e| &e.ghosts);
+        let Some(stacks) = ghosts.and_then(|g| g.answered(number, held.clone())) else {
+            return false;
+        };
+        close_editor(o, Some(&stacks));
+        true
+    };
+    if !OPEN.with_borrow_mut(finish)
+        && CLOSED.with_borrow_mut(finish)
+        && let Some(open) = CLOSED.with_borrow_mut(Option::take)
+    {
+        send_schedule(&open);
+    }
+}
+
+/// `ScheduleEditPacket`, with the next messages sent.
+fn send_schedule(open: &Open) {
+    LATER.with_borrow_mut(|l| {
+        l.0.push(encode(open.slot, &open.schedule, &open.removed));
+    });
+}
+
+/// `onEditorClose`: confirmed, the part goes where it was edited with the ghost slots' `stacks`
+/// (`stopEditing`); deleted (none), it goes away.
+fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) {
     let Some(mut ed) = o.editing.take() else {
         return;
     };
+    let confirmed = stacks.is_some();
     if let Field::Condition(c) = &mut ed.field {
         for i in 0..c.slots() {
-            let b = menu_slot(host, i)
-                .as_ref()
-                .and_then(|s| stack_bytes(host, s))
-                .unwrap_or_default();
-            c.set_item(i, b);
+            let stack = stacks.and_then(|s| s.get(i)).cloned().unwrap_or_default();
+            c.set_item(i, stack);
         }
     }
     let s = &mut o.schedule;
@@ -2374,6 +2480,9 @@ pub fn screen_mouse_scrolled(
     }
     let up = event.scroll[1] > 0.0;
     let mouse = event.screen.mouse;
+    if waiting() {
+        return Flow::Cancel;
+    }
     let stepped = OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
             return false;
@@ -2448,7 +2557,11 @@ pub fn screen_mouse_pressed(
         o.as_ref()
             .is_some_and(|o| o.editing.is_some() && over_menu_slot(host, o.size, mouse))
     });
+    if waiting() {
+        return Flow::Cancel;
+    }
     if on_slot && button <= 1 {
+        menu_clicked();
         return Flow::Continue;
     }
     let mut close = false;
@@ -2466,12 +2579,12 @@ pub fn screen_mouse_pressed(
             }
             if inside(at(EDITOR_CONFIRM, left, top), mouse) {
                 click_sound(host);
-                close_editor(host, o, true);
+                confirm_editor(host, o);
                 return;
             }
             if ed.allow_delete && inside(at(EDITOR_DELETE, left, top), mouse) {
                 click_sound(host);
-                close_editor(host, o, false);
+                close_editor(o, None);
                 return;
             }
             let text_at = inputs(&ed.field)
@@ -2516,17 +2629,38 @@ pub fn screen_mouse_pressed(
         }
     });
     if close && let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        LATER.with_borrow_mut(|l| {
-            l.0.push(encode(open.slot, &open.schedule, &open.removed));
-            l.1 = true;
-        });
+        send_schedule(&open);
+        LATER.with_borrow_mut(|l| l.1 = true);
     }
     Flow::Cancel
+}
+
+/// A part is confirmed and its stacks are still to come: nothing changes it any more.
+fn waiting() -> bool {
+    OPEN.with_borrow(|o| {
+        let editing = o.as_ref().and_then(|o| o.editing.as_ref());
+        editing.is_some_and(|e| e.ghosts.waiting())
+    })
+}
+
+/// The menu takes a click or a key while a part is edited.
+fn menu_clicked() {
+    OPEN.with_borrow_mut(|o| {
+        if let Some(e) = o.as_mut().and_then(|o| o.editing.as_mut()) {
+            e.ghosts.clicked();
+        }
+    });
 }
 
 pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
     if !ours(event.screen.menu) {
         return Flow::Continue;
+    }
+    if waiting() {
+        return match event.key {
+            "key.keyboard.escape" => Flow::Continue,
+            _ => Flow::Cancel,
+        };
     }
     let editing = OPEN.with_borrow(|o| o.as_ref().map(|o| o.editing.as_ref().map(|e| e.typing)));
     let Some(Some(typing)) = editing else {
@@ -2550,14 +2684,17 @@ pub fn screen_key_pressed(host: &dyn ClientHost, event: &mut ScreenKeyPressedPre
             // `hitEnter`: the editor closes, confirmed.
             OPEN.with_borrow_mut(|o| {
                 if let Some(o) = o.as_mut() {
-                    close_editor(host, o, true);
+                    confirm_editor(host, o);
                 }
             });
             Flow::Cancel
         }
         "key.keyboard.escape" => Flow::Continue,
         _ if typing => Flow::Cancel,
-        _ => Flow::Continue,
+        _ => {
+            menu_clicked();
+            Flow::Continue
+        }
     }
 }
 
@@ -2570,7 +2707,7 @@ pub fn screen_char_typed(_host: &dyn ClientHost, event: &mut ScreenCharTypedPreE
         let Some(e) = o.as_mut().and_then(|o| o.editing.as_mut()) else {
             return;
         };
-        if !e.typing {
+        if !e.typing || e.ghosts.waiting() {
             return;
         }
         // A package retrieval's filter takes three `*` at most (`modifyEditBox`).
@@ -2598,7 +2735,11 @@ pub fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
         return;
     }
     if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        LATER.with_borrow_mut(|l| l.0.push(encode(open.slot, &open.schedule, &open.removed)));
+        if open.editing.as_ref().is_some_and(|e| e.ghosts.waiting()) {
+            CLOSED.with_borrow_mut(|c| *c = Some(open));
+        } else {
+            send_schedule(&open);
+        }
     }
 }
 
@@ -3088,6 +3229,123 @@ mod tests {
                 player.set_inventory_slot(s, 0, None).unwrap();
                 client_message(s, player, &encode(0, &confirmed, &[]));
                 assert_eq!(s.told.len(), 2);
+            },
+        );
+    }
+
+    /// The client's messages left to send, given to the server; its answers given to the client.
+    fn exchange(s: &mut crate::glue::trains::test_server::TestServer, player: PlayerRef) {
+        for m in LATER.with_borrow_mut(std::mem::take).0 {
+            client_message(s, player, &m);
+        }
+        for (_, channel, answer) in std::mem::take(&mut s.sent) {
+            assert_eq!(channel, CHANNEL);
+            server_message(&answer);
+        }
+    }
+
+    fn opened(schedule: Schedule) -> Open {
+        Open {
+            schedule,
+            slot: 0,
+            removed: Vec::new(),
+            scroll: 0.0,
+            columns: Vec::new(),
+            editing: None,
+            size: [0.0; 2],
+            tips: Vec::new(),
+            editor_tips: Vec::new(),
+        }
+    }
+
+    fn with_open(f: impl FnOnce(&mut Open)) {
+        OPEN.with_borrow_mut(|o| f(o.as_mut().unwrap()));
+    }
+
+    /// The editor opened on `target`, as [`apply`] opens it.
+    fn open_editor(o: &mut Open, target: Target) {
+        let Target::Condition { entry, col, row } = target else {
+            unreachable!()
+        };
+        let condition = o.schedule.entries[entry].conditions[col][row].clone();
+        let stack = condition.item(0).unwrap().clone();
+        LATER.with_borrow_mut(|l| l.0.push(ghosts(&stack)));
+        EDITS.set(EDITS.get() + 1);
+        o.editing = Some(Editing {
+            field: Field::Condition(condition),
+            target,
+            allow_delete: true,
+            typing: false,
+            ghosts: Edited::new(EDITS.get(), vec![stack, Stack::new()]),
+        });
+    }
+
+    const FIRST: Target = Target::Condition {
+        entry: 0,
+        col: 0,
+        row: 0,
+    };
+    const SECOND: Target = Target::Condition {
+        entry: 0,
+        col: 0,
+        row: 1,
+    };
+
+    /// Two conditions opened and confirmed in turn. The fake client's menu never shows a slot, as
+    /// one that is asked before the server's slots arrive: each keeps its own filter.
+    #[test]
+    fn a_condition_confirmed_at_once_keeps_its_own_filter() {
+        editing(
+            "glue::trains::schedule_screen::tests::a_condition_confirmed_at_once_keeps_its_own_filter",
+            "minecraft:shulker_box",
+            |s, player| {
+                let [a, b] = ["minecraft:shulker_box", "minecraft:written_book"]
+                    .map(|i| stack_bytes(s, &s.stack(i, 1)).unwrap());
+                let mut schedule = cargo(a.clone());
+                let mut second = cargo(b.clone()).entries.remove(0).conditions.remove(0);
+                schedule.entries[0].conditions[0].append(&mut second);
+                OPEN.with_borrow_mut(|o| *o = Some(opened(schedule.clone())));
+                for target in [FIRST, SECOND, FIRST] {
+                    with_open(|o| {
+                        open_editor(o, target);
+                        confirm_editor(&*s, o);
+                        // Waiting, and confirmed again: asked once.
+                        assert!(o.editing.is_some());
+                        confirm_editor(&*s, o);
+                    });
+                    exchange(s, player);
+                    with_open(|o| assert!(o.editing.is_none() && o.schedule == schedule));
+                }
+                // A click of the server's is in what it answers.
+                with_open(|o| open_editor(o, FIRST));
+                exchange(s, player);
+                crate::glue::items::filters::testing::put(
+                    s,
+                    player,
+                    s.stack("minecraft:written_book", 1),
+                );
+                with_open(|o| {
+                    o.editing.as_mut().unwrap().ghosts.clicked();
+                    confirm_editor(&*s, o);
+                });
+                // The screen closes before the answer: the schedule goes out with the new filter.
+                let view = crate::platform::__private::built::ScreenView {
+                    id: "menu",
+                    mod_screen: None,
+                    menu: Some(MENU),
+                    title: None,
+                    rect: [0.0; 4],
+                    slots: 38,
+                    mouse: [0.0; 2],
+                    partial_tick: 0.0,
+                    regions: &[],
+                };
+                screen_closing(&*s, &view.into());
+                assert_eq!(filter_in(&held_schedule(s, player)), &a);
+                exchange(s, player);
+                exchange(s, player);
+                let held = held_schedule(s, player);
+                assert_eq!(filter_in(&held), &b);
             },
         );
     }

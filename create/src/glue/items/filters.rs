@@ -1255,6 +1255,18 @@ pub(crate) fn set_schedule_ghosts(
     SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
 }
 
+/// What the open schedule menu's ghost slots hold, as the player is shown them; none without one.
+pub(crate) fn schedule_ghosts(
+    host: &dyn Host,
+    player: PlayerRef,
+) -> Option<Vec<Option<ItemStack>>> {
+    SESSIONS.with_borrow(|m| {
+        m.get(&player.uuid())
+            .filter(|s| s.menu.kind == ghost_menu::Kind::Schedule)
+            .map(|s| shown_ghosts(host, s))
+    })
+}
+
 /// Opens the mod menu `menu` over the held stack and keeps `session` for its clicks and its
 /// close.
 fn open_session(
