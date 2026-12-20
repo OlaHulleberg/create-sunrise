@@ -181,12 +181,15 @@ fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) 
         return;
     };
     let engine_has = || with_world(|w| w.block_at(dim, pos)).flatten().is_some();
-    if !super::decor::holds_placard(dim, pos) && (moved(level, pos) || !engine_has()) {
+    if !unread(dim, pos)
+        && !super::decor::holds_placard(dim, pos)
+        && (moved(level, pos) || !engine_has())
+    {
         return;
     }
     RECORDS.with_borrow_mut(|r| r.remove(&(level, pos)));
-    forget_loaded(level, pos);
     super::entity_replaced(dim, pos, state);
+    forget_loaded(level, pos);
 }
 
 /// Where the block entity whose data `tag` is stood, if it held a belt's items or a curve's end.
@@ -1875,6 +1878,24 @@ mod tests {
                                 tick(&mut c);
                                 assert_eq!(falls(true), 0, "{name} {how} {late}: the next one");
                             }
+                        }
+                        if block == Block::Deployer {
+                            // Another put over it in the same tick: the game tells no change.
+                            let other = AT.map(|v| v + 1);
+                            c.place(other, data.clone());
+                            c.place(AT, data.clone());
+                            let lv = c.s.level();
+                            let (level, state) = (lv.level, lv.block(AT));
+                            let entity = |at| lv.host.block_entity(level, at).unwrap();
+                            let (was, is) = (entity(AT), entity(other));
+                            ENTITIES.with_borrow_mut(|e| e.insert((level, AT), was));
+                            attached(level, AT, state, is);
+                            tick(&mut c);
+                            assert_eq!(falls(false), set, "{name} replaced");
+                            c.destroy(AT);
+                            c.destroy(other);
+                            tick(&mut c);
+                            falls(true);
                         }
                     }
                 });
