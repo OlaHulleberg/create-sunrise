@@ -174,7 +174,7 @@ pub(crate) fn value_settings(
 }
 
 /// `ValueSettingsBehaviour.playFeedbackSound`.
-fn feedback_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
+pub(crate) fn feedback_sound(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let at = pos.map(|v| f64::from(v) + 0.5);
     let blocks = crate::platform::SoundSource::Blocks;
     let sounds = [

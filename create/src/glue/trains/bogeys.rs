@@ -155,6 +155,7 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || super::points::has_type(kind)
         || super::track_materials::is_registered_id(block)
         || super::track_materials::has_type(kind)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
 }
 
 /// Whether block id `block` is registered as a bogey.

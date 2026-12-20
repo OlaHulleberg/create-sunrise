@@ -2666,6 +2666,14 @@ impl BlockEntitiesBackendMut for TestServer {
         Ok(false)
     }
 
+    fn block_entity_sync(
+        &mut self,
+        entity: BlockEntityRef,
+    ) -> Result<(), crate::platform::LevelWriteError> {
+        self.data_sent.push(entity.fields().position);
+        Ok(())
+    }
+
     fn block_entity_set_changed(
         &mut self,
         _: BlockEntityRef,

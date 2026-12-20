@@ -54,10 +54,15 @@ pub struct Board {
 
 /// `ScrollValueBehaviour.createBoard`: one row, a milestone every 10.
 pub const fn scroll_value(title: &'static str, max: i32) -> Board {
+    scroll_value_with(title, max, 10)
+}
+
+/// `ScrollValueBehaviour.createBoard` with a milestone interval of `milestone` columns.
+pub const fn scroll_value_with(title: &'static str, max: i32, milestone: i32) -> Board {
     Board {
         title,
         max,
-        milestone: 10,
+        milestone,
         rows: &["Value"],
         icons: false,
     }
@@ -497,8 +502,14 @@ pub fn sided_offset(south: [f64; 3], side: Dir) -> [f64; 3] {
 /// `ValueBoxTransform.testHit`: the hit, in the block, within half the box's scale (.5) of its
 /// slot.
 pub fn hits_box(slot: [f64; 3], local: [f64; 3]) -> bool {
+    hits_box_scaled(slot, local, 0.5)
+}
+
+/// `ValueBoxTransform.testHit` for a box of `scale`: the hit, in the block, within half the box's
+/// scale of its slot.
+pub fn hits_box_scaled(slot: [f64; 3], local: [f64; 3], scale: f32) -> bool {
     let d2: f64 = (0..3).map(|i| (local[i] - slot[i]).powi(2)).sum();
-    d2.sqrt() < 0.5 / 2.0
+    d2.sqrt() < f64::from(scale) / 2.0
 }
 
 /// `ValueSettingsInputHandler.onBlockActivated` on a filter slot, then
@@ -1059,6 +1070,14 @@ mod tests {
         assert_eq!(controller_slot(Axis::X, Dir::Up), None);
         assert!(hits_box(top, px(8.0, 12.5, 12.9)));
         assert!(!hits_box(top, px(8.0, 12.5, 13.0)));
+        // A box of scale 0.4 is hit within 0.2 blocks.
+        assert!(hits_box_scaled(top, [top[0] + 0.19, top[1], top[2]], 0.4));
+        assert!(!hits_box_scaled(top, [top[0] + 0.25, top[1], top[2]], 0.4));
+        let board = scroll_value_with("Price", 12, 4);
+        assert_eq!(
+            (board.title, board.max, board.milestone, board.rows),
+            ("Price", 12, 4, &["Value"][..])
+        );
         // A brass tunnel's mode is picked on its top.
         assert!(near(tunnel_mode_slot(Dir::Up).unwrap(), px(8.0, 15.5, 8.0)));
         assert_eq!(tunnel_mode_slot(Dir::East), None);

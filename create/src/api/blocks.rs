@@ -259,6 +259,7 @@ pub fn acts_as_with(
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -491,6 +492,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::trains::points::is_registered_id(block)
         || crate::glue::trains::bogeys::is_registered_id(block)
         || crate::glue::trains::track_materials::is_registered_id(block)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft

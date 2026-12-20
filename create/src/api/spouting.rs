@@ -175,6 +175,7 @@ fn register(id: &str, entity: bool, behaviour: Behaviour) -> Result<(), Register
         || crate::glue::contraptions::poles::is_registered(id)
         || crate::glue::trains::bogeys::is_registered_id(id)
         || crate::glue::trains::track_materials::is_registered_id(id)
+        || crate::glue::interaction::addon_settings::is_registered_id(id)
     {
         return Err(RegisterSpoutingError::ConflictingRole {
             target: id.to_owned(),

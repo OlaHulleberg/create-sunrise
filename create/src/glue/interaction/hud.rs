@@ -658,8 +658,8 @@ pub(super) fn prepare_render_buffers(
         return;
     }
     let icons = crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons);
-    if let Some((pos, side, slot)) = super::board::hovered_slot(host) {
-        let frame = BoxFrame::of(host, pos, side, slot);
+    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host) {
+        let frame = BoxFrame::of(host, pos, side, slot, scale);
         match (icons, frame) {
             (Some(_), Some(_)) => {}
             _ => {
@@ -672,10 +672,11 @@ pub(super) fn prepare_render_buffers(
                 };
                 let centre: [f64; 3] =
                     [0, 1, 2].map(|i| f64::from(pos[i]) + slot[i] + f64::from(n[i]) * 0.002);
+                let half = f64::from(scale) / 2.0;
                 let corner = |a: f64, b: f64| {
                     let mut c = centre;
-                    c[u] += a * 0.25;
-                    c[v] += b * 0.25;
+                    c[u] += a * half;
+                    c[v] += b * half;
                     c
                 };
                 let square = [
@@ -715,8 +716,8 @@ pub(super) fn value_box_outline(
     }
     let icons = crate::glue::pipelines::resolve(host, crate::glue::pipelines::Textured::Icons);
     let mut quads = Vec::new();
-    if let Some((pos, side, slot)) = super::board::hovered_slot(host)
-        && let Some(f) = BoxFrame::of(host, pos, side, slot)
+    if let Some((pos, side, slot, scale)) = super::board::hovered_slot(host)
+        && let Some(f) = BoxFrame::of(host, pos, side, slot, scale)
         && icons.is_some()
     {
         // `scale(-2.01, -2.01, 2.01)`, `translate(-8 / 16, -8 / 16, -0.5 / 16)`.
@@ -751,7 +752,7 @@ pub(super) fn value_box_outline(
         })
         .flatten();
         if let (Some(cell), Some(slot)) = (cell, slot)
-            && let Some(f) = BoxFrame::of(host, pos, side, slot)
+            && let Some(f) = BoxFrame::of(host, pos, side, slot, 0.5)
         {
             // `fontScale` (-1/64), then `scale(32)`, `translate(-0.5, -0.5, 5 / 32)`.
             let s = -1.0 / 64.0 * 32.0;
@@ -783,11 +784,12 @@ fn icon_quad(at: impl Fn(f64, f64) -> [f64; 3], cell: [f32; 2]) -> crate::platfo
 }
 
 /// A value box's frame (`ValueBoxTransform.Sided.transform`): the box's centre, turned
-/// `yaw` about y and `pitch` about x, at the transform's scale (0.5).
+/// `yaw` about y and `pitch` about x, at the transform's scale (Create's boxes use 0.5).
 pub(super) struct BoxFrame {
     centre: [f64; 3],
     yaw: f64,
     pitch: f64,
+    scale: f64,
 }
 
 impl BoxFrame {
@@ -796,12 +798,24 @@ impl BoxFrame {
         pos: [i32; 3],
         side: Dir,
         slot: [f64; 3],
+        scale: f32,
     ) -> Option<BoxFrame> {
-        let (block, facing) = super::super::client_table(host, |t| {
+        let mut diode = false;
+        let mut facing = None;
+        if let Some((block, info)) = super::super::client_table(host, |t| {
             t.get(super::board::block_at(host, pos))
                 .map(|(b, i)| (b, i.facing))
         })
-        .flatten()?;
+        .flatten()
+        {
+            diode = matches!(
+                block,
+                create_engine::Block::PulseRepeater
+                    | create_engine::Block::PulseExtender
+                    | create_engine::Block::PulseTimer
+            );
+            facing = info;
+        }
         let horizontal = |d: Dir| -> f64 {
             match d {
                 Dir::South => 0.0,
@@ -811,12 +825,6 @@ impl BoxFrame {
                 Dir::Up | Dir::Down => 0.0,
             }
         };
-        let diode = matches!(
-            block,
-            create_engine::Block::PulseRepeater
-                | create_engine::Block::PulseExtender
-                | create_engine::Block::PulseTimer
-        );
         let (yaw, pitch) = if diode {
             (horizontal(facing.unwrap_or(Dir::North)), 90.0)
         } else {
@@ -831,12 +839,13 @@ impl BoxFrame {
             centre: [0, 1, 2].map(|i| f64::from(pos[i]) + slot[i]),
             yaw: yaw + 180.0,
             pitch,
+            scale: f64::from(scale),
         })
     }
 
     /// A point of the box's own space (before the transform's scale) in the world.
     pub(super) fn world(&self, local: [f64; 3]) -> [f64; 3] {
-        let [x, y, z] = local.map(|v| v * 0.5);
+        let [x, y, z] = local.map(|v| v * self.scale);
         let (sp, cp) = self.pitch.to_radians().sin_cos();
         let (y1, z1) = (y * cp - z * sp, y * sp + z * cp);
         let (sy, cy) = self.yaw.to_radians().sin_cos();
@@ -889,7 +898,7 @@ pub(super) mod tests {
     );
     crate::platform::__mod_api_impl_client_host_areas!(
         TestClient,
-        except(client_input, client_view, menus)
+        except(client_input, client_view, config, menus)
     );
     crate::platform::__mod_api_impl_backend_areas!(
         TestClient,
@@ -928,6 +937,22 @@ pub(super) mod tests {
         fn dimension(&self) -> &'static str {
             "minecraft:overworld"
         }
+    }
+    impl ConfigClientHost for TestClient {
+        fn translate(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(
+            &mut self,
+            _: crate::platform::SettingKey,
+            _: crate::platform::SettingValue,
+        ) -> Result<bool, crate::platform::SettingAccessError> {
+            Err(crate::platform::SettingAccessError::Unavailable)
+        }
+        fn set_translations(&self, _: &str, _: Vec<(String, String)>) -> Option<usize> {
+            None
+        }
+        fn clear_translations(&self) {}
     }
     impl EntitiesHost for TestClient {
         fn level(&self, dimension: &str) -> Option<LevelRef> {

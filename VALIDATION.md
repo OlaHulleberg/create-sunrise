@@ -91,6 +91,59 @@ portal, and a chunk with a fluid whose data is nested too deep to write (505 lev
 A creative tank in a schematic still prints empty when its fluid's name is over 1 KiB, a limit for files from others. Create's tanks drop no
 fluid when broken, so none was picked up.
 
+## Addon API: settings widgets (branch `feat/api-settings-widgets`), in game on Dev `814d486`
+
+`create::api::settings::register_scroll_value(block, ScrollValueSpec::new(label, min, max, default, step))` gives an
+addon block a `ScrollValueBehaviour` setting stored in its block entity's compound data under `DATA_KEY`
+(`"ScrollValue"`), clamped and step-snapped; `get_value` and `set_value` read and write it and `spec_of` reads the
+registration. `ScrollValueSpec` adds milestone, wrench requirement, `ValueBoxPlacement::centred()` (south offset,
+scale, side predicate), formatter, active predicate, change and short-click callbacks and clipboard key.
+Registration validates id, reserved namespace, `acts_as` and other roles both ways, range, step, default grid,
+milestone, placement and board size (`MAX_BOARD_COLUMNS`). The value box is Create's centred side box, drawn with
+its numeric value text (`ScrollValueRenderer`/`TextValueBox`), hover tip, one-row board, feedback sounds on changed
+picks, short-click callback (fake-player fallback to the block's own use without one), and clipboard copy/paste under
+its `clipboard_key`. Full semantics and limits are in `docs/addon-settings.md` and `docs/addon-api.md` §15.
+
+Checks on this worktree rebased onto `f97d2e55` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
+(`--all-targets --locked -- -D warnings`), test --locked (1473 + 4 doctests passed, 8 ignored) and
+`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests (`--locked`,
+2016 + 1 passed); fuzz and data are untouched and were not rerun. New tests cover API validation, clamping,
+stepping and builders (`api::settings::tests`); the engine board helper and scaled hit box
+(`board::tests`); scroll round trip with callbacks/clamping/wrong tag/missing block entity, value-box hit,
+activity, wrench, side and scale checks, short interaction with and without a callback, registration role
+conflicts both ways, client box helpers and unregistered reads/writes
+(`glue::interaction::addon_settings::tests`); board hover tip, outline scale, formatted title, pick sync and value
+text (`glue::interaction::board::tests`); clipboard copy/paste and tag matching
+(`glue::redstone::clipboard_values::addon_settings_tests`).
+
+In game on build `native-814d486-429e7778adb6`, single-player creative world `SettingsProbeSP` (temporary
+uncommitted `settingsprobe` mod with `settingsprobe:gauge`, label `Price`, `$` formatter, change and short
+callbacks): registration logged `gauge -> Ok(())`, `panel -> Ok(())`, reserved `create:copper` as
+`ReservedNamespace`, and bad default `4` on step `5` as `InvalidDefault`. Looking at the gauge box showed the
+hover tip `Price` / `Click and hold to edit` and the value text `$10` on the box. A short right-click ran
+`on_short_interact` (log `short ... value=10 wrench=false`), which set `15`, fired the change callback
+(`changed ... 10 -> 15 (read Some(15))`) and saved `ScrollValue: 15`. Holding right-click opened the board
+(`Price`, row `Value`, `$15`, `Release Right Button to Confirm`); scrolling the wheel up 5 columns showed `$40`,
+released with change `15 -> 40` and saved `ScrollValue: 40`. Copying with a clipboard saved
+`copied_values: {Settings: {Value: 8, Row: 0}}` and left-clicking a fresh gauge pasted `10 -> 40`
+(`changed ... 10 -> 40`, `ScrollValue: 40`).
+
+On the final build `native-814d486-66cf08ba3c05`, world `SettingsProbeSP2`, the probe's panel had `lit` state,
+`requires_wrench`, `onlyActiveWhen` `lit != false`, horizontal-only sides, `15.5/16` south offset and scale `0.4`.
+Without a wrench the panel showed no tip, value text or box; with a wrench selected it showed `Panel` /
+`Click and hold to edit` and value text `$10` after the board pick, and a short click without a short callback
+left it unchanged. Hold-scrolling its board 3 columns changed `4 -> 10` and saved `ScrollValue: 10`. Setting
+`panel[lit=false]` hid the box/tip/value text with the wrench, and setting it back to `lit=true` kept
+`ScrollValue: 10`. With the wrench, the east face showed the tip and `$10` value text, while the top face showed
+no box (side predicate). `/data merge block 0 100 0 {ScrollValue:47}` read back as `Some(45)` on the probe's
+server tick (`get_value` clamped and snapped to step 5), the value text showed `$45`, and clipboard copy from it
+saved `{Value: 9, Row: 0}`; hovering that gauge with the clipboard showed `Clipboard Actions`, copy and paste
+lines, and `Copying settings from block.settingsprobe.gauge`.
+
+Not tested in game: dedicated server, a short click without a callback from a fake player (unit-tested), custom
+clipboard keys (unit-tested), `onlyActiveWhen` on a server hit test other than the state check above (unit-tested),
+and `./run.sh fuzz check` against a running server.
+
 ## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
 
 Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1442 mod tests, 2011 engine tests, 76
@@ -1262,7 +1315,7 @@ an aliased block and a `*_sign` block with a block entity resolving as addon tar
 exchange test checks `TargetQuery.link`, `TargetText.pos`/`link`/`line`/`text` and the stats
 query's link position. `docs/addon-display.md` and `docs/addon-api.md` state the release after
 `6.0.11-0.2.4`, the bounds and the requirement to check or clamp `line`; `VALIDATION.md`'s
-`copy_from` references now name §16.
+`copy_from` references now name §17.
 
 Single player, world `DisplaySPReview2`, native image `native-814d486-f6ac9d5ad255` built from
 this branch with a temporary `displayprobe` mod (not committed) registering two sources on
@@ -1362,7 +1415,7 @@ potion fluid by contents and bottle, a deny list holding only a water bucket pas
 and lava but not water, an unregistered fluid returning false, NBT round-trips, plain item id
 strings and unknown-item NBT. `docs/addon-filter.md` and `docs/addon-api.md` state the release
 after `6.0.11-0.2.4`; `docs/addon-api.md` adds §13 and links the filter page in "See also", with
-`What comes next` now §15 and `copy_from` now §16; `VALIDATION.md`'s `copy_from` references are
+`What comes next` now §16 and `copy_from` now §17; `VALIDATION.md`'s `copy_from` references are
 updated.
 
 Single player, world `FilterSPReview3`, native image `native-814d486-35dd8cb80ee2` built from this branch with a
@@ -1451,7 +1504,7 @@ count 2/2 and wear the tool twice, while `a_cell_priced_on_its_own_is_ignored_as
 and `a_block_is_ignored_at_its_price_as_create_asks_it` cover the per-cell ignore rules.
 `docs/addon-schematics.md` states the release after `6.0.11-0.2.4`, the callback timing and the
 `create:safe_nbt` datapack note; `docs/addon-api.md` adds §14, links the page in "See also" and
-renumbers `What comes next` to §15 and `copy_from` to §16, with `VALIDATION.md`'s `copy_from`
+renumbers `What comes next` to §16 and `copy_from` to §17, with `VALIDATION.md`'s `copy_from`
 references updated.
 
 Single player, world `SchematicSPFinal5`, native image `native-814d486-74fe9e31583e` built from this branch with a
@@ -3467,7 +3520,7 @@ Not done or limited:
 
 ## Mechanical crafting recipes that copy a source stack's components (branch `feat/crafter-copy-from`, #814)
 
-`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §16): the source cell's
+`create:mechanical_crafting` accepts one optional `copy_from` symbol (docs §17): the source cell's
 stack's own components are laid over the recipe's result, as Create: Jetpack's
 `CopyComponentsMechanicalCraftingRecipe` does for air and Capacity. Engine
 (`create/src/engine/src/crafter.rs`): `Shaped.copy_from` keeps the source's cell index through
@@ -3487,7 +3540,7 @@ its own damage set via `damage_component`/`set_damage`; `!key` removals ignored;
 and target-only keys kept). `crafter_recipe` resolves `copy_from` through `find`, validates the
 overlaid stack with `HostTransaction::scratch_stack` before consuming inputs, and a refusal or
 ambiguity ejects the grid unchanged. `TestServer` delegates `with_scratch_stack_scope` to the SDK
-fake. `docs/addon-api.md` §16 documents the field and says its item's defaults are deliberately not
+fake. `docs/addon-api.md` §17 documents the field and says its item's defaults are deliberately not
 copied: a backtank's include `item_model`, `item_name` and `equippable`, which would draw the
 jetpack as a backtank, name it "Copper Backtank" and equip it as armour, while the air and
 Capacity Jetpack reads are the tank's own. No API gap is recorded: copying only the source's own

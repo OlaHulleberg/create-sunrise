@@ -492,6 +492,7 @@ pub fn register_link(
         || crate::glue::trains::bogeys::has_type(kind)
         || crate::glue::trains::track_materials::is_registered_id(block)
         || crate::glue::trains::track_materials::has_type(kind)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
     {
         return Err(RegisterLinkError::ConflictingRole {
             block: block.to_owned(),

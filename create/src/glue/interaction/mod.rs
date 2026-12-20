@@ -14,6 +14,7 @@
 //! board with `ValueSettingsScreen`'s sprites (`create:gui/value_settings`, its icons from
 //! `create:gui/icons`).
 
+pub(crate) mod addon_settings;
 mod board;
 mod commands;
 mod crank;
@@ -180,6 +181,7 @@ impl Subsystem for Interaction {
     ) {
         hud::value_box_outline(host, event);
         value_text::chassis_ranges(host, event);
+        value_text::addon_values(host, event);
         placement::draw_ghost(host, event);
     }
 
