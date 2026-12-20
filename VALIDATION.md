@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
+
+Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1442 mod tests, 2011 engine tests, 76
+`create-data` tests and 173 fuzzer tests pass. The four new engine tests fail on main's engine: a 40-long belt over three
+columns, flat and sloped, its columns coming in in all six orders, whole and as 0.2.4 and 0.2.5 damaged it; ten rounds
+of its columns leaving and coming back; segments that come in before the column in front of them; a belt saved short
+with nothing after it. A fifth, of a belt cut while the rest is away, keeps its items dropping once. A sixth, added after the
+review, keeps a belt saved short from taking in the segments of another; it fails without the check of the index or of the controller.
+
+Played on Dev `814d486` in single player and on a dedicated server with a joined client, on main (`92cc6fc2`) and with
+the fix, whose belt scenes were played again after it was rebased onto `31679c46` (all but the lone segments and the cut). Belts of 20, laid with the connector in survival; parts kept loaded with `/forceload`; lengths read in game
+and from the saved files, every item counted.
+
+| Scene | Main | Fix |
+|---|---|---|
+| A 0.2.x world whose near segments had lost their length, only the start loaded | 20 becomes 8 | stays 20 |
+| Items put on it, then only the start loaded again | all five stacks on the floor | all on the belt |
+| The end stays loaded while the rest goes and comes back | the end's three segments lose their length | 20 |
+| Then opened with the middle and end alone | those three break, the pulley to a shaft | 20, items kept |
+| A world saved with 8, opened with the start, then whole | not played | 8 until it is whole, then 20; items reach the end |
+| A lone segment set down at spawn and at chunk edges | breaks with its drop | the same |
+| Ten rounds (three for the old worlds) of going away and back | short belts stay short | 20 each time, same items |
+
+The review played more, in both modes, with lengths and items counted: belts sloped up and down, sideways, vertical, 50 long over four
+columns, end to end and joined from the side, with shafts in the pulleys and a depot at the end, laid by hand, dyed, cased, cut in two with the
+wrench, carried by a piston over the edge, printed by a cannon over it, in the Nether, and the game killed with only one part loaded. Nothing was
+lost or doubled. Two worlds of 0.2.5 came back to 20. Tick time with 200 waiting belts is the same as on main.
+Not played: funnels on these belts, belts on bearings, gantries and trains, `/clone` and structure blocks over the edge.
+
+Not fixed (#1271): a belt cut while its other part is unloaded leaves that part standing without a belt, where Create loads it and breaks it.
+On main it can break by itself later, because its segments have lost their records; here it stands until one of them is broken, which breaks
+the rest. Its items are thrown once, but in both modes they were not found afterwards when they fell towards the unloaded part, as on main. Loading the column from the break (`load_chunk`) was tried and taken out: its
+blocks reach the mod only later, and in single player the player's entity was gone after it.
+
 ## What a block holds as its chunk loads, and after `/data` (branch `fix/unread-data`, #1252, #1253), in game on Dev `814d486`
 
 - **As its chunk loads.** A chunk is in its level before the game tells the mod of it or of its block entities' data, and commands and the tick's functions
