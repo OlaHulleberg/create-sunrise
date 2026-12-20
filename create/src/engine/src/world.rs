@@ -2777,18 +2777,32 @@ impl CreateWorld {
         }
     }
 
+    /// The deployer at `pos`, if one stands there, is about to go: what is still in
+    /// [`Dimension::removed_deployers`] of it at the next tick drops then.
+    pub fn deployer_leaves(&mut self, dim: usize, pos: [i32; 3]) {
+        if let Some((Block::Deployer, info)) =
+            self.state_at(dim, pos).and_then(|s| self.table.get(s))
+        {
+            let facing = info.facing.unwrap_or(crate::kinetics::Dir::Down);
+            self.dims[dim].deployers_left.push((pos, facing));
+        }
+    }
+
     /// `Clearable.tryClear` before `/setblock`, `/fill` and `/clone move` replace the block at
     /// `pos`: what its block entity holds is gone, and doesn't drop. What else the change takes
     /// down (a belt's items at its controller, a curve to another track) is not its own. Nor does
     /// it empty every block (`drops::outlives_clearing`): with `drops`, what stays in one then
     /// drops as it goes. A write that suppresses drops loses that too.
     pub fn clear_content(&mut self, dim: usize, pos: [i32; 3], drops: bool) {
-        let (block, facing) = self
+        let block = self
             .state_at(dim, pos)
             .and_then(|s| self.table.get(s))
-            .map_or((None, None), |(b, i)| (Some(b), i.facing));
+            .map(|(b, _)| b);
         let stays = drops && block.is_some_and(crate::drops::outlives_clearing);
         let d = &mut self.dims[dim];
+        if !drops {
+            d.deployers_left.retain(|(at, _)| *at != pos);
+        }
         d.chute_filters.remove(&pos);
         if d.plumbing.filters.remove(&pos).is_some() {
             d.plumbing.filter_changes.push(pos);
@@ -2798,10 +2812,7 @@ impl CreateWorld {
         }
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         if stays {
-            if block == Some(Block::Deployer) {
-                d.deployers_left
-                    .push((pos, facing.unwrap_or(crate::kinetics::Dir::Down)));
-            }
+            self.deployer_leaves(dim, pos);
             return;
         }
         if let Some(drain) = d.drains.get_mut(&pos) {
