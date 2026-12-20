@@ -6,6 +6,7 @@
 
 use super::super::server::ServerLevel;
 use super::{all, property, state_with};
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{ActiveEffect, EntityRef, HostBlockStates, SoundSource, Tag};
@@ -167,7 +168,7 @@ fn potion_effects(c: &create_engine::potion::Contents) -> Vec<Given> {
             icon: true,
         })
         .collect();
-    let Ok((Tag::List(custom), _)) = Tag::from_network_bytes(&c.custom_effects, None) else {
+    let Some(Tag::List(custom)) = names::kept_tag(&c.custom_effects) else {
         return out;
     };
     let int = |t: Option<&Tag>, or: i32| match t {

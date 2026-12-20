@@ -20,6 +20,10 @@ pub(crate) const SCHEDULE_DUPLICATE_UNKNOWN: &str = "create.schedule.duplicate_u
 /// A paused schedule whose current entry cannot run.
 pub(crate) const SCHEDULE_CANNOT_RUN: &str = "create.schedule.cannot_run";
 
+/// A change refused because the server has no whole item for the cut one a client named
+/// (`names::whole`).
+pub(crate) const UNKNOWN_ITEM: &str = "create.gui.unknown_item";
+
 static SET: AtomicBool = AtomicBool::new(false);
 
 /// Sets the port's own English entries, once. The game applies them again after each reload.
@@ -54,6 +58,11 @@ pub(crate) fn install(host: &dyn ClientHost) {
             (
                 SCHEDULE_CANNOT_RUN.to_owned(),
                 "Schedule cannot run: unknown schedule data".to_owned(),
+            ),
+            (
+                UNKNOWN_ITEM.to_owned(),
+                "Not changed: the server no longer knows one of the items. Choose it again"
+                    .to_owned(),
             ),
         ],
     );

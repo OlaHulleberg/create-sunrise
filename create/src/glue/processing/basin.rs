@@ -212,15 +212,7 @@ pub fn show_basins(lv: &mut ServerLevel<'_>) {
             )
         });
         // The potions' keys (`fluids::fluid_keys`), none taken away.
-        let keys = (!codes.keys.is_empty()).then(|| {
-            Tag::List(
-                codes
-                    .keys
-                    .iter()
-                    .map(|k| Tag::String(k.as_str().into()))
-                    .collect(),
-            )
-        });
+        let keys = (!codes.keys.is_empty()).then(|| crate::glue::fluids::shown_keys(&codes));
         let host = &*lv.host;
         let items: Vec<Tag> = lv
             .slots(pos, basin::SLOTS)

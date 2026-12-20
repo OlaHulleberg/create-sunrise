@@ -69,6 +69,7 @@ pub(crate) mod spouting;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use crate::glue::logistics::names;
 use crate::platform::{
     BlockState, BlockUpdateFlags, Compound, HostBlockStates, Registrar, RegistrationContext,
     StateConstraint, Tag,
@@ -169,26 +170,34 @@ pub(crate) fn put_fluid_keys(data: &mut Compound, array: &str, codes: Codes) {
     if codes.keys.is_empty() {
         return;
     }
-    let list = codes
-        .keys
-        .into_iter()
-        .map(|k| Tag::String(k.as_str().into()))
-        .collect();
-    data.insert(keys_key(array).as_str().into(), Tag::List(list));
+    data.insert(keys_key(array).as_str().into(), saved_keys(&codes));
+}
+
+/// The keys of `codes` as they are saved.
+fn saved_keys(codes: &Codes) -> Tag {
+    Tag::List(codes.keys.iter().map(|k| names::saved(k)).collect())
+}
+
+/// The keys of `codes` as clients are sent them.
+pub(crate) fn shown_keys(codes: &Codes) -> Tag {
+    let shown = |k: &String| Tag::String(names::shown_fluid(k).as_ref().into());
+    Tag::List(codes.keys.iter().map(shown).collect())
+}
+
+/// The keys [`saved_keys`] or [`shown_keys`] wrote.
+fn keys_in(list: Option<&Tag>) -> Vec<String> {
+    match list {
+        Some(Tag::List(l)) => l
+            .iter()
+            .map(|k| names::read(Some(k)).unwrap_or_default())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The fluid keys kept beside array `array` in `data`.
 pub(crate) fn fluid_keys(data: &Compound, array: &str) -> Vec<String> {
-    match data.get(&keys_key(array).as_str().into()) {
-        Some(Tag::List(l)) => l
-            .iter()
-            .map(|t| match t {
-                Tag::String(s) => s.to_string_lossy(),
-                _ => String::new(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    keys_in(data.get(&keys_key(array).as_str().into()))
 }
 
 /// The key of a hose pulley's hose: offset, blocks a tick it moves, the game time it was at.
@@ -547,7 +556,7 @@ pub const SPOUT_START: &str = "SpoutStart";
 type ShownKey = (usize, [i32; 3], &'static str);
 
 /// What a block entity shows under a key: numbers, and the keys of the fluids they number.
-type Shown = (Vec<i32>, Vec<String>);
+type Shown = (Vec<i32>, Codes);
 
 thread_local! {
     /// What each spout's, drain's and boiler's block entity last showed its clients, by level
@@ -564,7 +573,7 @@ pub(in crate::glue) fn landed(dim: usize, pos: [i32; 3], data: &Compound) {
             && !v.is_empty()
         {
             SHOWN.with_borrow_mut(|shown| {
-                shown.insert((dim, pos, key), (v.clone(), Vec::new()));
+                shown.insert((dim, pos, key), (v.clone(), Codes::default()));
             });
         }
     }
@@ -583,7 +592,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
                 Some((f, n)) => vec![codes.code(Some(f)), n as i32, capacity as i32],
                 None => vec![255, 0, capacity as i32],
             };
-            (v, codes.keys)
+            (v, codes)
         };
         let spouts = d
             .spouts
@@ -605,7 +614,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
                 // The tank's width, for its sides' occlusion below.
                 width,
             ];
-            (*p, BOILER, (v, Vec::new()))
+            (*p, BOILER, (v, Codes::default()))
         });
         // A spout working shows when its cycle started (`processingTicks`).
         let working = d
@@ -614,7 +623,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
             .filter(|(_, s)| s.processing >= 0)
             .map(|(p, s)| {
                 let start = time - i64::from(create_engine::spout::FILLING_TIME - s.processing);
-                (*p, SPOUT_START, (vec![start as i32], Vec::new()))
+                (*p, SPOUT_START, (vec![start as i32], Codes::default()))
             });
         spouts.chain(drains).chain(boilers).chain(working).collect()
     })
@@ -661,11 +670,7 @@ fn send_shown(lv: &mut ServerLevel<'_>) {
         let mut data = Compound::from([(key.into(), Tag::IntArray(v))]);
         if key == TANK {
             // The potion's key, or none.
-            let keys = keys
-                .iter()
-                .map(|k| Tag::String(k.as_str().into()))
-                .collect();
-            data.insert(TANK_FLUIDS.into(), Tag::List(keys));
+            data.insert(TANK_FLUIDS.into(), shown_keys(&keys));
         }
         let _ = entity.merge_data(&mut *lv.host, data);
     }
@@ -848,16 +853,7 @@ pub(crate) fn tank_data(m: Option<&Multi>) -> Compound {
     });
     let mut data = Compound::from([(TANK.into(), Tag::IntArray(v))]);
     // Always sent, so that a tank's potion key is replaced with its fluid.
-    data.insert(
-        TANK_FLUIDS.into(),
-        Tag::List(
-            codes
-                .keys
-                .iter()
-                .map(|k| Tag::String(k.as_str().into()))
-                .collect(),
-        ),
-    );
+    data.insert(TANK_FLUIDS.into(), shown_keys(&codes));
     data
 }
 

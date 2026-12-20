@@ -10,6 +10,7 @@
 //! the reference item's attributes, read where the recipes are, when it changes.
 
 use super::super::net;
+use crate::glue::logistics::names;
 use crate::glue::owned::OwnedEquipment as _;
 use crate::platform::text::TextStyle;
 use crate::platform::{
@@ -244,16 +245,13 @@ impl ToClient {
     }
 }
 
-/// A stack as the wire carries it (its network NBT), and back.
+/// A stack as the engine keeps it in a schedule (its network NBT), and back.
 pub(crate) fn stack_bytes(host: &dyn Host, stack: &ItemStack) -> Option<Vec<u8>> {
     Tag::Compound(stack.to_nbt(host)?).to_network_bytes().ok()
 }
 
 pub(crate) fn stack_of(host: &dyn Host, bytes: &[u8]) -> Option<ItemStack> {
-    match Tag::from_network_bytes(bytes, None).ok()?.0 {
-        Tag::Compound(c) => ItemStack::from_nbt(host, &c),
-        _ => None,
-    }
+    ItemStack::from_nbt(host, &names::kept(bytes)?)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1199,6 +1197,21 @@ fn window(n: usize, state: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_s_big_item_is_kept() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            "glue::items::filter_screen::tests::a_filter_s_big_item_is_kept",
+            || {
+                let (s, _) = TestServer::with_create(&[], &["minecraft:shulker_box"]);
+                let nbt = names::to_nbt(&names::testing::shulker());
+                let item = ItemStack::from_nbt(&s, &nbt).unwrap();
+                let back = stack_of(&s, &stack_bytes(&s, &item).unwrap()).unwrap();
+                assert!(back.is_stackable_with(&item));
+            },
+        );
+    }
 
     fn line(kind: &str, value: Option<&str>) -> AttrLine {
         AttrLine {

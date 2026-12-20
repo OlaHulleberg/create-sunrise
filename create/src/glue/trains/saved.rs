@@ -2,6 +2,7 @@
 //! curves they run on. A column's compound may still hold `trains`, `station_names` and
 //! `track_curves` from before the railway was kept with the level.
 
+use crate::glue::logistics::names;
 use crate::glue::world::{level_id, level_index};
 use crate::platform::{Compound, Host, Tag};
 use create_engine::graph::NodeAt;
@@ -261,10 +262,7 @@ fn stack_tag(s: &Stack) -> Tag {
     if s.is_empty() {
         return Tag::Compound(Compound::new());
     }
-    match Tag::from_network_bytes(s, None) {
-        Ok((t @ Tag::Compound(_), _)) => t,
-        _ => Tag::Compound(Compound::new()),
-    }
+    Tag::Compound(names::kept(s).unwrap_or_default())
 }
 
 /// The bytes the engine keeps for a saved stack (empty for an empty compound).
@@ -287,13 +285,7 @@ pub(crate) fn compound_to_bytes(c: &Compound) -> Vec<u8> {
 
 /// Decodes a `Compound` from network NBT bytes; empty or invalid bytes decode as an empty compound.
 pub(crate) fn compound_from_bytes(b: &[u8]) -> Compound {
-    if b.is_empty() {
-        return Compound::new();
-    }
-    match Tag::from_network_bytes(b, None) {
-        Ok((Tag::Compound(c), _)) => c,
-        _ => Compound::new(),
-    }
+    names::kept(b).unwrap_or_default()
 }
 
 fn key_to_ints(key: u128) -> [i32; 4] {
@@ -448,7 +440,7 @@ fn tag_from_bytes(b: &[u8]) -> Option<Tag> {
     if b.is_empty() {
         return None;
     }
-    Tag::from_network_bytes(b, None).ok().map(|(t, _)| t)
+    names::kept_tag(b)
 }
 
 /// The NBT tag written for an opaque part: its original tag verbatim when read from a save, else
@@ -1512,6 +1504,21 @@ mod tests {
     use super::super::test_server::{TestServer, isolated_assembly};
     use super::{curves_of, curves_to_nbt, schedule_from_nbt, schedule_to_nbt};
     use super::{trains_from_nbt, trains_to_nbt};
+
+    /// What an addon's schedule part or a ghost slot holds is kept, whatever its size.
+    #[test]
+    fn big_data_in_a_schedule_is_kept() {
+        use super::{part_from_tag, part_tag, stack_of_tag, stack_tag};
+        use crate::glue::logistics::names::{testing::shulker, to_nbt};
+        let item = Tag::Compound(to_nbt(&shulker()));
+        assert_eq!(stack_tag(&stack_of_tag(Some(&item))), item);
+        let part = Tag::Compound(Compound::from([
+            ("Id".into(), Tag::String("addon:part".into())),
+            ("Data".into(), item),
+            ("Version".into(), Tag::Int(2)),
+        ]));
+        assert_eq!(part_tag(&part_from_tag(&part)), part);
+    }
 
     #[test]
     fn a_printed_curve_s_copy_at_its_other_end_is_read_as_that_end_s_alone() {

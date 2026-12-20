@@ -63,15 +63,12 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
 
 fn put_fluid(c: &mut Compound, fluid: Option<Fluid>) {
     if let Some(f) = fluid {
-        c.insert("FluidName".into(), Tag::String(f.key().as_str().into()));
+        c.insert("FluidName".into(), names::saved(&f.key()));
     }
 }
 
 fn fluid_of(c: &Compound) -> Option<Fluid> {
-    match c.get(&"FluidName".into()) {
-        Some(Tag::String(s)) => Fluid::of_key(&s.to_string_lossy()),
-        _ => None,
-    }
+    Fluid::of_key(&names::read(c.get(&"FluidName".into()))?)
 }
 
 fn int(c: &Compound, k: &str) -> i32 {
@@ -313,7 +310,9 @@ pub(super) fn save(lv: &ServerLevel<'_>, chunk: [i32; 2], out: &mut Entities) {
                 .insert(DRAIN.into(), Tag::Compound(c));
         }
         for (p, b) in d.fluid_transport.pipes.iter().filter(|(p, _)| here(p)) {
-            out.entry(*p).or_default().extend(connections::encode(b));
+            out.entry(*p)
+                .or_default()
+                .extend(connections::encode(b, super::saved_keys));
         }
     });
 }
@@ -416,6 +415,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use create_engine::tank::Codes;
 
     fn drain_with(position: Tag, ticks: i32) -> Compound {
         Compound::from([
@@ -495,6 +495,27 @@ mod tests {
             ..drain_of(&drain_with(Tag::Float(0), 0)).held.unwrap()
         };
         assert_eq!(held_of(&written(&held_to_tag(&held))), Some(held));
+    }
+
+    /// In a machine's own tank, and beside the numbers of tanks, basins and pipes.
+    #[test]
+    fn a_long_potion_fluid_is_saved_whole_and_sent_short() {
+        use crate::glue::logistics::names;
+        let potion = Fluid::of_key(&names::testing::potion()).unwrap();
+        let mut c = Compound::new();
+        put_fluid(&mut c, Some(potion));
+        assert_eq!(fluid_of(&names::testing::written(&c)), Some(potion));
+
+        let mut codes = Codes::default();
+        let code = codes.code(Some(potion));
+        let mut c = Compound::new();
+        crate::glue::fluids::put_fluid_keys(&mut c, "Tank", codes.clone());
+        let keys = crate::glue::fluids::fluid_keys(&names::testing::written(&c), "Tank");
+        assert_eq!(Codes::fluid(&keys, code), Some(potion));
+
+        let shown = Compound::from([("Tank".into(), crate::glue::fluids::shown_keys(&codes))]);
+        let bytes = Tag::Compound(shown).to_network_bytes().unwrap();
+        assert!(bytes.len() <= names::SHOWN_MAX + 100, "{}", bytes.len());
     }
 
     #[test]

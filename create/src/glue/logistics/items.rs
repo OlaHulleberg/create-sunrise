@@ -160,7 +160,7 @@ pub fn contents_tag(c: &Contents) -> Option<crate::platform::Tag> {
         out.insert("custom_color".into(), Tag::Int(color));
     }
     if !c.custom_effects.is_empty()
-        && let Ok((effects, _)) = Tag::from_network_bytes(&c.custom_effects, None)
+        && let Some(effects) = super::names::kept_tag(&c.custom_effects)
     {
         out.insert("custom_effects".into(), effects);
     }

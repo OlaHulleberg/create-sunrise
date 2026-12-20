@@ -6,7 +6,8 @@ use create_engine::{
     open_end::OpenEnd,
     tank::Codes,
 };
-pub(super) fn encode(pipe: &FluidTransportBehaviour) -> Compound {
+/// `keys` writes the fluids' keys, as saved or as shown.
+pub(super) fn encode(pipe: &FluidTransportBehaviour, keys: fn(&Codes) -> Tag) -> Compound {
     let mut codes = Codes::default();
     let mut connections = Compound::new();
     for (side, saved) in pipe.write() {
@@ -47,32 +48,14 @@ pub(super) fn encode(pipe: &FluidTransportBehaviour) -> Compound {
     }
     Compound::from([
         ("Connections".into(), Tag::Compound(connections)),
-        (
-            "ConnectionFluids".into(),
-            Tag::List(
-                codes
-                    .keys
-                    .into_iter()
-                    .map(|s| Tag::String(s.as_str().into()))
-                    .collect(),
-            ),
-        ),
+        ("ConnectionFluids".into(), keys(&codes)),
     ])
 }
 pub(super) fn decode(data: &Compound) -> Option<FluidTransportBehaviour> {
     let Tag::Compound(connections) = data.get(&"Connections".into())? else {
         return None;
     };
-    let keys = match data.get(&"ConnectionFluids".into()) {
-        Some(Tag::List(k)) => k
-            .iter()
-            .map(|v| match v {
-                Tag::String(s) => s.to_string().unwrap_or_default(),
-                _ => String::new(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let keys = super::keys_in(data.get(&"ConnectionFluids".into()));
     let fluid = |d: &Compound| match d.get(&"Fluid".into()) {
         Some(Tag::Int(c)) => Codes::fluid(&keys, *c),
         _ => None,
@@ -143,7 +126,7 @@ mod tests {
         }));
         c.manage_flows(None, Some(Fluid::Water));
         c.tick_flow_progress();
-        let data = encode(&pipe);
+        let data = encode(&pipe, super::super::saved_keys);
         assert_eq!(decode(&data).unwrap().write(), pipe.write());
         let Some(Tag::Compound(connections)) = data.get(&"Connections".into()) else {
             panic!()
