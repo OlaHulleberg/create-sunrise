@@ -9782,6 +9782,12 @@ mod tests {
                     belt.save(&w, &[cx]);
                     w.column_unloaded(0, cx, 0);
                     assert!(init_walk(&mut w).is_empty());
+                    // What stays still knows its belt, should it be saved now.
+                    for (p, _, saved) in &belt.records {
+                        if w.dims[0].is_loaded(*p) {
+                            assert_eq!(w.saved_belt_segment(0, *p), *saved, "{p:?}");
+                        }
+                    }
                 }
                 for &cx in order[..leaving].iter().rev() {
                     belt.load(&mut w, cx);
@@ -9831,6 +9837,27 @@ mod tests {
             assert!(init_walk(&mut w).is_empty());
         }
         belt.assert_whole(&w);
+    }
+
+    #[test]
+    fn a_belt_saved_short_does_not_take_in_the_segments_of_another() {
+        let other = [30, 8, 5];
+        for (controller, index) in [(Some(other), 8), (None, 9)] {
+            let mut belt = SavedBelt::new("horizontal");
+            belt.damage(true);
+            let c = belt.controller();
+            belt.records[8].2 = Some(crate::belt::SavedSegment {
+                controller: controller.unwrap_or(c),
+                index,
+                length: 40,
+            });
+            let mut w = SavedBelt::world("horizontal");
+            for cx in [0, 1] {
+                belt.load(&mut w, cx);
+                assert!(init_walk(&mut w).is_empty());
+            }
+            assert_eq!(w.dims[0].belts[&c].chain.len(), 8);
+        }
     }
 
     #[test]
