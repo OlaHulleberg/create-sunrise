@@ -75,7 +75,14 @@ impl Dimensional {
     /// `updateCutoff`: how much of the carriage is across the portal, from how far its anchors
     /// are from the pivot against its length. `leading_is_current`: the update is for the level
     /// its leading point is in.
-    fn update_cutoff(&mut self, leading_is_current: bool, two: bool, bogey_spacing: i32) {
+    /// `lead_half` and `trail_half`: half the wheel spacing of its leading and trailing bogeys.
+    fn update_cutoff(
+        &mut self,
+        leading_is_current: bool,
+        two: bool,
+        bogey_spacing: i32,
+        [lead_half, trail_half]: [f64; 2],
+    ) {
         let [Some(mut leading), Some(mut trailing)] = self.rotation_anchors else {
             return;
         };
@@ -84,8 +91,7 @@ impl Dimensional {
             return;
         };
         let portal = [pivot.at[0], pivot.at[1] + 1.0, pivot.at[2]];
-        let half = WHEEL_SPACING / 2.0;
-        let anchor_spacing = half + f64::from(bogey_spacing) + half;
+        let anchor_spacing = lead_half + f64::from(bogey_spacing) + trail_half;
         if two {
             let d = sub(trailing, leading);
             let l = length(d);
@@ -94,8 +100,8 @@ impl Dimensional {
             } else {
                 scale(d, 1.0 / l)
             };
-            trailing = add(trailing, scale(along, half));
-            leading = add(leading, scale(along, -half));
+            trailing = add(trailing, scale(along, trail_half));
+            leading = add(leading, scale(along, -lead_half));
         }
         let leading_diff = distance(leading, portal) / anchor_spacing;
         let trailing_diff = distance(trailing, portal) / anchor_spacing;
@@ -380,7 +386,9 @@ impl Train {
             self.lifted_anchor(g, trail_bogey),
         );
         let spacing = f64::from(shape.bogey_spacing);
-        let half = WHEEL_SPACING / 2.0;
+        let wheels = |b: usize| self.bogeys.get(b).map_or(WHEEL_SPACING, |k| k.spacing);
+        let (lead_wheels, trail_wheels) = (wheels(lead_bogey), wheels(trail_bogey));
+        let halves = [lead_wheels / 2.0, trail_wheels / 2.0];
         for leading in [true, false] {
             let (own, other) = if leading {
                 (lead_point, trail_point)
@@ -397,9 +405,9 @@ impl Train {
                 continue;
             }
             let (near, far) = if leading {
-                (half, half + spacing)
+                (halves[0], halves[0] + spacing)
             } else {
-                (spacing + half, half)
+                (spacing + halves[1], halves[1])
             };
             let position = if lead_dim == Some(dim) {
                 Some(lead_anchor)
@@ -425,7 +433,7 @@ impl Train {
                 ]
             } else {
                 let here = Some(self.wheel(g, own).lifted);
-                let across = self.pivoted(g, c, dim, leading, WHEEL_SPACING);
+                let across = self.pivoted(g, c, dim, leading, lead_wheels);
                 if leading {
                     [here, across]
                 } else {
@@ -436,7 +444,7 @@ impl Train {
             d.position_anchor = position;
             d.rotation_anchors = rotation;
             let before = d.range(shape.bogey_spacing);
-            d.update_cutoff(leading, shape.two, shape.bogey_spacing);
+            d.update_cutoff(leading, shape.two, shape.bogey_spacing, halves);
             d.range_changed |= d.range(shape.bogey_spacing) != before;
         }
     }
@@ -511,7 +519,7 @@ mod tests {
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
     use crate::trains::assembly::layout;
-    use crate::trains::carriage::BogeySize;
+    use crate::trains::carriage::{Bogey, BogeySize};
     use crate::trains::motion::Motion;
     use crate::trains::navigation::Control;
     use crate::trains::test_support::{portal_railway, push, structure};
@@ -533,7 +541,7 @@ mod tests {
             [30.5, 64.0, 0.5],
             [-1.0, 0.0, 0.0],
             &l,
-            &[BogeySize::Small; 2],
+            &[Bogey::SMALL; 2],
         )
         .expect("on the track")
     }
@@ -591,6 +599,96 @@ mod tests {
         assert_eq!(behind.max_allowed_local_coord(3), -1);
         // The bogeys keep their spacing in the stress: it is the bogey spacing while in two levels.
         assert_eq!(t.anchor_diff(g, 0), 3.0);
+    }
+
+    /// Another mod's small bogey with wheels `spacing` apart.
+    fn spaced(spacing: f64) -> Bogey {
+        use crate::trains::carriage::AddonBogey;
+        let record = AddonBogey {
+            block: "mymod:b".into(),
+            style: "mymod:s".into(),
+            state: "mymod:b".into(),
+            carried: None,
+            model: "mymod:b".into(),
+            shown: None,
+            data: Vec::new(),
+            physical: true,
+        };
+        Bogey::addon(BogeySize::Small, 0.5, spacing, record).unwrap()
+    }
+
+    #[test]
+    fn a_carriage_over_a_portal_on_bogeys_of_unequal_wheel_spacings_takes_each_half_its_own() {
+        use crate::trains::assembly::layout_spaced;
+        let r = portal_railway();
+        let g = &r.net.graph;
+        // Bogeys 4 apart, the leading one's wheels 3 apart, the trailing one's 1: wheels at 31.5,
+        // 28.5, 26.5 and 25.5, its front east.
+        let l = layout_spaced(&[0, 4], &[3.0, 1.0], |_| structure(6, &[0, 4], true)).unwrap();
+        let bogeys = [spaced(3.0), spaced(1.0)];
+        let mut t =
+            Train::assembled(&r.net, 0, [30.5, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        // 14 along: the leading bogey's wheels at 104.5 and 101.5 of the second level (its
+        // anchor 103), the trailing one's at 40.5 and 39.5 of the first (its anchor 40).
+        t.travel(g, 14.0, &mut Control::Steer(0), false);
+        assert!(t.present_in_multiple_dimensions(0));
+        let beyond = t.presence[0].iter().find(|d| d.dim == 1).unwrap().clone();
+        assert!(near(beyond.position_anchor.unwrap(), [103.0, 65.0, 0.5]));
+        assert!(near(
+            beyond.rotation_anchors[0].unwrap(),
+            [103.0, 65.0, 0.5]
+        ));
+        // The trailing anchor half the leading bogey's spacing and the bogey spacing (1.5 + 4)
+        // from the front wheel, toward the portal (100) and past it.
+        assert!(near(beyond.rotation_anchors[1].unwrap(), [99.0, 65.0, 0.5]));
+        // The anchors pushed out to the outer wheels, the leading 1.5 on, the trailing 0.5 back
+        // (104.5 and 98.5), against 1.5 + 4 + 0.5: 0.75 and 0.25 of a carriage from the portal.
+        assert!((beyond.cutoff - 0.25).abs() < 1.0e-5, "{}", beyond.cutoff);
+        let behind = t.presence[0].iter().find(|d| d.dim == 0).unwrap().clone();
+        // The leading anchor the bogey spacing and half the trailing bogey's spacing (4 + 0.5)
+        // from the back wheel (39.5), toward the portal (41) and past it.
+        assert!(near(behind.position_anchor.unwrap(), [44.0, 65.0, 0.5]));
+        assert!(near(behind.rotation_anchors[0].unwrap(), [44.0, 65.0, 0.5]));
+        assert!(near(behind.rotation_anchors[1].unwrap(), [40.0, 65.0, 0.5]));
+        // 45.5 and 39.5 from the portal at 41: 0.75 and 0.25, so 0.75 of it fades in.
+        assert!((behind.cutoff + 0.75).abs() < 1.0e-5, "{}", behind.cutoff);
+    }
+
+    #[test]
+    fn a_carriage_on_one_bogey_over_a_portal_pivots_by_its_own_wheel_spacing() {
+        use crate::trains::assembly::layout_spaced;
+        let r = portal_railway();
+        let g = &r.net.graph;
+        // One bogey whose wheels are 3 apart, at 31.5 and 28.5, its front east.
+        let l = layout_spaced(&[0], &[3.0], |_| structure(3, &[0], true)).unwrap();
+        let mut t = Train::assembled(
+            &r.net,
+            0,
+            [30.5, 64.0, 0.5],
+            [-1.0, 0.0, 0.0],
+            &l,
+            &[spaced(3.0)],
+        )
+        .unwrap();
+        // 11 along: its front wheel at 101.5 of the second level, its back one at 39.5 of the
+        // first.
+        t.travel(g, 11.0, &mut Control::Steer(0), false);
+        assert!(t.present_in_multiple_dimensions(0));
+        let beyond = t.presence[0].iter().find(|d| d.dim == 1).unwrap().clone();
+        // Its anchor half its spacing on from the wheel toward the portal; the wheel across the
+        // portal its whole spacing (`pivoted(.., leadingWheelSpacing)`).
+        assert!(near(beyond.position_anchor.unwrap(), [100.0, 65.0, 0.5]));
+        assert!(near(
+            beyond.rotation_anchors[0].unwrap(),
+            [101.5, 65.0, 0.5]
+        ));
+        assert!(near(beyond.rotation_anchors[1].unwrap(), [98.5, 65.0, 0.5]));
+        assert!((beyond.cutoff - 0.5).abs() < 1.0e-5, "{}", beyond.cutoff);
+        let behind = t.presence[0].iter().find(|d| d.dim == 0).unwrap().clone();
+        assert!(near(behind.position_anchor.unwrap(), [41.0, 65.0, 0.5]));
+        assert!(near(behind.rotation_anchors[0].unwrap(), [42.5, 65.0, 0.5]));
+        assert!(near(behind.rotation_anchors[1].unwrap(), [39.5, 65.0, 0.5]));
+        assert!((behind.cutoff + 0.5).abs() < 1.0e-5, "{}", behind.cutoff);
     }
 
     #[test]
@@ -710,7 +808,7 @@ mod tests {
                 [30.5, 64.0, 0.5],
                 [-1.0, 0.0, 0.0],
                 &l,
-                &[BogeySize::Small; 2],
+                &[Bogey::SMALL; 2],
             )
             .expect("on the track");
             t.travel(g, travel, &mut Control::Steer(0), false);

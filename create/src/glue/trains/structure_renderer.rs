@@ -669,8 +669,16 @@ pub fn client_tick(host: &mut dyn ClientHost) {
             };
             if p.range != Some(range) {
                 let carriage = matches!(p.shown.subject, Subject::Carriage { .. });
+                // Another mod's bogeys ride at their carriage's blocks, but the carriage draws them
+                // at their bogeys' poses (`draw_bogey`), neither their model nor their placed
+                // block entity's renderer here.
+                let addons = match p.shown.subject {
+                    Subject::Carriage { train, car } => client::addon_bogey_cells(train, car),
+                    Subject::Cart => Vec::new(),
+                };
                 p.blocks = draw::drawn_blocks(host, &p.shown.data, "")
                     .into_iter()
+                    .filter(|b| !(carriage && is_addon_bogey_cell(b.at, &addons)))
                     .map(|mut b| {
                         if carriage && b.create.is_some_and(|(b, _)| super::bogey::is_bogey(b)) {
                             // `AbstractBogeyBlock.captureBlockEntityForTrain`: the carriage draws
@@ -890,15 +898,30 @@ fn draw_cart(
     draw.pop();
 }
 
+/// Whether the carriage block at `at` (from its leading bogey's block) is the cell of one of its
+/// other mods' bogeys (`cells`): its static block isn't drawn there, its bogey draws it instead.
+fn is_addon_bogey_cell(at: [f32; 3], cells: &[[f32; 3]]) -> bool {
+    cells.contains(&at)
+}
+
 /// `CarriageContraptionEntityRenderer.render` for a carriage's bogeys: each posed where its
 /// anchor is, turned as its track runs (the heading's quarter from the partials, which run
-/// along z), its wheels turned.
+/// along z), its wheels turned. Another mod's bogey is its selected block's model, rigid, posed
+/// as the carriage's blocks are at its anchor (its block a block over the track, centred on it):
+/// neither Create's parts nor its own placed renderer, nor its wheels turning.
 fn draw_bogey(draw: &mut dyn BlockEntityDrawContext, position: [f64; 3], b: &client::Bogey) {
     let f = &b.frame;
     draw.push();
     draw.translate(std::array::from_fn(|i| (f.pivot[i] - position[i]) as f32));
     draw.rotate_about(UP, f.yaw as f32, [0.0; 3]);
     tilt(draw, f);
+    if let Some(model) = b.model {
+        draw.translate([-0.5, 1.0, -0.5]);
+        draw.level_light();
+        draw.block(model);
+        draw.pop();
+        return;
+    }
     let quarter = f64::from(f.heading[0])
         .atan2(f64::from(f.heading[1]))
         .to_degrees();
@@ -1089,6 +1112,7 @@ mod tests {
         let host = FakeHost::new();
         let bogey = client::Bogey {
             size: BogeySize::Small,
+            model: None,
             frame: Frame {
                 pivot: [5.0, 65.0, 7.0],
                 yaw: 180.0,
@@ -1113,6 +1137,61 @@ mod tests {
         );
         // The first shaft, turned by the wheels' angle about its own middle.
         assert!(lines.contains(&"rotate [0.0, 0.0, 1.0] -30 [0.5, 0.5, 0.5]".to_owned()));
+    }
+
+    #[test]
+    fn an_addon_bogey_draws_its_own_block_at_its_pose_and_none_of_create_s_parts() {
+        let host = FakeHost::new();
+        let model = crate::platform::LevelHost::block_state(&host, [0, 0, 0]).unwrap();
+        let bogey = client::Bogey {
+            size: BogeySize::Large,
+            model: Some(model),
+            frame: Frame {
+                pivot: [5.0, 65.0, 7.0],
+                yaw: 90.0,
+                pitch: 0.0,
+                heading: [0, 1],
+            },
+            wheel: -30.0,
+        };
+        let mut out = Recorder::new(&host, 0, 0, 0.0);
+        draw_bogey(&mut out, [4.0, 64.0, 7.0], &bogey);
+        // At its anchor, turned with its carriage only: the block was taken as it stood when the
+        // train was assembled, so no quarter turn to the heading and no wheels.
+        assert_eq!(
+            out.finish().lines(),
+            [
+                "push",
+                "translate [1.0, 1.0, 0.0]",
+                "rotate [0.0, 1.0, 0.0] 90 [0.0, 0.0, 0.0]",
+                "rotate [1.0, 0.0, 0.0] -0 [0.0, 0.0, 0.0]",
+                "translate [-0.5, 1.0, -0.5]",
+                "level_light",
+                // The block's own model (a `Block` command).
+                "other",
+                "pop",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_leaves_out_only_its_addon_bogeys_cells() {
+        // Its leading bogey at [0,0,0] and trailing bogey 4 behind it along x.
+        let cells = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]];
+        assert!(is_addon_bogey_cell([0.0, 0.0, 0.0], &cells));
+        assert!(is_addon_bogey_cell([4.0, 0.0, 0.0], &cells));
+        // Another block on the track's line, above it, or beside it, stays drawn even when its
+        // state is the same as a bogey's.
+        for at in [
+            [2.0, 0.0, 0.0],
+            [-3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -4.0],
+        ] {
+            assert!(!is_addon_bogey_cell(at, &cells), "{at:?}");
+        }
+        assert!(!is_addon_bogey_cell([0.0; 3], &[]));
     }
 
     #[test]

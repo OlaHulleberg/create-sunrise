@@ -320,6 +320,72 @@ schedule and the requester; unit tests cover all four. Each part of the fixes wa
 **Going back to 0.2.4** with a world of this branch, as the review tried it: plain items on belts and potions with 3,000-letter names are all there. Two such boxes on a belt are gone, as
 they are from 0.2.4's own worlds. Fluids with names too long for a string are saved in a form 0.2.4 can't read; that is by reading only, not tried.
 
+## Addon API: railway bogeys (branch `feat/api-bogeys`), in game on Dev `814d486`
+
+`create::api::trains::bogeys::register_bogey(r, block, kind, Geometry)` makes an addon block a bogey with its own
+wheel radius, wheel point spacing and default style; `register_style(r, id, Style)` registers a `BogeyStyle` naming
+its block for each `Size`. `geometry_of`, `style_of`, `block_for`, `next_style` and `can_assemble` read them back.
+Styles resolve to a block once every mod registered: a station assembles a train on an addon bogey only when its
+default style is registered and names it and no style names it under another size. The placed block rides, gives the
+train its geometry and lands back (`CarriageBogey.type`); the style from `BogeyData.BogeyStyle` (else default style)
+only picks what is drawn, the style's block for the bogey's size. An unregistered style is kept and draws the placed
+block. If the bogey does not resolve the station assembles nothing, keeps its blocks, and shows Create's
+`unmovableBlock` message; Create's opt-in diagnostic log (`CREATE_DEBUG_LOG`) says why once. A registered bogey with
+a horizontal `axis` holds the blocks at its axle's ends in a structure. Each bogey's radius and spacing drive its
+wheels, anchors, stress and stopping point; disassembly lands carriages in whole blocks counted from the station's
+track (`Train.disassemble`). A moving carriage draws the style's block model rigidly at the bogey's pose without
+drawing its placed cell among the carriage's blocks. Full semantics and limits are in `docs/addon-bogeys.md` and
+`docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `2f4772f6` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test
+--locked` (1439 + 4 passed, 7 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (2002 + 1); fuzz fmt,
+clippy, tests (173 + 1); data fmt, clippy, tests (76) and `registry --check` (3674 data overlays, 726 verified item
+definitions, 451 visual assets). New tests cover geometry bounds, mixed-spacing assembly/relocation/cutoff/stress,
+registration refusals and reserved namespaces, bracket/kinetic/rope-pulley role conflicts, default-style resolution,
+the diagnostic line and station failure, placed-block carrying and landing, style-selected model draw, `BogeyData`
+merging over a landed entity's own type and for both bogeys of one carriage, unknown-style survival, quarter-turned
+landing, whole-block disassembly cells for spacings 1, 2, 3, 4 and 8 forwards, backwards and along z with small
+offsets, three carriages with unequal gaps backwards, a longer tail round a corner landing along the
+station carriage (failing with the old end-to-end direction), landing and reassembly on bogeys spaced 1 and 8,
+portal halves and relocating mixed spacings, axle-end
+carrying (`Part::Bogey`), a missing mod's train staying put and unassemblable, pre-addon saves, client radius/state
+names/cell cache and exact-cell filtering.
+
+In game, single player world `BogeysSPReview`, image `native-814d486-47cf7db140fd`, temporary `bogeyprobe` mod (not
+committed; its style block uses a distinct gold model, and it registers blocks with wheel spacings 1, 4 and 8).
+Registration logged seven bogeys and three styles as `Ok`, a duplicate block, reserved `create:small_bogey` and
+`NaN`/zero geometry as `InvalidGeometry`, and correct queries (`geometry`, `style`, `block_for`, `next_style`,
+`can_assemble` true for registered blocks, false for the orphan whose default style was missing). On track
+`x=2..40` (later extended west for the wider bogeys) with stations `FarWest` (2), `West` (10) and `Alpha` (14), a
+glued carriage of an addon bogey at `[15,201,0]` (`small_bronze`, `BogeyData.{BogeyStyle:"bogeyprobe:steel",Paint:7}`),
+controls at `[15,202,0]`, a kindled blaze burner at `[16,202,0]`, and a stock small bogey and stone at
+`[19,201,0]`/`[19,202,0]` assembled at `Alpha` (train at `[15.5,200,0.5]`, conductor `[true,false]`). The station
+screenshot showed the style's gold `small_steel` model at the addon bogey's pose in place of the placed diamond
+block, not Create's bogey parts and no duplicate static cell. `go FarWest` moved the train to `FarWest` (speed 0,
+`PostTransit`); disassembly there landed `bogeyprobe:small_bronze` at `[3,201,0]` with
+`BogeyData.{Paint:7,BogeyStyle:"bogeyprobe:steel"}` (the placed block, not the style's `small_steel`). An
+`orphan_bronze` on the track refused assembly, left every block in place, and set the station failure
+`create.gui.assembly.exception.unmovableBlock` with args `["3","201","0"]`, block `bogeyprobe:orphan_bronze` and
+carriage `-1`.
+
+Trains of one carriage on `short_bronze` (spacing 1), `large_bronze` (4) and `long_bronze` (8) were assembled at
+`Alpha`, scheduled to `FarWest`, and disassembled after stopping: every one landed its bogey at `[3,201,0]`, controls
+at `[3,202,0]` and blaze burner at `[4,202,0]`, not shifted by the wheel spacing. Spacing 1 reassembled at `FarWest`
+and disassembled to the same cell; spacing 8 reassembled there too after extending the track past the station for
+its wheels. After writing `BogeyStyle:"gonemod:ghost",Paint:9` to the landed `small_bronze`, reassembly, save and
+quit, reopening with `BOGEYPROBE_ABSENT=1` (probe registers no bogeys or styles) kept the train, key and position at
+speed 0 through 200 ticks with `schedule true`, and `disassemble` was `false`. Saved again and reopened with full
+registration, the train loaded standing and disassembly restored `bogeyprobe:small_bronze` with
+`BogeyStyle:"gonemod:ghost",Paint:9`.
+
+Not tested in game: removing the mod's block definitions entirely (absent mode kept the block definitions, so the
+client still drew the addon model rather than Create's fallback bogey; resolution and fallback are unit-tested),
+quarter-turn landing (unit-tested), the corner-tail landing direction (engine-tested; the straight-track in-game
+checks above were not repeated for that direction-only change), axle-end carrying by a moving piston or bearing
+(unit-tested through `an_addon_bogey_holds_the_blocks_at_its_axle_ends`), style changes through
+`next_style`/`block_for` (API query only),
+dedicated server, and `./run.sh fuzz check` against a running server.
+
 ## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
 
 The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A

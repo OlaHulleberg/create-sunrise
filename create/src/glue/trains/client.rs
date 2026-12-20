@@ -33,6 +33,8 @@ struct ClientTrain {
     spacing: Vec<i32>,
     /// Each bogey's `CarriageBogey.wheelAngle` (degrees) last tick and now.
     wheels: Vec<[f64; 2]>,
+    /// Each bogey's wheels and model, as its blocks came (none told: Create's small bogey's).
+    kinds: Vec<Kind>,
     clock: Clock,
     /// Its newest motion, taken at the next tick.
     heard: Option<Motion>,
@@ -45,6 +47,30 @@ struct ClientTrain {
     scheduled: bool,
     /// Which carriages an actor holds (`isStalled`).
     stalled: Vec<bool>,
+}
+
+/// What a client draws a bogey as, taken once as its train's blocks come: its wheels' radius
+/// and wheel point spacing, and for another mod's bogey the state its style draws for it, drawn
+/// rigid at the bogey's pose, and the cell of its placed block in its carriage's blocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kind {
+    radius: f64,
+    spacing: f64,
+    addon: bool,
+    model: Option<BlockState>,
+    cell: [f32; 3],
+}
+
+impl Kind {
+    fn of(k: &create_engine::trains::BogeyKind) -> Kind {
+        Kind {
+            radius: f64::from(k.radius),
+            spacing: f64::from(k.spacing),
+            addon: k.block.is_some(),
+            model: k.block.and_then(state_of),
+            cell: k.cell.map(|v| v as f32),
+        }
+    }
 }
 
 /// The trains are read by the carriage renderer, whose `submit` the game may call
@@ -170,9 +196,11 @@ impl ClientTrain {
         self.scheduled = m.scheduled;
     }
 
-    /// Its course on the way it has, with its `bogeys` as its last message has them.
+    /// Its course on the way it has, with its `bogeys` as its last message has them, each with
+    /// its own wheel spacing.
     fn course(&self, bogeys: &[Option<Pose>]) -> Option<Course> {
-        Course::new(self.way.as_ref()?, self.heading, bogeys)
+        let spacings: Vec<f64> = self.kinds.iter().map(|k| k.spacing).collect();
+        Course::spaced(self.way.as_ref()?, self.heading, bogeys, &spacings)
     }
 
     /// Told of the track ahead, the train goes on along it from where it is.
@@ -220,15 +248,16 @@ impl ClientTrain {
     /// `CarriageBogey.updateAngles`, a tick: the wheels turn backward by the distance the bogey
     /// moved forward over the wheels' circumference.
     fn roll_wheels(&mut self) {
-        for (bogey, wheel) in self.bogeys.iter().zip(&mut self.wheels) {
+        for (b, (bogey, wheel)) in self.bogeys.iter().zip(&mut self.wheels).enumerate() {
             let Some((size, drawn)) = bogey else {
                 continue;
             };
+            let radius = self.kinds.get(b).map_or(size.wheel_radius(), |k| k.radius);
             let ahead = forward(&frame(&drawn.at(1.0), self.heading));
             let per_tick = drawn.per_tick();
             let along: f64 = (0..3).map(|i| per_tick[i] * ahead[i]).sum();
             wheel[0] = wheel[1];
-            wheel[1] -= (along / size.wheel_radius()).to_degrees();
+            wheel[1] -= (along / radius).to_degrees();
             // A whole number of turns, so the angle stays small and its phase does not change.
             if wheel[1].abs() > 7200.0 {
                 let turns = (wheel[1] / 360.0).trunc() * 360.0;
@@ -286,6 +315,7 @@ pub fn trains_from_server(d: &[u8]) {
             shown: Vec::new(),
             spacing: Vec::new(),
             wheels: Vec::new(),
+            kinds: Vec::new(),
             clock: Clock::new(m.tick),
             heard: None,
             way: None,
@@ -297,6 +327,8 @@ pub fn trains_from_server(d: &[u8]) {
         t.cars = cars;
         t.heading = m.heading;
         t.spacing = std::mem::take(&mut m.spacing);
+        // Each bogey's state resolved once here, not as it is drawn.
+        t.kinds = m.kinds.iter().map(Kind::of).collect();
     }
     if let Some(t) = trains.get_mut(&m.id) {
         if t.cars_at.is_empty() {
@@ -337,6 +369,9 @@ fn frame(at: &Stance, heading: [i32; 2]) -> Frame {
 #[derive(Clone, Copy)]
 pub struct Bogey {
     pub size: BogeySize,
+    /// The state another mod's bogey's style draws for it: drawn as that state's model, not
+    /// Create's parts.
+    pub model: Option<BlockState>,
     pub frame: Frame,
     /// Its wheels' turn (`CarriageBogey.wheelAngle`), degrees, between the last tick's and
     /// now's by the partial tick.
@@ -376,6 +411,7 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         let [was, is] = *t.wheels.get(i)?;
         Some(Bogey {
             size: *size,
+            model: t.kinds.get(i).and_then(|k| k.model),
             frame: self::frame(&drawn.at(partial), t.heading),
             wheel: was + (is - was) * partial,
         })
@@ -389,6 +425,26 @@ pub fn carriage_now(train: u32, car: usize, partial: f32) -> Option<Standing> {
         scheduled: t.scheduled,
         bogeys: [bogey(first), if two { bogey(first + 1) } else { None }],
     })
+}
+
+/// The cells of the bogeys of carriage `car` of train `train` that are other mods' (their placed
+/// blocks), in the carriage's block space from its leading bogey's cell, which the carriage's
+/// blocks don't draw where they ride: the bogeys draw their styles' models instead.
+pub fn addon_bogey_cells(train: u32, car: usize) -> Vec<[f32; 3]> {
+    let trains = trains();
+    let Some(t) = trains.get(&train) else {
+        return Vec::new();
+    };
+    let Some(&(first, two)) = t.shapes.get(car) else {
+        return Vec::new();
+    };
+    let first = usize::from(first);
+    (first..=first + usize::from(two))
+        .filter_map(|b| {
+            let kind = t.kinds.get(b)?;
+            kind.addon.then_some(kind.cell)
+        })
+        .collect()
 }
 
 /// The coupling between two carriages: its ends and the gap they were assembled with.
@@ -549,6 +605,7 @@ mod tests {
             shown: Vec::new(),
             spacing: Vec::new(),
             wheels: Vec::new(),
+            kinds: Vec::new(),
             clock: Clock::new(tick),
             heard: None,
             way: None,
@@ -586,6 +643,41 @@ mod tests {
         t.roll_wheels();
         assert!((t.wheels[0][0] - expected).abs() < 1e-9);
         assert!((t.wheels[0][1] - 2.0 * expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn each_bogey_rolls_its_wheels_by_its_own_radius_as_its_kind_came() {
+        let mut t = train_with_bogey([1.0, 0.0, 0.0]);
+        t.bogeys.push(t.bogeys[0]);
+        t.wheels.push([0.0; 2]);
+        // Another mod's bogey of wheels 0.5 in radius, and Create's small one, as the server
+        // told them with the carriage's blocks.
+        let told = [
+            create_engine::trains::BogeyKind {
+                radius: 0.5,
+                spacing: 3.0,
+                block: None,
+                cell: [0; 3],
+            },
+            create_engine::trains::BogeyKind {
+                radius: BogeySize::Small.wheel_radius() as f32,
+                spacing: 2.0,
+                block: None,
+                cell: [0; 3],
+            },
+        ];
+        t.kinds = told.iter().map(Kind::of).collect();
+        assert_eq!(t.kinds[0].spacing, 3.0);
+        assert!(t.kinds.iter().all(|k| k.model.is_none()));
+        t.roll_wheels();
+        assert!((t.wheels[0][1] + 1f64.to_degrees() / 0.5).abs() < 1e-9);
+        let small = -(1.0 / f64::from(BogeySize::Small.wheel_radius() as f32)).to_degrees();
+        assert!((t.wheels[1][1] - small).abs() < 1e-9);
+        // None told (a motion without blocks before any with them): Create's.
+        t.kinds.clear();
+        t.roll_wheels();
+        let stock = -(1.0 / BogeySize::Small.wheel_radius()).to_degrees();
+        assert!((t.wheels[0][1] - t.wheels[0][0] - stock).abs() < 1e-9);
     }
 
     #[test]
@@ -661,6 +753,7 @@ mod tests {
             shapes: vec![(0, true)],
             blocks: None,
             spacing: Vec::new(),
+            kinds: Vec::new(),
             scheduled: false,
         });
         t.wheels[1] = [-10.0, -30.0];
@@ -706,6 +799,7 @@ mod tests {
                 shapes: vec![(0, false)],
                 blocks,
                 spacing: Vec::new(),
+                kinds: Vec::new(),
                 scheduled: false,
             }
             .encode()
@@ -757,6 +851,7 @@ mod tests {
                         shapes: vec![(0, false)],
                         blocks: blocks.map(|n| vec![vec![([0, 1, 0], 7); n]]),
                         spacing: Vec::new(),
+                        kinds: Vec::new(),
                         scheduled: false,
                     }
                     .encode()
@@ -892,6 +987,7 @@ mod tests {
             shapes: vec![(0, true), (2, false)],
             blocks: None,
             spacing: Vec::new(),
+            kinds: Vec::new(),
             scheduled: false,
         };
         let mut t = ClientTrain {

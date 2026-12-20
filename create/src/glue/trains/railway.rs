@@ -718,7 +718,7 @@ fn send_trains_to(
     .unwrap_or_default();
     for (m, way, tracking, others) in motions {
         if let Some(cars) = &m.blocks {
-            let names = state_names(&*lv.host, cars);
+            let names = state_names(&*lv.host, cars, &m.kinds);
             if !names.is_empty() {
                 net::send_to_players(lv.host, players, STATES_CHANNEL, &names);
             }
@@ -744,12 +744,18 @@ fn send_ways<'a>(lv: &mut ServerLevel<'_>, ways: impl Iterator<Item = &'a Way>) 
     }
 }
 
-/// The states of `cars` that are not Create's, for `STATES_CHANNEL`.
-fn state_names(host: &dyn Host, cars: &[Vec<([i32; 3], u32)>]) -> Vec<u8> {
+/// The states of `cars` and the bogeys' carried blocks (`kinds`) that are not Create's, for
+/// `STATES_CHANNEL`.
+fn state_names(
+    host: &dyn Host,
+    cars: &[Vec<([i32; 3], u32)>],
+    kinds: &[create_engine::trains::BogeyKind],
+) -> Vec<u8> {
     let mut seen: Vec<u32> = cars
         .iter()
         .flatten()
         .map(|(_, s)| *s)
+        .chain(kinds.iter().filter_map(|k| k.block))
         .filter(|&s| s < MAX_STATES)
         .collect();
     seen.sort_unstable();
