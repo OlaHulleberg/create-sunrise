@@ -739,10 +739,12 @@ pub(crate) fn placed_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
 
 /// `ClipboardBlock.getDrops`: the clipboard at `pos`, or one gone from there since the last tick
 /// (a player's break drops it once the block is gone); a plain one where it has nothing on it.
-/// None while its data is unread: it drops once that is.
+/// None while data not read yet names it: it drops once that is.
 pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
-    if super::entity_data::unread(dim, pos) {
-        return None;
+    match super::entity_data::unread_names(dim, pos, saved::CLIPBOARD) {
+        Some(true) => return None,
+        Some(false) => return plain_clipboard(),
+        None => {}
     }
     let kept = read(dim, |d| {
         let gone = || {
@@ -763,6 +765,11 @@ pub(crate) fn plain_clipboard() -> Option<ItemStack> {
 
 /// `create:clipboard`, set at registration.
 static CLIPBOARD_ITEM: std::sync::OnceLock<crate::platform::ItemKey> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn register_clipboard(item: crate::platform::ItemKey) {
+    let _ = CLIPBOARD_ITEM.set(item);
+}
 
 /// `ClipboardEditPacket` on a placed clipboard (`setComponents`, `onEditedBy`): its stack, and
 /// its `written` state following whether it has pages (`updateWrittenState`). False, with the

@@ -575,6 +575,15 @@ pub fn unread(dim: usize, pos: [i32; 3]) -> bool {
     })
 }
 
+/// Whether the data a block entity at `pos` of level `dim` loaded names `key`; None once it is read.
+pub fn unread_names(dim: usize, pos: [i32; 3], key: &str) -> Option<bool> {
+    PENDING.with_borrow(|p| {
+        p.iter()
+            .find(|(l, q, ..)| *q == pos && super::world::level_of(*l) == Some(dim))
+            .map(|(_, _, r, _)| r.fields.contains_key(&key.into()))
+    })
+}
+
 /// The `block` at `pos` of level `dim` is gone: one placed there since saves none of its fields.
 pub fn saved_gone(dim: usize, pos: [i32; 3], block: Block) {
     let Some(level) = super::world::level_handle(dim) else {
@@ -2219,6 +2228,7 @@ mod tests {
                 ];
                 let (mut s, world) =
                     TestServer::with_extra_states_and_items(&names, &items, register_kinetics);
+                crate::glue::decor::register_clipboard(s.stack_of("create:clipboard", 1).item());
                 crate::glue::world::with_test_world(world, || {
                     crate::glue::world::note_level(s.level().level, 0);
                     crate::glue::load_entities(&mut s.level());
@@ -2329,6 +2339,9 @@ mod tests {
                             ),
                             (|c| c.clear(A, false), set, 0),
                         ];
+                        // A lectern set without data has a blank controller, a clipboard is one
+                        // with nothing on it.
+                        let blank = matches!(block, Block::LecternController | Block::Clipboard);
                         for (n, (steps, drops, left)) in cases.iter().enumerate() {
                             // A copycat's material is the game's to look up.
                             if block == Block::CopycatPanel && n != 4 {
@@ -2345,10 +2358,21 @@ mod tests {
                                     c.destroy(pos);
                                 }
                             }
-                            // A lectern set without data has a blank controller.
-                            let blank = block == Block::LecternController && n == 6;
-                            let left = left + usize::from(blank);
+                            let left = left + usize::from(blank && n == 6);
                             assert_eq!(c.dropped(), left, "{name} {n}: left");
+                        }
+                        if block == Block::Clipboard {
+                            // One with nothing on it: its data names no item.
+                            c.come_untold(A, Compound::new());
+                            c.destroy(A);
+                            assert_eq!(c.dropped(), 1, "plain, as its chunk comes in");
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            c.data
+                                .insert(A, Compound::from([(MARKER.into(), Tag::Byte(1))]));
+                            c.data(A);
+                            c.destroy(A);
+                            assert_eq!(c.dropped(), 1, "wiped with /data");
                         }
                         let goes: [(Step, usize); 2] =
                             [(|c| c.destroy(A), 1), (|c| c.clear(A, false), set)];
@@ -2364,7 +2388,7 @@ mod tests {
                             c.write(A, name, crate::glue::server::update_all());
                             c.dropped();
                             c.destroy(A);
-                            let blank = usize::from(block == Block::LecternController);
+                            let blank = usize::from(blank);
                             assert_eq!(c.dropped(), blank, "{name}: the next one");
                             if block == Block::CopycatPanel {
                                 continue;

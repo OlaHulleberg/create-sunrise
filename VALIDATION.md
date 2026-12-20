@@ -61,6 +61,11 @@ Left:
 - A factory gauge that loses panels with `/data` still has them when it is broken later, as on main. In Create they go (`FactoryPanelBehaviour.read`).
 - A shop's table cloth broken before its data is read drops without its shop, as on main (from the code; not played).
 
+An independent review played samples of these and the scenes below on both builds, running machines broken with and without `/data` in that tick (20 gold in each, 10
+rounds in both modes), ten trips to a working base, 14 kinds broken by hand, TNT, and a drill and a train at the edge of the loaded chunks (server). It found no
+loss or doubling a player can cause in ordinary play. A clipboard with nothing on it, set by a command, dropped nothing when it was broken as its chunk loaded, where main
+drops it: fixed since. 8,192 machines coming in at once made the longest tick about 560 ms, on main about 450 ms; the median tick was the same.
+
 ## A crash right after a moving machine goes (branch `fix/crash-keeps-structure`, #1220), in game on Dev `814d486`
 
 The structure of a bearing, windmill, pulley, elevator or piston that goes while it moves lands at the end of the level's tick. The game writes a
