@@ -9,6 +9,42 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Issue #1271: a belt cut while its other part is unloaded (branch `fix/belt-cut-at-edge`)
+
+Checks, on `55488b4c`: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1443 mod tests, 2015 engine tests, 76 `create-data`
+tests and 173 fuzzer tests pass. The five new tests (four engine, one mod) each fail with their part of the fix taken out. After the review two more: a belt built across an old cut that a crash left saved stands (the engine kept breaking it), and the cuts
+are saved with their column and read back. Each fails with its part taken out. The review found nine other parts that no test notices, such as the wait for a block entity not
+read yet and the glue's changes in `arrive` and `untold`; those are seen only in game.
+
+Played on Dev `814d486` in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 over 13 columns with
+31 items on each, cut at the start, middle or end by `/setblock`, `/setblock ... destroy`, hand, wrench and TNT, the far part away. Then the whole length
+was visited, every item counted and 40 cells of each belt looked at. "Before" is `20a5644d`, the branch of #1273.
+
+| Scene | Before | Fix |
+|---|---|---|
+| Cut at the start, rest away, then loaded | the rest stands (20 of 40 cells) | gone, 31 of 31 |
+| Cut at the end, start away, then loaded | the start's part stands (18 cells), items on it | gone, 31 of 31 |
+| Belts of 300 cut in the middle, both ends away; then loaded, opened again, or killed after a save and opened at either end | not played | gone, all items |
+| Cut beside a column in the first tick it is there, the cut cell loaded for long | the rest stands (7 to 13 cells) | gone, 31 of 31 |
+| Those worlds closed and opened again | not played | nothing left, 31 of 31 |
+| Cut at the end, the game killed, opened at the start | not played | gone, 31 of 31 |
+| Whole, then the rest left, cut at the start, killed after a save, opened at the end | not played killed; 31 of 31 closed and opened | 31 of 31 |
+| Cut by a function in the first tick its chunk is there | all 15 stand in parts, items on them | gone, 31 of 31 |
+| Worlds left by the old build (`20a5644d`) | parts stand | parts without a start go; a start without its end stands |
+| Two worlds of 0.2.5, their belts of 20 saved as 8 or without a length | | 20, with their items, three rounds away |
+| 30 uncut belts over chunk edges, ten rounds of leaving and coming back, then opened again | not played | all 778 segments stand, lengths and items the same each time |
+
+- `/setblock` with air on the start leaves 0 of 31, as in Create: the command clears the block entity first (`BeltBlockEntity.clearContent`). The items
+  first reported as lost were these.
+- Some stacks fall in columns that are not loaded. They are there when those load, after closing, and after a kill that follows a save (`save-all flush` on the
+  server, the pause screen in single player). Killed without a save, single player loses them, and what a vanilla chest broken beside them dropped.
+- A vanilla piston does not move a belt. A mechanical piston glued to a belt whose rest is away refuses (`chunkNotLoaded`), as Create does, and moves it
+  with its 31 items when all of it is loaded.
+- In worlds from before this fix, a part that has its start but lost its end stays and keeps its items: `BeltBlock.initBelt` lets such a belt
+  stand, so it can't be told from a good one. Breaking it drops them.
+
+Not played: a belt cut like this by 0.2.5 itself, `/clone` and structure blocks over the cut, belts with funnels or tunnels on them, and slopes cut this way (the 30 uncut ones include two).
+
 ## Other mods' fluids with a lot of data (branch `fix/large-fluid-data`, #1254), in game on Dev `814d486`
 
 The engine names such a fluid `id#<its components in hex>`. Up to 65,535 bytes that is saved as one string. A longer one was saved as an item is, but an item's

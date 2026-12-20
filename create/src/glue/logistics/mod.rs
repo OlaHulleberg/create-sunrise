@@ -243,6 +243,7 @@ impl Subsystem for Logistics {
         let (vaults, filters) = vaults_from_nbt(&*lv.host, data);
         let side_filters = tunnel_filters_from_nbt(&*lv.host, data);
         let belts = belts_from_nbt(data);
+        let cuts = belt::cuts_from_nbt(data);
         let brass = brass_from_nbt(data);
         let chutes = chutes_from_nbt(data);
         let funnels = funnels_from_nbt(data);
@@ -264,10 +265,16 @@ impl Subsystem for Logistics {
             w.dims[dim].chute_filters.extend(filters);
             w.dims[dim].tunnel_filters.extend(side_filters);
             w.load_belt_items(dim, belts.into_iter());
+            w.load_belt_cuts(dim, cuts.into_iter());
             w.load_brass(dim, brass.into_iter());
             w.load_chutes(dim, chutes.into_iter());
             w.load_funnels(dim, now, funnels.into_iter());
         });
+    }
+
+    /// Belts cut here whose other part was not loaded.
+    fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+        belt::cuts_to_nbt(lv.dim, chunk, data);
     }
 
     fn save_entities(
