@@ -23,9 +23,9 @@
 
 use crate::bezier::{Curve, Vec3};
 use crate::graph::{Graph, Point};
-use crate::track::TrackShape;
+use crate::track::{TrackShape, material_traversable};
 use crate::track_curves::Curves;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A node's place in its level: `TrackNodeLocation`'s half-block x and z, and twice its floored y.
 pub type Key = [i32; 3];
@@ -374,6 +374,30 @@ impl Network {
         signals: &[(Place, SignalType)],
         targets: &HashMap<Place, Target>,
     ) -> Network {
+        Self::build_world_with_materials(
+            tracks,
+            curves,
+            portals,
+            stations,
+            signals,
+            targets,
+            &HashSet::new(),
+        )
+    }
+
+    /// [`Network::build_world`], keeping only curves whose material is traversable: stock
+    /// `create:andesite` always, or one of `known_materials` (the active addon materials). Unknown
+    /// material curves remain in the world's curves and saves but get no graph edge, so trains
+    /// cannot cross them.
+    pub fn build_world_with_materials<'a>(
+        tracks: &HashMap<Place, TrackShape>,
+        curves: impl IntoIterator<Item = (usize, &'a Curves)>,
+        portals: &HashMap<Place, Place>,
+        stations: &[Place],
+        signals: &[(Place, SignalType)],
+        targets: &HashMap<Place, Target>,
+        known_materials: &HashSet<String>,
+    ) -> Network {
         let mut segments: Vec<Segment> = Vec::new();
         let mut positions: Vec<Place> = tracks.keys().copied().collect();
         positions.sort_unstable();
@@ -421,13 +445,15 @@ impl Network {
                 })
             })
             .filter(|(dim, p, c)| {
-                tracks.contains_key(&Place {
-                    dim: *dim,
-                    pos: **p,
-                }) && tracks.contains_key(&Place {
-                    dim: *dim,
-                    pos: c.to,
-                })
+                material_traversable(&c.material, |id| known_materials.contains(id))
+                    && tracks.contains_key(&Place {
+                        dim: *dim,
+                        pos: **p,
+                    })
+                    && tracks.contains_key(&Place {
+                        dim: *dim,
+                        pos: c.to,
+                    })
             })
             .collect();
         turns.sort_unstable_by_key(|(dim, p, c)| (*dim, **p, c.to));
@@ -1281,8 +1307,48 @@ mod tests {
             axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
             normals: [UP, UP],
             girder: false,
+            material: crate::track::STOCK_MATERIAL.to_owned(),
         });
         (t, c)
+    }
+
+    #[test]
+    fn curves_of_another_material_join_only_when_that_material_is_known() {
+        let (t, stock) = l_shape();
+        let mut oak = Curves::default();
+        let mut saved = stock.primaries()[0].clone();
+        saved.material = "mymod:oak".to_owned();
+        oak.add(saved);
+        let build_with = |curves: &Curves, known: &[&str]| {
+            let known: HashSet<String> = known.iter().map(|id| (*id).to_owned()).collect();
+            Network::build_world_with_materials(
+                &t,
+                [(0, curves)],
+                &HashMap::new(),
+                &[],
+                &[],
+                &HashMap::new(),
+                &known,
+            )
+        };
+        let turns = |n: &Network| n.graph.edges.iter().filter(|e| e.turn.is_some()).count();
+        // Stock curves need no registry entry.
+        assert_eq!(turns(&build_with(&stock, &[])), 2);
+        // A curve of another material is not traversed until that material is known.
+        assert_eq!(turns(&build_with(&oak, &[])), 0);
+        assert_eq!(turns(&build_with(&oak, &["mymod:other"])), 0);
+        assert_eq!(turns(&build_with(&oak, &["mymod:oak"])), 2);
+        // Known, it joins the two straights both ways.
+        let n = build_with(&oak, &["mymod:oak"]);
+        let turn = (0..n.graph.edges.len())
+            .find(|&e| n.graph.edges[e].turn.is_some())
+            .unwrap();
+        assert!(!n.graph.onward(Graph::reverse(turn)).is_empty());
+        assert!(!n.graph.onward(turn).is_empty());
+        let west = n.blocks[&place([0, 64, 0])].edge;
+        let south = n.blocks[&place([10, 64, 9])].edge;
+        let after = n.graph.onward(n.graph.onward(west)[0])[0];
+        assert!(after == south || n.graph.edges[after].to == n.graph.edges[south].from);
     }
 
     #[test]

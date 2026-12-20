@@ -3174,7 +3174,7 @@ impl actors::Probe for Reader<'_, '_> {
             .is_some_and(|f| f.amount > 0)
             && replaceable;
         let no_collision = lv.collision(state, pos).is_empty();
-        let track = name == "create:track";
+        let track = crate::glue::trains::tracks::is_track_state(&*lv.host, state);
         let hardness = lv.host.block_states().destroy_speed(state).unwrap_or(0.0);
         if kind == Kind::Plough {
             let p = actors::Ploughed {
@@ -4063,11 +4063,16 @@ fn deploy(lv: &mut ServerLevel<'_>, key: [i32; 3], a: &Actor, at: Option<[i32; 3
 
 /// Whether `item` places a rail or a track (`IBaseRailBlockExtension`, `ITrackBlock`).
 fn placed_track(lv: &ServerLevel<'_>, item: &str) -> bool {
-    let Some(block) = item_key_of(lv, item).and_then(|k| lv.host.item_block(k)) else {
+    let Some(key) = item_key_of(lv, item) else {
+        return false;
+    };
+    if crate::glue::trains::tracks::is_track_item_key(lv.host, key) {
+        return true;
+    }
+    let Some(block) = lv.host.item_block(key) else {
         return false;
     };
     crate::glue::block_in_tag(lv.host.tags(), block, "minecraft:rails") == Some(true)
-        || crate::glue::block_in_tag(lv.host.tags(), block, "create:tracks") == Some(true)
 }
 
 /// The plough's hoe on the block a ray down from the block's centre hits (it, if it has a

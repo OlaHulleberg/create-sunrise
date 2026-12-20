@@ -320,6 +320,58 @@ schedule and the requester; unit tests cover all four. Each part of the fixes wa
 **Going back to 0.2.4** with a world of this branch, as the review tried it: plain items on belts and potions with 3,000-letter names are all there. Two such boxes on a belt are gone, as
 they are from 0.2.4's own worlds. Fluids with names too long for a string are saved in a form 0.2.4 can't read; that is by reading only, not tried.
 
+## Addon API: railway track materials (branch `feat/api-track-materials`), in game on Dev `814d486`
+
+`create::api::trains::track::register_material(r, id, kind, Material)` registers an addon block as a standard-gauge
+track material acting as Create's `create:track`, with the item that places, pays, drops and refunds it
+(`Material::new(block, item)`); `material_at(host, level, pos)` returns the loaded block's material id
+(`create:andesite` for stock, the active addon id, or `None`). Refusals are `InvalidId`, `ReservedNamespace`,
+`Duplicate`, and the world-open `UnknownBlock`, `UnknownItem` and `IncompatibleState`; an inactive material is logged
+once in Create's opt-in diagnostic log, its block is not track, its item lays nothing and its curves are not
+traversed. A curve takes the material of the stack that laid it at both ends, whichever end is picked up or wrenched,
+and pays, drops and refunds that material's item; mixed-material joins keep each endpoint's block. Untyped legacy
+curves read as stock; unknown material ids stay in saves, are not traversed, drawn as stock or refunded as stock, and
+girder curves still drop girders. Non-stock curves draw no Create track pieces (`API_GAPS.md`). Full semantics and
+limits are in `docs/addon-track-materials.md` and `docs/addon-api.md` §5.
+
+Checks on this worktree off `ee9fedab` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy `--all-targets --locked -- -D
+warnings`, `test --locked` (1447 + 4 doctests passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy
+(`--all-targets --locked -- -D warnings`) and tests (`--locked`, 2006 + 1 passed); fuzz and data are untouched and
+were not rerun. New tests cover material rules (legacy stock, unknown blocked, known allowed), curve material at both
+ends, removal from either end, wire and cost, network filtering and connectivity, railway known-material rebuild,
+registration refusals and role conflicts, the diagnostic line, `material_at` active/inactive, inactive placement and
+join refusal, held-material straight and curve placement, mixed endpoints, saved secondary material, preview and
+payment cost, refunds and drops from primary/reversed/unknown curves, interrupted curve placement with no stock
+fallback, and schematic material costs.
+
+In game, single player world `TrackMaterialsSP`, image `native-814d486-c8ed7bdfa3c2`, temporary `trackprobe` mod (not
+committed: copper and oak track blocks, a state-less plain track block, a loose block whose item places another block,
+and a loose item). Registration logged copper, oak, plain and loose as `Ok`, reserved `create:copper` as
+`ReservedNamespace`, a duplicate block as `Duplicate`, and a point role on a material block as `InvalidBlock`.
+`material_at` returned `create:andesite` for stock, `trackprobe:copper`/`trackprobe:oak` for active blocks and `None`
+for plain and loose; `CREATE_DEBUG_LOG` logged each inactive material once. A held copper stack placed a copper
+straight, then selected a stock track at `[0,100,20]` and joined a copper block at `[8,100,28]`: both blocks saved
+`Connections`/`Curves` with `Material:"trackprobe:copper"` and `turn=true`. After quitting and reopening the world
+both ends still carried the material; in survival, sneak-wrenching the curve removed both ends' data (turn false) and
+refunded 12 `trackprobe:copper_track` into the inventory, with no stock item.
+
+For a ramp preview in survival, selecting the stock track at `[0,100,36]` and aiming at the copper track at
+`[0,102,48]` showed "Can Connect" with a cost of 11 copper track items; building paid 11, kept the existing stock
+endpoint at `[0,100,36]`, laid copper straight runs at `[0,100,37..39]`/`[0,102,46..48]`, and saved the climbing curve
+from `[0,100,39]` to `[0,102,46]` with `Material:"trackprobe:copper"`. On the flat line `x=-20..32` at `y=100,z=72`
+stock west of `x=0` and copper from `x=0`, stations `Start` at `[16,100,73]` and `Crossed` at `[-12,100,73]`, and a
+glued train assembled at `Start` (bogeys `[17,101,72]`/`[21,101,72]`, controls, blaze burner, stone), `go Crossed`
+moved the train from `[17.5,100,72.5]` across the boundary (sampled `x=1.07` then `x=-4.87`) and stopped at `Crossed`
+(`[-10.52,100,72.5]`, `PostTransit`). A synthetic engine graph build of 2,000 curves/12,000 edges (temporary release
+bench, not committed, three runs of 50) had median 17.5–24.1 ms for stock and 16.1–24.6 ms for active addon-material
+curves, within host noise; in-game `bench` 4 s windows (software renderer, about 10 fps) gave CPU averages 78.1/78.6 ms
+with stock preview, 79.2/73.6 ms with copper preview and 78.4/76.9 ms with no preview.
+
+Not tested in game: dedicated server; reverse-end curve removal by wrench from the secondary endpoint (the client
+receives only the primary drawing end for curve picking, while engine removal/drop from either end is unit-tested); a
+reload with a missing material (unit-tested); inactive-material item laying (unit-tested); schematic printing with
+material curves (unit-tested); and `./run.sh fuzz check` against a running server.
+
 ## Addon API: railway bogeys (branch `feat/api-bogeys`), in game on Dev `814d486`
 
 `create::api::trains::bogeys::register_bogey(r, block, kind, Geometry)` makes an addon block a bogey with its own

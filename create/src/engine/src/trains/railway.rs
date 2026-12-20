@@ -11,7 +11,7 @@ use crate::network::{Network, Place, SignalType, dot};
 use crate::schedule::{Inputs, Order, Schedule, station_matches};
 use crate::track::TrackShape;
 use crate::track_curves::Curves;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// GlobalStation's name until one is given.
 pub const DEFAULT_STATION_NAME: &str = "Track Station";
@@ -87,6 +87,8 @@ pub struct Railway {
     pub(super) present_seen: std::collections::HashSet<Place>,
     /// The revision of each level's curves the graph was built from, by level index.
     curves_seen: Vec<u64>,
+    /// Addon track material ids whose curves the graph keeps; stock is always traversable.
+    known_materials: HashSet<String>,
     /// The last train id given out ([`Railway::next_id`]), kept with the railway so an id is
     /// never reused, even after its train is taken apart.
     pub last_train_id: u32,
@@ -103,6 +105,17 @@ impl Railway {
     }
 
     /// A portal track bound to a track of another level, or unbound (`bind`).
+    /// Sets the addon track material ids trains may traverse (stock is always). Curves of other
+    /// materials stay in the world and its saves but are left out of the graph. Marks the graph
+    /// dirty when the set changed, so the next [`Railway::ensure`] builds it again.
+    pub fn set_known_materials(&mut self, materials: impl IntoIterator<Item = String>) {
+        let next: HashSet<String> = materials.into_iter().collect();
+        if next != self.known_materials {
+            self.known_materials = next;
+            self.dirty = true;
+        }
+    }
+
     pub fn set_portal(&mut self, pos: Place, bound: Option<Place>) {
         let old = match bound {
             Some(b) => self.portals.insert(pos, b),
@@ -231,13 +244,14 @@ impl Railway {
         // A side keeps its type when another signal joins it (`blockEntityAdded`).
         signals.sort_unstable_by_key(|(p, _)| (self.net.signal_side(*p).is_none(), *p));
         let build = |r: &Railway| {
-            Network::build_world(
+            Network::build_world_with_materials(
                 &r.tracks,
                 curves.clone(),
                 &r.portals,
                 &stations,
                 &signals,
                 &r.targets,
+                &r.known_materials,
             )
         };
         self.net = build(self);
@@ -538,6 +552,53 @@ mod tests {
         assemble, at, l_curves, l_shape, portal_railway, push, straight, structure,
     };
     use crate::trains::train::Train;
+
+    #[test]
+    fn known_track_materials_filter_curves_and_rebuild_the_graph() {
+        let mut r = l_shape();
+        let mut oak = Curves::default();
+        let mut saved = l_curves().primaries()[0].clone();
+        saved.material = "mymod:oak".to_owned();
+        oak.add(saved);
+        assert!(r.ensure(std::iter::once((0, &oak))));
+        assert_eq!(
+            r.net
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.turn.is_some())
+                .count(),
+            0
+        );
+        // Making the material known marks the graph dirty and rebuilds it with its curve.
+        r.set_known_materials(["mymod:oak".to_owned()]);
+        assert!(r.ensure(std::iter::once((0, &oak))));
+        assert_eq!(
+            r.net
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.turn.is_some())
+                .count(),
+            2
+        );
+        // Setting the same set again does not rebuild.
+        r.set_known_materials(["mymod:oak".to_owned()]);
+        assert!(!r.ensure(std::iter::once((0, &oak))));
+        // Removing it drops the curve from the graph again; stock curves stay without a set.
+        r.set_known_materials(Vec::<String>::new());
+        assert!(r.ensure(std::iter::once((0, &oak))));
+        assert_eq!(
+            r.net
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.turn.is_some())
+                .count(),
+            0
+        );
+        assert!(l_shape().ensure(std::iter::once((0, &l_curves()))));
+    }
 
     #[test]
     fn a_scheduled_train_shuttles_between_stations() {

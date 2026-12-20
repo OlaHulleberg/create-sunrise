@@ -102,6 +102,13 @@ impl Subsystem for Trains {
         });
     }
 
+    /// Checks registered track materials now that the game's registries and block states are
+    /// known, and tells the railway which active addon materials its graph may traverse.
+    fn world_opened(&self, host: &mut dyn ServerHost) {
+        let known = super::track_materials::check(&*host);
+        crate::glue::world::with_world(|w| w.railway.set_known_materials(known));
+    }
+
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
         super::structure_renderer::renderers(renderers);
     }
@@ -1420,8 +1427,9 @@ fn load_track(
     let mut curves: Vec<_> = saved::curves_of(listed)
         .into_iter()
         .filter_map(|c| {
+            let from = c.from;
             let here = c.read_at(pos);
-            (!placed && c.from == pos || track(here.to)).then_some(here)
+            (!placed && from == pos || track(here.to)).then_some(here)
         })
         .collect();
     // A curve printed from its other end: that track holds it once both are there.

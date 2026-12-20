@@ -285,7 +285,8 @@ pub mod points {
         /// The block can't be an edge point: it, or its block entity type, acts as one of
         /// Create's blocks (`create::api::blocks::acts_as`), is Create's own kinetic type, or is
         /// already registered for another addon role (a kinetic part or forwarder, a Redstone
-        /// Link, a processing block, a spout target, a rope pulley or its parts, a pole, a bogey); or
+        /// Link, a processing block, a spout target, a rope pulley or its parts, a pole, a track
+        /// material or a bogey); or
         /// Create's part can't be attached to the block entity type (one the game declares, or
         /// not issued by this registration).
         InvalidBlock { id: String },
@@ -598,7 +599,7 @@ pub mod bogeys {
         /// blocks (`create::api::blocks::acts_as`), is Create's own kinetic or bogey type, or is
         /// already registered for another addon role (a kinetic part or forwarder, a Redstone
         /// Link, a processing block, a spout target, a rope pulley or its parts, a pole, a
-        /// bracket, an edge point).
+        /// bracket, an edge point, a track material).
         InvalidBlock { id: String },
         /// A style naming no block, a size twice, or one block under two sizes.
         InvalidStyle { id: String },
@@ -727,6 +728,143 @@ pub mod bogeys {
     /// not another mod's.
     pub fn can_assemble(block: &str) -> bool {
         crate::glue::trains::bogeys::can_assemble(block)
+    }
+}
+
+/// Another mod's track materials (`TrackMaterial`): a block that places, joins and curves as
+/// Create's `create:track`, with the item that lays and refunds it and the material id saved on
+/// its curves. A curve takes the material of the stack that laid it, at both ends; stock track
+/// is `create:andesite`. Unknown material ids stay in saves but are neither substituted with
+/// stock nor traversed. See `docs/addon-track-materials.md`.
+///
+/// Register materials at registration, on both sides; every read is of what was registered or
+/// loaded, none panics.
+pub mod track {
+    use crate::platform::{BlockEntityTypeKey, LevelRef, Registrar, ServerHost};
+
+    /// A standard-gauge track material's block and placing/refund item (`TrackMaterial`).
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub struct Material {
+        /// Block id of the material's track block (`mymod:copper_track`). Its states must be
+        /// Create's track states: `shape`, `turn` and `waterlogged` with all their values.
+        pub block: String,
+        /// Item id that places the block and is charged and refunded for a curve of this
+        /// material (`mymod:copper_track`).
+        pub item: String,
+    }
+
+    impl Material {
+        /// A material whose block is `block` and whose placing and refund item is `item`.
+        pub fn new(block: impl Into<String>, item: impl Into<String>) -> Self {
+            Self {
+                block: block.into(),
+                item: item.into(),
+            }
+        }
+    }
+
+    /// Why [`register_material`] refused a material. The existence and state-mapping reasons
+    /// ([`RegisterError::UnknownBlock`], [`RegisterError::UnknownItem`],
+    /// [`RegisterError::IncompatibleState`]) are known only when a world opens: the block or
+    /// item is not in that game, or the block lacks Create's track states. The material then
+    /// stays inactive, with a diagnostic logged once, and its block is not a track, its curves
+    /// are not traversed and its item places nothing.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum RegisterError {
+        /// The material id, block or item id is not a `namespace:path` id.
+        InvalidId { id: String },
+        /// The material id, block or item id is in `create:` or `minecraft:`, which addons
+        /// can't register track materials in.
+        ReservedNamespace { id: String },
+        /// The material id, block or item is registered already; or the block or its block
+        /// entity type already has another Create role (an addon acting as one of Create's
+        /// blocks, a kinetic part or forwarder, a Redstone Link, a processing block, a spout
+        /// target, a rope pulley or its parts, a pole, a bracket, an edge point or a bogey).
+        /// The first registration stands.
+        Duplicate { id: String },
+        /// The material's block is not in the game. Logged when a world opens.
+        UnknownBlock { id: String },
+        /// The material's item is not in the game. Logged when a world opens.
+        UnknownItem { id: String },
+        /// The material cannot act as Create's track material: its item does not place its
+        /// block, its block lacks one of Create's track properties (`shape`, `turn`,
+        /// `waterlogged`) or one of their values (checked both ways), or Create's blocks are not
+        /// in this game. Logged when a world opens.
+        IncompatibleState { id: String },
+    }
+
+    impl std::fmt::Display for RegisterError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::InvalidId { id } => write!(f, "`{id}` is not a namespaced id"),
+                Self::ReservedNamespace { id } => write!(
+                    f,
+                    "`{id}` is in a namespace another mod can't register track materials in"
+                ),
+                Self::Duplicate { id } => write!(
+                    f,
+                    "`{id}` is already registered as a track material, block, item or with another Create role"
+                ),
+                Self::UnknownBlock { id } => {
+                    write!(f, "track material block `{id}` is not in this game")
+                }
+                Self::UnknownItem { id } => {
+                    write!(f, "track material item `{id}` is not in this game")
+                }
+                Self::IncompatibleState { id } => write!(
+                    f,
+                    "`{id}` cannot act as create:track: its item does not place it or it lacks standard track shape, turn or waterlogged states"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for RegisterError {}
+
+    /// Registers `material` under the id `id` (`mymod:copper`), whose block's block entity type
+    /// is `kind` (`TrackMaterial`). Call it at registration, on both sides, after declaring the
+    /// block, its item and `kind`.
+    ///
+    /// The block acts as Create's `create:track` (`TrackMaterial`): its states are checked when a
+    /// world opens to have Create's `shape`, `turn` and `waterlogged` properties and every value
+    /// Create's track takes; the item lays, selects and joins track as Create's track item does,
+    /// and `kind` keeps the track's curves and bound portal. A curved track takes the material
+    /// id of the stack that laid it (`Material.item`) at both ends, whichever end is picked up
+    /// or wrenched; the curve costs, drops and refunds that material's item.
+    ///
+    /// Refused synchronously, as [`RegisterError`] says: malformed ids, ids in `create:` or
+    /// `minecraft:`, duplicate material, block or item ids, and a block or block entity type
+    /// with another Create role. Blocks sharing a block entity type share Create's parts on it.
+    ///
+    /// ```ignore
+    /// let kind = r
+    ///     .block_entity_type("mymod:copper_track")
+    ///     .blocks(&["mymod:copper_track"])
+    ///     .build();
+    /// create::api::trains::track::register_material(
+    ///     r,
+    ///     "mymod:copper",
+    ///     &kind,
+    ///     Material::new("mymod:copper_track", "mymod:copper_track"),
+    /// )?;
+    /// ```
+    pub fn register_material(
+        r: &mut dyn Registrar,
+        id: &str,
+        kind: &BlockEntityTypeKey,
+        material: Material,
+    ) -> Result<(), RegisterError> {
+        crate::glue::trains::track_materials::register(r, id, kind, material)
+    }
+
+    /// The material id of the loaded block at `pos` (`create:andesite` for Create's own track,
+    /// or the registered active addon material whose block is there), as the block there says,
+    /// not as every curve crossing its cell might. Server thread only; `None` when no world is
+    /// open, the position isn't loaded, the material is inactive, or the block is no track.
+    pub fn material_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Option<String> {
+        crate::glue::trains::track_materials::material_at(host, level, pos)
     }
 }
 
