@@ -548,6 +548,18 @@ struct ScheduleMenu;
 
 #[crate::platform::sunrise_part]
 impl MenuPart for ScheduleMenu {
+    /// `HeldItemGhostItemMenu.stillValid`: the schedule it opened from is still in that hand
+    /// (the selected slot is checked each tick, `filters::player_tick`).
+    fn menu_still_valid(
+        &self,
+        _context: &dyn crate::platform::LoopContext,
+        event: &mut crate::platform::MenuStillValidEvent<'_>,
+    ) {
+        if let Some(opened) = &event.opening_item {
+            event.valid &= opened.stack_matches;
+        }
+    }
+
     fn menu_clicked(
         &self,
         host: &mut dyn crate::platform::ServerHost,
@@ -562,18 +574,6 @@ impl MenuPart for ScheduleMenu {
         event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
         crate::glue::items::filters::menu_removed(host, event);
-    }
-
-    /// `HeldItemGhostItemMenu.stillValid`: the schedule it opened from is still in that hand
-    /// (the selected slot is checked each tick, `filters::player_tick`).
-    fn menu_still_valid(
-        &self,
-        _context: &dyn crate::platform::LoopContext,
-        event: &mut crate::platform::MenuStillValidEvent<'_>,
-    ) {
-        if let Some(opened) = &event.opening_item {
-            event.valid &= opened.stack_matches;
-        }
     }
 
     /// The ghost slots take nothing from the cursor and give nothing up: the server's clicks

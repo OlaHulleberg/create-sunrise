@@ -22,8 +22,8 @@ use std::sync::Arc;
 /// The one payload's id.
 pub const PAYLOAD: &str = "create:net";
 
-/// Its schema version: bump when a message's layout changes.
-const VERSION: &str = "3";
+/// Its schema version: bump when a message's layout changes or one side needs an answer an older one does not give.
+const VERSION: &str = "4";
 
 /// The largest message body.
 const MAX_BODY: usize = 1 << 20;
