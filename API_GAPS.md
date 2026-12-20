@@ -369,6 +369,12 @@ API, and remove it once the API has it and the port uses it.
   game's data whenever they change (`entity_data::keep_copy`), at some 2 µs a tick for each working machine. What only
   counts on as a machine works costs no write (`Subsystem::steady`), so a copy can have it as it last was: where items
   are on a belt, a chute or a chain conveyor, a machine's timer, a burner's fuel to 100 ticks. sunrise-org/sunrise#8339.
+- **Whether a change is `/clone`'s**: it empties what it replaces (`Clearable.tryClear`), but unlike `/setblock` and `/fill`
+  it tells `block_changed` plain flags (3: no `SKIP_BLOCK_ENTITY_SIDE_EFFECTS`) and runs no `pre_remove_side_effects`
+  (Dev `814d486`, by a log of both). So it looks like a break whose side effects never come. The port drops what its engine
+  kept: right for a deployer, crafter or ejector, but an arm's stack, a drain's item, a belt's items and the filters of
+  `Clearable` blocks, which Create empties there, drop as well. Nothing is lost or doubled. The flags of the write that
+  skips the side effects would close this. Nearest request: sunrise-org/sunrise#8349.
 - **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
   (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
   sunrise-org/sunrise#8354.
