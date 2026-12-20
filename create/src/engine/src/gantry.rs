@@ -120,16 +120,34 @@ pub fn shaft_powered(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moving {
     pub start: [i32; 3],
+    /// Which of those that started there it is, from 1: with `start`, its [`Moving::key`].
+    pub nth: i32,
     pub carriage_facing: Dir,
     pub shaft_facing: Dir,
     pub offset: f32,
-    pub per_tick: f32,
+    /// None until its clients were told of it, as after a load.
+    pub per_tick: Option<f32>,
     pub blocks: Vec<([i32; 3], u32)>,
     /// Its actors, glue and turned-off actor kinds.
     pub carried: crate::actors::Carried,
     /// `sequencedOffsetLimit`: how far the turn by distance its shaft had when it started still
     /// lets it go (`limitMovement`), none for no limit; saved with it.
     pub limit: Option<f32>,
+}
+
+/// Above any level: how far apart the keys of gantries that started at one block are.
+const KEY_STEP: i32 = 1 << 12;
+
+/// What the `nth` gantry from `start` is known by (its contraption's entity in Create): in the
+/// same column, so that it is saved with it, and never where a block is.
+pub fn key(start: [i32; 3], nth: i32) -> [i32; 3] {
+    [start[0], start[1] + nth * KEY_STEP, start[2]]
+}
+
+/// The start and the number [`key`] made `key` of; 0 for a block's position.
+pub fn started(key: [i32; 3]) -> ([i32; 3], i32) {
+    let nth = (key[1] + KEY_STEP / 2).div_euclid(KEY_STEP);
+    ([key[0], key[1] - nth * KEY_STEP, key[2]], nth)
 }
 
 /// The shaft under a moving carriage, as `checkPinionShaft` reads it.
@@ -151,6 +169,17 @@ pub enum Step {
 }
 
 impl Moving {
+    /// What it carries, its collider, its clients' drawing and their clicks go by.
+    pub fn key(&self) -> [i32; 3] {
+        key(self.start, self.nth)
+    }
+
+    /// The shaft it started on, whose block entity its clients are told through.
+    pub fn start_shaft(&self) -> [i32; 3] {
+        let b = self.carriage_facing.opposite().offset();
+        [0, 1, 2].map(|i| self.start[i] + b[i])
+    }
+
     /// The carriage's block now (`BlockPos.containing(anchor + .5)`).
     pub fn carriage(&self) -> [i32; 3] {
         let o = self.shaft_facing.offset();
@@ -266,6 +295,20 @@ mod tests {
     }
 
     #[test]
+    fn gantries_from_one_block_have_keys_of_their_own_where_no_block_is() {
+        for y in [-2032, -1, 0, 64, 2031] {
+            let start = [-7, y, 9];
+            assert_eq!(started(start), (start, 0));
+            let keys = [1, 2, 300].map(|n| key(start, n));
+            for (k, n) in keys.into_iter().zip([1, 2, 300]) {
+                assert_eq!(started(k), (start, n));
+                assert_eq!((k[0], k[2]), (-7, 9), "saved with the column it started in");
+                assert!(k[1] > 2031);
+            }
+        }
+    }
+
+    #[test]
     fn a_carriage_survives_only_on_a_shaft_across_its_facing() {
         assert!(carriage_survives(Dir::Up, Some(Dir::East)));
         assert!(carriage_survives(Dir::North, Some(Dir::Up)));
@@ -286,10 +329,11 @@ mod tests {
         // Shafts at offsets 0..=4 along east: start, three middles, end.
         let mut g = Moving {
             start: [0, 0, 0],
+            nth: 1,
             carriage_facing: Dir::Up,
             shaft_facing: Dir::East,
             offset: 0.0,
-            per_tick: 0.0,
+            per_tick: None,
             blocks: vec![],
             carried: Default::default(),
             limit: None,
