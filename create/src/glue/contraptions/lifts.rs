@@ -740,12 +740,13 @@ pub(super) fn move_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         p.step(
             rpm,
             pos,
-            |c, l| {
-                lv.passable(c)
-                    || PULLEY_CARRIED.with_borrow(|m| {
-                        m.get(&(dim, pos))
-                            .is_some_and(|k| actors::breaker_clears(lv, pos, k, l, c))
+            |c, l, dir| {
+                create_engine::piston::stopped(lv, (c, l), dir, || {
+                    PULLEY_CARRIED.with_borrow(|m| {
+                        let carried = m.get(&(dim, pos))?;
+                        actors::breaker_clears(lv, pos, carried, l, c)
                     })
+                })
             },
             // `visitNewPosition`: a block that needs moving and isn't brittle (ignoring only
             // this pulley's own rope/magnet; a foreign segment stops and is evaluated normally).
@@ -809,6 +810,17 @@ pub(super) fn pulley_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     show_change(lv, pos);
 }
 
+/// What hangs at `anchor` under `offset` blocks of rope.
+fn gather_under(
+    lv: &ServerLevel<'_>,
+    anchor: [i32; 3],
+    offset: i32,
+) -> Result<Vec<([i32; 3], u32)>, create_engine::contraption::Refused> {
+    let brittle = super::brittle_at(lv, anchor);
+    let reach = |p| super::reach(lv, p);
+    create_engine::pulley::gather_loaded(anchor, offset, brittle, reach, |p| found(lv, p))
+}
+
 /// `PulleyBlockEntity.assemble`: the rope and magnet under the pulley set its offset; the
 /// structure under them and the rope leave the world.
 fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
@@ -827,14 +839,13 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
         return;
     }
     let anchor = below(pos, offset + 1);
-    let blocks =
-        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
-            Ok(b) => b,
-            Err(r) => {
-                super::set_exception(lv, pos, Some(&r));
-                return;
-            }
-        };
+    let blocks = match gather_under(lv, anchor, offset) {
+        Ok(b) => b,
+        Err(r) => {
+            super::set_exception(lv, pos, Some(&r));
+            return;
+        }
+    };
     let mut p = Pulley::new(anchor, offset, range, blocks);
     p.rpm = rpm;
     p.family = family;
@@ -842,9 +853,7 @@ fn assemble_pulley(lv: &mut ServerLevel<'_>, pos: [i32; 3], rpm: f32) {
     // `isCollidingWithWorld` a block further down: it doesn't start.
     if rpm > 0.0
         && !p.blocks.is_empty()
-        && p.collides(offset as f32 + 1.0, true, &|c, l| {
-            lv.passable(c) || super::breaker_at(lv, &p.blocks, anchor, l, c)
-        })
+        && super::collides_at_start(lv, anchor, Dir::Down, &p.blocks)
     {
         return;
     }
@@ -1604,19 +1613,19 @@ fn assemble_elevator(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     // failure, and the checks below set it again.
     super::set_exception(lv, pos, None);
     let mut i = 1;
-    while i <= MAX_ROPE_LENGTH && lv.passable(below(pos, i)) {
+    let free = |p| lv.replaceable(p) || !lv.blocked(p);
+    while i <= MAX_ROPE_LENGTH && free(below(pos, i)) {
         i += 1;
     }
     let offset = i - 1;
     let anchor = below(pos, offset + 1);
-    let mut blocks =
-        match pulley::gather_loaded(anchor, offset, |p| super::reach(lv, p), |p| found(lv, p)) {
-            Ok(b) => b,
-            Err(r) => {
-                super::set_exception(lv, pos, Some(&r));
-                return;
-            }
-        };
+    let mut blocks = match gather_under(lv, anchor, offset) {
+        Ok(b) => b,
+        Err(r) => {
+            super::set_exception(lv, pos, Some(&r));
+            return;
+        }
+    };
     // `ElevatorContraption.assemble`: no structure is no failed assembly, nothing to say
     // (`blocks.size() <= 0` returns false before the checks).
     if blocks.is_empty() {
@@ -3278,6 +3287,34 @@ mod tests {
         );
     }
 
+    /// An elevator finds its structure past what has no collision shape, which stays.
+    #[test]
+    fn an_elevator_assembles_past_what_has_no_collision_shape() {
+        use crate::glue::trains::test_server::{GRASS, isolated_assembly};
+        use crate::glue::world::with_test_world;
+
+        isolated_assembly(
+            "glue::contraptions::lifts::tests::an_elevator_assembles_past_what_has_no_collision_shape",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &extra_states(), |_| {});
+                with_test_world(world, || {
+                    let (pulley, motor, anchor) = ([0, 70, 0], [-1, 70, 0], [0, 67, 0]);
+                    let grass = s.state(GRASS);
+                    s.hollow.insert(grass);
+                    s.place([0, 69, 0], GRASS);
+                    elevator(&mut s, pulley, motor, anchor, CONTACT_WEST);
+                    elevator_assembles(&mut s, pulley);
+                    let offset = with_world(|w| {
+                        let e = w.dims[0].lifts.elevators.get(&pulley)?;
+                        Some(e.offset)
+                    });
+                    assert_eq!(offset.flatten(), Some(2.0));
+                    assert_eq!(s.blocks.get(&[0, 69, 0]), Some(&grass));
+                });
+            },
+        );
+    }
+
     /// An elevator arriving at a floor sounds once at the magnet (`.75` and `.8`).
     #[test]
     fn an_elevator_arriving_sounds_once_at_its_magnet() {
@@ -3517,6 +3554,118 @@ mod family_tests {
     /// The column between `from` and `to` (both included), top down.
     fn column(s: &TestServer, from: i32, to: i32) -> Vec<String> {
         (to..=from).rev().map(|y| name_at(s, y)).collect()
+    }
+
+    /// What has no collision shape lets a structure through, down and up, and breaks with its
+    /// drops only where the rope or a block comes to stand.
+    #[test]
+    fn a_structure_goes_through_what_has_no_collision_shape() {
+        use crate::glue::trains::test_server::GRASS;
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_structure_goes_through_what_has_no_collision_shape",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    let grass = s.state(GRASS);
+                    s.hollow.insert(grass);
+                    place(&mut s, at(69), STONE);
+                    place(&mut s, at(68), GRASS);
+                    place(&mut s, at(66), GRASS);
+                    place(&mut s, at(62), STONE);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    tick_until(&mut s, true, 20);
+                    s.destroyed.clear();
+                    tick_until(&mut s, false, 400);
+                    assert_eq!(
+                        column(&s, 69, 62),
+                        [ROPE, ROPE, ROPE, ROPE, ROPE, CREATE_MAGNET, STONE, STONE]
+                    );
+                    assert_eq!(s.destroyed, [(at(68), true), (at(66), true)]);
+
+                    with_world(|w| w.read_motor_setting(0, MOTOR, -16));
+                    tick_until(&mut s, true, 20);
+                    place(&mut s, at(66), GRASS);
+                    s.destroyed.clear();
+                    tick_until(&mut s, false, 400);
+                    assert_eq!(column(&s, 69, 65), [STONE, AIR, AIR, GRASS, AIR]);
+                    assert!(s.destroyed.is_empty());
+                });
+            },
+        );
+    }
+
+    /// A structure is never taken from a brittle block (`searchMovedStructure`): a rope that
+    /// starts over one goes on bare.
+    #[test]
+    fn a_rope_starting_over_a_brittle_block_leaves_it() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_rope_starting_over_a_brittle_block_leaves_it",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    s.tag_block("create:brittle", STONE);
+                    place(&mut s, at(69), STONE);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    tick_until(&mut s, true, 20);
+                    let bare = with_world(|w| w.dims[0].lifts.pulleys[&PULLEY].blocks.is_empty());
+                    assert_eq!(bare, Some(true));
+                    assert_eq!(name_at(&s, 69), STONE);
+                });
+            },
+        );
+    }
+
+    /// A block on the rope with a solid one right under it doesn't set off.
+    #[test]
+    fn a_structure_does_not_start_into_a_block() {
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_structure_does_not_start_into_a_block",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    place(&mut s, at(69), STONE);
+                    place(&mut s, at(68), STONE);
+                    place(&mut s, MOTOR, MOTOR_EAST);
+                    place(&mut s, PULLEY, ROPE_PULLEY_X);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 16));
+                    for _ in 0..40 {
+                        game_tick(&mut s);
+                        assert!(!running(&s));
+                    }
+                    assert_eq!(
+                        with_world(|w| w.dims[0].lifts.pulleys.is_empty()),
+                        Some(true)
+                    );
+                    assert_eq!(column(&s, 69, 68), [STONE, STONE]);
+                    place(&mut s, at(68), AIR);
+                    with_world(|w| w.read_motor_setting(0, MOTOR, 32));
+                    tick_until(&mut s, true, 40);
+                });
+            },
+        );
+    }
+
+    /// A moving structure stops at a column that isn't loaded, though no shape is read there.
+    #[test]
+    fn a_structure_stops_at_what_is_not_loaded() {
+        use create_engine::kinetics::Dir;
+        use create_engine::piston::stopped;
+        isolated_assembly(
+            "glue::contraptions::lifts::family_tests::a_structure_stops_at_what_is_not_loaded",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    let met = (at(60), [0; 3]);
+                    assert!(!stopped(&s.level(), met, Dir::Down, || None));
+                    s.unloaded.insert([PULLEY[0] >> 4, PULLEY[2] >> 4]);
+                    assert!(stopped(&s.level(), met, Dir::Down, || None));
+                });
+            },
+        );
     }
 
     /// Dry lift and retraction: the chain pulley lowers a stone under its own rope and magnet
