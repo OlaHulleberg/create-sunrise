@@ -207,10 +207,10 @@ a walk to the rear on its own, more than one player.
 The rest of #1219, with its way of naming, saving and cutting such items.
 
 - **Kept**: a schedule's filter, a filter's items in its screen and a potion's effects were read back under a packet's quota (2 MiB), and lost over it.
-- **Saved**: a fluid's key in drains, spouts, tanks, pipes and basins is saved as an item's name is: whole, as its compound when no string holds it. Clients get it cut.
+- **Saved**: a fluid's key in drains, spouts, tanks, pipes and basins is saved as an item's name is: whole, as its compound when no string holds it. Clients get a potion's cut, another mod's whole.
 - **Sent and named back**: lists of stacks (stock keeper, requester, gauge, filter and schedule screens) hold 64 KB an item, and what came after a longer
-  one was unreadable. An item over 16 KB now goes out cut and marked. When the client names it, the server takes the whole one it has kept under that mark. It
-  keeps up to 64 MiB of them, and one message may name as much. What a client sends is still read under the packet's quota.
+  one was unreadable. An item over 16 KB now goes out from the server cut and marked. When the client names it, the server takes the whole one it has kept under that mark. It
+  keeps up to 64 MiB of them, those sent last, and one message may name as much. What a client sends is still read under the packet's quota. Clients mark nothing.
 - **Belts**: a moving belt made a new record of its items every tick. Now a belt whose items only moved is marked unsaved, and the chunk's save takes their
   places from the belt. Any other change makes a new record as before.
 
@@ -243,7 +243,37 @@ Of the 4 boxes' tick on main, 15 ms went to copying the record and 8 to making i
 and several players ordering at once.
 
 Limits: what main already saved without its filter stays lost. A big item's tooltip in these screens lacks what was cut (a box's contents; a book keeps its title). An
-order naming more than 64 MiB of big items at once is refused, and a schedule with an addon part over 1 MiB can't be opened in its screen. A fluid of another mod with that much data wasn't tried: Create and vanilla have none.
+order naming more than 64 MiB of big items at once is refused, and a schedule with an addon part over 1 MiB can't be opened in its screen. A fluid of another mod is saved and sent to clients whole up to about 32,000 bytes of data (unit test; Create and vanilla have no such fluid). One with more
+is lost after saving, on main too, and clients get its id only. A book without the `resolved` field that commands can make gains it when it passes through the schedule's screen.
+
+### What a review found, and the fixes (branch `fix/big-items-review`)
+
+An independent review played `3ee5274a`. It found no item lost or doubled on a belt, in an order or on a train, and the same low cost, but three things worse than main: a schedule could be
+saved with another condition's item as its filter, a new filter over 16 KB was thrown away with the whole edit, and a belt's items went back when its far chunk left first. The
+"condition edited" check of the first round had been no test, as its clicks never opened the editor. Played again by clicks in survival, in single player and on a dedicated server with a
+joined client, the same result in both unless said:
+
+| | `3ee5274a` | Now |
+|---|---|---|
+| Two cargo conditions: a 45-page book put in the first, the second (a diamond) opened and confirmed, then the first | the first saved with the diamond | the book |
+| New filter from the bag: diamond with 200 lore lines, book of 45 or 100 pages, a book signed by hand, the box | lost, nothing changed | kept whole; the box was lost on main too |
+| The same with a small named diamond or a 20-page book | kept | kept |
+| Threshold changed, with each of the six as the filter; the screen opened and closed | kept; the change thrown away when the 45- or 100-page book, or those in the box, lacked `resolved` | threshold changed, filter kept |
+| The box put in by clicks, the schedule given to a train with two such boxes, saved under way and reopened | the filter empty | waits for more than 1: leaves; more than 2: stays |
+| An order in the stock keeper, a requester and a gauge with the box | whole | whole |
+| Belt of 78 blocks, its far chunk gone: the box's place in the data, then after a restart (single player / server) | 1.6 / 1.6, then 2.1 / 2.0 | 27.7 / 21.5, then 28.3 / 21.8 |
+| Belt of 18 blocks | 1.6 / 1.6, then 1.8 / 1.7 | 17.6 / 14.9, then 17.6 / 15.1 |
+| 4 boxes moving on a belt, server CPU a tick, one run | 9.2 to 9.4 ms | 9.1 to 9.3 ms |
+
+On the 18-block belt the old build came back right after a restart in some single player runs (3 of 5 with a trace). The trace: the items had reached
+the belt's end, and were saved there, before the far chunk left. In the traced run that went wrong the data was read once more after that, from the old record, with no command asking, most likely as the near chunk was saved.
+
+An item the server no longer knows changes nothing: the schedule, order, requester or gauge stays as it was, and a chat line says so. A build made to forget every mark showed it for the
+schedule and the requester; unit tests cover all four. Each part of the fixes was taken out in turn (21 in all), and a test failed for each.
+`check.sh` passed: the mod 1420 tests, the engine 1992, `create-data` 76, `create-fuzz` 173.
+
+**Going back to 0.2.4** with a world of this branch, as the review tried it: plain items on belts and potions with 3,000-letter names are all there. Two such boxes on a belt are gone, as
+they are from 0.2.4's own worlds. Fluids with names too long for a string are saved in a form 0.2.4 can't read; that is by reading only, not tried.
 
 ## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
 
