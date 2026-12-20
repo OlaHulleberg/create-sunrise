@@ -121,6 +121,7 @@ impl Hooks for Create {
 
     /// The server is going down: its levels' carts will leave without being removed.
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        glue::drop_carried(host);
         // The last save loads no column any more.
         glue::contraptions::save_moving(host);
         for s in SUBSYSTEMS {
@@ -139,6 +140,7 @@ impl Hooks for Create {
         glue::net::clear();
         glue::clients::clear();
         glue::forget_columns();
+        glue::forget_carried();
     }
 
     /// A level opened, before any of its chunks: the first opens Create's world.
@@ -168,6 +170,7 @@ impl Hooks for Create {
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
                     glue::entity_data::arrive(host);
+                    glue::net::begin_tick(host, SUBSYSTEMS);
                 }
             }
             crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
@@ -175,6 +178,7 @@ impl Hooks for Create {
                 glue::trains::portal::resolve(host);
                 glue::packages::riding::server_tick(host);
                 glue::packages::drop_spilled(host);
+                glue::drop_carried(host);
                 for dim in 0..world::with_world(|w| w.dims.len()).unwrap_or(0) {
                     glue::idle_tick(host, dim);
                 }
@@ -680,6 +684,16 @@ impl Hooks for Create {
         }
     }
 
+    fn living_death_post(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut crate::platform::LivingDeathPostEvent<'_>,
+    ) {
+        if let Some(player) = event.player.and_then(|uuid| host.player(uuid)) {
+            glue::close_dead_players_menu(host, player);
+        }
+    }
+
     fn living_drops(&self, host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
         until_cancel(|s| s.living_drops(host, event))
     }
@@ -896,6 +910,7 @@ impl Hooks for Create {
     }
 
     fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
+        glue::drop_carried(host);
         glue::contraptions::save_moving(host);
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;

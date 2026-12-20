@@ -448,6 +448,7 @@ impl Subsystem for Items {
         event: &mut crate::platform::PlayerTickPostEvent,
     ) {
         if let crate::platform::HostSide::Server(host) = host {
+            crate::glue::close_dead_players_menu(host, event.player);
             filters::player_tick(host, event.player);
         }
     }

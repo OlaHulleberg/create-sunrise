@@ -833,13 +833,306 @@ pub fn open_menu(
     (menu.container_id(host) == Some(window)).then_some(menu)
 }
 
-/// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`).
+/// What a player's cursor carried as they died, and where it is dropped, with its motion.
+struct Carried {
+    player: u128,
+    level: crate::platform::LevelRef,
+    at: [f64; 3],
+    motion: [f64; 3],
+    stack: crate::platform::ItemStack,
+    /// How much of it is out of the inventory again, and what each slot held without it.
+    taken: u32,
+    before: Vec<(u32, u32)>,
+}
+
+impl Carried {
+    /// Takes what the game put in the inventory out again. The stack it joined stays as it is now:
+    /// a filter's menu saves into it as it closes.
+    fn take_back(
+        &mut self,
+        host: &mut dyn crate::platform::ServerHost,
+        player: crate::platform::PlayerRef,
+    ) {
+        use owned::OwnedInventory as _;
+        for (slot, mut now) in player.inventory_slots(&*host).unwrap_or_default() {
+            let had = self.before.iter().find(|(s, _)| *s == slot);
+            let had = had.map_or(0, |(_, n)| *n);
+            let left = self.stack.count() - self.taken;
+            let gained = now.count().saturating_sub(had).min(left);
+            if gained == 0 {
+                continue;
+            }
+            let rest = now.count() - gained;
+            let kept = (rest > 0 && now.set_count(rest).is_ok()).then_some(now);
+            if kept.is_some() == (rest > 0) && player.set_inventory_slot(host, slot, kept).is_ok() {
+                self.taken += gained;
+            }
+        }
+    }
+}
+
+thread_local! {
+    static CARRIED: RefCell<Vec<Carried>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Closes the menu `uuid`'s player has open (`ServerPlayer.closeContainer`). A dead player drops
+/// what the cursor carries (`AbstractContainerMenu.removed`); the game puts it in the inventory,
+/// which has dropped its items already and is gone at the respawn, so it is taken out again.
 pub fn close_menu(host: &mut dyn crate::platform::ServerHost, uuid: u128) {
-    if let Some(menu) = host
-        .player(uuid)
-        .and_then(|player| player.container_menu(&*host))
-    {
+    use owned::OwnedInventory as _;
+    let Some(player) = host.player(uuid) else {
+        return;
+    };
+    let Some(menu) = player.container_menu(&*host) else {
+        return;
+    };
+    let dead = player.entity().is_alive(&*host) == Some(false);
+    let carried = menu.carried(&*host).flatten().filter(|_| dead);
+    let Some((stack, (level, at, motion))) = carried.zip(thrown_from(&*host, player)) else {
         menu.close_container(host);
+        return;
+    };
+    let before = player.inventory_slots(&*host).unwrap_or_default();
+    let mut carried = Carried {
+        player: uuid,
+        level,
+        at,
+        motion,
+        stack,
+        taken: 0,
+        before: before.iter().map(|(i, s)| (*i, s.count())).collect(),
+    };
+    menu.close_container(host);
+    carried.take_back(host, player);
+    CARRIED.with_borrow_mut(|c| c.push(carried));
+}
+
+/// Where `Player.drop(stack, false)` throws a stack from, and how; the API refuses it for a dead
+/// player.
+fn thrown_from(
+    host: &dyn crate::platform::ServerHost,
+    player: crate::platform::PlayerRef,
+) -> Option<(crate::platform::LevelRef, [f64; 3], [f64; 3])> {
+    let entity = player.entity();
+    let eye = entity.eye_position(host);
+    let [x, y, z] = eye.or_else(|| entity.position(host))?;
+    let look = entity.view_vector(host).unwrap_or_default();
+    let motion = [look[0] * 0.3, look[1] * 0.3 + 0.1, look[2] * 0.3];
+    Some((player.level(host)?, [x, y - 0.3, z], motion))
+}
+
+/// Drops what the players who died in this tick carried. A chest's drops a tick later too: dropped
+/// at the death, an explosion that killed the player would destroy it. Killed by a projectile, the
+/// player gets it back only after the projectile's tick.
+pub fn drop_carried(host: &mut dyn crate::platform::ServerHost) {
+    for mut c in CARRIED.take() {
+        if let Some(player) = host.player(c.player) {
+            c.take_back(host, player);
+        }
+        if c.taken == 0 || c.stack.set_count(c.taken).is_err() {
+            continue;
+        }
+        let [x, y, z] = c.at;
+        let spawned = c
+            .level
+            .spawn_item_with_motion(host, x, y, z, c.stack, c.motion, 40);
+        if !matches!(spawned, Ok(Some(_))) {
+            create_log!("[create] what a dead player carried could not be dropped: {spawned:?}");
+        }
+    }
+}
+
+/// The server is gone, and its levels.
+pub fn forget_carried() {
+    CARRIED.take();
+}
+
+/// A dead player's menu of ours is closed at once: the game closes it later, and loses what the
+/// cursor carries when the client asks for the close first.
+pub fn close_dead_players_menu(
+    host: &mut dyn crate::platform::ServerHost,
+    player: crate::platform::PlayerRef,
+) {
+    let ours = || {
+        let kind = player.container_menu(&*host)?.kind(&*host)??;
+        Some(kind.starts_with("create:"))
+    };
+    if player.entity().is_alive(&*host) == Some(false) && ours() == Some(true) {
+        close_menu(host, player.uuid());
+    }
+}
+
+#[cfg(test)]
+mod close_menu_tests {
+    use super::owned::OwnedInventory as _;
+    use super::trains::test_server::{TestServer, isolated_assembly};
+    use crate::platform::{PlayerRef, calls::LivingDeathPostCall};
+
+    fn in_game(test: &str, run: impl FnOnce(&mut TestServer, PlayerRef)) {
+        isolated_assembly(test, || {
+            let items = ["minecraft:coal", "create:filter"];
+            let (mut s, world) = TestServer::with_create(&[], &items);
+            crate::glue::world::with_test_world(world, || {
+                s.whole_transactions = true;
+                s.join(1);
+                s.standing.push((1, [0.0; 3]));
+                let player = (&s as &dyn crate::platform::ServerHost).player(1).unwrap();
+                run(&mut s, player);
+            });
+        });
+    }
+
+    /// The player's menu open with 5 coal on its cursor.
+    fn open(s: &mut TestServer, player: PlayerRef) {
+        s.dead.clear();
+        s.menu = Some((player, Some(s.stack("minecraft:coal", 5))));
+    }
+
+    /// The player dies, as the game tells the mod.
+    fn die(s: &mut TestServer, player: PlayerRef) {
+        s.dead = vec![player.entity()];
+        let call = LivingDeathPostCall {
+            entity: 1,
+            kind: "minecraft:player",
+            damage_type: "minecraft:explosion",
+            attacker: 0,
+            player: Some(player.uuid()),
+            credited_player: None,
+            message_key: None,
+        };
+        crate::platform::dispatch_living_death_post(s, call);
+    }
+
+    fn dropped(s: &mut TestServer) -> Vec<u32> {
+        s.dropped_stacks.drain(..).map(|s| s.count()).collect()
+    }
+
+    fn bag(s: &TestServer) -> u32 {
+        s.carried(1).iter().map(|c| c.1).sum()
+    }
+
+    /// What lies in the level as the death is told may be destroyed by what killed the player.
+    #[test]
+    fn a_dead_player_drops_what_the_cursor_carries_once_the_tick_ends() {
+        in_game(
+            "glue::close_menu_tests::a_dead_player_drops_what_the_cursor_carries_once_the_tick_ends",
+            |s, player| {
+                let ends: [fn(&mut TestServer); 3] = [
+                    |s| s.server_tick(true, &[]),
+                    |s| crate::platform::dispatch_world_save_start(s, true),
+                    |s| crate::platform::dispatch_server_stopping(s, true),
+                ];
+                for end in ends {
+                    open(s, player);
+                    die(s, player);
+                    assert!(s.menu.is_none());
+                    assert_eq!((dropped(s), bag(s)), (vec![], 0));
+                    end(s);
+                    assert_eq!((dropped(s), bag(s)), (vec![5], 0));
+                    s.server_tick(true, &[]);
+                    assert_eq!((dropped(s), bag(s)), (vec![], 0));
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn who_leaves_in_the_tick_of_the_death_still_drops_it() {
+        in_game(
+            "glue::close_menu_tests::who_leaves_in_the_tick_of_the_death_still_drops_it",
+            |s, player| {
+                open(s, player);
+                die(s, player);
+                s.everyone_leaves();
+                s.server_tick(true, &[]);
+                assert_eq!(dropped(s), [5]);
+            },
+        );
+    }
+
+    /// Killed by a projectile, a player gets the cursor's stack back only after its tick.
+    #[test]
+    fn what_comes_back_after_the_death_is_dropped_too() {
+        in_game(
+            "glue::close_menu_tests::what_comes_back_after_the_death_is_dropped_too",
+            |s, player| {
+                let held = s.stack("minecraft:coal", 62);
+                player.set_inventory_slot(s, 3, Some(held)).unwrap();
+                open(s, player);
+                s.returned_late = Some(Vec::new());
+                die(s, player);
+                let late = s.returned_late.take().unwrap();
+                assert_eq!((late[0].count(), bag(s)), (5, 62));
+                let joined = s.stack("minecraft:coal", 64);
+                player.set_inventory_slot(s, 3, Some(joined)).unwrap();
+                let rest = s.stack("minecraft:coal", 3);
+                player.set_inventory_slot(s, 4, Some(rest)).unwrap();
+                s.server_tick(true, &[]);
+                assert_eq!((dropped(s), bag(s)), (vec![5], 62));
+            },
+        );
+    }
+
+    #[test]
+    fn only_a_dead_player_and_only_our_menus_drop() {
+        in_game(
+            "glue::close_menu_tests::only_a_dead_player_and_only_our_menus_drop",
+            |s, player| {
+                open(s, player);
+                s.menu_kind = "minecraft:generic_9x3";
+                die(s, player);
+                assert!(s.menu.is_some());
+                s.menu_kind = "create:filter";
+                open(s, player);
+                super::close_dead_players_menu(s, player);
+                assert!(s.menu.is_some());
+                super::close_menu(s, 1);
+                s.server_tick(true, &[]);
+                assert_eq!((dropped(s), bag(s)), (vec![], 5));
+            },
+        );
+    }
+
+    /// With `keep_inventory` the carried stack joins those like it: they keep their counts, and
+    /// what the menu saved in one as it closed.
+    #[test]
+    fn a_stack_the_carried_one_joined_stays() {
+        in_game(
+            "glue::close_menu_tests::a_stack_the_carried_one_joined_stays",
+            |s, player| {
+                let coal = |s: &TestServer, n| Some(s.stack("minecraft:coal", n));
+                let (a, b) = (coal(s, 62), coal(s, 61));
+                player.set_inventory_slot(s, 3, a).unwrap();
+                player.set_inventory_slot(s, 4, b).unwrap();
+                open(s, player);
+                die(s, player);
+                s.server_tick(true, &[]);
+                let mut counts: Vec<u32> = s.carried(1).iter().map(|c| c.1).collect();
+                counts.sort_unstable();
+                assert_eq!((dropped(s), counts), (vec![5], vec![61, 62]));
+
+                player.set_inventory_slot(s, 3, None).unwrap();
+                player.set_inventory_slot(s, 4, None).unwrap();
+                let filter = s.stack("create:filter", 1);
+                player
+                    .set_inventory_slot(s, 0, Some(filter.clone()))
+                    .unwrap();
+                s.dead.clear();
+                s.menu = Some((player, Some(filter.clone())));
+                s.menu_saves = Some(|held| {
+                    let saved = crate::platform::Tag::Byte(1);
+                    crate::glue::items::filters::testing::save(held, saved);
+                });
+                die(s, player);
+                s.server_tick(true, &[]);
+                let fell = s.dropped_stacks.pop().unwrap();
+                assert!(fell.count() == 1 && fell.is_stackable_with(&filter));
+                let kept = player.inventory_slots(&*s).unwrap();
+                assert_eq!(kept.len(), 1);
+                assert_eq!(kept[0].1.count(), 1);
+                assert!(!kept[0].1.is_stackable_with(&filter));
+            },
+        );
     }
 }
 

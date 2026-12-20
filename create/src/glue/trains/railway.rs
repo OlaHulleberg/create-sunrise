@@ -143,6 +143,7 @@ impl Subsystem for Trains {
         super::conductor::forget();
         super::relocate::forget();
         super::station_screen::forget();
+        super::schedule_screen::forget();
         super::station_draw::forget();
         super::tracking::forget();
         super::structure_renderer::forget();
@@ -418,6 +419,7 @@ impl Subsystem for Trains {
             STATES_CHANNEL => super::client::states_from_server(&*host, data),
             WAY_CHANNEL => super::client::way_from_server(data),
             super::station_screen::CHANNEL => super::station_screen::server_message(host, data),
+            super::schedule_screen::CHANNEL => super::schedule_screen::server_message(data),
             super::relocate::CHANNEL => super::relocate::server_message(data),
             super::station_map::CHANNEL => super::station_map::from_server(data),
             tracks::CURVE_DIG => super::curve_pick::dig_answered(data),
