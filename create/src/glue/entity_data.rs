@@ -2113,6 +2113,21 @@ mod tests {
                             assert_eq!(c.dropped(), 0, "read before it moved");
                             c.destroy(B);
                             assert_eq!(c.dropped(), 1);
+                            let goes: [Step; 2] = [|c| c.destroy(A), |c| c.clear(A, false)];
+                            for goes in goes {
+                                c.place(A, data.clone());
+                                assert_eq!(c.dropped(), 0);
+                                c.data(A);
+                                goes(&mut c);
+                                assert_eq!(c.dropped(), 1, "changed with /data");
+                            }
+                            // One that stood, broken, and another set there and broken.
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            c.destroy(A);
+                            c.place(A, data.clone());
+                            c.destroy(A);
+                            assert_eq!(c.dropped(), 2, "two in turn");
                         }
                         if set == 1 {
                             // Another put over it in the tick it was set: the game tells no change.

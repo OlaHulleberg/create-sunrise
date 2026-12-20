@@ -422,6 +422,10 @@ impl Subsystem for Controller {
                         !crate::glue::empties(Block::LecternController, old, new, flags),
                     )
                 });
+            if gone.is_some() {
+                // `/data` on one that stood: it goes with that one.
+                crate::glue::entity_data::emptied(dim, pos, Block::LecternController);
+            }
             CHANGES.with_borrow_mut(|c| c.push((dim, pos, is, old, gone)));
             BUSY.set(true);
         }
