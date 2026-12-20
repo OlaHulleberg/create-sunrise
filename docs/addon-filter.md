@@ -119,6 +119,6 @@ you, so potion fluids are told apart by their contents and bottle.
 ## Limits compared with Create
 
 This slice evaluates filters; it is read-only. It does not expose editing or building filter
-stacks, opening or saving `FilterMenu`/`AttributeFilterMenu`, the attribute list, or the settings
-widgets addons reuse (`ScrollValueBehaviour`, `ValueBoxTransform`). Fluid matching is only promised
+stacks, opening or saving `FilterMenu`/`AttributeFilterMenu`, or the attribute list.
+Scroll-value value boxes for addon blocks are in [Addon settings](addon-settings.md). Fluid matching is only promised
 for the cases under [Fluids](#fluids); filter tags written by Create on Java aren't read.

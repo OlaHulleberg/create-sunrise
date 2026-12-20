@@ -105,6 +105,8 @@ fn has_other_role(block: &str, kind: &BlockEntityTypeKey) -> bool {
         || super::points::has_type(kind)
         || super::bogeys::is_registered_id(block)
         || super::bogeys::has_type(kind)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
+        || crate::glue::interaction::addon_settings::has_type(kind)
 }
 
 /// `create::api::trains::track::register_material`.

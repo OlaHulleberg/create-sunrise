@@ -220,6 +220,7 @@ fn register(
         || crate::glue::contraptions::poles::is_registered(block)
         || crate::glue::trains::bogeys::is_registered_id(block)
         || crate::glue::trains::track_materials::is_registered_id(block)
+        || crate::glue::interaction::addon_settings::is_registered_id(block)
     {
         return Err(RegisterProcessingError::ConflictingRole {
             block: block.to_owned(),

@@ -18,6 +18,7 @@ pub mod kinetics;
 pub mod links;
 pub mod processing;
 pub mod schematics;
+pub mod settings;
 pub mod spouting;
 pub mod trains;
 pub mod wrench;

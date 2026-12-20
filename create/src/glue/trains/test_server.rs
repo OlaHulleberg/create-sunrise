@@ -2666,6 +2666,14 @@ impl BlockEntitiesBackendMut for TestServer {
         Ok(false)
     }
 
+    fn block_entity_sync(
+        &mut self,
+        entity: BlockEntityRef,
+    ) -> Result<(), crate::platform::LevelWriteError> {
+        self.data_sent.push(entity.fields().position);
+        Ok(())
+    }
+
     fn block_entity_set_changed(
         &mut self,
         _: BlockEntityRef,
@@ -3670,6 +3678,10 @@ impl PlayerModesBackend for TestServer {
 
     fn player_is_creative(&self, player: PlayerRef) -> Option<bool> {
         PlayerModesBackend::player_is_creative(&self.fake, player)
+    }
+
+    fn player_game_mode(&self, player: PlayerRef) -> Option<crate::platform::GameMode> {
+        PlayerModesBackend::player_game_mode(&self.fake, player)
     }
 
     fn player_may_build(&self, player: PlayerRef) -> Option<bool> {

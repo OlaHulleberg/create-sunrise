@@ -78,7 +78,11 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
         super::super::redstone::client_block_of(host, p)
             .is_some_and(|b| !super::values::option_icons(b).is_empty())
     };
-    let Some(pos) = target.filter(|p| shown_block(host, *p).is_some() || icons(*p)) else {
+    let Some(pos) = target.filter(|p| {
+        shown_block(host, *p).is_some()
+            || icons(*p)
+            || super::addon_settings::is_client_value_block(host, *p)
+    }) else {
         return;
     };
     let due = match ASKED.get() {
@@ -230,37 +234,69 @@ pub(super) fn chassis_ranges(
     };
     for (pos, range) in crate::glue::contraptions::chassis::boxes(host, at) {
         let slot = create_engine::board::centred_slot(side);
-        let Some(frame) = super::hud::BoxFrame::of(host, pos, side, slot) else {
+        let Some(frame) = super::hud::BoxFrame::of(host, pos, side, slot, 0.5) else {
             continue;
         };
-        let text = styled(range.to_string());
-        let width = event.draw.text_width(&text);
-        let origin = frame.world([0.0; 3]);
-        let layout = number_layout(width);
-        // The frame's axes under `-getFontScale` (1/64) and the number's own scale and place.
-        let font = |p: [f32; 3]| {
-            let local = [0, 1, 2].map(|i| {
-                let scale = if i == 2 { 1.0 } else { 3.0 };
-                -f64::from(p[i] * layout.scale + layout.at[i]) * scale / 64.0
-            });
-            frame.world(local)
-        };
-        let zero = font([0.0; 3]);
-        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|a| {
-            let p = font(a);
-            [0, 1, 2].map(|i| (p[i] - zero[i]) as f32)
-        });
-        let pose = std::array::from_fn(|i| {
-            let (row, column) = (i / 4, i % 4);
-            match axes.get(column) {
-                Some(a) => a[row],
-                None => (zero[row] - origin[row]) as f32,
-            }
-        });
-        let options = crate::platform::WorldTextOptions::default()
-            .with_color(0xFFED_EDED)
-            .with_outline(0xFF33_3333)
-            .with_glowing();
-        let _ = event.draw.text(origin, pose, &text, options);
+        world_number(event, &frame, &styled(range.to_string()));
     }
+}
+
+/// Draws a number on a value box's frame as world text (`TextValueBox.renderContents` in
+/// `ScrollValueRenderer`): `drawInBatch8xOutline` in 0xEDEDED ringed with 0x333333, full bright.
+fn world_number(
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+    frame: &super::hud::BoxFrame,
+    text: &Text,
+) {
+    let width = event.draw.text_width(text);
+    let origin = frame.world([0.0; 3]);
+    let layout = number_layout(width);
+    // The frame's axes under `-getFontScale` (1/64) and the number's own scale and place.
+    let font = |p: [f32; 3]| {
+        let local = [0, 1, 2].map(|i| {
+            let scale = if i == 2 { 1.0 } else { 3.0 };
+            -f64::from(p[i] * layout.scale + layout.at[i]) * scale / 64.0
+        });
+        frame.world(local)
+    };
+    let zero = font([0.0; 3]);
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|a| {
+        let p = font(a);
+        [0, 1, 2].map(|i| (p[i] - zero[i]) as f32)
+    });
+    let pose = std::array::from_fn(|i| {
+        let (row, column) = (i / 4, i % 4);
+        match axes.get(column) {
+            Some(a) => a[row],
+            None => (zero[row] - origin[row]) as f32,
+        }
+    });
+    let options = crate::platform::WorldTextOptions::default()
+        .with_color(0xFFED_EDED)
+        .with_outline(0xFF33_3333)
+        .with_glowing();
+    let _ = event.draw.text(origin, pose, text, options);
+}
+
+/// Draws the value text of the addon block looked at, on its active value box on the face looked
+/// at (`ScrollValueRenderer` with `ValueBox.TextValueBox`).
+pub(super) fn addon_values(
+    host: &dyn ClientHost,
+    event: &mut crate::platform::SubmitCustomGeometryEvent<'_>,
+) {
+    let Some((pos, side)) = looked(host) else {
+        return;
+    };
+    let wrench = crate::glue::interaction::wrench_in_hand(host);
+    let Some(box_) = super::addon_settings::client_box_on_side(host, pos, side, wrench) else {
+        return;
+    };
+    let Some(value) = super::board::seen(pos) else {
+        return;
+    };
+    let text = box_.entry.spec.format_value(box_.entry.spec.clamp(value));
+    let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {
+        return;
+    };
+    world_number(event, &frame, &styled(text));
 }

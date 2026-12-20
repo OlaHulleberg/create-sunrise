@@ -24,6 +24,7 @@
 use super::block_at;
 use crate::glue::contraptions::chassis;
 use crate::glue::display::clipboard;
+use crate::glue::interaction::addon_settings;
 use crate::glue::interaction::values;
 use crate::glue::items::{self, filters};
 use crate::glue::names::Named as _;
@@ -466,6 +467,12 @@ pub(super) fn write(
     side: Dir,
 ) -> Option<Compound> {
     let Some((block, info)) = block_at(lv, pos) else {
+        if lv
+            .block_state(pos)
+            .is_some_and(|s| addon_settings::is_registered_state(&*lv.host, s))
+        {
+            return addon_settings::clipboard_write(lv, pos);
+        }
         if super::addon_links::has_slots_at(lv.dim, pos) {
             let mut tag = Compound::new();
             write_frequencies(lv, pos, &mut tag);
@@ -536,6 +543,12 @@ pub(super) fn read(
     tag: &Compound,
 ) -> bool {
     let Some((block, info)) = block_at(lv, pos) else {
+        if lv
+            .block_state(pos)
+            .is_some_and(|s| addon_settings::is_registered_state(&*lv.host, s))
+        {
+            return addon_settings::clipboard_read(lv, player, pos, tag);
+        }
         return super::addon_links::has_slots_at(lv.dim, pos) && read_frequencies(lv, pos, tag);
     };
     let dim = lv.dim;
@@ -702,7 +715,8 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         };
         let ours = super::client_block_of(&*h, click.pos)
             .is_some_and(|b| cloneable(b) || b == Block::Clipboard)
-            || super::addon_links::is_client_frequency_block(&*h, click.pos);
+            || super::addon_links::is_client_frequency_block(&*h, click.pos)
+            || addon_settings::is_client_value_block(&*h, click.pos);
         if ours {
             *event.cancellation_result = InteractionResult::Success;
             return Flow::Cancel;
@@ -720,6 +734,17 @@ pub(super) fn right_click_block(mut host: HostSide, event: &mut RightClickBlockE
         return Flow::Continue;
     };
     let Some((block, _)) = block_at(&lv, click.pos) else {
+        if addon_settings::is_server_value_block(&*lv.host, lv.level, click.pos) {
+            let side = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
+            if let Some(tag) = write(&mut lv, player, click.pos, side) {
+                let stack = clipboard::with_copied_values(&*lv.host, stack, tag);
+                if items::set_held(&mut *lv.host, player, click.hand, Some(stack)) {
+                    tell(&mut lv, player, click.pos, false);
+                }
+            }
+            *event.cancellation_result = InteractionResult::Success;
+            return Flow::Cancel;
+        }
         if super::addon_links::has_slots_at(lv.dim, click.pos) {
             let side = Dir::from_offset(click.hit.face).unwrap_or(Dir::Up);
             if let Some(tag) = write(&mut lv, player, click.pos, side) {
@@ -780,7 +805,9 @@ pub(super) fn interaction_key(
     };
     let pos = [pos.x, pos.y, pos.z];
     let block = super::client_block_of(&*host, pos);
-    let is_addon = block.is_none() && super::addon_links::is_client_frequency_block(&*host, pos);
+    let is_addon = block.is_none()
+        && (super::addon_links::is_client_frequency_block(&*host, pos)
+            || addon_settings::is_client_value_block(&*host, pos));
     let placed = block == Some(Block::Clipboard);
     let can_paste = block.is_some_and(cloneable) || is_addon;
     if !placed && !(can_paste && clipboard::copied_values(&stack).is_some()) {
@@ -861,7 +888,10 @@ pub(crate) fn paste(
     }
     let takes = match block {
         Some(b) => cloneable(b),
-        None => super::addon_links::has_slots_at(lv.dim, pos),
+        None => {
+            addon_settings::is_server_value_block(&*lv.host, lv.level, pos)
+                || super::addon_links::has_slots_at(lv.dim, pos)
+        }
     };
     let Some(tag) = clipboard::copied_values(stack).filter(|_| takes) else {
         return false;
@@ -904,8 +934,9 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
     let pos = [pos.x, pos.y, pos.z];
     let block =
         super::client_block_of(host, pos).filter(|b| cloneable(*b) || *b == Block::Clipboard);
+    let is_setting = block.is_none() && addon_settings::is_client_value_block(host, pos);
     let is_addon = block.is_none() && super::addon_links::is_client_frequency_block(host, pos);
-    if block.is_none() && !is_addon {
+    if block.is_none() && !is_addon && !is_setting {
         return None;
     }
     let line = |key: &str, mapping: Option<&str>| {
@@ -932,9 +963,14 @@ pub(crate) fn hover_tip(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String>)
         line("create.clipboard.to_copy", Some("key.use")),
     ];
     let can_paste = clipboard::copied_values(&stack).is_some_and(|t| {
-        block
-            .map(|b| pastes(b, &t))
-            .unwrap_or_else(|| has_frequencies(&t))
+        if let Some(b) = block {
+            pastes(b, &t)
+        } else if is_setting {
+            host.level(host.dimension())
+                .is_some_and(|l| addon_settings::clipboard_pastes_at(host, l, pos, &t))
+        } else {
+            has_frequencies(&t)
+        }
     });
     if can_paste {
         tip.push(line("create.clipboard.to_paste", Some("key.attack")));
@@ -1034,6 +1070,104 @@ mod pipe_tests {
                         let now = filter_now(lv, to, Slot::Pipe, Dir::Up);
                         assert_eq!(now.map(|i| i.is_stackable_with(&book)), has.map(|_| true));
                     }
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod addon_settings_tests {
+    use super::*;
+    use crate::glue::interaction::addon_settings::{self, ScrollValueSpec};
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::{BlockEntityTypeKey, Compound, Tag};
+    use std::sync::OnceLock;
+
+    #[test]
+    fn addon_settings_copy_and_paste() {
+        isolated_assembly(
+            "glue::redstone::clipboard_values::addon_settings_tests::addon_settings_copy_and_paste",
+            || {
+                const STATE: &str = "setprobe:clip";
+                const OTHER: &str = "setprobe:clip_other";
+                static KINDS: OnceLock<(BlockEntityTypeKey, BlockEntityTypeKey)> = OnceLock::new();
+                fn setup(r: &mut dyn crate::platform::Registrar) {
+                    r.block_key(STATE);
+                    r.block_key(OTHER);
+                    let kind = r.block_entity_type(STATE).blocks(&[STATE]).build();
+                    let other = r.block_entity_type(OTHER).blocks(&[OTHER]).build();
+                    let _ = KINDS.set((kind, other));
+                    addon_settings::register_scroll_value(
+                        r,
+                        STATE,
+                        &kind,
+                        ScrollValueSpec::new("Clip", 0, 100, 10, 5).with_clipboard_key("Price"),
+                    )
+                    .unwrap();
+                    // Another range and step under the same key: a pasted value is clamped and
+                    // snapped to it.
+                    addon_settings::register_scroll_value(
+                        r,
+                        OTHER,
+                        &other,
+                        ScrollValueSpec::new("Other", -10, 30, -2, 4).with_clipboard_key("Price"),
+                    )
+                    .unwrap();
+                }
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(STATE, 0), (OTHER, 0)], setup);
+                let (from, to, other) = ([1, 64, 1], [2, 64, 1], [3, 64, 1]);
+                let (kind, other_kind) = *KINDS.get().unwrap();
+                with_test_world(world, || {
+                    let value = |v: i32| Compound::from([("ScrollValue".into(), Tag::Int(v))]);
+                    s.with_entity(from, STATE, kind, value(20));
+                    s.with_entity(to, STATE, kind, value(5));
+                    s.with_entity(other, OTHER, other_kind, value(0));
+                    s.join(7);
+                    let clipboard_stack = s.stack("create:clipboard", 1);
+                    let mut lv = TestServer::level(&mut s);
+                    let player = lv.host.player(7).unwrap();
+                    // The value itself is copied (20), not its board column (4).
+                    let tag = write(&mut lv, player, from, Dir::South).expect("copied");
+                    let Some(Tag::Compound(saved)) = tag.get(&"Price".into()) else {
+                        panic!("no Price entry: {tag:?}");
+                    };
+                    assert_eq!(saved.get(&"Value".into()), Some(&Tag::Int(20)));
+                    assert_eq!(saved.get(&"Row".into()), Some(&Tag::Int(0)));
+                    assert!(addon_settings::clipboard_pastes_at(
+                        &*lv.host, lv.level, to, &tag
+                    ));
+                    let other_tag = Compound::from([("Other".into(), Tag::Int(1))]);
+                    assert!(!addon_settings::clipboard_pastes_at(
+                        &*lv.host, lv.level, to, &other_tag
+                    ));
+                    let held = clipboard::with_copied_values(&*lv.host, &clipboard_stack, tag);
+                    assert!(paste(&mut lv, player, to, Dir::South, &held));
+                    assert_eq!(addon_settings::get_value(&*lv.host, lv.level, to), Some(20));
+                    // On -10..=30 by 4, 20 snaps down to 18.
+                    assert!(paste(&mut lv, player, other, Dir::South, &held));
+                    assert_eq!(
+                        addon_settings::get_value(&*lv.host, lv.level, other),
+                        Some(18)
+                    );
+                    // A value above the range is clamped to its top.
+                    let high = Compound::from([(
+                        "Price".into(),
+                        Tag::Compound(Compound::from([
+                            ("Value".into(), Tag::Int(99)),
+                            ("Row".into(), Tag::Int(0)),
+                        ])),
+                    )]);
+                    let held = clipboard::with_copied_values(&*lv.host, &clipboard_stack, high);
+                    assert!(paste(&mut lv, player, other, Dir::South, &held));
+                    assert_eq!(
+                        addon_settings::get_value(&*lv.host, lv.level, other),
+                        Some(30)
+                    );
+                    assert!(paste(&mut lv, player, to, Dir::South, &held));
+                    assert_eq!(addon_settings::get_value(&*lv.host, lv.level, to), Some(95));
                 });
             },
         );

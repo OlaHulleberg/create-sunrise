@@ -7,6 +7,7 @@ use super::super::kept::Kept;
 use super::super::kinetics;
 use super::super::net;
 use super::super::states;
+use super::addon_settings;
 use super::values::{self, VALUE_SETTINGS, may_use_value_box, value_box_hit};
 use crate::glue::names::Named as _;
 use crate::glue::stock::gauge_client as gauge;
@@ -18,6 +19,7 @@ use create_engine::Block as B;
 use create_engine::board::{self, Board, Hold, Layout, Settings, Step};
 use create_engine::kinetics::Dir;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// A value board open on this client (`ValueSettingsScreen`).
 struct OpenBoard {
@@ -26,6 +28,8 @@ struct OpenBoard {
     /// An icons board's option names, and their icons' cells in `create:gui/icons`.
     names: &'static [&'static str],
     icons: &'static [[f32; 2]],
+    /// An addon block's scroll value setting, whose board title and formatting are dynamic.
+    addon: Option<Arc<addon_settings::Registered>>,
     /// The pick under the cursor: the wheel moves it, as there is no free cursor while playing.
     pick: Settings,
     ticks: u32,
@@ -111,7 +115,10 @@ pub(super) fn values_from_server(data: &[u8]) {
     BOARD.with_borrow_mut(|b| {
         if let Some(open) = b.as_mut().filter(|o| o.pos == pos) {
             if !open.moved {
-                open.pick = board_pick(open.board, v);
+                open.pick = match &open.addon {
+                    Some(entry) => entry.pick(v),
+                    None => board_pick(open.board, v),
+                };
             }
             open.known = true;
         }
@@ -129,6 +136,15 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
     if !may_use_value_box(host, player) {
         return None;
     }
+    let hint = || {
+        host.translate("create.gui.value_settings.hold_to_edit")
+            .unwrap_or_else(|| board::HOLD_TO_EDIT.into())
+    };
+    if let Some(box_) =
+        addon_settings::client_box_under(host, pos, hit.face, hit.point, holds_wrench(host, player))
+    {
+        return Some((pos, vec![box_.entry.spec.label.clone(), hint()]));
+    }
     // `FilteringRenderer.tick`'s tip, with or without its amount board.
     use crate::glue::logistics::amount;
     if amount::client_filter_slot_hit(host, pos, hit.face, hit.point) {
@@ -139,20 +155,14 @@ pub(super) fn hovered_box(host: &dyn ClientHost) -> Option<([i32; 3], Vec<String
         let title = host
             .translate("create.table_cloth.price_per_order")
             .unwrap_or_else(|| board::TABLE_CLOTH.title.into());
-        let hint = host
-            .translate("create.gui.value_settings.hold_to_edit")
-            .unwrap_or_else(|| board::HOLD_TO_EDIT.into());
-        return Some((pos, vec![title, hint]));
+        return Some((pos, vec![title, hint()]));
     }
     if !hits_value_box(host, pos, hit.face, hit.point) {
         return None;
     }
-    let hint = host
-        .translate("create.gui.value_settings.hold_to_edit")
-        .unwrap_or_else(|| board::HOLD_TO_EDIT.into());
     Some((
         pos,
-        vec![board_of(host, pos, false)?.board.title.to_owned(), hint],
+        vec![board_of(host, pos, false)?.board.title.to_owned(), hint()],
     ))
 }
 
@@ -187,7 +197,7 @@ fn filter_board_hit(
 
 /// The value box under the crosshair, for its outline: the block, the side it is on and its
 /// centre in the block (`ScrollValueRenderer.tick`'s highlighted box).
-pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64; 3])> {
+pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64; 3], f32)> {
     let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
         return None;
     };
@@ -196,6 +206,10 @@ pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64
     let player = host.local_player()?;
     if !may_use_value_box(host, player) {
         return None;
+    }
+    let wrench = holds_wrench(host, player);
+    if let Some(box_) = addon_settings::client_box_under(host, pos, hit.face, hit.point, wrench) {
+        return Some((pos, box_.side, box_.slot, box_.scale));
     }
     if !hits_value_box(host, pos, hit.face, hit.point) {
         return None;
@@ -213,7 +227,7 @@ pub(super) fn hovered_slot(host: &dyn ClientHost) -> Option<([i32; 3], Dir, [f64
         )
     })
     .flatten()?;
-    Some((pos, side, slot))
+    Some((pos, side, slot, 0.5))
 }
 
 /// Whether the hit `hit` on the block at `pos` lands on its active value box.
@@ -243,10 +257,35 @@ fn hits_value_box(host: &dyn ClientHost, pos: [i32; 3], face: [i32; 3], point: [
 /// (`startInteractionWith`, and the server asked for the setting the board starts on).
 pub(super) fn right_click(host: &mut dyn ClientHost, event: &mut RightClickBlockEvent<'_>) -> Flow {
     let click = event.click;
-    let Some(block) = crate::glue::redstone::client_block_of(&*host, click.pos) else {
+    let Some(player) = host.player(click.player) else {
         return Flow::Continue;
     };
-    let Some(player) = host.player(click.player) else {
+    if may_use_value_box(&*host, player)
+        && addon_settings::client_box_under(
+            &*host,
+            click.pos,
+            click.hit.face,
+            click.hit.point,
+            holds_wrench(&*host, player),
+        )
+        .is_some()
+    {
+        let idle = HOLD.with_borrow(Option::is_none) && BOARD.with_borrow(Option::is_none);
+        if idle {
+            HOLD.with_borrow_mut(|h| {
+                *h = Some(Held {
+                    pos: click.pos,
+                    hold: Hold::default(),
+                    known: false,
+                    slot: None,
+                })
+            });
+            net::send_to_server(host, VALUE_SETTINGS, &values::encode(&click.pos));
+        }
+        *event.cancellation_result = InteractionResult::Success;
+        return Flow::Cancel;
+    }
+    let Some(block) = crate::glue::redstone::client_block_of(&*host, click.pos) else {
         return Flow::Continue;
     };
     // A factory gauge's panel: one with an item holds for its board (the server takes the
@@ -330,6 +369,27 @@ fn board_pick(b: Board, v: i32) -> Settings {
 /// server told it (`known`), else on what this client sees: the creative motor's speed and a
 /// brass tunnel's mode (a chassis' range board opens with the wrench only).
 fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoard> {
+    if let Some(entry) = addon_settings::board_entry(host, pos) {
+        let b = entry.board();
+        // What the server last sent, ahead of the client's copy of the block entity's data.
+        let pick = entry.pick(addon_settings::client_value(host, pos, &entry));
+        return Some(OpenBoard {
+            pos,
+            board: b,
+            names: &[],
+            icons: &[],
+            addon: Some(entry),
+            pick,
+            ticks: 0,
+            known,
+            moved: false,
+            slot: None,
+            frozen: None,
+            cursor: None,
+            cursor_moved: false,
+            hovered: None,
+        });
+    }
     let state = block_at(host, pos);
     let (block, facing) =
         super::super::client_table(host, |t| t.get(state).map(|(b, i)| (b, i.facing))).flatten()?;
@@ -398,6 +458,7 @@ fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoa
         board: b,
         names,
         icons: values::option_icons(block),
+        addon: None,
         pick: board_pick(b, setting),
         ticks: 0,
         known,
@@ -453,7 +514,9 @@ fn aimed_value_box(host: &dyn ClientHost) -> Option<[i32; 3]> {
         return None;
     };
     let pos = [pos.x, pos.y, pos.z];
-    let hit = hits_value_box(host, pos, hit.face, hit.point)
+    let wrench = host.local_player().is_some_and(|p| holds_wrench(host, p));
+    let hit = addon_settings::client_box_under(host, pos, hit.face, hit.point, wrench).is_some()
+        || hits_value_box(host, pos, hit.face, hit.point)
         || filter_board_hit(host, pos, hit.face, hit.point).is_some();
     hit.then_some(pos)
 }
@@ -537,6 +600,7 @@ pub(super) fn tick(host: &mut dyn ClientHost) {
                     board: board::FACTORY,
                     names: &[],
                     icons: &[],
+                    addon: None,
                     pick: Settings { row, value },
                     ticks: 0,
                     known: true,
@@ -654,9 +718,10 @@ fn brass_frame(draw: &mut dyn DrawContext, x: f32, y: f32, w: f32, h: f32) {
 
 /// `ValueSettingsScreen.renderWindow`. Whether a board is open.
 pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
-    let Some((b, names, icons, ticks)) =
-        BOARD.with_borrow(|b| b.as_ref().map(|o| (o.board, o.names, o.icons, o.ticks)))
-    else {
+    let Some((b, names, icons, ticks, addon)) = BOARD.with_borrow(|b| {
+        b.as_ref()
+            .map(|o| (o.board, o.names, o.icons, o.ticks, o.addon.clone()))
+    }) else {
         return false;
     };
     let [width, height] = draw.size();
@@ -699,7 +764,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         .unwrap_or_else(|| "Use".to_owned());
     let tip = board::release_to_confirm(&key);
     let text = |s: Settings| {
-        if b.icons {
+        if let Some(entry) = &addon {
+            entry.text(s)
+        } else if b.icons {
             names
                 .get(s.value.clamp(0, names.len() as i32 - 1) as usize)
                 .copied()
@@ -721,7 +788,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
             board::kinetic_text(s)
         }
     };
-    let mut fattest = tw(draw, &tip).max(tw(draw, b.title));
+    // An addon board's title is its setting's label (`Registered::title`).
+    let title = addon.as_ref().map_or(b.title, |entry| entry.title());
+    let mut fattest = tw(draw, &tip).max(tw(draw, title));
     if b.icons {
         for value in 0..=b.max {
             fattest = fattest.max(tw(draw, &text(Settings { row: 0, value })));
@@ -746,8 +815,8 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         [f(fr.x + 1), f(fr.y - 1), f(fr.width - 2), 1.0],
     );
     if fr.text {
-        let at = [centred(draw, b.title, fr.text_x), f(fr.title_y)];
-        draw.text(b.title, at, opaque(0xDD_DDDD), false);
+        let at = [centred(draw, title, fr.text_x), f(fr.title_y)];
+        draw.text(title, at, opaque(0xDD_DDDD), false);
         let at = [centred(draw, &tip, fr.text_x), f(fr.tip_y)];
         draw.text(&tip, at, opaque(0xDD_DDDD), false);
     }
@@ -834,4 +903,143 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
     cropped(draw, [61.0, 9.0], [f(x + w), f(y)], 3.0, 14.0);
     draw.text(&label, [f(x + 2), f(y + 3)], opaque(0x44_2000), false);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glue::interaction::addon_settings::{self, ScrollValueSpec};
+    use crate::glue::interaction::hud::tests::TestClient;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+    use crate::platform::BlockHit;
+    use crate::platform::{BlockEntityTypeKey, BlockPos, BlockState, Compound, Tag};
+    use std::sync::OnceLock;
+
+    fn hash(v: i32) -> String {
+        format!("#{v}")
+    }
+
+    #[test]
+    fn addon_board_hover_tip_outline_and_value_sync() {
+        isolated_assembly(
+            "glue::interaction::board::tests::addon_board_hover_tip_outline_and_value_sync",
+            || {
+                const STATE: &str = "setprobe:client";
+                static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+                fn setup(r: &mut dyn crate::platform::Registrar) {
+                    r.block_key(STATE);
+                    let kind = r
+                        .block_entity_type("setprobe:client")
+                        .blocks(&["setprobe:client"])
+                        .build();
+                    let _ = KIND.set(kind);
+                    let placement = addon_settings::ValueBoxPlacement::centred()
+                        .with_south_offset([0.5, 0.5, 15.5 / 16.0])
+                        .with_scale(0.4);
+                    addon_settings::register_scroll_value(
+                        r,
+                        STATE,
+                        &kind,
+                        ScrollValueSpec::new("Gauge", 0, 20, 4, 2)
+                            .with_placement(placement)
+                            .with_formatter(hash),
+                    )
+                    .unwrap();
+                }
+                let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], setup);
+                let pos = [3, 64, 3];
+                let kind = *KIND.get().unwrap();
+                with_test_world(world, || {
+                    s.with_entity(
+                        pos,
+                        STATE,
+                        kind,
+                        Compound::from([("ScrollValue".into(), Tag::Int(12))]),
+                    );
+                    s.fake.join(7, 7);
+                    let player = {
+                        let lv = TestServer::level(&mut s);
+                        lv.host.player(7).unwrap()
+                    };
+                    let state: BlockState = s.state(STATE);
+                    let south = addon_settings::ValueBoxPlacement::centred()
+                        .with_south_offset([0.5, 0.5, 15.5 / 16.0])
+                        .with_scale(0.4);
+                    let slot =
+                        create_engine::board::sided_offset([0.5, 0.5, 15.5 / 16.0], Dir::South);
+                    assert_eq!(slot, south.south_offset);
+                    let point = [
+                        f64::from(pos[0]) + slot[0],
+                        f64::from(pos[1]) + slot[1],
+                        f64::from(pos[2]) + 1.0,
+                    ];
+                    let target = CrosshairTarget::Block {
+                        pos: BlockPos {
+                            x: pos[0],
+                            y: pos[1],
+                            z: pos[2],
+                        },
+                        state,
+                        hit: BlockHit::new(point, Dir::South.offset(), false),
+                    };
+                    let mut client = TestClient {
+                        server: s,
+                        player,
+                        head: None,
+                        main_hand: None,
+                        target: Some(target),
+                    };
+                    // Hover tip shows the label and hold-to-edit hint.
+                    let (at, tip) = hovered_box(&client).unwrap();
+                    assert_eq!(at, pos);
+                    assert_eq!(tip[0], "Gauge");
+                    assert_eq!(tip[1], board::HOLD_TO_EDIT);
+                    // Outline slot and the addon scale.
+                    let (at, side, hit_slot, scale) = hovered_slot(&client).unwrap();
+                    assert_eq!((at, side), (pos, Dir::South));
+                    assert!((0..3).all(|i| (hit_slot[i] - slot[i]).abs() < 1e-9));
+                    assert!((scale - 0.4).abs() < 1e-6);
+                    // The board opens on the current value's column and formats with the addon
+                    // formatter.
+                    let open = board_of(&client, pos, false).unwrap();
+                    assert_eq!(open.addon.as_ref().unwrap().title(), "Gauge");
+                    assert_eq!((open.board.max, open.board.milestone), (10, 10));
+                    assert_eq!(open.pick, Settings { row: 0, value: 6 });
+                    let addon = open.addon.as_ref().unwrap();
+                    assert_eq!(addon.text(Settings { row: 0, value: 3 }), "#6");
+                    // A setting from the server moves the pick and is remembered for the text.
+                    BOARD.with_borrow_mut(|b| *b = Some(open));
+                    let data = values::encode(&[pos[0], pos[1], pos[2], 16]);
+                    values_from_server(&data);
+                    BOARD.with_borrow(|b| {
+                        assert_eq!(b.as_ref().unwrap().pick, Settings { row: 0, value: 8 });
+                    });
+                    assert_eq!(seen(pos), Some(16));
+                    BOARD.with_borrow_mut(|b| *b = None);
+                    // Off the box: no hover, no slot, no tip.
+                    client.target = Some(CrosshairTarget::Block {
+                        pos: BlockPos {
+                            x: pos[0],
+                            y: pos[1],
+                            z: pos[2],
+                        },
+                        state,
+                        hit: BlockHit::new(
+                            [
+                                f64::from(pos[0]) + 0.5,
+                                f64::from(pos[1]) + 0.5,
+                                f64::from(pos[2]) + 0.3,
+                            ],
+                            Dir::South.offset(),
+                            false,
+                        ),
+                    });
+                    assert!(hovered_box(&client).is_none());
+                    assert!(hovered_slot(&client).is_none());
+                    assert!(board_of(&client, pos, false).is_some());
+                });
+            },
+        );
+    }
 }

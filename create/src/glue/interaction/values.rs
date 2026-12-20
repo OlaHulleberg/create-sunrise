@@ -322,10 +322,10 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         return Flow::Continue;
     };
     let dimension = click.dimension.key().id();
-    let Some(lv) = ServerLevel::new(host, dimension) else {
+    let Some(mut lv) = ServerLevel::new(host, dimension) else {
         return Flow::Continue;
     };
-    if lv.block(click.pos) == 0 || !may_use_value_box(&*lv.host, player) {
+    if !may_use_value_box(&*lv.host, player) {
         return Flow::Continue;
     }
     let Some(side) = Dir::from_offset(click.hit.face) else {
@@ -347,32 +347,44 @@ pub(super) fn right_click(host: &mut dyn ServerHost, event: &mut RightClickBlock
         items::held(&*lv.host, player, Hand::Main).as_ref(),
     );
     let state = lv.block(pos);
-    let hit = with_world(|w| {
-        let active = w.value_box_active(dim, pos);
-        let hit = wrench_fits(&w.table, state, wrench)
-            && match aim {
-                Some(local) => {
-                    value_box_hit(&w.table, |p| lv.block(p), charged, pos, side, active, local)
-                }
-                None => {
-                    value_box_slot(&w.table, |p| lv.block(p), charged, pos, side, active).is_some()
-                }
-            };
-        hit.then(|| w.table.get(state).map(|(b, _)| b)).flatten()
-    })
-    .flatten();
-    let Some(block) = hit else {
-        return Flow::Continue;
+    let hit = if state == 0 {
+        None
+    } else {
+        with_world(|w| {
+            let active = w.value_box_active(dim, pos);
+            let hit = wrench_fits(&w.table, state, wrench)
+                && match aim {
+                    Some(local) => {
+                        value_box_hit(&w.table, |p| lv.block(p), charged, pos, side, active, local)
+                    }
+                    None => value_box_slot(&w.table, |p| lv.block(p), charged, pos, side, active)
+                        .is_some(),
+                };
+            hit.then(|| w.table.get(state).map(|(b, _)| b)).flatten()
+        })
+        .flatten()
     };
-    if aim.is_none() {
-        // The roller's filter comes before its mode (`actors::MountedPart`), and a valve
-        // handle's `onShortInteract` is its `clicked` (`item_use_overrides`).
-        if block == B::MechanicalRoller || create_engine::dye::is_valve_handle(block) {
-            return Flow::Continue;
+    let addon_hit = hit.is_none()
+        && super::addon_settings::server_box_hit(&*lv.host, lv.level, pos, side, wrench, aim);
+    if let Some(block) = hit {
+        if aim.is_none() {
+            // The roller's filter comes before its mode (`actors::MountedPart`), and a valve
+            // handle's `onShortInteract` is its `clicked` (`item_use_overrides`).
+            if block == B::MechanicalRoller || create_engine::dye::is_valve_handle(block) {
+                return Flow::Continue;
+            }
+            if let Some(state) = lv.block_state(pos) {
+                fake_interact(host, block, state, click);
+            }
         }
-        if let Some(state) = lv.block_state(pos) {
-            fake_interact(host, block, state, click);
+    } else if addon_hit {
+        if aim.is_none()
+            && let Some(state) = lv.block_state(pos)
+        {
+            super::addon_settings::fake_short_interact(&mut lv, player, pos, state, wrench, click);
         }
+    } else {
+        return Flow::Continue;
     }
     *event.cancellation_result = InteractionResult::Success;
     Flow::Cancel
@@ -433,7 +445,7 @@ pub(super) fn value_settings_from_client(
 ) {
     let w = words(data);
     // A short click's last word: whether the main hand holds a wrench (a guest's hand is the
-    // client's to see).
+    // client's to see; an addon's setting reads the hand here instead).
     // A pick's last word: whether Ctrl is held.
     let (pos, pick, short, ctrl) = match w[..] {
         [x, y, z] if data.len() == 12 => ([x, y, z], None, None, false),
@@ -457,6 +469,19 @@ pub(super) fn value_settings_from_client(
         return;
     };
     let Some(value) = settings_at(&mut lv, player, pos, pick, short, ctrl) else {
+        // An inactive addon box takes nothing, but a question still gets its value: a client
+        // knows only the value it is sent, and the box's `ActiveFn` there may turn on it.
+        if pick.is_none()
+            && short.is_none()
+            && let Some(value) = super::addon_settings::get_value(&*lv.host, lv.level, pos)
+        {
+            net::send_to_player(
+                lv.host,
+                player,
+                VALUE,
+                &encode(&[pos[0], pos[1], pos[2], value]),
+            );
+        }
         return;
     };
     if pick.is_some() {
@@ -526,6 +551,13 @@ pub(crate) fn settings_at(
 ) -> Option<i32> {
     let dim = lv.dim;
     let state = lv.block(pos);
+    if lv
+        .block_state(pos)
+        .is_some_and(|s| super::addon_settings::is_registered_state(&*lv.host, s))
+    {
+        // An addon's short click takes the wrench from the player's hand here, not `short`'s.
+        return super::addon_settings::settings_at(lv, player, pos, pick, short.is_some());
+    }
     let (block, inverted, facing) =
         with_world(|w| w.table.get(state).map(|(b, i)| (b, i.inverted, i.facing))).flatten()?;
     let lv = &mut *lv;
