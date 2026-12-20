@@ -102,6 +102,12 @@ impl Subsystem for Trains {
         });
     }
 
+    /// Checks registered track materials now that the game's registries and block states are
+    /// known: which are active here, and which of their curve model blocks can be drawn.
+    fn world_opened(&self, host: &mut dyn ServerHost) {
+        let _ = super::track_materials::check(&*host);
+    }
+
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {
         super::structure_renderer::renderers(renderers);
     }
@@ -1442,8 +1448,9 @@ fn load_track(
     let mut curves: Vec<_> = saved::curves_of(listed)
         .into_iter()
         .filter_map(|c| {
+            let from = c.from;
             let here = c.read_at(pos);
-            (!placed && c.from == pos || track(here.to)).then_some(here)
+            (!placed && from == pos || track(here.to)).then_some(here)
         })
         .collect();
     // A curve printed from its other end: that track holds it once both are there.

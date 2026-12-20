@@ -369,7 +369,8 @@ pub type PartFn = fn(&PartQuery<'_>) -> Option<KineticPart>;
 #[non_exhaustive]
 pub enum RegisterPartError {
     /// A block already has another role: it is a passive forwarder, a rope or magnet of an
-    /// addon rope pulley family, a Redstone Link, a railway edge point or a bogey (or its block
+    /// addon rope pulley family, a Redstone Link, a railway edge point, a railway track material
+    /// or a bogey (or its block
     /// entity type is one's).
     ConflictingRole { block: String },
     /// The block id isn't a namespaced id of lowercase letters, digits and `_-.` (and `/` in
@@ -464,6 +465,8 @@ pub fn register_part(
         || crate::glue::trains::points::has_type(kind)
         || crate::glue::trains::bogeys::is_registered_id(block)
         || crate::glue::trains::bogeys::has_type(kind)
+        || crate::glue::trains::track_materials::is_registered_id(block)
+        || crate::glue::trains::track_materials::has_type(kind)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),
@@ -506,6 +509,7 @@ pub fn register_forwarder(
     if crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::trains::points::is_registered_id(block)
         || crate::glue::trains::bogeys::is_registered_id(block)
+        || crate::glue::trains::track_materials::is_registered_id(block)
     {
         return Err(RegisterPartError::ConflictingRole {
             block: block.to_owned(),

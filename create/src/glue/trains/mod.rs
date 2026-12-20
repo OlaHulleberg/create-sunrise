@@ -101,6 +101,7 @@ mod structure_renderer;
 pub(crate) use structure_renderer::for_each_cart;
 #[cfg(test)]
 pub(in crate::glue) mod test_server;
+pub(crate) mod track_materials;
 mod track_preview;
 mod tracking;
 pub(in crate::glue) mod tracks;

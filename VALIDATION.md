@@ -519,6 +519,114 @@ schedule and the requester; unit tests cover all four. Each part of the fixes wa
 **Going back to 0.2.4** with a world of this branch, as the review tried it: plain items on belts and potions with 3,000-letter names are all there. Two such boxes on a belt are gone, as
 they are from 0.2.4's own worlds. Fluids with names too long for a string are saved in a form 0.2.4 can't read; that is by reading only, not tried.
 
+## Addon API: railway track materials (branch `feat/api-track-materials`), in game on Dev `814d486`
+
+`create::api::trains::track::register_material(r, id, kind, Material)` registers an addon block as a standard-gauge
+track material acting as Create's `create:track`, with the item that places, pays, drops and refunds it
+(`Material::new(block, item)`) and optional blocks drawn for its curves' tie, left rail and right rail
+(`with_curve_models`); `material_at(host, level, pos)` returns the loaded block's material id (`create:andesite` for
+stock, the active addon id, or `None`). Refusals are `InvalidId` (curve model block ids included, and material ids
+over 1024 bytes), `ReservedNamespace`,
+`Duplicate`, and the world-open `UnknownBlock`, `UnknownItem` and `IncompatibleState`; an inactive material is logged
+once in Create's opt-in diagnostic log, its block is not track and its item lays nothing. A curve model block missing
+from the game, or air, draws Create's own piece, logged once; any other is drawn by its block model, which the mod API
+can't tell empty, so a barrier draws nothing. A curve takes the material of the stack that laid it at
+both ends, whichever end is picked up or wrenched, pays, drops and refunds that material's item and draws its curve
+model blocks in Create's curve draw loop; mixed-material joins keep each endpoint's block. A printed addon track keeps
+its curves (the addon block's data is kept as Create's track's); an addon block acting as one of Create's keeps keys
+of its own in a print only when tagged `create:safe_nbt`. Untyped legacy curves read as stock, as does a saved
+`Material` that is not a `namespace:path` id or is over 1024 bytes; a curve whose
+material is unknown or inactive keeps its id in saves and otherwise works as Create's own track (`TrackMaterial.deserialize`
+falls back to andesite): trains cross it, Create's pieces draw it, and it is charged, dropped and refunded in
+`create:track`. The track graph does not look at materials. Full semantics and limits are in
+`docs/addon-track-materials.md` and `docs/addon-api.md` §5.
+
+**Old worlds:** curves now save a `Material` at both ends, so the first open of a world saved before this branch writes
+each chunk holding curves once more, as the loaded curves differ from what is saved. Nothing in the curves changes:
+untyped curves read and save as `create:andesite`.
+
+Checks on this worktree off `ee9fedab` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy (`--all-targets --locked -- -D warnings`), `test --locked` (1452 + 4 doctests passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy
+(`--all-targets --locked -- -D warnings`) and tests (`--locked`, 2006 + 1 passed); fuzz and data are untouched and
+were not rerun. New tests cover material rules (legacy stock, well-formed unknown ids kept, malformed or overlong
+ids read as stock), curve material at both ends, removal from either end, wire and cost, curves of any material joining
+the graph as stock, registration refusals and
+role conflicts, missing curve model ids not requested at registration, curve model resolution and fallback (missing
+and air, each piece, all turns and mirrors), the diagnostic lines, `material_at` active/inactive, inactive placement
+and join refusal, held-material straight and curve placement, mixed endpoints, saved secondary material, preview and
+payment cost, refunds and drops from primary/reversed/unknown/inactive curves, interrupted curve placement with no
+stock fallback, printed aliased curves in every mirror and rotation with either end first (all-copper, mixed
+copper/stock, and unknown material, checking both the price and the stored curve), an untagged printed alias keeping
+only Create's keys and a `create:safe_nbt` one keeping its own, and `world_opened` and `client_level_load` checking
+materials and their curve models. Reverting the printed-alias flag to ignore `create:safe_nbt` fails
+`a_printed_alias_keeps_its_own_keys_only_when_tagged`, and removing `track_materials::check` from `client_level_load`
+fails `a_client_s_level_load_checks_the_materials_and_their_curve_models`; both were checked by mutation.
+
+In game on the final active build `native-814d486-25a4b30f8f70`, single-player world `TrackMaterialsReview2` (image
+built from this worktree with the temporary, uncommitted `trackprobe` mod: copper track with curve-model blocks
+`copper_tie`, `copper_rail_left` and `copper_rail_right` using white, red and blue carpet models; oak without models;
+birch naming three missing model blocks; plain and loose inactive). Registration logged copper, oak, birch, plain and
+loose as `Ok`, reserved `create:copper` as `ReservedNamespace`, a duplicate block as `Duplicate`, and a point role on a
+material block as `InvalidBlock`. A held copper stack joined copper endpoints at `[2,100,2]` and `[10,100,10]`: both
+blocks saved `Connections`/`Curves` with `Material:"trackprobe:copper"` and `turn=true`, and the curve drew the three
+model blocks (white tie, red left rail, blue right rail) along its length. A birch curve saved
+`Material:"trackprobe:birch"` and drew Create's own tie and rails; `CREATE_DEBUG_LOG` logged each of birch's three
+missing model blocks once and said Create's own piece is drawn. A copper curve printed from a saved schematic (through
+a schematic item's Print tool at anchor `[20,100,2]` in creative) placed both endpoints at `[22,100,4]` and
+`[30,100,12]` with `Material:"trackprobe:copper"` and drew the same colored curve. The first test build that requested
+an absent model block id failed startup (`mod trackprobe requested unknown block`); the registration test now guards
+that model block ids are not requested before world open.
+
+Unknown and inactive material fallback was played with two curves of material `trackprobe:copper` laid between stock
+endpoints (`[2,100,40]`–`[10,100,48]` and `[16,100,40]`–`[24,100,48]`) by holding copper track while joining stock
+blocks, so the curves saved the copper material over stock endpoints. Rebuilt with the saved material id registered as
+`trackprobe:copper_other` (making `trackprobe:copper` unknown), both curves still saved `Material:"trackprobe:copper"`
+after reopening and drew Create's own track pieces. In survival, sneak-wrenching the second curve at `[22.3,100.25,42.7]` removed its connections and refunded 12 `create:track`, no copper item; the first curve stayed. Rebuilt with
+`trackprobe:copper` registered against `trackprobe:loose_item` (a declared item placing another block, so the
+world-open check marked it inactive): `CREATE_DEBUG_LOG` recorded that track material `trackprobe:copper` is inactive; the first
+curve still saved its `Material:"trackprobe:copper"` id and drew Create's own tie and rails. Rebuilt back with
+the active probe: the same curve saved its id, drew the white/red/blue model blocks again, and sneak-wrenching it
+changed the copper inventory from 64 to 76 while `create:track` stayed at 12, with both endpoint blocks returning to
+`turn=false` and `Curves: []`. The inactive build's wrench refund was not played in game (unit-tested); a train
+crossing an unknown/inactive curve in game was not played either (engine test only).
+
+On the re-review build `native-814d486-2ddf2d0ebc3b`, single-player world `TrackMaterialsReview3`, the temporary
+probe mod was extended with `trackprobe:plain_deployer` and `trackprobe:safe_deployer`, both acting as
+`create:deployer` (`acts_as ... -> Ok(())` for each); world datapack `reviewtags` added `trackprobe:safe_deployer` to
+`create:safe_nbt`, as a mod cannot add to Create's tag. Schematic `aliasprint.nbt` with `Items` (64 diamond blocks),
+`MyModCharge:7` and `Filter:{count:1,id:"minecraft:diamond"}` on both blocks was uploaded and deployed at `[0,100,0]`;
+a schematicannon in creative printed both from one of each deployer item in its chest at `[0,100,0]` and
+`[2,100,0]`. `data get block 0 100 0` showed the untagged block's `Filter`/`FilterShown` and neither `Items` nor
+`MyModCharge`; `data get block 2 100 0` showed the tagged block's `Filter` and `MyModCharge:7`. A copy of
+`copperprint.nbt` with every saved `Material` changed to `"Not An Id!"` (`malformedprint.nbt`) was uploaded and
+deployed at `[0,100,20]`; the cannon printed both endpoints (`[2,100,22]`, `[10,100,30]`) and all ten fake-track
+blocks, and `data get block 2 100 22` showed `Material:"create:andesite"` in `Connections` and `Curves`. The
+diagnostic log wording was not replayed in game (unit-tested); the earlier curve, model and fallback runs above were on
+`native-814d486-25a4b30f8f70`.
+
+Earlier in game on the pre-review build `native-814d486-c8ed7bdfa3c2` in world `TrackMaterialsSP`, with the earlier
+probe mod: registration logged copper, oak, plain and loose as `Ok`, reserved `create:copper` as `ReservedNamespace`, a
+duplicate block as `Duplicate`, and a point role as `InvalidBlock`; `material_at` returned `create:andesite` for stock,
+`trackprobe:copper`/`trackprobe:oak` for active blocks and `None` for plain and loose, and the diagnostic log named each
+inactive material once. A held copper stack placed a copper straight, then selected a stock track at `[0,100,20]` and
+joined a copper block at `[8,100,28]`: both saved `Connections`/`Curves` with `Material:"trackprobe:copper"`. After
+reopening they still carried it; in survival sneak-wrenching removed both ends' data and refunded 12
+`trackprobe:copper_track`, with no stock item. A ramp preview in survival (stock at `[0,100,36]` to copper at
+`[0,102,48]`) showed "Can Connect" at 11 copper tracks; building paid 11, kept the stock endpoint, laid copper
+straights at `[0,100,37..39]`/`[0,102,46..48]`, and saved the climbing curve with
+`Material:"trackprobe:copper"`. On the flat `x=-20..32, y=100, z=72` line (stock west of `x=0`, copper from `x=0`,
+stations `Start` at `[16,100,73]` and `Crossed` at `[-12,100,73]`), a glued train assembled at `Start` and `go
+Crossed` crossed the boundary (`x=1.07` then `-4.87`) and stopped at `Crossed` (`[-10.52,100,72.5]`, `PostTransit`).
+A synthetic engine graph build of 2,000 curves/12,000 edges (temporary release bench, not committed, three runs of 50)
+had median 17.5–24.1 ms for stock and 16.1–24.6 ms for active addon-material curves, within host noise; in-game
+`bench` 4 s windows (software renderer) gave CPU averages 78.1/78.6 ms with stock preview, 79.2/73.6 ms with copper
+preview and 78.4/76.9 ms with no preview.
+
+Not tested in game: dedicated server; reverse-end curve removal by wrench from the secondary endpoint (the client
+receives only the primary drawing end for curve picking, while engine removal/drop from either end is unit-tested); a
+train crossing an unknown or inactive-material curve, inactive-material wrench refunds, and drops from an
+unknown/inactive curve (unit-tested); inactive-material item laying (unit-tested); and `./run.sh fuzz check` against a
+running server.
+
 ## Addon API: railway bogeys (branch `feat/api-bogeys`), in game on Dev `814d486`
 
 `create::api::trains::bogeys::register_bogey(r, block, kind, Geometry)` makes an addon block a bogey with its own

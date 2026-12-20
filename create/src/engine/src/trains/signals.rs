@@ -849,6 +849,7 @@ mod tests {
                 axes: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
                 normals: [[0.0, 1.0, 0.0]; 2],
                 girder: false,
+                material: crate::track::STOCK_MATERIAL.to_owned(),
             });
             for (p, s) in t {
                 r.set_track(at(p), s);

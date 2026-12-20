@@ -1281,8 +1281,37 @@ mod tests {
             axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
             normals: [UP, UP],
             girder: false,
+            material: crate::track::STOCK_MATERIAL.to_owned(),
         });
         (t, c)
+    }
+
+    /// A curve of any material is crossed as Create's own: an addon material's, and one whose
+    /// material is unknown or inactive here (`TrackMaterial.deserialize` falls back to andesite);
+    /// the id itself stays on the curve.
+    #[test]
+    fn curves_of_any_material_join_as_stock() {
+        let (t, stock) = l_shape();
+        let turns = |curves: &Curves| {
+            let n = Network::build_world(
+                &t,
+                [(0, curves)],
+                &HashMap::new(),
+                &[],
+                &[],
+                &HashMap::new(),
+            );
+            n.graph.edges.iter().filter(|e| e.turn.is_some()).count()
+        };
+        assert_eq!(turns(&stock), 2);
+        for material in ["mymod:oak", "mymod:removed"] {
+            let mut other = Curves::default();
+            let mut saved = stock.primaries()[0].clone();
+            saved.material = material.to_owned();
+            other.add(saved);
+            assert_eq!(turns(&other), 2, "{material}");
+            assert_eq!(other.primaries()[0].material, material);
+        }
     }
 
     #[test]
