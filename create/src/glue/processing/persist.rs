@@ -213,7 +213,7 @@ pub(super) fn slot_count(n: i32) -> u8 {
 fn fluid_tag(f: Option<(tank::Fluid, u32)>) -> Tag {
     let mut c = Compound::new();
     if let Some((fluid, n)) = f {
-        c.insert("FluidName".into(), names::saved(&fluid.key()));
+        c.insert("FluidName".into(), names::saved_fluid(&fluid.key()));
         c.insert("Amount".into(), Tag::Int(n as i32));
     }
     Tag::Compound(c)
@@ -221,7 +221,7 @@ fn fluid_tag(f: Option<(tank::Fluid, u32)>) -> Tag {
 
 fn fluid_of(t: &Tag) -> Option<(tank::Fluid, u32)> {
     let Tag::Compound(c) = t else { return None };
-    let fluid = tank::Fluid::of_key(&names::read(c.get(&"FluidName".into()))?)?;
+    let fluid = tank::Fluid::of_key(&names::read_fluid(c.get(&"FluidName".into()))?)?;
     Some((fluid, basin_amount(int(c, "Amount"))))
 }
 
@@ -949,6 +949,16 @@ mod tests {
         let held = Some((tank::Fluid::of_key(&potion()).unwrap(), 250));
         let saved = written(&Compound::from([("Fluid".into(), fluid_tag(held))]));
         assert_eq!(fluid_of(saved.get(&"Fluid".into()).unwrap()), held);
+    }
+
+    #[test]
+    fn another_mods_fluid_in_a_basin_is_saved_whole() {
+        use crate::glue::logistics::names::testing::{goos, written};
+        for key in goos() {
+            let held = Some((tank::Fluid::of_key(&key).unwrap(), 250));
+            let saved = written(&Compound::from([("Fluid".into(), fluid_tag(held))]));
+            assert_eq!(fluid_of(saved.get(&"Fluid".into()).unwrap()), held);
+        }
     }
 
     fn tag(entries: &[(&str, Tag)]) -> Compound {

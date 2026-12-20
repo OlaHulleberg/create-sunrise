@@ -63,12 +63,12 @@ pub(super) fn saved_keys(block: Block) -> &'static [&'static str] {
 
 fn put_fluid(c: &mut Compound, fluid: Option<Fluid>) {
     if let Some(f) = fluid {
-        c.insert("FluidName".into(), names::saved(&f.key()));
+        c.insert("FluidName".into(), names::saved_fluid(&f.key()));
     }
 }
 
 fn fluid_of(c: &Compound) -> Option<Fluid> {
-    Fluid::of_key(&names::read(c.get(&"FluidName".into()))?)
+    Fluid::of_key(&names::read_fluid(c.get(&"FluidName".into()))?)
 }
 
 fn int(c: &Compound, k: &str) -> i32 {
@@ -516,6 +516,61 @@ mod tests {
         let shown = Compound::from([("Tank".into(), crate::glue::fluids::shown_keys(&codes))]);
         let bytes = Tag::Compound(shown).to_network_bytes().unwrap();
         assert!(bytes.len() <= names::SHOWN_MAX + 100, "{}", bytes.len());
+    }
+
+    /// Another mod's fluid is the same one after a save, whatever holds it and however much data it
+    /// has.
+    #[test]
+    fn another_mods_fluid_is_saved_whole_wherever_it_is() {
+        use crate::glue::contraptions::actors::{held_tanks, saved_test_tank};
+        use crate::glue::logistics::names::testing::{goos, written};
+        use create_engine::fluids::transport::{FluidTransportBehaviour, Source};
+        use create_engine::kinetics::Dir;
+        use create_engine::open_end::OpenEnd;
+        let fluids: Vec<Fluid> = goos().iter().map(|k| Fluid::of_key(k).unwrap()).collect();
+        let mut codes = Codes::default();
+        let numbers: Vec<i32> = fluids.iter().map(|f| codes.code(Some(*f))).collect();
+        for (i, fluid) in fluids.iter().copied().enumerate() {
+            let held = Some((fluid, 250));
+            let c = written(&fluid_tank(held, None));
+            assert_eq!(fluid_tank_of(&c), held, "a machine's tank, {i}");
+
+            let multi = Multi {
+                tank: Tank {
+                    fluid: Some(fluid),
+                    amount: 250,
+                },
+                ..multi_of(&Compound::new())
+            };
+            let c = written(&multi_to_tag(&multi));
+            assert_eq!(multi_of(&c), multi, "a tank, {i}");
+            let c = written(&Compound::from([("held".into(), saved_test_tank(multi))]));
+            assert_eq!(
+                held_tanks(c.get(&"held".into())),
+                [multi],
+                "a moving tank, {i}"
+            );
+
+            let mut pipe = FluidTransportBehaviour::new(Dir::West.bit());
+            let west = pipe.connection(Dir::West).unwrap();
+            west.add_pressure(false, 16.);
+            west.set_source(Source::open(OpenEnd {
+                tank: Some((fluid, 984)),
+                pulling: true,
+            }));
+            west.manage_flows(None, Some(fluid));
+            let c = written(&connections::encode(&pipe, super::super::saved_keys));
+            let read = connections::decode(&c).unwrap();
+            assert_eq!(read.write(), pipe.write(), "a pipe, {i}");
+        }
+        let mut c = Compound::new();
+        crate::glue::fluids::put_fluid_keys(&mut c, "Tank", codes);
+        let keys = crate::glue::fluids::fluid_keys(&written(&c), "Tank");
+        let read: Vec<Fluid> = numbers
+            .iter()
+            .map(|n| Codes::fluid(&keys, *n).expect("a fluid"))
+            .collect();
+        assert_eq!(read, fluids, "side by side");
     }
 
     #[test]

@@ -9,6 +9,52 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Other mods' fluids with a lot of data (branch `fix/large-fluid-data`, #1254), in game on Dev `814d486`
+
+The engine names such a fluid `id#<its components in hex>`. Up to 65,535 bytes that is saved as one string. A longer one was saved as an item is, but an item's
+data has its id in it and a fluid's doesn't: so the id was missing and the fluid was read back as none. In a test a name of 65,534 bytes (about 32,760 of data) came
+back and one of 65,536 didn't.
+
+- **Saved** as `{id, components}` when no string holds it, by one pair of functions (`names::saved_fluid`, `read_fluid`) for tanks, creative tanks, basins, spouts,
+  drains, hose pulleys, pipes, a basin's waiting results and whatever of these moves. Shorter names and potions are saved as before.
+- **Read** with its entries by name, as a fluid from a handler is: more of the same joins it, and one that differs in its last byte doesn't.
+- **Sent to clients** without its biggest components when no string holds it. It went without any. A moving block's is cut as its items are.
+- One that 0.2.5 saved without its id can't be found again. The game's log now says so, once for each.
+
+A probe mod (not in the repository) had endless blocks of a fluid with 100, 40,000 and twice 200,000 bytes, the two differing in the last byte, and some text that
+isn't ASCII. A pump filled a tank, a basin and a spout from each, a command a drain. Each tank was copied with `/clone` and onto a piston's platform, which was under way
+when the world was saved. After that the tanks got more, and the copies were pumped into other tanks. "Old" is 0.2.5, whose code for this is main's. Every
+millibucket was counted.
+
+| | Old | Branch |
+| --- | --- | --- |
+| Server with a joined client, quit and reopened | 7 of 25: the 100-byte fluid, and three checks that don't depend on the save | all but the drains; the rig had filled those with 0 mB |
+| The same, engine and server killed after the save | not tried | 25 of 25 |
+| Single player, without spouts and drains | the three big fluids gone | all whole |
+| Single player, killed after what the game had saved by itself (it has no `save-all`) | not tried | 25 of 25 |
+| Branch, then 0.2.5, then the branch, single player | - | every amount kept in 0.2.5, all whole after; drains as above |
+| Water, lava, honey, chocolate, swiftness and a potion with a 40,000-letter name, saved by 0.2.5 and opened with the branch, both modes | 35 of 35 (0.2.5 alone, single player) | 35 of 35 each |
+
+**Going back to 0.2.5**: such a fluid stays in its tank, and the branch reads what 0.2.5 saves as the fluid it was (both in game). 0.2.5 takes it for one with other
+data, so more of it shouldn't join there (only in a test). 0.2.4 loses it, as it does long potions (from its code).
+
+**Limit, as before**: a name that fits a string goes to clients whole, and a moving structure is sent as one piece of data. Measured in a test with a spout each:
+16 with 32,700 bytes of data, 18 with 30,000 or 103 with 5,000 are over a packet's quota (2 MiB as the game counts). What a client does then wasn't tried. Longer
+names are cut: 200 with 40,000 bytes are 13 KB.
+
+`check.sh` passed. Ten parts of the change were taken out, and a test failed for each. One test was added after the play. Only in tests: a pipe's own fluid,
+strings as 0.2.4 wrote them, a moving spout's data for clients.
+
+**Played by the reviewer**, in single player and on a server with a joined client, quit and killed after a real save (the pause menu's in single player): a train
+with six tanks, a spout, a drain and a basin through a portal and back, fluid interfaces emptying and filling a platform, hose pulleys, creative tanks, pipes under
+way, a basin with four fluids and a cannon's print. Every millibucket was there. Drains, spouts, pulleys, creative tanks and the basin after a quit on the server: 99 of 99,
+on main 35 of 99. Worlds with ordinary fluids and all three bottles: 45 of 45 from 0.2.5 and 40 of 40 from 0.2.4, in both modes. A tick with 520 pipes of ordinary
+fluids took as long as on main (8.4 and 8.65 ms, main 8.55 and 8.2 ms); tanks that hold something weren't measured. Not tried: a save while a train is half through the
+portal, and a chunk with a fluid whose data is nested too deep to write (505 levels were saved and read).
+
+A creative tank in a schematic still prints empty when its fluid's name is over 1 KiB, a limit for files from others. Create's tanks drop no
+fluid when broken, so none was picked up.
+
 ## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
 
 Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1442 mod tests, 2011 engine tests, 76
