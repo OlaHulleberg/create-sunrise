@@ -796,7 +796,13 @@ impl TestServer {
             crate::glue::contraptions::seats::ENTITY_TYPE,
         );
         server.fake.resolve_entity_types().unwrap();
-        let world = CreateWorld::new(states::open(&server).unwrap());
+        let mut world = CreateWorld::new(states::open(&server).unwrap());
+        // `chunk_load` tells of every column; these are loaded (`level_is_loaded`).
+        for cx in -8..8 {
+            for cz in -8..8 {
+                world.column_loaded(0, cx, cz);
+            }
+        }
         (server, world)
     }
 
