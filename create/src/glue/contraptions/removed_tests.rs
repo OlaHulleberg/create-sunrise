@@ -3,8 +3,9 @@
 
 use super::actors::{self, Stored};
 use super::bearings::tick_gantries;
-use super::{num, put_back_removed, save_moving};
+use super::{kept, num, put_back_removed, save_moving};
 use crate::glue::persist;
+use crate::glue::persist::test_disk::written;
 use crate::glue::server::update_all;
 use crate::glue::trains::test_server::{
     AIR, BEARING_UP, HEAD_EAST, PISTON_EAST_MOVING, ROPE_PULLEY_X, SLIME, STONE, TestServer,
@@ -608,6 +609,193 @@ fn a_gantry_waits_for_its_column_and_lands_with_its_start_s() {
             assert!(s.unloaded.is_empty());
             assert_eq!(block(s, [17, 65, 4]), STONE);
             assert_eq!(with_world(|w| w.dims[0].gantries.len()), Some(0));
+        },
+    );
+}
+
+/// Anchor `name` at `pos`, taken by the game.
+fn goes(s: &mut TestServer, name: &str, pos: [i32; 3]) {
+    let [was, air] = [name, AIR].map(|n| s.state(n));
+    set(s, pos, AIR);
+    let at = BlockPos::new(pos[0], pos[1], pos[2]);
+    let told = &s.level_view();
+    dispatch_block_changed(told, LevelDimension::Overworld, at, was, air, update_all());
+}
+
+/// The game dies, and the world is opened again with `columns` as they are on disk.
+fn dies(s: &mut TestServer, columns: &[([i32; 2], &Compound)]) {
+    with_world(|w| w.dims[0] = Default::default());
+    actors::retain_storage(0, |_| false);
+    kept::forget();
+    s.dropped_items.clear();
+    for (chunk, data) in columns {
+        crate::glue::forget_column(0, *chunk);
+        kept::chunk_load(&mut s.level(), *chunk, data);
+    }
+}
+
+/// [`ANCHORS`] and a piston: the anchor, and where its block is in its structure.
+const ALL: [(&str, [i32; 3]); 6] = [
+    (BEARING_UP, [1, 1, 0]),
+    (WINDMILL, [0, 1, 0]),
+    (CLOCK, [0, 1, 0]),
+    (ROPE_PULLEY_X, [0, 0, 0]),
+    (ELEVATOR, [0, 0, 0]),
+    (PISTON_EAST_MOVING, [1, 0, 0]),
+];
+
+/// `name` at [`AT`] moving a stone that holds two items; where the stone goes back to.
+fn loaded(s: &mut TestServer, name: &str, offset: [i32; 3]) -> [i32; 3] {
+    let back = if name == PISTON_EAST_MOVING {
+        set(s, AT, name);
+        let m = Moving {
+            anchor: AT,
+            blocks: vec![(offset, num(s.state(STONE)))],
+            facing: Some(Dir::East),
+            range: 1,
+            ..Moving::default()
+        };
+        with_world(|w| w.dims[0].pistons.insert(AT, m));
+        [AT[0] + 1, AT[1], AT[2]]
+    } else {
+        moving(s, name, AT)
+    };
+    hold_at(s, AT, &[offset], 2);
+    back
+}
+
+/// The structure keyed at `key` carries the first `n` of [`ITEMS`] in each block at `offsets`.
+fn hold_at(s: &TestServer, key: [i32; 3], offsets: &[[i32; 3]], n: usize) {
+    let full = |o: &[i32; 3]| {
+        let slots = ITEMS[..n].iter().map(|i| Some(s.stack_of(i, 1))).collect();
+        let internal = false;
+        (*o, Stored { slots, internal })
+    };
+    actors::set_carried_storage(0, key, offsets.iter().map(full).collect());
+}
+
+/// A column written between an anchor's going and the landing has the structure with it: a game
+/// that died then puts it back as it was, once, and past what was written since.
+#[test]
+fn a_column_written_before_the_landing_has_the_structure() {
+    run(
+        "a_column_written_before_the_landing_has_the_structure",
+        |s| {
+            let none = Compound::new();
+            for (name, offset) in ALL {
+                let back = loaded(s, name, offset);
+                assert_eq!(written(s, [0, 0], &none), none, "{name} moves");
+                goes(s, name, AT);
+                assert_eq!(written(s, [1, 0], &none), none, "{name}: another's column");
+                let disk = written(s, [0, 0], &none);
+
+                dies(s, &[([0, 0], &disk)]);
+                // Its column goes and comes before the landing.
+                crate::glue::forget_column(0, [0, 0]);
+                kept::chunk_load(&mut s.level(), [0, 0], &disk);
+                assert_eq!(written(s, [0, 0], &none), disk, "{name} still waits");
+                persist::clear();
+                put_back_removed(&mut s.level());
+                assert_eq!(block(s, back), STONE, "{name}");
+                let dropped: Vec<_> = s.dropped_items.iter().map(|d| d.1.as_str()).collect();
+                assert_eq!(dropped, ITEMS[..2], "{name}: its stone holds nothing");
+                assert!(persist::marked(0, AT), "{name}");
+                persist::publish(&mut s.level());
+                kept::chunk_load(&mut s.level(), [0, 0], &disk);
+                assert_eq!(with_world(|w| w.dims[0].removed_anchors.len()), Some(0));
+                assert!(persist::marked(0, AT), "{name}: not read again");
+                assert_eq!(written(s, [0, 0], &disk), none, "{name} landed");
+
+                set(s, back, AIR);
+                loaded(s, name, offset);
+                goes(s, name, AT);
+                set(s, back, SLIME);
+                with_world(|w| w.removed_anchor_written(0, back));
+                let disk = written(s, [0, 0], &none);
+                dies(s, &[([0, 0], &disk)]);
+                put_back_removed(&mut s.level());
+                assert_eq!(block(s, back), SLIME, "{name}");
+                set(s, back, AIR);
+            }
+        },
+    );
+}
+
+/// One that lands before its column is written leaves nothing in it.
+#[test]
+fn a_structure_that_landed_is_in_no_column() {
+    run("a_structure_that_landed_is_in_no_column", |s| {
+        for (name, offset) in ALL {
+            let back = loaded(s, name, offset);
+            goes(s, name, AT);
+            put_back_removed(&mut s.level());
+            assert_eq!(written(s, [0, 0], &Compound::new()), Compound::new());
+            assert_eq!(block(s, back), STONE, "{name}");
+            set(s, back, AIR);
+        }
+    });
+}
+
+/// A structure over two columns, its anchor's written before the landing and the other after it:
+/// the other names it as landed there, and only the rest goes back.
+#[test]
+fn a_column_written_after_the_landing_gets_nothing_twice() {
+    run(
+        "a_column_written_after_the_landing_gets_nothing_twice",
+        |s| {
+            let none = Compound::new();
+            let (here, there) = ([15, 65, 4], [16, 65, 4]);
+            set(s, START, WINDMILL);
+            let stone = num(s.state(STONE));
+            let glue = |o| create_engine::glue::Glue::span(o, o);
+            let w = Windmill {
+                blocks: vec![([0, 1, 0], stone), ([1, 1, 0], stone)],
+                sails: 8,
+                clockwise: true,
+                kind: BearingKind::Windmill,
+                turn: Turn::default(),
+                stalled: false,
+                extras: create_engine::actors::Carried {
+                    glue: vec![glue([0, 1, 0]), glue([1, 1, 0])],
+                    ..Default::default()
+                },
+            };
+            with_world(|d| d.dims[0].windmills.insert(START, w));
+            hold_at(s, START, &[[0, 1, 0], [1, 1, 0]], 1);
+            goes(s, WINDMILL, START);
+            let first = written(s, [0, 0], &none);
+            assert!(!first.is_empty());
+            put_back_removed(&mut s.level());
+            assert_eq!([here, there].map(|p| block(s, p)), [STONE, STONE]);
+            let second = written(s, [1, 0], &none);
+            assert!(!second.is_empty());
+
+            set(s, here, AIR);
+            set(s, there, SLIME);
+            dies(s, &[([1, 0], &second), ([0, 0], &first)]);
+            s.destroyed.clear();
+            persist::mark_unsaved(0, [1, 0]);
+            persist::publish(&mut s.level());
+            let live = persist::read(&mut s.level(), [1, 0]);
+            assert_eq!(live, second, "until it lands");
+            put_back_removed(&mut s.level());
+            assert_eq!([here, there].map(|p| block(s, p)), [STONE, SLIME]);
+            assert_eq!(s.destroyed, []);
+            assert_eq!(s.dropped_items.len(), 1, "the other's lies there already");
+            let glued = with_world(|w| w.dims[0].glue.clone()).unwrap();
+            assert_eq!(glued, [create_engine::glue::Glue::span(here, here)]);
+            assert!(persist::marked(0, here) && persist::marked(0, there));
+            persist::publish(&mut s.level());
+            let live = persist::read(&mut s.level(), [1, 0]);
+            assert_eq!(
+                written(s, [1, 0], &live),
+                second,
+                "until the first is written"
+            );
+            let live = persist::read(&mut s.level(), [0, 0]);
+            assert_eq!(written(s, [0, 0], &live), live);
+            let live = persist::read(&mut s.level(), [1, 0]);
+            assert_eq!(written(s, [1, 0], &live), none);
         },
     );
 }

@@ -116,6 +116,7 @@ pub mod controller;
 pub mod draw;
 pub mod footing;
 pub(crate) mod interface;
+pub(crate) mod kept;
 mod landed_on;
 pub(super) mod lifts;
 pub(crate) use lifts::hanging_rope;
@@ -202,11 +203,13 @@ impl Subsystem for Contraptions {
         superglue::forget();
         mounted_menu::forget();
         carried::forget();
+        kept::forget();
     }
 
     fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
         bearings::chunk_load(lv, data);
         lifts::chunk_load(lv, data);
+        kept::chunk_load(lv, chunk, data);
         lifts::contacts_load(lv, data);
         for pos in actors::glue_chunk_load(&*lv.host, lv.dim, data) {
             super::entity_data::forget_saved(lv.level, pos, actors::settings_keys);
@@ -221,6 +224,7 @@ impl Subsystem for Contraptions {
     fn chunk_data_save(&self, lv: &ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
         actors::glue_chunk_save(lv.dim, chunk, data);
         bearings::gantries_save(lv, chunk, data);
+        kept::chunk_data_save(lv.dim, chunk, data);
     }
 
     /// The bearings', pistons', gantries', clocks', pulleys' and elevators' `write` (with the
@@ -329,6 +333,7 @@ impl Subsystem for Contraptions {
 
     fn chunk_unload(&self, dim: usize, chunk: [i32; 2]) {
         actors::glue_chunk_unload(dim, chunk);
+        with_world(|w| w.dims[dim].on_disk.column_unloaded(chunk));
     }
 
     /// The option on a contraption block's value box (`ScrollOptionBehaviour`: a bearing's or
@@ -744,6 +749,25 @@ pub fn unnum(id: u32) -> Option<BlockState> {
     OTHERS.read().ok()?.as_ref()?.by_id.get(i).copied()
 }
 
+/// The names a level's saved structures keep their blocks and items under.
+pub(crate) trait Names {
+    fn dim(&self) -> usize;
+    fn state_text(&self, id: u32) -> Option<String>;
+    fn item_nbt(&self, stack: &ItemStack) -> Option<Compound>;
+}
+
+impl Names for ServerLevel<'_> {
+    fn dim(&self) -> usize {
+        self.dim
+    }
+    fn state_text(&self, id: u32) -> Option<String> {
+        state_text(&*self.host, id)
+    }
+    fn item_nbt(&self, stack: &ItemStack) -> Option<Compound> {
+        stack.to_nbt(&*self.host)
+    }
+}
+
 /// `minecraft:oak_log[axis=y]`: the text of state `id`, as saves keep it (`state_text`).
 pub fn state_text(host: &dyn Host, id: u32) -> Option<String> {
     host.block_state_string(unnum(id)?)
@@ -883,7 +907,8 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
         if removed.is_empty() {
             return;
         }
-        for r in removed {
+        for mut r in removed {
+            kept::landing(lv, &mut r);
             match r.structure {
                 Structure::Piston(m) => bearings::land_removed_piston(lv, r.pos, m, &r.written),
                 Structure::Bearing(facing, w) => {
@@ -1810,7 +1835,8 @@ pub fn found(lv: &ServerLevel<'_>, p: [i32; 3]) -> Option<Found> {
     let pulley = ropes::part_of(state.block());
     let part = poles::encased_axis(&*lv.host, state)
         .map(Part::Pole)
-        .or_else(|| movement_checks::part(&name, &props));
+        .or_else(|| movement_checks::part(&name, &props))
+        .or_else(|| crate::glue::trains::bogeys::part(&name, &props));
     Some(Found {
         state: num(captured(&*lv.host, state)),
         sail: is_sail(lv, p, state),

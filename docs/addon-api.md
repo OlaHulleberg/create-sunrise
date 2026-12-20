@@ -12,7 +12,7 @@ See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contrapti
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
-[railway edge points](addon-edge-points.md) and [wrench items](addon-wrench.md).
+[railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -680,6 +680,8 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `schedule::register_condition(id, ConditionFn)` | `Result<(), RegisterError>` | `Schedule.CONDITION_TYPES` — a pure wait condition, asked as `ScheduleWaitCondition.tickCompletion` with a `ConditionContext` and its `Data`, answering `Wait::{Pending, Complete}` |
 | `points::register_point(r, block, kind, PointFn)` | `Result<(), RegisterError>` | `TrackEdgePoint` bound as a `TrackObserver` — an addon block on the track whose `PointSpec` cost route searches pay for crossing it (`Navigation.search`'s penalties) |
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
+| `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
+| `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -739,6 +741,23 @@ Create, which charges only for stations, signals and other trains. A new cost is
 their way keep their path. A point that switches often should answer cost 0 rather than `None`: only a point coming or
 going builds the graph again. Points stay on the graph while unloaded, are saved with the railway, keep their place
 from points placed later and turn with structures. See [Railway edge points](addon-edge-points.md).
+
+`bogeys::register_bogey` makes an addon block a bogey of its own wheel radius and wheel point spacing (finite, from
+1/16 up to 4 and 8 blocks), and `bogeys::register_style` a style naming its block for each `Size`. A station assembles
+a train on an addon bogey once it resolves: its default style is registered and names it, and no style names it under
+another size; otherwise the station assembles nothing, says it can't move that block (Create's `unmovableBlock`
+message) and Create's diagnostic log (`CREATE_DEBUG_LOG`) says why. The placed block rides, gives the train its
+geometry and lands back, as Create's `CarriageBogey.type` does. The style its block entity's `BogeyData` names (else
+its default style) only picks what is drawn: its block for the bogey's size, with the properties both blocks share; a
+style no mod registered is kept and draws the placed block. Each bogey's own spacing places its wheel points, its
+carriage's anchors and stress, and its radius turns its wheels on each client. The train keeps the whole
+`BogeyData`, saves it, and writes it back when taken apart; its blocks land counted in whole blocks from the station,
+as `Train.disassemble` counts them. A moving carriage draws the style's block's model rigidly at the bogey's pose. A
+train whose bogey's mod is gone keeps its data and stands still. A registered bogey with a horizontal `axis` holds the
+blocks at its axle's ends in a structure, as Create's do. Upside-down bogeys, a style's own renderers, sounds and
+particles, track types, the wrench's style cycling, size change and rotation, a station's click that changes a
+bogey's size, the railway casing schematics ask for, `allowsSingleBogeyCarriage` and `getConnectorAnchorOffset` are
+not ported. See [Railway bogeys](addon-bogeys.md).
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {

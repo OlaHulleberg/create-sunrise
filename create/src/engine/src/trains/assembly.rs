@@ -1,7 +1,7 @@
 //! Assembling a train at a station (`StationBlockEntity.assemble`, `AssemblyException`,
 //! `CarriageContraption.assemble`).
 
-use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
+use super::carriage::{Bogey, CarriageShape, WHEEL_SPACING};
 use super::train::Train;
 use crate::bezier::Vec3;
 use crate::network::Network;
@@ -78,22 +78,38 @@ pub struct Layout {
 /// (`refreshAssemblyInfo`: their places, 0 the block next to the station's, nearest first),
 /// with `structure(i)` gathering what bogey `i` carries: the frontmost bogey stands at the
 /// station, bogeys are at least 3 apart, a carriage holds more than its bogey, one or two bogeys
-/// (the second the next one along), no controls sideways, and some controls face forward.
+/// (the second the next one along), no controls sideways, and some controls face forward. Every
+/// bogey is one of Create's, its wheel points [`WHEEL_SPACING`] apart ([`layout_spaced`]).
 pub fn layout(
     bogeys: &[i32],
+    structure: impl FnMut(usize) -> Structure,
+) -> Result<Layout, AssemblyError> {
+    layout_spaced(bogeys, &[], structure)
+}
+
+/// [`layout`] for bogeys whose wheel points are `spacings[i]` apart (`getWheelPointSpacing`;
+/// [`WHEEL_SPACING`] for one past its end): each bogey's wheels half that before and behind the
+/// middle of its block. Bogeys whose wheels would meet or pass the next bogey's are too close too,
+/// beyond Create, whose bogeys' wheels never reach so far.
+pub fn layout_spaced(
+    bogeys: &[i32],
+    spacings: &[f64],
     mut structure: impl FnMut(usize) -> Structure,
 ) -> Result<Layout, AssemblyError> {
     if bogeys.first() != Some(&0) {
         return Err(AssemblyError::FrontmostBogeyAtStation);
     }
-    let mut offsets = Vec::with_capacity(bogeys.len() * 2);
+    let spacing_of = |i: usize| spacings.get(i).copied().unwrap_or(WHEEL_SPACING);
+    let mut offsets: Vec<f64> = Vec::with_capacity(bogeys.len() * 2);
     let mut previous = -100;
     for (i, &loc) in bogeys.iter().enumerate() {
-        if loc - previous < 3 {
+        let half = spacing_of(i) / 2.0;
+        let front = f64::from(loc) + 0.5 - half;
+        if loc - previous < 3 || offsets.last().is_some_and(|&back| front <= back) {
             return Err(AssemblyError::BogeysTooClose(i, i + 1));
         }
-        offsets.push(f64::from(loc) + 0.5 - WHEEL_SPACING / 2.0);
-        offsets.push(f64::from(loc) + 0.5 + WHEEL_SPACING / 2.0);
+        offsets.push(front);
+        offsets.push(f64::from(loc) + 0.5 + half);
         previous = loc;
     }
     if offsets.is_empty() {
@@ -165,8 +181,11 @@ impl Train {
         origin: Vec3,
         direction: Vec3,
         layout: &Layout,
-        sizes: &[BogeySize],
+        bogeys: &[Bogey],
     ) -> Option<Train> {
+        if bogeys.len() * 2 != layout.offsets.len() {
+            return None;
+        }
         let back = [-direction[0], -direction[1], -direction[2]];
         let mut points = Vec::with_capacity(layout.offsets.len());
         for &o in &layout.offsets {
@@ -179,7 +198,7 @@ impl Train {
         }
         let mut t = Train {
             points,
-            bogeys: sizes.to_vec(),
+            bogeys: bogeys.to_vec(),
             carriages: layout.carriages.clone(),
             spacing: layout.spacing.clone(),
             double_ended: layout.double_ended,
@@ -294,12 +313,7 @@ mod tests {
         // bogeys were.
         let mut r = straight(40);
         r.ensure(std::iter::once((0, &Curves::default())));
-        let sizes = [
-            BogeySize::Small,
-            BogeySize::Large,
-            BogeySize::Small,
-            BogeySize::Small,
-        ];
+        let sizes = [Bogey::SMALL, Bogey::LARGE, Bogey::SMALL, Bogey::SMALL];
         let t = Train::assembled(&r.net, 0, [30.0, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &sizes)
             .expect("on the track");
         let g = &r.net.graph;
@@ -312,7 +326,7 @@ mod tests {
         assert!((d(0, 1) - 3.0).abs() < 1e-9);
         assert!((d(1, 2) - 5.0).abs() < 1e-9);
         assert!((d(2, 3) - 5.0).abs() < 1e-9);
-        assert_eq!(BogeySize::Large.wheel_radius(), 12.5 / 16.0);
+        assert_eq!(Bogey::LARGE.radius, 12.5 / 16.0);
         // Off the end of the track: no train.
         assert!(
             Train::assembled(&r.net, 0, [8.0, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &sizes).is_none()

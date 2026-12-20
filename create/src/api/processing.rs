@@ -217,6 +217,7 @@ fn register(
     if crate::glue::redstone::addon_links::is_registered_id(block)
         || crate::glue::contraptions::ropes::is_rope_part(block)
         || crate::glue::contraptions::poles::is_registered(block)
+        || crate::glue::trains::bogeys::is_registered_id(block)
     {
         return Err(RegisterProcessingError::ConflictingRole {
             block: block.to_owned(),

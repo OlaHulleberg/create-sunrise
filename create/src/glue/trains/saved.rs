@@ -2,6 +2,7 @@
 //! curves they run on. A column's compound may still hold `trains`, `station_names` and
 //! `track_curves` from before the railway was kept with the level.
 
+use crate::api::trains::bogeys::BOGEY_DATA_KEY;
 use crate::glue::logistics::names;
 use crate::glue::world::{level_id, level_index};
 use crate::platform::{Compound, Host, Tag};
@@ -13,8 +14,8 @@ use create_engine::schedule::{
 use create_engine::track::TrackShape;
 use create_engine::track_curves::Saved;
 use create_engine::trains::{
-    Announce, BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion, SavedStation, Train,
-    TrainOnTrack,
+    AddonBogey, Announce, Bogey, BogeySize, CarriageShape, Dimensional, Nav, Placed, SavedMotion,
+    SavedStation, Train, TrainOnTrack,
 };
 use create_engine::world::CreateWorld;
 
@@ -94,10 +95,17 @@ pub fn trains_to_nbt(
                         t.train
                             .bogeys
                             .iter()
-                            .map(|b| i32::from(*b == BogeySize::Large))
+                            .map(|b| i32::from(b.size == BogeySize::Large))
                             .collect(),
                     ),
                 );
+                // Other mods' bogeys (`CarriageBogey.write`: its block and `BogeyData`), each
+                // with its place among the bogeys, its style as read, its block's state as
+                // assembled and its geometry, kept whether its mod is here or not.
+                let addons = addon_bogeys_to_nbt(&t.train.bogeys);
+                if !addons.is_empty() {
+                    c.insert("addon_bogeys".into(), Tag::List(addons));
+                }
                 c.insert(
                     "carriages".into(),
                     Tag::IntArray(
@@ -270,6 +278,119 @@ fn stack_of_tag(t: Option<&Tag>) -> Stack {
     match t {
         Some(t @ Tag::Compound(c)) if !c.is_empty() => t.to_network_bytes().unwrap_or_default(),
         _ => Stack::new(),
+    }
+}
+
+/// Each of `bogeys` that is another mod's, as [`trains_to_nbt`] keeps it.
+fn addon_bogeys_to_nbt(bogeys: &[Bogey]) -> Vec<Tag> {
+    bogeys
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let a = b.addon.as_deref()?;
+            let mut k = Compound::new();
+            k.insert("Index".into(), Tag::Int(i32::try_from(i).ok()?));
+            k.insert("Block".into(), Tag::String(a.block.as_str().into()));
+            k.insert("Style".into(), Tag::String(a.style.as_str().into()));
+            k.insert("State".into(), Tag::String(a.state.as_str().into()));
+            k.insert("Model".into(), Tag::String(a.model.as_str().into()));
+            k.insert(
+                BOGEY_DATA_KEY.into(),
+                Tag::Compound(compound_from_bytes(&a.data)),
+            );
+            k.insert("Radius".into(), Tag::Double(b.radius.to_bits()));
+            k.insert("Spacing".into(), Tag::Double(b.spacing.to_bits()));
+            Some(Tag::Compound(k))
+        })
+        .collect()
+}
+
+/// The bogeys of a saved train: Create's by `sizes` (`bogeys`: 1 large), and each other mod's
+/// its `addon_bogeys` record has, its geometry as registered now or, with its mod gone, as saved
+/// (the train then stands). A record that doesn't read, or names no bogey of the train, is left
+/// out, its bogey read as Create's.
+fn bogeys_from_nbt(host: &dyn Host, sizes: &[i32], c: &Compound) -> Vec<Bogey> {
+    let size = |l: i32| {
+        if l != 0 {
+            BogeySize::Large
+        } else {
+            BogeySize::Small
+        }
+    };
+    let mut bogeys: Vec<Bogey> = sizes.iter().map(|&l| Bogey::stock(size(l))).collect();
+    let Some(Tag::List(records)) = c.get(&"addon_bogeys".into()) else {
+        return bogeys;
+    };
+    for k in records {
+        let Tag::Compound(k) = k else { continue };
+        let text = |key: &str| match k.get(&key.into()) {
+            Some(Tag::String(s)) => Some(s.to_string_lossy()),
+            _ => None,
+        };
+        let number = |key: &str| match k.get(&key.into()) {
+            Some(Tag::Double(v)) => f64::from_bits(*v),
+            _ => f64::NAN,
+        };
+        let (Some(Tag::Int(i)), Some(block), Some(style), Some(state)) = (
+            k.get(&"Index".into()),
+            text("Block"),
+            text("Style"),
+            text("State"),
+        ) else {
+            continue;
+        };
+        let Some(slot) = usize::try_from(*i).ok().filter(|&i| i < bogeys.len()) else {
+            continue;
+        };
+        let data = match k.get(&BOGEY_DATA_KEY.into()) {
+            Some(Tag::Compound(d)) => compound_to_bytes(d),
+            _ => Vec::new(),
+        };
+        // The state drawn for it; the placed one where none was saved.
+        let model = text("Model").unwrap_or_else(|| state.clone());
+        let record = AddonBogey {
+            block,
+            style,
+            state,
+            carried: None,
+            model,
+            shown: None,
+            data,
+            physical: false,
+        };
+        let s = bogeys[slot].size;
+        bogeys[slot] = super::bogeys::loaded(host, s, number("Radius"), number("Spacing"), record);
+    }
+    bogeys
+}
+
+/// The carriages' blocks of a loaded train `t` with each other mod's bogey's block where it rode,
+/// put back from its record where the carriage lost it (a save made while its mod was gone, which
+/// kept no block it could not name).
+pub(super) fn restore_bogey_blocks(t: &mut TrainOnTrack) {
+    for (c, shape) in t.train.carriages.iter().enumerate() {
+        let second = [
+            -t.heading[0] * shape.bogey_spacing,
+            0,
+            -t.heading[1] * shape.bogey_spacing,
+        ];
+        let Some(car) = t.cars.get_mut(c) else {
+            continue;
+        };
+        for (b, o) in [(shape.first, [0; 3]), (shape.first + 1, second)]
+            .into_iter()
+            .take(1 + usize::from(shape.two))
+        {
+            let Some(id) = (t.train.bogeys.get(b))
+                .and_then(|k| k.addon.as_ref())
+                .and_then(|a| a.carried)
+            else {
+                continue;
+            };
+            if !car.iter().any(|(at, _)| *at == o) {
+                car.push((o, id));
+            }
+        }
     }
 }
 
@@ -957,16 +1078,7 @@ pub fn trains_from_nbt(
                 key,
                 train: Train {
                     points: Vec::new(),
-                    bogeys: b
-                        .iter()
-                        .map(|&l| {
-                            if l != 0 {
-                                BogeySize::Large
-                            } else {
-                                BogeySize::Small
-                            }
-                        })
-                        .collect(),
+                    bogeys: bogeys_from_nbt(host, b, c),
                     carriages,
                     spacing: sp.clone(),
                     double_ended: m.double_ended,
@@ -1024,6 +1136,8 @@ pub fn trains_from_nbt(
                     .collect(),
                 block_conductors,
             };
+            let mut train = train;
+            restore_bogey_blocks(&mut train);
             Some((train, riders_of(c), c.get(&"cargo".into()).cloned()))
         })
         .collect()
@@ -1542,7 +1656,7 @@ mod tests {
     use create_engine::schedule::{Condition, Entry, Instruction, Schedule, TimeUnit};
     use create_engine::track_curves::Saved;
     use create_engine::trains::{
-        Announce, BogeySize, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
+        Announce, Bogey, CarriageShape, Dimensional, Placed, Train, TrainOnTrack,
     };
 
     /// A one-bogey train whose two placed points are in levels `at[0]` and `at[1]`.
@@ -1566,7 +1680,7 @@ mod tests {
             key: 1,
             train: Train {
                 points: Vec::new(),
-                bogeys: vec![BogeySize::Small],
+                bogeys: vec![Bogey::SMALL],
                 carriages: vec![CarriageShape {
                     first: 0,
                     two: false,

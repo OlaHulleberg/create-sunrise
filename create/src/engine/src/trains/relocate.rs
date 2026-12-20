@@ -10,18 +10,25 @@ use crate::network::Place;
 
 impl Train {
     /// How far ahead of the one before it each wheel stands, the rear one first
-    /// (`Train.forEachTravellingPointBackwards`).
+    /// (`Train.forEachTravellingPointBackwards`): a bogey's wheels its wheel spacing apart, the
+    /// gaps between bogeys their spacing less the halves of the two bogeys' wheel spacings.
     fn wheel_steps(&self) -> Vec<f64> {
+        let spacing = |b: usize| self.bogeys.get(b).map_or(WHEEL_SPACING, |k| k.spacing);
         let mut steps = vec![0.0];
+        let mut last_half = 0.0;
         for (c, shape) in self.carriages.iter().enumerate().rev() {
-            steps.push(WHEEL_SPACING);
-            if shape.two {
-                steps.push(f64::from(shape.bogey_spacing) - WHEEL_SPACING);
-                steps.push(WHEEL_SPACING);
+            let trail = spacing(self.last_bogey(c));
+            if steps.len() > 1 {
+                let gap = self.spacing.get(c).copied().unwrap_or(0);
+                steps.push(f64::from(gap) - last_half - trail / 2.0);
             }
-            if c > 0 {
-                let spacing = self.spacing.get(c - 1).copied().unwrap_or(0);
-                steps.push(f64::from(spacing) - WHEEL_SPACING);
+            steps.push(trail);
+            last_half = trail / 2.0;
+            if shape.two {
+                let lead = spacing(shape.first);
+                steps.push(f64::from(shape.bogey_spacing) - last_half - lead / 2.0);
+                steps.push(lead);
+                last_half = lead / 2.0;
             }
         }
         steps
@@ -117,7 +124,7 @@ mod tests {
     use super::*;
     use crate::track::TrackShape;
     use crate::track_curves::Curves;
-    use crate::trains::carriage::BogeySize;
+    use crate::trains::carriage::Bogey;
     use crate::trains::test_support::{
         assemble, at, line, portal_railway, push, straight, three_carriage_layout,
     };
@@ -141,7 +148,7 @@ mod tests {
             [30.5, 64.0, 0.5],
             [-1.0, 0.0, 0.0],
             &l,
-            &[BogeySize::Small; 4],
+            &[Bogey::SMALL; 4],
         );
         let a = push(&mut r, train.unwrap());
         let id = r.trains[a].id;
@@ -181,6 +188,64 @@ mod tests {
             .map(|p| p.at(g)[2])
             .collect();
         assert_eq!(zs, [9.5, 11.5, 13.5, 15.5]);
+    }
+
+    #[test]
+    fn a_train_of_mixed_wheel_spacings_relocates_keeping_each_bogey_s_wheels() {
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::carriage::{AddonBogey, BogeySize};
+        use crate::trains::test_support::structure;
+        let addon = |spacing: f64| {
+            let record = AddonBogey {
+                block: "mymod:b".into(),
+                style: "mymod:s".into(),
+                state: "mymod:b".into(),
+                carried: None,
+                model: "mymod:b".into(),
+                shown: None,
+                data: Vec::new(),
+                physical: true,
+            };
+            Bogey::addon(BogeySize::Small, 0.5, spacing, record).unwrap()
+        };
+        // Two bogeys of one carriage at the front, then single ones; and a single one at the
+        // front, then a carriage on two bogeys whose leading one's wheels are 3 apart, so the gap
+        // to the carriage ahead is measured from half of that.
+        let cases = [
+            (
+                layout_spaced(&[0, 3, 8, 13], &[2.0, 3.0, 1.0, 2.5], |i| match i {
+                    0 => structure(6, &[0, 3], true),
+                    2 => structure(3, &[8], false),
+                    _ => structure(2, &[13], false),
+                }),
+                vec![Bogey::SMALL, addon(3.0), addon(1.0), addon(2.5)],
+            ),
+            (
+                layout_spaced(&[0, 5, 10], &[2.0, 3.0, 1.0], |i| match i {
+                    0 => structure(3, &[0], true),
+                    _ => structure(6, &[5, 10], false),
+                }),
+                vec![Bogey::SMALL, addon(3.0), addon(1.0)],
+            ),
+        ];
+        for (l, bogeys) in cases {
+            let mut r = straight(100);
+            r.ensure(std::iter::once((0, &Curves::default())));
+            let l = l.unwrap();
+            let train =
+                Train::assembled(&r.net, 0, [30.5, 64.0, 0.5], [-1.0, 0.0, 0.0], &l, &bogeys);
+            let a = push(&mut r, train.unwrap());
+            let id = r.trains[a].id;
+            let before = xs(&r, a);
+            let shape: Vec<f64> = before.iter().map(|x| before[0] - x).collect();
+            assert!(r.relocate(id, at([60, 64, 0]), EAST));
+            let after = xs(&r, a);
+            let rear = after.len() - 1;
+            assert!((after[rear] - 60.5).abs() < 1.0e-6, "{after:?}");
+            for (x, back) in after.iter().zip(&shape) {
+                assert!((after[0] - x - back).abs() < 1.0e-6, "{after:?} {shape:?}");
+            }
+        }
     }
 
     #[test]

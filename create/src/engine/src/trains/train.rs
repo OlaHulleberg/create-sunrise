@@ -2,7 +2,7 @@
 //! graph, its speed, what it was assembled facing and its schedule.
 
 use super::ahead::WaySent;
-use super::carriage::{BogeySize, CarriageShape, WHEEL_SPACING};
+use super::carriage::{Bogey, CarriageShape, WHEEL_SPACING};
 use super::controls::Manual;
 use super::dimensional::Dimensional;
 use super::geometry::sub;
@@ -49,7 +49,7 @@ pub(super) struct Wheel {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Train {
     pub points: Vec<Point>,
-    pub bogeys: Vec<BogeySize>,
+    pub bogeys: Vec<Bogey>,
     pub carriages: Vec<CarriageShape>,
     pub spacing: Vec<i32>,
     /// Controls face both ways (`doubleEnded`): it may drive backwards to a station.
@@ -132,7 +132,7 @@ impl Train {
         }
         let mut t = Train {
             points,
-            bogeys: vec![BogeySize::Small; under.len()],
+            bogeys: vec![Bogey::SMALL; under.len()],
             carriages: (0..under.len())
                 .map(|first| CarriageShape {
                     first,
@@ -236,9 +236,20 @@ impl Train {
         self.derailed || !self.bound
     }
 
-    /// The speed it really moves at: off the track it stands, whatever `speed` it has left.
+    /// A bogey's geometry is not known (another mod's bogey whose block is not registered now):
+    /// it stands where it is, keeping what it was saved with, until it is.
+    pub fn immobile(&self) -> bool {
+        self.bogeys.iter().any(|b| !b.physical())
+    }
+
+    /// The speed it really moves at: off the track, or with a bogey of unknown geometry, it
+    /// stands, whatever `speed` it has left.
     pub fn running_speed(&self) -> f64 {
-        if self.off_track() { 0.0 } else { self.speed }
+        if self.off_track() || self.immobile() {
+            0.0
+        } else {
+            self.speed
+        }
     }
 
     /// Wheel `i` in the world.
@@ -312,13 +323,72 @@ impl Train {
     /// the grid (its yaw a multiple of 90 degrees) for a train that faced `heading` when
     /// assembled.
     pub fn can_disassemble(&self, g: &Graph, heading: [i32; 2]) -> bool {
-        (0..self.carriages.len()).all(|c| {
-            let (_, front) = self.carriage_pose(g, c);
-            let (yaw, pitch) = yaw_pitch(front, heading);
-            !self.present_in_multiple_dimensions(c)
-                && pitch.abs() < 1.0e-3
-                && ((yaw.rem_euclid(90.0) + 1.0e-3) % 90.0) < 2.0e-3
-        })
+        // A bogey whose block is not registered could not be put back: the train keeps it.
+        !self.immobile()
+            && (0..self.carriages.len()).all(|c| {
+                let (_, front) = self.carriage_pose(g, c);
+                let (yaw, pitch) = yaw_pitch(front, heading);
+                !self.present_in_multiple_dimensions(c)
+                    && pitch.abs() < 1.0e-3
+                    && ((yaw.rem_euclid(90.0) + 1.0e-3) % 90.0) < 2.0e-3
+            })
+    }
+
+    /// Where `Train.disassemble` puts each carriage back, by carriage: the cell of its leading
+    /// bogey's block, counted in whole blocks from the station's track block `track` (a block over
+    /// it), not from where the bogey's wheels stand. The carriage at the station's end of the train
+    /// is a block on from the track (`offset = 1`), each carriage after it its bogey spacing and the
+    /// gap after it (`carriageSpacing`) further along. With its back to the station
+    /// (`currentlyBackwards`) the train is counted from its last carriage, whose leading bogey is
+    /// its bogey spacing past its trailing one. The way along is the station-end carriage's own
+    /// direction, from its end at the station to its other end, so a tail round a corner doesn't
+    /// turn the layout; which end of the train is the station's is the one nearer the middle of
+    /// `track`.
+    pub fn disassembly_cells(&self, g: &Graph, track: [i32; 3]) -> Vec<[i32; 3]> {
+        let n = self.carriages.len();
+        if n == 0 || self.points.is_empty() {
+            return Vec::new();
+        }
+        let station = [f64::from(track[0]) + 0.5, f64::from(track[2]) + 0.5];
+        let flat = |p: Vec3| [p[0], p[2]];
+        let off = |p: [f64; 2]| (p[0] - station[0]).hypot(p[1] - station[1]);
+        let front = flat(self.carriage_ends(g, 0).0);
+        let back = flat(self.carriage_ends(g, n - 1).1);
+        let backwards = off(back) < off(front);
+        let (near, far) = if backwards {
+            (back, flat(self.carriage_ends(g, n - 1).0))
+        } else {
+            (front, flat(self.carriage_ends(g, 0).1))
+        };
+        let (dx, dz) = (far[0] - near[0], far[1] - near[1]);
+        let step = |v: f64| if v < 0.0 { -1 } else { 1 };
+        let dir = if dx.abs() >= dz.abs() {
+            [step(dx), 0]
+        } else {
+            [0, step(dz)]
+        };
+        let mut cells = vec![[0; 3]; n];
+        let mut offset = 1;
+        for i in 0..n {
+            let c = if backwards { n - 1 - i } else { i };
+            let bogey_spacing = self.carriages[c].bogey_spacing;
+            let along = if backwards {
+                offset + bogey_spacing
+            } else {
+                offset
+            };
+            cells[c] = [
+                track[0] + dir[0] * along,
+                track[1] + 1,
+                track[2] + dir[1] * along,
+            ];
+            offset += bogey_spacing;
+            if i + 1 < n {
+                let gap = if backwards { n - 2 - i } else { i };
+                offset += self.spacing.get(gap).copied().unwrap_or(0);
+            }
+        }
+        cells
     }
 
     /// Moves the train `distance` along (`Train.tick`'s carriage loop): each carriage (from the
@@ -442,6 +512,11 @@ impl Train {
             d.range_changed = false;
         }
         if self.off_track() {
+            return Run::Still;
+        }
+        // A bogey of unknown geometry: no wheel can be moved by it, so the train stands.
+        if self.immobile() {
+            self.speed = 0.0;
             return Run::Still;
         }
         // `Train.tick`: a stalled carriage holds the train where it is, its speed kept for when
@@ -720,6 +795,178 @@ mod tests {
         assemble, at, l_curves, l_shape, line, portal_railway, straight,
     };
     use std::collections::HashMap;
+
+    /// Another mod's small bogey with wheels `spacing` apart.
+    fn spaced(spacing: f64) -> Bogey {
+        use crate::trains::carriage::{AddonBogey, BogeySize};
+        let record = AddonBogey {
+            block: "mymod:b".into(),
+            style: "mymod:s".into(),
+            state: "mymod:b".into(),
+            carried: None,
+            model: "mymod:b".into(),
+            shown: None,
+            data: Vec::new(),
+            physical: true,
+        };
+        Bogey::addon(BogeySize::Small, 0.5, spacing, record).unwrap()
+    }
+
+    #[test]
+    fn a_train_lands_counted_in_whole_blocks_from_the_station_whatever_its_wheel_spacing() {
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::test_support::structure;
+        let mut r = straight(100);
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let g = &r.net.graph;
+        // The station's track block at x 40, the train east of it: a carriage on bogeys 0 and 9
+        // along, then one on a bogey at 20 (11 on), each bogey's wheels `s` apart.
+        let track = [40, 64, 0];
+        for s in [1.0, 2.0, 3.0, 4.0, 8.0] {
+            let l = layout_spaced(&[0, 9, 20], &[s; 3], |i| match i {
+                0 => structure(10, &[0, 9], true),
+                _ => structure(3, &[20], false),
+            })
+            .unwrap();
+            let bogeys = vec![spaced(s); 3];
+            let first = l.offsets[0];
+            let last = l.offsets[l.offsets.len() - 1];
+            // Its front wheel (or its back one, run in backwards) stopped at the middle of the
+            // station's track, give or take a little; and as assembled.
+            for jitter in [-3.0e-4, 0.0, 3.0e-4] {
+                let front = 40.5 + jitter;
+                let forwards = [front - first, 64.0, 0.5];
+                let t =
+                    Train::assembled(&r.net, 0, forwards, [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+                assert!(
+                    (t.wheel(g, 0).at[0] - front).abs() < 1.0e-5,
+                    "{}",
+                    t.wheel(g, 0).at[0]
+                );
+                assert_eq!(
+                    t.disassembly_cells(g, track),
+                    [[41, 65, 0], [61, 65, 0]],
+                    "{s} {jitter}"
+                );
+                // Its back to the station: its last carriage is a block on, its first carriage's
+                // leading bogey its bogey spacing past its trailing one.
+                let backwards = [front + last, 64.0, 0.5];
+                let t =
+                    Train::assembled(&r.net, 0, backwards, [-1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+                assert!(
+                    (t.wheel(g, 5).at[0] - front).abs() < 1.0e-5,
+                    "{}",
+                    t.wheel(g, 5).at[0]
+                );
+                assert_eq!(
+                    t.disassembly_cells(g, track),
+                    [[61, 65, 0], [41, 65, 0]],
+                    "{s} {jitter} backwards"
+                );
+            }
+            let t = Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogeys)
+                .unwrap();
+            assert_eq!(t.disassembly_cells(g, track), [[41, 65, 0], [61, 65, 0]]);
+        }
+        // Three carriages with unequal gaps, forwards and with the back to the station: the
+        // gaps count in the train's order from the station end.
+        let l = layout_spaced(&[0, 9, 16, 27], &[2.0; 4], |i| match i {
+            0 => structure(10, &[0, 9], true),
+            _ => structure(2, &[], false),
+        })
+        .unwrap();
+        let bogeys = vec![Bogey::SMALL; 4];
+        let t =
+            Train::assembled(&r.net, 0, [41.0, 64.0, 0.5], [1.0, 0.0, 0.0], &l, &bogeys).unwrap();
+        assert_eq!(
+            t.disassembly_cells(g, track),
+            [[41, 65, 0], [57, 65, 0], [68, 65, 0]]
+        );
+        let last = l.offsets[l.offsets.len() - 1];
+        let t = Train::assembled(
+            &r.net,
+            0,
+            [40.5 + last, 64.0, 0.5],
+            [-1.0, 0.0, 0.0],
+            &l,
+            &bogeys,
+        )
+        .unwrap();
+        assert_eq!(
+            t.disassembly_cells(g, track),
+            [[68, 65, 0], [52, 65, 0], [41, 65, 0]]
+        );
+        // Along z, the station's track to the north of the train.
+        let mut r = Railway::default();
+        let mut tracks = HashMap::new();
+        line(&mut tracks, [0, 64, 0], [0, 0, 1], 60, TrackShape::Zo);
+        for (p, shape) in tracks {
+            r.set_track(at(p), shape);
+        }
+        r.ensure(std::iter::once((0, &Curves::default())));
+        let l = layout_spaced(&[0], &[4.0], |_| structure(3, &[0], true)).unwrap();
+        let origin = [0.5, 64.0, 20.5 - l.offsets[0]];
+        let t = Train::assembled(&r.net, 0, origin, [0.0, 0.0, 1.0], &l, &[spaced(4.0)]).unwrap();
+        assert_eq!(
+            t.disassembly_cells(&r.net.graph, [0, 64, 20]),
+            [[0, 65, 21]]
+        );
+    }
+
+    #[test]
+    fn a_train_with_a_longer_tail_round_a_corner_lands_along_its_station_carriage() {
+        use crate::trains::assembly::layout_spaced;
+        use crate::trains::test_support::{push, structure};
+        let mut r = l_shape();
+        r.add_station(at([11, 64, 40]));
+        r.ensure(std::iter::once((0, &l_curves())));
+        // Eight single-bogey carriages, 4 blocks apart, front east on the x straight.
+        let layout = layout_spaced(&[0, 4, 8, 12, 16, 20, 24, 28], &[2.0; 8], |i| match i {
+            0 => structure(3, &[], true),
+            _ => structure(2, &[], false),
+        })
+        .unwrap();
+        let train = Train::assembled(
+            &r.net,
+            0,
+            [-10.0, 64.0, 0.5],
+            [-1.0, 0.0, 0.0],
+            &layout,
+            &[Bogey::SMALL; 8],
+        )
+        .unwrap();
+        let i = push(&mut r, train);
+        let south = r.station_index(at([11, 64, 40])).unwrap();
+        assert!(r.navigate(i, &[south]));
+        let mut events = Vec::new();
+        for _ in 0..500 {
+            if r.trains[i].train.wheel(&r.net.graph, 0).at[2] > 10.0 {
+                break;
+            }
+            r.tick(&mut events);
+        }
+        let t = &r.trains[i].train;
+        let g = &r.net.graph;
+        let front = t.carriage_ends(g, 0).0;
+        let back = t.carriage_ends(g, t.carriages.len() - 1).1;
+        assert!(front[2] > 10.0, "front is on the south straight: {front:?}");
+        // The tail on the x straight dominates the old front-to-back vector along x.
+        assert!(
+            (back[0] - front[0]).abs() > (back[2] - front[2]).abs(),
+            "tail is the longer side of the corner: {front:?} {back:?}"
+        );
+        let track = [front[0].floor() as i32, 64, front[2].floor() as i32];
+        let cells = t.disassembly_cells(g, track);
+        // Laid out along the station carriage's direction (z), not from the tail's x.
+        assert_eq!(cells.len(), 8);
+        for (k, cell) in cells.iter().enumerate() {
+            assert_eq!(
+                cell,
+                &[track[0], 65, track[2] - 1 - 4 * k as i32],
+                "{cells:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_train_runs_the_curve_to_a_station_and_stops_there() {

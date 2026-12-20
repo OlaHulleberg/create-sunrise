@@ -61,6 +61,65 @@ Left:
 - A factory gauge that loses panels with `/data` still has them when it is broken later, as on main. In Create they go (`FactoryPanelBehaviour.read`).
 - A shop's table cloth broken before its data is read drops without its shop, as on main (from the code; not played).
 
+## A crash right after a moving machine goes (branch `fix/crash-keeps-structure`, #1220), in game on Dev `814d486`
+
+The structure of a bearing, windmill, pulley, elevator or piston that goes while it moves lands at the end of the level's tick. The game writes a
+changed column about every ten seconds by itself, in the middle of a tick (seen in the mod's own log, removed since). A column written between the two
+had neither the machine nor its structure, so a game that died before that column's next write lost both. Such a column now has the structure in its
+record on disk, and the structure goes back at the level's next turn after the load. Another column it lands in, written after the landing, names the
+structure as landed there, so only the rest goes back.
+
+Main `70d7a1c6` and the branch, a chest of 7 diamonds on every structure, every block, diamond and item on the ground counted, then the world opened a
+second time. The game ran at one tick a second, the machines were taken by `/setblock` in the tick that writes one of their columns, and the server (or the
+single player game) was killed with SIGKILL a second later. "Kept" counts the trials in which the branch's region file had the structure in it after the
+kill: the ones main loses. In nearly all others the disk still had the machine as before. No trial doubled anything.
+
+| Killed, trials on main / branch | Main: lost | Branch: kept | Branch: lost |
+|---|---|---|---|
+| Server, 15 / 15: bearing | 15 | 15 | 0 |
+| windmill | 6 | 7 | 0 |
+| pulley | 6 | 7 | 0 |
+| elevator | 3 | 3 | 0 |
+| piston | 6 | 4 | 0 |
+| Single player, 10 / 12: bearing | 10 | 12 | 0 |
+| windmill | 3 | 3 | 0 |
+| pulley | 3 | 3 | 0 |
+| elevator | 3 | 4 | 0 |
+| piston (the branch: 6 more trials of it alone) | 3 | 3 | 0 |
+| Server, a windmill over a column's edge, killed after 5 s, 8 / 8; the other column named it in all 8 | 8 | 8 | 0 |
+| Server, a clockwork bearing, 3 / 3 | 3 | 3 | 0 |
+| Server, a bearing mined by hand in survival, 6 / 6 | 1 | 1 | 0 |
+
+| Case | Main | Branch |
+|---|---|---|
+| A bearing and a piston taken in the Nether, its columns let go, the server stopped, 3 times a build | The bearing's plank, the piston's plank, head and poles lost | All back |
+| Taken, then `stop` at once, 4 times (server) | Right | Right |
+| Taken in the tick that writes the column, landed, then a stop or Save and Quit, 5 times on the server, 4 in single player | Not run | Right |
+| Killed on the branch, opened in 0.2.4, then on the branch again, 3 times (server) | - | 0.2.4 shows none of it and keeps what it doesn't know; all back once on the branch |
+
+Before the runs above, the server was killed right after a `save-all flush` with no aim, ten times on main: one piston lost, 49 machines still there. A piston
+mined by hand was played 6 times a build and never hit, so that says nothing.
+
+Left as in Create: the machine's own column is written after the landing and another it landed in is not, which loses what landed in the other; or the
+other is written and the machine's still has it from before it went, which doubles it. 0.2.4 drops a kept structure when it writes that column's own data
+again. A piston's poles drop as items, which the game saves apart from the column.
+
+An independent review killed both builds 1 to 9 s after the removal. In 193 trials that hit the moment above, every block and chest item was there once on
+the branch, also with a tank, vault, barrel and deployer over a column's edge and a windmill over four columns. The same trials on main lost the bearing 26 times of 26.
+It also met both cases left as in Create, on both builds: two sails that landed in the next column were lost in 8 of 24 server trials, and a machine came
+back partly or wholly doubled 4 times in 55 trials on the branch and once in 26 on main. Not played: a vanilla piston pushing a machine, riders through a crash.
+
+The game now asks the mod at every column it writes, whether or not anything waits. In game, `save-all flush` with 1,024 changed columns took 325 to 387 ms
+on the branch and 258 to 292 ms on main (medians of 4 runs each), so about 50 to 65 microseconds a column. The mod's own part is 4 to 12 of them, measured in a
+test of the hook. Ordinary ticks took the same on both.
+
+Three tests (`removed_tests`) drive the game's own column write, over all six kinds, and four are the engine's (`kept`). Each of 14 parts taken out in
+turn fails at least one.
+
+Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
+`test` for `create/` (1403 + 4 passed), the engine (1995 + 1), `tools/create-data` (76; its clippy was not run) and
+`tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
+
 ## What a block held when a command breaks or replaces it (branch `fix/command-losses`, #1222, #1218), in game on Dev `814d486`
 
 - **Broken in the tick it was set.** A placed block's data is read at the next tick, so a block gone by then lost what it held, and the next block
@@ -101,7 +160,8 @@ structures that land and break at once, a printed schematic and `/clone ... move
 found one doubling that main didn't have: a block changed with `/data` and broken or set over in the same tick dropped its filter, payments or gauges twice (14
 kinds, and a lectern set over). Fixed and played again in both modes: each drops once, and a broken lectern too, which doubled on main.
 
-Left then, and closed since (above): what is broken in the tick its chunk loads (#1252) or changed with `/data` (#1253).
+Left, as on main: a machine broken in the tick its chunk loads loses what the mod keeps for it (#1252), and a crate, hatch, placard, clipboard or copycat changed with
+`/data` and broken in that tick drops twice (#1253).
 
 Not played: another mod's belt acting as Create's (tested without the game), and what the tank and spout hold, as fluids don't drop.
 
@@ -371,6 +431,72 @@ schedule and the requester; unit tests cover all four. Each part of the fixes wa
 **Going back to 0.2.4** with a world of this branch, as the review tried it: plain items on belts and potions with 3,000-letter names are all there. Two such boxes on a belt are gone, as
 they are from 0.2.4's own worlds. Fluids with names too long for a string are saved in a form 0.2.4 can't read; that is by reading only, not tried.
 
+## Addon API: railway bogeys (branch `feat/api-bogeys`), in game on Dev `814d486`
+
+`create::api::trains::bogeys::register_bogey(r, block, kind, Geometry)` makes an addon block a bogey with its own
+wheel radius, wheel point spacing and default style; `register_style(r, id, Style)` registers a `BogeyStyle` naming
+its block for each `Size`. `geometry_of`, `style_of`, `block_for`, `next_style` and `can_assemble` read them back.
+Styles resolve to a block once every mod registered: a station assembles a train on an addon bogey only when its
+default style is registered and names it and no style names it under another size. The placed block rides, gives the
+train its geometry and lands back (`CarriageBogey.type`); the style from `BogeyData.BogeyStyle` (else default style)
+only picks what is drawn, the style's block for the bogey's size. An unregistered style is kept and draws the placed
+block. If the bogey does not resolve the station assembles nothing, keeps its blocks, and shows Create's
+`unmovableBlock` message; Create's opt-in diagnostic log (`CREATE_DEBUG_LOG`) says why once. A registered bogey with
+a horizontal `axis` holds the blocks at its axle's ends in a structure. Each bogey's radius and spacing drive its
+wheels, anchors, stress and stopping point; disassembly lands carriages in whole blocks counted from the station's
+track (`Train.disassemble`). A moving carriage draws the style's block model rigidly at the bogey's pose without
+drawing its placed cell among the carriage's blocks. Full semantics and limits are in `docs/addon-bogeys.md` and
+`docs/addon-api.md` §5.
+
+Checks on this worktree off `origin/main` `2f4772f6` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy, `test
+--locked` (1439 + 4 passed, 7 ignored), `cargo sunrise-mod check`; engine fmt, clippy, tests (2002 + 1); fuzz fmt,
+clippy, tests (173 + 1); data fmt, clippy, tests (76) and `registry --check` (3674 data overlays, 726 verified item
+definitions, 451 visual assets). New tests cover geometry bounds, mixed-spacing assembly/relocation/cutoff/stress,
+registration refusals and reserved namespaces, bracket/kinetic/rope-pulley role conflicts, default-style resolution,
+the diagnostic line and station failure, placed-block carrying and landing, style-selected model draw, `BogeyData`
+merging over a landed entity's own type and for both bogeys of one carriage, unknown-style survival, quarter-turned
+landing, whole-block disassembly cells for spacings 1, 2, 3, 4 and 8 forwards, backwards and along z with small
+offsets, three carriages with unequal gaps backwards, a longer tail round a corner landing along the
+station carriage (failing with the old end-to-end direction), landing and reassembly on bogeys spaced 1 and 8,
+portal halves and relocating mixed spacings, axle-end
+carrying (`Part::Bogey`), a missing mod's train staying put and unassemblable, pre-addon saves, client radius/state
+names/cell cache and exact-cell filtering.
+
+In game, single player world `BogeysSPReview`, image `native-814d486-47cf7db140fd`, temporary `bogeyprobe` mod (not
+committed; its style block uses a distinct gold model, and it registers blocks with wheel spacings 1, 4 and 8).
+Registration logged seven bogeys and three styles as `Ok`, a duplicate block, reserved `create:small_bogey` and
+`NaN`/zero geometry as `InvalidGeometry`, and correct queries (`geometry`, `style`, `block_for`, `next_style`,
+`can_assemble` true for registered blocks, false for the orphan whose default style was missing). On track
+`x=2..40` (later extended west for the wider bogeys) with stations `FarWest` (2), `West` (10) and `Alpha` (14), a
+glued carriage of an addon bogey at `[15,201,0]` (`small_bronze`, `BogeyData.{BogeyStyle:"bogeyprobe:steel",Paint:7}`),
+controls at `[15,202,0]`, a kindled blaze burner at `[16,202,0]`, and a stock small bogey and stone at
+`[19,201,0]`/`[19,202,0]` assembled at `Alpha` (train at `[15.5,200,0.5]`, conductor `[true,false]`). The station
+screenshot showed the style's gold `small_steel` model at the addon bogey's pose in place of the placed diamond
+block, not Create's bogey parts and no duplicate static cell. `go FarWest` moved the train to `FarWest` (speed 0,
+`PostTransit`); disassembly there landed `bogeyprobe:small_bronze` at `[3,201,0]` with
+`BogeyData.{Paint:7,BogeyStyle:"bogeyprobe:steel"}` (the placed block, not the style's `small_steel`). An
+`orphan_bronze` on the track refused assembly, left every block in place, and set the station failure
+`create.gui.assembly.exception.unmovableBlock` with args `["3","201","0"]`, block `bogeyprobe:orphan_bronze` and
+carriage `-1`.
+
+Trains of one carriage on `short_bronze` (spacing 1), `large_bronze` (4) and `long_bronze` (8) were assembled at
+`Alpha`, scheduled to `FarWest`, and disassembled after stopping: every one landed its bogey at `[3,201,0]`, controls
+at `[3,202,0]` and blaze burner at `[4,202,0]`, not shifted by the wheel spacing. Spacing 1 reassembled at `FarWest`
+and disassembled to the same cell; spacing 8 reassembled there too after extending the track past the station for
+its wheels. After writing `BogeyStyle:"gonemod:ghost",Paint:9` to the landed `small_bronze`, reassembly, save and
+quit, reopening with `BOGEYPROBE_ABSENT=1` (probe registers no bogeys or styles) kept the train, key and position at
+speed 0 through 200 ticks with `schedule true`, and `disassemble` was `false`. Saved again and reopened with full
+registration, the train loaded standing and disassembly restored `bogeyprobe:small_bronze` with
+`BogeyStyle:"gonemod:ghost",Paint:9`.
+
+Not tested in game: removing the mod's block definitions entirely (absent mode kept the block definitions, so the
+client still drew the addon model rather than Create's fallback bogey; resolution and fallback are unit-tested),
+quarter-turn landing (unit-tested), the corner-tail landing direction (engine-tested; the straight-track in-game
+checks above were not repeated for that direction-only change), axle-end carrying by a moving piston or bearing
+(unit-tested through `an_addon_bogey_holds_the_blocks_at_its_axle_ends`), style changes through
+`next_style`/`block_for` (API query only),
+dedicated server, and `./run.sh fuzz check` against a running server.
+
 ## Items with a lot of data in machines (branch `fix/big-items`, #1219), in game on Dev `814d486`
 
 The engine names a stack with components `id#<its NBT in hex>`, and that name was saved and sent as one NBT string, which holds at most 65,535 bytes. A
@@ -440,13 +566,13 @@ beside them.
 | The same, with another of its kind put in its place at once | Lost (the elevator wasn't tried before) | All back; a bearing, clock or pulley still driven takes its structure up again |
 | `/setblock` and `stop` (or Save and Quit) at once | Right | The same |
 | The same, the server killed right after a `save-all flush` in the removal's tick (server only) | Five lost | All back, five times of five, the piston's 6 poles too |
-| A clock and a piston taken in the tick of a save, after it, or a tick later, the server killed at once (server only) | Lost in one run of four, the piston too; right after a `stop` | **Still lost**, in two runs of four; right after a `stop` |
+| A clock and a piston taken in the tick of a save, after it, or a tick later, the server killed at once (server only) | Lost in one run of four, the piston too; right after a `stop` | Still lost, in two runs of four; right after a `stop`. Fixed since (#1220, above) |
 | All of them taken in a frozen game, their columns let go, the player back later | Every block and diamond loose on the ground; the gantry doubled | All back, the gantry once |
 | Four taken in one tick (server only) | Right | The same |
 | A clock's hand lands on a windmill's bearing, which turns, in a frozen game | Four planks and the windmill lost | Both back, the broken bearing drops |
 | A stone set where a clock's plank lands, in the tick the clock goes (server only) | Right | The same: the hand lands, the stone drops |
 | A bearing in the Nether with the player in the Overworld, frozen | Its plank lost | Back; the piston beside it right |
-| The same, the Nether's columns let go with it and the server stopped at once (server only) | Its plank, and a piston's plank, head and poles, lost | **Still lost** (`API_GAPS.md`, a write to another level as the world is saved) |
+| The same, the Nether's columns let go with it and the server stopped at once (server only) | Its plank, and a piston's plank, head and poles, lost | Still lost. Fixed since (#1220, above) |
 | A bearing with an arm of 60, its end in columns that aren't loaded (server only) | 60 planks | The same |
 | A vault with 7 diamonds on a bearing, frozen | Vault and diamonds lost | Back with its 7 diamonds |
 | A player standing on a windmill, and one on a seat on a bearing, frozen, leaving and joining again | Falls to the ground, the structure and the seat lost | Stands, or sits, where it landed, 20 health |
