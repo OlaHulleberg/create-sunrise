@@ -9,6 +9,113 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a moving structure collects, and gantries started from one block (branch `fix/moving-storage-saves`, #1232, #1225), in game on Dev `814d486`
+
+A harvester, drill, deployer or roller changed what its structure carries without the column being saved for it, so a bearing
+or windmill that only turns was saved with what it carried when something else last saved it. Every such change now goes
+through one function that has the structure saved, and only when something moved. Gantries were known by the block they
+started on, so a second one from there took the first one's contents, collider and drawing. Each now has a number of its own.
+
+Single player and a dedicated server with a joined client, before (`29084ec8`) and after; every block, crop and item counted.
+Each structure carried a chest of 7 diamonds and harvesters. "Closed" is Save and Quit or `stop` after more was cut, on the
+server with a `save-all flush` on the way. Blocks were placed by commands, and the player was in creative
+except where the table says survival.
+
+| Case | Before | After |
+|---|---|---|
+| Bearing, closed twice | 2 of 34 wheat kept (single player), then none; none of 34 (server) | All |
+| Windmill, closed twice | 3 of 22 kept, then 14 lost (single player); 11 lost (server) | All |
+| Piston, closed | Right (single player); 1 wheat lost (server, twice) | All |
+| Gantry, rope pulley, elevator, closed | Right | The same |
+| The server killed right after the flush | Not tried | What was cut before the flush is all there |
+| Deployer on a bearing placing 128 cobblestone from the chest, closed | 9 (single player) and 10 (server) doubled | 128 |
+| Train with a harvester, closed | Right | The same |
+| Minecart with two harvesters, closed (server only) | Right | The same |
+| A survival player takes the 7 diamonds out of the chest on a turning bearing that cuts crops, closed at once | Diamonds right, 2 of 17 wheat lost (server) | Right |
+
+| Gantries (a chest each, the contents told apart) | Before | After |
+|---|---|---|
+| Three from one block, landed | Only the last one's contents, 7 diamonds and 5 emeralds gone | Each has its own |
+| Three, the line broken ahead of the first as they run | The same loss | Each has its own |
+| Two from both sides of one shaft | Right | The same |
+| Two under way, closed (three on the server too) | Only one comes back | All, each with its own |
+| A world of `0.2.3` and one of `29084ec8`, closed with two gantries from one block and a harvesting bearing under way | - | Both gantries and the bearing are back and run on, nothing doubled; what the old save had lost stays lost |
+| A survival player rides the second of three and empties its chest as it runs | Carried, the right chest; the other two's contents wrong | Carried to the end, the right chest, the others keep theirs |
+| A gantry of a `0.2.3` world, closed with a player on it (server only) | The player falls through it on joining | The same; it is solid, carries them when they stand on it again and opens its chest |
+| A second player joins as three run, then the first lands and the others after it (server only) | Not tried | Three drawn apart for both players, each lands with its own |
+
+Columns written, counted by a temporary log in `persist::flush` (server): a bearing that cut 17 crops in 10 seconds wrote
+its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill's
+writes came one to two seconds apart as it cut and stopped with the crops.
+
+The independent review played it again in survival, full health, in both modes, with the same result in each: a bearing (51 of 51 wheat) and a windmill (17 of 17)
+closed twice, three gantries started by hand and closed twice with a number used again and the starting shaft removed, a roller using up its chest (64 of 64), a
+deployer (128 of 128), a portable storage interface (128 of 128) and a fluid tank at one (6000 of 6000 mB) closed during transfers, and a 0.2.4 world with two
+gantries and a harvesting bearing: all came back, less the 7 diamonds and 17 wheat that its save files already lacked.
+
+Not played: a clock (it has no actors), and a filter changed by a click on a bearing that runs. By reading, someone seated on the second of two gantries from
+one block may come back on the first when a world from 0.2.4 or older is opened.
+A gantry world of this version opened with an older one wasn't tried either.
+
+## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-rope`, #1161), in game on Dev `814d486`
+
+`Contraption.movePulley` wasn't ported. A structure that took a lowered pulley left its rope, magnet and the block under them standing; used again
+after landing elsewhere, the pulley made a second rope. Another rope pulley and a train refused a structure with a lowered pulley on it.
+
+- **Search.** A pulley, Create's or an addon's (`register_rope_pulley`), brings the ropes and magnets under it and the block under those, at most
+  `maxRopeLength` + 1 cells as in Java. A block glued beside the rope stays. A block under it that can't move refuses the structure.
+- **What is left breaks.** A pulley a structure takes without its rope breaks it (`PulleyBlock.onRemove`). `pulley_breaks` skipped that on purpose.
+- **Landing.** A moving block drops only onto an unbreakable block, or when it has no collision shape and the one in its way has; brittle ones
+  always dropped before. Ropes turned over (a horizontal bearing) break where they land. Doors, which Java breaks there too, aren't done.
+- **Water.** Structures leave water where a waterlogged block stood, as `removeBlocksFromWorld` does. This holds for every block, not only ropes.
+- **Trains** search as `CarriageContraption` does, with no forced direction. Blocks that only lie under a carriage, unglued, stay; a second bogey
+  that nothing but its place under the carriage holds is refused, as in Create.
+- **What else a block brings along** (`Contraption.moveBlock`), on every carrier: a piston its poles, head and what a sticky one holds, a pole its line
+  (an addon's encased poles too), a bearing or windmill bearing the block in front of it, a gantry shaft its line and the carriages on it, a carriage the block in front of
+  it and the shafts at its pinion, half a double chest the other, a bogey the blocks at its ends. A piston that is moving refuses the structure without a message.
+- **Turned a quarter**, a block with a shaft across its facing keeps that shaft in line with its neighbours (`DirectionalAxisKineticBlock.transform`). Played with a
+  piston and a gantry carriage; a saw's `flipped` isn't turned yet.
+
+Played in survival, in single player and on a dedicated server with a joined client, on main `397eff54` and on the branch, counting blocks and items
+before and after:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing, piston, gantry, cart; rope 0, 1 and 8, with and without a block under it, Create's and an addon's | rope and block stay behind | all of it lands with the pulley |
+| The same on a train driven to another station, and under another rope pulley | refused unless wound up | taken, landed |
+| The pulley wound up and let down again after landing elsewhere | a second rope and magnet; the first stays for good | one rope |
+| Three pulleys on one structure; a block glued beside the rope; a rope in water | ropes stay | ropes ride, the glued block and the water stay |
+| Carrier destroyed on the way; saved and restarted on the way | as above | nothing lost or doubled |
+| Turned over by a horizontal bearing | rope stays behind | rope breaks where it lands, as in Create |
+| A rope landing through a diamond block, dirt and grass; a carried torch landing on a block | not comparable: the rope stays | the rope breaks them and they drop; the torch drops |
+
+In these scenes the ropes were hung by command. All six carriers, both kinds tipped over, the restart and the driven train were played again with pulleys
+that had let their own rope down with a motor: same results, and the pulley's saved rest is the rope's length, or 0 once tipped. No train was
+destroyed on its way. Structures crossed chunk borders. A 0.2.3 world saved with a bearing, piston, gantry and cart under way lands with every block; a rope
+0.2.3 left behind stays where it is, and a pulley that 0.2.3 itself put down elsewhere is still drawn with the rope it lost until it is used. Riding ropes, magnets and the block under them were looked at in single player on a bearing, piston, cart and train.
+
+The other blocks were played in survival in both modes against main `3f5136d1`: one arm with all of them (pistons in and out, poles, both bearings, gantry
+shafts with a carriage, a double chest with items) on each carrier, every block and item counted.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Bearing turned 90 and 180, one tipped over, cart, train | poles, head, blocks in front, shafts and half the chest stay behind | all of it rides and lands, but for what a steadied bearing holds |
+| Piston, gantry, rope pulley | stuck on what it left; the piston breaks a gantry carriage off | all of it rides and lands |
+| The same, saved and restarted on the way | not played | nothing lost or doubled; the tipped one broke the block its steadied bearing had left in its way, which dropped |
+| Taken again after a quarter turn; the landed pistons driven in and out | not played | works |
+| A piston that is moving | taken, its 4 poles drop | refused until it stops |
+| A running windmill | its sails go back where they stood, the bearing rides | the same |
+| Trains assembled and saved by main, with a piston and poles, a gantry, a windmill, a second bogey | rode with what lay under them | land whole; assembled again the piston's poles and the windmill's block ride, the train with the second bogey is refused |
+
+A windmill bearing with obsidian in front of it, on a cart and on a train, in survival in both modes: both are refused and say so (the assembler's goggles
+text, the station's screen with the carriage's number), naming obsidian and its place. With the obsidian gone both assemble and the message goes.
+
+Left out: Create gives a mechanical bearing on a cart, or on a bearing with the same axis, a contraption of its own that stays upright. The port has none, so what
+such a bearing holds stays where it is, as before. A running windmill's sails don't ride and start again (`disassembleForMovement`).
+
+Not played: ropes over 384 blocks (engine tests only; the world is 384 high). Mirrored pulleys (`startMirroringOther`) aren't in the port; several
+pulleys on one structure were played instead. A pulley that is running can't be taken, as in Create.
+
 ## Who walks over a train down a slope isn't dropped between two carriages (branch `fix/walkers-main`), in game on Dev `814d486`
 
 Since #1159 (`d0048486`), who walked or sprinted ahead along a train going down a slope often fell between two carriages where the

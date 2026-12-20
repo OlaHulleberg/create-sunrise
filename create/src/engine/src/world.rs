@@ -439,7 +439,7 @@ pub struct Dimension {
     /// (`neighborChanged`).
     pub gantry_survive: Vec<[i32; 3]>,
     pub gantries: Vec<crate::gantry::Moving>,
-    /// Where the gantries taken out for their tick started ([`Self::take_gantries`]).
+    /// The keys of the gantries taken out for their tick ([`Self::take_gantries`]).
     gantries_out: Vec<[i32; 3]>,
     /// Mechanical bearings with `assembleNextTick` set (`MechanicalBearingBlockEntity.onSpeedChanged`,
     /// or a click on one not running), for their next tick.
@@ -830,7 +830,7 @@ impl Dimension {
     /// The moving gantries, out of [`Self::gantries`] for their tick, which
     /// [`Self::return_gantries`] ends.
     pub fn take_gantries(&mut self) -> Vec<crate::gantry::Moving> {
-        self.gantries_out = self.gantries.iter().map(|g| g.start).collect();
+        self.gantries_out = self.gantries.iter().map(|g| g.key()).collect();
         std::mem::take(&mut self.gantries)
     }
 
@@ -841,10 +841,16 @@ impl Dimension {
         self.gantries = kept;
     }
 
-    /// Whether the gantry that started at `start` moves, or did as this tick of theirs began: an
-    /// entity that is there isn't loaded a second time.
-    pub fn gantry_moves(&self, start: [i32; 3]) -> bool {
-        self.gantries_out.contains(&start) || self.gantries.iter().any(|g| g.start == start)
+    /// Whether the gantry known by `key` moves, or did as this tick of theirs began: an entity
+    /// that is there isn't loaded a second time.
+    pub fn gantry_moves(&self, key: [i32; 3]) -> bool {
+        self.gantries_out.contains(&key) || self.gantries.iter().any(|g| g.key() == key)
+    }
+
+    /// The number of the next gantry to start at `start`: the first that none moving has.
+    pub fn next_gantry(&self, start: [i32; 3]) -> i32 {
+        let free = |n: &i32| !self.gantry_moves(crate::gantry::key(start, *n));
+        (1..).find(free).unwrap_or(1)
     }
 
     /// Whether the structure of the bearing, piston, pulley or elevator at `pos` is out of the
