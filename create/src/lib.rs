@@ -167,6 +167,7 @@ impl Hooks for Create {
                 world::begin_tick();
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
+                    glue::entity_data::arrive(host);
                 }
             }
             crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
@@ -191,6 +192,26 @@ impl Hooks for Create {
         }
         for s in SUBSYSTEMS {
             s.tags_updated(cx);
+        }
+    }
+
+    fn player_command(
+        &self,
+        host: &mut dyn ServerHost,
+        _event: &mut crate::platform::PlayerCommandEvent<'_, '_>,
+    ) -> Flow {
+        glue::entity_data::arrive(host);
+        Flow::Continue
+    }
+
+    fn chunk_data_load(
+        &self,
+        context: &dyn crate::platform::ChunkDiskHost,
+        _event: &mut crate::platform::ChunkDataLoadEvent<'_>,
+    ) {
+        let job = context.job();
+        if job.kind == crate::platform::ChunkDiskKind::Full {
+            glue::entity_data::coming(job.dimension.as_str(), job.pos);
         }
     }
 

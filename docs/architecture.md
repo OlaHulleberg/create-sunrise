@@ -82,7 +82,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    what belongs to no block entity goes into the column's attachment (`chunk_data_save`). A block
    entity's loaded data reaches every subsystem's `load_entity` (Create's `read`) once its column's
    attachment is read (`chunk_load`, which also reads what older versions kept there for block
-   entities). Accepted value settings and handle interactions run the same publication and column
+   entities). The game runs commands and functions before it tells of a column that came, so the data is
+   also taken as the tick starts, before a player's command and as a block breaks (`entity_data::arrive`,
+   `arrive_at`), and a block that goes with data not read yet goes by that data (`entity_data::leaving`). Accepted value settings and handle interactions run the same publication and column
    flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
    the logistics networks, the station ports, the cart couplings) is written to files in the world's folder
    (`glue/world_data.rs`), when it changed, as the server starts a world save (`world_save_start`).

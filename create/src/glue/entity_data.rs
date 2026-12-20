@@ -25,7 +25,7 @@ use crate::platform::{
 };
 use create_engine::Block;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// What the subsystems write for the block entities of one column, by position.
 pub type Entities = BTreeMap<[i32; 3], Compound>;
@@ -51,7 +51,14 @@ type Loaded = (LevelRef, [i32; 3], Record, bool);
 /// command cleared it first.
 type Left = (LevelRef, [i32; 3], Record, bool);
 
+/// A block entity the mod was not told of yet: its state's id, its block and its saved data.
+type Arrived = (u32, Block, Compound);
+
 thread_local! {
+    /// The columns whose saved data was read and that [`arrive`] has not seen in the level.
+    static COMING: RefCell<BTreeSet<(String, [i32; 2])>> = const { RefCell::new(BTreeSet::new()) };
+    /// What [`arrive`] found, until the mod is told of the column.
+    static ARRIVED: RefCell<HashMap<(usize, [i32; 3]), Arrived>> = RefCell::new(HashMap::new());
     /// Each level's index and game time at its last publication, for the save hook's live fields.
     static CLOCKS: RefCell<HashMap<LevelRef, (usize, i64)>> = RefCell::new(HashMap::new());
     static RECORDS: RefCell<HashMap<(LevelRef, [i32; 3]), Record>> = RefCell::new(HashMap::new());
@@ -194,8 +201,8 @@ fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) 
         let i = p.iter().position(|(l, q, ..)| (*l, *q) == (level, pos))?;
         Some(p.remove(i).2)
     });
-    let placed = PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
-    if placed && let Some(record) = held {
+    PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
+    if let Some(record) = held {
         LEFT.with_borrow_mut(|l| l.push((level, pos, record, true)));
     }
 }
@@ -378,16 +385,137 @@ pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
     forget(|l, q, r| q == pos && r.block == block && super::world::level_of(l) == Some(dim));
 }
 
-/// The `block` at `pos` of level `dim` goes, and data it loaded may not be read yet: what it holds
-/// is read now, so it goes as what was read before does. Nothing is read once it is gone, or the
-/// next block there would have it. `cleared`: the write emptied it first (`Clearable.tryClear`);
-/// `drops`: what is left in it then drops. Data loaded into one that stood (`/data`) is not: the
-/// world has what that one holds already.
+/// The saved data of column `chunk` was read: the game has the column in its level by the next
+/// tick, or a later one, and tells the mod of it in that tick, after commands and functions ran.
+pub fn coming(dimension: &str, chunk: [i32; 2]) {
+    COMING.with_borrow_mut(|c| c.insert((dimension.to_owned(), chunk)));
+}
+
+/// What the block entities hold of the columns that came and that the mod is yet to be told of,
+/// before what runs now changes them. Data without the marker may be an older version's, whose
+/// column says what it holds: it is left to that.
+pub fn arrive(host: &dyn crate::platform::Host) {
+    if COMING.with_borrow(BTreeSet::is_empty) && ARRIVED.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let told = |dim, [x, _, z]: [i32; 3]| super::column_told(dim, [x >> 4, z >> 4]);
+    ARRIVED.with_borrow_mut(|a| a.retain(|(dim, pos), _| !told(*dim, *pos)));
+    COMING.with_borrow_mut(|c| {
+        c.retain(|(dimension, chunk)| {
+            let Some((dim, level)) = super::world::level_index(dimension)
+                .and_then(|dim| Some((dim, super::world::level_handle(dim)?)))
+            else {
+                return true;
+            };
+            let there = |c: crate::platform::ChunkRef| c.loaded(host);
+            if super::column_told(dim, *chunk) {
+                return false;
+            }
+            if !level.chunk_ref(host, *chunk).is_some_and(there) {
+                return true;
+            }
+            arrived(host, dim, level, chunk.map(|v| v << 4));
+            false
+        });
+    });
+}
+
+fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]: [i32; 2]) {
+    let all = level.block_entities(host, [x, i32::MIN, z], [x + 16, i32::MAX, z + 16]);
+    for pos in all.into_iter().flatten().map(|e| e.pos) {
+        let state = level.block_state(host, pos);
+        note_arrived(dim, pos, state, || {
+            host.block_entity(level, pos)?.data(host)
+        });
+    }
+}
+
+/// As [`arrive`], for the block at `pos` of level `dim` as it breaks, which a command can do before
+/// the first tick of its column. A belt breaks whole.
+pub fn arrive_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3]) {
+    let see = |p: [i32; 3]| {
+        if super::column_told(dim, [p[0] >> 4, p[2] >> 4]) {
+            return None;
+        }
+        let data = || level.block_entity_data(level.block_entity(p)?);
+        let id = note_arrived(dim, p, level.block_state(p), data)?;
+        with_world(|w| w.table.belt_segment(id)).flatten()
+    };
+    let Some(first) = see(pos) else {
+        return;
+    };
+    for forward in [true, false] {
+        let mut last = first.next(pos, forward);
+        while let Some(p) = last {
+            last = see(p).and_then(|s| s.next(p, forward));
+        }
+    }
+}
+
+/// Keeps what the block entity at `pos` holds by its `data` until the mod is told of it; its
+/// state's id.
+fn note_arrived(
+    dim: usize,
+    pos: [i32; 3],
+    state: Option<crate::platform::BlockState>,
+    data: impl FnOnce() -> Option<Compound>,
+) -> Option<u32> {
+    let id = states::id(state?)?;
+    let block = with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten()?;
+    keys(SUBSYSTEMS, block).any(|k| k != MARKER).then_some(())?;
+    let data = data().filter(|d| d.contains_key(&MARKER.into()))?;
+    ARRIVED.with_borrow_mut(|a| a.insert((dim, pos), (id, block, data)));
+    Some(id)
+}
+
+/// The block at `pos` of level `dim` goes. If the mod was not told of its column yet, it comes in
+/// now with its data still to be read ([`arrive`]), to go as any other does.
+pub fn untold(dim: usize, pos: [i32; 3]) {
+    let take = |p: [i32; 3]| ARRIVED.with_borrow_mut(|a| a.remove(&(dim, p)));
+    let Some((id, block, data)) =
+        take(pos).filter(|_| !super::column_told(dim, [pos[0] >> 4, pos[2] >> 4]))
+    else {
+        return;
+    };
+    let comes = |p: [i32; 3], id, data: &Compound| {
+        with_world(|w| {
+            w.column_loaded(dim, p[0] >> 4, p[2] >> 4);
+            super::kinetics::read_entity(w, dim, p, id, data);
+        });
+    };
+    comes(pos, id, &data);
+    // A belt breaks whole.
+    let segment = |id| with_world(|w| w.table.belt_segment(id)).flatten();
+    for forward in [true, false] {
+        let mut last = segment(id).map(|s| (pos, s));
+        while let Some((p, s)) = last {
+            last = s.next(p, forward).and_then(|n| {
+                let (id, _, data) = ARRIVED.with_borrow(|a| {
+                    a.get(&(dim, n)).filter(|a| segment(a.0).is_some()).cloned()
+                })?;
+                comes(n, id, &data);
+                Some((n, segment(id)?))
+            });
+        }
+    }
+    if let Some(level) = super::world::level_handle(dim)
+        && !unread(dim, pos)
+    {
+        let fields = own_fields(SUBSYSTEMS, block, &data);
+        PENDING.with_borrow_mut(|p| p.push((level, pos, Record { block, fields }, true)));
+    }
+}
+
+/// The `block` at `pos` of level `dim` goes, and data it loaded may not be read yet. What it holds
+/// is what that data says, however it came by it (placed with it, come in with its chunk, changed by
+/// `/data`): what the world has of an older one goes without dropping, and the data is read now, so
+/// it goes as what was read before does. Nothing is read once it is gone, or the next block there
+/// would have it. `cleared`: the write emptied it first (`Clearable.tryClear`); `drops`: what is
+/// left in it then drops.
 pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bool) {
     let Some(level) = super::world::level_handle(dim) else {
         return;
     };
-    let placed = PLACED.with_borrow(|p| p.contains(&(level, pos)));
     let Some(fields) = PENDING.with_borrow_mut(|p| {
         let i = p
             .iter()
@@ -410,8 +538,11 @@ pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bo
     }) else {
         return;
     };
+    for s in SUBSYSTEMS {
+        s.forget_held(dim, pos, block);
+    }
     // The original of a belt moved here drops what it held itself (`CreateWorld::settle_moves`).
-    if !placed || !drops || with_world(|w| w.is_moved_copy(dim, pos)).unwrap_or(false) {
+    if !drops || with_world(|w| w.is_moved_copy(dim, pos)).unwrap_or(false) {
         return;
     }
     for s in SUBSYSTEMS {
@@ -801,6 +932,8 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     forget(|l, q, _| l == level && !outside(&q));
     HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
     ENTITIES.with_borrow_mut(|e| e.retain(|(l, p), _| *l != level || outside(p)));
+    let dim = super::world::level_of(level);
+    ARRIVED.with_borrow_mut(|a| a.retain(|(d, p), _| Some(*d) != dim || outside(p)));
 }
 
 #[cfg(test)]
@@ -833,6 +966,8 @@ pub fn note_loaded(level: LevelRef, pos: [i32; 3], block: Block, fields: Compoun
 
 /// The world closed.
 pub fn clear() {
+    COMING.with_borrow_mut(BTreeSet::clear);
+    ARRIVED.with_borrow_mut(HashMap::clear);
     CLOCKS.with_borrow_mut(HashMap::clear);
     RECORDS.with_borrow_mut(HashMap::clear);
     PENDING.with_borrow_mut(Vec::clear);
@@ -1539,6 +1674,24 @@ mod tests {
                         s.place(a, TRACK);
                         arrives(a);
                         assert_eq!(curves(&mut s), (1, 0), "{name}: loaded with its chunk");
+                        arrives(a);
+                        write(&mut s, a, AIR, update);
+                        assert_eq!(curves(&mut s), (0, 1), "{name}: changed with /data, broken");
+                        s.place(a, TRACK);
+                        arrives(a);
+                        write(&mut s, a, AIR, update);
+                        assert_eq!(curves(&mut s), (0, 1), "{name}: broken as it loads");
+                        s.place(a, TRACK);
+                        arrives(a);
+                        assert_eq!(curves(&mut s), (1, 0), "{name}: loaded again");
+                        let fields = Compound::new();
+                        let none = Record {
+                            block: Block::Track,
+                            fields: fields.clone(),
+                        };
+                        came(level, a, none, true, &fields);
+                        write(&mut s, a, AIR, update);
+                        assert_eq!(curves(&mut s), (0, 0), "{name}: taken out with /data");
                         with_world(|w| w.dims[dim] = Default::default());
                         s.place(a, AIR);
                         // A copy that came and went just before leaves no mark on it.
@@ -1575,6 +1728,7 @@ mod tests {
         fn write(&mut self, pos: [i32; 3], is: &str, flags: crate::platform::BlockUpdateFlags) {
             let old = self.s.level().block(pos);
             self.s.place(pos, is);
+            self.s.entity_data.remove(&pos);
             let new = self.s.level().block(pos);
             crate::glue::block_changed(0, pos, old, new, flags);
             self.data.remove(&pos);
@@ -1589,6 +1743,18 @@ mod tests {
             note_loaded(level, pos, self.block, fields);
             PLACED.with_borrow_mut(|p| p.insert((level, pos)));
             self.data.insert(pos, data);
+        }
+
+        /// The block at `pos` is there with its chunk, and the mod is not told of either yet.
+        fn come_untold(&mut self, pos: [i32; 3], mut data: Compound) {
+            self.s.place(pos, self.name);
+            self.s
+                .set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+            data.insert(MARKER.into(), Tag::Byte(1));
+            crate::glue::forget_column(0, [pos[0] >> 4, pos[2] >> 4]);
+            self.s.entity_data.insert(pos, data.clone());
+            let arrived = (self.s.level().block(pos), self.block, data);
+            ARRIVED.with_borrow_mut(|a| a.insert((0, pos), arrived));
         }
 
         /// `/data` on the block that stands at `pos`: its entity loads all it holds again.
@@ -1622,7 +1788,10 @@ mod tests {
 
         fn destroy(&mut self, pos: [i32; 3]) {
             let air = crate::glue::trains::test_server::AIR;
-            // Its block's drops have it (`glue::drops`).
+            // Its block's drops have it (`glue::drops`), also where no tick began since it came.
+            ARRIVED.with_borrow_mut(|a| a.remove(&(0, pos)));
+            arrive_at(&crate::glue::trains::test_server::LevelView(self.s), 0, pos);
+            untold(0, pos);
             if self.block == Block::Clipboard
                 && let Some(stack) = crate::glue::decor::dropped_clipboard(0, pos)
             {
@@ -1934,16 +2103,35 @@ mod tests {
                             ("moved", |c| c.clear(AT, true), 0),
                         ];
                         for (how, goes, want) in goes {
-                            for late in ["at once", "later", "after /data"] {
+                            for late in ["at once", "untold", "later", "after /data", "emptied"] {
+                                let stood = !matches!(late, "at once" | "untold");
                                 // Belts form with their tick; that read is the chain's.
-                                if late != "at once" && block == Block::Belt {
+                                if stood && block == Block::Belt {
                                     continue;
                                 }
-                                c.place(AT, data.clone());
-                                if late != "at once" {
+                                // Their data is never without what they hold.
+                                let always = [Block::ItemDrain, Block::CrushingWheelController];
+                                if late == "emptied" && always.contains(&block) {
+                                    continue;
+                                }
+                                if late == "untold" {
+                                    c.come_untold(AT, data.clone());
+                                } else {
+                                    c.place(AT, data.clone());
+                                }
+                                if stood {
                                     tick(&mut c);
                                 }
+                                let mut want = want;
                                 if late == "after /data" {
+                                    c.data(AT);
+                                } else if late == "emptied" {
+                                    // What a deployer holds is read once, as it comes.
+                                    want = match (block, how) {
+                                        (Block::Deployer, "broken" | "set") => 2,
+                                        _ => 0,
+                                    };
+                                    c.data.insert(AT, Compound::new());
                                     c.data(AT);
                                 }
                                 goes(&mut c);
@@ -2162,6 +2350,31 @@ mod tests {
                             let left = left + usize::from(blank);
                             assert_eq!(c.dropped(), left, "{name} {n}: left");
                         }
+                        let goes: [(Step, usize); 2] =
+                            [(|c| c.destroy(A), 1), (|c| c.clear(A, false), set)];
+                        for (goes, want) in goes {
+                            // Another, whose data is read before.
+                            c.place(B, data.clone());
+                            c.come_untold(A, data.clone());
+                            goes(&mut c);
+                            assert_eq!(c.dropped(), want, "{name}: as its chunk comes in");
+                            c.destroy(B);
+                            let other = usize::from(block != Block::CopycatPanel);
+                            assert_eq!(c.dropped(), other, "{name}: the other one");
+                            c.write(A, name, crate::glue::server::update_all());
+                            c.dropped();
+                            c.destroy(A);
+                            let blank = usize::from(block == Block::LecternController);
+                            assert_eq!(c.dropped(), blank, "{name}: the next one");
+                            if block == Block::CopycatPanel {
+                                continue;
+                            }
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            c.data(A);
+                            goes(&mut c);
+                            assert_eq!(c.dropped(), want, "{name}: changed with /data");
+                        }
                         if block == Block::LecternController {
                             c.place(A, data.clone());
                             assert_eq!(c.dropped(), 0);
@@ -2169,14 +2382,6 @@ mod tests {
                             assert_eq!(c.dropped(), 0, "read before it moved");
                             c.destroy(B);
                             assert_eq!(c.dropped(), 1);
-                            let goes: [Step; 2] = [|c| c.destroy(A), |c| c.clear(A, false)];
-                            for goes in goes {
-                                c.place(A, data.clone());
-                                assert_eq!(c.dropped(), 0);
-                                c.data(A);
-                                goes(&mut c);
-                                assert_eq!(c.dropped(), 1, "changed with /data");
-                            }
                             // One that stood, broken, and another set there and broken.
                             c.place(A, data.clone());
                             assert_eq!(c.dropped(), 0);

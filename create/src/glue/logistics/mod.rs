@@ -283,6 +283,10 @@ impl Subsystem for Logistics {
         load_entity(lv, pos, block, tag);
     }
 
+    fn forget_held(&self, dim: usize, pos: [i32; 3], _block: Block) {
+        with_world(|w| w.forget_filters(dim, pos));
+    }
+
     fn read_leaving(&self, dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
         if block == Block::Belt {
             read_belt(dim, pos, tag);

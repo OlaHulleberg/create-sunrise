@@ -2807,16 +2807,10 @@ impl CreateWorld {
             .and_then(|s| self.table.get(s))
             .map(|(b, _)| b);
         let stays = drops && block.is_some_and(crate::drops::outlives_clearing);
+        self.forget_slot_filter(dim, pos);
         let d = &mut self.dims[dim];
         if !drops {
             d.deployers_left.retain(|(at, _)| *at != pos);
-        }
-        d.chute_filters.remove(&pos);
-        if d.plumbing.filters.remove(&pos).is_some() {
-            d.plumbing.filter_changes.push(pos);
-            d.fluid_transport
-                .changed
-                .push(crate::fluids::runtime::Change::Pipe(pos));
         }
         d.unsaved.push((pos[0] >> 4, pos[2] >> 4));
         if stays {
@@ -2845,6 +2839,27 @@ impl CreateWorld {
         }
         d.depot_incoming.remove(&pos);
         d.crafter_covers.remove(&pos);
+        self.forget_filters(dim, pos);
+        let station = crate::network::Place { dim, pos };
+        self.railway.auto_schedules.remove(&station);
+    }
+
+    /// The filter of the one slot of the block at `pos` is gone, and doesn't drop.
+    fn forget_slot_filter(&mut self, dim: usize, pos: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        d.chute_filters.remove(&pos);
+        if d.plumbing.filters.remove(&pos).is_some() {
+            d.plumbing.filter_changes.push(pos);
+            d.fluid_transport
+                .changed
+                .push(crate::fluids::runtime::Change::Pipe(pos));
+        }
+    }
+
+    /// Every filter of the block at `pos` is gone, and none drops.
+    pub fn forget_filters(&mut self, dim: usize, pos: [i32; 3]) {
+        self.forget_slot_filter(dim, pos);
+        let d = &mut self.dims[dim];
         d.observer_filters.remove(&pos);
         if let Some(controls) = d.controls.get_mut(&pos) {
             controls.filter = None;
@@ -2854,8 +2869,6 @@ impl CreateWorld {
         }
         d.tunnel_filters.retain(|(p, _), _| *p != pos);
         d.detectors.clear_filter(pos);
-        let station = crate::network::Place { dim, pos };
-        self.railway.auto_schedules.remove(&station);
     }
 
     /// A copy takes the place of the belt segment at `pos`, if one is there. What a belt held goes

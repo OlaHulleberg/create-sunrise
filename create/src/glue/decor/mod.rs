@@ -604,6 +604,10 @@ impl Subsystem for Decor {
         }
     }
 
+    fn forget_held(&self, dim: usize, pos: [i32; 3], block: Block) {
+        tick::take(dim, pos, block);
+    }
+
     /// Another of its kind stands there by now: what it held is put in and taken out again.
     fn drop_unread(
         &self,
@@ -737,6 +741,9 @@ pub(crate) fn placed_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
 /// (a player's break drops it once the block is gone); a plain one where it has nothing on it.
 /// None while its data is unread: it drops once that is.
 pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> {
+    if super::entity_data::unread(dim, pos) {
+        return None;
+    }
     let kept = read(dim, |d| {
         let gone = || {
             let change = d.changes.iter().rev().find(|c| c.0 == pos)?;
@@ -744,10 +751,7 @@ pub(crate) fn dropped_clipboard(dim: usize, pos: [i32; 3]) -> Option<ItemStack> 
         };
         d.clipboards.get(&pos).or_else(gone).cloned()
     });
-    if kept.is_some() || super::entity_data::unread(dim, pos) {
-        return kept;
-    }
-    plain_clipboard()
+    kept.or_else(plain_clipboard)
 }
 
 pub(crate) use saved::CLIPBOARD as CLIPBOARD_ITEM_KEY;

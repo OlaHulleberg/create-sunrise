@@ -9,6 +9,58 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What a block holds as its chunk loads, and after `/data` (branch `fix/unread-data`, #1252, #1253), in game on Dev `814d486`
+
+- **As its chunk loads.** A chunk is in its level before the game tells the mod of it or of its block entities' data, and commands and the tick's functions
+  run in between (by a log of the order). A block that one of them broke then lost what the mod keeps for it. Set over by a command, its block entity is gone
+  by the time the mod is told of the change. What a chunk's blocks hold is now taken as the tick starts, before a player's command and as a block breaks
+  (`entity_data::arrive`).
+- **Changed with `/data` and gone in the same tick**, a block dropped what it held and what the data says. A block that goes with data not read yet now goes
+  by that data alone (`entity_data::leaving`), and what the mod had of it goes without dropping. A deployer's hand stays as it was, as in Create, which
+  reads it once.
+
+Survival wasn't seen to reach the first. On main 60 deployers beside TNT that was lit as its chunks left (come back to in both modes, and a world opened again
+in single player) and 30 placards before pistons whose repeater was still counting all dropped everything. It took a function that runs each tick, or a
+command that lands as the chunk comes. A train, a drill and a break by hand were not tried there.
+
+Single player and a dedicated server with a joined client, main `70d7a1c6` and the branch, 38 kinds of block, a table cloth and tracks, each walled off and
+every item counted:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Broken by a tick function as its chunk loads: deployer, saw, crusher, belt, placard, lectern, packager, ticker, crate, hatch, cloth, and the filters of basin, brass funnel, roller, controls, smart pipe, observer and switch | what they held is lost | the same drops as 3 s later |
+| The same: arm, crafter, smart chute's filter and copycat | lost in single player, not seen on the server | as 3 s later |
+| Set over then: deployer, roller, placard, lectern; crafter, tunnel (single player) | lost | as 3 s later |
+| Moved with `/clone` then, and the copy broken | once | the same |
+| A plain one set there after, and broken | empty | empty |
+| A deployer broken by a player's or the console's command that lands as its chunk comes; set over by a player's | what it held is lost | all of it drops |
+| Set over by the console's command then (server) | what it held is lost | still lost |
+| A track broken then, at either end of its curve | the curve once | the same |
+| `/data` with another item, then broken or set over in that tick: crate, hatch, placard, copycat | the old and the new one | the new one |
+| The same: arm, saw, crusher, crafter, belt, ticker, and each filter | the old one | the new one |
+| The same: drain, ejector and cloth | nothing | the new one |
+| `/data` that changes nothing, then broken: crate, hatch, placard, clipboard, copycat | twice | once |
+| A curve taken out of a track with `/data`, the track broken in that tick | the curve drops | it doesn't |
+
+The scenes of #1251 (below) gave the same on both in both modes, line for line. These, the table and the commands were played on the branch as it is, with main
+`2f4772f6` in it; the survival trips (TNT on the server and in a world opened again in single player, pistons on the
+server; all dropped once) and the times on earlier builds of it. The server took up to 0.09 ms more for an ordinary chunk; a chunk of 1,024 deployers or saws took
+10 to 18 ms more to come in and one of 1,024 shafts 5 to 9 ms (the mod's own loading of the deployers took 12 to 22 ms). Breaking 30,720 deployers took 3.2
+to 3.9 s, on main 3.3 to 3.4 s. The unit tests cover what a block drops once its data is at hand; that the hooks come in time, and the copycat's material, only
+the game shows.
+
+Left:
+
+- A block whose chunk an older version saved, without the mark of today's data, still loses what it held if it is broken as that chunk loads.
+- What the console sets another block over in the moment a chunk comes, before the next tick starts, is still lost: no hook comes before it (API_GAPS.md).
+- One of the same state set or cloned over a block as its chunk loads was not tried; the game tells of no change there.
+- A drain whose item `/data` changes throws it off within a second, as on main.
+- In one single player run on the branch two stacks of 5 gold that had dropped right became stacks of 4 on the ground some seconds later, and one of them 2. What took
+  them was not found; 24 more single player passes of that scene and 36 on the server, half of each on main, kept every item.
+- That run's server closed at its first autosave ("entity pass is lifted", sunrise-org/sunrise#8305, seen on main before); the rows it missed were played again.
+- A factory gauge that loses panels with `/data` still has them when it is broken later, as on main. In Create they go (`FactoryPanelBehaviour.read`).
+- A shop's table cloth broken before its data is read drops without its shop, as on main (from the code; not played).
+
 ## What a block held when a command breaks or replaces it (branch `fix/command-losses`, #1222, #1218), in game on Dev `814d486`
 
 - **Broken in the tick it was set.** A placed block's data is read at the next tick, so a block gone by then lost what it held, and the next block
@@ -49,8 +101,7 @@ structures that land and break at once, a printed schematic and `/clone ... move
 found one doubling that main didn't have: a block changed with `/data` and broken or set over in the same tick dropped its filter, payments or gauges twice (14
 kinds, and a lectern set over). Fixed and played again in both modes: each drops once, and a broken lectern too, which doubled on main.
 
-Left, as on main: a machine broken in the tick its chunk loads loses what the mod keeps for it (#1252), and a crate, hatch, placard, clipboard or copycat changed with
-`/data` and broken in that tick drops twice (#1253).
+Left then, and closed since (above): what is broken in the tick its chunk loads (#1252) or changed with `/data` (#1253).
 
 Not played: another mod's belt acting as Create's (tested without the game), and what the tank and spout hold, as fluids don't drop.
 

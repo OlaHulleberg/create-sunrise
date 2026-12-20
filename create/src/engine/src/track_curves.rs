@@ -287,6 +287,15 @@ impl Curves {
         others
     }
 
+    /// The curves that start at `pos` go and drop nothing: what its data says of them is newer.
+    pub fn forget_at(&mut self, pos: [i32; 3]) {
+        let list = self.at.get(&pos).into_iter().flatten();
+        let others: Vec<[i32; 3]> = list.filter(|c| c.primary).map(|c| c.to).collect();
+        for to in others {
+            self.remove_curve(pos, to);
+        }
+    }
+
     /// `CurvedTrackDestroyPacket`: `removeConnection` at the track at `from` and at the one at
     /// `to`, its fake track taken up with it. The curve as drawn from its primary end, for the
     /// caller's drops; None (and nothing changed) if `from` holds no curve to `to`.

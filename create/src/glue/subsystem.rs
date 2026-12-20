@@ -227,9 +227,14 @@ pub trait Subsystem: Sync {
         self.load_entity(lv, pos, block, tag);
     }
 
-    /// The `block` at `pos` goes in the tick it was placed in, its data not read yet: what it
-    /// holds by `tag` is read now, to go with it as it would a tick later. There is no level at
-    /// hand: what takes one to read waits for [`drop_unread`](Self::drop_unread).
+    /// The `block` at `pos` goes with data it loaded not read yet, which says what it holds: what
+    /// this subsystem has of that goes, and doesn't drop. What [`read_leaving`](Self::read_leaving)
+    /// replaces can stay.
+    fn forget_held(&self, _dim: usize, _pos: [i32; 3], _block: create_engine::Block) {}
+
+    /// The `block` at `pos` goes, its data not read yet: what it holds by `tag` is read now, to go
+    /// with it as it would a tick later. There is no level at hand: what takes one to read waits
+    /// for [`drop_unread`](Self::drop_unread).
     fn read_leaving(
         &self,
         _dim: usize,

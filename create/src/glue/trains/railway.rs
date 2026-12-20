@@ -271,8 +271,28 @@ impl Subsystem for Trains {
         }
     }
 
-    fn reads_gone(&self) -> bool {
-        true
+    fn forget_held(&self, dim: usize, pos: [i32; 3], block: create_engine::Block) {
+        if block == create_engine::Block::Track {
+            with_world(|w| w.dims[dim].track_curves.forget_at(pos));
+        }
+    }
+
+    /// The engine drops them with their track (`removeInboundConnections`): those whose other end
+    /// is a track, or in a column that isn't known yet.
+    fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
+        if block != create_engine::Block::Track {
+            return;
+        }
+        with_world(|w| {
+            for c in saved::curves_of(tag.get(&CONNECTIONS.into())) {
+                let c = c.read_at(pos);
+                if w.block_at(dim, c.to) == Some(create_engine::Block::Track)
+                    || !crate::glue::column_told(dim, [c.to[0] >> 4, c.to[2] >> 4])
+                {
+                    w.dims[dim].track_curves.add(c);
+                }
+            }
+        });
     }
 
     /// `TrackBlockEntity.read`.
