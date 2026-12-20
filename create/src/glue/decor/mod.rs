@@ -201,7 +201,7 @@ pub(in crate::glue) fn holds_placard(dim: usize, pos: [i32; 3]) -> bool {
 
 /// Whether what `b` holds drops whatever takes it, as no `clearContent` empties it first.
 pub(in crate::glue) fn drops_by_itself(b: Block) -> bool {
-    b == Block::Placard || bracketed(b)
+    matches!(b, Block::Placard | Block::LecternController) || bracketed(b)
 }
 
 /// The blocks whose changes this module looks at (besides bracketed ones holding a bracket).

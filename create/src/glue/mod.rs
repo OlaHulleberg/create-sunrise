@@ -323,8 +323,9 @@ pub(crate) fn keeps_contents(old: u32, new: u32, flags: crate::platform::BlockUp
         && block(old) != block(new)
 }
 
-/// As `keeps_contents`, for what the `was` there held besides an inventory: a placard's item and a
-/// bracket drop from the block itself (`onRemove`), unless the write suppresses drops.
+/// As `keeps_contents`, for what the `was` there held besides an inventory: a placard's item, a
+/// lectern's controller and a bracket drop from the block itself (`onRemove`), unless the write
+/// suppresses drops.
 pub(crate) fn empties(
     was: create_engine::Block,
     old: u32,

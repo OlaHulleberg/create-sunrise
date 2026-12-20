@@ -1997,8 +1997,11 @@ mod tests {
                             data: HashMap::new(),
                         };
                         type Step = fn(&mut Commands);
-                        // A placard's item and a bracket drop whatever sets the block.
-                        let set = usize::from(matches!(block, Block::Placard | Block::Shaft));
+                        // These drop what they hold whatever sets the block.
+                        let set = usize::from(matches!(
+                            block,
+                            Block::Placard | Block::Shaft | Block::LecternController
+                        ));
                         let cases: [(Step, usize, usize); 9] = [
                             (|c| c.copy(A, B, true), 0, 1),
                             (
@@ -2062,12 +2065,9 @@ mod tests {
                             (|c| c.clear(A, false), set, 0),
                         ];
                         for (n, (steps, drops, left)) in cases.iter().enumerate() {
-                            // A copycat's material is the game's to look up. A lectern's controller
-                            // drops wherever it is cleared, as in Create.
-                            match block {
-                                Block::CopycatPanel if n != 4 => continue,
-                                Block::LecternController if n != 5 => continue,
-                                _ => {}
+                            // A copycat's material is the game's to look up.
+                            if block == Block::CopycatPanel && n != 4 {
+                                continue;
                             }
                             c.place(A, data.clone());
                             if block != Block::CopycatPanel {
@@ -2080,7 +2080,18 @@ mod tests {
                                     c.destroy(pos);
                                 }
                             }
-                            assert_eq!(c.dropped(), *left, "{name} {n}: left");
+                            // A lectern set without data has a blank controller.
+                            let blank = block == Block::LecternController && n == 6;
+                            let left = left + usize::from(blank);
+                            assert_eq!(c.dropped(), left, "{name} {n}: left");
+                        }
+                        if block == Block::LecternController {
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            c.copy(A, B, true);
+                            assert_eq!(c.dropped(), 0, "read before it moved");
+                            c.destroy(B);
+                            assert_eq!(c.dropped(), 1);
                         }
                         if block == Block::Placard {
                             // A copy put over it: the game tells no change.
