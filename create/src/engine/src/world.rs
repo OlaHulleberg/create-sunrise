@@ -285,8 +285,6 @@ pub struct Dimension {
     /// The cells a landing could not write, for each belt segment it wrote, until the segment's
     /// first `initBelt`: the blocks `Contraption.addBlocksToWorld` skips, never belts.
     belt_landed: HashMap<[i32; 3], std::sync::Arc<std::collections::HashSet<[i32; 3]>>>,
-    /// Columns that left the level and have not come back (`Level.isLoaded`).
-    unloaded_columns: std::collections::HashSet<(i32, i32)>,
     /// What a segment's block entity holds (`controller`, `index`, `beltLength`) where its
     /// controller's live chain no longer runs through it: `initBelt` points only the chain it
     /// walks at its controller, and the rest keep what they had (a belt joined from the side
@@ -631,6 +629,11 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// `Level.isLoaded`. A block already known here is.
+    fn is_loaded(&self, pos: [i32; 3]) -> bool {
+        self.states.contains_key(&pos) || self.kinetics.is_column_loaded(pos[0] >> 4, pos[2] >> 4)
+    }
+
     /// Whether the contraption anchor `block` at `pos` has an assembly or a stop to answer at
     /// its next turn: a piston's, a bearing's, a clock's or a pulley's `assembleNextTick`, a
     /// windmill's or a gantry carriage's queued assembly, an elevator's click.
@@ -1172,6 +1175,9 @@ pub struct Belt {
     pub items: crate::belt::Inventory,
     pub passengers: crate::belt::Passengers,
 }
+
+/// A saved belt's segments, and the cell its last one leads on to.
+type SavedChain = (Vec<[i32; 3]>, Option<[i32; 3]>);
 
 #[derive(Default)]
 struct StagedBelt {
@@ -3385,14 +3391,12 @@ impl CreateWorld {
     /// A column loaded: kinetic positions in it answer `Level.isLoaded` (`validateKinetics`).
     pub fn column_loaded(&mut self, dim: usize, cx: i32, cz: i32) {
         self.dims[dim].kinetics.column_loaded(cx, cz);
-        self.dims[dim].unloaded_columns.remove(&(cx, cz));
     }
 
     /// A column left the level: invalidate entities without detaching their networks.
     pub fn column_unloaded(&mut self, dim: usize, cx: i32, cz: i32) {
         let d = &mut self.dims[dim];
         d.kinetics.column_unloaded(cx, cz);
-        d.unloaded_columns.insert((cx, cz));
         d.lifts.column_unloaded(cx, cz);
         d.displays.column_unloaded(cx, cz);
         d.levers.column_unloaded(cx, cz);
@@ -3640,10 +3644,19 @@ impl CreateWorld {
                 .collect();
             for c in gone {
                 if let Some(b) = d.belts.remove(&c) {
-                    for p in &b.chain {
+                    let length = b.chain.len() as i32;
+                    for (index, p) in b.chain.iter().enumerate() {
+                        if d.belt_of.get(p) != Some(&c) {
+                            continue;
+                        }
                         d.belt_of.remove(p);
                         if (p[0] >> 4, p[2] >> 4) != (cx, cz) {
                             d.belt_waiting.insert(*p);
+                            d.belt_stale.entry(*p).or_insert(crate::belt::SavedSegment {
+                                controller: c,
+                                index: index as i32,
+                                length,
+                            });
                         }
                     }
                     if (c[0] >> 4, c[2] >> 4) != (cx, cz) {
@@ -3659,8 +3672,16 @@ impl CreateWorld {
                     }
                 }
             }
+            let (stale, waiting) = (&d.belt_stale, &mut d.belt_waiting);
             d.belt_of.retain(|p, c| {
-                (p[0] >> 4, p[2] >> 4) != (cx, cz) && (c[0] >> 4, c[2] >> 4) != (cx, cz)
+                if (p[0] >> 4, p[2] >> 4) == (cx, cz) {
+                    return false;
+                }
+                let stays = (c[0] >> 4, c[2] >> 4) != (cx, cz);
+                if !stays && stale.contains_key(p) {
+                    waiting.insert(*p);
+                }
+                stays
             });
             d.sliding.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         }
@@ -4943,10 +4964,14 @@ impl CreateWorld {
     /// `super.tick()` ([`BlockEntityTicks`]). The cell to break with its drops
     /// (`world.destroyBlock(pos, true)`), for the host.
     fn init_belt(&mut self, dim: usize, pos: [i32; 3]) -> Option<[i32; 3]> {
-        let d = &self.dims[dim];
-        if d.belt_of.contains_key(&pos) || d.belt_waiting.contains(&pos) {
+        if self.dims[dim].belt_waiting.contains(&pos) {
+            if !self.saved_too_short(dim, pos) {
+                return None;
+            }
+        } else if self.dims[dim].belt_of.contains_key(&pos) {
             return None;
         }
+        let d = &self.dims[dim];
         let refused = d.belt_landed.get(&pos).cloned();
         let table = &self.table;
         let segment_at = |p: [i32; 3]| {
@@ -4955,7 +4980,7 @@ impl CreateWorld {
             }
             d.states.get(&p).and_then(|s| table.belt_segment(*s))
         };
-        let loaded = |p: [i32; 3]| !d.unloaded_columns.contains(&(p[0] >> 4, p[2] >> 4));
+        let loaded = |p: [i32; 3]| d.is_loaded(p);
         segment_at(pos)?;
         let mut current = pos;
         for _ in 0..crate::belt::MAX_CHAIN_LENGTH {
@@ -4999,6 +5024,52 @@ impl CreateWorld {
         };
         self.form_belt(dim, current, &chain, segment, items, passengers);
         None
+    }
+
+    /// Whether the waiting controller at `pos` read a `Length` that ends at a segment leading on
+    /// to one that still names `pos`: versions up to 0.2.5 ran `initBelt` up to the edge of the
+    /// loaded area and saved that. Create's reaches the whole chain, so it runs again. Where
+    /// nothing of the belt follows, it forms as it was read.
+    fn saved_too_short(&mut self, dim: usize, pos: [i32; 3]) -> bool {
+        let d = &self.dims[dim];
+        let Some(saved) = d.belt_stale.get(&pos).copied() else {
+            return false;
+        };
+        if saved.controller != pos {
+            return false;
+        }
+        let Some((_, Some(next))) = self.saved_chain(dim, pos, saved.length) else {
+            return false;
+        };
+        if !d.is_loaded(next) {
+            return false;
+        }
+        if d.belt_stale
+            .get(&next)
+            .is_some_and(|s| s.controller == pos && s.index == saved.length)
+        {
+            return true;
+        }
+        self.form_restored_belt(dim, pos, saved.length, true);
+        false
+    }
+
+    /// The `length` segments leading on from the controller at `pos`, as `getBeltChain` walks
+    /// them, and the cell after them. None unless all of them are loaded.
+    fn saved_chain(&self, dim: usize, pos: [i32; 3], length: i32) -> Option<SavedChain> {
+        let d = &self.dims[dim];
+        let mut chain = Vec::new();
+        let mut next = Some(pos);
+        while chain.len() < length as usize {
+            let p = next?;
+            let mut segment = self.table.belt_segment(*d.states.get(&p)?)?;
+            if p == pos {
+                segment.part = crate::belt::Part::Start;
+            }
+            chain.push(p);
+            next = segment.next(p, true);
+        }
+        Some((chain, next))
     }
 
     /// `BeltBlock.initBelt`'s loop over the chain (`BeltBlock.java:449-468`): every segment
@@ -5391,21 +5462,21 @@ impl CreateWorld {
         // The segment's part needs its controller (`parts`), so the kinetic node registers as
         // the segment is placed; `belt_of` is the live belt's, so a controller waits for it.
         let d = &mut self.dims[dim];
-        if pos != saved.controller {
-            d.belt_of.insert(pos, saved.controller);
-        } else {
-            d.belt_of.remove(&pos);
-            d.belt_waiting.insert(pos);
-        }
         // What the block entity read, until a chain of its controller runs through it so.
         let formed = d.belts.get(&saved.controller).is_some_and(|b| {
             b.chain.get(saved.index as usize) == Some(&pos) && b.chain.len() as i32 == saved.length
         });
+        if pos != saved.controller {
+            d.belt_of.insert(pos, saved.controller);
+        } else if !formed {
+            d.belt_of.remove(&pos);
+            d.belt_waiting.insert(pos);
+        }
         if !formed {
             d.belt_stale.insert(pos, saved);
         }
         d.settings.entry(pos).or_default().belt = Some(saved.controller);
-        self.form_restored_belt(dim, saved.controller, saved.length);
+        self.form_restored_belt(dim, saved.controller, saved.length, false);
         // A controller still waiting may run its chain through this segment though the
         // segment names another (a belt joined from the side).
         let waiting: Vec<([i32; 3], i32)> = self.dims[dim]
@@ -5415,7 +5486,7 @@ impl CreateWorld {
             .map(|(p, s)| (*p, s.length))
             .collect();
         for (controller, length) in waiting {
-            self.form_restored_belt(dim, controller, length);
+            self.form_restored_belt(dim, controller, length, false);
         }
         self.place(dim, pos, state, false);
     }
@@ -5423,35 +5494,36 @@ impl CreateWorld {
     /// Forms the belt of the saved `length` whose controller is `controller` when every one of
     /// its segments is loaded and it is not formed yet, giving it the inventory staged for the
     /// controller. Like `init_belt`, a belt that forms is journalled as changed.
-    fn form_restored_belt(&mut self, dim: usize, controller: [i32; 3], length: i32) {
+    /// One that leads on past its `length` waits for its controller's turn
+    /// ([`Self::saved_too_short`]), which says `as_read`.
+    fn form_restored_belt(&mut self, dim: usize, controller: [i32; 3], length: i32, as_read: bool) {
         let d = &self.dims[dim];
-        if d.belts.contains_key(&controller) {
+        if d.belts.contains_key(&controller)
+            || d.belt_stale
+                .get(&controller)
+                .is_some_and(|s| s.controller == controller && s.length != length)
+        {
             return;
         }
-        let segment_at = |p: [i32; 3]| d.states.get(&p).and_then(|s| self.table.belt_segment(*s));
-        let Some(mut segment) = segment_at(controller) else {
+        let Some((chain, next)) = self.saved_chain(dim, controller, length) else {
+            return;
+        };
+        if next.is_some() && !as_read {
+            return;
+        }
+        let Some(mut segment) = d
+            .states
+            .get(&controller)
+            .and_then(|s| self.table.belt_segment(*s))
+        else {
             return;
         };
         segment.part = crate::belt::Part::Start;
-        // The chain `initBelt` walked when it formed (`getBeltChain`), each segment leading on
-        // to the next.
-        let mut chain = vec![controller];
-        let mut next = segment.next(controller, true);
-        while chain.len() < length as usize {
-            let Some(p) = next else {
-                return;
-            };
-            let Some(s) = segment_at(p) else {
-                return;
-            };
-            chain.push(p);
-            next = s.next(p, true);
-        }
         let d = &mut self.dims[dim];
         for (index, p) in chain.iter().enumerate() {
             // A segment whose own block entity names another controller keeps it.
             let own = if d.belt_waiting.contains(p) {
-                *p
+                d.belt_stale.get(p).map_or(controller, |s| s.controller)
             } else {
                 *d.belt_of.entry(*p).or_insert(controller)
             };
@@ -9162,6 +9234,16 @@ mod tests {
         assert!(other.chain(belt).all(|z| !w.belt_breaking(0, at(z))));
     }
 
+    /// The columns around the origin loaded, as a host tells of them.
+    fn near_columns_loaded(mut w: CreateWorld) -> CreateWorld {
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                w.column_loaded(0, cx, cz);
+            }
+        }
+        w
+    }
+
     /// An empty world whose states are a creative motor facing east (10) and belt segments
     /// facing south (`BELT_START`, `BELT_MIDDLE`, `BELT_END`).
     fn belt_states_world() -> CreateWorld {
@@ -9177,10 +9259,10 @@ mod tests {
             belt("middle"),
             belt("end"),
         ];
-        CreateWorld::new(StateTable::new(
+        near_columns_loaded(CreateWorld::new(StateTable::new(
             10,
             names.iter().map(|(n, p)| (*n, p.iter().copied())),
-        ))
+        )))
     }
 
     /// The parts of `long_belt_world`'s belt states.
@@ -9300,10 +9382,10 @@ mod tests {
                 vec![("facing", facing), ("slope", "horizontal"), ("part", part)],
             ));
         }
-        CreateWorld::new(StateTable::new(
+        near_columns_loaded(CreateWorld::new(StateTable::new(
             10,
             names.iter().map(|(n, p)| (*n, p.iter().copied())),
-        ))
+        )))
     }
 
     #[test]
@@ -9522,6 +9604,247 @@ mod tests {
         assert!(init_walk(&mut w).is_empty());
         assert_eq!(w.dims[0].belts[&start].chain, [start, end]);
         assert_eq!(w.dims[0].belts[&start].items.items, [item]);
+    }
+
+    /// A belt of 40 from x = 8 over the columns 0 (8 segments), 1 (16) and 2 (16), and what each
+    /// segment's block entity and the controller's inventory have saved.
+    struct SavedBelt {
+        records: Vec<([i32; 3], u32, Option<crate::belt::SavedSegment>)>,
+        items: crate::belt::Inventory,
+    }
+
+    impl SavedBelt {
+        fn new(slope: &str) -> Self {
+            let mut w = Self::world(slope);
+            let rise = i32::from(slope == "upward");
+            let cells: Vec<([i32; 3], u32)> = (0..40)
+                .map(|i| ([8 + i, 8 + i * rise, 0], [11, 12, 13][Self::part(i)]))
+                .collect();
+            for &(p, state) in &cells {
+                w.block_changed(0, p, 0, state);
+            }
+            for cx in 0..3 {
+                w.column_loaded(0, cx, 0);
+            }
+            assert!(init_walk(&mut w).is_empty());
+            let c = cells[0].0;
+            let items = (0..5)
+                .map(|i| {
+                    let mut item = crate::belt::Item::new("minecraft:iron_ingot", i + 1, 0, false);
+                    item.position = 2.5 + 8.0 * f32::from(i);
+                    item
+                })
+                .collect();
+            w.dims[0].belts.get_mut(&c).unwrap().items =
+                crate::belt::Inventory::from_saved(items, false);
+            let mut belt = Self {
+                records: cells.into_iter().map(|(p, s)| (p, s, None)).collect(),
+                items: Default::default(),
+            };
+            belt.save(&w, &[0, 1, 2]);
+            belt
+        }
+
+        fn part(i: i32) -> usize {
+            match i {
+                0 => 0,
+                39 => 2,
+                _ => 1,
+            }
+        }
+
+        fn world(slope: &str) -> CreateWorld {
+            let belt = |part| {
+                (
+                    "create:belt",
+                    vec![("facing", "east"), ("slope", slope), ("part", part)],
+                )
+            };
+            let names = [
+                ("create:creative_motor", vec![("facing", "east")]),
+                belt("start"),
+                belt("middle"),
+                belt("end"),
+            ];
+            CreateWorld::new(StateTable::new(
+                10,
+                names.iter().map(|(n, p)| (*n, p.iter().copied())),
+            ))
+        }
+
+        fn controller(&self) -> [i32; 3] {
+            self.records[0].0
+        }
+
+        fn save(&mut self, w: &CreateWorld, columns: &[i32]) {
+            for (p, _, saved) in &mut self.records {
+                if columns.contains(&(p[0] >> 4)) {
+                    *saved = w.saved_belt_segment(0, *p);
+                }
+            }
+            if columns.contains(&0) {
+                self.items = w.belt_to_save(0, self.controller()).unwrap();
+            }
+        }
+
+        fn load(&self, w: &mut CreateWorld, cx: i32) {
+            w.column_loaded(0, cx, 0);
+            for &(p, state, saved) in self.records.iter().filter(|(p, ..)| p[0] >> 4 == cx) {
+                w.block_loaded(0, p, state);
+                if let Some(saved) = saved {
+                    w.restore_belt_segment(0, p, saved);
+                }
+                if p == self.controller() {
+                    w.read_belt_items(0, p, self.items.clone());
+                }
+            }
+        }
+
+        /// Versions up to 0.2.5 saved the segments of column 0 as a belt of their own, or with
+        /// only the controller still naming one.
+        fn damage(&mut self, short: bool) {
+            for (_, _, saved) in &mut self.records[..8] {
+                match saved {
+                    Some(saved) if short => saved.length = 8,
+                    Some(saved) if saved.index == 0 => {}
+                    _ => *saved = None,
+                }
+            }
+        }
+
+        fn assert_whole(&self, w: &CreateWorld) {
+            let c = self.controller();
+            let d = &w.dims[0];
+            assert_eq!(d.belts.len(), 1);
+            assert_eq!(d.belts[&c].chain.len(), 40);
+            assert_eq!(d.belts[&c].items.items, self.items.items);
+            assert!(d.belt_drops.is_empty() && d.belt_saved.is_empty());
+            assert!(d.belt_waiting.is_empty() && d.belt_stale.is_empty());
+            for (index, (p, ..)) in (0..).zip(&self.records) {
+                let saved = crate::belt::SavedSegment {
+                    controller: c,
+                    index,
+                    length: 40,
+                };
+                assert_eq!(w.saved_belt_segment(0, *p), Some(saved));
+                assert_eq!(d.settings[p].belt, Some(c));
+            }
+        }
+    }
+
+    const COLUMN_ORDERS: [[i32; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    #[test]
+    fn a_belt_keeps_its_length_whichever_part_of_it_loads_first() {
+        for slope in ["horizontal", "upward"] {
+            for damage in [None, Some(false), Some(true)] {
+                for order in COLUMN_ORDERS {
+                    let mut belt = SavedBelt::new(slope);
+                    if let Some(short) = damage {
+                        belt.damage(short);
+                    }
+                    let mut w = SavedBelt::world(slope);
+                    for (i, cx) in order.into_iter().enumerate() {
+                        belt.load(&mut w, cx);
+                        assert!(init_walk(&mut w).is_empty());
+                        assert_eq!(w.dims[0].belts.len(), usize::from(i == 2));
+                        assert!(w.dims[0].belt_drops.is_empty());
+                        if i < 2 {
+                            let before: Vec<_> = belt.records.iter().map(|r| r.2).collect();
+                            belt.save(&w, &order[..=i]);
+                            assert!(before.iter().eq(belt.records.iter().map(|r| &r.2)));
+                        }
+                    }
+                    belt.assert_whole(&w);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_belt_let_go_and_back_ten_times_keeps_its_length_and_items() {
+        let mut belt = SavedBelt::new("horizontal");
+        let mut w = SavedBelt::world("horizontal");
+        for cx in 0..3 {
+            belt.load(&mut w, cx);
+        }
+        for round in 0..10 {
+            let order = COLUMN_ORDERS[round % 6];
+            for leaving in 1..=3 {
+                for &cx in &order[..leaving] {
+                    belt.save(&w, &[cx]);
+                    w.column_unloaded(0, cx, 0);
+                    assert!(init_walk(&mut w).is_empty());
+                }
+                for &cx in order[..leaving].iter().rev() {
+                    belt.load(&mut w, cx);
+                    assert!(init_walk(&mut w).is_empty());
+                }
+                belt.assert_whole(&w);
+            }
+        }
+    }
+
+    #[test]
+    fn a_belt_cut_while_the_rest_is_away_drops_its_items_once() {
+        let mut belt = SavedBelt::new("horizontal");
+        let mut w = SavedBelt::world("horizontal");
+        belt.load(&mut w, 0);
+        assert!(init_walk(&mut w).is_empty());
+        w.block_changed(0, [11, 8, 0], 12, 0);
+        crate::belt::break_cascade(&mut BeltBreakGround(
+            &mut w,
+            |w: &mut CreateWorld, b: BeltBreak| {
+                let old = w.dims[0].states[&b.pos];
+                w.block_changed(0, b.pos, old, 0);
+            },
+        ));
+        assert!(w.dims[0].states.is_empty() && w.dims[0].belt_saved.is_empty());
+        assert_eq!(w.dims[0].belt_drops.len(), belt.items.items.len());
+        belt.records.drain(..8);
+        for cx in [1, 2] {
+            belt.load(&mut w, cx);
+            assert!(init_walk(&mut w).is_empty());
+        }
+        assert!(w.dims[0].belts.is_empty());
+        assert_eq!(w.dims[0].belt_drops.len(), belt.items.items.len());
+    }
+
+    #[test]
+    fn segments_without_a_belt_wait_for_the_column_before_them() {
+        let mut belt = SavedBelt::new("horizontal");
+        for (p, _, saved) in &mut belt.records {
+            if p[0] >> 4 == 1 {
+                *saved = None;
+            }
+        }
+        let mut w = SavedBelt::world("horizontal");
+        for cx in [1, 2, 0] {
+            belt.load(&mut w, cx);
+            assert!(init_walk(&mut w).is_empty());
+        }
+        belt.assert_whole(&w);
+    }
+
+    #[test]
+    fn a_belt_saved_short_with_nothing_after_it_forms_as_it_was_read() {
+        let mut belt = SavedBelt::new("horizontal");
+        belt.damage(true);
+        let mut w = SavedBelt::world("horizontal");
+        belt.load(&mut w, 0);
+        assert!(init_walk(&mut w).is_empty());
+        assert!(w.dims[0].belts.is_empty());
+        w.column_loaded(0, 1, 0);
+        assert!(init_walk(&mut w).is_empty());
+        assert_eq!(w.dims[0].belts[&belt.controller()].chain.len(), 8);
+        assert!(w.dims[0].belt_waiting.is_empty());
     }
 
     #[test]
