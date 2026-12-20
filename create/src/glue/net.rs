@@ -83,6 +83,85 @@ impl IPayloadHandler for Receiver {
     }
 }
 
+/// The most of a player's messages that run in one server tick: the rest wait for the next ticks,
+/// in order, so a client that sends many at once can't hold up the server.
+const MOST_A_TICK: usize = 8;
+
+/// The most messages that may wait for one player; past it the player is disconnected.
+const MOST_WAITING: usize = 512;
+
+/// A player's messages in this tick.
+#[derive(Default)]
+struct Received {
+    ran: usize,
+    waiting: VecDeque<(String, Vec<u8>)>,
+}
+
+thread_local! {
+    static RECEIVED: RefCell<HashMap<u128, Received>> = RefCell::new(HashMap::new());
+}
+
+/// Whether `player`'s message runs now; it waits otherwise. An error for one too many waiting.
+fn admit(player: u128, message: (String, Vec<u8>)) -> Result<Option<(String, Vec<u8>)>, String> {
+    RECEIVED.with_borrow_mut(|r| {
+        let p = r.entry(player).or_default();
+        if p.waiting.is_empty() && p.ran < MOST_A_TICK {
+            p.ran += 1;
+            Ok(Some(message))
+        } else if p.waiting.len() < MOST_WAITING {
+            p.waiting.push_back(message);
+            Ok(None)
+        } else {
+            Err("too many create:net messages".into())
+        }
+    })
+}
+
+/// A new server tick: runs what waits, up to [`MOST_A_TICK`] for each player still there.
+fn run_waiting(there: impl Fn(u128) -> bool, mut run: impl FnMut(u128, &str, &[u8])) {
+    let players: Vec<u128> = RECEIVED.with_borrow_mut(|r| {
+        r.retain(|uuid, p| {
+            p.ran = 0;
+            !p.waiting.is_empty() && there(*uuid)
+        });
+        r.keys().copied().collect()
+    });
+    for uuid in players {
+        let next = || {
+            RECEIVED.with_borrow_mut(|r| {
+                let p = r.get_mut(&uuid).filter(|p| p.ran < MOST_A_TICK)?;
+                let message = p.waiting.pop_front()?;
+                p.ran += 1;
+                Some(message)
+            })
+        };
+        while let Some((channel, data)) = next() {
+            run(uuid, &channel, &data);
+        }
+    }
+}
+
+/// The server tick starts.
+pub fn begin_tick(host: &mut dyn ServerHost, systems: &[&dyn Subsystem]) {
+    if RECEIVED.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let present: Vec<u128> = RECEIVED.with_borrow(|r| {
+        let there = |uuid: &&u128| host.player(**uuid).is_some();
+        r.keys().filter(there).copied().collect()
+    });
+    run_waiting(
+        |uuid| present.contains(&uuid),
+        |uuid, channel, data| {
+            if let Some(player) = host.player(uuid) {
+                let _ = systems
+                    .iter()
+                    .any(|s| s.client_message(host, player, channel, data));
+            }
+        },
+    );
+}
+
 /// Hands each message to the subsystem that owns its channel.
 impl PayloadWork for Arrived {
     fn run(&self, cx: &mut dyn IPayloadContext) -> Result<(), String> {
@@ -90,7 +169,9 @@ impl PayloadWork for Arrived {
         if cx.flow() == PayloadDirection::ToServer {
             let player = cx.player().map_err(|e| format!("{e:?}"))?;
             let host = cx.server_host().map_err(|e| format!("{e:?}"))?;
-            if super::world::is_open() {
+            if super::world::is_open()
+                && let Some((channel, data)) = admit(player.uuid(), (channel, data))?
+            {
                 let _ = (self.0.iter()).any(|s| s.client_message(host, player, &channel, &data));
             }
         } else {
@@ -321,11 +402,13 @@ pub fn flush(host: &mut dyn ServerHost) {
 /// `player` joined: what waits for them was for the client they had before.
 pub fn joined(player: u128) {
     OUTBOX.with_borrow_mut(|o| o.remove(&player));
+    RECEIVED.with_borrow_mut(|r| r.remove(&player));
 }
 
 /// Forgets what waits (the world closed).
 pub fn clear() {
     OUTBOX.with_borrow_mut(HashMap::clear);
+    RECEIVED.with_borrow_mut(HashMap::clear);
 }
 
 /// Sends `data` on `channel` to the server, from the client. False when it was not taken.
@@ -370,6 +453,41 @@ pub fn configurable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_players_messages_beyond_a_ticks_share_wait_in_order() {
+        clear();
+        let message = |n: u8| (CHANNEL_FOR_TESTS.to_owned(), vec![n]);
+        let ran: Vec<u8> = (0..20)
+            .filter_map(|n| admit(1, message(n)).unwrap())
+            .map(|(_, d)| d[0])
+            .collect();
+        assert_eq!(ran, (0..8).collect::<Vec<_>>());
+        assert_eq!(admit(2, message(0)).unwrap(), Some(message(0)));
+        let mut later = Vec::new();
+        for _ in 0..2 {
+            run_waiting(|_| true, |p, _, d| later.push((p, d[0])));
+        }
+        let expected: Vec<_> = (8..20).map(|n| (1, n)).collect();
+        assert_eq!(later, expected);
+        // The last tick ran four of them: four more run at once, then they wait again.
+        for n in 20..24 {
+            assert_eq!(admit(1, message(n)).unwrap(), Some(message(n)));
+        }
+        assert_eq!(admit(1, message(24)).unwrap(), None);
+        run_waiting(|_| true, |_, _, _| {});
+        assert_eq!(admit(1, message(25)).unwrap(), Some(message(25)));
+        // Past what may wait, the player is refused; one who left is forgotten.
+        for n in 0..MOST_A_TICK + MOST_WAITING {
+            let _ = admit(3, message(n as u8)).unwrap();
+        }
+        assert!(admit(3, message(0)).is_err());
+        run_waiting(|p| p != 3, |p, _, _| assert_ne!(p, 3));
+        assert!(RECEIVED.with_borrow(|r| !r.contains_key(&3)));
+        clear();
+    }
+
+    const CHANNEL_FOR_TESTS: &str = "create:test";
     use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
     use crate::platform::prelude::*;
     use crate::platform::testing::FakeHost;

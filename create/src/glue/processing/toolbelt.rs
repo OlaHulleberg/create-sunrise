@@ -1018,6 +1018,7 @@ thread_local! {
 
 /// The players have just been sent their inventories.
 pub(crate) fn inventories_sent(host: &dyn ServerHost) {
+    OPENED.with_borrow_mut(std::collections::HashSet::clear);
     let mut told = HashMap::new();
     for player in host.players().server_players() {
         for (hotbar, ..) in equipped(host, player) {
@@ -1266,6 +1267,11 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&b[..b.len().min(255)]);
 }
 
+thread_local! {
+    /// The players whose menu was looked up in this tick.
+    static OPENED: RefCell<std::collections::HashSet<u128>> = RefCell::default();
+}
+
 /// The tool belt key (`ToolboxHandlerClient.onKeyInput`, decided here where the toolboxes are):
 /// the menu for the selected hotbar slot, if any.
 fn open_menu(host: &mut dyn ServerHost, player: PlayerRef) {
@@ -1318,7 +1324,8 @@ fn read_pos(d: &[u8]) -> Option<[i32; 3]> {
 /// 2 return the inventory to the toolbox at x, y, z.
 pub(crate) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     match data.first() {
-        Some(0) => open_menu(host, player),
+        // One a tick: a real client asks once a key press, and the answer looks around.
+        Some(0) if OPENED.with_borrow_mut(|o| o.insert(player.uuid())) => open_menu(host, player),
         Some(1) if data.len() >= 16 => {
             let pos = (data[1] != 0).then(|| read_pos(&data[2..14])).flatten();
             equip(

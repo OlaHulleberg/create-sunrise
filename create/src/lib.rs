@@ -170,6 +170,7 @@ impl Hooks for Create {
                 if world::is_open() {
                     glue::items::refresh_item_groups(host);
                     glue::entity_data::arrive(host);
+                    glue::net::begin_tick(host, SUBSYSTEMS);
                 }
             }
             crate::platform::ServerTickPhase::ServerTickEnd { .. } if world::is_open() => {
