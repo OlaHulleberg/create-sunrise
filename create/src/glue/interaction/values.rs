@@ -445,7 +445,7 @@ pub(super) fn value_settings_from_client(
 ) {
     let w = words(data);
     // A short click's last word: whether the main hand holds a wrench (a guest's hand is the
-    // client's to see).
+    // client's to see; an addon's setting reads the hand here instead).
     // A pick's last word: whether Ctrl is held.
     let (pos, pick, short, ctrl) = match w[..] {
         [x, y, z] if data.len() == 12 => ([x, y, z], None, None, false),
@@ -469,6 +469,19 @@ pub(super) fn value_settings_from_client(
         return;
     };
     let Some(value) = settings_at(&mut lv, player, pos, pick, short, ctrl) else {
+        // An inactive addon box takes nothing, but a question still gets its value: a client
+        // knows only the value it is sent, and the box's `ActiveFn` there may turn on it.
+        if pick.is_none()
+            && short.is_none()
+            && let Some(value) = super::addon_settings::get_value(&*lv.host, lv.level, pos)
+        {
+            net::send_to_player(
+                lv.host,
+                player,
+                VALUE,
+                &encode(&[pos[0], pos[1], pos[2], value]),
+            );
+        }
         return;
     };
     if pick.is_some() {
@@ -542,7 +555,8 @@ pub(crate) fn settings_at(
         .block_state(pos)
         .is_some_and(|s| super::addon_settings::is_registered_state(&*lv.host, s))
     {
-        return super::addon_settings::settings_at(lv, player, pos, pick, short, ctrl);
+        // An addon's short click takes the wrench from the player's hand here, not `short`'s.
+        return super::addon_settings::settings_at(lv, player, pos, pick, short.is_some());
     }
     let (block, inverted, facing) =
         with_world(|w| w.table.get(state).map(|(b, i)| (b, i.inverted, i.facing))).flatten()?;

@@ -93,56 +93,52 @@ fluid when broken, so none was picked up.
 
 ## Addon API: settings widgets (branch `feat/api-settings-widgets`), in game on Dev `814d486`
 
-`create::api::settings::register_scroll_value(block, ScrollValueSpec::new(label, min, max, default, step))` gives an
-addon block a `ScrollValueBehaviour` setting stored in its block entity's compound data under `DATA_KEY`
-(`"ScrollValue"`), clamped and step-snapped; `get_value` and `set_value` read and write it and `spec_of` reads the
-registration. `ScrollValueSpec` adds milestone, wrench requirement, `ValueBoxPlacement::centred()` (south offset,
-scale, side predicate), formatter, active predicate, change and short-click callbacks and clipboard key.
-Registration validates id, reserved namespace, `acts_as` and other roles both ways, range, step, default grid,
-milestone, placement and board size (`MAX_BOARD_COLUMNS`). The value box is Create's centred side box, drawn with
-its numeric value text (`ScrollValueRenderer`/`TextValueBox`), hover tip, one-row board, feedback sounds on changed
-picks, short-click callback (fake-player fallback to the block's own use without one), and clipboard copy/paste under
-its `clipboard_key`. Full semantics and limits are in `docs/addon-settings.md` and `docs/addon-api.md` §15.
+`create::api::settings::register_scroll_value(r, block, &kind, ScrollValueSpec::new(label, min, max, default, step))`
+gives an addon block, whose block entity type `kind` lists it, a `ScrollValueBehaviour` setting stored in its block
+entity's compound data under `DATA_KEY` (`"ScrollValue"`), clamped and step-snapped; `get_value` and `set_value` read
+and write it and `spec_of` reads the registration. `ScrollValueSpec` adds milestone, wrench requirement,
+`ValueBoxPlacement::centred()` (south offset, scale, side predicate), formatter, active predicate, change and
+short-click callbacks and clipboard key. Registration validates id, reserved namespace, `acts_as` and other roles of
+the block and its type both ways, range, step, default grid, milestone, placement and board size
+(`MAX_BOARD_COLUMNS`, 256). The value box is Create's centred side box, drawn with its numeric value text
+(`ScrollValueRenderer`/`TextValueBox`), hover tip, one-row board, feedback sounds on changed picks, short-click
+callback (fake-player fallback to the block's own use without one), and clipboard copy/paste under its
+`clipboard_key`. Clients use the value Create sends for predicates, the board and value text; other block entity
+data predicates read must be in the addon's own update tag. Full semantics and limits are in
+`docs/addon-settings.md` and `docs/addon-api.md` §15.
 
-Checks on this worktree rebased onto `f97d2e55` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
-(`--all-targets --locked -- -D warnings`), test --locked (1473 + 4 doctests passed, 8 ignored) and
+Checks on this worktree rebased onto `bacd7c6c` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
+(`--all-targets --locked -- -D warnings`), test --locked (1477 + 4 doctests passed, 8 ignored) and
 `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests (`--locked`,
-2016 + 1 passed); fuzz and data are untouched and were not rerun. New tests cover API validation, clamping,
-stepping and builders (`api::settings::tests`); the engine board helper and scaled hit box
-(`board::tests`); scroll round trip with callbacks/clamping/wrong tag/missing block entity, value-box hit,
-activity, wrench, side and scale checks, short interaction with and without a callback, registration role
-conflicts both ways, client box helpers and unregistered reads/writes
+2020 + 1 passed); fuzz and data are untouched and were not rerun. New tests cover API validation, clamping,
+stepping and builders (`api::settings::tests`); the engine board helper and scaled hit box (`board::tests`); scroll
+round trip with callbacks/clamping/wrong tag/missing block entity, value-box hit, activity, wrench, side and scale
+checks, short interaction with and without a callback, registration role and type conflicts both ways,
+re-registration replacing spec/label/type, client box helpers and unregistered reads/writes
 (`glue::interaction::addon_settings::tests`); board hover tip, outline scale, formatted title, pick sync and value
-text (`glue::interaction::board::tests`); clipboard copy/paste and tag matching
-(`glue::redstone::clipboard_values::addon_settings_tests`).
+text (`glue::interaction::board::tests`); clipboard value semantics (value 20 copied, not column 4; pasted onto
+-10..30 by 4 gives 18, 99 clamps to 30/95) and tag matching
+(`glue::redstone::clipboard_values::addon_settings_tests`). An inactive panel test refuses question, pick, short
+click and paste with no write, callback or sound, while a question still sends its value packet; a client predicate
+test turns the box on after an incoming value packet of 12, opens the board on column 6 and turns it off after 8;
+a short-click test checks the server-derived wrench.
 
-In game on build `native-814d486-429e7778adb6`, single-player creative world `SettingsProbeSP` (temporary
-uncommitted `settingsprobe` mod with `settingsprobe:gauge`, label `Price`, `$` formatter, change and short
-callbacks): registration logged `gauge -> Ok(())`, `panel -> Ok(())`, reserved `create:copper` as
-`ReservedNamespace`, and bad default `4` on step `5` as `InvalidDefault`. Looking at the gauge box showed the
-hover tip `Price` / `Click and hold to edit` and the value text `$10` on the box. A short right-click ran
-`on_short_interact` (log `short ... value=10 wrench=false`), which set `15`, fired the change callback
-(`changed ... 10 -> 15 (read Some(15))`) and saved `ScrollValue: 15`. Holding right-click opened the board
-(`Price`, row `Value`, `$15`, `Release Right Button to Confirm`); scrolling the wheel up 5 columns showed `$40`,
-released with change `15 -> 40` and saved `ScrollValue: 40`. Copying with a clipboard saved
-`copied_values: {Settings: {Value: 8, Row: 0}}` and left-clicking a fresh gauge pasted `10 -> 40`
-(`changed ... 10 -> 40`, `ScrollValue: 40`).
+In game on final build `native-814d486-10ebd92b0a82`, single-player creative world `SettingsReviewSP` (temporary
+uncommitted `settingsprobe` mod updated to the new registration signature): registration logged `gauge -> Ok(())`,
+`panel -> Ok(())`, reserved `create:copper` as `ReservedNamespace`, bad default `4` on step `5` as `InvalidDefault`,
+and range `0..=257` as `BoardTooLarge`. The gauge's board wheel moved default `10` to `35` (stored
+`ScrollValue: 35`, change callback `10 -> 35`); a clipboard copied it as `{Settings: {Value: 35, Row: 0}}` (not the
+column `7`), and pasting it onto the panel (range `0..=20`, step `2`) stored `ScrollValue: 20`. With a wrench,
+the panel (`lit && value != 8`) showed the `Panel` tip and `$20` value text; `/data merge block 2 100 0
+{ScrollValue:8}` made the client hide the tip, box and value text after the value packet, and restoring `20` made
+them show again. A short click on the gauge with the wrench selected logged `short ... value=35 wrench=true` and
+changed `35 -> 40`. Earlier builds (`native-814d486-429e7778adb6` and `66cf08ba3c05`, worlds `SettingsProbeSP` and
+`SettingsProbeSP2`) checked the hover tip and value text, board title/pick, short callback, wrench requirement,
+activity by `lit`, horizontal side predicate, scale, and clipboard copy/paste before the review changes.
 
-On the final build `native-814d486-66cf08ba3c05`, world `SettingsProbeSP2`, the probe's panel had `lit` state,
-`requires_wrench`, `onlyActiveWhen` `lit != false`, horizontal-only sides, `15.5/16` south offset and scale `0.4`.
-Without a wrench the panel showed no tip, value text or box; with a wrench selected it showed `Panel` /
-`Click and hold to edit` and value text `$10` after the board pick, and a short click without a short callback
-left it unchanged. Hold-scrolling its board 3 columns changed `4 -> 10` and saved `ScrollValue: 10`. Setting
-`panel[lit=false]` hid the box/tip/value text with the wrench, and setting it back to `lit=true` kept
-`ScrollValue: 10`. With the wrench, the east face showed the tip and `$10` value text, while the top face showed
-no box (side predicate). `/data merge block 0 100 0 {ScrollValue:47}` read back as `Some(45)` on the probe's
-server tick (`get_value` clamped and snapped to step 5), the value text showed `$45`, and clipboard copy from it
-saved `{Value: 9, Row: 0}`; hovering that gauge with the clipboard showed `Clipboard Actions`, copy and paste
-lines, and `Copying settings from block.settingsprobe.gauge`.
-
-Not tested in game: dedicated server, a short click without a callback from a fake player (unit-tested), custom
-clipboard keys (unit-tested), `onlyActiveWhen` on a server hit test other than the state check above (unit-tested),
-and `./run.sh fuzz check` against a running server.
+Not tested in game: a dedicated server with a joined client (the client-value path is covered by the packet test
+and the single-player client probe), a short click without a callback from a fake player (unit-tested), custom
+clipboard keys (unit-tested), and `./run.sh fuzz check` against a running server.
 
 ## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
 

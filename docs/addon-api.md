@@ -1054,18 +1054,23 @@ not.
 ## 15. Settings widgets (`create::api::settings`)
 
 For an addon block with an integer scroll-value setting (`ScrollValueBehaviour`), as Create's gauge, ejector or
-motor settings: register it with `register_scroll_value(block, ScrollValueSpec::new(label, min, max, default,
-step))` from `Hooks::register` on both sides, after declaring the block entity type. The spec adds a milestone
-interval, wrench requirement, value-box placement (`ValueBoxPlacement::centred()` with a south offset, scale and
-side predicate), formatter, activity predicate, change and short-click callbacks and clipboard key; `get_value` and
-`set_value` read and write the clamped, step-snapped value stored in the block entity's data under
-`DATA_KEY` (`"ScrollValue"`). Create draws and hit-tests the value box, shows its hover tip and numeric value text,
-opens a one-row board on hold, plays the feedback sound on a change and integrates with the clipboard under
-`clipboard_key`. Registration validates the id, reserved namespace, roles both ways (`ActsAsCreate`,
-`ConflictingRole`), range, step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`).
-See [Settings widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server
-interaction and limits (one integer setting per block, one row, no `ScrollOptionBehaviour`/icons boards, no
-arbitrary `ValueBoxTransform` or custom value-box contents).
+motor settings: register it with `register_scroll_value(r, block, &kind, ScrollValueSpec::new(label, min, max,
+default, step))` from `Hooks::register` on both sides, after declaring the block and its block entity type `kind`,
+which must list the block (the value lives in that block entity). The spec adds a milestone interval, wrench
+requirement, value-box placement (`ValueBoxPlacement::centred()` with a south offset, scale and side predicate),
+formatter, activity predicate, change and short-click callbacks and clipboard key; `get_value` and `set_value` read
+and write the clamped, step-snapped value stored in the block entity's data under `DATA_KEY` (`"ScrollValue"`).
+Create draws and hit-tests the value box, shows its hover tip and numeric value text, opens a one-row board on hold,
+plays the feedback sound on a change and copies and pastes the value itself (`{Value, Row: 0}`) under
+`clipboard_key`. The server refuses picks, short clicks and pastes on an inactive box and works out a short click's
+wrench from the player's hand. Clients see the value Create sends them; any other data an activity or side predicate
+reads must be synced by the addon's own update tag ([§3](#syncing-update-tags-synced_keys)). Registration validates
+the id, reserved namespace, roles of the block and its type both ways (`ActsAsCreate`, `ConflictingRole`), range,
+step, default grid, milestone, placement and board size (`MAX_BOARD_COLUMNS`, 256). See [Settings
+widgets](addon-settings.md) for the callback contexts, clamping and board rules, client/server interaction and
+limits (one integer setting per block, one addon role per block so no setting on a kinetic part or Redstone Link, one
+row, no `ScrollOptionBehaviour`/icons boards, no arbitrary `ValueBoxTransform` or custom value-box contents,
+schematic printing leaves out the value for now).
 
 ---
 

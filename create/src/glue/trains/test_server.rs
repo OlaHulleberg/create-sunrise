@@ -3680,6 +3680,10 @@ impl PlayerModesBackend for TestServer {
         PlayerModesBackend::player_is_creative(&self.fake, player)
     }
 
+    fn player_game_mode(&self, player: PlayerRef) -> Option<crate::platform::GameMode> {
+        PlayerModesBackend::player_game_mode(&self.fake, player)
+    }
+
     fn player_may_build(&self, player: PlayerRef) -> Option<bool> {
         let mode = PlayerModesBackend::player_game_mode(&self.fake, player);
         Some(mode != Some(crate::platform::GameMode::Adventure))

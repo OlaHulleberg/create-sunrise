@@ -371,13 +371,8 @@ fn board_pick(b: Board, v: i32) -> Settings {
 fn board_of(host: &dyn ClientHost, pos: [i32; 3], known: bool) -> Option<OpenBoard> {
     if let Some(entry) = addon_settings::board_entry(host, pos) {
         let b = entry.board();
-        let value = if known {
-            seen(pos)
-        } else {
-            Some(addon_settings::client_value(host, pos, &entry))
-        }
-        .unwrap_or_else(|| addon_settings::client_value(host, pos, &entry));
-        let pick = entry.pick(value);
+        // What the server last sent, ahead of the client's copy of the block entity's data.
+        let pick = entry.pick(addon_settings::client_value(host, pos, &entry));
         return Some(OpenBoard {
             pos,
             board: b,
@@ -793,7 +788,9 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
             board::kinetic_text(s)
         }
     };
-    let mut fattest = tw(draw, &tip).max(tw(draw, b.title));
+    // An addon board's title is its setting's label (`Registered::title`).
+    let title = addon.as_ref().map_or(b.title, |entry| entry.title());
+    let mut fattest = tw(draw, &tip).max(tw(draw, title));
     if b.icons {
         for value in 0..=b.max {
             fattest = fattest.max(tw(draw, &text(Settings { row: 0, value })));
@@ -818,8 +815,8 @@ pub(super) fn draw(host: &dyn ClientHost, draw: &mut dyn DrawContext) -> bool {
         [f(fr.x + 1), f(fr.y - 1), f(fr.width - 2), 1.0],
     );
     if fr.text {
-        let at = [centred(draw, b.title, fr.text_x), f(fr.title_y)];
-        draw.text(b.title, at, opaque(0xDD_DDDD), false);
+        let at = [centred(draw, title, fr.text_x), f(fr.title_y)];
+        draw.text(title, at, opaque(0xDD_DDDD), false);
         let at = [centred(draw, &tip, fr.text_x), f(fr.tip_y)];
         draw.text(&tip, at, opaque(0xDD_DDDD), false);
     }
@@ -941,7 +938,9 @@ mod tests {
                         .with_south_offset([0.5, 0.5, 15.5 / 16.0])
                         .with_scale(0.4);
                     addon_settings::register_scroll_value(
+                        r,
                         STATE,
+                        &kind,
                         ScrollValueSpec::new("Gauge", 0, 20, 4, 2)
                             .with_placement(placement)
                             .with_formatter(hash),
@@ -1004,7 +1003,7 @@ mod tests {
                     // The board opens on the current value's column and formats with the addon
                     // formatter.
                     let open = board_of(&client, pos, false).unwrap();
-                    assert_eq!(open.board.title, "Gauge");
+                    assert_eq!(open.addon.as_ref().unwrap().title(), "Gauge");
                     assert_eq!((open.board.max, open.board.milestone), (10, 10));
                     assert_eq!(open.pick, Settings { row: 0, value: 6 });
                     let addon = open.addon.as_ref().unwrap();

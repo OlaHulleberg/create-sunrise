@@ -1091,56 +1091,83 @@ mod addon_settings_tests {
             "glue::redstone::clipboard_values::addon_settings_tests::addon_settings_copy_and_paste",
             || {
                 const STATE: &str = "setprobe:clip";
-                static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+                const OTHER: &str = "setprobe:clip_other";
+                static KINDS: OnceLock<(BlockEntityTypeKey, BlockEntityTypeKey)> = OnceLock::new();
                 fn setup(r: &mut dyn crate::platform::Registrar) {
                     r.block_key(STATE);
-                    let kind = r
-                        .block_entity_type("setprobe:clip")
-                        .blocks(&["setprobe:clip"])
-                        .build();
-                    let _ = KIND.set(kind);
+                    r.block_key(OTHER);
+                    let kind = r.block_entity_type(STATE).blocks(&[STATE]).build();
+                    let other = r.block_entity_type(OTHER).blocks(&[OTHER]).build();
+                    let _ = KINDS.set((kind, other));
                     addon_settings::register_scroll_value(
+                        r,
                         STATE,
+                        &kind,
                         ScrollValueSpec::new("Clip", 0, 100, 10, 5).with_clipboard_key("Price"),
                     )
                     .unwrap();
+                    // Another range and step under the same key: a pasted value is clamped and
+                    // snapped to it.
+                    addon_settings::register_scroll_value(
+                        r,
+                        OTHER,
+                        &other,
+                        ScrollValueSpec::new("Other", -10, 30, -2, 4).with_clipboard_key("Price"),
+                    )
+                    .unwrap();
                 }
-                let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], setup);
-                let (from, to) = ([1, 64, 1], [2, 64, 1]);
-                let kind = *KIND.get().unwrap();
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[], &[(STATE, 0), (OTHER, 0)], setup);
+                let (from, to, other) = ([1, 64, 1], [2, 64, 1], [3, 64, 1]);
+                let (kind, other_kind) = *KINDS.get().unwrap();
                 with_test_world(world, || {
-                    s.with_entity(
-                        from,
-                        STATE,
-                        kind,
-                        Compound::from([("ScrollValue".into(), Tag::Int(20))]),
-                    );
-                    s.with_entity(
-                        to,
-                        STATE,
-                        kind,
-                        Compound::from([("ScrollValue".into(), Tag::Int(5))]),
-                    );
+                    let value = |v: i32| Compound::from([("ScrollValue".into(), Tag::Int(v))]);
+                    s.with_entity(from, STATE, kind, value(20));
+                    s.with_entity(to, STATE, kind, value(5));
+                    s.with_entity(other, OTHER, other_kind, value(0));
                     s.join(7);
                     let clipboard_stack = s.stack("create:clipboard", 1);
                     let mut lv = TestServer::level(&mut s);
                     let player = lv.host.player(7).unwrap();
+                    // The value itself is copied (20), not its board column (4).
                     let tag = write(&mut lv, player, from, Dir::South).expect("copied");
                     let Some(Tag::Compound(saved)) = tag.get(&"Price".into()) else {
                         panic!("no Price entry: {tag:?}");
                     };
-                    assert_eq!(saved.get(&"Value".into()), Some(&Tag::Int(4)));
+                    assert_eq!(saved.get(&"Value".into()), Some(&Tag::Int(20)));
                     assert_eq!(saved.get(&"Row".into()), Some(&Tag::Int(0)));
                     assert!(addon_settings::clipboard_pastes_at(
                         &*lv.host, lv.level, to, &tag
                     ));
-                    let other = Compound::from([("Other".into(), Tag::Int(1))]);
+                    let other_tag = Compound::from([("Other".into(), Tag::Int(1))]);
                     assert!(!addon_settings::clipboard_pastes_at(
-                        &*lv.host, lv.level, to, &other
+                        &*lv.host, lv.level, to, &other_tag
                     ));
                     let held = clipboard::with_copied_values(&*lv.host, &clipboard_stack, tag);
                     assert!(paste(&mut lv, player, to, Dir::South, &held));
                     assert_eq!(addon_settings::get_value(&*lv.host, lv.level, to), Some(20));
+                    // On -10..=30 by 4, 20 snaps down to 18.
+                    assert!(paste(&mut lv, player, other, Dir::South, &held));
+                    assert_eq!(
+                        addon_settings::get_value(&*lv.host, lv.level, other),
+                        Some(18)
+                    );
+                    // A value above the range is clamped to its top.
+                    let high = Compound::from([(
+                        "Price".into(),
+                        Tag::Compound(Compound::from([
+                            ("Value".into(), Tag::Int(99)),
+                            ("Row".into(), Tag::Int(0)),
+                        ])),
+                    )]);
+                    let held = clipboard::with_copied_values(&*lv.host, &clipboard_stack, high);
+                    assert!(paste(&mut lv, player, other, Dir::South, &held));
+                    assert_eq!(
+                        addon_settings::get_value(&*lv.host, lv.level, other),
+                        Some(30)
+                    );
+                    assert!(paste(&mut lv, player, to, Dir::South, &held));
+                    assert_eq!(addon_settings::get_value(&*lv.host, lv.level, to), Some(95));
                 });
             },
         );

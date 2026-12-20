@@ -55,7 +55,9 @@ fn scroll_value_round_trip_callbacks_and_clamping() {
                     .build();
                 let _ = KIND.set(kind);
                 register_scroll_value(
+                    r,
                     "setprobe:gauge",
+                    &kind,
                     ScrollValueSpec::new("Price", 0, 100, 10, 5).with_on_change(changed),
                 )
                 .unwrap();
@@ -153,7 +155,9 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                     .with_scale(0.4)
                     .with_side_active(horizontal_only);
                 register_scroll_value(
+                    r,
                     "setprobe:panel",
+                    &kind,
                     ScrollValueSpec::new("Panel", 0, 20, 4, 2)
                         .with_requires_wrench(true)
                         .with_placement(placement)
@@ -163,13 +167,19 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                 .unwrap();
             }
 
-            let (mut s, world) = TestServer::with_extra_states(&[], &[(ON, 0), (OFF, 1)], setup);
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(ON, 0), (OFF, 1)],
+                &["create:wrench"],
+                setup,
+            );
             let pos = [4, 64, 4];
             let kind = *KIND.get().unwrap();
             with_test_world(world, || {
                 let data = Compound::from([("ScrollValue".into(), Tag::Int(6))]);
                 s.with_entity(pos, ON, kind, data);
                 s.join(PLAYER);
+                s.standing.push((PLAYER, [4.5, 64.0, 6.5]));
+                s.set_game_mode(PLAYER, crate::platform::GameMode::Survival);
                 SHORT.lock().unwrap().clear();
                 {
                     let lv = TestServer::level(&mut s);
@@ -216,16 +226,48 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                     // Up is not an active side.
                     assert!(!server_box_hit(host, level, pos, Dir::Up, true, None));
                 }
-                // Inactive state.
+                // Inactive state: no question, pick, short click or paste is taken, nothing is
+                // written and no callback or sound runs.
                 s.place(pos, OFF);
+                s.sounds.clear();
                 {
                     let lv = TestServer::level(&mut s);
                     let host: &dyn Host = &*lv.host;
                     assert!(!server_box_hit(host, lv.level, pos, Dir::South, true, None));
                     let mut lv = TestServer::level(&mut s);
                     let player = lv.host.player(PLAYER).unwrap();
-                    assert_eq!(settings_at(&mut lv, player, pos, None, None, false), None);
+                    assert_eq!(settings_at(&mut lv, player, pos, None, false), None);
+                    let pick = Some(Settings { row: 0, value: 9 });
+                    assert_eq!(settings_at(&mut lv, player, pos, pick, false), None);
+                    assert_eq!(settings_at(&mut lv, player, pos, None, true), None);
+                    let copied = Compound::from([(
+                        "Settings".into(),
+                        Tag::Compound(Compound::from([
+                            ("Value".into(), Tag::Int(12)),
+                            ("Row".into(), Tag::Int(0)),
+                        ])),
+                    )]);
+                    assert!(!clipboard_read(&mut lv, player, pos, &copied));
+                    assert_eq!(get_value(&*lv.host, lv.level, pos), Some(6));
                 }
+                assert!(SHORT.lock().unwrap().is_empty());
+                assert!(s.sounds.is_empty());
+                // A client's question about the inactive box still gets its value back, so a
+                // client's predicate on the value can turn the box on.
+                s.sent.clear();
+                {
+                    let player = TestServer::level(&mut s).host.player(PLAYER).unwrap();
+                    super::super::values::value_settings_from_client(
+                        &mut s,
+                        player,
+                        &super::super::values::encode(&pos),
+                    );
+                }
+                let value = super::super::values::encode(&[pos[0], pos[1], pos[2], 6]);
+                assert_eq!(
+                    s.sent,
+                    [(PLAYER, super::super::values::VALUE.to_owned(), value)]
+                );
                 s.place(pos, ON);
 
                 // Pick column 5 (value 10) from 6; feedback sounds play once.
@@ -239,7 +281,6 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                             player,
                             pos,
                             Some(Settings { row: 0, value: 5 }),
-                            None,
                             false
                         ),
                         Some(10)
@@ -263,28 +304,32 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                             player,
                             pos,
                             Some(Settings { row: 0, value: 5 }),
-                            None,
                             false
                         ),
                         Some(10)
                     );
-                    assert_eq!(
-                        settings_at(&mut lv, player, pos, None, None, false),
-                        Some(10)
-                    );
+                    assert_eq!(settings_at(&mut lv, player, pos, None, false), Some(10));
                 }
                 assert!(s.sounds.is_empty());
 
-                // Real short click runs the callback, which updates the value.
+                // A real short click runs the callback, which updates the value. Whether a
+                // wrench is held is the player's main hand on the server.
+                let wrench = s.stack("create:wrench", 1);
                 {
                     let mut lv = TestServer::level(&mut s);
                     let player = lv.host.player(PLAYER).unwrap();
-                    assert_eq!(
-                        settings_at(&mut lv, player, pos, None, Some(true), false),
-                        Some(8)
-                    );
+                    assert!(items::set_held(
+                        &mut *lv.host,
+                        player,
+                        Hand::Main,
+                        Some(wrench)
+                    ));
+                    assert_eq!(settings_at(&mut lv, player, pos, None, true), Some(8));
+                    assert!(items::set_held(&mut *lv.host, player, Hand::Main, None));
+                    assert_eq!(settings_at(&mut lv, player, pos, None, true), Some(8));
                 }
-                assert_eq!(SHORT.lock().unwrap().as_slice(), &[(10, true)]);
+                assert_eq!(SHORT.lock().unwrap().as_slice(), &[(10, true), (8, false)]);
+                SHORT.lock().unwrap().clear();
 
                 // A fake player's short click runs the callback too.
                 {
@@ -294,7 +339,7 @@ fn value_box_hit_active_wrench_side_placement_and_short_interact() {
                     let click = block_click(pos, [0, 0, 1], [4.5, 64.5, 4.75], PLAYER, None);
                     fake_short_interact(&mut lv, player, pos, state, false, &click);
                 }
-                assert_eq!(SHORT.lock().unwrap().as_slice(), &[(10, true), (8, false)]);
+                assert_eq!(SHORT.lock().unwrap().as_slice(), &[(8, false)]);
             });
         },
     );
@@ -314,7 +359,8 @@ fn fake_short_click_without_callback_runs_the_blocks_own_use() {
                     .blocks(&["setprobe:plain"])
                     .build();
                 let _ = KIND.set(kind);
-                register_scroll_value(PLAIN, ScrollValueSpec::new("Plain", 0, 4, 2, 1)).unwrap();
+                register_scroll_value(r, PLAIN, &kind, ScrollValueSpec::new("Plain", 0, 4, 2, 1))
+                    .unwrap();
             }
             let (mut s, world) = TestServer::with_extra_states(&[], &[(PLAIN, 0)], setup);
             let pos = [1, 65, 1];
@@ -362,6 +408,8 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     "setprobe:settings_first",
                     "setprobe:kinetic",
                     "setprobe:linked",
+                    "setprobe:shared_kind",
+                    "setprobe:create_kind",
                 ] {
                     r.block_key(id);
                 }
@@ -379,7 +427,9 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                 );
                 assert_eq!(
                     register_scroll_value(
+                        r,
                         "setprobe:alias_first",
+                        &alias_first,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Err(SettingsError::ActsAsCreate {
@@ -388,7 +438,9 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                 );
                 assert_eq!(
                     register_scroll_value(
+                        r,
                         "setprobe:settings_first",
+                        &settings_first,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Ok(())
@@ -412,7 +464,9 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                 );
                 assert_eq!(
                     register_scroll_value(
+                        r,
                         "setprobe:kinetic",
+                        &kinetic,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Err(SettingsError::ConflictingRole {
@@ -424,14 +478,21 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                     Ok(())
                 );
                 assert_eq!(
-                    register_scroll_value("setprobe:linked", ScrollValueSpec::new("A", 0, 4, 0, 1)),
+                    register_scroll_value(
+                        r,
+                        "setprobe:linked",
+                        &linked,
+                        ScrollValueSpec::new("A", 0, 4, 0, 1)
+                    ),
                     Err(SettingsError::ConflictingRole {
                         id: "setprobe:linked".into()
                     })
                 );
                 assert_eq!(
                     register_scroll_value(
+                        r,
                         "setprobe:alias_first",
+                        &alias_first,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Err(SettingsError::ActsAsCreate {
@@ -440,7 +501,9 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                 );
                 assert_eq!(
                     register_scroll_value(
+                        r,
                         "setprobe:settings_first",
+                        &settings_first,
                         ScrollValueSpec::new("A", 0, 4, 0, 1)
                     ),
                     Ok(())
@@ -462,6 +525,62 @@ fn settings_registration_refuses_aliases_and_other_addon_roles_both_ways() {
                         block: "setprobe:settings_first".into()
                     })
                 );
+
+                // Block entity types conflict too: a setting on a type with another role (or
+                // Create's kinetic type) is refused, and a role on a setting's type is refused.
+                assert_eq!(
+                    register_scroll_value(
+                        r,
+                        "setprobe:shared_kind",
+                        &kinetic,
+                        ScrollValueSpec::new("A", 0, 4, 0, 1)
+                    ),
+                    Err(SettingsError::ConflictingRole {
+                        id: "setprobe:shared_kind".into()
+                    })
+                );
+                assert_eq!(
+                    register_scroll_value(
+                        r,
+                        "setprobe:shared_kind",
+                        &linked,
+                        ScrollValueSpec::new("A", 0, 4, 0, 1)
+                    ),
+                    Err(SettingsError::ConflictingRole {
+                        id: "setprobe:shared_kind".into()
+                    })
+                );
+                let create_kind = crate::glue::kinetics::kind().unwrap();
+                assert_eq!(
+                    register_scroll_value(
+                        r,
+                        "setprobe:create_kind",
+                        &create_kind,
+                        ScrollValueSpec::new("A", 0, 4, 0, 1)
+                    ),
+                    Err(SettingsError::ActsAsCreate {
+                        id: "setprobe:create_kind".into()
+                    })
+                );
+                assert_eq!(
+                    register_part(r, "setprobe:shared_kind", &settings_first, |_| None),
+                    Err(RegisterPartError::ConflictingRole {
+                        block: "setprobe:shared_kind".into()
+                    })
+                );
+                assert_eq!(
+                    crate::api::links::register_link(
+                        r,
+                        "setprobe:shared_kind",
+                        &settings_first,
+                        |_| None
+                    ),
+                    Err(RegisterLinkError::ConflictingRole {
+                        block: "setprobe:shared_kind".into()
+                    })
+                );
+                assert!(has_type(&settings_first));
+                assert!(!has_type(&linked));
             }
             let (_s, _world) = TestServer::with_extra_states(&[], &[], setup);
         },
@@ -497,7 +616,9 @@ fn client_box_helpers_respect_side_activity_wrench_and_scale() {
                     .with_scale(0.4)
                     .with_side_active(south_side);
                 register_scroll_value(
+                    r,
                     STATE,
+                    &kind,
                     ScrollValueSpec::new("Box", 0, 10, 4, 2)
                         .with_requires_wrench(true)
                         .with_active(active)
@@ -589,6 +710,162 @@ fn get_and_set_refuse_unregistered_blocks() {
                     Err(SettingsError::NotRegistered)
                 );
             });
+        },
+    );
+}
+
+#[test]
+fn client_predicates_see_the_value_the_server_sent() {
+    use crate::glue::interaction::hud::tests::TestClient;
+
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::client_predicates_see_the_value_the_server_sent",
+        || {
+            const STATE: &str = "setprobe:threshold";
+            static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+            fn high(query: &ValueQuery<'_>) -> bool {
+                query.value >= 10
+            }
+            fn setup(r: &mut dyn Registrar) {
+                r.block_key(STATE);
+                let kind = r.block_entity_type(STATE).blocks(&[STATE]).build();
+                let _ = KIND.set(kind);
+                register_scroll_value(
+                    r,
+                    STATE,
+                    &kind,
+                    ScrollValueSpec::new("Threshold", 0, 20, 4, 2).with_active(high),
+                )
+                .unwrap();
+            }
+            let (mut s, world) = TestServer::with_extra_states(&[], &[(STATE, 0)], setup);
+            let pos = [2, 64, 2];
+            let kind = *KIND.get().unwrap();
+            with_test_world(world, || {
+                super::super::board::reset();
+                // The client's copy of the block entity, as a dedicated server's update tag
+                // leaves it: no `ScrollValue`, though the server stores 12.
+                s.with_entity(pos, STATE, kind, Compound::new());
+                s.fake.join(3, 3);
+                let player = {
+                    let lv = TestServer::level(&mut s);
+                    lv.host.player(3).unwrap()
+                };
+                let client = TestClient {
+                    server: s,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: None,
+                };
+                let point = [2.5, 64.5, 3.0];
+                let entry = board_entry(&client, pos).unwrap();
+                assert_eq!(entry.title(), "Threshold");
+                // Knowing only the default 4, the client's predicate keeps the box off.
+                assert_eq!(client_value(&client, pos, &entry), 4);
+                assert!(
+                    client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
+                );
+                // The value packet carries the stored 12: the predicate sees it and the board
+                // opens on its column.
+                let packet = |v: i32| super::super::values::encode(&[pos[0], pos[1], pos[2], v]);
+                super::super::board::values_from_server(&packet(12));
+                assert_eq!(client_value(&client, pos, &entry), 12);
+                assert_eq!(
+                    entry.pick(client_value(&client, pos, &entry)),
+                    Settings { row: 0, value: 6 }
+                );
+                assert!(
+                    client_box_under(&client, pos, Dir::South.offset(), point, false).is_some()
+                );
+                // A value off the spec's grid is clamped and snapped as the server would.
+                super::super::board::values_from_server(&packet(13));
+                assert_eq!(client_value(&client, pos, &entry), 12);
+                super::super::board::values_from_server(&packet(8));
+                assert!(
+                    client_box_under(&client, pos, Dir::South.offset(), point, false).is_none()
+                );
+                super::super::board::reset();
+            });
+        },
+    );
+}
+
+#[test]
+fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::registration_checks_ids_and_spec_and_replaces_spec_type_and_label",
+        || {
+            fn setup(r: &mut dyn Registrar) {
+                const VENDOR: &str = "settings_test:vendor";
+                r.block_key(VENDOR);
+                let first = r.block_entity_type(VENDOR).blocks(&[VENDOR]).build();
+                let second = r
+                    .block_entity_type("settings_test:vendor_two")
+                    .blocks(&[VENDOR])
+                    .build();
+                let spec = || ScrollValueSpec::new("Price", 0, 100, 10, 5);
+                assert_eq!(
+                    register_scroll_value(r, "bad", &first, spec()),
+                    Err(SettingsError::InvalidId { id: "bad".into() })
+                );
+                assert_eq!(
+                    register_scroll_value(r, "create:brass_funnel", &first, spec()),
+                    Err(SettingsError::ReservedNamespace {
+                        id: "create:brass_funnel".into()
+                    })
+                );
+                assert_eq!(
+                    register_scroll_value(r, "minecraft:stone", &first, spec()),
+                    Err(SettingsError::ReservedNamespace {
+                        id: "minecraft:stone".into()
+                    })
+                );
+                assert_eq!(
+                    register_scroll_value(
+                        r,
+                        VENDOR,
+                        &first,
+                        ScrollValueSpec::new("A", 0, MAX_BOARD_COLUMNS + 1, 0, 1)
+                    ),
+                    Err(SettingsError::BoardTooLarge)
+                );
+                assert!(spec_of(VENDOR).is_none());
+                assert!(!has_type(&first));
+
+                assert_eq!(register_scroll_value(r, VENDOR, &first, spec()), Ok(()));
+                assert_eq!(spec_of(VENDOR), Some(spec()));
+                assert!(has_type(&first));
+                assert_eq!(entry_of(VENDOR).unwrap().title(), "Price");
+
+                // Re-registering replaces the spec, the label and the type, keeping one entry.
+                let replacement = ScrollValueSpec::new("Cost", 1, 9, 5, 2)
+                    .with_milestone(2)
+                    .with_requires_wrench(true)
+                    .with_clipboard_key("CostKey");
+                assert_eq!(
+                    register_scroll_value(r, VENDOR, &second, replacement.clone()),
+                    Ok(())
+                );
+                assert_eq!(spec_of(VENDOR), Some(replacement));
+                let entry = entry_of(VENDOR).unwrap();
+                assert_eq!(entry.title(), "Cost");
+                assert_eq!(entry.kind, second);
+                assert_eq!(entry.board().title, "");
+                assert_eq!((entry.board().max, entry.board().milestone), (4, 2));
+                assert!(has_type(&second));
+                assert!(!has_type(&first));
+                assert_eq!(
+                    SETTINGS
+                        .read()
+                        .unwrap()
+                        .iter()
+                        .filter(|(id, _)| id == VENDOR)
+                        .count(),
+                    1
+                );
+            }
+            let (_s, _world) = TestServer::with_extra_states(&[], &[], setup);
         },
     );
 }
