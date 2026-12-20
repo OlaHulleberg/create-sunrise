@@ -2051,9 +2051,10 @@ impl BlockStatesBackend for TestServer {
         Some(text != AIR && !self.hollow.contains(&state))
     }
 
-    /// Only air can be built over in the fake level.
+    /// Only air and water can be built over in the fake level.
     fn block_state_replaceable(&self, state: BlockState) -> Option<bool> {
-        Some(self.block_state_string(state)? == AIR)
+        let text = self.block_state_string(state)?;
+        Some(text == AIR || text.starts_with("minecraft:water"))
     }
 
     /// A state a test gave a destroy speed breaks at it; every other as stone does.
@@ -3050,7 +3051,7 @@ impl LevelBlocksBackendMut for TestServer {
     }
 }
 
-/// The fake level's shapes: a full cube, none for a `hollow` state's collision.
+/// The fake level's shapes: a full cube, none for air's or a `hollow` state's collision.
 impl LevelCollisionBackend for TestServer {
     fn level_clip(
         &self,
@@ -3111,7 +3112,8 @@ impl LevelCollisionBackend for TestServer {
         kind: BlockShapeKind,
         visit: &mut dyn FnMut([f64; 6]) -> ControlFlow<()>,
     ) -> Option<ControlFlow<()>> {
-        if kind == BlockShapeKind::Collision && self.hollow.contains(&state) {
+        let air = Some(state) == self.block_state_id(AIR);
+        if kind == BlockShapeKind::Collision && (air || self.hollow.contains(&state)) {
             return Some(ControlFlow::Continue(()));
         }
         Some(visit([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]))

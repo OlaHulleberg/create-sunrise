@@ -927,6 +927,24 @@ fn passable(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
     is_passable_name(lv.block_name(p).as_deref())
 }
 
+impl create_engine::piston::Ahead for ServerLevel<'_> {
+    fn loaded(&self, cell: [i32; 3]) -> bool {
+        self.is_loaded(cell)
+    }
+    fn cocoa(&self, cell: [i32; 3]) -> bool {
+        self.block_name(cell).as_deref() == Some("minecraft:cocoa")
+    }
+    fn replaceable(&self, cell: [i32; 3]) -> bool {
+        ServerLevel::replaceable(self, cell)
+    }
+    fn hollow(&self, cell: [i32; 3]) -> bool {
+        !self.blocked(cell)
+    }
+    fn magnet(&self, cell: [i32; 3]) -> bool {
+        self.block_name(cell).as_deref() == Some("create:pulley_magnet")
+    }
+}
+
 impl ServerLevel<'_> {
     /// The state at `pos`, numbered; None where nothing is loaded.
     pub fn state_num(&self, pos: [i32; 3]) -> Option<u32> {
@@ -956,20 +974,6 @@ impl ServerLevel<'_> {
             Some(s) => self.set_state(pos, s, flags),
             None => false,
         }
-    }
-
-    /// A cell a moving structure passes without colliding (`isCollidingWithWorld`): a block
-    /// that can be replaced, or one with no collision shape (and nothing unloaded).
-    fn moved_through(&self, pos: [i32; 3]) -> bool {
-        self.replaceable(pos)
-            || self
-                .shape(pos, crate::platform::BlockShapeKind::Collision)
-                .is_empty()
-    }
-
-    /// A cell a moving structure passes (air, or a fluid; `canBeReplaced` with no collision).
-    fn passable(&self, pos: [i32; 3]) -> bool {
-        is_passable_name(self.block_name(pos).as_deref())
     }
 
     /// Drops the block of `state` at the middle of `pos` ([`Self::dropped_items`]).
@@ -1434,17 +1438,11 @@ fn breaker_at(
     anchor: [i32; 3],
     local: [i32; 3],
     cell: [i32; 3],
-) -> bool {
+) -> Option<bool> {
     use create_engine::actors::{Actor, Carried, Kind};
-    let Some((_, state)) = blocks.iter().find(|(o, _)| *o == local) else {
-        return false;
-    };
-    let Some((block, info)) = create_info(*state) else {
-        return false;
-    };
-    let (Some(kind), Some(facing)) = (Kind::of(block), info.facing) else {
-        return false;
-    };
+    let (_, state) = blocks.iter().find(|(o, _)| *o == local)?;
+    let (block, info) = create_info(*state)?;
+    let (kind, facing) = (Kind::of(block)?, info.facing?);
     let one = Carried {
         actors: vec![Actor::new(local, kind, facing, 0)],
         ..Carried::default()
@@ -1464,21 +1462,20 @@ pub(super) fn collides_at_start(
     use create_engine::piston::{colliders, start_cells};
     start_cells(anchor, dir, &colliders(blocks, dir))
         .into_iter()
-        .any(|(cell, local)| blocked_at_start(lv, anchor, blocks, cell, local))
+        .any(|met| blocked_at_start(lv, anchor, blocks, met, dir))
 }
 
-/// [`collides_at_start`] for the block at `local`, which would enter `cell`.
+/// [`collides_at_start`] for a cell it would enter and the offset of the block that would.
 fn blocked_at_start(
     lv: &ServerLevel<'_>,
     anchor: [i32; 3],
     blocks: &[([i32; 3], u32)],
-    cell: [i32; 3],
-    local: [i32; 3],
+    met: ([i32; 3], [i32; 3]),
+    dir: Dir,
 ) -> bool {
-    !lv.is_loaded(cell)
-        || (lv.block_name(cell).as_deref() != Some("minecraft:cocoa")
-            && !lv.moved_through(cell)
-            && !breaker_at(lv, blocks, anchor, local, cell))
+    create_engine::piston::stopped(lv, met, dir, || {
+        breaker_at(lv, blocks, anchor, met.1, met.0)
+    })
 }
 
 pub(super) fn preflight_cells(

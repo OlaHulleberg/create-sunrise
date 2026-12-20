@@ -3509,30 +3509,26 @@ pub fn tick_posed_actors(
     })
 }
 
-/// `ContraptionCollider.isCollidingWithWorld` for an actor: the contraption's block at `local`
-/// doesn't stop the contraption at `cell` when it is a breaker (drill, saw, plough, roller) that
-/// can break the block there (`canBreak`), or a harvester that can harvest it (`isValidCrop`,
-/// `isValidOther`); cocoa never stops it (`continue`).
+/// `ContraptionCollider.isCollidingWithWorld` for an actor: whether the contraption's block at
+/// `local`, a breaker (drill, saw, plough, roller), can break the block at `cell` (`canBreak`),
+/// or a harvester harvest it (`isValidCrop`, `isValidOther`); none for any other block.
 pub(super) fn breaker_clears(
     lv: &ServerLevel<'_>,
     key: [i32; 3],
     carried: &Carried,
     local: [i32; 3],
     cell: [i32; 3],
-) -> bool {
+) -> Option<bool> {
     use actors::Probe;
-    if lv.block_name(cell).as_deref() == Some("minecraft:cocoa") {
-        return true;
-    }
     let reader = Reader { lv, key };
     carried
         .actors
         .iter()
         .find(|a| a.local == local)
-        .is_some_and(|a| match a.kind {
-            Kind::Harvester => harvestable(lv, cell),
-            k if k.breaks() => reader.breakable(k, cell).is_some(),
-            _ => false,
+        .and_then(|a| match a.kind {
+            Kind::Harvester => Some(harvestable(lv, cell)),
+            k if k.breaks() => Some(reader.breakable(k, cell).is_some()),
+            _ => None,
         })
 }
 

@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Pulleys and elevators go through what has no collision box (branch `fix/pulley-through`, #1231), in game on Dev `814d486`
+
+A rope pulley let only air and fluids through, where pistons and gantries pass whatever can be replaced or has no collision shape. All of them now ask one
+engine rule, `piston::stopped` (`ContraptionCollider.isCollidingWithWorld` for one block). With it a moving piston stops at a column that
+isn't loaded, a harvester that can't harvest deep snow stops at it, and a pulley magnet over the block at the anchor lets it up. A gantry waits in front of
+such a column and goes on once it is loaded: Create's is an entity, and the game stops ticking it before it gets there.
+
+- **Elevators** never collide while they move, as before. Their search for the floor under them now looks past the same blocks.
+- **A rope that starts right above a brittle block** (lever, torch, rail, carpet, pressure plate) goes on bare; it used to take the block along (`searchMovedStructure`).
+
+Played in survival, 20 health, in single player and on a dedicated server with a joined client, on main `b0133bb7` and on the branch, with a lever, torch, rail, short
+grass, carpet, stone pressure plate, water, a slab and nothing in the way; snow four layers deep under and over a block on the rope. Blocks and items were counted:
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Block on the rope, going down or up, the thing in its own way or beside the rope | stops at all but water (short grass, rails and carpets on nothing broke as it landed by them) | stops at carpet and slab, passes the rest, snow too |
+| A harvester on the rope over that snow; a plough, a drill | stops; go through | the same |
+| The thing where the rope or the block comes to rest | - | breaks and drops once; beside the rope it stays |
+| Bare magnet | passes all but the slab, which it takes | the same |
+| Rope starting right above the thing | takes all but grass and water | takes the slab |
+| Elevator, the thing beside it or where it lands | passes; breaks and drops where it lands | the same |
+| Elevator, the thing between pulley and floor as it assembles | refused but for water | assembles; refused over carpet and slab |
+| Piston, gantry | stop at carpet and slab | the same |
+
+**Gantries at the edge of what is loaded.** The independent review found that with the shared rule a gantry riding out of the loaded columns landed there for good. It waits now. An
+older fault showed beside it: the last shaft before a column that isn't loaded was marked the end of its line, so on main a gantry landed and set off again at column borders. A shaft
+now keeps its place while the next column is away, and is looked at again once that column is back. Played with a log on a line of 600 shafts at 256 rpm, a barrel of 7
+diamonds on the gantry, the player following it later, in single player and on a server, with and without the world reopened on the way: main landed 8 times on the way (one ride), this branch only
+at the line's end, with the diamonds, in 4 of 4 rides.
+
+As in Create, a carpet in the bare rope's column is gone without an item where the rope is laid (`destroyBlock` drops only what has no collision shape).
+A drill on a rope, down and up, still goes through stone (branch only). After #1244 came in, all but the snow were played again: the same. Not played: a column that isn't loaded, cocoa and the magnet rule (engine and glue tests only);
+Create itself was read, not run.
+
 ## What a moving structure collects, and gantries started from one block (branch `fix/moving-storage-saves`, #1232, #1225), in game on Dev `814d486`
 
 A harvester, drill, deployer or roller changed what its structure carries without the column being saved for it, so a bearing
