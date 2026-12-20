@@ -584,6 +584,10 @@ impl Subsystem for Decor {
         saved::save(lv, chunk, out);
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         saved::load_entity(lv, pos, block, tag);
         // A copy broken before its data was read.

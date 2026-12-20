@@ -437,6 +437,10 @@ impl Subsystem for Controller {
         save_entities(lv.dim, chunk, out);
     }
 
+    fn reads_gone(&self) -> bool {
+        true
+    }
+
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         if block == Block::LecternController {
             load_entity(lv.dim, pos, tag);

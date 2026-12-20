@@ -59,6 +59,37 @@ pub(super) fn carried_lid(data: &Compound) -> Option<f32> {
 /// What a moving structure carries for a mechanical arm (`Subsystem::carry_out`).
 pub(super) const CARRIED_ARM: &str = "Arm";
 
+/// `ArmBlockEntity.read` and `EjectorBlockEntity.read`.
+fn load_entity(dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
+    match block {
+        Block::MechanicalArm => {
+            let saved = match tag.get(&ARM_STATE.into()) {
+                Some(Tag::Compound(c)) => arm_from_tag(c).map(|(was, mut a)| {
+                    // `/clone` and structures keep the position it was saved at.
+                    rebase(
+                        &mut a,
+                        was,
+                        pos,
+                        create_engine::contraption::Transform::NONE,
+                    );
+                    a
+                }),
+                _ => None,
+            };
+            let a = saved.unwrap_or_else(|| arm::Arm::new(false));
+            with_world(|w| w.dims[dim].arms.read(pos, a));
+        }
+        Block::WeightedEjector => {
+            let saved = match tag.get(&EJECTOR_STATE.into()) {
+                Some(Tag::Compound(c)) => ejector_from_tag(c).map(|(_, e)| e),
+                _ => None,
+            };
+            with_world(|w| w.read_ejector(dim, pos, saved.unwrap_or_default()));
+        }
+        _ => {}
+    }
+}
+
 impl Subsystem for Arms {
     /// A weighted ejector's target and stack size (`EjectorBlockEntity.write`: `HorizontalDistance`,
     /// `VerticalDistance`, `MaxStackSize`) ride with it; the stacks in flight drop as it goes.
@@ -164,7 +195,6 @@ impl Subsystem for Arms {
         arms_to_nbt(lv.dim, chunk, out);
     }
 
-    /// `ArmBlockEntity.read` and `EjectorBlockEntity.read`.
     fn load_entity(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -172,34 +202,11 @@ impl Subsystem for Arms {
         block: create_engine::Block,
         tag: &Compound,
     ) {
-        let dim = lv.dim;
-        match block {
-            Block::MechanicalArm => {
-                let saved = match tag.get(&ARM_STATE.into()) {
-                    Some(Tag::Compound(c)) => arm_from_tag(c).map(|(was, mut a)| {
-                        // `/clone` and structures keep the position it was saved at.
-                        rebase(
-                            &mut a,
-                            was,
-                            pos,
-                            create_engine::contraption::Transform::NONE,
-                        );
-                        a
-                    }),
-                    _ => None,
-                };
-                let a = saved.unwrap_or_else(|| arm::Arm::new(false));
-                with_world(|w| w.dims[dim].arms.read(pos, a));
-            }
-            Block::WeightedEjector => {
-                let saved = match tag.get(&EJECTOR_STATE.into()) {
-                    Some(Tag::Compound(c)) => ejector_from_tag(c).map(|(_, e)| e),
-                    _ => None,
-                };
-                with_world(|w| w.read_ejector(dim, pos, saved.unwrap_or_default()));
-            }
-            _ => {}
-        }
+        load_entity(lv.dim, pos, block, tag);
+    }
+
+    fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
+        load_entity(dim, pos, block, tag);
     }
 
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {

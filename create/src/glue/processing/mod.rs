@@ -687,6 +687,18 @@ impl Subsystem for Processing {
         persist::load_entity(lv.dim, pos, block, tag);
     }
 
+    fn read_leaving(&self, dim: usize, pos: [i32; 3], block: create_engine::Block, tag: &Compound) {
+        if matches!(
+            block,
+            Block::Deployer
+                | Block::MechanicalSaw
+                | Block::CrushingWheelController
+                | Block::MechanicalCrafter
+        ) {
+            persist::load_entity(dim, pos, block, tag);
+        }
+    }
+
     fn saved_keys(&self, block: create_engine::Block) -> &'static [&'static str] {
         persist::saved_keys(block)
     }

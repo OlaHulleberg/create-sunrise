@@ -227,6 +227,37 @@ pub trait Subsystem: Sync {
         self.load_entity(lv, pos, block, tag);
     }
 
+    /// The `block` at `pos` goes in the tick it was placed in, its data not read yet: what it
+    /// holds by `tag` is read now, to go with it as it would a tick later. There is no level at
+    /// hand: what takes one to read waits for [`drop_unread`](Self::drop_unread).
+    fn read_leaving(
+        &self,
+        _dim: usize,
+        _pos: [i32; 3],
+        _block: create_engine::Block,
+        _tag: &Compound,
+    ) {
+    }
+
+    /// The rest of what such a `block` held by `tag` drops. It went from `pos` since the last
+    /// pass, where another block may stand by now. `cleared`: a command emptied it first
+    /// (`Clearable.tryClear`).
+    fn drop_unread(
+        &self,
+        _lv: &mut ServerLevel<'_>,
+        _pos: [i32; 3],
+        _block: create_engine::Block,
+        _tag: &Compound,
+        _cleared: bool,
+    ) {
+    }
+
+    /// Whether [`load_entity`](Self::load_entity) itself sees to a block gone before its data
+    /// was read.
+    fn reads_gone(&self) -> bool {
+        false
+    }
+
     /// `SmartBlockEntity.write` as the block entity's data is saved (`saveAdditional`): the
     /// fields of `block` at `pos` in level `dim` that count down without a change of their own
     /// (a cooldown, a timer) are written over `fields` from the live state at game time `now`,

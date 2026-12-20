@@ -366,6 +366,9 @@ fn tell_change(
             && !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b))
         {
             entity_data::saved_gone(dim, pos, was);
+            let cleared = keeps_contents(old, new, flags);
+            let suppressed = flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
+            entity_data::leaving(dim, pos, was, cleared, !(cleared && suppressed));
             if empties(was, old, new, flags) {
                 entity_data::emptied(dim, pos, was);
             }
@@ -572,6 +575,7 @@ fn load_column(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
 /// Has the subsystems read the data block entities of `lv` loaded since they last asked: a
 /// column's when it comes in, then each one `/data` or a placement gives a block entity.
 pub fn load_entities(lv: &mut ServerLevel<'_>) {
+    entity_data::drop_left(lv);
     for chunk in entity_data::pending_columns(lv) {
         if COLUMNS.with_borrow_mut(|c| c.insert((lv.dim, chunk))) {
             load_column(lv, chunk);

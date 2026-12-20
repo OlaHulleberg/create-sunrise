@@ -332,6 +332,21 @@ fn pipe_filter_of(host: &dyn Host, c: &Compound) -> Option<Filter> {
     }
 }
 
+/// The `read` of a drain's fields in `tag`.
+pub(super) fn read_drain(dim: usize, pos: [i32; 3], tag: &Compound) {
+    if let Some(Tag::Compound(c)) = tag.get(&DRAIN.into()) {
+        with_world(|w| w.dims[dim].drains.insert(pos, drain_of(c)));
+    }
+}
+
+/// Drops the filter of a smart pipe gone from `pos` before its data `tag` was read.
+pub(super) fn drop_pipe_filter(lv: &mut ServerLevel<'_>, pos: [i32; 3], tag: &Compound) {
+    if let Some(Tag::Compound(c)) = tag.get(&SMART_PIPE.into()) {
+        let filter = pipe_filter_of(&*lv.host, c);
+        filters::drop_filter(lv.dim, pos, filter);
+    }
+}
+
 /// The `read`s of the fields [`save`] writes.
 pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
     let dim = lv.dim;
@@ -341,6 +356,7 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
     };
     let transport = connections::decode(tag);
     let filter = compound(SMART_PIPE).and_then(|c| pipe_filter_of(&*lv.host, c));
+    read_drain(dim, pos, tag);
     with_world(|w| {
         if let Some(c) = compound(TANK) {
             let part = create_engine::tank::Part {
@@ -390,9 +406,6 @@ pub(super) fn load(lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &
         let d = &mut w.dims[dim];
         if let Some(c) = compound(SPOUT) {
             d.spouts.insert(pos, spout_of(c));
-        }
-        if let Some(c) = compound(DRAIN) {
-            d.drains.insert(pos, drain_of(c));
         }
         if let Some(b) = transport {
             d.fluid_transport.pipes.insert(pos, b);

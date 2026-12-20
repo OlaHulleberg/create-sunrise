@@ -2884,6 +2884,16 @@ impl CreateWorld {
         self.copies.remove(&(dim, pos));
     }
 
+    /// Whether the block at `pos` is the only copy of one moved away: when it goes, what that one
+    /// held drops as its own ([`Self::settle_moves`]).
+    pub fn is_moved_copy(&self, dim: usize, pos: [i32; 3]) -> bool {
+        let Some(source) = self.copies.get(&(dim, pos)) else {
+            return false;
+        };
+        self.dims.iter().any(|d| d.moved_away.contains_key(source))
+            && self.copies.values().filter(|s| *s == source).count() == 1
+    }
+
     /// Takes back the drops of belts and curves that are in a copy now, however many commands moved
     /// their parts since the last tick. Where the copy went again before its data was read, they
     /// drop. Where none was made, what the cleared block entity held itself is gone.
