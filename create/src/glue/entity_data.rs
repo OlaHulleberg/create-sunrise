@@ -398,8 +398,7 @@ pub fn arrive(host: &dyn crate::platform::Host) {
     if COMING.with_borrow(BTreeSet::is_empty) && ARRIVED.with_borrow(HashMap::is_empty) {
         return;
     }
-    let told = |dim, [x, _, z]: [i32; 3]| super::column_told(dim, [x >> 4, z >> 4]);
-    ARRIVED.with_borrow_mut(|a| a.retain(|(dim, pos), _| !told(*dim, *pos)));
+    ARRIVED.with_borrow_mut(|a| a.retain(|(dim, pos), (_, block, _)| !told(*dim, *pos, *block)));
     COMING.with_borrow_mut(|c| {
         c.retain(|(dimension, chunk)| {
             let Some((dim, level)) = super::world::level_index(dimension)
@@ -408,16 +407,21 @@ pub fn arrive(host: &dyn crate::platform::Host) {
                 return true;
             };
             let there = |c: crate::platform::ChunkRef| c.loaded(host);
-            if super::column_told(dim, *chunk) {
-                return false;
-            }
             if !level.chunk_ref(host, *chunk).is_some_and(there) {
-                return true;
+                return !super::column_told(dim, *chunk);
             }
             arrived(host, dim, level, chunk.map(|v| v << 4));
             false
         });
     });
+}
+
+/// Whether the mod has been told of the `block` at `pos` of level `dim`: with its column. A belt's
+/// segments break with one another, and the engine has each only once its block entity is told of,
+/// in the level tick after.
+fn told(dim: usize, pos: [i32; 3], block: Block) -> bool {
+    super::column_told(dim, [pos[0] >> 4, pos[2] >> 4])
+        && (block != Block::Belt || with_world(|w| w.block_at(dim, pos)).flatten().is_some())
 }
 
 fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]: [i32; 2]) {
@@ -433,15 +437,13 @@ fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]
 /// As [`arrive`], for the block at `pos` of level `dim` as it breaks, which a command can do before
 /// the first tick of its column. A belt breaks whole.
 pub fn arrive_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3]) {
+    let segment = |id| with_world(|w| w.table.belt_segment(id)).flatten();
     let see = |p: [i32; 3]| {
-        if super::column_told(dim, [p[0] >> 4, p[2] >> 4]) {
-            return None;
-        }
         let data = || level.block_entity_data(level.block_entity(p)?);
-        let id = note_arrived(dim, p, level.block_state(p), data)?;
-        with_world(|w| w.table.belt_segment(id)).flatten()
+        note_arrived(dim, p, level.block_state(p), data).and_then(segment)
     };
-    let Some(first) = see(pos) else {
+    let first = see(pos).or_else(|| segment(states::id(level.block_state(pos)?)?));
+    let Some(first) = first else {
         return;
     };
     for forward in [true, false] {
@@ -462,6 +464,9 @@ fn note_arrived(
 ) -> Option<u32> {
     let id = states::id(state?)?;
     let block = with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten()?;
+    if told(dim, pos, block) {
+        return None;
+    }
     keys(SUBSYSTEMS, block).any(|k| k != MARKER).then_some(())?;
     let data = data().filter(|d| d.contains_key(&MARKER.into()))?;
     ARRIVED.with_borrow_mut(|a| a.insert((dim, pos), (id, block, data)));
@@ -469,36 +474,37 @@ fn note_arrived(
 }
 
 /// The block at `pos` of level `dim` goes. If the mod was not told of its column yet, it comes in
-/// now with its data still to be read ([`arrive`]), to go as any other does.
+/// now with its data still to be read ([`arrive`]), to go as any other does. So do the segments of
+/// a belt beside it.
 pub fn untold(dim: usize, pos: [i32; 3]) {
-    let take = |p: [i32; 3]| ARRIVED.with_borrow_mut(|a| a.remove(&(dim, p)));
-    let Some((id, block, data)) =
-        take(pos).filter(|_| !super::column_told(dim, [pos[0] >> 4, pos[2] >> 4]))
-    else {
+    if ARRIVED.with_borrow(HashMap::is_empty) {
         return;
-    };
-    let comes = |p: [i32; 3], id, data: &Compound| {
+    }
+    let comes = |p: [i32; 3]| {
+        let (id, block, data) = ARRIVED.with_borrow(|a| a.get(&(dim, p)).cloned())?;
+        if told(dim, p, block) {
+            return None;
+        }
         with_world(|w| {
             w.column_loaded(dim, p[0] >> 4, p[2] >> 4);
-            super::kinetics::read_entity(w, dim, p, id, data);
+            super::kinetics::read_entity(w, dim, p, id, &data);
         });
+        Some((block, data))
     };
-    comes(pos, id, &data);
+    let came = comes(pos);
+    ARRIVED.with_borrow_mut(|a| a.remove(&(dim, pos)));
     // A belt breaks whole.
-    let segment = |id| with_world(|w| w.table.belt_segment(id)).flatten();
-    for forward in [true, false] {
-        let mut last = segment(id).map(|s| (pos, s));
-        while let Some((p, s)) = last {
-            last = s.next(p, forward).and_then(|n| {
-                let (id, _, data) = ARRIVED.with_borrow(|a| {
-                    a.get(&(dim, n)).filter(|a| segment(a.0).is_some()).cloned()
-                })?;
-                comes(n, id, &data);
-                Some((n, segment(id)?))
-            });
+    let segment = |p| with_world(|w| w.table.belt_segment(w.state_at(dim, p)?)).flatten();
+    if let Some(first) = segment(pos) {
+        for forward in [true, false] {
+            let mut last = first.next(pos, forward);
+            while let Some(p) = last {
+                last = comes(p).and_then(|_| segment(p)?.next(p, forward));
+            }
         }
     }
-    if let Some(level) = super::world::level_handle(dim)
+    if let Some((block, data)) = came
+        && let Some(level) = super::world::level_handle(dim)
         && !unread(dim, pos)
     {
         let fields = own_fields(SUBSYSTEMS, block, &data);
@@ -1479,6 +1485,51 @@ mod tests {
                                 broken.iter().map(|x| at(*x)).collect::<Vec<_>>()
                             );
                         });
+                    }
+                });
+            },
+        );
+    }
+
+    /// The mod is told of a column before its segments' block entities are: one that a function cuts
+    /// in between takes the ones beside it along.
+    #[test]
+    fn a_belt_cut_before_its_block_entities_are_told_of_breaks() {
+        use crate::glue::kinetics::{kind, register_kinetics};
+        use crate::glue::trains::test_server::{
+            AIR, BELT_EAST, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer, isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::entity_data::tests::a_belt_cut_before_its_block_entities_are_told_of_breaks",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    let at = |x: i32| [x, 64, 0];
+                    for (x, name) in (0..).zip([BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST]) {
+                        s.place(at(x), name);
+                        s.set_entity_kind(at(x), kind().unwrap());
+                        let marked = Compound::from([(MARKER.into(), Tag::Byte(1))]);
+                        s.entity_data.insert(at(x), marked);
+                    }
+                    crate::glue::COLUMNS.with_borrow_mut(|c| c.insert((0, [0, 0])));
+                    let cut = s.level().block(at(1));
+                    // Whether the one that is cut was told of before the others, with its column.
+                    for known in [false, true] {
+                        s.place(at(1), BELT_MIDDLE_EAST);
+                        s.set_entity_kind(at(1), kind().unwrap());
+                        with_world(|w| {
+                            w.dims[0] = Default::default();
+                            if known {
+                                let data = Compound::new();
+                                crate::glue::kinetics::read_entity(w, 0, at(1), cut, &data);
+                            }
+                        });
+                        arrive_at(&crate::glue::trains::test_server::LevelView(&s), 0, at(1));
+                        s.place(at(1), AIR);
+                        let flags = crate::glue::server::update_all();
+                        crate::glue::block_changed(0, at(1), cut, 0, flags);
+                        let breaks = with_world(|w| w.dims[0].belt_breaks.clone());
+                        assert_eq!(breaks.unwrap(), [at(2), at(0)], "{known}");
                     }
                 });
             },

@@ -974,13 +974,43 @@ pub(super) fn places(item: &belt::Item) -> [i32; 3] {
 /// the same tick. The port commits the breaks where its hosts tell it of them, so this pass
 /// leads the logistics tick.
 pub fn break_pass(lv: &mut ServerLevel<'_>) {
-    belt::break_cascade(&mut BeltBreakWorld(lv));
     let dim = lv.dim;
+    with_world(|w| {
+        w.cut_belts_came(dim, |p| {
+            (crate::glue::column_told(dim, [p[0] >> 4, p[2] >> 4]) && lv.is_loaded(p))
+                .then(|| lv.block(p))
+        });
+    });
+    belt::break_cascade(&mut BeltBreakWorld(lv));
     with_world(|w| {
         w.settle_belt_copies(dim);
         w.settle_moves();
     });
     flush_belt_drops(lv);
+}
+
+/// The column's key for the belts cut in it ([`create_engine::world::BeltCut`]), six numbers each.
+const BELT_CUTS: &str = "belt_cuts";
+
+pub(super) fn cuts_to_nbt(dim: usize, chunk: [i32; 2], data: &mut Compound) {
+    let cuts: Vec<i32> = with_world(|w| {
+        let cuts = w.belt_cuts(dim, chunk);
+        cuts.flat_map(|(cut, next)| [cut, next].concat()).collect()
+    })
+    .unwrap_or_default();
+    if !cuts.is_empty() {
+        data.insert(BELT_CUTS.into(), Tag::IntArray(cuts));
+    }
+}
+
+pub(super) fn cuts_from_nbt(data: &Compound) -> Vec<create_engine::world::BeltCut> {
+    let Some(Tag::IntArray(v)) = data.get(&BELT_CUTS.into()) else {
+        return Vec::new();
+    };
+    let cuts = crate::glue::records::<6, _>(v).unwrap_or_default();
+    cuts.iter()
+        .map(|&[a, b, c, x, y, z]| ([a, b, c], [x, y, z]))
+        .collect()
 }
 
 /// What broken belts held, thrown off them (`BeltInventory.ejectAll`).
