@@ -1079,6 +1079,19 @@ mod tests {
         let first = |c: &Compound| c.iter().next().unwrap().0.to_string_lossy();
         assert_ne!(first(&one), first(&other));
         assert_eq!(fluid_key("addon:goo", &one), fluid_key("addon:goo", &other));
+        let nested = |c: &Compound| Compound::from([("in".into(), Tag::Compound(c.clone()))]);
+        let listed = |c: &Compound| {
+            let list = Tag::List(vec![Tag::Compound(c.clone())]);
+            Compound::from([("in".into(), list)])
+        };
+        for (one, other) in [
+            (nested(&one), nested(&other)),
+            (listed(&one), listed(&other)),
+        ] {
+            let bytes = |c: &Compound| Tag::Compound(c.clone()).to_network_bytes().unwrap();
+            assert_ne!(bytes(&one), bytes(&other));
+            assert_eq!(fluid_key("addon:goo", &one), fluid_key("addon:goo", &other));
+        }
     }
 
     /// As older versions saved it: whole in a string, and without its id.

@@ -31,7 +31,7 @@ millibucket was counted.
 | Server with a joined client, quit and reopened | 7 of 25: the 100-byte fluid, and three checks that don't depend on the save | all but the drains; the rig had filled those with 0 mB |
 | The same, engine and server killed after the save | not tried | 25 of 25 |
 | Single player, without spouts and drains | the three big fluids gone | all whole |
-| Single player, killed after the save | not tried | 25 of 25 |
+| Single player, killed after what the game had saved by itself (it has no `save-all`) | not tried | 25 of 25 |
 | Branch, then 0.2.5, then the branch, single player | - | every amount kept in 0.2.5, all whole after; drains as above |
 | Water, lava, honey, chocolate, swiftness and a potion with a 40,000-letter name, saved by 0.2.5 and opened with the branch, both modes | 35 of 35 (0.2.5 alone, single player) | 35 of 35 each |
 
@@ -43,9 +43,16 @@ data, so more of it shouldn't join there (only in a test). 0.2.4 loses it, as it
 names are cut: 200 with 40,000 bytes are 13 KB.
 
 `check.sh` passed. Ten parts of the change were taken out, and a test failed for each. One test was added after the play. Only in tests: a pipe's own fluid,
-strings as 0.2.4 wrote them, a moving spout's data for clients. Hose pulleys and creative tanks save through the same functions, with such a fluid in neither.
-Not tried: a train or a fluid interface with such a fluid (they hold and save tanks as the piston does), and the time a tick takes; nothing was added for a
-fluid without data. A creative tank in a schematic still prints empty when its fluid's name is over 1 KiB, a limit for files from others. Create's tanks drop no
+strings as 0.2.4 wrote them, a moving spout's data for clients.
+
+**Played by the reviewer**, in single player and on a server with a joined client, quit and killed after a real save (the pause menu's in single player): a train
+with six tanks, a spout, a drain and a basin through a portal and back, fluid interfaces emptying and filling a platform, hose pulleys, creative tanks, pipes under
+way, a basin with four fluids and a cannon's print. Every millibucket was there. Drains, spouts, pulleys, creative tanks and the basin after a quit on the server: 99 of 99,
+on main 35 of 99. Worlds with ordinary fluids and all three bottles: 45 of 45 from 0.2.5 and 40 of 40 from 0.2.4, in both modes. A tick with 520 pipes of ordinary
+fluids took as long as on main (8.4 and 8.65 ms, main 8.55 and 8.2 ms); tanks that hold something weren't measured. Not tried: a save while a train is half through the
+portal, and a chunk with a fluid whose data is nested too deep to write (505 levels were saved and read).
+
+A creative tank in a schematic still prints empty when its fluid's name is over 1 KiB, a limit for files from others. Create's tanks drop no
 fluid when broken, so none was picked up.
 
 ## Issue #1262: belts over the edge of the loaded area (branch `fix/belt-keeps-length`)
