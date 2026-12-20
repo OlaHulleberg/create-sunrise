@@ -374,7 +374,7 @@ API, and remove it once the API has it and the port uses it.
   (Dev `814d486`, by a log of both). So it looks like a break whose side effects never come. The port drops what its engine
   kept: right for a deployer, crafter or ejector, but an arm's stack, a drain's item, a belt's items and the filters of
   `Clearable` blocks, which Create empties there, drop as well. Nothing is lost or doubled. The flags of the write that
-  skips the side effects would close this. Nearest request: sunrise-org/sunrise#8349.
+  skips the side effects would close this. Asked for in sunrise-org/sunrise#8426.
 - **`/clone` over a block of the same state notifies of no change**: only the new block entity's `load_additional` comes
   (Dev `814d486`). The port sees by its new `BlockEntityRef` that the old one is gone (`entity_data::attached`).
   sunrise-org/sunrise#8354.
