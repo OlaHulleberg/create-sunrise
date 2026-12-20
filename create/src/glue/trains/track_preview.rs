@@ -6,14 +6,14 @@
 
 use super::curve_pick::look;
 use super::tracks::{self, Join, Second};
+use crate::glue::names::Named as _;
 use crate::glue::outline::cluster_faces;
 use crate::glue::pipelines::{self, Textured};
-use crate::glue::{items, keys, packages, states};
+use crate::glue::{items, keys, packages};
 use crate::platform::{
     BlockState, ClientHost, CrosshairTarget, DrawContext, Hand, HostBlockStates as _, ItemKey,
     ItemStack, LevelRef, PipelineQuad, PlayerRef, SubmitCustomGeometryEvent, Text, text::TextStyle,
 };
-use create_engine::Block;
 use create_engine::outline::cluster;
 use create_engine::pos::{checked_add, checked_sub};
 use create_engine::track::{End, Failure};
@@ -86,6 +86,7 @@ struct Aim {
     player: PlayerRef,
     level: LevelRef,
     stack: ItemStack,
+    material: String,
     from: End,
     look: [f64; 3],
     pos: [i32; 3],
@@ -101,6 +102,7 @@ fn aim(host: &dyn ClientHost) -> Option<Aim> {
         .filter_map(|hand| items::held(host, player, hand))
         .find(|s| tracks::is_track_item(host, s))?;
     let from = tracks::selection(&stack)?;
+    let material = tracks::material_of_stack(host, &stack);
     let Some(CrosshairTarget::Block { pos, hit, .. }) = host.crosshair_target() else {
         return None;
     };
@@ -108,19 +110,23 @@ fn aim(host: &dyn ClientHost) -> Option<Aim> {
     let look = look(host, player.entity())?;
     let pos = [pos.x, pos.y, pos.z];
     let here = level.block_state(host, pos)?;
-    let (pos, state) = if here.block() == states::key(Block::Track) {
+    let (pos, state) = if tracks::is_track_state(host, here) {
         (pos, here)
     } else if host.block_states().replaceable(here) == Some(true) {
         // `clientTick` asks for a track's state only beside a block that can't be replaced.
         return None;
     } else {
         let pos = checked_add(pos, hit.face)?;
-        (pos, tracks::placed_at(host, level, player, look, pos)?)
+        (
+            pos,
+            tracks::placed_at(host, level, player, look, pos, &material)?,
+        )
     };
     Some(Aim {
         player,
         level,
         stack,
+        material,
         from,
         look,
         pos,
@@ -141,6 +147,7 @@ fn join(host: &dyn ClientHost, aim: &Aim, pos: [i32; 3], extended: bool) -> Opti
             look: aim.look,
             player: aim.player,
             item: aim.stack.item(),
+            material: aim.material.clone(),
             extended,
             preview: true,
             joined: &|a, b| {
@@ -244,7 +251,8 @@ fn cost(host: &dyn ClientHost, aim: &Aim, join: &Join) -> Vec<(ItemStack, bool)>
             })
             .collect::<Vec<_>>()
     };
-    let track = packages::body::new_stack(host, "create:track", 1);
+    let id = aim.stack.item().name(host);
+    let track = packages::body::new_stack(host, &id, 1);
     let mut out = track.map_or_else(Vec::new, |t| of(&t, join.tracks, join.has_tracks));
     if let Some(p) = items::held(host, aim.player, Hand::Off) {
         out.extend(of(&p, join.pavement, join.has_pavement));

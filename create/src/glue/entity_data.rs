@@ -1654,7 +1654,10 @@ mod tests {
                             (f[13], f[16]) = (1., 1.);
                             f
                         });
-                    let data = Compound::from([("Connections".into(), curves_to_nbt(&[curve]))]);
+                    let data = Compound::from([(
+                        "Connections".into(),
+                        curves_to_nbt(std::slice::from_ref(&curve)),
+                    )]);
                     for (dim, name) in [(0, "minecraft:overworld"), (1, NETHER)] {
                         let level = s.level().level;
                         crate::glue::world::note_level(level, dim);

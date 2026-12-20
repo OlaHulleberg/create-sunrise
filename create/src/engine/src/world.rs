@@ -10457,6 +10457,7 @@ mod tests {
                 axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
                 normals: [[0.0, 1.0, 0.0]; 2],
                 girder: false,
+                material: crate::track::STOCK_MATERIAL.to_owned(),
             });
             w.dims[0].unsaved.clear();
             // Only its first end's data has it.

@@ -77,7 +77,8 @@ pub enum ActsAsError {
     /// Create's block is not one another block may act as yet.
     Unsupported { create_block: String },
     /// The block already acts as one of Create's, is a kinetic part, a belt processing machine, a
-    /// Redstone Link participant, a spouting target, a railway edge point or a bogey, or its
+    /// Redstone Link participant, a spouting target, a railway edge point, a railway track
+    /// material or a bogey, or its
     /// block entity type belongs to one.
     AlreadyRegistered { block: String },
     /// Create's blocks are not in this game.
@@ -256,6 +257,8 @@ pub fn acts_as_with(
         || crate::glue::trains::points::has_type(kind)
         || crate::glue::trains::bogeys::is_registered_id(block)
         || crate::glue::trains::bogeys::has_type(kind)
+        || crate::glue::trains::track_materials::is_registered_id(block)
+        || crate::glue::trains::track_materials::has_type(kind)
     {
         return Err(ActsAsError::AlreadyRegistered {
             block: block.to_owned(),
@@ -434,7 +437,8 @@ pub enum FamilyError {
     /// ([`acts_as`]), is a kinetic part of its own or a forwarder
     /// ([`register_part`](super::kinetics::register_part)), a belt processing machine
     /// ([`register_belt_processing`](super::processing::register_belt_processing)), an addon
-    /// redstone link or spout target, or a girder family, bracket, rope pulley family or encased
+    /// redstone link or spout target, a railway track material, or a girder family, bracket, rope
+    /// pulley family or encased
     /// pole of another registration; two roles of one rope pulley registration name the same
     /// block; or the block entity type is Create's own, a kinetic part's, a redstone link's or a
     /// rope pulley family's (for a girder), or one a block acting as one of Create's already uses
@@ -454,7 +458,7 @@ impl std::fmt::Display for FamilyError {
             Self::Duplicate { id } => write!(f, "`{id}` is registered already"),
             Self::ConflictingRole { id } => write!(
                 f,
-                "`{id}` already acts as one of Create's blocks, is a kinetic part, a forwarder, a belt processing machine, an addon redstone link or spout target, or a girder family, bracket, rope pulley family or encased pole, or its block entity type is Create's, a kinetic part's, a redstone link's, a rope pulley family's (for a girder), or one a block acting as one of Create's already uses (for a rope pulley)"
+                "`{id}` already acts as one of Create's blocks, is a kinetic part, a forwarder, a belt processing machine, an addon redstone link or spout target, a railway track material, or a girder family, bracket, rope pulley family or encased pole, or its block entity type is Create's, a kinetic part's, a redstone link's, a rope pulley family's (for a girder), a track material's (for a girder), or one a block acting as one of Create's already uses (for a rope pulley)"
             ),
             Self::NoCreate => write!(f, "Create's blocks are not in this game"),
         }
@@ -486,6 +490,7 @@ fn has_role(block: &str) -> bool {
         || crate::glue::contraptions::poles::is_registered(block)
         || crate::glue::trains::points::is_registered_id(block)
         || crate::glue::trains::bogeys::is_registered_id(block)
+        || crate::glue::trains::track_materials::is_registered_id(block)
 }
 
 /// Makes another mod's girder `plain` (`mymod:weathered_girder`) and its girder encased shaft
@@ -551,6 +556,7 @@ pub fn register_girder(
         || crate::glue::addon_parts::has_type(shaft)
         || crate::glue::redstone::addon_links::has_type(shaft)
         || crate::glue::trains::bogeys::has_type(shaft)
+        || crate::glue::trains::track_materials::has_type(shaft)
     {
         return Err(FamilyError::ConflictingRole {
             id: encased.to_owned(),
@@ -741,6 +747,7 @@ pub fn register_rope_pulley(
         || crate::glue::addon_parts::has_type(kind)
         || crate::glue::redstone::addon_links::has_type(kind)
         || crate::glue::trains::bogeys::has_type(kind)
+        || crate::glue::trains::track_materials::has_type(kind)
     {
         return Err(FamilyError::ConflictingRole {
             id: pulley.to_owned(),
