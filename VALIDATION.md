@@ -35,6 +35,65 @@ the branch (10 of 10). After 5 s the branch is right, 10 of 10. The cause was no
 
 **Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
 
+## A crash right after a moving machine goes (branch `fix/crash-keeps-structure`, #1220), in game on Dev `814d486`
+
+The structure of a bearing, windmill, pulley, elevator or piston that goes while it moves lands at the end of the level's tick. The game writes a
+changed column about every ten seconds by itself, in the middle of a tick (seen in the mod's own log, removed since). A column written between the two
+had neither the machine nor its structure, so a game that died before that column's next write lost both. Such a column now has the structure in its
+record on disk, and the structure goes back at the level's next turn after the load. Another column it lands in, written after the landing, names the
+structure as landed there, so only the rest goes back.
+
+Main `70d7a1c6` and the branch, a chest of 7 diamonds on every structure, every block, diamond and item on the ground counted, then the world opened a
+second time. The game ran at one tick a second, the machines were taken by `/setblock` in the tick that writes one of their columns, and the server (or the
+single player game) was killed with SIGKILL a second later. "Kept" counts the trials in which the branch's region file had the structure in it after the
+kill: the ones main loses. In nearly all others the disk still had the machine as before. No trial doubled anything.
+
+| Killed, trials on main / branch | Main: lost | Branch: kept | Branch: lost |
+|---|---|---|---|
+| Server, 15 / 15: bearing | 15 | 15 | 0 |
+| windmill | 6 | 7 | 0 |
+| pulley | 6 | 7 | 0 |
+| elevator | 3 | 3 | 0 |
+| piston | 6 | 4 | 0 |
+| Single player, 10 / 12: bearing | 10 | 12 | 0 |
+| windmill | 3 | 3 | 0 |
+| pulley | 3 | 3 | 0 |
+| elevator | 3 | 4 | 0 |
+| piston (the branch: 6 more trials of it alone) | 3 | 3 | 0 |
+| Server, a windmill over a column's edge, killed after 5 s, 8 / 8; the other column named it in all 8 | 8 | 8 | 0 |
+| Server, a clockwork bearing, 3 / 3 | 3 | 3 | 0 |
+| Server, a bearing mined by hand in survival, 6 / 6 | 1 | 1 | 0 |
+
+| Case | Main | Branch |
+|---|---|---|
+| A bearing and a piston taken in the Nether, its columns let go, the server stopped, 3 times a build | The bearing's plank, the piston's plank, head and poles lost | All back |
+| Taken, then `stop` at once, 4 times (server) | Right | Right |
+| Taken in the tick that writes the column, landed, then a stop or Save and Quit, 5 times on the server, 4 in single player | Not run | Right |
+| Killed on the branch, opened in 0.2.4, then on the branch again, 3 times (server) | - | 0.2.4 shows none of it and keeps what it doesn't know; all back once on the branch |
+
+Before the runs above, the server was killed right after a `save-all flush` with no aim, ten times on main: one piston lost, 49 machines still there. A piston
+mined by hand was played 6 times a build and never hit, so that says nothing.
+
+Left as in Create: the machine's own column is written after the landing and another it landed in is not, which loses what landed in the other; or the
+other is written and the machine's still has it from before it went, which doubles it. 0.2.4 drops a kept structure when it writes that column's own data
+again. A piston's poles drop as items, which the game saves apart from the column.
+
+An independent review killed both builds 1 to 9 s after the removal. In 193 trials that hit the moment above, every block and chest item was there once on
+the branch, also with a tank, vault, barrel and deployer over a column's edge and a windmill over four columns. The same trials on main lost the bearing 26 times of 26.
+It also met both cases left as in Create, on both builds: two sails that landed in the next column were lost in 8 of 24 server trials, and a machine came
+back partly or wholly doubled 4 times in 55 trials on the branch and once in 26 on main. Not played: a vanilla piston pushing a machine, riders through a crash.
+
+The game now asks the mod at every column it writes, whether or not anything waits. In game, `save-all flush` with 1,024 changed columns took 325 to 387 ms
+on the branch and 258 to 292 ms on main (medians of 4 runs each), so about 50 to 65 microseconds a column. The mod's own part is 4 to 12 of them, measured in a
+test of the hook. Ordinary ticks took the same on both.
+
+Three tests (`removed_tests`) drive the game's own column write, over all six kinds, and four are the engine's (`kept`). Each of 14 parts taken out in
+turn fails at least one.
+
+Checks (Linux x86_64, Rust 1.99.1): `cargo sunrise-mod check`, `fmt --check`, `clippy --all-targets -- -D warnings` and
+`test` for `create/` (1403 + 4 passed), the engine (1995 + 1), `tools/create-data` (76; its clippy was not run) and
+`tools/create-fuzz/rust` (173 + 1). Not run: the fuzzer against a running Create server.
+
 ## What a block held when a command breaks or replaces it (branch `fix/command-losses`, #1222, #1218), in game on Dev `814d486`
 
 - **Broken in the tick it was set.** A placed block's data is read at the next tick, so a block gone by then lost what it held, and the next block
@@ -481,13 +540,13 @@ beside them.
 | The same, with another of its kind put in its place at once | Lost (the elevator wasn't tried before) | All back; a bearing, clock or pulley still driven takes its structure up again |
 | `/setblock` and `stop` (or Save and Quit) at once | Right | The same |
 | The same, the server killed right after a `save-all flush` in the removal's tick (server only) | Five lost | All back, five times of five, the piston's 6 poles too |
-| A clock and a piston taken in the tick of a save, after it, or a tick later, the server killed at once (server only) | Lost in one run of four, the piston too; right after a `stop` | **Still lost**, in two runs of four; right after a `stop` |
+| A clock and a piston taken in the tick of a save, after it, or a tick later, the server killed at once (server only) | Lost in one run of four, the piston too; right after a `stop` | Still lost, in two runs of four; right after a `stop`. Fixed since (#1220, above) |
 | All of them taken in a frozen game, their columns let go, the player back later | Every block and diamond loose on the ground; the gantry doubled | All back, the gantry once |
 | Four taken in one tick (server only) | Right | The same |
 | A clock's hand lands on a windmill's bearing, which turns, in a frozen game | Four planks and the windmill lost | Both back, the broken bearing drops |
 | A stone set where a clock's plank lands, in the tick the clock goes (server only) | Right | The same: the hand lands, the stone drops |
 | A bearing in the Nether with the player in the Overworld, frozen | Its plank lost | Back; the piston beside it right |
-| The same, the Nether's columns let go with it and the server stopped at once (server only) | Its plank, and a piston's plank, head and poles, lost | **Still lost** (`API_GAPS.md`, a write to another level as the world is saved) |
+| The same, the Nether's columns let go with it and the server stopped at once (server only) | Its plank, and a piston's plank, head and poles, lost | Still lost. Fixed since (#1220, above) |
 | A bearing with an arm of 60, its end in columns that aren't loaded (server only) | 60 planks | The same |
 | A vault with 7 diamonds on a bearing, frozen | Vault and diamonds lost | Back with its 7 diamonds |
 | A player standing on a windmill, and one on a seat on a bearing, frozen, leaving and joining again | Falls to the ground, the structure and the seat lost | Stands, or sits, where it landed, 20 health |

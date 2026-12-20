@@ -194,6 +194,16 @@ impl Hooks for Create {
         }
     }
 
+    fn chunk_data_save(
+        &self,
+        host: &dyn crate::platform::ChunkDiskHost,
+        event: &mut crate::platform::ChunkDataSaveEvent<'_>,
+    ) {
+        if let Some(dim) = world::level_index(&host.job().dimension.to_string()) {
+            persist::written(dim, host.job().pos, event.data);
+        }
+    }
+
     fn chunk_load(&self, host: &mut dyn ServerHost, event: &mut ChunkLoadEvent<'_>) {
         glue::ensure_column(host, event.dimension, event.chunk);
     }
@@ -235,6 +245,7 @@ impl Hooks for Create {
             });
         } else {
             glue::block_changed(dim, pos, old, new, event.flags);
+            glue::contraptions::kept::note_removed(level, dim);
         }
         glue::addon_parts::placed(level, dim, pos, event.old, event.new, event.flags);
         glue::redstone::addon_links::placed(level, dim, pos, event.old, event.new, event.flags);

@@ -353,6 +353,21 @@ pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
     .unwrap_or(false)
 }
 
+/// The structure keyed at `key` no longer carries what its blocks at the offsets `gone` held.
+pub(super) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) -> bool) {
+    let home = home(dim, key);
+    STORAGE.with_borrow_mut(|m| {
+        if let Some(list) = m.get_mut(&home) {
+            list.retain(|(o, _)| !gone(*o));
+        }
+    });
+    HELD.with_borrow_mut(|m| {
+        if let Some(list) = m.get_mut(&home) {
+            list.retain(|(o, _)| !gone(*o));
+        }
+    });
+}
+
 /// Everything still lent under `key` (its storage and its block data as a save keeps it), taken
 /// back; None when nothing was lent.
 pub(crate) fn take_lent(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<(Mounted, Option<Tag>)> {
@@ -2736,14 +2751,14 @@ pub(crate) fn dirty_serial(dim: usize, key: [i32; 3]) -> u64 {
 
 /// The items contraption `key` carries, as a save keeps them: each storage block's offset and
 /// its slots (`ItemStack.CODEC`, `Slot`). None when it carries none.
-pub(crate) fn storage_to_nbt(lv: &ServerLevel<'_>, key: [i32; 3]) -> Option<Tag> {
-    let dim = lv.dim;
+pub(crate) fn storage_to_nbt(lv: &dyn super::Names, key: [i32; 3]) -> Option<Tag> {
+    let dim = lv.dim();
     let slots_nbt = |o: &[i32; 3], slots: &[Option<ItemStack>]| {
         let items = slots
             .iter()
             .enumerate()
             .filter_map(|(i, s)| {
-                let mut c = s.as_ref()?.to_nbt(&*lv.host)?;
+                let mut c = lv.item_nbt(s.as_ref()?)?;
                 c.insert("Slot".into(), Tag::Int(i as i32));
                 Some(Tag::Compound(c))
             })
