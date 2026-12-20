@@ -480,6 +480,9 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let Some(n) = r.u8() else {
                 return;
             };
+            if !super::may_interact(dim, pos, player) {
+                return;
+            }
             let mut stacks = Vec::new();
             let mut left = names::WHOLE_BYTES;
             for _ in 0..n.min(COLS as u8 * 4) {
@@ -490,9 +493,6 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
                 if count > 0 {
                     stacks.push((Key::of(&s), count));
                 }
-            }
-            if !super::may_interact(dim, pos, player) {
-                return;
             }
             order(&mut lv, player, pos, &address, stacks, encode != 0);
         }

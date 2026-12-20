@@ -84,6 +84,10 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    let dim = lv.dim;
+    if !with(dim, |net| net.requesters.contains_key(&pos)) {
+        return;
+    }
     let mut stacks = Vec::new();
     let mut left = names::WHOLE_BYTES;
     for _ in 0..n.min(SLOTS as u8) {
@@ -93,7 +97,6 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
         };
         stacks.push((Key::of(&s), count.clamp(1, 256)));
     }
-    let dim = lv.dim;
     with(dim, |net| {
         if let Some(q) = net.requesters.get_mut(&pos) {
             q.r.address = address;

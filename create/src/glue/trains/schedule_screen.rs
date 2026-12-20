@@ -354,14 +354,9 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         }
         return;
     }
-    let Some((slot, mut schedule, removed)) = decode(data, Sender::Client(names::WHOLE_BYTES)) else {
-        names::tell_unknown(host, player);
+    let Some(slot_u32) = data.first().map(|s| u32::from(*s)).filter(|s| *s < 9) else {
         return;
     };
-    let slot_u32 = u32::from(slot);
-    if slot_u32 >= 9 {
-        return;
-    }
     let stack = player
         .inventory_slots(&*host)
         .unwrap_or_default()
@@ -369,6 +364,10 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         .find(|(i, _)| *i == slot_u32)
         .map(|(_, s)| s);
     let Some(stack) = stack.filter(|s| s.item().name(&*host) == "create:schedule") else {
+        return;
+    };
+    let Some((_, mut schedule, removed)) = decode(data, Sender::Client(names::WHOLE_BYTES)) else {
+        names::tell_unknown(host, player);
         return;
     };
     let current = schedule_of(&stack).unwrap_or_default();
