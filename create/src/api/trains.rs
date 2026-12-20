@@ -734,15 +734,18 @@ pub mod bogeys {
 /// Another mod's track materials (`TrackMaterial`): a block that places, joins and curves as
 /// Create's `create:track`, with the item that lays and refunds it and the material id saved on
 /// its curves. A curve takes the material of the stack that laid it, at both ends; stock track
-/// is `create:andesite`. Unknown material ids stay in saves but are neither substituted with
-/// stock nor traversed. See `docs/addon-track-materials.md`.
+/// is `create:andesite`. A curve whose material is unknown or inactive keeps its id in saves and
+/// otherwise works as Create's own track (`TrackMaterial.deserialize` falls back to andesite):
+/// trains cross it, Create's pieces draw it and it drops and refunds Create's track. See
+/// `docs/addon-track-materials.md`.
 ///
 /// Register materials at registration, on both sides; every read is of what was registered or
 /// loaded, none panics.
 pub mod track {
     use crate::platform::{BlockEntityTypeKey, LevelRef, Registrar, ServerHost};
 
-    /// A standard-gauge track material's block and placing/refund item (`TrackMaterial`).
+    /// A standard-gauge track material's block, placing/refund item and, optionally, the blocks
+    /// drawn for its curves' pieces (`TrackMaterial`, its `TrackModelHolder`).
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub struct Material {
@@ -752,15 +755,48 @@ pub mod track {
         /// Item id that places the block and is charged and refunded for a curve of this
         /// material (`mymod:copper_track`).
         pub item: String,
+        /// Block whose default state's model is drawn for each sleeper of a curve of this
+        /// material, posed as Create's `part_track_tie` (`TrackModelHolder.tie`). `None`, or a
+        /// block that is not in the game or is air, draws Create's own tie.
+        pub tie: Option<String>,
+        /// Block drawn for each segment of a curve's left rail, as Create's
+        /// `part_track_segment_left` (`TrackModelHolder.segment_left`); Create's own when `None`
+        /// or unusable.
+        pub left_rail: Option<String>,
+        /// Block drawn for each segment of a curve's right rail, as Create's
+        /// `part_track_segment_right` (`TrackModelHolder.segment_right`); Create's own when
+        /// `None` or unusable.
+        pub right_rail: Option<String>,
     }
 
     impl Material {
-        /// A material whose block is `block` and whose placing and refund item is `item`.
+        /// A material whose block is `block` and whose placing and refund item is `item`; its
+        /// curves draw Create's own tie and rails.
         pub fn new(block: impl Into<String>, item: impl Into<String>) -> Self {
             Self {
                 block: block.into(),
                 item: item.into(),
+                tie: None,
+                left_rail: None,
+                right_rail: None,
             }
+        }
+
+        /// This material with its curves drawn from the blocks `tie`, `left_rail` and
+        /// `right_rail` (`mymod:copper_tie`, ...): each block's default state's model is drawn
+        /// where Create draws its own piece's partial model (which faces south), stretched and
+        /// turned along the curve as that piece is. A block that is not in the game, or is air,
+        /// draws Create's own piece instead.
+        pub fn with_curve_models(
+            mut self,
+            tie: impl Into<String>,
+            left_rail: impl Into<String>,
+            right_rail: impl Into<String>,
+        ) -> Self {
+            self.tie = Some(tie.into());
+            self.left_rail = Some(left_rail.into());
+            self.right_rail = Some(right_rail.into());
+            self
         }
     }
 
@@ -768,12 +804,15 @@ pub mod track {
     /// ([`RegisterError::UnknownBlock`], [`RegisterError::UnknownItem`],
     /// [`RegisterError::IncompatibleState`]) are known only when a world opens: the block or
     /// item is not in that game, or the block lacks Create's track states. The material then
-    /// stays inactive, with a diagnostic logged once, and its block is not a track, its curves
-    /// are not traversed and its item places nothing.
+    /// stays inactive, with a diagnostic logged once: its block is not a track and its item
+    /// places nothing, while its curves work as Create's own track and keep its id. A curve
+    /// model block that is not in the game is no refusal: Create's own piece is drawn for it,
+    /// with a diagnostic logged once.
     #[derive(Clone, Debug, PartialEq, Eq)]
     #[non_exhaustive]
     pub enum RegisterError {
-        /// The material id, block or item id is not a `namespace:path` id.
+        /// The material id, block or item id, or a curve model block id, is not a
+        /// `namespace:path` id.
         InvalidId { id: String },
         /// The material id, block or item id is in `create:` or `minecraft:`, which addons
         /// can't register track materials in.
@@ -832,11 +871,16 @@ pub mod track {
     /// Create's track takes; the item lays, selects and joins track as Create's track item does,
     /// and `kind` keeps the track's curves and bound portal. A curved track takes the material
     /// id of the stack that laid it (`Material.item`) at both ends, whichever end is picked up
-    /// or wrenched; the curve costs, drops and refunds that material's item.
+    /// or wrenched; the curve costs, drops and refunds that material's item and draws its
+    /// curve model blocks ([`Material::with_curve_models`]) where Create draws its own tie and
+    /// rails. A curve of a material that is unknown or inactive in a world keeps its id and
+    /// works as Create's own: crossed, drawn with Create's pieces, paid and refunded in
+    /// `create:track`.
     ///
-    /// Refused synchronously, as [`RegisterError`] says: malformed ids, ids in `create:` or
-    /// `minecraft:`, duplicate material, block or item ids, and a block or block entity type
-    /// with another Create role. Blocks sharing a block entity type share Create's parts on it.
+    /// Refused synchronously, as [`RegisterError`] says: malformed ids (curve model blocks
+    /// included), ids in `create:` or `minecraft:` (curve model blocks may be any block),
+    /// duplicate material, block or item ids, and a block or block entity type with another
+    /// Create role. Blocks sharing a block entity type share Create's parts on it.
     ///
     /// ```ignore
     /// let kind = r
@@ -847,7 +891,11 @@ pub mod track {
     ///     r,
     ///     "mymod:copper",
     ///     &kind,
-    ///     Material::new("mymod:copper_track", "mymod:copper_track"),
+    ///     Material::new("mymod:copper_track", "mymod:copper_track").with_curve_models(
+    ///         "mymod:copper_tie",
+    ///         "mymod:copper_rail_left",
+    ///         "mymod:copper_rail_right",
+    ///     ),
     /// )?;
     /// ```
     pub fn register_material(

@@ -76,11 +76,13 @@ pub(super) fn prepare_block(
     data: Compound,
 ) -> Option<Compound> {
     let tagged = block_in_tag(host.tags(), block, "create:safe_nbt") == Some(true);
+    // Create's own block, or another mod's block acting as it (an addon track material's).
     let own = || {
         Block::ALL
             .iter()
             .copied()
             .find(|b| states::key(*b) == block)
+            .or_else(|| states::aliased_key(block))
     };
     let data = if tagged || own().is_some_and(partly_safe) {
         data

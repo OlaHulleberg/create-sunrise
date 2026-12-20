@@ -1,12 +1,16 @@
 //! Other mods' track materials (`create::api::trains::track`): each a material id naming a block
-//! acting as Create's `create:track` and the item that lays and refunds it. A curve adopts the
-//! material of the stack that laid it, at both ends and in every save and drop; unknown ids are
-//! kept in saves but neither drawn as stock nor traversed.
+//! acting as Create's `create:track`, the item that lays and refunds it and, optionally, the
+//! blocks drawn for its curves' tie and rails. A curve adopts the material of the stack that laid
+//! it, at both ends and in every save and drop. A curve whose material is unknown or inactive
+//! keeps its id in saves and works as Create's own track (`TrackMaterial.deserialize` falls back
+//! to andesite): crossed, drawn with Create's pieces and paid, dropped and refunded in
+//! `create:track`.
 //!
 //! Registration checks the ids, namespaces and duplicate roles synchronously. Whether the block,
-//! item and state mapping exist is known only when a world opens (`check`): a material that fails
-//! is inactive there, with a diagnostic logged once, so its block is not a track, its curves are
-//! not traversed and its item places nothing.
+//! item, state mapping and curve model blocks exist is known only when a world opens (`check`): a
+//! material that fails is inactive there, with a diagnostic logged once, so its block is not a
+//! track and its item places nothing; a curve model block that is not there draws Create's own
+//! piece.
 
 use super::tracks;
 use crate::api::trains::track::{Material, RegisterError};
@@ -14,6 +18,7 @@ use crate::platform::{
     BlockEntityTypeKey, BlockKey, BlockState, Host, Identifier, ItemKey, LevelRef, Registrar,
     ServerHost,
 };
+use create_engine::Block;
 use create_engine::track::STOCK_MATERIAL;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -28,9 +33,24 @@ struct Registered {
     block_key: BlockKey,
     item_key: ItemKey,
     kind: BlockEntityTypeKey,
+    /// The curve model block ids named for the tie, left rail and right rail ([`PIECES`]).
+    models: [Option<String>; 3],
+    /// Their default states as the last check found them: `None` draws Create's own piece.
+    drawn: [Option<BlockState>; 3],
     /// Whether the block, item and state mapping checked out at world open.
     active: bool,
 }
+
+/// A curve's pieces in [`Registered::models`] order (`TrackModelHolder`'s tie, segment_left and
+/// segment_right), as diagnostics name them.
+const PIECES: [&str; 3] = ["tie", "left rail", "right rail"];
+
+/// Blocks a curve model can't be drawn with: they have no model.
+const AIR: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
+
+/// Create's track item id, which a curve of stock or of an unknown or inactive material pays,
+/// drops and refunds.
+const STOCK_ITEM_ID: &str = "create:track";
 
 /// Each registered material, in order of registration.
 static MATERIALS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
@@ -97,6 +117,11 @@ pub(crate) fn register(
     validate(id)?;
     validate(&material.block)?;
     validate(&material.item)?;
+    let models = [material.tie, material.left_rail, material.right_rail];
+    // A curve model may be any block, Create's or the game's included; its id must be one.
+    if let Some(bad) = models.iter().flatten().find(|m| !crate::api::is_id(m)) {
+        return Err(RegisterError::InvalidId { id: bad.clone() });
+    }
     {
         let list = MATERIALS.read().unwrap_or_else(|e| e.into_inner());
         if list.iter().any(|m| m.id == id) {
@@ -122,6 +147,8 @@ pub(crate) fn register(
     }
     let block_key = r.block_key(&material.block);
     let item_key = r.item_key(&material.item);
+    // Curve model blocks are looked up when a world opens, not requested here: naming a block
+    // the game lacks (another mod's, or one gone with it) must fall back, not fail startup.
     match crate::glue::states::add_alias_with_options(
         r,
         &material.block,
@@ -162,6 +189,8 @@ pub(crate) fn register(
             block_key,
             item_key,
             kind: *kind,
+            models,
+            drawn: [None; 3],
             active: true,
         });
     ANY.store(true, Ordering::Release);
@@ -189,9 +218,13 @@ pub(crate) fn has_type(kind: &BlockEntityTypeKey) -> bool {
             .any(|m| m.kind == *kind)
 }
 
-/// Logs `why` once.
+/// Logs that `material` is inactive because of `why`, once.
 fn warn_once(material: &str, why: &RegisterError) {
-    let line = format!("track material `{material}` is inactive: {why}");
+    log_once(format!("track material `{material}` is inactive: {why}"));
+}
+
+/// Logs `line` once.
+fn log_once(line: String) {
     let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
     if !warned.contains(&line) {
         crate::create_log!("[create] {line}");
@@ -205,10 +238,19 @@ pub(crate) fn warned() -> Vec<String> {
     WARNED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Checks every registered material as a world opens and marks it active or inactive: its
-/// block and item must be in the game, its item must place its block, and its block's states
-/// must act as Create's track. Returns the active addon material ids for the track graph (stock
-/// is always traversable, not listed).
+/// The default state of curve model block `id`, if it is in the game and has a model.
+fn model_state(host: &dyn Host, id: &str) -> Option<BlockState> {
+    if AIR.contains(&id) {
+        return None;
+    }
+    host.block_state_default(host.block_key(id)?)
+}
+
+/// Checks every registered material as a world opens (and as a client's level loads) and marks
+/// it active or inactive: its block and item must be in the game, its item must place its block,
+/// and its block's states must act as Create's track. An active material's curve model blocks
+/// are looked up too; one that is not there draws Create's own piece, logged once. Returns the
+/// active addon material ids.
 pub(crate) fn check(host: &dyn Host) -> Vec<String> {
     let mut list = MATERIALS.write().unwrap_or_else(|e| e.into_inner());
     let mut active = Vec::new();
@@ -238,10 +280,23 @@ pub(crate) fn check(host: &dyn Host) -> Vec<String> {
             _ => None,
         };
         m.active = why.is_none();
+        m.drawn = [None; 3];
         if let Some(why) = why {
             warn_once(&m.id, &why);
-        } else {
-            active.push(m.id.clone());
+            continue;
+        }
+        active.push(m.id.clone());
+        for (i, named) in m.models.iter().enumerate() {
+            let Some(named) = named else {
+                continue;
+            };
+            m.drawn[i] = model_state(host, named);
+            if m.drawn[i].is_none() {
+                log_once(format!(
+                    "track material `{}`'s {} block `{named}` is not in this game or has no model: Create's own {} is drawn",
+                    m.id, PIECES[i], PIECES[i]
+                ));
+            }
         }
     }
     active
@@ -256,7 +311,7 @@ pub(crate) fn material_at(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3])
 /// The material id of a loaded block state: stock `create:andesite` for Create's track, or the
 /// registered active addon material whose block it is.
 pub(crate) fn material_of_state(_host: &dyn Host, state: BlockState) -> Option<String> {
-    if state.block() == crate::glue::states::key(create_engine::Block::Track) {
+    if state.block() == crate::glue::states::key(Block::Track) {
         return Some(STOCK_MATERIAL.to_owned());
     }
     (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
@@ -266,8 +321,13 @@ pub(crate) fn material_of_state(_host: &dyn Host, state: BlockState) -> Option<S
 }
 
 /// Whether `state` is a track of stock or an active addon material.
-pub(crate) fn is_track_state(host: &dyn Host, state: BlockState) -> bool {
-    material_of_state(host, state).is_some()
+pub(crate) fn is_track_state(_host: &dyn Host, state: BlockState) -> bool {
+    let block = state.block();
+    block == crate::glue::states::key(Block::Track)
+        || any()
+            && (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+                .iter()
+                .any(|m| m.active && m.block_key == block)
 }
 
 /// The material id of a placing/refund item: stock for `create:track`, or a registered
@@ -286,7 +346,7 @@ pub(crate) fn material_of_item(_host: &dyn Host, item: ItemKey) -> Option<String
 /// missing material block is never substituted with stock).
 pub(crate) fn block_default(host: &dyn Host, material: &str) -> Option<BlockState> {
     if material == STOCK_MATERIAL {
-        return host.block_state_default(crate::glue::states::key(create_engine::Block::Track));
+        return host.block_state_default(crate::glue::states::key(Block::Track));
     }
     let key = (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
         .iter()
@@ -296,16 +356,34 @@ pub(crate) fn block_default(host: &dyn Host, material: &str) -> Option<BlockStat
     host.block_state_default(key)
 }
 
-/// The item id that pays for, drops and refunds a curve of `material`: `create:track` for stock,
-/// the registered item for a known material, `None` for an unknown id (never substituted).
-pub(crate) fn item_id_for_material(material: &str) -> Option<String> {
-    if material == STOCK_MATERIAL {
-        return Some("create:track".to_owned());
+/// The active addon material `material`, if it is one.
+fn active_material<T>(material: &str, f: impl FnOnce(&Registered) -> T) -> Option<T> {
+    if material == STOCK_MATERIAL || !any() {
+        return None;
     }
     (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
         .iter()
-        .find(|m| m.id == material)
-        .map(|m| m.item.clone())
+        .find(|m| m.active && m.id == material)
+        .map(f)
+}
+
+/// The item id that pays for, drops and refunds a curve of `material`: an active addon
+/// material's item, else `create:track` (stock, or an unknown or inactive id, as
+/// `TrackMaterial.deserialize` falls back to andesite; the curve keeps its id).
+pub(crate) fn item_id_for_material(material: &str) -> String {
+    active_material(material, |m| m.item.clone()).unwrap_or_else(|| STOCK_ITEM_ID.to_owned())
+}
+
+/// What a curve of `material` draws for its tie, left rail and right rail (`TrackModelHolder`):
+/// each curve model block of an active addon material the last check found, else the piece of
+/// `create` (Create's own partials) in its place, so a curve is never left undrawn for want of a
+/// block. Stock and unknown or inactive materials draw `create` whole.
+pub(crate) fn curve_blocks(
+    material: &str,
+    create: [Option<BlockState>; 3],
+) -> [Option<BlockState>; 3] {
+    let own = active_material(material, |m| m.drawn).unwrap_or([None; 3]);
+    std::array::from_fn(|i| own[i].or(create[i]))
 }
 
 #[cfg(test)]
@@ -316,7 +394,7 @@ mod tests {
     use crate::api::trains::{bogeys, points};
     use crate::glue::deployer_clicks::{PLAYER, place};
     use crate::glue::trains::saved;
-    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
     use crate::glue::world::{with_test_world, with_world};
     use crate::platform::prelude::*;
     use crate::platform::{Hooks, ModEntry, Registrar, RegistrationContext, Tag};
@@ -329,6 +407,18 @@ mod tests {
     const COPPER_BLOCK: &str = "mymod:copper_track";
     const OAK: &str = "mymod:oak";
     const OAK_BLOCK: &str = "mymod:oak_track";
+    const BIRCH: &str = "mymod:birch";
+    const BIRCH_BLOCK: &str = "mymod:birch_track";
+    const TIE: &str = "mymod:copper_tie";
+    const LEFT: &str = "mymod:copper_rail_left";
+    const RIGHT: &str = "mymod:copper_rail_right";
+    const MISSING_RAIL: &str = "mymod:no_such_rail";
+    /// Create's own curve pieces, facing south as the track renderer draws them.
+    const CREATE_PIECES: [&str; 3] = [
+        "create:part_track_tie[facing=south]",
+        "create:part_track_segment_left[facing=south]",
+        "create:part_track_segment_right[facing=south]",
+    ];
     const MISSING_TRACK: &str = "mymod:missing_track";
     const MISSING_ITEM: &str = "mymod:missing_item";
     const MISSING_BLOCK: &str = "mymod:no_such_track";
@@ -395,10 +485,22 @@ mod tests {
 
     fn extra_states() -> &'static [(&'static str, u16)] {
         let mut states = vec![(leak(wet_name("create:track")), 12u16)];
-        for block in [COPPER_BLOCK, OAK_BLOCK, MISSING_TRACK, UNMAPPED_TRACK] {
+        for block in [
+            COPPER_BLOCK,
+            OAK_BLOCK,
+            BIRCH_BLOCK,
+            MISSING_TRACK,
+            UNMAPPED_TRACK,
+        ] {
             states.extend(mirrored(block));
         }
         states.push((leak(BAD_TRACK.to_owned()), 0));
+        for block in [TIE, LEFT, RIGHT] {
+            states.push((block, 0));
+        }
+        for piece in CREATE_PIECES {
+            states.push((piece, 0));
+        }
         Box::leak(states.into_boxed_slice())
     }
 
@@ -415,11 +517,15 @@ mod tests {
         for block in [
             COPPER_BLOCK,
             OAK_BLOCK,
+            BIRCH_BLOCK,
             MISSING_TRACK,
             UNMAPPED_TRACK,
             BAD_TRACK,
             POINT_BLOCK,
             BOGEY_BLOCK,
+            TIE,
+            LEFT,
+            RIGHT,
         ] {
             r.block_key(block);
         }
@@ -428,6 +534,7 @@ mod tests {
             .blocks(&[
                 COPPER_BLOCK,
                 OAK_BLOCK,
+                BIRCH_BLOCK,
                 MISSING_TRACK,
                 UNMAPPED_TRACK,
                 BAD_TRACK,
@@ -459,11 +566,37 @@ mod tests {
         let mut ok = |name, result| results.push((name, result));
         ok(
             "copper",
-            register_material(r, COPPER, &kind, Material::new(COPPER_BLOCK, COPPER_BLOCK)),
+            register_material(
+                r,
+                COPPER,
+                &kind,
+                Material::new(COPPER_BLOCK, COPPER_BLOCK).with_curve_models(TIE, LEFT, RIGHT),
+            ),
         );
         ok(
             "oak",
             register_material(r, OAK, &kind, Material::new(OAK_BLOCK, OAK_BLOCK)),
+        );
+        // Air and a block not in the game draw Create's own tie and left rail; the right
+        // rail is drawn with the block named for it, whichever that is.
+        ok(
+            "birch",
+            register_material(
+                r,
+                BIRCH,
+                &kind,
+                Material::new(BIRCH_BLOCK, BIRCH_BLOCK).with_curve_models(
+                    "minecraft:air",
+                    MISSING_RAIL,
+                    LEFT,
+                ),
+            ),
+        );
+        let mut half = Material::new("mymod:half_block", "mymod:half_item");
+        half.left_rail = Some("Left Rail".to_owned());
+        ok(
+            "bad model id",
+            register_material(r, "mymod:half", &kind, half),
         );
         ok(
             "bad id",
@@ -591,7 +724,7 @@ mod tests {
                 r,
                 "mymod:missing_item",
                 &kind,
-                Material::new(MISSING_TRACK, MISSING_ITEM),
+                Material::new(MISSING_TRACK, MISSING_ITEM).with_curve_models(TIE, LEFT, RIGHT),
             ),
         );
         ok(
@@ -699,6 +832,7 @@ mod tests {
         for (state, item) in [
             (state_name(COPPER_BLOCK, "xo", false), COPPER_BLOCK),
             (state_name(OAK_BLOCK, "xo", false), OAK_BLOCK),
+            (state_name(BIRCH_BLOCK, "xo", false), BIRCH_BLOCK),
             (state_name(MISSING_TRACK, "xo", false), MISSING_ITEM),
             (BAD_TRACK.to_owned(), BAD_TRACK),
         ] {
@@ -710,19 +844,41 @@ mod tests {
         (s, world)
     }
 
-    fn activate(s: &TestServer) -> Vec<String> {
-        let active = check(s);
-        with_world(|w| w.railway.set_known_materials(active.clone()));
-        active
+    /// The materials that check out in the test game.
+    fn active_ids() -> Vec<String> {
+        [COPPER, OAK, BIRCH].map(str::to_owned).to_vec()
     }
 
+    fn activate(s: &TestServer) -> Vec<String> {
+        check(s)
+    }
+
+    /// Runs `f` in a world of the test materials, opened as the game opens one
+    /// (`Trains::world_opened`).
     fn material_world(test: &str, f: impl FnOnce(&mut TestServer)) {
+        unopened_material_world(test, |s| {
+            open_world(s);
+            let active: Vec<String> = (MATERIALS.read().unwrap().iter())
+                .filter(|m| m.active)
+                .map(|m| m.id.clone())
+                .collect();
+            assert_eq!(active, active_ids());
+            f(s);
+        });
+    }
+
+    /// The game's `world_opened` of the trains subsystem, which checks the materials.
+    fn open_world(s: &mut TestServer) {
+        use crate::glue::subsystem::Subsystem as _;
+        super::super::railway::Trains.world_opened(s);
+    }
+
+    /// [`material_world`] before the world-open check ran.
+    fn unopened_material_world(test: &str, f: impl FnOnce(&mut TestServer)) {
         isolated_assembly(test, || {
             let (mut s, world) = material_server();
             with_test_world(world, || {
                 s.join(PLAYER);
-                let active = activate(&s);
-                assert_eq!(active, [COPPER.to_owned(), OAK.to_owned()]);
                 f(&mut s);
             });
         });
@@ -758,6 +914,20 @@ mod tests {
         material_world(
             "glue::trains::track_materials::tests::registration_refusals_role_conflicts_and_world_open_diagnostics",
             |s| {
+                // A curve model block that isn't in the game must not be requested at
+                // registration: the real game refuses to start for an unknown requested block.
+                let requested = crate::platform::__private::resolve_block_keys(
+                    std::iter::empty(),
+                    |_| unreachable!(),
+                )
+                .unwrap_err();
+                let requested_key = |id: &str| {
+                    requested
+                        .iter()
+                        .any(|error| error.split_whitespace().last() == Some(id))
+                };
+                assert!(requested_key(COPPER_BLOCK));
+                assert!(!requested_key(MISSING_RAIL), "{requested:?}");
                 let results = REGISTERED.lock().unwrap().clone();
                 let answer = |name: &str| {
                     results
@@ -769,6 +939,15 @@ mod tests {
                 };
                 assert_eq!(answer("copper"), Ok(()));
                 assert_eq!(answer("oak"), Ok(()));
+                assert_eq!(answer("birch"), Ok(()));
+                // A curve model id is checked as registered; the material is refused whole.
+                assert_eq!(
+                    answer("bad model id"),
+                    Err(RegisterError::InvalidId {
+                        id: "Left Rail".into()
+                    })
+                );
+                assert!(!is_registered_id("mymod:half_block"));
                 for (name, id) in [
                     ("bad id", "copper"),
                     ("reserved id create", "create:copper"),
@@ -830,9 +1009,29 @@ mod tests {
                         "{material}: {lines:?}"
                     );
                 }
+                // A curve model block that is air or not in the game is logged once each and
+                // draws Create's own piece; an inactive material's models are not looked up.
+                for (piece, block) in [("tie", "minecraft:air"), ("left rail", MISSING_RAIL)] {
+                    assert_eq!(
+                        lines
+                            .iter()
+                            .filter(
+                                |l| l.contains(&format!("`{BIRCH}`'s {piece} block `{block}`"))
+                                    && l.contains(&format!("Create's own {piece} is drawn"))
+                            )
+                            .count(),
+                        1,
+                        "{piece}: {lines:?}"
+                    );
+                }
+                assert!(
+                    !lines.iter().any(|l| l.contains(&format!("`{COPPER}`"))
+                        || l.contains("`mymod:missing_item`'s")),
+                    "{lines:?}"
+                );
                 // A second world-open check changes nothing and logs nothing new.
                 let before = warned();
-                assert_eq!(activate(s), vec![COPPER.to_owned(), OAK.to_owned()]);
+                assert_eq!(activate(s), active_ids());
                 assert_eq!(warned(), before);
 
                 // material_at reads the loaded block, not every curve through the cell.
@@ -1130,9 +1329,9 @@ mod tests {
     }
 
     #[test]
-    fn refunds_and_drops_follow_the_curve_material_from_either_end() {
+    fn refunds_and_drops_follow_the_curve_material_and_fall_back_to_stock() {
         material_world(
-            "glue::trains::track_materials::tests::refunds_and_drops_follow_the_curve_material_from_either_end",
+            "glue::trains::track_materials::tests::refunds_and_drops_follow_the_curve_material_and_fall_back_to_stock",
             |s| {
                 let copper = curve(COPPER, true);
                 let tracks_wanted = (copper.curve().segments as u32).div_ceil(2);
@@ -1146,15 +1345,26 @@ mod tests {
                 assert_eq!(count(s, COPPER_BLOCK), tracks_wanted * 2);
                 assert_eq!(count(s, "create:track"), 0);
                 assert_eq!(count(s, "create:metal_girder"), girders * 2);
-                // Unknown material: no track refunded (neither stock nor another); girders are.
-                let missing = curve("mymod:unknown", true);
+                // A material that is unknown (its mod removed) or inactive here refunds
+                // Create's track, as Create reads it as andesite; girders refund as ever.
+                for (n, material) in ["mymod:removed", "mymod:missing_item"]
+                    .into_iter()
+                    .enumerate()
                 {
-                    let mut lv = s.level();
-                    tracks::give_curve_items(&mut lv, player, &missing);
+                    {
+                        let mut lv = s.level();
+                        tracks::give_curve_items(&mut lv, player, &curve(material, true));
+                    }
+                    let n = n as u32 + 1;
+                    assert_eq!(count(s, "create:track"), tracks_wanted * n, "{material}");
+                    assert_eq!(count(s, COPPER_BLOCK), tracks_wanted * 2, "{material}");
+                    assert_eq!(count(s, MISSING_ITEM), 0, "{material}");
+                    assert_eq!(
+                        count(s, "create:metal_girder"),
+                        girders * (2 + n),
+                        "{material}"
+                    );
                 }
-                assert_eq!(count(s, COPPER_BLOCK), tracks_wanted * 2);
-                assert_eq!(count(s, "create:track"), 0);
-                assert_eq!(count(s, "create:metal_girder"), girders * 3);
 
                 // Drops: copper tracks at each even sleeper segment, never stock.
                 s.dropped_items.clear();
@@ -1175,18 +1385,272 @@ mod tests {
                     girders
                 );
                 assert!(!dropped.contains(&"create:track"));
-                // Unknown material drops only the girders a girder curve gave.
-                s.dropped_items.clear();
-                {
-                    let mut lv = s.level();
-                    tracks::spawn_curve_items(&mut lv, &missing);
+                // An unknown or inactive material drops Create's track and the girders.
+                for material in ["mymod:removed", "mymod:missing_item"] {
+                    s.dropped_items.clear();
+                    {
+                        let mut lv = s.level();
+                        tracks::spawn_curve_items(&mut lv, &curve(material, true));
+                    }
+                    let dropped: Vec<_> =
+                        s.dropped_items.iter().map(|(_, id)| id.as_str()).collect();
+                    let of = |id: &str| dropped.iter().filter(|d| **d == id).count() as u32;
+                    assert_eq!(of("create:track"), tracks_wanted, "{material}");
+                    assert_eq!(of("create:metal_girder"), girders, "{material}");
+                    assert_eq!(dropped.len() as u32, tracks_wanted + girders, "{material}");
                 }
-                assert!(
-                    s.dropped_items
-                        .iter()
-                        .all(|(_, id)| id == "create:metal_girder")
+            },
+        );
+    }
+
+    /// A curve whose material is unknown, or registered but inactive in this game, keeps its id
+    /// through saves and works as Create's own track: Create's pieces draw it and it pays in
+    /// Create's track. A material that becomes active again takes its curves back.
+    #[test]
+    fn unknown_and_inactive_curves_work_as_stock_and_keep_their_ids() {
+        material_world(
+            "glue::trains::track_materials::tests::unknown_and_inactive_curves_work_as_stock_and_keep_their_ids",
+            |s| {
+                let create = CREATE_PIECES.map(|p| Some(s.state(p)));
+                let own = [TIE, LEFT, RIGHT].map(|b| Some(s.state(b)));
+                for material in [STOCK_MATERIAL, OAK, "mymod:removed", "mymod:missing_item"] {
+                    assert_eq!(curve_blocks(material, create), create, "{material}");
+                }
+                assert_eq!(curve_blocks(COPPER, create), own);
+                // Each piece falls back on its own: air and a missing block draw Create's.
+                assert_eq!(
+                    curve_blocks(BIRCH, create),
+                    [create[0], create[1], Some(s.state(LEFT))]
                 );
-                assert_eq!(s.dropped_items.len() as u32, girders);
+                // Without Create's partials either, a piece is left out rather than guessed.
+                assert_eq!(curve_blocks("mymod:removed", [None; 3]), [None; 3]);
+                assert_eq!(curve_blocks(COPPER, [None; 3]), own);
+
+                assert_eq!(item_id_for_material(STOCK_MATERIAL), "create:track");
+                assert_eq!(item_id_for_material(COPPER), COPPER_BLOCK);
+                assert_eq!(item_id_for_material("mymod:removed"), "create:track");
+                assert_eq!(item_id_for_material("mymod:missing_item"), "create:track");
+
+                // The ids survive a save and load at both ends.
+                for material in ["mymod:removed", "mymod:missing_item"] {
+                    let gone = curve(material, false);
+                    let Tag::List(mut list) = saved::curves_to_nbt(std::slice::from_ref(&gone))
+                    else {
+                        panic!("curves list")
+                    };
+                    list.push(saved::secondary_to_nbt(&gone));
+                    let tag = Tag::List(list);
+                    assert_eq!(saved::curves_of(Some(&tag)), vec![gone.clone()]);
+                    assert_eq!(
+                        saved::secondaries_of(Some(&tag)),
+                        vec![gone.clone().secondary()]
+                    );
+                }
+
+                // The inactive material's item comes back: its curves are its own again.
+                s.missing_items.remove(MISSING_ITEM);
+                let active = check(s);
+                assert!(
+                    active.contains(&"mymod:missing_item".to_owned()),
+                    "{active:?}"
+                );
+                assert_eq!(item_id_for_material("mymod:missing_item"), MISSING_ITEM);
+                assert_eq!(curve_blocks("mymod:missing_item", create), own);
+                // And gone again, it falls back again.
+                s.missing_items.insert(MISSING_ITEM.to_owned());
+                assert_eq!(check(s), active_ids());
+                assert_eq!(item_id_for_material("mymod:missing_item"), "create:track");
+                assert_eq!(curve_blocks("mymod:missing_item", create), create);
+            },
+        );
+    }
+
+    /// Records the block states a draw draws.
+    #[derive(Default)]
+    struct Blocks(Vec<BlockState>);
+
+    impl crate::platform::BlockEntityDrawContext for Blocks {
+        fn push(&mut self) {}
+        fn pop(&mut self) {}
+        fn translate(&mut self, _: [f32; 3]) {}
+        fn rotate_about(&mut self, _: [f32; 3], _: f32, _: [f32; 3]) {}
+        fn scale(&mut self, _: [f32; 3]) {}
+        fn keep(&mut self) {}
+        fn partial(&self) -> f32 {
+            0.0
+        }
+        fn game_time(&self) -> i64 {
+            0
+        }
+        fn animation_time(&self) -> f64 {
+            0.0
+        }
+        fn light(&self) -> u32 {
+            0
+        }
+        fn set_light(&mut self, _: u32) {}
+        fn level_light(&mut self) {}
+        fn unlit(&mut self, _: bool) {}
+        fn quad(&mut self, _: &str, _: [[f32; 3]; 4], _: [f32; 4], _: u32) -> bool {
+            true
+        }
+        fn textured_quad(
+            &mut self,
+            _: crate::platform::RenderTypeRef,
+            _: [[f32; 3]; 4],
+            _: [[f32; 2]; 4],
+            _: u32,
+        ) -> bool {
+            true
+        }
+        fn cube(
+            &mut self,
+            _: [f32; 3],
+            _: [f32; 3],
+            _: [Option<crate::platform::CubeFace<'_>>; 6],
+            _: u32,
+        ) -> bool {
+            true
+        }
+        fn block(&mut self, state: BlockState) -> bool {
+            self.0.push(state);
+            true
+        }
+        fn item(
+            &mut self,
+            _: &crate::platform::ItemStack,
+            _: crate::platform::ItemDisplayContext,
+            _: Option<f32>,
+            _: i32,
+        ) -> bool {
+            true
+        }
+        fn spin(&mut self, _: [f32; 3], _: [f32; 3], _: f32, _: f32) {}
+        fn still(&mut self) {}
+        fn model(
+            &mut self,
+            _: crate::platform::ModelRef,
+            _: u32,
+        ) -> Result<(), crate::platform::ModelError> {
+            Ok(())
+        }
+        fn terrain_model(
+            &mut self,
+            _: crate::platform::ModelRef,
+            _: crate::platform::TerrainModelOptions<'_>,
+        ) -> Result<(), crate::platform::ModelError> {
+            Ok(())
+        }
+        fn text(
+            &mut self,
+            _: &crate::platform::Text,
+            _: [f32; 2],
+            _: u32,
+            _: bool,
+            _: Option<u32>,
+        ) -> Result<f32, crate::platform::TextFormError> {
+            Ok(0.0)
+        }
+        fn text_width(&self, _: &crate::platform::Text) -> f32 {
+            0.0
+        }
+        fn model_part(&mut self, _: &crate::platform::ModelPart, _: &str, _: u32) -> bool {
+            true
+        }
+        fn fluid_box(
+            &mut self,
+            _: &crate::platform::FluidStack,
+            _: [f32; 6],
+            _: crate::platform::FluidBoxOptions,
+        ) {
+        }
+    }
+
+    /// The curve draw loop draws each curve's material blocks in place of Create's pieces, a
+    /// tie and both rails for every segment, on turned and mirrored curves alike; Create's own
+    /// for stock, other materials without models and unknown ids; and a girder curve's beams
+    /// under either.
+    #[test]
+    fn a_curve_draws_its_material_tie_and_rails_else_create_pieces() {
+        material_world(
+            "glue::trains::track_materials::tests::a_curve_draws_its_material_tie_and_rails_else_create_pieces",
+            |s| {
+                let create = CREATE_PIECES.map(|p| Some(s.state(p)));
+                let girders = [Some(s.state(AIR)); 3];
+                let [tie, left, right] = [TIE, LEFT, RIGHT].map(|b| s.state(b));
+                let [create_tie, create_left, create_right] = create.map(Option::unwrap);
+                let drawn = |curves: &[Saved]| {
+                    let mut blocks = Blocks::default();
+                    tracks::draw_curves(&mut blocks, [0, 64, 0], curves, create, girders);
+                    blocks.0
+                };
+                let of = |drawn: &[BlockState], state: BlockState| {
+                    drawn.iter().filter(|b| **b == state).count()
+                };
+                let base = curve(COPPER, false);
+                let segments = base.curve().segments;
+                for mirror in create_engine::schematic::Mirror::ALL {
+                    for rotation in create_engine::schematic::Rotation::ALL {
+                        let case = format!("{mirror:?} {rotation:?}");
+                        let copper = base.clone().transformed(mirror, rotation);
+                        let blocks = drawn(std::slice::from_ref(&copper));
+                        for piece in [tie, left, right] {
+                            assert_eq!(of(&blocks, piece), segments, "{case}");
+                        }
+                        assert_eq!(blocks.len(), 3 * segments, "{case}");
+                        for piece in [create_tie, create_left, create_right] {
+                            assert_eq!(of(&blocks, piece), 0, "{case}");
+                        }
+                    }
+                }
+                for material in [STOCK_MATERIAL, OAK, "mymod:removed", "mymod:missing_item"] {
+                    let blocks = drawn(&[curve(material, false)]);
+                    for piece in [create_tie, create_left, create_right] {
+                        assert_eq!(of(&blocks, piece), segments, "{material}");
+                    }
+                    assert_eq!(blocks.len(), 3 * segments, "{material}");
+                }
+                // Birch: Create's tie and left rail, its right rail drawn with the left block.
+                let blocks = drawn(&[curve(BIRCH, false)]);
+                assert_eq!(of(&blocks, create_tie), segments);
+                assert_eq!(of(&blocks, create_left), segments);
+                assert_eq!(of(&blocks, left), segments);
+                assert_eq!(of(&blocks, create_right), 0);
+                // A girder curve adds its beams to the material's pieces.
+                let girder = drawn(&[curve(COPPER, true)]);
+                assert_eq!(of(&girder, tie), segments);
+                assert!(of(&girder, girders[0].unwrap()) > 0);
+            },
+        );
+    }
+
+    /// The game's `world_opened` checks the registered materials: until it runs a material is
+    /// taken at its word; after it, one that fails is no track, and the curve model blocks are
+    /// looked up.
+    #[test]
+    fn world_opened_checks_the_materials_and_their_curve_models() {
+        unopened_material_world(
+            "glue::trains::track_materials::tests::world_opened_checks_the_materials_and_their_curve_models",
+            |s| {
+                let missing = s.state(&state_name(MISSING_TRACK, "xo", false));
+                let create = CREATE_PIECES.map(|p| Some(s.state(p)));
+                let own = [TIE, LEFT, RIGHT].map(|b| Some(s.state(b)));
+                assert!(is_track_state(&*s, missing));
+                assert_eq!(curve_blocks(COPPER, create), create);
+                assert!(warned().is_empty(), "{:?}", warned());
+                open_world(s);
+                assert!(!is_track_state(&*s, missing));
+                assert!(is_track_state(
+                    &*s,
+                    s.state(&state_name(COPPER_BLOCK, "xo", false))
+                ));
+                assert_eq!(curve_blocks(COPPER, create), own);
+                assert_eq!(item_id_for_material("mymod:missing_item"), "create:track");
+                assert!(
+                    warned().iter().any(|l| l.contains("mymod:missing_item")),
+                    "{:?}",
+                    warned()
+                );
             },
         );
     }

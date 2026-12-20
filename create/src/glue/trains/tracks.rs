@@ -953,7 +953,8 @@ fn drop_curves(lv: &mut ServerLevel<'_>) {
 }
 
 /// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing. The
-/// track drops are of the curve's material item; an unknown material drops none (never stock).
+/// track drops are of the curve's material item: Create's track for stock and for an unknown or
+/// inactive material.
 pub(super) fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
     let drops = lv.level.game_rule(&*lv.host, "minecraft:block_drops");
     if matches!(drops, Ok(Some(crate::platform::GameRuleValue::Bool(false)))) {
@@ -964,9 +965,7 @@ pub(super) fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
     for i in (0..curve.segments).step_by(2) {
         let p = curve.position(f64::from(curve.segment_t(i)));
         let at = [p[0], p[1] + f64::from(3.0f32 / 16.0), p[2]];
-        if let Some(id) = &track
-            && let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, id, 1)
-        {
+        if let Some(stack) = crate::glue::packages::body::new_stack(&*lv.host, &track, 1) {
             let _ = lv
                 .level
                 .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
@@ -986,8 +985,8 @@ pub(super) fn spawn_curve_items(lv: &mut ServerLevel<'_>, s: &Saved) {
 }
 
 /// `BezierConnection.addItemsToPlayer`: a track for every two segments, rounded up, of the
-/// curve's material item, and two metal girders for each on a girder curve, into `player`'s
-/// inventory in stacks of 64. An unknown material refunds no track item; girders still refund.
+/// curve's material item (Create's track for stock and for an unknown or inactive material), and
+/// two metal girders for each on a girder curve, into `player`'s inventory in stacks of 64.
 pub(super) fn give_curve_items(
     lv: &mut ServerLevel<'_>,
     player: crate::platform::PlayerRef,
@@ -1004,9 +1003,10 @@ pub(super) fn give_curve_items(
             }
         }
     };
-    if let Some(id) = super::track_materials::item_id_for_material(&s.material) {
-        refund(&id, tracks);
-    }
+    refund(
+        &super::track_materials::item_id_for_material(&s.material),
+        tracks,
+    );
     refund("create:metal_girder", girders);
 }
 
@@ -2439,16 +2439,12 @@ impl BlockEntityPart for TrackEntity {
             return;
         }
         let part = |name: &str| partial_state(host, name, "south");
-        let (Some(tie), Some(left), Some(right)) = (
-            part("part_track_tie"),
-            part("part_track_segment_left"),
-            part("part_track_segment_right"),
-        ) else {
-            return;
-        };
-        // `renderBezierTurn`: a girder curve's beams and caps (`renderGirder`), then the
-        // sleepers and rails. Only stock-material curves draw Create's track pieces; a curve
-        // of another material draws no stock model for it (never another material).
+        let track = [
+            "part_track_tie",
+            "part_track_segment_left",
+            "part_track_segment_right",
+        ]
+        .map(part);
         let girders = [
             "part_girder_segment_middle",
             "part_girder_segment_top",
@@ -2457,34 +2453,49 @@ impl BlockEntityPart for TrackEntity {
         .map(part);
         // `TrackVisual.collectCrumblingInstances`.
         event.draw.crumbling(true);
-        for s in &curves {
-            let curve = s.curve();
-            let mut pieces = if s.girder {
-                girder_parts(&curve, event.pos)
-            } else {
-                Vec::new()
-            };
-            if s.material == STOCK_MATERIAL {
-                pieces.extend(segment_parts(&curve, event.pos));
-            }
-            for (piece, m) in pieces {
-                let key = match piece {
-                    Piece::Tie => Some(tie),
-                    Piece::RailLeft => Some(left),
-                    Piece::RailRight => Some(right),
-                    Piece::GirderMiddle => girders[0],
-                    Piece::GirderTop => girders[1],
-                    Piece::GirderBottom => girders[2],
-                };
-                let Some(key) = key else {
-                    continue;
-                };
-                draw_posed(event.draw, &m, |d| {
-                    d.block(key);
-                });
-            }
-        }
+        draw_curves(event.draw, event.pos, &curves, track, girders);
         event.draw.keep();
+    }
+}
+
+/// `renderBezierTurn` of each of `curves`, drawn from the track at `origin`: a girder curve's
+/// beams and caps (`renderGirder`, with `girders`' middle, top and bottom), then the sleepers
+/// and rails. Each curve draws its material's tie, left rail and right rail blocks
+/// (`TrackMaterial`'s `TrackModelHolder`), and Create's own pieces in `track` (tie, left, right)
+/// for stock, for an unknown or inactive material, and for any piece whose block its material
+/// names none of or the game lacks.
+pub(super) fn draw_curves(
+    draw: &mut dyn BlockEntityDrawContext,
+    origin: [i32; 3],
+    curves: &[Saved],
+    track: [Option<BlockState>; 3],
+    girders: [Option<BlockState>; 3],
+) {
+    for s in curves {
+        let curve = s.curve();
+        let mut pieces = if s.girder {
+            girder_parts(&curve, origin)
+        } else {
+            Vec::new()
+        };
+        pieces.extend(segment_parts(&curve, origin));
+        let [tie, left, right] = super::track_materials::curve_blocks(&s.material, track);
+        for (piece, m) in pieces {
+            let key = match piece {
+                Piece::Tie => tie,
+                Piece::RailLeft => left,
+                Piece::RailRight => right,
+                Piece::GirderMiddle => girders[0],
+                Piece::GirderTop => girders[1],
+                Piece::GirderBottom => girders[2],
+            };
+            let Some(key) = key else {
+                continue;
+            };
+            draw_posed(draw, &m, |d| {
+                d.block(key);
+            });
+        }
     }
 }
 

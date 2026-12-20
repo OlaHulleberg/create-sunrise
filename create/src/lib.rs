@@ -1118,7 +1118,8 @@ impl Hooks for Create {
     fn client_level_load(&self, host: &mut dyn ClientHost, _event: &mut ClientLevelLoadEvent<'_>) {
         // Build the client's block-state table (and alias mappings) with its level, so aliases
         // read as Create's blocks in every draw and pick from the first frame, and decide which
-        // registered track materials the game's registries have.
+        // registered track materials the game's registries have and which curve model blocks
+        // their curves draw.
         let _ = glue::client_table(&*host, |_| ());
         let _ = glue::trains::track_materials::check(&*host);
         glue::decor::ladders::level_loaded();

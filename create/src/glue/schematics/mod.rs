@@ -1784,7 +1784,7 @@ fn printer_of(
     let mut printer = Printer::load(structure, anchor, turn.1, turn.0);
     printer.held = held_items(lv, &printer, entries);
     count_panels(&mut printer, entries);
-    track_curves(&mut printer, entries, &*lv.host);
+    track_curves(&mut printer, entries);
     price_addons(lv, &mut printer, entries, cells);
     printer
 }
@@ -1846,7 +1846,7 @@ fn price_addons(
 
 /// The curves of the tracks `printer` prints: each also at its other end's track, as Java's file
 /// holds it at both (`writeTurns`), and the tracks each costs (`TrackBlock.getRequiredItems`).
-fn track_curves(printer: &mut Printer, entries: &[Entry], host: &dyn Host) {
+fn track_curves(printer: &mut Printer, entries: &[Entry]) {
     let track = |printer: &Printer, rel: [i32; 3]| {
         let e = entries
             .get(printer.at(rel)? as usize)
@@ -1863,15 +1863,9 @@ fn track_curves(printer: &mut Printer, entries: &[Entry], host: &dyn Host) {
         if curves.is_empty() {
             continue;
         }
-        let Some(state) = interned(e.state) else {
-            continue;
-        };
-        let material = crate::glue::trains::track_materials::material_of_state(host, state)
-            .unwrap_or_else(|| create_engine::track::STOCK_MATERIAL.to_owned());
         let cost = e.requirement.first_stack().map(|(item, _)| {
             Requirement::Items(create_engine::track_curves::required_items(
                 item,
-                &material,
                 &curves,
                 crate::glue::trains::track_materials::item_id_for_material,
             ))
@@ -6041,18 +6035,24 @@ mod hardening_tests {
     }
 
     /// A printed track whose curve belongs to another mod's material is charged that material's
-    /// item for the curve; an unknown curve material adds nothing and is never substituted with
-    /// stock.
+    /// item for the curve, and the curve is printed: all copper, or copper at one end and Create's
+    /// track at the other, plain, turned, mirrored and both, either end first (the addon block's
+    /// data is kept as Create's track's, `prepare_block`, and its curves turned with it,
+    /// `adopt`). An unknown curve material is paid in Create's track, as Create reads it as
+    /// andesite, and keeps its id.
     #[test]
     fn a_printed_track_charges_its_curve_material_item() {
         use crate::api::trains::track::{Material, register_material};
         use crate::glue::trains::saved::curves_to_nbt;
-        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
         use crate::platform::{Hooks, ModEntry, Registrar, RegistrationContext};
         use create_engine::schematic::BlockInfo;
         use create_engine::track_curves::Saved;
+        use std::sync::OnceLock;
 
         const COPPER: &str = "mymod:copper_track";
+        const STOCK: &str = "create:track";
+        static KIND: OnceLock<crate::platform::BlockEntityTypeKey> = OnceLock::new();
         struct Addon;
         #[crate::platform::__subscriptions]
         impl Hooks for Addon {
@@ -6062,6 +6062,12 @@ mod hardening_tests {
                     .block_entity_type("mymod:copper_track")
                     .blocks(&[COPPER])
                     .build();
+                let _ = KIND.set(kind);
+                // So the test game names the types, as the game does.
+                crate::glue::trains::test_server::game_kinds(
+                    r,
+                    &["mymod:copper_track", crate::glue::kinetics::TYPE],
+                );
                 assert_eq!(
                     register_material(r, "mymod:copper", &kind, Material::new(COPPER, COPPER),),
                     Ok(())
@@ -6094,31 +6100,46 @@ mod hardening_tests {
                     .block();
                 let item = s.stack(COPPER, 1).item();
                 s.block_items.push((block, item));
+                let copper_kind = *KIND.get().unwrap();
+                let anchor = [16, 64, 16];
                 with_test_world(world, || {
                     let active = crate::glue::trains::track_materials::check(&s);
                     assert_eq!(active, vec!["mymod:copper".to_owned()]);
                     let up = [0.0, 1.0, 0.0];
-                    let print = |s: &mut TestServer, material: &str| {
-                        let laid = Saved {
-                            from: [40, 64, 40],
-                            to: [48, 64, 48],
-                            starts: [[41.0, 64.0, 40.5], [48.5, 64.0, 48.0]],
-                            axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
-                            normals: [up, up],
-                            girder: false,
-                            material: material.to_owned(),
-                        };
-                        let track = |shape: &str| {
+                    let laid = |material: &str| Saved {
+                        from: [40, 64, 40],
+                        to: [48, 64, 48],
+                        starts: [[41.0, 64.0, 40.5], [48.5, 64.0, 48.0]],
+                        axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                        normals: [up, up],
+                        girder: false,
+                        material: material.to_owned(),
+                    };
+                    let cost = (laid(STOCK).curve().segments as u32).div_ceil(2);
+                    // Prints a curve of `material` between blocks `ends` (the first holding it),
+                    // turned, printing end `first` first; checks it is charged `paid` and joins
+                    // both ends with its material once both are printed.
+                    let print = |s: &mut TestServer,
+                                 ends_blocks: [&str; 2],
+                                 material: &str,
+                                 paid: Requirement,
+                                 (mirror, rotation): (Mirror, Rotation),
+                                 first: usize| {
+                        let case = format!(
+                            "{ends_blocks:?} {material} {mirror:?} {rotation:?} end {first} first"
+                        );
+                        let laid = laid(material);
+                        let track = |block: &str, shape: &str| {
                             let props =
                                 [("shape", shape), ("turn", "true"), ("waterlogged", "false")];
                             let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
-                            PaletteState::new(COPPER.into(), props.into()).unwrap()
+                            PaletteState::new(block.into(), props.into()).unwrap()
                         };
                         let curve = body::to_engine(&curves_to_nbt(std::slice::from_ref(&laid)));
                         let structure = Structure {
                             data_version: None,
                             size: [9, 1, 9],
-                            palette: vec![track("xo"), track("zo")],
+                            palette: vec![track(ends_blocks[0], "xo"), track(ends_blocks[1], "zo")],
                             blocks: vec![
                                 BlockInfo {
                                     pos: [0, 0, 0],
@@ -6133,11 +6154,18 @@ mod hardening_tests {
                             ],
                             entities: Vec::new(),
                         };
+                        let rels = [[0; 3], sch::transform([8, 0, 8], mirror, rotation, [0; 3])];
+                        let ends = rels.map(|r| saturating_add(anchor, r));
+                        with_world(|w| w.dims[0] = Default::default());
+                        for pos in ends {
+                            s.place(pos, AIR);
+                        }
                         let entries: Vec<Entry> = structure
                             .palette
                             .iter()
                             .map(|p| {
-                                let (name, props) = p.clone().into_parts();
+                                let (name, props) = p.transformed(mirror, rotation).into_parts();
+                                let own = Requirement::Items(vec![(name.to_string(), 1)]);
                                 let props: Vec<_> =
                                     props.iter().map(|(k, v)| format!("{k}={v}")).collect();
                                 let state = s.state(&format!("{name}[{}]", props.join(",")));
@@ -6148,7 +6176,7 @@ mod hardening_tests {
                                     air: false,
                                     plain_air: false,
                                     conductor: false,
-                                    requirement: Requirement::Items(vec![(COPPER.into(), 1)]),
+                                    requirement: own,
                                     ignore: false,
                                     defer: false,
                                     other: None,
@@ -6158,32 +6186,116 @@ mod hardening_tests {
                                 }
                             })
                             .collect();
-                        let lv = s.level();
-                        let mut copy = structure.clone();
-                        let printer = printer_of(
-                            &lv,
-                            &mut copy,
-                            &entries,
-                            [16, 64, 16],
-                            (Mirror::None, Rotation::None),
-                            &CellData::new(),
-                        );
-                        (printer, laid.curve().segments as u32)
+                        for e in &entries {
+                            assert!(e.safe_nbt, "{case}");
+                        }
+                        let printer = {
+                            let lv = s.level();
+                            let mut copy = structure.clone();
+                            printer_of(
+                                &lv,
+                                &mut copy,
+                                &entries,
+                                anchor,
+                                (mirror, rotation),
+                                &CellData::new(),
+                            )
+                        };
+                        assert_eq!(printer.required.get(&rels[0]), Some(&paid), "{case}");
+                        assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                        let joined = || {
+                            with_world(|w| {
+                                let c = &w.dims[0].track_curves;
+                                let drawn = c.drawn_from(ends[0]);
+                                let far = c.at.get(&ends[1]).and_then(|l| l.first());
+                                (
+                                    c.connected(ends[1], ends[0]),
+                                    drawn.first().map(|c| (c.to, c.material.clone())),
+                                    far.map(|c| c.material.clone()),
+                                )
+                            })
+                            .unwrap()
+                        };
+                        for (n, i) in [first, 1 - first].into_iter().enumerate() {
+                            let (rel, pos) = (rels[i], ends[i]);
+                            let e = &entries[printer.at(rel).unwrap() as usize];
+                            let state = interned(e.state).unwrap();
+                            let name = s.level().host.block_state_string(state).unwrap();
+                            let old = s.level().block(pos);
+                            s.place(pos, &name);
+                            let new = s.level().block(pos);
+                            crate::glue::block_changed(
+                                0,
+                                pos,
+                                old,
+                                new,
+                                crate::glue::server::update_all(),
+                            );
+                            let kind = if ends_blocks[i] == COPPER {
+                                copper_kind
+                            } else {
+                                crate::glue::kinetics::kind().unwrap()
+                            };
+                            s.set_entity_kind(pos, kind);
+                            s.entity_data.insert(pos, Compound::new());
+                            let data = printer.block_data(rel, e).unwrap().unpack();
+                            merge_block_data(&mut s.level(), pos, state, &data);
+                            crate::glue::entity_data::load(
+                                &mut s.level(),
+                                [pos[0] >> 4, pos[2] >> 4],
+                                false,
+                            );
+                            let want = if n == 0 {
+                                (false, None, None)
+                            } else {
+                                (
+                                    true,
+                                    Some((ends[1], material.to_owned())),
+                                    Some(material.to_owned()),
+                                )
+                            };
+                            assert_eq!(joined(), want, "{case}: {n} printed");
+                        }
                     };
-                    let (printer, segments) = print(&mut s, "mymod:copper");
-                    let cost = segments.div_ceil(2);
-                    assert_eq!(
-                        printer.required.get(&[0, 0, 0]),
-                        Some(&Requirement::Items(vec![(COPPER.into(), 1 + cost)]))
-                    );
-                    assert_eq!(printer.required.get(&[8, 0, 8]), None);
-                    // An unknown curve material adds no cost; stock is never charged in its
-                    // place.
-                    let (unknown, _) = print(&mut s, "mymod:missing");
-                    assert_eq!(
-                        unknown.required.get(&[0, 0, 0]),
-                        Some(&Requirement::Items(vec![(COPPER.into(), 1)]))
-                    );
+                    let copper_cost = Requirement::Items(vec![(COPPER.into(), 1 + cost)]);
+                    for mirror in Mirror::ALL {
+                        for rotation in Rotation::ALL {
+                            for first in [0, 1] {
+                                let turn = (mirror, rotation);
+                                // All copper: the copper end pays the curve's copper tracks.
+                                let ends = [COPPER, COPPER];
+                                print(
+                                    &mut s,
+                                    ends,
+                                    "mymod:copper",
+                                    copper_cost.clone(),
+                                    turn,
+                                    first,
+                                );
+                                // Copper and stock ends, a copper curve: the end holding it pays
+                                // its own item for its own material, one copper for another's.
+                                let ends = [COPPER, STOCK];
+                                print(
+                                    &mut s,
+                                    ends,
+                                    "mymod:copper",
+                                    copper_cost.clone(),
+                                    turn,
+                                    first,
+                                );
+                                let paid =
+                                    Requirement::Items(vec![(STOCK.into(), 1), (COPPER.into(), 1)]);
+                                print(&mut s, [STOCK, COPPER], "mymod:copper", paid, turn, first);
+                            }
+                        }
+                    }
+                    // An unknown curve material pays in Create's track, as andesite, and the
+                    // printed curve keeps its id.
+                    let paid = Requirement::Items(vec![(COPPER.into(), 1), (STOCK.into(), 1)]);
+                    let turn = (Mirror::FrontBack, Rotation::Clockwise90);
+                    print(&mut s, [COPPER, COPPER], "mymod:missing", paid, turn, 0);
+                    let paid = Requirement::Items(vec![(STOCK.into(), 1 + cost)]);
+                    print(&mut s, [STOCK, COPPER], "mymod:missing", paid, turn, 1);
                 });
             },
         );

@@ -103,10 +103,9 @@ impl Subsystem for Trains {
     }
 
     /// Checks registered track materials now that the game's registries and block states are
-    /// known, and tells the railway which active addon materials its graph may traverse.
+    /// known: which are active here, and which of their curve model blocks can be drawn.
     fn world_opened(&self, host: &mut dyn ServerHost) {
-        let known = super::track_materials::check(&*host);
-        crate::glue::world::with_world(|w| w.railway.set_known_materials(known));
+        let _ = super::track_materials::check(&*host);
     }
 
     fn entity_renderers(&self, renderers: &mut dyn crate::platform::EntityRenderers) {

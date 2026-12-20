@@ -912,12 +912,6 @@ pub fn curve_material(saved: Option<&str>) -> &str {
     saved.filter(|s| !s.is_empty()).unwrap_or(STOCK_MATERIAL)
 }
 
-/// Whether a track material is traversable: stock or known in the active registry. Unknown ids
-/// remain preserved in saves but must not be traversed.
-pub fn material_traversable(id: &str, known: impl Fn(&str) -> bool) -> bool {
-    id == STOCK_MATERIAL || known(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,12 +1274,10 @@ mod tests {
     }
 
     #[test]
-    fn track_material_rules_keep_untyped_as_stock_and_block_unknown() {
+    fn untyped_curves_read_as_stock_and_other_ids_are_kept() {
         assert_eq!(curve_material(None), STOCK_MATERIAL);
         assert_eq!(curve_material(Some("")), STOCK_MATERIAL);
         assert_eq!(curve_material(Some("mymod:oak")), "mymod:oak");
-        assert!(material_traversable(STOCK_MATERIAL, |_| false));
-        assert!(material_traversable("mymod:oak", |id| id == "mymod:oak"));
-        assert!(!material_traversable("mymod:missing", |id| id == "mymod:oak"));
+        assert_eq!(curve_material(Some("mymod:missing")), "mymod:missing");
     }
 }

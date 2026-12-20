@@ -8,32 +8,31 @@ use crate::schematic::{Mirror, Rotation};
 use crate::track::{STOCK_MATERIAL, curve_material};
 use std::collections::HashMap;
 
-/// `TrackBlock.getRequiredItems`: the block's own item (one for the block itself), plus one
-/// more for every two sleeper segments of each primary curve whose material is `material`, and
-/// one of the other material's item for each other-material primary curve (as Create charges a
-/// single stack of the other material, whatever its curve's length). Twice the track cost in
-/// metal girders for a curve laid with them, each item in stacks of up to 64:
-/// `item_for_material` maps a material id to its item id, `None` for an unknown material (kept
-/// in the curve so it is not substituted with stock).
+/// `TrackBlock.getRequiredItems`: the block's own `item` (one for the block itself), plus one
+/// more for every two sleeper segments of each primary curve of the block's own material, and
+/// one of the other material's item for each primary curve of another material (as Create
+/// charges a single stack of the other material, whatever its curve's length). Twice the track
+/// cost in metal girders for a curve laid with them, each item in stacks of up to 64.
+/// `item_for_material` maps a curve's material id to the item that pays for it: a curve whose
+/// item is `item` is of the block's own material. The caller decides what an unknown material
+/// pays with (Create's andesite track, as `TrackMaterial.deserialize` falls back to it).
 pub fn required_items(
     item: &str,
-    material: &str,
     curves: &[Saved],
-    item_for_material: impl Fn(&str) -> Option<String>,
+    item_for_material: impl Fn(&str) -> String,
 ) -> Vec<(String, u32)> {
     let mut own = 1u32;
     let mut others: Vec<(String, u32)> = Vec::new();
     let mut girders = 0u32;
     for c in curves {
         let cost = (c.curve().segments as u32).div_ceil(2);
-        if c.material == material {
+        let paid = item_for_material(&c.material);
+        if paid == item {
             own = own.saturating_add(cost);
-        } else if let Some(other) = item_for_material(&c.material)
-            && let Some(slot) = others.iter_mut().find(|(id, _)| *id == other)
-        {
+        } else if let Some(slot) = others.iter_mut().find(|(id, _)| *id == paid) {
             slot.1 = slot.1.saturating_add(1);
-        } else if let Some(other) = item_for_material(&c.material) {
-            others.push((other, 1));
+        } else {
+            others.push((paid, 1));
         }
         if c.girder {
             girders = girders.saturating_add(cost.saturating_mul(2));
@@ -587,17 +586,17 @@ mod tests {
         let segments = laid().curve().segments as u32;
         let cost = segments.div_ceil(2);
         assert!(cost > 1, "{segments} segments");
+        // As the port's glue maps them: an unknown material pays with Create's track.
         let item_for = |id: &str| match id {
-            STOCK_MATERIAL => Some("create:track".to_owned()),
-            "mymod:oak" => Some("mymod:oak_track".to_owned()),
-            _ => None,
+            "mymod:oak" => "mymod:oak_track".to_owned(),
+            _ => "create:track".to_owned(),
         };
         assert_eq!(
-            required_items("create:track", STOCK_MATERIAL, &[], item_for),
+            required_items("create:track", &[], item_for),
             vec![track(1)]
         );
         assert_eq!(
-            required_items("create:track", STOCK_MATERIAL, &[laid()], item_for),
+            required_items("create:track", &[laid()], item_for),
             vec![track(1 + cost)]
         );
         let girders = Saved {
@@ -606,11 +605,9 @@ mod tests {
         };
         let both = [laid(), girders.clone()];
         let want = vec![track(1 + 2 * cost), girder(2 * cost)];
-        assert_eq!(
-            required_items("create:track", STOCK_MATERIAL, &both, item_for),
-            want
-        );
-        // Another material's curve costs one of its item; an unknown one adds nothing.
+        assert_eq!(required_items("create:track", &both, item_for), want);
+        // Another material's curve costs one of its item; one its item maps to Create's track
+        // is the stock track's own.
         let mut oak = laid();
         oak.material = "mymod:oak".to_owned();
         let mut missing = laid();
@@ -618,20 +615,19 @@ mod tests {
         assert_eq!(
             required_items(
                 "create:track",
-                STOCK_MATERIAL,
-                &[laid(), oak.clone(), missing],
+                &[laid(), oak.clone(), oak.clone(), missing.clone()],
                 item_for
             ),
-            vec![track(1 + cost), ("mymod:oak_track".to_owned(), 1)]
+            vec![track(1 + 2 * cost), ("mymod:oak_track".to_owned(), 2)]
         );
         assert_eq!(
-            required_items("mymod:oak_track", "mymod:oak", &[oak.clone()], item_for),
-            vec![("mymod:oak_track".to_owned(), 1 + cost)]
+            required_items("mymod:oak_track", &[oak.clone(), missing], item_for),
+            vec![("mymod:oak_track".to_owned(), 1 + cost), track(1)]
         );
         // In stacks of 64.
         let many = vec![girders; 64 / cost as usize + 1];
         let n = many.len() as u32 * cost;
-        let got = required_items("create:track", STOCK_MATERIAL, &many, item_for);
+        let got = required_items("create:track", &many, item_for);
         let rest = |n: u32| [64, n % 64];
         let want = [
             rest(n + 1).map(track).to_vec(),

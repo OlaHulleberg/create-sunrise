@@ -8,6 +8,7 @@ the stack that laid it (`TrackMaterial`). Create's own track is the material `cr
 |---|---|---|
 | `register_material(r, id, kind, Material)` | Registers material `id` (`mymod:copper`) for block item type `kind`; `Result<(), RegisterError>` | `TrackMaterial`, `ITrackBlock.getTrackMaterial` |
 | `Material::new(block, item)` | The material's track block and its placing/refunding item | `TrackMaterial.trackBlock`, `trackItem` |
+| `Material::with_curve_models(tie, left_rail, right_rail)` (or the `tie`, `left_rail`, `right_rail` fields) | Optional blocks drawn for a curve's sleepers and rails | `TrackMaterial`'s `TrackModelHolder` (`tie`, `segment_left`, `segment_right`) |
 | `material_at(host, level, pos)` | The material id of the loaded block at `pos` (`Some("create:andesite")` for Create's own track); server thread only | `TrackBlock.getMaterial` |
 | `RegisterError` | `InvalidId`, `ReservedNamespace`, `Duplicate`, `UnknownBlock`, `UnknownItem`, `IncompatibleState` | |
 
@@ -29,7 +30,11 @@ register_material(
     r,
     "mymod:copper",
     &kind,
-    Material::new("mymod:copper_track", "mymod:copper_track"),
+    Material::new("mymod:copper_track", "mymod:copper_track").with_curve_models(
+        "mymod:copper_tie",
+        "mymod:copper_rail_left",
+        "mymod:copper_rail_right",
+    ),
 )?;
 ```
 
@@ -41,8 +46,9 @@ parts are attached once.
 
 Refused synchronously:
 
-- `InvalidId`: the material id, block id or item id is not a `namespace:path` id.
-- `ReservedNamespace`: any of them is in `create:` or `minecraft:`.
+- `InvalidId`: the material id, block id or item id, or a curve model block id, is not a `namespace:path` id.
+- `ReservedNamespace`: the material id, block id or item id is in `create:` or `minecraft:`. Curve model blocks may
+  be any block, the game's and Create's included.
 - `Duplicate`: the material id, block id or item id is registered already, or the block or its block entity type has
   another Create role. The first registration stands. Conflicts are refused both ways: a track material block or type
   cannot be an `acts_as` block, a kinetic part or forwarder, a Redstone Link, a belt processor, a spout target, a rope
@@ -58,9 +64,14 @@ The rest is checked when a world opens, because only then are the game's registr
   cannot take).
 
 A material that fails these checks is inactive in that world: its block is not treated as track (placement, joining,
-curve shape and traversal, plough/drill protection and girder placement all ignore it), its curves are not traversed,
-and its item places and joins nothing. Create's opt-in diagnostic log (`CREATE_DEBUG_LOG`) says why once for each
-material and reason. Stock track and Create's track item are never substituted for it.
+curve shape, plough/drill protection and girder placement all ignore it) and its item places and joins nothing; stock
+track is never laid in its place. Its curves keep its id and work as Create's own track, as any curve of an unknown
+material does (below). Create's opt-in diagnostic log (`CREATE_DEBUG_LOG`) says why once for each material and reason.
+The checks run as the server's world opens (`world_opened`) and again as a client loads its level.
+
+The same checks look up an active material's curve model blocks. They are resolved when a world opens, not requested at
+registration, so naming a block from an addon that is not installed is safe. A named block that is not in the game, or
+is air, draws Create's own piece in its place, with one line in the diagnostic log; the material stays active.
 
 ## Placement and curves
 
@@ -74,18 +85,21 @@ Neither endpoint's block decides the curve's material; existing stock and addon 
 mixed-material curve joins them.
 
 - **Costs:** preview and placement pay the held material item; a creative join charges nothing. A schematic charges
-  the track's own item for its own curves and each registered other material's item for a curve of that material;
-  curves of an unknown material add nothing. Girders stay `create:metal_girder`.
+  the track's own item for its own curves and one of the other material's item for each curve of another material
+  (`create:track` for a curve whose material is unknown or inactive, as andesite). Girders stay
+  `create:metal_girder`. A printed addon track keeps its curves, turned and mirrored with the print, at either end.
 - **Legacy curves:** a saved curve with no `Material` (or a blank one) reads as stock `create:andesite`. New saves
   always write `Material` at both ends of a curve (`Connections`).
-- **Unknown material ids:** a curve whose material id is not registered (its mod was removed, or the id is unknown)
-  keeps its id through saves and reloads. It is never treated as, drawn as, or refunded with stock or another
-  material: it is left out of the track graph so trains cannot cross it, draws no Create track pieces, and drops and
-  refunds no track item (a girder curve still drops its metal girders). If its material is registered again, the curve
-  is traversed again.
-- **Turning and picking:** picking a curve keeps the curve point; a curve of another material shows no Create track
-  model between its endpoint blocks, though girder beams still draw. The addon block's own model is drawn at its
-  blocks. Procedural models for addon-material curves are not offered yet (`API_GAPS.md`).
+- **Unknown or inactive material ids:** a curve whose material id is not registered (its mod was removed) or is
+  registered but inactive in this game works as Create's own track, as Create's `TrackMaterial.deserialize` falls back
+  to andesite: trains cross it, Create's tie and rails draw it, and it drops, refunds and is charged in `create:track`.
+  Unlike Create, the port keeps the curve's own id through saves and reloads at both ends, so once its material is
+  back the curve draws, drops and refunds as that material again.
+- **Drawing:** a curve draws its material's curve model blocks, each block's default state drawn where Create draws its
+  own piece (Create's partials face south) and stretched and turned along the curve as that piece is, in the same loop
+  and with the same girder beams. A curve of stock, of a material that names no curve models, or of an unknown or
+  inactive material draws Create's own tie and rails; so does any one piece whose block is missing. A curve is never
+  left undrawn. The addon block's own model is drawn at its blocks.
 
 `material_at(host, level, pos)` reads the loaded block at `pos`: `Some("create:andesite")` for Create's own track,
 the registered active material id for an addon material block that is active, and `None` for any other block,
@@ -96,5 +110,6 @@ server-thread call and returns `None` when no world is open.
 
 This slice covers standard-gauge materials only. Gauge-specific routing and bogey physical compatibility, switch
 controllers, universal adapters, monorail and altered collision or curve geometry are left to later rounds; layout
-and joining here do not check a bogey's compatibility. An addon's own block model, sounds, drops and crafting are its
-own.
+and joining here do not check a bogey's compatibility. A curve model is a block's default state: Create's per-material
+partial models, render types and the model's own lighting choices are not offered. An addon's own block model, sounds,
+drops and crafting are its own.

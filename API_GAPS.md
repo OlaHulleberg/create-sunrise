@@ -294,13 +294,6 @@ API, and remove it once the API has it and the port uses it.
   item and components, so the off hand's slot stays plain. Create uses: an identity test in `ItemDisplayContext.GUI`
   ([`LinkedControllerItemRenderer.java:116-121`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/redstone/link/controller/LinkedControllerItemRenderer.java#L116-L121)). sunrise-org/sunrise#8357 (`selected` by identity), sunrise-org/sunrise#8358 (the off hand's slot).
 
-- **An addon track material's curved model**: Create draws a curve's ties and rails from the track material's model
-  (`TrackBlock.getTrackType` partials); the addon track-material API (`create::api::trains::track`) names a block and
-  item but has no curved-model or partial-model callback. The port therefore draws no track pieces on a curve whose
-  material is not stock `create:andesite` (it never substitutes stock for another material), though the endpoint
-  blocks' own models and a girder curve's beams still draw. Straight track and every curve's traversal, cost, drop and
-  refund work. Closing this wants procedural model submission or a material-curve model callback from the addon side.
-
 ## Blocks and world
 
 - **`BlockPart::update_shape` inside a mod's own write**: the host asks the neighbours of a block that a player, a command
