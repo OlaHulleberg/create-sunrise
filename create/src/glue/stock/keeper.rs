@@ -2648,7 +2648,11 @@ mod tests {
             || {
                 let (s, _) = TestServer::with_create(
                     &[],
-                    &["minecraft:brown_shulker_box", "minecraft:diamond"],
+                    &[
+                        "minecraft:brown_shulker_box",
+                        "minecraft:diamond",
+                        "minecraft:written_book",
+                    ],
                 );
                 let mut nbt = names::to_nbt(&names::testing::shulker());
                 nbt.insert(
@@ -2671,6 +2675,11 @@ mod tests {
                 let mut left = names::WHOLE_BYTES;
                 let (named, _) = Reader(&m).named_stack(&s, &mut left).unwrap();
                 assert!(named.is_stackable_with(&big));
+                // What it holds whole it doesn't mark.
+                let book = names::testing::stack(&s, &names::testing::book());
+                names::testing::on_a_client(|| {
+                    assert!(put_named(&s, &mut Vec::new(), &book, 1));
+                });
             },
         );
     }

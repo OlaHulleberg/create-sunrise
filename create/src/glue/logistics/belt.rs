@@ -2375,6 +2375,22 @@ mod tests {
             };
             put(&[0.875, 0.375]);
             assert_eq!(saved(), [(0.875, 3), (0.375, 3)]);
+            // As they lie on it too, and while the belt waits for its far end's chunk.
+            with_world(|w| {
+                let mut items = w.dims[0].belts.remove(&pos).unwrap().items;
+                items.items[0].side_offset = 0.25;
+                items.items[0].angle = 45;
+                w.restore_staged_belt(0, pos, items, None);
+            });
+            assert_eq!(saved(), [(0.875, 3), (0.375, 3)]);
+            let mut fields = record.clone();
+            super::super::Logistics.live_fields(0, 0, pos, create_engine::Block::Belt, &mut fields);
+            let Some(Tag::Compound(c)) = fields.get(&super::super::INVENTORY.into()) else {
+                panic!("{fields:?}");
+            };
+            let first = &super::super::belt_from_tag(c).unwrap().items[0];
+            assert_eq!((first.side_offset, first.angle), (0.25, 45));
+            lone_belt(pos);
             // Another number of items is not the record's: that is saved whole first.
             put(&[0.5]);
             assert_eq!(saved(), [(0.75, 3), (0.25, 3)]);
