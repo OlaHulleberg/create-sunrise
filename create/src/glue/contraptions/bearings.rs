@@ -2428,7 +2428,7 @@ fn pistons_from_nbt(
 /// `GantryContraptionEntity` saves itself: where it started, its carriage's and shaft line's
 /// facings, how far it went, what is left of its sequenced limit, and the blocks. What they
 /// carry is saved and found again as a piston's is. `nth` tells those from one block apart; one
-/// saved without it (up to 0.2.3) is as many as were saved from there before it, and of those
+/// saved without it (up to 0.2.4) is as many as were saved from there before it, and of those
 /// only the last has what is under `storage`: they kept it in one place.
 fn gantries_to_nbt(lv: &ServerLevel<'_>, all: &[create_engine::gantry::Moving]) -> Tag {
     Tag::List(

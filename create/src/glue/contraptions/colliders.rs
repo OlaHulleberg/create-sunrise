@@ -168,7 +168,7 @@ fn carrying_codec() -> AttachmentCodec<Option<Owner>> {
             let n = int("N")?;
             Ok(match int("Kind")? {
                 0 => Some(Owner::Anchor(at, n.clamp(0, 255) as u8)),
-                // Up to 0.2.3 they went by the block they started from alone.
+                // Up to 0.2.4 they went by the block they started from alone.
                 1 => Some(Owner::Gantry(match gantry::started(at) {
                     (start, 0) => gantry::key(start, 1),
                     _ => at,

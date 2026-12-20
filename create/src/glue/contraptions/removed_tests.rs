@@ -502,7 +502,7 @@ fn gantries_from_one_block_keep_what_each_carries() {
     });
 }
 
-/// A save up to 0.2.3 told gantries by their start alone: every one it has comes back, and what
+/// A save up to 0.2.4 told gantries by their start alone: every one it has comes back, and what
 /// it has of the last one's items under each is the last one's.
 #[test]
 fn an_older_save_s_gantries_all_come_back_and_double_nothing() {

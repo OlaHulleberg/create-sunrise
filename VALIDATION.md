@@ -48,8 +48,13 @@ Columns written, counted by a temporary log in `persist::flush` (server): a bear
 its column 16 times; one that runs with nothing to cut, or stands with its motor gone, none in 15 seconds. A windmill's
 writes came one to two seconds apart as it cut and stopped with the crops.
 
-Not played: a clock (it has no actors), a roller that uses its chest up, a portable interface, fluids and a filter changed by a click on a bearing that
-runs. By reading, the roller goes through the same function as the deployer, and the others already had the structure saved.
+The independent review played it again in survival, full health, in both modes, with the same result in each: a bearing (51 of 51 wheat) and a windmill (17 of 17)
+closed twice, three gantries started by hand and closed twice with a number used again and the starting shaft removed, a roller using up its chest (64 of 64), a
+deployer (128 of 128), a portable storage interface (128 of 128) and a fluid tank at one (6000 of 6000 mB) closed during transfers, and a 0.2.4 world with two
+gantries and a harvesting bearing: all came back, less the 7 diamonds and 17 wheat that its save files already lacked.
+
+Not played: a clock (it has no actors), and a filter changed by a click on a bearing that runs. By reading, someone seated on the second of two gantries from
+one block may come back on the first when a world from 0.2.4 or older is opened.
 A gantry world of this version opened with an older one wasn't tried either.
 
 ## A structure takes a lowered rope pulley with its rope (branch `fix/pulley-rope`, #1161), in game on Dev `814d486`
