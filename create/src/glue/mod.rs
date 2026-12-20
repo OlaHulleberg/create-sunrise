@@ -366,6 +366,7 @@ fn tell_change(
         if let Some(was) = was
             && !is.is_some_and(|b| create_engine::world::keeps_block_entity(was, b))
         {
+            entity_data::untold(dim, pos);
             entity_data::saved_gone(dim, pos, was);
             let cleared = keeps_contents(old, new, flags);
             let suppressed = flags.contains(crate::platform::BlockUpdateFlags::SUPPRESS_DROPS);
@@ -591,6 +592,11 @@ pub fn load_entities(lv: &mut ServerLevel<'_>) {
 /// Column `chunk` of level `dim` left: the next load reads its data again.
 pub fn forget_column(dim: usize, chunk: [i32; 2]) {
     COLUMNS.with_borrow_mut(|c| c.remove(&(dim, chunk)));
+}
+
+/// Whether the subsystems have had the data of column `chunk` of level `dim`.
+fn column_told(dim: usize, chunk: [i32; 2]) -> bool {
+    COLUMNS.with_borrow(|c| c.contains(&(dim, chunk)))
 }
 
 /// Whether a level has column `chunk` loaded.

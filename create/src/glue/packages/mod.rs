@@ -645,7 +645,7 @@ impl Subsystem for Packages {
         if !own.is_empty() {
             carried::from_places(&mut own, pos);
             // What stood there goes before the new block's data is read.
-            carried::settle_placed(lv, pos);
+            carried::settle_placed(lv);
             // The slots of a port gone already dropped what it held.
             if !is_port(block) || lv.create_block(pos) == Some(block) {
                 chunk_load(lv, &own);

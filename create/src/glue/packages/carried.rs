@@ -61,9 +61,9 @@ pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
     }
 }
 
-/// The level's blocks placed and removed since, before the data of the one at `at` is read. One
-/// placed and gone again goes later ([`settle`]), with what its data gives it.
-pub(super) fn settle_placed(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
+/// The level's blocks placed and removed since, before the data of one of them is read. One gone
+/// with none placed after it goes later ([`settle`]), with what its data gives it.
+pub(super) fn settle_placed(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let changes: Vec<Change> =
         CHANGES.with_borrow_mut(|c| c.extract_if(.., |x| x.0 == dim).collect());
@@ -71,7 +71,7 @@ pub(super) fn settle_placed(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
         .filter(|(_, x)| x.3.is_some())
         .map(|(i, x)| (x.1, i))
         .collect();
-    let waits = |i: usize, x: &Change| placed.get(&x.1).map_or(x.1 == at, |p| i > *p);
+    let waits = |i: usize, x: &Change| placed.get(&x.1).is_none_or(|p| i > *p);
     let (later, now): (Vec<_>, Vec<_>) =
         (changes.into_iter().enumerate()).partition(|(i, x)| waits(*i, x));
     GONE_UNREAD.with_borrow_mut(|g| g.extend(later.into_iter().map(|(_, x)| x)));

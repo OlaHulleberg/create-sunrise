@@ -2258,8 +2258,8 @@ impl LevelHost for LevelView<'_> {
         self.0
     }
 
-    fn block_entity_data(&self, _: BlockEntityRef) -> Option<Compound> {
-        None
+    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+        self.0.entity_data.get(&entity.fields().position).cloned()
     }
 
     fn block_entity(&self, pos: [i32; 3]) -> Option<BlockEntityRef> {

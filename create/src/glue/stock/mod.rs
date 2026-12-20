@@ -1029,7 +1029,16 @@ impl Subsystem for Stock {
         }
     }
 
-    /// A ticker's payments and categories, and a gauge's other panels.
+    fn forget_held(&self, dim: usize, pos: [i32; 3], block: create_engine::Block) {
+        if shop::is_cloth(block) {
+            shop::forget(dim, pos);
+        }
+        if present() && ours(block) {
+            with(dim, |n| n.removed(pos, block, false));
+        }
+    }
+
+    /// What lay on a cloth, a ticker's payments and categories, and a gauge's other panels.
     fn drop_unread(
         &self,
         lv: &mut ServerLevel<'_>,
@@ -1038,6 +1047,7 @@ impl Subsystem for Stock {
         tag: &Compound,
         _cleared: bool,
     ) {
+        shop::drop_unread(lv, &super::entity_data::join(tag, pos, "Pos", &CLOTHS));
         let own = super::entity_data::join(tag, pos, "Pos", &SAVED);
         let host: &dyn crate::platform::Host = &*lv.host;
         let mut left: Vec<Left> = list(&own, "tickers")
