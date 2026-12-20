@@ -604,6 +604,22 @@ impl Subsystem for Decor {
         }
     }
 
+    /// Another of its kind stands there by now: what it held is put in and taken out again.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        tag: &Compound,
+        cleared: bool,
+    ) {
+        if !cleared || drops_by_itself(block) {
+            saved::load_entity(lv, pos, block, tag);
+            let held = tick::take(lv.dim, pos, block);
+            tick::drop_held(lv, pos, held);
+        }
+    }
+
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {
         saved::saved_keys(block)
     }

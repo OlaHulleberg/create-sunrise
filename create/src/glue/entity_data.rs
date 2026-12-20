@@ -189,7 +189,15 @@ fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) 
     }
     RECORDS.with_borrow_mut(|r| r.remove(&(level, pos)));
     super::entity_replaced(dim, pos, state);
-    forget_loaded(level, pos);
+    // What is left for after it is gone: the new one's data takes its place.
+    let held = PENDING.with_borrow_mut(|p| {
+        let i = p.iter().position(|(l, q, ..)| (*l, *q) == (level, pos))?;
+        Some(p.remove(i).2)
+    });
+    PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
+    if let Some(record) = held {
+        LEFT.with_borrow_mut(|l| l.push((level, pos, record, true)));
+    }
 }
 
 /// Where the block entity whose data `tag` is stood, if it held a belt's items or a curve's end.
@@ -2092,6 +2100,23 @@ mod tests {
                             assert_eq!(c.dropped(), 0, "read before it moved");
                             c.destroy(B);
                             assert_eq!(c.dropped(), 1);
+                        }
+                        if set == 1 {
+                            // Another put over it in the tick it was set: the game tells no change.
+                            c.place(B, data.clone());
+                            c.place(A, data.clone());
+                            let lv = c.s.level();
+                            let (level, state) = (lv.level, lv.block(A));
+                            let entity = |at| lv.host.block_entity(level, at).unwrap();
+                            let (was, is) = (entity(A), entity(B));
+                            ENTITIES.with_borrow_mut(|e| e.insert((level, A), was));
+                            attached(level, A, state, is);
+                            let fields = own_fields(SUBSYSTEMS, block, &data);
+                            note_loaded(level, A, block, fields);
+                            assert_eq!(c.dropped(), 1, "{name}: the one replaced");
+                            c.destroy(A);
+                            c.destroy(B);
+                            assert_eq!(c.dropped(), 2, "{name}: both that stood");
                         }
                         if block == Block::Placard {
                             // A copy put over it: the game tells no change.

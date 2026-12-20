@@ -454,6 +454,25 @@ impl Subsystem for Controller {
         }
     }
 
+    /// Another lectern controller stands there by now.
+    fn drop_unread(
+        &self,
+        lv: &mut ServerLevel<'_>,
+        pos: [i32; 3],
+        block: Block,
+        tag: &Compound,
+        _cleared: bool,
+    ) {
+        if let (Block::LecternController, Some(data)) = (block, tag.get(&CONTROLLER_DATA.into())) {
+            let facing = facing_of(lv, lv.block(pos));
+            let lectern = Lectern {
+                items: items_of(Some(data)),
+                ..Lectern::default()
+            };
+            spawn_controller(lv, pos, &facing, &lectern);
+        }
+    }
+
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {
         if block == Block::LecternController {
             &[CONTROLLER_DATA]
