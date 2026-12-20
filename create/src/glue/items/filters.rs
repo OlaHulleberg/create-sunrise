@@ -1255,15 +1255,19 @@ pub(crate) fn set_schedule_ghosts(
     SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
 }
 
-/// What the open schedule menu's ghost slots hold, as the player is shown them; none without one.
+/// The open schedule menu's ghost slots: what they hold, and what the player is shown of it; none
+/// without one.
 pub(crate) fn schedule_ghosts(
     host: &dyn Host,
     player: PlayerRef,
-) -> Option<Vec<Option<ItemStack>>> {
+) -> Option<[Vec<Option<ItemStack>>; 2]> {
     SESSIONS.with_borrow(|m| {
-        m.get(&player.uuid())
-            .filter(|s| s.menu.kind == ghost_menu::Kind::Schedule)
-            .map(|s| shown_ghosts(host, s))
+        let session = m
+            .get(&player.uuid())
+            .filter(|s| s.menu.kind == ghost_menu::Kind::Schedule)?;
+        let held = session.menu.ghost.iter();
+        let held = held.map(|g| g.as_ref().map(|g| g.stack.clone())).collect();
+        Some([held, shown_ghosts(host, session)])
     })
 }
 
@@ -1976,6 +1980,18 @@ pub(crate) mod testing {
     pub(crate) fn open_schedule(player: PlayerRef, stack: ItemStack) {
         let session = schedule_session(stack, 0);
         SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
+    }
+
+    /// The schedule's menu is closed, which saves nothing (`menu_removed`).
+    pub(crate) fn close_schedule(player: PlayerRef) {
+        SESSIONS
+            .with_borrow_mut(|m| m.remove(&player.uuid()))
+            .unwrap();
+    }
+
+    /// A filter's menu saves a setting into `stack`.
+    pub(crate) fn save(stack: &mut ItemStack, deny: Tag) {
+        set_custom(stack, &[(BLACKLIST_KEY, Some(deny))]);
     }
 
     /// `stack` in the first ghost slot, as a click puts it there.

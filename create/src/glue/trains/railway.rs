@@ -137,6 +137,7 @@ impl Subsystem for Trains {
         super::conductor::forget();
         super::relocate::forget();
         super::station_screen::forget();
+        super::schedule_screen::forget();
         super::station_draw::forget();
         super::tracking::forget();
         super::structure_renderer::forget();

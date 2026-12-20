@@ -11,8 +11,9 @@
 
 use super::subsystem::Subsystem;
 use crate::platform::{
-    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError,
-    PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost, Text,
+    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadDirection,
+    PayloadHandleError, PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost,
+    Text,
     wire::{Reader, Writer},
 };
 use std::cell::RefCell;
@@ -60,47 +61,17 @@ pub(super) fn decode(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     r.rest().is_empty().then_some((channel, data))
 }
 
-/// The server's receiver: hands each message to the subsystem that owns its channel.
-struct FromClient(&'static [&'static dyn Subsystem]);
+/// Either side's receiver. The game runs one main-thread payload handler a frame or server tick.
+/// A client keeps every packet behind it waiting, so one that draws fewer frames a second than it
+/// is sent messages falls behind until it times out (#1007); on a server the player's other packets
+/// overtake the second message of a tick. Work handed over from the network thread runs on the main
+/// thread too, at the message's place among the other packets, as much at once as has come.
+struct Receiver(&'static [&'static dyn Subsystem]);
 
-impl IPayloadHandler for FromClient {
-    fn handle(
-        &self,
-        payload: PayloadBytes,
-        cx: &mut dyn IPayloadContext,
-    ) -> Result<(), PayloadHandleError> {
-        let Some((channel, data)) = decode(&payload.0) else {
-            return Err(PayloadHandleError::Failed(
-                "malformed create:net message".into(),
-            ));
-        };
-        let player = cx
-            .player()
-            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))?;
-        let host = cx
-            .server_host()
-            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))?;
-        if super::world::is_open() {
-            for s in self.0 {
-                if s.client_message(host, player, &channel, &data) {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The client's receiver. The game runs one main-thread payload handler a frame and keeps every
-/// packet behind it waiting, so a client that draws fewer frames a second than it is sent messages
-/// falls behind until it times out (#1007). Work handed over from the network thread runs on the main
-/// thread too, at the message's place among the other packets, as much a frame as has come.
-struct FromServer(&'static [&'static dyn Subsystem]);
-
-/// A message from the server on its way to the main thread.
+/// A message on its way to the main thread.
 struct Arrived(&'static [&'static dyn Subsystem], PayloadBytes);
 
-impl IPayloadHandler for FromServer {
+impl IPayloadHandler for Receiver {
     fn handle(
         &self,
         payload: PayloadBytes,
@@ -112,14 +83,19 @@ impl IPayloadHandler for FromServer {
     }
 }
 
+/// Hands each message to the subsystem that owns its channel.
 impl PayloadWork for Arrived {
     fn run(&self, cx: &mut dyn IPayloadContext) -> Result<(), String> {
         let (channel, data) = decode(&self.1.0).ok_or("malformed create:net message")?;
-        let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
-        for s in self.0 {
-            if s.server_message(host, &channel, &data) {
-                break;
+        if cx.flow() == PayloadDirection::ToServer {
+            let player = cx.player().map_err(|e| format!("{e:?}"))?;
+            let host = cx.server_host().map_err(|e| format!("{e:?}"))?;
+            if super::world::is_open() {
+                let _ = (self.0.iter()).any(|s| s.client_message(host, player, &channel, &data));
             }
+        } else {
+            let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
+            let _ = (self.0.iter()).any(|s| s.server_message(host, &channel, &data));
         }
         Ok(())
     }
@@ -127,15 +103,14 @@ impl PayloadWork for Arrived {
 
 /// Declares `create:net` with its two receivers.
 pub fn register(r: &mut dyn Registrar, systems: &'static [&'static dyn Subsystem]) {
-    r.payload_handlers().registrar(VERSION).play_bidirectional(
-        id(),
-        Arc::new(FromClient(systems)),
-        None,
-    );
+    r.payload_handlers()
+        .registrar(VERSION)
+        .executes_on(HandlerThread::Network)
+        .play_bidirectional(id(), Arc::new(Receiver(systems)), None);
     r.client_payload_handlers().register_on(
         &id(),
         HandlerThread::Network,
-        Arc::new(FromServer(systems)),
+        Arc::new(Receiver(systems)),
     );
 }
 

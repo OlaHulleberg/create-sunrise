@@ -124,7 +124,12 @@ pub use railway::Trains;
 pub use riding::seats_of;
 pub(crate) use structure::turned_state;
 pub(crate) use structure_renderer::cart_facing;
-pub(crate) use tracks::{player_logged_out, signal_state_of};
+pub(crate) use tracks::signal_state_of;
+
+pub(crate) fn player_logged_out(player: u128) {
+    tracks::player_logged_out(player);
+    schedule_screen::player_logged_out(player);
+}
 
 use super::states;
 use crate::platform::{BlockState, Host, HostBlockStates, PlayerRef, ServerHost, Text};

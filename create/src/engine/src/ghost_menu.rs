@@ -158,6 +158,12 @@ impl<S: Clone + PartialEq> Edited<S> {
         self.asked
     }
 
+    /// The menu closes: the question whose answer is still to come, with the stacks the part has
+    /// until the server puts in those it answered. None when nothing is asked.
+    pub fn unanswered(&self) -> Option<(i32, &[S])> {
+        self.asked.then_some((self.number, &self.stacks))
+    }
+
     /// The player confirms, the menu's slots showing `shown`.
     pub fn confirm(&mut self, shown: &[S]) -> Confirm<S> {
         if self.asked {
@@ -878,6 +884,15 @@ mod tests {
         assert_eq!(e.answered(1, Some(vec!["gem", ""])), None);
         let held = Some(vec!["book", ""]);
         assert_eq!(e.answered(2, held.clone()), held);
+    }
+
+    #[test]
+    fn a_menu_closed_before_the_answer_names_the_question() {
+        let mut e = Edited::new(4, vec!["book", ""]);
+        assert_eq!(e.unanswered(), None);
+        e.clicked();
+        e.confirm(&["book", ""]);
+        assert_eq!(e.unanswered(), Some((4, &["book", ""][..])));
     }
 
     #[test]

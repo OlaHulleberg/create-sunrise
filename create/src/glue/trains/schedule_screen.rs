@@ -13,7 +13,8 @@
 //! starts editing it (`startEditing`). Java's screen has the slots itself and reads them when the
 //! editor closes (`stopEditing`); here they are the server's, so a part confirmed before they show
 //! what it was opened with, or after a click, stays open until the server has said what they hold
-//! (`create_engine::ghost_menu::Edited`).
+//! (`create_engine::ghost_menu::Edited`). A screen closed before that still sends its schedule at
+//! once, ahead of whatever the player does next, and the server puts in the stacks it answered.
 
 use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, tooltip, tr};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
@@ -32,6 +33,7 @@ use create_engine::schedule::{
     Condition, Entry, Instruction, Op, Part, RawKind, Schedule, Stack, TimeUnit,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// Client to server: the schedule written, the edited part's ghost stacks, and the question what
 /// they are now; server to client: the answer.
@@ -183,23 +185,37 @@ fn read_part(r: &mut Reader<'_>, from: &mut Sender) -> Option<Part> {
     })
 }
 
+/// The condition confirmed last, where the screen closed before the server's answer came: the
+/// question's number and the condition's entry, column and row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Unanswered {
+    number: i32,
+    place: [usize; 3],
+}
+
 /// What the client sends: the hotbar slot, the schedule with its items as the client holds them,
-/// and the opaque parts the player deliberately removed.
-fn encode(slot: u8, s: &Schedule, removed: &[Part]) -> Vec<u8> {
+/// the opaque parts the player deliberately removed, and the condition still without its answer.
+fn encode(slot: u8, s: &Schedule, removed: &[Part], unanswered: Option<Unanswered>) -> Vec<u8> {
     let mut out = vec![slot];
     put_schedule(&mut out, Tag::Compound(super::saved::schedule_to_nbt(s)));
     out.extend_from_slice(&(removed.len() as u32).to_le_bytes());
     for p in removed {
         put_part(&mut out, p);
     }
+    if let Some(u) = unanswered {
+        put_i32(&mut out, u.number);
+        u.place.iter().for_each(|i| put_i32(&mut out, *i as i32));
+    }
     out
 }
 
-fn decode(data: &[u8], mut from: Sender) -> Option<(u8, Schedule, Vec<Part>)> {
+type Edit = (u8, Schedule, Vec<Part>, Option<Unanswered>);
+
+fn decode(data: &[u8], mut from: Sender) -> Option<Edit> {
     let mut r = Reader(data);
     let slot = r.u8()?;
     let schedule = read_schedule(&mut r, &mut from)?;
-    let mut removed = Vec::new();
+    let (mut removed, mut unanswered) = (Vec::new(), None);
     if !r.0.is_empty() {
         let count = usize::try_from(r.i32()?).ok()?;
         if count > r.0.len() / 13 {
@@ -209,10 +225,15 @@ fn decode(data: &[u8], mut from: Sender) -> Option<(u8, Schedule, Vec<Part>)> {
             removed.push(read_part(&mut r, &mut from)?);
         }
         if !r.0.is_empty() {
+            let number = r.i32()?;
+            let place = r.pos()?.map(|i| usize::try_from(i).unwrap_or(usize::MAX));
+            unanswered = Some(Unanswered { number, place });
+        }
+        if !r.0.is_empty() {
             return None;
         }
     }
-    Some((slot, schedule, removed))
+    Some((slot, schedule, removed, unanswered))
 }
 
 /// The first byte of a message that carries the edited part's ghost stacks, where a schedule's
@@ -345,6 +366,21 @@ impl ItemPart for ScheduleItem {
     }
 }
 
+thread_local! {
+    /// The last question each player asked and the stacks it was answered with, whole, until their
+    /// schedule comes.
+    static ANSWERED: RefCell<HashMap<u128, (i32, Vec<Stack>)>> = RefCell::new(HashMap::new());
+}
+
+pub(super) fn player_logged_out(player: u128) {
+    ANSWERED.with_borrow_mut(|a| a.remove(&player));
+}
+
+/// The world closed.
+pub(super) fn forget() {
+    ANSWERED.with_borrow_mut(HashMap::clear);
+}
+
 /// Validates a client's proposed schedule edit against the schedule currently in that slot:
 /// every proposed unknown part must match one current part as a compound (never forged,
 /// mutated or duplicated), and any current part missing from the proposal must be listed in
@@ -391,14 +427,24 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         let Some(number) = Reader(&data[1..]).i32() else {
             return;
         };
-        let held = crate::glue::items::filters::schedule_ghosts(&*host, player);
-        let answer = encode_held(&*host, number, held.as_deref());
+        let ghosts = crate::glue::items::filters::schedule_ghosts(&*host, player);
+        let (held, shown) = ghosts.map(|[held, shown]| (held, shown)).unzip();
+        let held = held.map(|held: Vec<_>| {
+            let bytes = held.iter().map(|s| held_bytes(&*host, s.as_ref()));
+            (number, bytes.collect())
+        });
+        ANSWERED.with_borrow_mut(|a| match held {
+            Some(answered) => a.insert(player.uuid(), answered),
+            None => a.remove(&player.uuid()),
+        });
+        let answer = encode_held(&*host, number, shown.as_deref());
         net::send_to_player(host, player, CHANNEL, &answer);
         return;
     }
     let Some(slot_u32) = data.first().map(|s| u32::from(*s)).filter(|s| *s < 9) else {
         return;
     };
+    let answered = ANSWERED.with_borrow_mut(|a| a.remove(&player.uuid()));
     let stack = player
         .inventory_slots(&*host)
         .unwrap_or_default()
@@ -408,10 +454,16 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
     let Some(stack) = stack.filter(|s| s.item().name(&*host) == "create:schedule") else {
         return;
     };
-    let Some((_, mut schedule, removed)) = decode(data, Sender::Client(names::WHOLE_BYTES)) else {
+    let edit = decode(data, Sender::Client(names::WHOLE_BYTES));
+    let Some((_, mut schedule, removed, unanswered)) = edit else {
         names::tell_unknown(host, player);
         return;
     };
+    if let (Some(u), Some((number, stacks))) = (unanswered, answered)
+        && u.number == number
+    {
+        schedule.set_items(u.place, &stacks);
+    }
     let current = schedule_of(&stack).unwrap_or_default();
     if !validate_edit(&current, &schedule, &removed) {
         return;
@@ -486,16 +538,12 @@ struct Open {
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     static LATER: RefCell<(Vec<Vec<u8>>, bool)> = const { RefCell::new((Vec::new(), false)) };
-    /// A schedule whose screen closed while the part confirmed last waits for its stacks: it goes
-    /// to the server once it has them.
-    static CLOSED: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// The number of the last editor opened.
     static EDITS: Cell<i32> = const { Cell::new(0) };
 }
 
 pub fn reset() {
     OPEN.with_borrow_mut(|o| *o = None);
-    CLOSED.with_borrow_mut(|o| *o = None);
     LATER.with_borrow_mut(|l| *l = (Vec::new(), false));
 }
 
@@ -509,8 +557,8 @@ pub(crate) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let (slot, schedule, removed) = decode(open.extra, Sender::Server)?;
-    if !removed.is_empty() {
+    let (slot, schedule, removed, unanswered) = decode(open.extra, Sender::Server)?;
+    if !removed.is_empty() || unanswered.is_some() {
         return None;
     }
     OPEN.with_borrow_mut(|o| {
@@ -1785,7 +1833,9 @@ fn confirm_editor(host: &dyn ClientHost, o: &mut Open) {
         .map(|i| held_bytes(host, menu_slot(host, i).as_ref()))
         .collect();
     match ed.ghosts.confirm(&shown) {
-        Confirm::Take(stacks) => close_editor(o, Some(&stacks)),
+        Confirm::Take(stacks) => {
+            close_editor(o, Some(&stacks));
+        }
         Confirm::Ask(number) => {
             let mut ask = vec![CONFIRM];
             put_i32(&mut ask, number);
@@ -1800,38 +1850,29 @@ pub fn server_message(data: &[u8]) {
     let Some((number, held)) = decode_held(data) else {
         return;
     };
-    let finish = |o: &mut Option<Open>| {
+    OPEN.with_borrow_mut(|o| {
         let Some(o) = o.as_mut() else {
-            return false;
+            return;
         };
         let ghosts = o.editing.as_ref().map(|e| &e.ghosts);
-        let Some(stacks) = ghosts.and_then(|g| g.answered(number, held.clone())) else {
-            return false;
-        };
-        close_editor(o, Some(&stacks));
-        true
-    };
-    if !OPEN.with_borrow_mut(finish)
-        && CLOSED.with_borrow_mut(finish)
-        && let Some(open) = CLOSED.with_borrow_mut(Option::take)
-    {
-        send_schedule(&open);
-    }
+        if let Some(stacks) = ghosts.and_then(|g| g.answered(number, held)) {
+            close_editor(o, Some(&stacks));
+        }
+    });
 }
 
 /// `ScheduleEditPacket`, with the next messages sent.
-fn send_schedule(open: &Open) {
+fn send_schedule(open: &Open, unanswered: Option<Unanswered>) {
     LATER.with_borrow_mut(|l| {
-        l.0.push(encode(open.slot, &open.schedule, &open.removed));
+        let edit = encode(open.slot, &open.schedule, &open.removed, unanswered);
+        l.0.push(edit);
     });
 }
 
 /// `onEditorClose`: confirmed, the part goes where it was edited with the ghost slots' `stacks`
-/// (`stopEditing`); deleted (none), it goes away.
-fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) {
-    let Some(mut ed) = o.editing.take() else {
-        return;
-    };
+/// (`stopEditing`); deleted (none), it goes away. The entry, column and row of a condition kept.
+fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) -> Option<[usize; 3]> {
+    let mut ed = o.editing.take()?;
     let confirmed = stacks.is_some();
     if let Field::Condition(c) = &mut ed.field {
         for i in 0..c.slots() {
@@ -1857,6 +1898,7 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) {
             let groups = &mut s.entries[entry].conditions;
             if confirmed {
                 groups[col][row] = c;
+                return Some([entry, col, row]);
             } else {
                 groups[col].remove(row);
                 if groups[col].is_empty() {
@@ -1865,13 +1907,18 @@ fn close_editor(o: &mut Open, stacks: Option<&[Stack]>) {
             }
         }
         (Target::AppendCondition { entry, col }, Field::Condition(c)) if confirmed => {
-            s.entries[entry].conditions[col].push(c);
+            let column = &mut s.entries[entry].conditions[col];
+            column.push(c);
+            return Some([entry, col, column.len() - 1]);
         }
         (Target::NewGroup { entry }, Field::Condition(c)) if confirmed => {
-            s.entries[entry].conditions.push(vec![c]);
+            let groups = &mut s.entries[entry].conditions;
+            groups.push(vec![c]);
+            return Some([entry, groups.len() - 1, 0]);
         }
         _ => {}
     }
+    None
 }
 
 /// A value of the editor's line (`ModularGuiLineBuilder`): its x from the line's start, width,
@@ -2629,7 +2676,7 @@ pub fn screen_mouse_pressed(
         }
     });
     if close && let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        send_schedule(&open);
+        send_schedule(&open, None);
         LATER.with_borrow_mut(|l| l.1 = true);
     }
     Flow::Cancel
@@ -2729,17 +2776,22 @@ pub fn screen_char_typed(_host: &dyn ClientHost, event: &mut ScreenCharTypedPreE
     Flow::Cancel
 }
 
-/// `removed`: the schedule goes to the server (`ScheduleEditPacket`), at the next tick.
+/// `removed`: the schedule goes to the server (`ScheduleEditPacket`), after the same input or at
+/// the next tick. A condition whose stacks are still to come goes with those it was opened with,
+/// and the number of the question by which the server knows the right ones.
 pub fn screen_closing(_host: &dyn ClientHost, screen: &ScreenView<'_>) {
     if screen.menu != Some(MENU) {
         return;
     }
-    if let Some(open) = OPEN.with_borrow_mut(Option::take) {
-        if open.editing.as_ref().is_some_and(|e| e.ghosts.waiting()) {
-            CLOSED.with_borrow_mut(|c| *c = Some(open));
-        } else {
-            send_schedule(&open);
-        }
+    if let Some(mut open) = OPEN.with_borrow_mut(Option::take) {
+        let editing = open.editing.as_ref();
+        let asked = editing.and_then(|e| e.ghosts.unanswered());
+        let asked = asked.map(|(number, stacks)| (number, stacks.to_vec()));
+        let unanswered = asked.and_then(|(number, stacks)| {
+            let place = close_editor(&mut open, Some(&stacks))?;
+            Some(Unanswered { number, place })
+        });
+        send_schedule(&open, unanswered);
     }
 }
 
@@ -2781,8 +2833,8 @@ mod tests {
             saved_progress: 1,
         };
         assert_eq!(
-            decode(&encode(3, &s, &[]), Sender::Server),
-            Some((3, s, Vec::new()))
+            decode(&encode(3, &s, &[], None), Sender::Server),
+            Some((3, s, Vec::new(), None))
         );
     }
 
@@ -2810,10 +2862,10 @@ mod tests {
 
         let opening = encode_opening(3, &s);
         assert!(opening.len() < 1 << 16, "{}", opening.len());
-        let (slot, shown, removed) = decode(&opening, Sender::Server).unwrap();
-        let sent = encode(slot, &shown, &removed);
+        let (slot, shown, removed, _) = decode(&opening, Sender::Server).unwrap();
+        let sent = encode(slot, &shown, &removed, None);
         let client = || Sender::Client(names::WHOLE_BYTES);
-        assert_eq!(decode(&sent, client()), Some((3, s, Vec::new())));
+        assert_eq!(decode(&sent, client()), Some((3, s, Vec::new(), None)));
         assert_eq!(decode(&sent, Sender::Client(1000)), None);
     }
 
@@ -2826,7 +2878,7 @@ mod tests {
             cyclic: true,
             saved_progress: 0,
         };
-        let extra = encode(3, &s, &[]);
+        let extra = encode(3, &s, &[], None);
         let host = crate::platform::testing::FakeHost::new();
         assert!(open_screen(&host, opening(MENU, &extra)).is_some());
         OPEN.with_borrow_mut(|o| o.as_mut().unwrap().schedule.cyclic = false);
@@ -2836,7 +2888,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(
             decode(&sent[0], Sender::Server),
-            Some((3, edited, Vec::new()))
+            Some((3, edited, Vec::new(), None))
         );
     }
 
@@ -2872,10 +2924,10 @@ mod tests {
         };
 
         // Wire round-trip preserves unknown parts and rejects malformed/trailing bytes.
-        let bytes = encode(2, &original, &[]);
+        let bytes = encode(2, &original, &[], None);
         assert_eq!(
             decode(&bytes, Sender::Server),
-            Some((2, original.clone(), Vec::new()))
+            Some((2, original.clone(), Vec::new(), None))
         );
         assert_eq!(decode(&bytes[..bytes.len() - 1], Sender::Server), None);
         let mut trailing = bytes.clone();
@@ -3043,7 +3095,7 @@ mod tests {
                     let mut safe = original.clone();
                     safe.entries[0].instruction = Instruction::Destination("Beta".into());
                     safe.saved_progress = 99;
-                    client_message(&mut s, player, &encode(0, &safe, &[]));
+                    client_message(&mut s, player, &encode(0, &safe, &[], None));
                     let mut expected = safe.clone();
                     expected.saved_progress = 1;
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
@@ -3055,7 +3107,7 @@ mod tests {
                         cyclic: true,
                         saved_progress: 0,
                     };
-                    client_message(&mut s, player, &encode(0, &lossy, &[]));
+                    client_message(&mut s, player, &encode(0, &lossy, &[], None));
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
                     assert_eq!(schedule_of(&held), Some(expected.clone()));
 
@@ -3070,7 +3122,7 @@ mod tests {
                         cyclic: true,
                         saved_progress: 0,
                     };
-                    client_message(&mut s, player, &encode(0, &removed, &[addon_part]));
+                    client_message(&mut s, player, &encode(0, &removed, &[addon_part], None));
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
                     assert_eq!(schedule_of(&held), Some(removed));
                 });
@@ -3154,7 +3206,7 @@ mod tests {
                 let message = names::testing::on_a_client(|| {
                     let mine = stack_bytes(s, &shown.unwrap()).unwrap();
                     assert!(mine.len() <= names::SENT_BYTES + 100, "{}", mine.len());
-                    encode(0, &cargo(mine), &[])
+                    encode(0, &cargo(mine), &[], None)
                 });
                 client_message(s, player, &message);
                 assert_eq!(
@@ -3163,7 +3215,7 @@ mod tests {
                 );
                 // Opened again and confirmed: the slot has the whole one.
                 let opening = encode_opening(0, &held_schedule(s, player));
-                let (_, shown, _) = decode(&opening, Sender::Server).unwrap();
+                let (_, shown, ..) = decode(&opening, Sender::Server).unwrap();
                 put(s, player, s.stack("minecraft:diamond", 1));
                 client_message(s, player, &ghosts(filter_in(&shown)));
                 assert!(
@@ -3192,7 +3244,8 @@ mod tests {
                     book.insert("resolved".into(), Tag::Byte(1));
                 }
                 let mine = Tag::Compound(nbt).to_network_bytes().unwrap();
-                let message = names::testing::on_a_client(|| encode(0, &cargo(mine.clone()), &[]));
+                let message =
+                    names::testing::on_a_client(|| encode(0, &cargo(mine.clone()), &[], None));
                 client_message(s, player, &message);
                 assert_eq!(held_schedule(s, player), cargo(mine));
                 assert!(s.told.is_empty());
@@ -3211,7 +3264,7 @@ mod tests {
             |s, player| {
                 let before = held_schedule(s, player);
                 let opening = encode_opening(0, &before);
-                let (_, shown, _) = decode(&opening, Sender::Server).unwrap();
+                let (_, shown, ..) = decode(&opening, Sender::Server).unwrap();
                 names::testing::forget();
                 put(s, player, s.stack("minecraft:diamond", 1));
                 client_message(s, player, &ghosts(filter_in(&shown)));
@@ -3220,28 +3273,46 @@ mod tests {
                 assert_eq!(s.told.len(), 1);
                 // Confirmed and closed, it is still not one the server can save.
                 let confirmed = cargo(stack_bytes(s, &in_slot).unwrap());
-                client_message(s, player, &encode(0, &confirmed, &[]));
+                client_message(s, player, &encode(0, &confirmed, &[], None));
                 assert_eq!(held_schedule(s, player), before);
                 assert_eq!(s.told.len(), 2);
                 let said = format!("{:?}", s.told);
                 assert!(said.contains(crate::glue::lang::UNKNOWN_ITEM), "{said}");
                 // Nor is one the hand no longer holds a schedule for looked up.
                 player.set_inventory_slot(s, 0, None).unwrap();
-                client_message(s, player, &encode(0, &confirmed, &[]));
+                client_message(s, player, &encode(0, &confirmed, &[], None));
                 assert_eq!(s.told.len(), 2);
             },
         );
     }
 
-    /// The client's messages left to send, given to the server; its answers given to the client.
-    fn exchange(s: &mut crate::glue::trains::test_server::TestServer, player: PlayerRef) {
+    use crate::glue::items::filters::testing::close_schedule;
+    use crate::glue::subsystem::Subsystem as _;
+    use crate::glue::trains::{Trains, test_server::TestServer};
+
+    /// The client's messages left to send, given to the server.
+    fn send(s: &mut TestServer, player: PlayerRef) {
         for m in LATER.with_borrow_mut(std::mem::take).0 {
-            client_message(s, player, &m);
+            assert!(Trains.client_message(s, player, CHANNEL, &m));
         }
+    }
+
+    /// The server's answers given to the client.
+    fn answer(s: &mut TestServer) {
         for (_, channel, answer) in std::mem::take(&mut s.sent) {
-            assert_eq!(channel, CHANNEL);
-            server_message(&answer);
+            assert!(Trains.server_message(s, &channel, &answer));
         }
+    }
+
+    /// The game closes the menu on both sides, the client first.
+    fn close_screen(s: &mut TestServer, player: PlayerRef) {
+        crate::glue::closing::tests::close(MENU);
+        // The question went out as the part was confirmed, the schedule goes after the close.
+        let edit = LATER.with_borrow_mut(|l| l.0.pop());
+        send(s, player);
+        close_schedule(player);
+        LATER.with_borrow_mut(|l| l.0.extend(edit));
+        send(s, player);
     }
 
     fn opened(schedule: Schedule) -> Open {
@@ -3313,39 +3384,313 @@ mod tests {
                         assert!(o.editing.is_some());
                         confirm_editor(&*s, o);
                     });
-                    exchange(s, player);
+                    send(s, player);
+                    answer(s);
                     with_open(|o| assert!(o.editing.is_none() && o.schedule == schedule));
                 }
-                // A click of the server's is in what it answers.
-                with_open(|o| open_editor(o, FIRST));
-                exchange(s, player);
-                crate::glue::items::filters::testing::put(
-                    s,
-                    player,
-                    s.stack("minecraft:written_book", 1),
-                );
+                // Closed before the answer: the schedule in the hand has what the server's click
+                // left, for whatever the player does with it next.
+                put(s, player, "minecraft:written_book");
                 with_open(|o| {
+                    open_editor(o, FIRST);
+                    // Sent before the click.
+                    LATER.take();
                     o.editing.as_mut().unwrap().ghosts.clicked();
                     confirm_editor(&*s, o);
                 });
-                // The screen closes before the answer: the schedule goes out with the new filter.
-                let view = crate::platform::__private::built::ScreenView {
-                    id: "menu",
-                    mod_screen: None,
-                    menu: Some(MENU),
-                    title: None,
-                    rect: [0.0; 4],
-                    slots: 38,
-                    mouse: [0.0; 2],
-                    partial_tick: 0.0,
-                    regions: &[],
+                close_screen(s, player);
+                assert_eq!(filter_in(&held_schedule(s, player)), &b);
+                // The answer finds no screen, or the next one.
+                OPEN.with_borrow_mut(|o| *o = Some(opened(schedule.clone())));
+                with_open(|o| open_editor(o, SECOND));
+                LATER.take();
+                answer(s);
+                with_open(|o| assert!(o.editing.is_some() && o.schedule == schedule));
+                assert!(LATER.take().0.is_empty());
+            },
+        );
+    }
+
+    fn put(s: &TestServer, player: PlayerRef, item: &str) {
+        crate::glue::items::filters::testing::put(s, player, s.stack(item, 1));
+    }
+
+    /// An editor on `target` of `schedule`, clicked, confirmed and closed with its screen, the
+    /// server's slot holding a book.
+    fn closed_unanswered(
+        s: &mut TestServer,
+        player: PlayerRef,
+        schedule: Schedule,
+        target: Target,
+    ) -> Schedule {
+        OPEN.with_borrow_mut(|o| *o = Some(opened(schedule)));
+        with_open(|o| {
+            open_editor(o, FIRST);
+            o.editing.as_mut().unwrap().target = target;
+            LATER.take();
+            o.editing.as_mut().unwrap().ghosts.clicked();
+            confirm_editor(&*s, o);
+        });
+        close_screen(s, player);
+        s.sent.clear();
+        held_schedule(s, player)
+    }
+
+    /// The place named is the one the part gets, for a new condition too.
+    #[test]
+    fn a_new_condition_closed_before_the_answer_gets_its_filter() {
+        editing(
+            "glue::trains::schedule_screen::tests::a_new_condition_closed_before_the_answer_gets_its_filter",
+            "minecraft:shulker_box",
+            |s, player| {
+                let [a, b] = ["minecraft:shulker_box", "minecraft:written_book"]
+                    .map(|i| stack_bytes(s, &s.stack(i, 1)).unwrap());
+                for (target, [col, row]) in [
+                    (Target::AppendCondition { entry: 0, col: 0 }, [0, 1]),
+                    (Target::NewGroup { entry: 0 }, [1, 0]),
+                ] {
+                    crate::glue::items::filters::testing::open_schedule(
+                        player,
+                        s.stack("create:schedule", 1),
+                    );
+                    put(s, player, "minecraft:written_book");
+                    let held = closed_unanswered(s, player, cargo(a.clone()), target);
+                    assert_eq!(filter_in(&held), &a);
+                    assert_eq!(held.entries[0].conditions[col][row].item(0), Some(&b));
+                }
+            },
+        );
+    }
+
+    /// What the server puts in is its own whole stack, not the cut one it showed.
+    #[test]
+    fn a_big_filter_closed_before_the_answer_is_saved_whole() {
+        editing(
+            "glue::trains::schedule_screen::tests::a_big_filter_closed_before_the_answer_is_saved_whole",
+            "minecraft:shulker_box",
+            |s, player| {
+                let big = names::testing::stack(s, &names::testing::shulker());
+                crate::glue::items::filters::testing::put(s, player, big.clone());
+                let first = held_schedule(s, player);
+                let held = closed_unanswered(s, player, first, FIRST);
+                assert_eq!(held, cargo(stack_bytes(s, &big).unwrap()));
+            },
+        );
+    }
+
+    /// The answer kept for a player goes into the condition its question was for, or nowhere.
+    #[test]
+    fn a_close_message_that_does_not_fit_keeps_its_stacks() {
+        editing(
+            "glue::trains::schedule_screen::tests::a_close_message_that_does_not_fit_keeps_its_stacks",
+            "minecraft:shulker_box",
+            |s, player| {
+                let a = stack_bytes(s, &s.stack("minecraft:shulker_box", 1)).unwrap();
+                let mut schedule = cargo(a);
+                schedule.entries[0].conditions[0].push(Condition::of("delay").unwrap());
+                put(s, player, "minecraft:written_book");
+                let ask = |s: &mut TestServer, n: i32| {
+                    let mut ask = vec![CONFIRM];
+                    put_i32(&mut ask, n);
+                    client_message(s, player, &ask);
                 };
-                screen_closing(&*s, &view.into());
-                assert_eq!(filter_in(&held_schedule(s, player)), &a);
-                exchange(s, player);
-                exchange(s, player);
-                let held = held_schedule(s, player);
-                assert_eq!(filter_in(&held), &b);
+                let close = |s: &mut TestServer, number: i32, place: [usize; 3]| {
+                    let unanswered = Some(Unanswered { number, place });
+                    let edit = encode(0, &schedule, &[], unanswered);
+                    client_message(s, player, &edit);
+                    let held = held_schedule(s, player);
+                    // As it was, for the next.
+                    client_message(s, player, &encode(0, &schedule, &[], None));
+                    held
+                };
+                ask(s, 7);
+                assert_ne!(close(s, 7, [0; 3]), schedule);
+                // The answer is used once, and only by its own number.
+                assert_eq!(close(s, 7, [0; 3]), schedule);
+                ask(s, 7);
+                assert_eq!(close(s, 8, [0; 3]), schedule);
+                for place in [[0, 0, 1], [0, 0, 2], [0, 1, 0], [1, 0, 0], [usize::MAX; 3]] {
+                    ask(s, 7);
+                    assert_eq!(close(s, 7, place), schedule, "{place:?}");
+                }
+                // Cut short anywhere, a message changes nothing, and a question gets no answer.
+                let edited = Schedule {
+                    cyclic: false,
+                    ..schedule.clone()
+                };
+                let place = [0; 3];
+                let full = encode(0, &edited, &[], Some(Unanswered { number: 7, place }));
+                let bare = encode(0, &edited, &[], None).len();
+                for n in bare + 1..full.len() {
+                    ask(s, 7);
+                    client_message(s, player, &full[..n]);
+                    assert_eq!(held_schedule(s, player), schedule, "{n} bytes");
+                }
+                client_message(s, player, &[full.as_slice(), &[0]].concat());
+                assert_eq!(held_schedule(s, player), schedule);
+                s.sent.clear();
+                for n in 1..5 {
+                    client_message(s, player, &[CONFIRM, 7, 0, 0, 0][..n]);
+                }
+                assert!(s.sent.is_empty());
+                // A player who left, a closed world and a closed menu have no answer.
+                ask(s, 7);
+                crate::glue::trains::player_logged_out(player.uuid());
+                assert_eq!(close(s, 7, [0; 3]), schedule);
+                ask(s, 7);
+                forget();
+                assert_eq!(close(s, 7, [0; 3]), schedule);
+                ask(s, 7);
+                close_schedule(player);
+                ask(s, 7);
+                assert_eq!(close(s, 7, [0; 3]), schedule);
+            },
+        );
+    }
+
+    /// An answer cut short, or with a length that isn't one, leaves the editor waiting.
+    #[test]
+    fn a_malformed_answer_is_not_taken() {
+        editing(
+            "glue::trains::schedule_screen::tests::a_malformed_answer_is_not_taken",
+            "minecraft:shulker_box",
+            |s, player| {
+                let schedule = held_schedule(s, player);
+                OPEN.with_borrow_mut(|o| *o = Some(opened(schedule)));
+                with_open(|o| {
+                    open_editor(o, FIRST);
+                    confirm_editor(&*s, o);
+                });
+                send(s, player);
+                let (_, _, whole) = s.sent.pop().unwrap();
+                for n in 0..whole.len() {
+                    server_message(&whole[..n]);
+                }
+                let mut negative = whole[..5].to_vec();
+                put_i32(&mut negative, -1);
+                server_message(&negative);
+                assert!(waiting());
+                server_message(&whole);
+                with_open(|o| assert!(o.editing.is_none()));
+            },
+        );
+    }
+
+    fn view(mouse: [f32; 2]) -> ScreenView<'static> {
+        crate::platform::__private::built::ScreenView {
+            id: "menu",
+            mod_screen: None,
+            menu: Some(MENU),
+            title: None,
+            rect: [0.0; 4],
+            slots: 38,
+            mouse,
+            partial_tick: 0.0,
+            regions: &[],
+        }
+        .into()
+    }
+
+    /// A key and a letter pressed, the wheel turned and the button clicked on the open screen:
+    /// whether the game's own handling is held back.
+    fn key(s: &mut TestServer, key: &str) -> bool {
+        let mut cancelled = false;
+        let view = view([0.0; 2]);
+        crate::platform::dispatch_screen_key_pressed_pre(s, &view, key, false, 0, &mut cancelled);
+        cancelled
+    }
+    fn typed(s: &mut TestServer, c: char) {
+        let view = view([0.0; 2]);
+        crate::platform::dispatch_screen_char_typed_pre(s, &view, c, 0, &mut None, &mut false);
+    }
+    fn wheel(s: &mut TestServer, mouse: [f32; 2]) {
+        let view = view(mouse);
+        let scroll = [0.0, 1.0];
+        crate::platform::dispatch_screen_mouse_scrolled_pre(s, &view, scroll, 0, &mut false);
+    }
+    fn click(s: &mut TestServer, mouse: [f32; 2]) -> bool {
+        let mut cancelled = false;
+        let view = view(mouse);
+        crate::platform::dispatch_screen_mouse_button_pressed_pre(
+            s,
+            &view,
+            0,
+            0,
+            false,
+            &mut cancelled,
+        );
+        cancelled
+    }
+
+    /// The place on the screen of the middle of `r`, a part of the window.
+    fn middle(r: [f32; 4]) -> [f32; 2] {
+        let (left, top) = corner([0.0; 2]);
+        [left + r[0] + r[2] / 2.0, top + r[1] + r[3] / 2.0]
+    }
+
+    #[test]
+    fn a_confirmed_part_changes_no_more_while_it_waits() {
+        use crate::glue::trains::test_server::isolated_assembly;
+        isolated_assembly(
+            "glue::trains::schedule_screen::tests::a_confirmed_part_changes_no_more_while_it_waits",
+            || {
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                crate::glue::world::with_test_world(world, || {
+                    let s = &mut s;
+                    let threshold = middle(input_rect(29.0, 41.0));
+                    let operator = middle(input_rect(0.0, 24.0));
+                    let [x, y] = ghost_slot(0.0, 0.0, 0);
+                    let slot = middle([x, y, 16.0, 16.0]);
+                    s.screen_slots.insert(0, [x, y]);
+                    let start = || {
+                        OPEN.with_borrow_mut(|o| *o = Some(opened(cargo(Stack::new()))));
+                        with_open(|o| open_editor(o, FIRST));
+                        LATER.take();
+                    };
+                    let field = || {
+                        OPEN.with_borrow(|o| {
+                            let o = o.as_ref().unwrap();
+                            o.editing.as_ref().map(|e| (e.field.clone(), e.typing))
+                        })
+                    };
+                    // Nothing clicked, and the slots show what the part has: kept at once.
+                    start();
+                    assert!(click(s, middle(EDITOR_CONFIRM)));
+                    assert_eq!(field(), None);
+                    assert!(LATER.take().0.is_empty());
+                    for by_key in [true, false] {
+                        start();
+                        // A key or a click of the menu's own may change its slots.
+                        let held_back = match by_key {
+                            true => key(s, "key.keyboard.1"),
+                            false => click(s, slot),
+                        };
+                        assert!(!held_back);
+                        click(s, threshold);
+                        typed(s, '1');
+                        let before = field();
+                        assert_ne!(before, None);
+                        assert!(key(s, "key.keyboard.enter"));
+                        assert!(waiting());
+                        assert_eq!(LATER.take().0.len(), 1);
+                        for k in ["enter", "backspace", "1", "e"] {
+                            assert!(key(s, &format!("key.keyboard.{k}")), "{k}");
+                        }
+                        typed(s, '2');
+                        wheel(s, operator);
+                        for at in [
+                            operator,
+                            slot,
+                            middle(EDITOR_CONFIRM),
+                            middle(EDITOR_DELETE),
+                        ] {
+                            assert!(click(s, at));
+                        }
+                        assert_eq!(field(), before);
+                        assert!(LATER.take().0.is_empty());
+                        assert!(!key(s, "key.keyboard.escape"));
+                    }
+                });
             },
         );
     }
