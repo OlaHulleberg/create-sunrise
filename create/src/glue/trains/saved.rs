@@ -1196,7 +1196,8 @@ pub fn stations_of(tag: Option<&Tag>) -> Vec<SavedStation> {
         .collect()
 }
 
-/// Curves as saved (`TrackBlockEntity.write`'s `Connections`): ends and numbers.
+/// Curves as saved (`TrackBlockEntity.write`'s `Connections`): ends, numbers, girder and
+/// material id (always written, stock as `create:andesite`).
 pub fn curves_to_nbt(list: &[Saved]) -> Tag {
     Tag::List(list.iter().map(|s| Tag::Compound(curve_tag(s))).collect())
 }
@@ -1209,6 +1210,7 @@ fn curve_tag(s: &Saved) -> Compound {
         "curve".into(),
         Tag::List(f.iter().map(|v| Tag::Double(v.to_bits())).collect()),
     );
+    c.insert("Material".into(), Tag::String(s.material.as_str().into()));
     if s.girder {
         c.insert("Girder".into(), Tag::Byte(1));
     }
@@ -1225,7 +1227,7 @@ const PRIMARY: &str = "Primary";
 /// The entry for curve `s` that a schematic's print gives the track at its other end: Java's `writeSafe`
 /// writes every curve a track holds (`writeTurns`), this copy with `Primary` false.
 pub fn secondary_to_nbt(s: &Saved) -> Tag {
-    let mut c = curve_tag(&s.secondary());
+    let mut c = curve_tag(&s.clone().secondary());
     c.insert(PRIMARY.into(), Tag::Byte(0));
     Tag::Compound(c)
 }
@@ -1258,6 +1260,16 @@ fn listed(tag: Option<&Tag>, primary: bool) -> Vec<Saved> {
                 .collect();
             let mut s = Saved::from_numbers(i, f.try_into().ok()?);
             s.girder = matches!(c.get(&"Girder".into()), Some(Tag::Byte(1)));
+            // Legacy curves without Material (or blank, Create 0.5) read as stock andesite, as
+            // does one that is no id or is too long to keep (`TrackMaterial.deserialize`). A
+            // well-formed id no active material has is kept as written, in saves too; while it
+            // is unknown or inactive the curve is crossed, drawn, dropped and refunded as
+            // Create's own track.
+            let material = match c.get(&"Material".into()) {
+                Some(Tag::String(id)) => id.to_string_lossy(),
+                _ => String::new(),
+            };
+            s.material = create_engine::track::curve_material(Some(&material)).to_owned();
             Some(s)
         })
         .collect()
@@ -1639,13 +1651,14 @@ mod tests {
         use super::{secondaries_of, secondary_to_nbt};
         use crate::platform::Tag;
         use create_engine::track_curves::Saved;
-        let s = Saved::from_numbers([1, 2, 3, 9, 2, 8], std::array::from_fn(|i| i as f64));
-        let Tag::List(mut list) = curves_to_nbt(&[s]) else {
+        let mut s = Saved::from_numbers([1, 2, 3, 9, 2, 8], std::array::from_fn(|i| i as f64));
+        s.material = "mymod:oak".to_owned();
+        let Tag::List(mut list) = curves_to_nbt(std::slice::from_ref(&s)) else {
             panic!("a list")
         };
         list.push(secondary_to_nbt(&s));
         let tag = Some(Tag::List(list));
-        assert_eq!(curves_of(tag.as_ref()), vec![s]);
+        assert_eq!(curves_of(tag.as_ref()), vec![s.clone()]);
         assert_eq!(secondaries_of(tag.as_ref()), vec![s.secondary()]);
     }
     use crate::glue::world::with_test_world;
@@ -2079,11 +2092,79 @@ mod tests {
             axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
             normals: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
             girder: true,
+            material: "mymod:oak".to_owned(),
         };
-        let back = curves_of(Some(&curves_to_nbt(&[s])));
+        let back = curves_of(Some(&curves_to_nbt(std::slice::from_ref(&s))));
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].numbers(), s.numbers());
         assert!(back[0].girder);
+        assert_eq!(back[0].material, "mymod:oak");
+    }
+
+    #[test]
+    fn legacy_untyped_curves_read_as_stock_and_unknown_materials_stay() {
+        let s = Saved {
+            from: [0, 64, 0],
+            to: [8, 64, 8],
+            starts: [[0.5, 64.0, 1.0], [8.0, 64.0, 8.5]],
+            axes: [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]],
+            normals: [[0.0, 1.0, 0.0]; 2],
+            girder: false,
+            material: "mymod:missing".to_owned(),
+        };
+        let written = curves_to_nbt(&[s]);
+        let Tag::List(list) = &written else {
+            panic!("list")
+        };
+        let Tag::Compound(tag) = &list[0] else {
+            panic!("compound")
+        };
+        assert_eq!(
+            tag.get(&"Material".into()),
+            Some(&Tag::String("mymod:missing".into()))
+        );
+        assert_eq!(curves_of(Some(&written))[0].material, "mymod:missing");
+        let mut legacy = tag.clone();
+        legacy.remove(&"Material".into());
+        let legacy = Tag::List(vec![Tag::Compound(legacy)]);
+        assert_eq!(
+            curves_of(Some(&legacy))[0].material,
+            create_engine::track::STOCK_MATERIAL
+        );
+        let mut blank = tag.clone();
+        blank.insert("Material".into(), Tag::String("".into()));
+        assert_eq!(
+            curves_of(Some(&Tag::List(vec![Tag::Compound(blank)])))[0].material,
+            create_engine::track::STOCK_MATERIAL
+        );
+        // What is no id, or too long to keep, reads (and is saved again) as Create's track; a
+        // well-formed id no material has stays.
+        let long = format!("mymod:{}", "a".repeat(create_engine::track::MATERIAL_MAX));
+        let read = |material: &str| {
+            let mut file = tag.clone();
+            file.insert("Material".into(), Tag::String(material.into()));
+            curves_of(Some(&Tag::List(vec![Tag::Compound(file)])))
+        };
+        for bad in [
+            "copper",
+            "MyMod:Copper",
+            "mymod:copper track",
+            "mymod:a:b",
+            &long,
+        ] {
+            let curves = read(bad);
+            let stock = create_engine::track::STOCK_MATERIAL;
+            assert_eq!(curves[0].material, stock, "{bad:?}");
+            let Tag::List(again) = curves_to_nbt(&curves) else {
+                panic!("list")
+            };
+            let Tag::Compound(again) = &again[0] else {
+                panic!("compound")
+            };
+            let saved = Tag::String(stock.into());
+            assert_eq!(again.get(&"Material".into()), Some(&saved), "{bad:?}");
+        }
+        assert_eq!(read("mymod:removed")[0].material, "mymod:removed");
     }
 
     #[test]

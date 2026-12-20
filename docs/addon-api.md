@@ -12,7 +12,8 @@ See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contrapti
 [fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
-[railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md) and [wrench items](addon-wrench.md).
+[railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
+materials](addon-track-materials.md) and [wrench items](addon-wrench.md).
 
 ## Setup
 
@@ -682,6 +683,8 @@ inside one of Create's own callbacks. So an empty list always means an empty rai
 | `points::refresh(host, level, pos)` / `points::bound(level, pos)` | `Result<(), RefreshError>` / `Option<bool>` | Asks the block's callback again after its data changed / whether the point stands on the track |
 | `bogeys::register_bogey(r, block, kind, Geometry)` / `bogeys::register_style(r, id, Style)` | `Result<(), RegisterError>` | `AbstractBogeyBlock` (`getWheelRadius`, `getWheelPointSpacing`, `getDefaultStyle`) / `BogeyStyle` — an addon bogey a station assembles trains on, and the styles that pick the block drawn for it |
 | `bogeys::geometry_of`, `style_of`, `block_for`, `next_style`, `can_assemble` | Registered geometry and styles | `BogeyStyle.getBlockForSize`, `getNextStyle` |
+| `track::register_material(r, id, kind, Material)` | `Result<(), RegisterError>` | `TrackMaterial` — an addon block acting as `create:track`, its laying/refunding item, optional curve tie and rail blocks (`Material::with_curve_models`, `TrackModelHolder`) and the material id its curves keep |
+| `track::material_at(host, level, pos)` | `Option<String>` | `TrackBlock.getMaterial` — the loaded block's material id (`create:andesite` for stock), not curves crossing the cell |
 
 A station block standing on no track is no station on a graph, so `stations()` leaves it out, as Create has it only as
 an edge point.
@@ -758,6 +761,25 @@ blocks at its axle's ends in a structure, as Create's do. Upside-down bogeys, a 
 particles, track types, the wrench's style cycling, size change and rotation, a station's click that changes a
 bogey's size, the railway casing schematics ask for, `allowsSingleBogeyCarriage` and `getConnectorAnchorOffset` are
 not ported. See [Railway bogeys](addon-bogeys.md).
+
+`track::register_material` makes an addon block a standard-gauge track material acting as `create:track`, with its
+placing and refunding item (`Material::new(block, item)`) and, optionally, the blocks drawn for its curves' tie, left
+rail and right rail (`with_curve_models`). The block must declare Create's `shape`, `turn` and `waterlogged` track
+states with all their values, and its item must place the block; synchronous refusals are malformed ids (curve model
+blocks included) and material ids over 1024 bytes, material, block or item ids in `create:` or `minecraft:`, duplicates and blocks or block entity
+types with another Create role. Missing blocks or items, an item not placing the block and incompatible states are
+checked when a world opens: the material is then inactive with one diagnostic in Create's opt-in log, its block is not
+track and its item lays nothing. A curve takes the material of the stack that laid it at both ends, whichever end is
+picked up or wrenched, costs, drops and refunds that material's item and draws its curve model blocks where Create
+draws its own pieces; a model block that is missing or air draws Create's own piece. The three blocks need an
+ordinary, non-empty block model: a barrier or structure void draws nothing and a chest or water as a rail leaves that
+rail out, as the mod API does not say when a model is empty.
+Mixed-material joins keep each endpoint's block. Untyped legacy curves read as stock `create:andesite`, and so does
+a saved `Material` that is not a `namespace:path` id or is over 1024 bytes. A curve whose
+material is unknown or inactive keeps its id in saves and otherwise works as Create's own track, as Create falls back
+to andesite: trains cross it, Create's pieces draw it and it is charged, dropped and refunded in `create:track`.
+`material_at` reports the loaded block's material, not every curve crossing the cell. Gauges and bogey physical
+compatibility are not part of this slice. See [Railway track materials](addon-track-materials.md).
 
 ```rust
 for train in create::api::trains::trains().unwrap_or_default() {

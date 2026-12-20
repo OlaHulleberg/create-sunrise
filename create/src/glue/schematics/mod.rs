@@ -1359,7 +1359,11 @@ fn merge_block_data(lv: &mut ServerLevel<'_>, pos: [i32; 3], state: BlockState, 
         data.remove(&k.into());
     }
     if let Some(block) = lv.create_block(pos) {
-        let alias = state.block() != states::key(block);
+        // Another mod's block acting as Create's keeps its own keys only when that mod tags it
+        // `create:safe_nbt`; one untagged prints only what Create's `writeSafe` does.
+        let alias = state.block() != states::key(block)
+            && crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt")
+                == Some(true);
         let fluid = |id: &str| host.fluid_key(id).is_some();
         saved_data::keep_printed(block, alias, &mut data, fluid);
         super::entity_data::merged(lv, pos, block, &data);
@@ -1619,7 +1623,9 @@ fn safe_nbt(host: &dyn Host, state: BlockState) -> bool {
     crate::glue::block_in_tag(host.tags(), state.block(), "create:safe_nbt") == Some(true)
         || states::id(state).and_then(block_of).is_some_and(|block| {
             matches!(block, Block::CopycatPanel | Block::CopycatStep)
-                || (saved_data::partly_safe(block) && state.block() == states::key(block))
+                || (saved_data::partly_safe(block)
+                    && (state.block() == states::key(block)
+                        || states::aliased(state) == Some(block)))
         })
 }
 
@@ -1774,7 +1780,7 @@ fn printer_of(
         };
         let at = sch::transform(b.pos, turn.0, turn.1, [0; 3]);
         if let Some(block) = states::id(state).and_then(block_of)
-            && state.block() == states::key(block)
+            && (state.block() == states::key(block) || states::aliased(state) == Some(block))
         {
             saved_data::adopt(lv, block, state, saturating_add(anchor, at), turn, nbt);
         }
@@ -1862,7 +1868,11 @@ fn track_curves(printer: &mut Printer, entries: &[Entry]) {
             continue;
         }
         let cost = e.requirement.first_stack().map(|(item, _)| {
-            Requirement::Items(create_engine::track_curves::required_items(item, &curves))
+            Requirement::Items(create_engine::track_curves::required_items(
+                item,
+                &curves,
+                crate::glue::trains::track_materials::item_id_for_material,
+            ))
         });
         drawn.push((*rel, cost, curves));
     }
@@ -3648,6 +3658,7 @@ mod menu_tests {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    use crate::glue::world::{with_test_world, with_world};
     use crate::platform::testing::FakeHost;
 
     #[test]
@@ -3813,7 +3824,6 @@ mod hardening_tests {
     #[test]
     fn a_printed_speed_controller_keeps_its_setting_and_no_kinetic_state() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-        use crate::glue::world::{with_test_world, with_world};
         isolated_assembly(
             "glue::schematics::hardening_tests::a_printed_speed_controller_keeps_its_setting_and_no_kinetic_state",
             || {
@@ -3857,7 +3867,6 @@ mod hardening_tests {
     fn a_printed_curve_joins_its_tracks_turned_and_mirrored_either_end_first() {
         use crate::glue::trains::saved::curves_to_nbt;
         use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
-        use crate::glue::world::{with_test_world, with_world};
         use create_engine::schematic::BlockInfo;
         use create_engine::track_curves::Saved;
         isolated_assembly(
@@ -3876,13 +3885,14 @@ mod hardening_tests {
                     axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
                     normals: [up, up],
                     girder: false,
+                    material: create_engine::track::STOCK_MATERIAL.to_owned(),
                 };
                 let track = |shape: &str| {
                     let props = [("shape", shape), ("turn", "true"), ("waterlogged", "false")];
                     let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
                     PaletteState::new("create:track".into(), props.into()).unwrap()
                 };
-                let curve = body::to_engine(&curves_to_nbt(&[laid]));
+                let curve = body::to_engine(&curves_to_nbt(std::slice::from_ref(&laid)));
                 let structure = Structure {
                     data_version: None,
                     size: [9, 1, 9],
@@ -4083,7 +4093,6 @@ mod hardening_tests {
     /// Runs `run` with a print: what the block of a state saves once printed with a file's data.
     fn printing(test: &str, run: impl FnOnce(&mut dyn FnMut(&'static str, &Compound) -> Compound)) {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-        use crate::glue::world::with_test_world;
         isolated_assembly(
             &format!("glue::schematics::hardening_tests::{test}"),
             || {
@@ -4933,12 +4942,66 @@ mod hardening_tests {
         );
     }
 
+    /// Another mod's block acting as one of Create's prints as Create's (`writeSafe`): what else
+    /// its file holds, its own key or a stack, is not printed unless the mod tags it
+    /// `create:safe_nbt`, which keeps its own keys too.
+    #[test]
+    fn a_printed_alias_keeps_its_own_keys_only_when_tagged() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        const PLAIN: &str = "mymod:plain_deployer[axis_along_first=true,facing=north]";
+        const SAFE: &str = "mymod:safe_deployer[axis_along_first=true,facing=north]";
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_alias_keeps_its_own_keys_only_when_tagged",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(DEPLOYER, 0), (PLAIN, 0), (SAFE, 0)],
+                    |r| {
+                        crate::glue::kinetics::register_kinetics(r);
+                        for name in ["mymod:plain_deployer", "mymod:safe_deployer"] {
+                            states::add_alias(r, name, Block::Deployer).unwrap();
+                        }
+                    },
+                );
+                s.tag_block("create:safe_nbt", SAFE);
+                let mut file = filtered(DEPLOYER, item("minecraft:diamond", 1), &[]);
+                let stack = item("minecraft:diamond_block", 64);
+                file.insert("Items".into(), Tag::List(vec![stack]));
+                file.insert("MyModCharge".into(), Tag::Int(7));
+                with_test_world(world, || {
+                    let mut print = |x: i32, name: &str| {
+                        let pos = [x, 64, 0];
+                        s.place(pos, name);
+                        s.set_entity_kind(pos, crate::glue::kinetics::kind().unwrap());
+                        s.entity_data.insert(pos, Compound::new());
+                        let state = s.state(name);
+                        merge_block_data(&mut s.level(), pos, state, &engine(&file));
+                        let saved = s.entity_data[&pos].clone();
+                        let mut keys: Vec<_> = saved.keys().map(|k| k.to_string_lossy()).collect();
+                        keys.sort();
+                        (saved, keys)
+                    };
+                    let (create, kept) = print(1, DEPLOYER);
+                    assert!(create.contains_key(&"Filter".into()), "{create:?}");
+                    let (plain, plain_keys) = print(2, PLAIN);
+                    assert_eq!(plain_keys, kept, "untagged: {plain:?}");
+                    assert_eq!(plain.get(&"Filter".into()), create.get(&"Filter".into()));
+                    for key in ["Items", "MyModCharge"] {
+                        assert!(!plain.contains_key(&key.into()), "untagged keeps {key}");
+                    }
+                    let (safe, _) = print(3, SAFE);
+                    assert_eq!(safe.get(&"Filter".into()), create.get(&"Filter".into()));
+                    assert_eq!(safe.get(&"MyModCharge".into()), Some(&Tag::Int(7)));
+                });
+            },
+        );
+    }
+
     /// A printed block shows the filter it printed with, as one set by hand does.
     #[test]
     fn a_printed_filter_is_shown() {
         use crate::glue::logistics::FILTER_SHOWN;
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-        use crate::glue::world::with_test_world;
         isolated_assembly(
             "glue::schematics::hardening_tests::a_printed_filter_is_shown",
             || {
@@ -6025,6 +6088,273 @@ mod hardening_tests {
                     assert!(components.get(&"minecraft:custom_name".into()).is_some());
                     assert_eq!(cost(3), &diamonds);
                     assert!(printer.ignored.values().all(|ignored| !ignored));
+                });
+            },
+        );
+    }
+
+    /// A printed track whose curve belongs to another mod's material is charged that material's
+    /// item for the curve, and the curve is printed: all copper, or copper at one end and Create's
+    /// track at the other, plain, turned, mirrored and both, either end first (the addon block's
+    /// data is kept as Create's track's, `prepare_block`, and its curves turned with it,
+    /// `adopt`). An unknown curve material is paid in Create's track, as Create reads it as
+    /// andesite, and keeps its id.
+    #[test]
+    fn a_printed_track_charges_its_curve_material_item() {
+        use crate::api::trains::track::{Material, register_material};
+        use crate::glue::trains::saved::curves_to_nbt;
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        use crate::platform::{Hooks, ModEntry, Registrar, RegistrationContext};
+        use create_engine::schematic::BlockInfo;
+        use create_engine::track_curves::Saved;
+        use std::sync::OnceLock;
+
+        const COPPER: &str = "mymod:copper_track";
+        const STOCK: &str = "create:track";
+        static KIND: OnceLock<crate::platform::BlockEntityTypeKey> = OnceLock::new();
+        struct Addon;
+        #[crate::platform::__subscriptions]
+        impl Hooks for Addon {
+            fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+                r.block_key(COPPER);
+                let kind = r
+                    .block_entity_type("mymod:copper_track")
+                    .blocks(&[COPPER])
+                    .build();
+                let _ = KIND.set(kind);
+                // So the test game names the types, as the game does.
+                crate::glue::trains::test_server::game_kinds(
+                    r,
+                    &["mymod:copper_track", crate::glue::kinetics::TYPE],
+                );
+                assert_eq!(
+                    register_material(r, "mymod:copper", &kind, Material::new(COPPER, COPPER),),
+                    Ok(())
+                );
+            }
+        }
+        fn states() -> &'static [(&'static str, u16)] {
+            let mut out = Vec::new();
+            let mut ordinal = 0u16;
+            for shape in ["xo", "zo", "te", "tn", "ts", "tw"] {
+                for turn in ["false", "true"] {
+                    let name = format!("{COPPER}[shape={shape},turn={turn},waterlogged=false]");
+                    out.push((Box::leak(name.into_boxed_str()) as &'static str, ordinal));
+                    ordinal += 1;
+                }
+            }
+            Box::leak(out.into_boxed_slice())
+        }
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_printed_track_charges_its_curve_material_item",
+            || {
+                let extra = states();
+                let (mut s, world) = TestServer::with_create_and_addon(
+                    extra,
+                    &[],
+                    Some(ModEntry::new("mymod", Box::new(Addon))),
+                );
+                let block = s
+                    .state(&format!("{COPPER}[shape=xo,turn=false,waterlogged=false]"))
+                    .block();
+                let item = s.stack(COPPER, 1).item();
+                s.block_items.push((block, item));
+                let copper_kind = *KIND.get().unwrap();
+                let anchor = [16, 64, 16];
+                with_test_world(world, || {
+                    let active = crate::glue::trains::track_materials::check(&s);
+                    assert_eq!(active, vec!["mymod:copper".to_owned()]);
+                    let up = [0.0, 1.0, 0.0];
+                    let laid = |material: &str| Saved {
+                        from: [40, 64, 40],
+                        to: [48, 64, 48],
+                        starts: [[41.0, 64.0, 40.5], [48.5, 64.0, 48.0]],
+                        axes: [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+                        normals: [up, up],
+                        girder: false,
+                        material: material.to_owned(),
+                    };
+                    let cost = (laid(STOCK).curve().segments as u32).div_ceil(2);
+                    // Prints a curve of `material` between blocks `ends` (the first holding it),
+                    // turned, printing end `first` first; checks it is charged `paid` and joins
+                    // both ends with its material once both are printed.
+                    let print = |s: &mut TestServer,
+                                 ends_blocks: [&str; 2],
+                                 material: &str,
+                                 paid: Requirement,
+                                 (mirror, rotation): (Mirror, Rotation),
+                                 first: usize| {
+                        let case = format!(
+                            "{ends_blocks:?} {material} {mirror:?} {rotation:?} end {first} first"
+                        );
+                        let laid = laid(material);
+                        let track = |block: &str, shape: &str| {
+                            let props =
+                                [("shape", shape), ("turn", "true"), ("waterlogged", "false")];
+                            let props = props.map(|(k, v)| (k.to_owned(), v.to_owned()));
+                            PaletteState::new(block.into(), props.into()).unwrap()
+                        };
+                        let curve = body::to_engine(&curves_to_nbt(std::slice::from_ref(&laid)));
+                        let structure = Structure {
+                            data_version: None,
+                            size: [9, 1, 9],
+                            palette: vec![track(ends_blocks[0], "xo"), track(ends_blocks[1], "zo")],
+                            blocks: vec![
+                                BlockInfo {
+                                    pos: [0, 0, 0],
+                                    state: 0,
+                                    nbt: Some(sch::Nbt::compound([("Connections", curve)])),
+                                },
+                                BlockInfo {
+                                    pos: [8, 0, 8],
+                                    state: 1,
+                                    nbt: None,
+                                },
+                            ],
+                            entities: Vec::new(),
+                        };
+                        let rels = [[0; 3], sch::transform([8, 0, 8], mirror, rotation, [0; 3])];
+                        let ends = rels.map(|r| saturating_add(anchor, r));
+                        with_world(|w| w.dims[0] = Default::default());
+                        for pos in ends {
+                            s.place(pos, AIR);
+                        }
+                        let entries: Vec<Entry> = structure
+                            .palette
+                            .iter()
+                            .map(|p| {
+                                let (name, props) = p.transformed(mirror, rotation).into_parts();
+                                let own = Requirement::Items(vec![(name.to_string(), 1)]);
+                                let props: Vec<_> =
+                                    props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                                let state = s.state(&format!("{name}[{}]", props.join(",")));
+                                let lv = s.level();
+                                Entry {
+                                    state: intern(state),
+                                    placed: intern(state),
+                                    air: false,
+                                    plain_air: false,
+                                    conductor: false,
+                                    requirement: own,
+                                    ignore: false,
+                                    defer: false,
+                                    other: None,
+                                    belt: None,
+                                    safe_nbt: safe_nbt(&*lv.host, state),
+                                    own_stack: own_stack(&*lv.host, state),
+                                }
+                            })
+                            .collect();
+                        for e in &entries {
+                            assert!(e.safe_nbt, "{case}");
+                        }
+                        let printer = {
+                            let lv = s.level();
+                            let mut copy = structure.clone();
+                            printer_of(
+                                &lv,
+                                &mut copy,
+                                &entries,
+                                anchor,
+                                (mirror, rotation),
+                                &CellData::new(),
+                            )
+                        };
+                        assert_eq!(printer.required.get(&rels[0]), Some(&paid), "{case}");
+                        assert_eq!(printer.required.get(&rels[1]), None, "{case}");
+                        let joined = || {
+                            with_world(|w| {
+                                let c = &w.dims[0].track_curves;
+                                let drawn = c.drawn_from(ends[0]);
+                                let far = c.at.get(&ends[1]).and_then(|l| l.first());
+                                (
+                                    c.connected(ends[1], ends[0]),
+                                    drawn.first().map(|c| (c.to, c.material.clone())),
+                                    far.map(|c| c.material.clone()),
+                                )
+                            })
+                            .unwrap()
+                        };
+                        for (n, i) in [first, 1 - first].into_iter().enumerate() {
+                            let (rel, pos) = (rels[i], ends[i]);
+                            let e = &entries[printer.at(rel).unwrap() as usize];
+                            let state = interned(e.state).unwrap();
+                            let name = s.level().host.block_state_string(state).unwrap();
+                            let old = s.level().block(pos);
+                            s.place(pos, &name);
+                            let new = s.level().block(pos);
+                            crate::glue::block_changed(
+                                0,
+                                pos,
+                                old,
+                                new,
+                                crate::glue::server::update_all(),
+                            );
+                            let kind = if ends_blocks[i] == COPPER {
+                                copper_kind
+                            } else {
+                                crate::glue::kinetics::kind().unwrap()
+                            };
+                            s.set_entity_kind(pos, kind);
+                            s.entity_data.insert(pos, Compound::new());
+                            let data = printer.block_data(rel, e).unwrap().unpack();
+                            merge_block_data(&mut s.level(), pos, state, &data);
+                            crate::glue::entity_data::load(
+                                &mut s.level(),
+                                [pos[0] >> 4, pos[2] >> 4],
+                                false,
+                            );
+                            let want = if n == 0 {
+                                (false, None, None)
+                            } else {
+                                (
+                                    true,
+                                    Some((ends[1], material.to_owned())),
+                                    Some(material.to_owned()),
+                                )
+                            };
+                            assert_eq!(joined(), want, "{case}: {n} printed");
+                        }
+                    };
+                    let copper_cost = Requirement::Items(vec![(COPPER.into(), 1 + cost)]);
+                    for mirror in Mirror::ALL {
+                        for rotation in Rotation::ALL {
+                            for first in [0, 1] {
+                                let turn = (mirror, rotation);
+                                // All copper: the copper end pays the curve's copper tracks.
+                                let ends = [COPPER, COPPER];
+                                print(
+                                    &mut s,
+                                    ends,
+                                    "mymod:copper",
+                                    copper_cost.clone(),
+                                    turn,
+                                    first,
+                                );
+                                // Copper and stock ends, a copper curve: the end holding it pays
+                                // its own item for its own material, one copper for another's.
+                                let ends = [COPPER, STOCK];
+                                print(
+                                    &mut s,
+                                    ends,
+                                    "mymod:copper",
+                                    copper_cost.clone(),
+                                    turn,
+                                    first,
+                                );
+                                let paid =
+                                    Requirement::Items(vec![(STOCK.into(), 1), (COPPER.into(), 1)]);
+                                print(&mut s, [STOCK, COPPER], "mymod:copper", paid, turn, first);
+                            }
+                        }
+                    }
+                    // An unknown curve material pays in Create's track, as andesite, and the
+                    // printed curve keeps its id.
+                    let paid = Requirement::Items(vec![(COPPER.into(), 1), (STOCK.into(), 1)]);
+                    let turn = (Mirror::FrontBack, Rotation::Clockwise90);
+                    print(&mut s, [COPPER, COPPER], "mymod:missing", paid, turn, 0);
+                    let paid = Requirement::Items(vec![(STOCK.into(), 1 + cost)]);
+                    print(&mut s, [STOCK, COPPER], "mymod:missing", paid, turn, 1);
                 });
             },
         );

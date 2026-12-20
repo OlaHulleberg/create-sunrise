@@ -11,13 +11,11 @@
 
 use crate::glue::owned::OwnedEquipment as _;
 use crate::glue::schematics::trace_until;
-use crate::glue::states;
 use crate::platform::{
     BlockHit, BlockPos, BlockShapeKind, ClientHost, ClientPickEvent, Compound, CrosshairTarget,
     Flow, Hand, HostBlockStates as _, InteractionKey, InteractionKeyMappingTriggeredEvent,
     LightCoords, LightLayer, ModelInstance, Overlay, Text, WorldDepth, WorldLine,
 };
-use create_engine::Block;
 use create_engine::bezier::Curve;
 use create_engine::big_outline::Pick;
 use create_engine::network::{Bezier, PointKind, Target};
@@ -118,8 +116,7 @@ fn forget_broken(host: &dyn ClientHost) {
         t.retain(|pos, _| {
             level
                 .block_state(host, *pos)
-                .and_then(|s| crate::glue::block_in_tag(host.tags(), s.block(), "create:tracks"))
-                != Some(false)
+                .is_none_or(|s| super::tracks::is_track_state(host, s))
         });
     });
 }
@@ -167,7 +164,6 @@ pub fn pick_outlines(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
     let Some(level) = host.level(host.dimension()) else {
         return;
     };
-    let track = states::key(Block::Track);
     let pick = RefCell::new(Pick {
         origin: event.origin,
         target,
@@ -176,7 +172,9 @@ pub fn pick_outlines(host: &dyn ClientHost, event: &mut ClientPickEvent<'_>) {
     });
     trace_until(event.origin, target, |cell| {
         pick.borrow_mut().visit(cell, |p| {
-            let state = level.block_state(host, p).filter(|s| s.block() == track)?;
+            let state = level
+                .block_state(host, p)
+                .filter(|s| super::tracks::is_track_state(host, *s))?;
             crate::glue::block_shape(level, host, state, p, BlockShapeKind::Outline)
         })
     });
@@ -241,10 +239,7 @@ pub fn interaction_key(
                 return Flow::Continue;
             };
             let item = stack.item();
-            let is_track = host
-                .item_block(item)
-                .and_then(|b| crate::glue::block_in_tag(host.tags(), b, "create:tracks"))
-                == Some(true);
+            let is_track = super::tracks::is_track_item(host, &stack);
             if is_track {
                 let mut style = crate::platform::text::TextStyle::default();
                 style.color = Some("red".to_owned());
@@ -421,9 +416,10 @@ pub fn destroy_particles(host: &mut dyn ClientHost, data: &[u8]) {
         return;
     };
     let girder = host.block_state_id("create:metal_girder");
-    let Some(state) = level.block_state(&*host, pos).filter(|s| {
-        crate::glue::block_in_tag(host.tags(), s.block(), "create:tracks") == Some(true)
-    }) else {
+    let Some(state) = level
+        .block_state(&*host, pos)
+        .filter(|s| super::tracks::is_track_state(&*host, *s))
+    else {
         return;
     };
     for at in track {
@@ -560,9 +556,7 @@ pub fn prepare_render_buffers(
     let holds_track = host
         .living(player.entity())
         .and_then(|l| l.hand_item(host, Hand::Main))
-        .and_then(|s| host.item_block(s.item()))
-        .and_then(|b| crate::glue::block_in_tag(host.tags(), b, "create:tracks"))
-        == Some(true);
+        .is_some_and(|s| super::tracks::is_track_item(host, &s));
     let color = if holds_track {
         0x66FF_4020
     } else {
