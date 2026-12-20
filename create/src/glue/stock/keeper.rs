@@ -73,16 +73,23 @@ pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(b);
 }
 
-/// A stack's item NBT (one of it) as network bytes, a big one cut (`names::sent`).
-fn stack_bytes(host: &dyn Host, stack: &ItemStack) -> Option<Vec<u8>> {
-    let one = super::body::with_count(stack, 1)?;
-    Tag::Compound(names::sent(one.to_nbt(host)?))
-        .to_network_bytes()
-        .ok()
+/// One of `stack` as its item NBT.
+fn one_of(host: &dyn Host, stack: &ItemStack) -> Option<Compound> {
+    super::body::with_count(stack, 1)?.to_nbt(host)
 }
 
+/// A stack the server shows a client, a big one cut (`names::sent`).
 pub(crate) fn put_stack(host: &dyn Host, out: &mut Vec<u8>, stack: &ItemStack, count: u32) -> bool {
-    let Some(nbt) = stack_bytes(host, stack) else {
+    one_of(host, stack).is_some_and(|nbt| put_nbt(out, names::sent(nbt), count))
+}
+
+/// A stack the client names to the server, as it holds it ([`Reader::named_stack`]).
+pub(crate) fn put_named(host: &dyn Host, out: &mut Vec<u8>, stack: &ItemStack, count: u32) -> bool {
+    one_of(host, stack).is_some_and(|nbt| put_nbt(out, nbt, count))
+}
+
+fn put_nbt(out: &mut Vec<u8>, nbt: Compound, count: u32) -> bool {
+    let Ok(nbt) = Tag::Compound(nbt).to_network_bytes() else {
         return false;
     };
     let Ok(len) = u16::try_from(nbt.len()) else {
@@ -477,6 +484,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let mut left = names::WHOLE_BYTES;
             for _ in 0..n.min(COLS as u8 * 4) {
                 let Some((s, count)) = r.named_stack(&*lv.host, &mut left) else {
+                    names::tell_unknown(lv.host, player);
                     return;
                 };
                 if count > 0 {
@@ -2139,7 +2147,7 @@ fn send(host: &dyn ClientHost, o: &mut Open) {
     m.push(u8::from(o.encode));
     m.push(o.order.len().min(255) as u8);
     for (s, n) in &o.order {
-        put_stack(host, &mut m, s, *n);
+        put_named(host, &mut m, s, *n);
     }
     o.order.clear();
     o.sent = 1;
@@ -2659,7 +2667,7 @@ mod tests {
                 assert_eq!((after.item(), n), (diamond.item(), 9));
                 // The client orders what it was shown.
                 let mut m = Vec::new();
-                assert!(put_stack(&s, &mut m, &shown, 1));
+                assert!(put_named(&s, &mut m, &shown, 1));
                 let mut left = names::WHOLE_BYTES;
                 let (named, _) = Reader(&m).named_stack(&s, &mut left).unwrap();
                 assert!(named.is_stackable_with(&big));

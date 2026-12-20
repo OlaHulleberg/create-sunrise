@@ -1,10 +1,11 @@
 //! An engine stack's name ([`super::items::key_of`]) outside the engine. It holds the stack's whole
 //! data as text, and an NBT string at most 65,535 bytes: so a long one is saved as the item's own
 //! compound ([`saved`]), and sent to clients cut to what its picture needs ([`shown`]). A stack a
-//! client names back to the server is sent as [`sent`] makes it.
+//! client names back to the server goes as the client holds it: cut and marked where the server sent
+//! it so ([`sent`]). Only the server marks, as a client's copy may differ from what it was sent.
 
 use super::items::{POTION_CONTENTS, contents_of_tag, contents_tag};
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, Host, ItemStack, PlayerRef, ServerHost, Tag, Text};
 use create_engine::potion::Contents;
 use create_engine::tank;
 use std::borrow::Cow;
@@ -398,8 +399,8 @@ thread_local! {
     static WHOLES: RefCell<Wholes> = RefCell::default();
 }
 
-/// The item compound `nbt` as a message carries it: one over [`SENT_BYTES`] is cut and marked, for
-/// the server to know it again when the client names it ([`whole`]).
+/// The item compound `nbt` as a server's message carries it: one over [`SENT_BYTES`] is cut and
+/// marked, for the server to know it again when the client names it ([`whole`]).
 pub(crate) fn sent(nbt: Compound) -> Compound {
     let fits = |nbt: &Compound| {
         let bytes = Tag::Compound(nbt.clone()).to_network_bytes();
@@ -511,6 +512,19 @@ pub(crate) fn send_items(tag: &mut Tag) {
     });
 }
 
+/// `stack` as the server shows it in a menu slot the client reads it back from: [`sent`].
+pub(crate) fn sent_stack(host: &dyn Host, stack: &ItemStack) -> ItemStack {
+    let cut = stack.to_nbt(host).map(sent);
+    cut.and_then(|nbt| ItemStack::from_nbt(host, &nbt))
+        .unwrap_or_else(|| stack.clone())
+}
+
+/// Says that what `player` asked for wasn't done, for an item [`whole`] doesn't know.
+pub(crate) fn tell_unknown(host: &mut dyn ServerHost, player: PlayerRef) {
+    let line = Text::translate(crate::glue::lang::UNKNOWN_ITEM, Vec::new());
+    let _ = player.tell(host, line);
+}
+
 /// [`whole`] for each item in `tag`.
 pub(crate) fn whole_items(tag: &mut Tag, left: &mut usize) -> Option<()> {
     each_item(tag, &mut |item| {
@@ -590,6 +604,33 @@ pub(crate) mod testing {
             ..Contents::default()
         };
         tank::potion_item("minecraft:potion", &contents.encode())
+    }
+
+    /// The stack `name` names.
+    pub(crate) fn stack(host: &dyn Host, name: &str) -> ItemStack {
+        ItemStack::from_nbt(host, &to_nbt(name)).unwrap()
+    }
+
+    /// What a client has of the items it was shown, which no table of its own can give it back.
+    pub(crate) fn on_a_client<T>(run: impl FnOnce() -> T) -> T {
+        let server = WHOLES.take();
+        let out = run();
+        assert!(WHOLES.take().known.is_empty(), "a client marked an item");
+        WHOLES.set(server);
+        out
+    }
+
+    /// The server's table.
+    pub(crate) struct Known(Wholes);
+
+    /// Throws out the server's table.
+    pub(crate) fn forget() -> Known {
+        Known(WHOLES.take())
+    }
+
+    /// Puts it back.
+    pub(crate) fn remember(known: Known) {
+        WHOLES.set(known.0);
     }
 
     /// `c` as it comes back from a chunk or a packet; panics when it can't be written.

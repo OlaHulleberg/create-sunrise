@@ -15,7 +15,7 @@ use super::super::net;
 use super::super::server::ServerLevel;
 use super::gauge::{self, Config};
 use super::gauge_client::{self, Shown};
-use super::keeper::{Reader, put_i32, put_stack, put_str};
+use super::keeper::{Reader, put_i32, put_named, put_stack, put_str};
 use super::{Key, with};
 use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
@@ -103,6 +103,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             }
             let mut left = names::WHOLE_BYTES;
             let Some((stack, _)) = r.named_stack(&*lv.host, &mut left) else {
+                names::tell_unknown(lv.host, player);
                 return;
             };
             let id = stack.item().name(&*lv.host);
@@ -141,6 +142,7 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
             let mut left = names::WHOLE_BYTES;
             for _ in 0..n {
                 let Some((s, _)) = r.named_stack(&*lv.host, &mut left) else {
+                    names::tell_unknown(lv.host, player);
                     return;
                 };
                 craft.push(Key::of(&s));
@@ -683,7 +685,7 @@ fn settings(host: &dyn ClientHost, c: &ConfigScreen) -> Vec<u8> {
     // An empty cell is sent as nothing; the order keeps its place with the grid's own.
     m.push(craft.len() as u8);
     for s in craft {
-        put_stack(host, &mut m, s, 1);
+        put_named(host, &mut m, s, 1);
     }
     put_i32(&mut m, c.output as i32);
     put_i32(&mut m, c.clearing);
@@ -729,7 +731,7 @@ fn closing_message(host: &dyn ClientHost, o: &Open) -> Option<Vec<u8>> {
         } => {
             let mut m = vec![b'I'];
             put_pp(&mut m, *pp);
-            put_stack(host, &mut m, g, 1);
+            put_named(host, &mut m, g, 1);
             Some(m)
         }
         _ => None,

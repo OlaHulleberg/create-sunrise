@@ -476,6 +476,8 @@ pub(in crate::glue) struct TestServer {
     pub(in crate::glue) player_data: Compound,
     /// The action bar messages shown, in order: to whom and the text.
     pub(in crate::glue) action_bars: Vec<(u128, crate::platform::Text)>,
+    /// The chat lines told, each with whom.
+    pub(in crate::glue) told: Vec<(u128, crate::platform::Text)>,
     /// The sounds played in the level, in order.
     pub(in crate::glue) sounds: Vec<String>,
     /// Where each of `sounds` played.
@@ -608,6 +610,7 @@ impl TestServer {
             sent: Vec::new(),
             player_data: Compound::new(),
             action_bars: Vec::new(),
+            told: Vec::new(),
             sounds: Vec::new(),
             sounds_at: Vec::new(),
             sounds_volume: Vec::new(),
@@ -1417,6 +1420,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         player_fakes,
         player_interaction,
         player_inventory,
+        player_menus,
         player_modes,
         player_session,
         player_world
@@ -1768,6 +1772,13 @@ impl PlayerWorldBackend for TestServer {
     }
 }
 
+/// No player has a menu open.
+impl PlayerMenusBackend for TestServer {
+    fn player_container_menu(&self, _: PlayerRef) -> Option<crate::platform::MenuRef> {
+        None
+    }
+}
+
 /// The fake level runs no action: every one is refused, so a deployer acts on nothing.
 impl PlayerFakesBackendMut for TestServer {
     fn player_perform_action_scoped(
@@ -1811,6 +1822,15 @@ impl PlayerMessagesBackendMut for TestServer {
         text: crate::platform::Text,
     ) -> Result<bool, crate::platform::TextFormError> {
         self.action_bars.push((player.uuid(), text));
+        Ok(true)
+    }
+
+    fn player_tell(
+        &mut self,
+        player: PlayerRef,
+        text: crate::platform::Text,
+    ) -> Result<bool, crate::platform::TextFormError> {
+        self.told.push((player.uuid(), text));
         Ok(true)
     }
 }
