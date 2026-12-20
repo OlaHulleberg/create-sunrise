@@ -50,10 +50,16 @@ mined by hand was played 6 times a build and never hit, so that says nothing.
 
 Left as in Create: the machine's own column is written after the landing and another it landed in is not, which loses what landed in the other; or the
 other is written and the machine's still has it from before it went, which doubles it. 0.2.4 drops a kept structure when it writes that column's own data
-again. A piston's poles drop as items, which the game saves apart from the column. None of these was played.
+again. A piston's poles drop as items, which the game saves apart from the column.
 
-The game now asks the mod at every column it writes, whether or not anything waits: about 4 microseconds for a column without data of Create's and 12 for
-one with 10 kB of it, in a release build of the hook driven by a test on a busy machine.
+An independent review killed both builds 1 to 9 s after the removal. In 193 trials that hit the moment above, every block and chest item was there once on
+the branch, also with a tank, vault, barrel and deployer over a column's edge and a windmill over four columns. The same trials on main lost the bearing 26 times of 26.
+It also met both cases left as in Create, on both builds: two sails that landed in the next column were lost in 8 of 24 server trials, and a machine came
+back partly or wholly doubled 4 times in 55 trials on the branch and once in 26 on main. Not played: a vanilla piston pushing a machine, riders through a crash.
+
+The game now asks the mod at every column it writes, whether or not anything waits. In game, `save-all flush` with 1,024 changed columns took 325 to 387 ms
+on the branch and 258 to 292 ms on main (medians of 4 runs each), so about 50 to 65 microseconds a column. The mod's own part is 4 to 12 of them, measured in a
+test of the hook. Ordinary ticks took the same on both.
 
 Three tests (`removed_tests`) drive the game's own column write, over all six kinds, and four are the engine's (`kept`). Each of 14 parts taken out in
 turn fails at least one.
