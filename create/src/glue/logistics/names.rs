@@ -350,10 +350,36 @@ pub(crate) const WHOLE_BYTES: usize = 64 << 20;
 const WHOLE: &str = "create:whole";
 const CUSTOM_DATA: &str = "minecraft:custom_data";
 
+/// Whole items by their mark, each with when it was last sent.
 #[derive(Default)]
 struct Wholes {
     bytes: usize,
-    known: HashMap<i64, Vec<u8>>,
+    sent: u64,
+    known: HashMap<i64, (u64, Vec<u8>)>,
+}
+
+impl Wholes {
+    /// Keeps `item` under `mark`. Those sent the longest ago make room for it.
+    fn keep(&mut self, mark: i64, item: &Compound) {
+        self.sent += 1;
+        if let Some((at, _)) = self.known.get_mut(&mark) {
+            *at = self.sent;
+            return;
+        }
+        let Ok(bytes) = Tag::Compound(item.clone()).to_network_bytes() else {
+            return;
+        };
+        if bytes.len() > WHOLE_BYTES {
+            return;
+        }
+        self.bytes += bytes.len();
+        while self.bytes > WHOLE_BYTES
+            && let Some(mark) = self.known.iter().min_by_key(|(_, k)| k.0).map(|(m, _)| *m)
+        {
+            self.bytes -= self.known.remove(&mark).map_or(0, |(_, old)| old.len());
+        }
+        self.known.insert(mark, (self.sent, bytes));
+    }
 }
 
 thread_local! {
@@ -373,17 +399,7 @@ pub(crate) fn sent(nbt: Compound) -> Compound {
     let mut item = nbt;
     let count = item.remove(&"count".into());
     let mark = fingerprint(&Tag::Compound(item.clone())) as i64;
-    if let Ok(bytes) = Tag::Compound(item.clone()).to_network_bytes() {
-        WHOLES.with_borrow_mut(|w| {
-            if !w.known.contains_key(&mark) {
-                if w.bytes + bytes.len() > WHOLE_BYTES {
-                    *w = Wholes::default();
-                }
-                w.bytes += bytes.len();
-                w.known.insert(mark, bytes);
-            }
-        });
-    }
+    WHOLES.with_borrow_mut(|w| w.keep(mark, &item));
     let mut tag = Tag::Compound(item);
     unwrite_books(&mut tag);
     let Tag::Compound(mut item) = tag else {
@@ -465,7 +481,7 @@ pub(crate) fn whole(nbt: Compound, left: &mut usize) -> Option<Compound> {
         _ => return Some(nbt),
     };
     let mut item = WHOLES.with_borrow(|w| {
-        let bytes = w.known.get(&mark)?;
+        let (_, bytes) = w.known.get(&mark)?;
         *left = left.checked_sub(bytes.len())?;
         kept(bytes)
     })?;
@@ -792,6 +808,43 @@ mod tests {
         assert_ne!(tag, before);
         whole_items(&mut tag, &mut left).unwrap();
         assert_eq!(tag, before);
+    }
+
+    /// A full table throws out what was sent the longest ago.
+    #[test]
+    fn the_oldest_whole_items_make_room() {
+        let item = |k: i32| {
+            let data = Tag::ByteArray(vec![k as u8; 15 << 20]);
+            let custom = Compound::from([("data".into(), data)]);
+            Compound::from([
+                ("id".into(), Tag::String("minecraft:stone".into())),
+                (
+                    COMPONENTS.into(),
+                    Tag::Compound(Compound::from([(
+                        CUSTOM_DATA.into(),
+                        Tag::Compound(custom),
+                    )])),
+                ),
+            ])
+        };
+        let shown: Vec<_> = (0..4).map(|k| sent(item(k))).collect();
+        let known = |of: &[Compound]| -> Vec<bool> {
+            let whole = |nbt: &Compound| whole(nbt.clone(), &mut { WHOLE_BYTES }).is_some();
+            of.iter().map(whole).collect()
+        };
+        assert_eq!(known(&shown), [true; 4]);
+        // The first is sent again, so the second is the oldest.
+        sent(item(0));
+        let fifth = sent(item(4));
+        assert_eq!(known(&shown), [true, false, true, true]);
+        assert_eq!(known(&[fifth]), [true]);
+        WHOLES.with_borrow(|w| {
+            assert_eq!(
+                w.bytes,
+                w.known.values().map(|(_, b)| b.len()).sum::<usize>()
+            );
+            assert!(w.bytes <= WHOLE_BYTES);
+        });
     }
 
     #[test]
