@@ -85,7 +85,7 @@ pub(crate) fn loot_table_load(event: &mut LootTableLoadEvent<'_>) {
     add_pools(event.id, event.table);
 }
 
-fn add_pools(id: &str, table: &mut Value) {
+pub(in crate::glue) fn add_pools(id: &str, table: &mut Value) {
     let nested = |table: String, block: &str, property: &str, value: &str| {
         json!({
             "rolls": 1.0,
@@ -351,7 +351,7 @@ mod tests {
     use crate::glue::deployer_clicks::{PLAYER, POS, clear, place, run};
     use crate::glue::names::Named as _;
     use crate::glue::trains::test_server::{
-        AIR, BELT, BELT_END, BELT_MIDDLE, TestServer, isolated_assembly,
+        AIR, ASSEMBLER_NORTH_SOUTH, BELT, BELT_END, BELT_MIDDLE, TestServer, isolated_assembly,
     };
     use crate::platform::__private::BlockDropsCall;
     use crate::platform::__private::built;
@@ -762,7 +762,7 @@ mod tests {
         run(
             "glue::drops::tests::what_takes_a_block_s_drops_gets_all_of_them",
             &[(CLIPBOARD, 0), (CLOTH, 0)],
-            ITEMS,
+            &["create:red_table_cloth", "minecraft:rail"],
             |s| {
                 s.tag_item("create:table_cloths", ITEMS[0]);
                 let wrench = s.stack("create:wrench", 1);
@@ -781,7 +781,9 @@ mod tests {
                     clear(s, POS);
                     (ids, drops)
                 };
-                assert_eq!(of(BELT).0, [CONNECTOR], "its table has the shaft");
+                assert_eq!(of(BELT).0, [CONNECTOR, SHAFT]);
+                assert_eq!(of(BELT_MIDDLE).0, [CONNECTOR]);
+                assert_eq!(of(ASSEMBLER_NORTH_SOUTH).0, ["minecraft:rail"]);
                 assert_eq!(of(CLIPBOARD).0, ["create:clipboard"]);
                 let (ids, drops) = of(CLOTH);
                 assert_eq!(ids, ITEMS);
