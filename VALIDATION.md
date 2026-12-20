@@ -36,7 +36,7 @@ grass, carpet, stone pressure plate, water, a slab and nothing in the way; snow 
 **Gantries at the edge of what is loaded.** The independent review found that with the shared rule a gantry riding out of the loaded columns landed there for good. It waits now. An
 older fault showed beside it: the last shaft before a column that isn't loaded was marked the end of its line, so on main a gantry landed and set off again at column borders. A shaft
 now keeps its place while the next column is away, and is looked at again once that column is back. Played with a log on a line of 600 shafts at 256 rpm, a barrel of 7
-diamonds on the gantry, the player following it later, in single player and on a server, with and without the world reopened on the way: main landed 9 times on the way, this branch once,
+diamonds on the gantry, the player following it later, in single player and on a server, with and without the world reopened on the way: main landed 8 times on the way (one ride), this branch only
 at the line's end, with the diamonds, in 4 of 4 rides.
 
 As in Create, a carpet in the bare rope's column is gone without an item where the rope is laid (`destroyBlock` drops only what has no collision shape).
