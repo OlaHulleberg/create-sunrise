@@ -375,6 +375,10 @@ impl Subsystem for Copycats {
         }
     }
 
+    fn forget_held(&self, dim: usize, pos: [i32; 3], _block: Block) {
+        with(dim, |d| d.copycats.remove(&pos));
+    }
+
     fn saved_keys(&self, block: Block) -> &'static [&'static str] {
         if matches!(block, Block::CopycatPanel | Block::CopycatStep) {
             &[CARRIED_ITEM, CARRIED_MATERIAL]

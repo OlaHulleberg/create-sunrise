@@ -478,8 +478,31 @@ pub(super) fn block_moved(lv: &mut ServerLevel<'_>, pos: [i32; 3], is: Option<Bl
     if is.is_some_and(is_cloth) {
         return;
     }
+    drop_items(lv, pos, c.items);
+}
+
+/// The cloth at `pos` goes with data not read yet: what the mod has of it is older.
+pub(super) fn forget(dim: usize, pos: [i32; 3]) {
+    cloths(dim, |m| m.remove(&pos));
+}
+
+/// What lay on the cloths gone before their data `data` was read drops.
+pub(super) fn drop_unread(lv: &mut ServerLevel<'_>, data: &Compound) {
+    let Some(Tag::List(l)) = data.get(&SAVED.into()) else {
+        return;
+    };
+    for t in l {
+        let Tag::Compound(c) = t else { continue };
+        let &[x, y, z] = ints(c.get(&"Pos".into())).as_slice() else {
+            continue;
+        };
+        drop_items(lv, [x, y, z], cloth_of(&*lv.host, c).items);
+    }
+}
+
+fn drop_items(lv: &mut ServerLevel<'_>, pos: [i32; 3], items: Vec<ItemStack>) {
     let at = pos.map(f64::from);
-    for s in c.items {
+    for s in items {
         let _ = lv
             .level
             .spawn_item(&mut *lv.host, at[0] + 0.5, at[1] + 0.5, at[2] + 0.5, s, 10);

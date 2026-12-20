@@ -422,10 +422,6 @@ impl Subsystem for Controller {
                         !crate::glue::empties(Block::LecternController, old, new, flags),
                     )
                 });
-            if gone.is_some() {
-                // `/data` on one that stood: it goes with that one.
-                crate::glue::entity_data::emptied(dim, pos, Block::LecternController);
-            }
             CHANGES.with_borrow_mut(|c| c.push((dim, pos, is, old, gone)));
             BUSY.set(true);
         }
@@ -455,6 +451,16 @@ impl Subsystem for Controller {
     fn load_entity(&self, lv: &mut ServerLevel<'_>, pos: [i32; 3], block: Block, tag: &Compound) {
         if block == Block::LecternController {
             load_entity(lv.dim, pos, tag);
+        }
+    }
+
+    /// Its user is let go in the level's tick.
+    fn forget_held(&self, dim: usize, pos: [i32; 3], block: Block) {
+        if block == Block::LecternController
+            && let Some(l) = with_world(|w| w.dims[dim].lecterns.remove(&pos)).flatten()
+        {
+            CHANGES.with_borrow_mut(|c| c.push((dim, pos, true, 0, Some((l, false)))));
+            BUSY.set(true);
         }
     }
 

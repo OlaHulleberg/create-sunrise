@@ -205,9 +205,12 @@ pub(crate) fn block_drops(
     let Some(dim) = world::level_index(event.dimension.key().id()) else {
         return Flow::Continue;
     };
+    let pos = [event.pos.x, event.pos.y, event.pos.z];
+    super::entity_data::arrive_at(level, dim, pos);
+    super::entity_data::untold(dim, pos);
     let broken = Broken {
         dim,
-        pos: [event.pos.x, event.pos.y, event.pos.z],
+        pos,
         state: event.state,
         entity: event.block_entity.is_some() || event.block_entity_data.is_some(),
     };
