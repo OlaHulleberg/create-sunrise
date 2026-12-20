@@ -31,6 +31,7 @@ use super::super::net;
 use super::super::packages::body::with_count;
 use super::super::server::ServerLevel;
 use crate::glue::clients::PerClient;
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedEquipment as _;
@@ -1248,7 +1249,10 @@ fn put_box(lv: &mut ServerLevel<'_>, out: &mut Vec<u8>, pos: [i32; 3]) {
     for (c, kind) in f.iter().enumerate() {
         let bytes = kind
             .clone()
-            .and_then(|k| Tag::Compound(k).to_network_bytes().ok())
+            .and_then(|mut k| {
+                names::cut(&mut k, names::SHOWN_BYTES);
+                Tag::Compound(k).to_network_bytes().ok()
+            })
             .unwrap_or_default();
         out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
         out.extend_from_slice(&bytes);
@@ -2361,6 +2365,39 @@ mod tests {
                 f(&mut s, one);
             });
         });
+    }
+
+    /// A compartment of big items leaves the ones after it readable.
+    #[test]
+    fn the_wheel_shows_a_toolbox_of_big_items() {
+        equipped_rig(
+            "glue::processing::toolbelt::tests::the_wheel_shows_a_toolbox_of_big_items",
+            1,
+            &[],
+            |s, one| {
+                let big = names::to_nbt(&names::testing::shulker());
+                let kinds = vec![Tag::Compound(big), Tag::Compound(one.to_nbt(s).unwrap())];
+                s.entity_data.insert(
+                    BOX,
+                    Compound::from([("Compartments".into(), Tag::List(kinds))]),
+                );
+                let mut m = Vec::new();
+                put_box(&mut s.level(), &mut m, BOX);
+                let lengths = |mut d: &[u8]| {
+                    d = &d[12..];
+                    d = &d[1 + usize::from(d[0])..];
+                    let mut out = Vec::new();
+                    for _ in 0..COMPARTMENTS {
+                        let n = usize::from(u16::from_le_bytes([d[0], d[1]]));
+                        out.push(names::kept(&d[2..2 + n]).is_some());
+                        d = &d[2 + n + 1..];
+                    }
+                    (out, d.len())
+                };
+                let (kinds, rest) = lengths(&m);
+                assert_eq!((&kinds[..3], rest), (&[true, true, false][..], 0));
+            },
+        );
     }
 
     fn hold(

@@ -10,6 +10,7 @@
 
 use super::super::world::{level_of, with_world};
 use crate::glue::journal::StoreJournal;
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::platform::HostBlockStates as _;
 use crate::platform::{
@@ -217,14 +218,9 @@ pub(crate) fn stack_of(host: &dyn Host, fluid: Fluid, amount: u32) -> Option<Flu
         stack.components = Some(Box::new(Components::from(c)));
     }
     if let Fluid::Other(o) = fluid
-        && let Some(hex) = o.components()
+        && o.components().is_some()
     {
-        let bytes: Option<Vec<u8>> = (0..hex.len() / 2)
-            .map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok())
-            .collect();
-        let Ok((Tag::Compound(c), _)) = Tag::from_network_bytes(&bytes?, None) else {
-            return None;
-        };
+        let c = names::held_nbt(o.key())?;
         stack.components = Some(Box::new(Components::from(c)));
     }
     Some(stack)

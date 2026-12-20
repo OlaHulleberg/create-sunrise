@@ -33,6 +33,7 @@ use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::filter_screen;
 use super::{creative, custom, give_back, held, set_custom, set_held, set_slot, slot_stack};
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::owned::OwnedInventory as _;
 use crate::glue::owned::OwnedPlace as _;
@@ -1203,7 +1204,12 @@ pub(crate) fn open_schedule(
         return;
     };
     let selected = player.selected_slot(&*host).unwrap_or(0);
-    let session = Session {
+    let session = schedule_session(stack, selected);
+    open_session(host, player, menu, "item.create.schedule", extra, session);
+}
+
+fn schedule_session(stack: ItemStack, selected: usize) -> Session {
+    Session {
         window: 0,
         stack,
         menu: ghost_menu::Menu::new(ghost_menu::Kind::Schedule, Vec::new(), Vec::new(), selected),
@@ -1212,8 +1218,15 @@ pub(crate) fn open_schedule(
         mode: Mode::WhitelistDisj,
         chosen: Vec::new(),
         options: Vec::new(),
-    };
-    open_session(host, player, menu, "item.create.schedule", extra, session);
+    }
+}
+
+/// Whether `player` has the schedule's menu open.
+pub(crate) fn schedule_open(player: PlayerRef) -> bool {
+    SESSIONS.with_borrow(|m| {
+        m.get(&player.uuid())
+            .is_some_and(|s| s.menu.kind == ghost_menu::Kind::Schedule)
+    })
 }
 
 /// `ScheduleScreen.startEditing`: the edited part's stacks put in the open schedule menu's ghost
@@ -1223,16 +1236,10 @@ pub(crate) fn set_schedule_ghosts(
     player: PlayerRef,
     stacks: Vec<Option<ItemStack>>,
 ) {
-    let Some(mut session) = SESSIONS.with_borrow_mut(|m| {
-        let schedule = m
-            .get(&player.uuid())
-            .is_some_and(|s| s.menu.kind == ghost_menu::Kind::Schedule);
-        if schedule {
-            m.remove(&player.uuid())
-        } else {
-            None
-        }
-    }) else {
+    if !schedule_open(player) {
+        return;
+    }
+    let Some(mut session) = SESSIONS.with_borrow_mut(|m| m.remove(&player.uuid())) else {
         return;
     };
     let h: &dyn Host = &*host;
@@ -1277,6 +1284,18 @@ fn open_session(
     SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
 }
 
+/// The ghost slots' stacks as the menu shows them. A schedule's screen reads them back from
+/// there, so its big ones are cut and marked (`names::sent`); the whole ones stay the session's.
+fn shown_ghosts(host: &dyn Host, session: &Session) -> Vec<Option<ItemStack>> {
+    let read_back = session.menu.kind == ghost_menu::Kind::Schedule;
+    let shown = |held: &Held| match read_back {
+        true => names::sent_stack(host, &held.stack),
+        false => held.stack.clone(),
+    };
+    let ghosts = session.menu.ghost.iter();
+    ghosts.map(|g| g.as_ref().map(shown)).collect()
+}
+
 /// Shows the ghost slots in the open menu's own slots, when they changed since `before`.
 fn show_ghosts(
     host: &mut dyn ServerHost,
@@ -1290,13 +1309,9 @@ fn show_ghosts(
             .any(|(a, b)| !same_slot(a.as_ref(), b.as_ref()))
     });
     if changed {
-        let items = session
-            .menu
-            .ghost
-            .iter()
-            .map(|g| g.as_ref().map(|g| g.stack.clone()));
+        let items = shown_ghosts(&*host, session);
         if let Some(menu) = crate::glue::open_menu(&*host, uuid, session.window) {
-            let _ = menu.set_items(host, items.collect());
+            let _ = menu.set_items(host, items);
         }
     }
 }
@@ -1938,6 +1953,34 @@ pub(crate) fn menu_removed(
         }
     }
     let _ = player.set_inventory_slot(host, slot as u32, Some(stack));
+}
+
+/// A schedule's open menu for the tests of its screen.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// `player` opens the schedule `stack`.
+    pub(crate) fn open_schedule(player: PlayerRef, stack: ItemStack) {
+        let session = schedule_session(stack, 0);
+        SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
+    }
+
+    /// `stack` in the first ghost slot, as a click puts it there.
+    pub(crate) fn put(host: &dyn Host, player: PlayerRef, stack: ItemStack) {
+        SESSIONS.with_borrow_mut(|m| {
+            m.get_mut(&player.uuid()).unwrap().menu.ghost[0] = Some(Held::of(host, stack));
+        });
+    }
+
+    /// The first ghost slot: what it holds, and what the player is shown.
+    pub(crate) fn ghost(host: &dyn Host, player: PlayerRef) -> [Option<ItemStack>; 2] {
+        SESSIONS.with_borrow(|m| {
+            let session = &m[&player.uuid()];
+            let held = session.menu.ghost[0].as_ref().map(|g| g.stack.clone());
+            [held, shown_ghosts(host, session).remove(0)]
+        })
+    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@
 
 use super::gui::{Reader, click_sound, icon_button, inside, millis, put_i32, tooltip, tr};
 use crate::glue::items::filter_screen::{stack_bytes, stack_of};
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::glue::net;
 use crate::glue::owned::OwnedInventory as _;
@@ -102,16 +103,48 @@ fn read_bytes(r: &mut Reader<'_>) -> Option<Vec<u8>> {
 }
 
 /// A schedule on the wire: its NBT as Create saves it (`Schedule.write`), ghost stacks and all.
-fn put_schedule(out: &mut Vec<u8>, s: &Schedule) {
-    let b = Tag::Compound(super::saved::schedule_to_nbt(s))
-        .to_network_bytes()
-        .unwrap_or_default();
-    put_bytes(out, &b);
+fn put_schedule(out: &mut Vec<u8>, schedule: Tag) {
+    put_bytes(out, &schedule.to_network_bytes().unwrap_or_default());
 }
 
-fn read_schedule(r: &mut Reader<'_>) -> Option<Schedule> {
-    let b = read_bytes(r)?;
-    match Tag::from_network_bytes(&b, None).ok()?.0 {
+/// What the screen opens with: the hotbar slot and the schedule, its big items cut
+/// (`names::sent`).
+fn encode_opening(slot: u8, s: &Schedule) -> Vec<u8> {
+    let mut out = vec![slot];
+    let mut tag = Tag::Compound(super::saved::schedule_to_nbt(s));
+    names::send_items(&mut tag);
+    put_schedule(&mut out, tag);
+    out
+}
+
+/// Whose message is read: the server's, its cut items shown as they are, or a client's, whose cut
+/// items are the whole ones the server knows, of so many bytes at most (`names::whole`).
+enum Sender {
+    Server,
+    Client(usize),
+}
+
+impl Sender {
+    /// The tag `b` holds.
+    fn tag(&mut self, b: &[u8]) -> Option<Tag> {
+        let (mut tag, _) = Tag::from_network_bytes(b, None).ok()?;
+        if let Sender::Client(left) = self {
+            names::whole_items(&mut tag, left)?;
+        }
+        Some(tag)
+    }
+
+    /// An opaque part's bytes, which may be none.
+    fn part(&mut self, b: Vec<u8>) -> Option<Vec<u8>> {
+        if b.is_empty() {
+            return Some(b);
+        }
+        self.tag(&b)?.to_network_bytes().ok()
+    }
+}
+
+fn read_schedule(r: &mut Reader<'_>, from: &mut Sender) -> Option<Schedule> {
+    match from.tag(&read_bytes(r)?)? {
         Tag::Compound(c) => Some(super::saved::schedule_from_nbt(&c)),
         _ => None,
     }
@@ -128,10 +161,10 @@ fn put_part(out: &mut Vec<u8>, p: &Part) {
     });
 }
 
-fn read_part(r: &mut Reader<'_>) -> Option<Part> {
+fn read_part(r: &mut Reader<'_>, from: &mut Sender) -> Option<Part> {
     let id = String::from_utf8(read_bytes(r)?).ok()?;
-    let data = read_bytes(r)?;
-    let raw = read_bytes(r)?;
+    let data = from.part(read_bytes(r)?)?;
+    let raw = from.part(read_bytes(r)?)?;
     let raw_kind = match r.u8()? {
         0 => RawKind::Part,
         1 => RawKind::Column,
@@ -146,10 +179,11 @@ fn read_part(r: &mut Reader<'_>) -> Option<Part> {
     })
 }
 
-/// The hotbar slot, schedule, and opaque parts the player deliberately removed.
+/// What the client sends: the hotbar slot, the schedule with its items as the client holds them,
+/// and the opaque parts the player deliberately removed.
 fn encode(slot: u8, s: &Schedule, removed: &[Part]) -> Vec<u8> {
     let mut out = vec![slot];
-    put_schedule(&mut out, s);
+    put_schedule(&mut out, Tag::Compound(super::saved::schedule_to_nbt(s)));
     out.extend_from_slice(&(removed.len() as u32).to_le_bytes());
     for p in removed {
         put_part(&mut out, p);
@@ -157,10 +191,10 @@ fn encode(slot: u8, s: &Schedule, removed: &[Part]) -> Vec<u8> {
     out
 }
 
-fn decode(data: &[u8]) -> Option<(u8, Schedule, Vec<Part>)> {
+fn decode(data: &[u8], mut from: Sender) -> Option<(u8, Schedule, Vec<Part>)> {
     let mut r = Reader(data);
     let slot = r.u8()?;
-    let schedule = read_schedule(&mut r)?;
+    let schedule = read_schedule(&mut r, &mut from)?;
     let mut removed = Vec::new();
     if !r.0.is_empty() {
         let count = usize::try_from(r.i32()?).ok()?;
@@ -168,7 +202,7 @@ fn decode(data: &[u8]) -> Option<(u8, Schedule, Vec<Part>)> {
             return None;
         }
         for _ in 0..count {
-            removed.push(read_part(&mut r)?);
+            removed.push(read_part(&mut r, &mut from)?);
         }
         if !r.0.is_empty() {
             return None;
@@ -181,7 +215,8 @@ fn decode(data: &[u8]) -> Option<(u8, Schedule, Vec<Part>)> {
 /// message has its hotbar slot (0..9).
 const GHOSTS: u8 = 0xFF;
 
-/// The edited part's ghost stacks (`ScheduleScreen.startEditing`), each present or not.
+/// The edited part's ghost stacks (`ScheduleScreen.startEditing`), each present or not, as the
+/// client holds them.
 fn encode_ghosts(host: &dyn ClientHost, ghosts: &[Option<ItemStack>; 2]) -> Vec<u8> {
     let mut out = vec![GHOSTS];
     for g in ghosts {
@@ -196,17 +231,26 @@ fn encode_ghosts(host: &dyn ClientHost, ghosts: &[Option<ItemStack>; 2]) -> Vec<
     out
 }
 
-fn decode_ghosts(host: &dyn Host, data: &[u8]) -> Option<Vec<Option<ItemStack>>> {
+/// The whole ghost stacks, and whether the server knew them all: one it doesn't know is the cut
+/// one it was named by, whose mark no schedule is saved with. None where a stack can't be read.
+fn decode_ghosts(host: &dyn Host, data: &[u8]) -> Option<(Vec<Option<ItemStack>>, bool)> {
     let mut r = Reader(data);
     (r.u8()? == GHOSTS).then_some(())?;
-    let mut out = Vec::new();
+    let mut left = names::WHOLE_BYTES;
+    let (mut out, mut known) = (Vec::new(), true);
     for _ in 0..2 {
-        out.push(match r.u8()? {
-            0 => None,
-            _ => stack_of(host, &read_bytes(&mut r)?),
-        });
+        if r.u8()? == 0 {
+            out.push(None);
+            continue;
+        }
+        let Tag::Compound(named) = Sender::Server.tag(&read_bytes(&mut r)?)? else {
+            return None;
+        };
+        let whole = names::whole(named.clone(), &mut left);
+        known &= whole.is_some();
+        out.push(Some(ItemStack::from_nbt(host, &whole.unwrap_or(named))?));
     }
-    Some(out)
+    Some((out, known))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -234,7 +278,7 @@ impl ItemPart for ScheduleItem {
             host,
             player,
             MENU,
-            encode(slot, &schedule, &[]),
+            encode_opening(slot, &schedule),
         );
         Some(InteractionResult::SuccessServer)
     }
@@ -294,18 +338,25 @@ pub(crate) fn validate_edit(current: &Schedule, proposed: &Schedule, removed: &[
 /// removals) before writing the schedule onto the held schedule item.
 pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8]) {
     if data.first() == Some(&GHOSTS) {
-        if let Some(stacks) = decode_ghosts(&*host, data) {
-            crate::glue::items::filters::set_schedule_ghosts(host, player, stacks);
+        if !crate::glue::items::filters::schedule_open(player) {
+            return;
+        }
+        let ghosts = decode_ghosts(&*host, data);
+        if !matches!(ghosts, Some((_, true))) {
+            names::tell_unknown(host, player);
+        }
+        match ghosts {
+            Some((stacks, _)) => {
+                crate::glue::items::filters::set_schedule_ghosts(host, player, stacks);
+            }
+            // The slots still hold another part's stacks, which the editor would take.
+            None => crate::glue::close_menu(host, player.uuid()),
         }
         return;
     }
-    let Some((slot, mut schedule, removed)) = decode(data) else {
+    let Some(slot_u32) = data.first().map(|s| u32::from(*s)).filter(|s| *s < 9) else {
         return;
     };
-    let slot_u32 = u32::from(slot);
-    if slot_u32 >= 9 {
-        return;
-    }
     let stack = player
         .inventory_slots(&*host)
         .unwrap_or_default()
@@ -313,6 +364,10 @@ pub fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data: &[u8])
         .find(|(i, _)| *i == slot_u32)
         .map(|(_, s)| s);
     let Some(stack) = stack.filter(|s| s.item().name(&*host) == "create:schedule") else {
+        return;
+    };
+    let Some((_, mut schedule, removed)) = decode(data, Sender::Client(names::WHOLE_BYTES)) else {
+        names::tell_unknown(host, player);
         return;
     };
     let current = schedule_of(&stack).unwrap_or_default();
@@ -405,7 +460,7 @@ pub(crate) fn open_screen(
     if open.menu != MENU {
         return None;
     }
-    let (slot, schedule, removed) = decode(open.extra)?;
+    let (slot, schedule, removed) = decode(open.extra, Sender::Server)?;
     if !removed.is_empty() {
         return None;
     }
@@ -2584,7 +2639,41 @@ mod tests {
             cyclic: true,
             saved_progress: 1,
         };
-        assert_eq!(decode(&encode(3, &s, &[])), Some((3, s, Vec::new())));
+        assert_eq!(
+            decode(&encode(3, &s, &[]), Sender::Server),
+            Some((3, s, Vec::new()))
+        );
+    }
+
+    /// A schedule with filters of any size: kept on its item, small on the wire, and whole again
+    /// when the client sends it back.
+    #[test]
+    fn a_big_filter_survives_the_screen() {
+        use crate::glue::logistics::names::testing::shulker;
+        let filter = Tag::Compound(names::to_nbt(&shulker()))
+            .to_network_bytes()
+            .unwrap();
+        let condition = Condition::ItemThreshold {
+            op: create_engine::schedule::Op::Greater,
+            threshold: 99,
+            stacks: false,
+            item: filter,
+        };
+        let s = Schedule {
+            entries: vec![Entry::station("B", vec![vec![condition]])],
+            cyclic: true,
+            saved_progress: 0,
+        };
+        let nbt = crate::glue::trains::saved::schedule_to_nbt(&s);
+        assert_eq!(crate::glue::trains::saved::schedule_from_nbt(&nbt), s);
+
+        let opening = encode_opening(3, &s);
+        assert!(opening.len() < 1 << 16, "{}", opening.len());
+        let (slot, shown, removed) = decode(&opening, Sender::Server).unwrap();
+        let sent = encode(slot, &shown, &removed);
+        let client = || Sender::Client(names::WHOLE_BYTES);
+        assert_eq!(decode(&sent, client()), Some((3, s, Vec::new())));
+        assert_eq!(decode(&sent, Sender::Client(1000)), None);
     }
 
     #[test]
@@ -2604,7 +2693,10 @@ mod tests {
         let (sent, _) = LATER.take();
         let edited = Schedule { cyclic: false, ..s };
         assert_eq!(sent.len(), 1);
-        assert_eq!(decode(&sent[0]), Some((3, edited, Vec::new())));
+        assert_eq!(
+            decode(&sent[0], Sender::Server),
+            Some((3, edited, Vec::new()))
+        );
     }
 
     #[test]
@@ -2640,11 +2732,14 @@ mod tests {
 
         // Wire round-trip preserves unknown parts and rejects malformed/trailing bytes.
         let bytes = encode(2, &original, &[]);
-        assert_eq!(decode(&bytes), Some((2, original.clone(), Vec::new())));
-        assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
+        assert_eq!(
+            decode(&bytes, Sender::Server),
+            Some((2, original.clone(), Vec::new()))
+        );
+        assert_eq!(decode(&bytes[..bytes.len() - 1], Sender::Server), None);
         let mut trailing = bytes.clone();
         trailing.push(0);
-        assert_eq!(decode(&trailing), None);
+        assert_eq!(decode(&trailing, Sender::Server), None);
 
         // Editing a built-in field while keeping unknown parts intact is allowed.
         let mut safe_edit = original.clone();
@@ -2838,6 +2933,161 @@ mod tests {
                     let held = player.inventory_slots(&s).unwrap()[0].1.clone();
                     assert_eq!(schedule_of(&held), Some(removed));
                 });
+            },
+        );
+    }
+
+    fn cargo(item: Stack) -> Schedule {
+        let condition = Condition::ItemThreshold {
+            op: create_engine::schedule::Op::Greater,
+            threshold: 5,
+            stacks: false,
+            item,
+        };
+        Schedule {
+            entries: vec![Entry::station("B", vec![vec![condition]])],
+            cyclic: true,
+            saved_progress: 0,
+        }
+    }
+
+    fn filter_in(s: &Schedule) -> &Stack {
+        s.entries[0].conditions[0][0].item(0).unwrap()
+    }
+
+    /// A player with a schedule filtered by `first` in the hand and its menu open, in a game with
+    /// the items the tests name.
+    fn editing(
+        test: &str,
+        first: &str,
+        run: impl FnOnce(&mut crate::glue::trains::test_server::TestServer, PlayerRef),
+    ) {
+        use crate::glue::items::filters::testing::open_schedule;
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(test, || {
+            let items = [
+                "create:schedule",
+                "minecraft:shulker_box",
+                "minecraft:written_book",
+            ];
+            let (mut s, world) = TestServer::with_extra_states_and_items(&[], &items, register);
+            crate::glue::world::with_test_world(world, || {
+                s.join(1);
+                let player = (&s as &dyn ServerHost).player(1).unwrap();
+                let filter = stack_bytes(&s, &names::testing::stack(&s, first)).unwrap();
+                let held = with_schedule(&s.stack("create:schedule", 1), &cargo(filter));
+                player
+                    .set_inventory_slot(&mut s, 0, Some(held.clone()))
+                    .unwrap();
+                open_schedule(player, held);
+                run(&mut s, player);
+            });
+        });
+    }
+
+    fn held_schedule(s: &crate::glue::trains::test_server::TestServer, p: PlayerRef) -> Schedule {
+        schedule_of(&p.inventory_slots(s).unwrap()[0].1).unwrap()
+    }
+
+    /// A part's stack put in the slot, as the client names it.
+    fn ghosts(item: &Stack) -> Vec<u8> {
+        let mut out = vec![GHOSTS, 1];
+        put_bytes(&mut out, item);
+        out.push(0);
+        out
+    }
+
+    /// A box clicked into the filter slot, bigger than a packet may hold: the client only ever
+    /// has the cut one, names it as it got it, and the schedule gets the whole one.
+    #[test]
+    fn a_big_filter_put_in_the_slot_is_saved_whole() {
+        use crate::glue::items::filters::testing::{ghost, put};
+        editing(
+            "glue::trains::schedule_screen::tests::a_big_filter_put_in_the_slot_is_saved_whole",
+            "minecraft:diamond",
+            |s, player| {
+                let big = names::testing::stack(s, &names::testing::shulker());
+                put(s, player, big.clone());
+                let [held, shown] = ghost(s, player);
+                assert!(held.unwrap().is_stackable_with(&big));
+                let message = names::testing::on_a_client(|| {
+                    let mine = stack_bytes(s, &shown.unwrap()).unwrap();
+                    assert!(mine.len() <= names::SENT_BYTES + 100, "{}", mine.len());
+                    encode(0, &cargo(mine), &[])
+                });
+                client_message(s, player, &message);
+                assert_eq!(
+                    held_schedule(s, player),
+                    cargo(stack_bytes(s, &big).unwrap())
+                );
+                // Opened again and confirmed: the slot has the whole one.
+                let opening = encode_opening(0, &held_schedule(s, player));
+                let (_, shown, _) = decode(&opening, Sender::Server).unwrap();
+                put(s, player, s.stack("minecraft:diamond", 1));
+                client_message(s, player, &ghosts(filter_in(&shown)));
+                assert!(
+                    ghost(s, player)[0]
+                        .as_ref()
+                        .unwrap()
+                        .is_stackable_with(&big)
+                );
+                assert!(s.told.is_empty());
+            },
+        );
+    }
+
+    /// What the client holds whole goes whole: its copy may have gained what the server's hasn't.
+    #[test]
+    fn an_item_the_client_holds_whole_is_not_marked() {
+        editing(
+            "glue::trains::schedule_screen::tests::an_item_the_client_holds_whole_is_not_marked",
+            "minecraft:diamond",
+            |s, player| {
+                let mut nbt = names::to_nbt(&names::testing::book());
+                if let Some(Tag::Compound(c)) = nbt.get_mut(&"components".into())
+                    && let Some(Tag::Compound(book)) =
+                        c.get_mut(&"minecraft:written_book_content".into())
+                {
+                    book.insert("resolved".into(), Tag::Byte(1));
+                }
+                let mine = Tag::Compound(nbt).to_network_bytes().unwrap();
+                let message = names::testing::on_a_client(|| encode(0, &cargo(mine.clone()), &[]));
+                client_message(s, player, &message);
+                assert_eq!(held_schedule(s, player), cargo(mine));
+                assert!(s.told.is_empty());
+            },
+        );
+    }
+
+    /// A mark the server no longer knows: the slot doesn't keep another part's item, the schedule
+    /// stays as it was, and the player is told.
+    #[test]
+    fn an_item_the_server_does_not_know_changes_no_schedule() {
+        use crate::glue::items::filters::testing::{ghost, put};
+        editing(
+            "glue::trains::schedule_screen::tests::an_item_the_server_does_not_know_changes_no_schedule",
+            &names::testing::shulker(),
+            |s, player| {
+                let before = held_schedule(s, player);
+                let opening = encode_opening(0, &before);
+                let (_, shown, _) = decode(&opening, Sender::Server).unwrap();
+                names::testing::forget();
+                put(s, player, s.stack("minecraft:diamond", 1));
+                client_message(s, player, &ghosts(filter_in(&shown)));
+                let in_slot = ghost(s, player)[1].clone().unwrap();
+                assert_eq!(in_slot.item().name(s), "minecraft:shulker_box");
+                assert_eq!(s.told.len(), 1);
+                // Confirmed and closed, it is still not one the server can save.
+                let confirmed = cargo(stack_bytes(s, &in_slot).unwrap());
+                client_message(s, player, &encode(0, &confirmed, &[]));
+                assert_eq!(held_schedule(s, player), before);
+                assert_eq!(s.told.len(), 2);
+                let said = format!("{:?}", s.told);
+                assert!(said.contains(crate::glue::lang::UNKNOWN_ITEM), "{said}");
+                // Nor is one the hand no longer holds a schedule for looked up.
+                player.set_inventory_slot(s, 0, None).unwrap();
+                client_message(s, player, &encode(0, &confirmed, &[]));
+                assert_eq!(s.told.len(), 2);
             },
         );
     }

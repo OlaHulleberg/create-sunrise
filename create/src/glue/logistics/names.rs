@@ -1,9 +1,11 @@
 //! An engine stack's name ([`super::items::key_of`]) outside the engine. It holds the stack's whole
 //! data as text, and an NBT string at most 65,535 bytes: so a long one is saved as the item's own
-//! compound ([`saved`]), and sent to clients cut to what its picture needs ([`shown`]).
+//! compound ([`saved`]), and sent to clients cut to what its picture needs ([`shown`]). A stack a
+//! client names back to the server goes as the client holds it: cut and marked where the server sent
+//! it so ([`sent`]). Only the server marks, as a client's copy may differ from what it was sent.
 
 use super::items::{POTION_CONTENTS, contents_of_tag, contents_tag};
-use crate::platform::{Compound, Tag};
+use crate::platform::{Compound, Host, ItemStack, PlayerRef, ServerHost, Tag, Text};
 use create_engine::potion::Contents;
 use create_engine::tank;
 use std::borrow::Cow;
@@ -65,7 +67,7 @@ pub(super) fn push_hex(name: &mut String, bytes: &[u8]) {
 }
 
 /// The item NBT (without its count) a name holds after its `#`.
-pub(super) fn held_nbt(name: &str) -> Option<Compound> {
+pub(crate) fn held_nbt(name: &str) -> Option<Compound> {
     fn digit(c: u8) -> Option<u8> {
         char::from(c).to_digit(16).map(|d| d as u8)
     }
@@ -83,10 +85,15 @@ pub(super) fn held_nbt(name: &str) -> Option<Compound> {
 /// The compound of a stack's NBT the engine keeps as bytes, however big: a packet's quota (2 MiB as
 /// the game counts, which a shulker box of written books passes) is not for what the server holds.
 pub(crate) fn kept(bytes: &[u8]) -> Option<Compound> {
-    match Tag::from_network_bytes(bytes, Some(u64::MAX)).ok()?.0 {
+    match kept_tag(bytes)? {
         Tag::Compound(nbt) => Some(nbt),
         _ => None,
     }
+}
+
+/// [`kept`] of any tag.
+pub(crate) fn kept_tag(bytes: &[u8]) -> Option<Tag> {
+    Some(Tag::from_network_bytes(bytes, Some(u64::MAX)).ok()?.0)
 }
 
 /// The item compound (`id`, `components`, `count` 1) of the stack `name` names; an empty one for no
@@ -234,7 +241,7 @@ fn cut_key(name: &str, most: usize) -> u64 {
 }
 
 /// `name` as clients are sent it, at most `most` bytes long: itself when it fits, else of the same
-/// item without what its picture doesn't need ([`cut`]).
+/// item without what its picture doesn't need ([`cut`]). For a fluid's key see [`shown_fluid`].
 pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
     if name.len() <= most {
         return Cow::Borrowed(name);
@@ -256,6 +263,18 @@ pub(crate) fn shown(name: &str, most: usize) -> Cow<'_, str> {
         });
         short
     }))
+}
+
+/// A fluid's key as clients are sent it: a potion's as its bottle's ([`shown`]). What another
+/// mod's fluid needs of its data isn't known here, so that goes whole, or without it where no
+/// string holds it.
+pub(crate) fn shown_fluid(key: &str) -> Cow<'_, str> {
+    match key.split_once('#') {
+        Some((id, _)) if !key.contains('|') => {
+            Cow::Borrowed(if fits_string(key) { key } else { id })
+        }
+        _ => shown(key, SHOWN_MAX),
+    }
 }
 
 fn shorten(name: &str, most: usize) -> String {
@@ -306,22 +325,212 @@ pub(crate) fn shown_belt(
 /// What clients are sent of the data `tag` of a block that moves: each item in it, a compound with
 /// `id` and `components`, cut to [`SHOWN_BYTES`].
 pub(crate) fn cut_items(tag: &mut Tag) {
+    each_item(tag, &mut |item| {
+        cut(item, SHOWN_BYTES);
+        Some(())
+    });
+}
+
+/// Runs `f` on each item in `tag`, a compound with `id` and `components`, until it gives None.
+fn each_item(tag: &mut Tag, f: &mut impl FnMut(&mut Compound) -> Option<()>) -> Option<()> {
     match tag {
-        Tag::Compound(c) => cut_items_in(c),
-        Tag::List(list) => list.iter_mut().for_each(cut_items),
+        Tag::Compound(c) => {
+            let item = matches!(c.get(&"id".into()), Some(Tag::String(_)))
+                && matches!(c.get(&COMPONENTS.into()), Some(Tag::Compound(_)));
+            if item {
+                return f(c);
+            }
+            let mut all = Some(());
+            c.for_each_mut(|_, tag| {
+                if all.is_some() {
+                    all = each_item(tag, f);
+                }
+            });
+            all
+        }
+        Tag::List(list) => list.iter_mut().try_for_each(|tag| each_item(tag, f)),
+        _ => Some(()),
+    }
+}
+
+/// The most bytes of an item a message carries. The whole inventory fits one message.
+pub(crate) const SENT_BYTES: usize = 16 << 10;
+
+/// The bytes of whole items kept for [`whole`], and the most one message of a client's may name.
+pub(crate) const WHOLE_BYTES: usize = 64 << 20;
+
+/// The custom data a cut item in a message names its whole one by.
+const WHOLE: &str = "create:whole";
+const CUSTOM_DATA: &str = "minecraft:custom_data";
+
+/// Whole items by their mark, each with when it was last sent.
+#[derive(Default)]
+struct Wholes {
+    bytes: usize,
+    sent: u64,
+    known: HashMap<i64, (u64, Vec<u8>)>,
+}
+
+impl Wholes {
+    /// Keeps `item` under `mark`. Those sent the longest ago make room for it.
+    fn keep(&mut self, mark: i64, item: &Compound) {
+        self.sent += 1;
+        if let Some((at, _)) = self.known.get_mut(&mark) {
+            *at = self.sent;
+            return;
+        }
+        let Ok(bytes) = Tag::Compound(item.clone()).to_network_bytes() else {
+            return;
+        };
+        if bytes.len() > WHOLE_BYTES {
+            return;
+        }
+        self.bytes += bytes.len();
+        while self.bytes > WHOLE_BYTES
+            && let Some(mark) = self.known.iter().min_by_key(|(_, k)| k.0).map(|(m, _)| *m)
+        {
+            self.bytes -= self.known.remove(&mark).map_or(0, |(_, old)| old.len());
+        }
+        self.known.insert(mark, (self.sent, bytes));
+    }
+}
+
+thread_local! {
+    static WHOLES: RefCell<Wholes> = RefCell::default();
+}
+
+/// The item compound `nbt` as a server's message carries it: one over [`SENT_BYTES`] is cut and
+/// marked, for the server to know it again when the client names it ([`whole`]).
+pub(crate) fn sent(nbt: Compound) -> Compound {
+    let fits = |nbt: &Compound| {
+        let bytes = Tag::Compound(nbt.clone()).to_network_bytes();
+        bytes.is_ok_and(|b| b.len() <= SENT_BYTES)
+    };
+    if fits(&nbt) {
+        return nbt;
+    }
+    let mut item = nbt;
+    let count = item.remove(&"count".into());
+    let mark = fingerprint(&Tag::Compound(item.clone())) as i64;
+    WHOLES.with_borrow_mut(|w| w.keep(mark, &item));
+    let mut tag = Tag::Compound(item);
+    unwrite_books(&mut tag);
+    let Tag::Compound(mut item) = tag else {
+        unreachable!()
+    };
+    cut(&mut item, SENT_BYTES);
+    let mut components = match item.remove(&COMPONENTS.into()) {
+        Some(Tag::Compound(c)) => c,
+        _ => Compound::new(),
+    };
+    let mut custom = match components.remove(&CUSTOM_DATA.into()) {
+        Some(Tag::Compound(c)) => c,
+        _ => Compound::new(),
+    };
+    custom.insert(WHOLE.into(), Tag::Long(mark));
+    components.insert(CUSTOM_DATA.into(), Tag::Compound(custom));
+    item.insert(COMPONENTS.into(), Tag::Compound(components));
+    if let Some(count) = count {
+        item.insert("count".into(), count);
+    }
+    item
+}
+
+/// Takes the pages out of every book in `tag`: no tooltip shows them.
+fn unwrite_books(tag: &mut Tag) {
+    match tag {
+        Tag::Compound(c) => c.for_each_mut(|key, tag| {
+            let book = matches!(
+                key.to_string_lossy().as_ref(),
+                "minecraft:written_book_content" | "minecraft:writable_book_content"
+            );
+            match tag {
+                Tag::Compound(content) if book => {
+                    if let Some(pages) = content.get_mut(&"pages".into()) {
+                        *pages = Tag::List(Vec::new());
+                    }
+                }
+                tag => unwrite_books(tag),
+            }
+        }),
+        Tag::List(list) => list.iter_mut().for_each(unwrite_books),
         _ => {}
     }
 }
 
-/// [`cut_items`] of a compound.
-fn cut_items_in(c: &mut Compound) {
-    let item = matches!(c.get(&"id".into()), Some(Tag::String(_)))
-        && matches!(c.get(&COMPONENTS.into()), Some(Tag::Compound(_)));
-    if item {
-        cut(c, SHOWN_BYTES);
-    } else {
-        c.for_each_mut(|_, tag| cut_items(tag));
+/// A number for `tag`'s data, whatever the order of its compounds' entries: the client's copy of an
+/// item may have another than the server's.
+fn fingerprint(tag: &Tag) -> u64 {
+    let mut hash = DefaultHasher::new();
+    match tag {
+        Tag::Compound(c) => {
+            let entries = c.iter().map(|(key, tag)| {
+                let mut hash = DefaultHasher::new();
+                (key.to_string_lossy(), fingerprint(tag)).hash(&mut hash);
+                hash.finish()
+            });
+            (0u8, entries.fold(0, u64::wrapping_add)).hash(&mut hash);
+        }
+        Tag::List(list) => {
+            let entries: Vec<u64> = list.iter().map(fingerprint).collect();
+            (1u8, entries).hash(&mut hash);
+        }
+        tag => (2u8, tag.to_network_bytes().ok()).hash(&mut hash),
     }
+    hash.finish()
+}
+
+/// The item a client named by `nbt`: the whole one for what [`sent`] cut. None for one no longer
+/// known, and once the items of a message take more than `left` bytes ([`WHOLE_BYTES`] at first).
+pub(crate) fn whole(nbt: Compound, left: &mut usize) -> Option<Compound> {
+    let Some(Tag::Compound(components)) = nbt.get(&COMPONENTS.into()) else {
+        return Some(nbt);
+    };
+    let mark = match components.get(&CUSTOM_DATA.into()) {
+        Some(Tag::Compound(custom)) => match custom.get(&WHOLE.into()) {
+            Some(Tag::Long(mark)) => *mark,
+            _ => return Some(nbt),
+        },
+        _ => return Some(nbt),
+    };
+    let mut item = WHOLES.with_borrow(|w| {
+        let (_, bytes) = w.known.get(&mark)?;
+        *left = left.checked_sub(bytes.len())?;
+        kept(bytes)
+    })?;
+    if let Some(count) = nbt.get(&"count".into()) {
+        item.insert("count".into(), count.clone());
+    }
+    Some(item)
+}
+
+/// [`sent`] for each item in `tag`.
+pub(crate) fn send_items(tag: &mut Tag) {
+    each_item(tag, &mut |item| {
+        *item = sent(std::mem::take(item));
+        Some(())
+    });
+}
+
+/// `stack` as the server shows it in a menu slot the client reads it back from: [`sent`].
+pub(crate) fn sent_stack(host: &dyn Host, stack: &ItemStack) -> ItemStack {
+    let cut = stack.to_nbt(host).map(sent);
+    cut.and_then(|nbt| ItemStack::from_nbt(host, &nbt))
+        .unwrap_or_else(|| stack.clone())
+}
+
+/// Says that what `player` asked for wasn't done, for an item [`whole`] doesn't know.
+pub(crate) fn tell_unknown(host: &mut dyn ServerHost, player: PlayerRef) {
+    let line = Text::translate(crate::glue::lang::UNKNOWN_ITEM, Vec::new());
+    let _ = player.tell(host, line);
+}
+
+/// [`whole`] for each item in `tag`.
+pub(crate) fn whole_items(tag: &mut Tag, left: &mut usize) -> Option<()> {
+    each_item(tag, &mut |item| {
+        *item = whole(std::mem::take(item), left)?;
+        Some(())
+    })
 }
 
 /// What the tests of the places that save or send a name share.
@@ -387,6 +596,43 @@ pub(crate) mod testing {
         )
     }
 
+    /// A potion whose name no NBT string holds.
+    pub(crate) fn potion() -> String {
+        let contents = Contents {
+            potion: Some("minecraft:swiftness".into()),
+            custom_name: Some("n".repeat(40_000)),
+            ..Contents::default()
+        };
+        tank::potion_item("minecraft:potion", &contents.encode())
+    }
+
+    /// The stack `name` names.
+    pub(crate) fn stack(host: &dyn Host, name: &str) -> ItemStack {
+        ItemStack::from_nbt(host, &to_nbt(name)).unwrap()
+    }
+
+    /// What a client has of the items it was shown, which no table of its own can give it back.
+    pub(crate) fn on_a_client<T>(run: impl FnOnce() -> T) -> T {
+        let server = WHOLES.take();
+        let out = run();
+        assert!(WHOLES.take().known.is_empty(), "a client marked an item");
+        WHOLES.set(server);
+        out
+    }
+
+    /// The server's table.
+    pub(crate) struct Known(Wholes);
+
+    /// Throws out the server's table.
+    pub(crate) fn forget() -> Known {
+        Known(WHOLES.take())
+    }
+
+    /// Puts it back.
+    pub(crate) fn remember(known: Known) {
+        WHOLES.set(known.0);
+    }
+
     /// `c` as it comes back from a chunk or a packet; panics when it can't be written.
     pub(crate) fn written(c: &Compound) -> Compound {
         let bytes = Tag::Compound(c.clone())
@@ -413,7 +659,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{assert_drawn_the_same, book, chestplate, shulker, written};
+    use super::testing::{assert_drawn_the_same, book, chestplate, potion, shulker, written};
     use super::*;
 
     const POTION: &str = "minecraft:potion|minecraft:strong_healing";
@@ -573,19 +819,181 @@ mod tests {
 
     #[test]
     fn items_in_a_moving_blocks_data_are_cut_where_they_are() {
-        let mut c = Compound::from([
+        let mut tag = Tag::Compound(Compound::from([
             (
                 "Items".into(),
                 Tag::List(vec![saved(&chestplate()), saved(&book())]),
             ),
             ("Name".into(), Tag::String("kept".into())),
-        ]);
-        cut_items_in(&mut c);
+        ]));
+        cut_items(&mut tag);
+        let Tag::Compound(c) = tag else {
+            panic!("a compound");
+        };
         assert_eq!(c.get(&"Name".into()), Some(&Tag::String("kept".into())));
         let Some(Tag::List(l)) = c.get(&"Items".into()) else {
             panic!("a list");
         };
         assert_drawn_the_same(&read(l.first()).unwrap(), SHOWN_MAX);
         assert_eq!(read(l.get(1)).as_deref(), Some("minecraft:written_book"));
+    }
+
+    /// A big item in a message: small enough for it, and the whole one once it is named back.
+    #[test]
+    fn a_big_item_a_client_names_is_the_whole_one() {
+        let mut item = to_nbt(&shulker());
+        item.insert("count".into(), Tag::Int(3));
+        let cut = sent(item.clone());
+        let bytes = Tag::Compound(cut.clone()).to_network_bytes().unwrap();
+        assert!(bytes.len() < usize::from(u16::MAX), "{}", bytes.len());
+        assert_eq!(cut.get(&"count".into()), Some(&Tag::Int(3)));
+        let back = || kept(&bytes).unwrap();
+        let mut left = WHOLE_BYTES;
+        assert_eq!(whole(back(), &mut left), Some(item.clone()));
+        // A message names only so much, and nothing the server never showed.
+        assert_eq!(whole(back(), &mut 100), None);
+        WHOLES.take();
+        assert_eq!(whole(back(), &mut left), None);
+        // Once more, in a list, as a schedule holds it.
+        let mut tag = Tag::List(vec![Tag::Compound(item), saved(&book()), Tag::Int(1)]);
+        let before = tag.clone();
+        send_items(&mut tag);
+        assert_ne!(tag, before);
+        whole_items(&mut tag, &mut left).unwrap();
+        assert_eq!(tag, before);
+    }
+
+    /// A full table throws out what was sent the longest ago.
+    #[test]
+    fn the_oldest_whole_items_make_room() {
+        let item = |k: i32| {
+            let data = Tag::ByteArray(vec![k as u8; 15 << 20]);
+            let custom = Compound::from([("data".into(), data)]);
+            Compound::from([
+                ("id".into(), Tag::String("minecraft:stone".into())),
+                (
+                    COMPONENTS.into(),
+                    Tag::Compound(Compound::from([(
+                        CUSTOM_DATA.into(),
+                        Tag::Compound(custom),
+                    )])),
+                ),
+            ])
+        };
+        let shown: Vec<_> = (0..4).map(|k| sent(item(k))).collect();
+        let known = |of: &[Compound]| -> Vec<bool> {
+            let whole = |nbt: &Compound| whole(nbt.clone(), &mut { WHOLE_BYTES }).is_some();
+            of.iter().map(whole).collect()
+        };
+        assert_eq!(known(&shown), [true; 4]);
+        // The first is sent again, so the second is the oldest.
+        sent(item(0));
+        let fifth = sent(item(4));
+        assert_eq!(known(&shown), [true, false, true, true]);
+        assert_eq!(known(&[fifth]), [true]);
+        WHOLES.with_borrow(|w| {
+            assert_eq!(
+                w.bytes,
+                w.known.values().map(|(_, b)| b.len()).sum::<usize>()
+            );
+            assert!(w.bytes <= WHOLE_BYTES);
+        });
+    }
+
+    /// Another mod's fluid keeps its data as far as a string holds it.
+    #[test]
+    fn another_mods_fluid_is_sent_with_its_data() {
+        use create_engine::tank::Fluid;
+        let key = |letters: usize| {
+            let data = Compound::from([(
+                "minecraft:custom_name".into(),
+                Tag::String("n".repeat(letters).as_str().into()),
+            )]);
+            let mut key = "addon:goo#".to_owned();
+            push_hex(&mut key, &Tag::Compound(data).to_network_bytes().unwrap());
+            key
+        };
+        for letters in [100, 5_000, 20_000] {
+            assert_eq!(shown_fluid(&key(letters)), key(letters));
+        }
+        assert_eq!(shown_fluid(&key(40_000)), "addon:goo");
+        assert_eq!(shown_fluid("addon:goo"), "addon:goo");
+        let short = shown_fluid(&potion()).into_owned();
+        assert!(short.len() <= SHOWN_MAX);
+        assert!(matches!(Fluid::of_key(&short), Some(Fluid::Potion(_))));
+    }
+
+    #[test]
+    fn an_item_that_fits_is_sent_as_it_is() {
+        let item = to_nbt("minecraft:stone");
+        assert_eq!(sent(item.clone()), item);
+        assert_eq!(whole(item.clone(), &mut 0), Some(item));
+    }
+
+    /// A big book keeps its title, and two that differ only in what isn't shown stay two.
+    #[test]
+    fn a_big_book_is_sent_with_its_title() {
+        let mark = |nbt: &Compound| fingerprint(&Tag::Compound(nbt.clone()));
+        let book = |last: &str| {
+            let page = Tag::String("a line of a long story ".repeat(34).as_str().into());
+            let mut pages = vec![page; 60];
+            pages.push(Tag::String(last.into()));
+            let content = Compound::from([
+                ("title".into(), Tag::String("Story".into())),
+                ("pages".into(), Tag::List(pages)),
+            ]);
+            let content = (
+                "minecraft:written_book_content".into(),
+                Tag::Compound(content),
+            );
+            Compound::from([
+                ("id".into(), Tag::String("minecraft:written_book".into())),
+                (COMPONENTS.into(), Tag::Compound(Compound::from([content]))),
+            ])
+        };
+        let (a, b) = (sent(book("a")), sent(book("b")));
+        assert_ne!(a, b);
+        let Some(Tag::Compound(c)) = a.get(&COMPONENTS.into()) else {
+            panic!("{a:?}");
+        };
+        let Some(Tag::Compound(content)) = c.get(&"minecraft:written_book_content".into()) else {
+            panic!("{a:?}");
+        };
+        assert_eq!(
+            content.get(&"title".into()),
+            Some(&Tag::String("Story".into()))
+        );
+        // The same data put together in another order is the same item.
+        let turned = Compound::from([
+            ("b".into(), Tag::Int(2)),
+            ("a".into(), Tag::Compound(book("a"))),
+        ]);
+        let other = Compound::from([
+            ("a".into(), Tag::Compound(book("a"))),
+            ("b".into(), Tag::Int(2)),
+        ]);
+        assert_eq!(mark(&turned), mark(&other));
+    }
+
+    /// A fluid's key, a potion's whole contents, is saved as a bottle of it is.
+    #[test]
+    fn a_long_potion_is_saved_whole() {
+        let name = potion();
+        assert_eq!(round_trip(&name), Some(name));
+    }
+
+    /// Effects of more than a packet's quota are still a potion's.
+    #[test]
+    fn a_potion_keeps_all_its_effects() {
+        let effect = |k| Tag::Compound(Compound::from([("duration".into(), Tag::Int(k))]));
+        let effects = Tag::List((0..60_000).map(effect).collect())
+            .to_network_bytes()
+            .unwrap();
+        assert!(Tag::from_network_bytes(&effects, None).is_err());
+        let contents = Contents {
+            custom_effects: effects,
+            ..Contents::default()
+        };
+        assert_eq!(contents_of_tag(&contents_tag(&contents).unwrap()), contents);
     }
 }

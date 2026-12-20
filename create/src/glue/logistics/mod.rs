@@ -357,6 +357,11 @@ impl Subsystem for Logistics {
         block: Block,
         fields: &mut Compound,
     ) {
+        if block == Block::Belt
+            && let Some(Tag::Compound(inventory)) = fields.get_mut(&INVENTORY.into())
+        {
+            belt::live_places(dim, pos, inventory);
+        }
         if !matches!(
             block,
             Block::AndesiteFunnel
@@ -1760,10 +1765,11 @@ fn belt_to_tag(inv: &create_engine::belt::Inventory) -> Compound {
         .items
         .iter()
         .flat_map(|i| {
+            let [position, side_offset, angle] = belt::places(i);
             [
-                i.position.to_bits() as i32,
-                i.side_offset.to_bits() as i32,
-                i.angle,
+                position,
+                side_offset,
+                angle,
                 i32::from(i.count),
                 i32::from(i.locked),
             ]

@@ -3520,3 +3520,162 @@ mod deployer_tests {
         );
     }
 }
+
+/// The big items a client names in its orders and screens, through the messages it sends.
+#[cfg(test)]
+mod named_tests {
+    use super::keeper::{Reader, put_i32, put_named, put_stack, put_str};
+    use super::*;
+    use crate::glue::logistics::names;
+    use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+    use crate::glue::world::with_test_world;
+
+    const TICKER: &str = "create:stock_ticker[facing=north]";
+    const POS: [i32; 3] = [0, 64, 0];
+
+    fn at(mut m: Vec<u8>) -> Vec<u8> {
+        POS.into_iter().for_each(|v| put_i32(&mut m, v));
+        m
+    }
+
+    /// Runs `message` twice, with the box the server showed as the client names it: once known,
+    /// and once no longer. `got` is the item the server then has from it, if any. Where `refuse`
+    /// has its block refuse the player, the item isn't even looked up, so nothing is said of it.
+    fn named(
+        test: &str,
+        refuse: Option<fn(&mut Net)>,
+        message: fn(&TestServer, &ItemStack) -> Vec<u8>,
+        send: fn(&mut dyn ServerHost, PlayerRef, &[u8]),
+        got: fn(&TestServer, PlayerRef) -> Option<ItemStack>,
+    ) {
+        isolated_assembly(test, || {
+            let items = ["create:redstone_requester", "minecraft:shulker_box"];
+            let (mut s, world) =
+                TestServer::with_extra_states_and_items(&[(TICKER, 0)], &items, |_| {});
+            with_test_world(world, || {
+                s.place(POS, TICKER);
+                s.join(1);
+                let programmable = s.stack("create:redstone_requester", 1);
+                s.act(1, Some(&programmable));
+                s.standing.retain(|(uuid, _)| *uuid != 1);
+                s.standing.push((1, [0.5, 64.0, 1.5]));
+                let player = (&s as &dyn ServerHost).player(1).unwrap();
+                let blocks = |n: &mut Net| {
+                    n.tickers.insert(POS, Ticker::default());
+                    n.requesters.insert(POS, Req::default());
+                };
+                with(0, |n| {
+                    blocks(n);
+                    gauge::add_panel(n, (POS, 0), 5);
+                });
+                let big = names::testing::stack(&s, &names::testing::shulker());
+                let mut list = Vec::new();
+                assert!(put_stack(&s, &mut list, &big, 1));
+                let (shown, _) = Reader(&list).stack(&s).unwrap();
+                let message = names::testing::on_a_client(|| message(&s, &shown));
+
+                let kept = names::testing::forget();
+                if let Some(refuse) = refuse {
+                    with(0, refuse);
+                    send(&mut s, player, &message);
+                    assert!(s.told.is_empty());
+                    with(0, blocks);
+                }
+                send(&mut s, player, &message);
+                assert!(got(&s, player).is_none());
+                assert_eq!(s.told.len(), 1);
+
+                names::testing::remember(kept);
+                send(&mut s, player, &message);
+                assert!(got(&s, player).unwrap().is_stackable_with(&big));
+                assert_eq!(s.told.len(), 1);
+            });
+        });
+    }
+
+    #[test]
+    fn an_order_is_of_the_whole_item() {
+        named(
+            "glue::stock::named_tests::an_order_is_of_the_whole_item",
+            Some(|n| {
+                n.tickers.get_mut(&POS).unwrap().network = Some(7);
+                let theirs = Ownership {
+                    owner: Some(2),
+                    locked: true,
+                };
+                OWNERS.with_borrow_mut(|o| o.insert(7, theirs));
+            }),
+            |s, item| {
+                let mut m = at(vec![b'O']);
+                put_str(&mut m, "home");
+                // Programmed into the requester in hand, where the order can be read.
+                m.extend([1, 1]);
+                assert!(put_named(s, &mut m, item, 1));
+                m
+            },
+            keeper::client_message,
+            |s, player| {
+                let hand = super::super::items::held(s, player, crate::platform::Hand::Main)?;
+                Some(programmed(s, &hand)?.order.stacks.first()?.0.0.clone())
+            },
+        );
+    }
+
+    #[test]
+    fn a_requester_keeps_the_whole_item() {
+        named(
+            "glue::stock::named_tests::a_requester_keeps_the_whole_item",
+            Some(|n| drop(n.requesters.remove(&POS))),
+            |s, item| {
+                let mut m = at(Vec::new());
+                put_str(&mut m, "home");
+                m.extend([0, 1]);
+                assert!(put_named(s, &mut m, item, 1));
+                m
+            },
+            requester::client_message,
+            |_, _| {
+                with(0, |n| {
+                    Some(n.requesters[&POS].r.order.stacks.first()?.0.0.clone())
+                })
+            },
+        );
+    }
+
+    #[test]
+    fn a_gauge_is_set_to_the_whole_item() {
+        named(
+            "glue::stock::named_tests::a_gauge_is_set_to_the_whole_item",
+            None,
+            |s, item| {
+                let mut m = at(vec![b'I']);
+                m.push(0);
+                assert!(put_named(s, &mut m, item, 1));
+                m
+            },
+            gauge_screen::client_message,
+            |_, _| with(0, |n| Some(n.gauges[&(POS, 0)].filter.as_ref()?.0.clone())),
+        );
+    }
+
+    #[test]
+    fn a_gauge_s_crafting_is_of_the_whole_items() {
+        named(
+            "glue::stock::named_tests::a_gauge_s_crafting_is_of_the_whole_items",
+            None,
+            |s, item| {
+                let mut m = at(vec![b'K']);
+                m.push(0);
+                put_str(&mut m, "home");
+                m.extend([0, 1]);
+                assert!(put_named(s, &mut m, item, 1));
+                put_i32(&mut m, 1);
+                put_i32(&mut m, -1);
+                m.push(0);
+                m
+            },
+            gauge_screen::client_message,
+            |_, _| with(0, |n| Some(n.gauges[&(POS, 0)].craft.first()?.0.clone())),
+        );
+    }
+}

@@ -8,6 +8,7 @@ use super::super::redstone::analog_touched;
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::saved;
+use crate::glue::logistics::names;
 use crate::glue::names::Named as _;
 use crate::platform::{Compound, HostTransaction, ItemStack, ServerHost, Tag};
 use create_engine::spout::{self, Filling};
@@ -190,7 +191,7 @@ pub(super) fn tell_splash(
     let players = lv.watchers(pos);
     let m = encode(&Told::Splash {
         pos,
-        fluid: fluid.key(),
+        fluid: names::shown_fluid(&fluid.key()).into_owned(),
     });
     crate::glue::net::send_to_players(lv.host, &players, CHANNEL, &m);
 }

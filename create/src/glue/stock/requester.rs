@@ -7,8 +7,9 @@
 
 use super::super::net;
 use super::super::server::ServerLevel;
-use super::keeper::{Reader, put_i32, put_stack, put_str};
+use super::keeper::{Reader, put_i32, put_named, put_stack, put_str};
 use super::{Key, with};
+use crate::glue::logistics::names;
 use crate::glue::owned::OwnedInventory as _;
 use crate::platform::{
     ClientHost, DrawContext, Flow, ItemStack, PlayerRef, ScreenCharTypedPreEvent,
@@ -83,14 +84,19 @@ pub(super) fn client_message(host: &mut dyn ServerHost, player: PlayerRef, data:
     let Some(lv) = ServerLevel::new(host, &dimension) else {
         return;
     };
+    let dim = lv.dim;
+    if !with(dim, |net| net.requesters.contains_key(&pos)) {
+        return;
+    }
     let mut stacks = Vec::new();
+    let mut left = names::WHOLE_BYTES;
     for _ in 0..n.min(SLOTS as u8) {
-        let Some((s, count)) = r.stack(&*lv.host) else {
+        let Some((s, count)) = r.named_stack(&*lv.host, &mut left) else {
+            names::tell_unknown(lv.host, player);
             return;
         };
         stacks.push((Key::of(&s), count.clamp(1, 256)));
     }
-    let dim = lv.dim;
     with(dim, |net| {
         if let Some(q) = net.requesters.get_mut(&pos) {
             q.r.address = address;
@@ -192,7 +198,7 @@ fn settings(host: &dyn ClientHost, o: &Open) -> Vec<u8> {
         .collect();
     m.push(filled.len() as u8);
     for (i, s) in filled {
-        put_stack(host, &mut m, s, o.amounts[i]);
+        put_named(host, &mut m, s, o.amounts[i]);
     }
     m
 }

@@ -100,18 +100,9 @@ pub(super) fn send(lv: &mut ServerLevel<'_>) {
         let Some(entity) = super::shown_entity(lv, pos) else {
             continue;
         };
-        let mut data = super::connections::encode(&b);
+        let mut data = super::connections::encode(&b, super::shown_keys);
         data.insert(FLOW.into(), Tag::IntArray(v.clone()));
-        data.insert(
-            FLOW_FLUIDS.into(),
-            Tag::List(
-                codes
-                    .keys
-                    .iter()
-                    .map(|k| Tag::String(k.as_str().into()))
-                    .collect(),
-            ),
-        );
+        data.insert(FLOW_FLUIDS.into(), super::shown_keys(&codes));
         let _ = entity.merge_data(&mut *lv.host, data);
         SHOWN.with_borrow_mut(|s| {
             s.insert((dim, pos), saved);
