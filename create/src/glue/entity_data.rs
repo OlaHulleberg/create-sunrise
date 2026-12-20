@@ -194,8 +194,8 @@ fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) 
         let i = p.iter().position(|(l, q, ..)| (*l, *q) == (level, pos))?;
         Some(p.remove(i).2)
     });
-    PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
-    if let Some(record) = held {
+    let placed = PLACED.with_borrow_mut(|p| p.remove(&(level, pos)));
+    if placed && let Some(record) = held {
         LEFT.with_borrow_mut(|l| l.push((level, pos, record, true)));
     }
 }
@@ -381,11 +381,13 @@ pub fn emptied(dim: usize, pos: [i32; 3], block: Block) {
 /// The `block` at `pos` of level `dim` goes, and data it loaded may not be read yet: what it holds
 /// is read now, so it goes as what was read before does. Nothing is read once it is gone, or the
 /// next block there would have it. `cleared`: the write emptied it first (`Clearable.tryClear`);
-/// `drops`: what is left in it then drops.
+/// `drops`: what is left in it then drops. Data loaded into one that stood (`/data`) is not: the
+/// world has what that one holds already.
 pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bool) {
     let Some(level) = super::world::level_handle(dim) else {
         return;
     };
+    let placed = PLACED.with_borrow(|p| p.contains(&(level, pos)));
     let Some(fields) = PENDING.with_borrow_mut(|p| {
         let i = p
             .iter()
@@ -409,7 +411,7 @@ pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bo
         return;
     };
     // The original of a belt moved here drops what it held itself (`CreateWorld::settle_moves`).
-    if !drops || with_world(|w| w.is_moved_copy(dim, pos)).unwrap_or(false) {
+    if !placed || !drops || with_world(|w| w.is_moved_copy(dim, pos)).unwrap_or(false) {
         return;
     }
     for s in SUBSYSTEMS {
@@ -1529,7 +1531,15 @@ mod tests {
             let level = self.s.level().level;
             let fields = own_fields(SUBSYSTEMS, self.block, &data);
             note_loaded(level, pos, self.block, fields);
+            PLACED.with_borrow_mut(|p| p.insert((level, pos)));
             self.data.insert(pos, data);
+        }
+
+        /// `/data` on the block that stands at `pos`: its entity loads all it holds again.
+        fn data(&mut self, pos: [i32; 3]) {
+            let level = self.s.level().level;
+            let fields = own_fields(SUBSYSTEMS, self.block, &self.data[&pos]);
+            note_loaded(level, pos, self.block, fields);
         }
 
         fn copy(&mut self, from: [i32; 3], to: [i32; 3], moved: bool) {
@@ -1868,14 +1878,17 @@ mod tests {
                             ("moved", |c| c.clear(AT, true), 0),
                         ];
                         for (how, goes, want) in goes {
-                            for late in [false, true] {
+                            for late in ["at once", "later", "after /data"] {
                                 // Belts form with their tick; that read is the chain's.
-                                if late && block == Block::Belt {
+                                if late != "at once" && block == Block::Belt {
                                     continue;
                                 }
                                 c.place(AT, data.clone());
-                                if late {
+                                if late != "at once" {
                                     tick(&mut c);
+                                }
+                                if late == "after /data" {
+                                    c.data(AT);
                                 }
                                 goes(&mut c);
                                 tick(&mut c);
@@ -2117,6 +2130,19 @@ mod tests {
                             c.destroy(A);
                             c.destroy(B);
                             assert_eq!(c.dropped(), 2, "{name}: both that stood");
+                            // The one replaced stood, and `/data` changed it in that tick.
+                            c.place(B, data.clone());
+                            c.place(A, data.clone());
+                            assert_eq!(c.dropped(), 0);
+                            ENTITIES.with_borrow_mut(|e| e.insert((level, A), was));
+                            c.data(A);
+                            attached(level, A, state, is);
+                            let fields = own_fields(SUBSYSTEMS, block, &data);
+                            note_loaded(level, A, block, fields);
+                            assert_eq!(c.dropped(), 1, "{name}: the one changed and replaced");
+                            c.destroy(A);
+                            c.destroy(B);
+                            assert_eq!(c.dropped(), 2, "{name}: both that stood then");
                         }
                         if block == Block::Placard {
                             // A copy put over it: the game tells no change.

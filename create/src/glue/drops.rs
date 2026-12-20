@@ -471,6 +471,36 @@ mod tests {
         assert_eq!(other["pools"].as_array().unwrap().len(), 1);
     }
 
+    /// The game asks the mod's hook as it loads each table, and can read what that adds.
+    #[test]
+    fn the_game_s_tables_get_the_pools() {
+        struct Load;
+        impl crate::platform::LoadReader for Load {
+            fn registry(&self, _: &str) -> Option<&[String]> {
+                None
+            }
+            fn fluid_tags(&self) -> Option<&[(String, Arc<[String]>)]> {
+                None
+            }
+            fn setting(&self, _: &str, _: &str) -> Option<&str> {
+                None
+            }
+        }
+        run_with_copper_belt(
+            "glue::drops::tests::the_game_s_tables_get_the_pools",
+            |_| {
+                let origin = crate::platform::DataLoadOrigin::ServerDataLoad;
+                let context = crate::platform::OwningLoad::new(origin, &Load);
+                for (id, pools) in [("belt", 3), ("cart_assembler", 5), ("clipboard", 1)] {
+                    let mut table = json!({ "type": "minecraft:block" });
+                    let id = format!("create:blocks/{id}");
+                    crate::platform::dispatch_loot_table_load(&context, &id, &mut table);
+                    assert_eq!(table["pools"].as_array().map(Vec::len), Some(pools), "{id}");
+                }
+            },
+        );
+    }
+
     #[test]
     fn a_dropped_clipboard_has_what_its_block_entity_keeps() {
         let keeps = |item: Tag| Compound::from([("ClipboardItem".into(), item)]);
