@@ -5,6 +5,7 @@
 //! before any provider.
 
 use crate::api::boiler::{HeaterFn, HeaterQuery, NO_HEAT};
+use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
 use crate::glue::{block_in_tag, states};
 use crate::platform::{LevelRef, ServerHost};
@@ -23,6 +24,7 @@ pub(crate) fn register(block: &str, heat: HeaterFn) {
     let mut heaters = HEATERS.write().unwrap_or_else(|e| e.into_inner());
     heaters.retain(|(b, _)| b != block);
     heaters.push((block.to_owned(), heat));
+    Role::Heater.registered(block);
     ANY.store(true, Ordering::Release);
 }
 
@@ -60,7 +62,8 @@ pub(crate) fn find_heat(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -
     };
     let block = state.block();
     if ANY.load(Ordering::Acquire)
-        && let Some(heat) = heater_fn(&block.name(host))
+        && let id = block.name(host)
+        && let Some(heat) = heater_fn(&id)
     {
         let key = (level, pos);
         if ACTIVE.with_borrow(|calls| calls.len() >= 32 || calls.contains(&key)) {
@@ -70,7 +73,10 @@ pub(crate) fn find_heat(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -
         let _call = HeaterCall;
         let text = host.block_state_string(state).unwrap_or_default();
         let (_, properties) = states::split(&text);
-        return heat(&HeaterQuery::new(host, level, pos, state, &properties));
+        let query = HeaterQuery::new(host, level, pos, state, &properties);
+        if let Some(heat) = Role::Heater.call(&*id, "heat", || heat(&query)) {
+            return heat;
+        }
     }
     let blaze = || {
         level

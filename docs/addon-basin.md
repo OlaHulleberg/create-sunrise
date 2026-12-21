@@ -142,6 +142,7 @@ From the release after `6.0.11-0.2.4`:
   passes, where the caller checks it: `apply_recipe` does not). It is never asked about a
   recipe whose ingredients are missing. `apply_recipe` refused by the predicate changes nothing
   and answers `Some(false)`.
+- A predicate that panics is [dropped](addon-api.md#a-callback-that-panics), and its type's recipes no longer run.
 - A recipe type has one predicate: registering another for the same type replaces the first.
   Malformed ids and the `create:` and `minecraft:` namespaces are refused, as for the recipe
   types.

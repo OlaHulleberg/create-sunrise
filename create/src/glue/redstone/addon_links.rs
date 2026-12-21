@@ -6,6 +6,7 @@
 use super::client::link_key;
 use super::saved::{key_from_nbt, key_to_nbt, pos_as_long};
 use super::{frequency_key, frequency_stack};
+use crate::glue::addon_calls::Role;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{
     known_level_index, level_index, level_index_for_key, level_of, try_with_world,
@@ -534,6 +535,7 @@ pub fn register_link(
     let mut specs = SPECS.write().unwrap_or_else(|e| e.into_inner());
     specs.retain(|(b, _)| b != block);
     specs.push((block.to_owned(), spec));
+    Role::Link.registered(block);
     ANY.store(true, Ordering::Release);
     Ok(())
 }
@@ -563,8 +565,18 @@ fn spec_fn(block: &str) -> Option<LinkFn> {
 }
 
 fn ask_spec(f: LinkFn, state: BlockState, text: &str, data: &Compound) -> Option<LinkParticipant> {
-    let (_, properties) = crate::glue::states::split(text);
-    f(&LinkQuery::new(state, &properties, data))
+    let (block, properties) = crate::glue::states::split(text);
+    let query = LinkQuery::new(state, &properties, data);
+    Role::Link.call(block, "spec", || f(&query))?
+}
+
+/// Whether the block at `pos` is of a registration dropped for a panic: its link then leaves its
+/// network with [`suspend_link`], which keeps its frequencies.
+fn is_dropped(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
+    level
+        .block_state(host, pos)
+        .and_then(|state| host.block_state_string(state))
+        .is_some_and(|text| Role::Link.dropped(crate::glue::states::split(&text).0))
 }
 
 fn spec_on_server(
@@ -1011,7 +1023,7 @@ fn query_transmitter(
 ) -> Option<i32> {
     let state = level.block_state(host, pos)?;
     let text = host.block_state_string(state)?;
-    let (_, properties) = crate::glue::states::split(&text);
+    let (block, properties) = crate::glue::states::split(&text);
     let data = host
         .block_entity(level, pos)
         .and_then(|e| e.data(host))
@@ -1024,7 +1036,8 @@ fn query_transmitter(
         properties: &properties,
         data: &data,
     };
-    Some(signal(&q).clamp(0, 15))
+    let power = Role::Link.call(block, "signal", || signal(&q))?;
+    Some(power.clamp(0, 15))
 }
 
 /// Evaluates an addon transmitter in `tick_links` (`checks`). Returns `true` when `pos` is an
@@ -1041,6 +1054,9 @@ pub(crate) fn tick_transmitter(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> bool 
         return true;
     };
     let Some(power) = query_transmitter(&*lv.host, lv.level, pos, signal) else {
+        if is_dropped(&*lv.host, lv.level, pos) {
+            suspend_link(dim, pos, None);
+        }
         return true;
     };
     let prev =
@@ -1065,13 +1081,23 @@ pub(crate) fn notify_receiver(lv: &mut ServerLevel<'_>, pos: [i32; 3], received:
     let LinkMode::Receive(callback) = entry.mode else {
         return true;
     };
+    let text = lv
+        .block_state(pos)
+        .and_then(|state| lv.host.block_state_string(state))
+        .unwrap_or_default();
+    let block = crate::glue::states::split(&text).0;
     let mut ctx = SignalChange {
         host: &mut *lv.host,
         level: lv.level,
         pos,
         signal: received.clamp(0, 15),
     };
-    callback(&mut ctx);
+    if Role::Link
+        .call(block, "on_signal", || callback(&mut ctx))
+        .is_none()
+    {
+        suspend_link(dim, pos, None);
+    }
     mark_dirty(dim, pos);
     true
 }
@@ -1126,6 +1152,9 @@ pub fn notify_signal_change(host: &mut dyn ServerHost, level: LevelRef, pos: [i3
         return false;
     };
     let Some(power) = query_transmitter(host, level, pos, signal) else {
+        if is_dropped(host, level, pos) {
+            suspend_link(dim, pos, None);
+        }
         return false;
     };
     let updated = try_with_world_mut(|w| {
@@ -1171,7 +1200,7 @@ pub fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> boo
     let receiver = spec.is_receiver();
     let power = match spec.mode {
         LinkMode::Transmit(signal) => {
-            let (_, properties) = crate::glue::states::split(&text);
+            let (block, properties) = crate::glue::states::split(&text);
             let q = SignalQuery {
                 host,
                 level,
@@ -1180,7 +1209,10 @@ pub fn refresh(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> boo
                 properties: &properties,
                 data: &data,
             };
-            Some(signal(&q).clamp(0, 15))
+            let Some(power) = Role::Link.call(block, "signal", || signal(&q)) else {
+                return suspend_link(dim, pos, None);
+            };
+            Some(power.clamp(0, 15))
         }
         LinkMode::Receive(_) => None,
     };
@@ -2776,6 +2808,73 @@ mod tests {
                             block: "mymod:proc_conflict".into()
                         })
                     );
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_link_leaves_its_network_and_keeps_its_frequency() {
+        isolated_assembly(
+            "glue::redstone::addon_links::tests::a_panicking_link_leaves_its_network_and_keeps_its_frequency",
+            || {
+                fn setup(r: &mut dyn Registrar) {
+                    crate::glue::redstone::parts::register(r);
+                    for id in ["mymod:linked_tx", "mymod:linked_rx", "mymod:linked_hybrid"] {
+                        r.block_key(id);
+                    }
+                    let kinds = ["mymod:linked_tx", "mymod:linked_rx"]
+                        .map(|id| r.block_entity_type(id).blocks(&[id]).build());
+                    let _ = TX_KIND.set(kinds[0]);
+                    let _ = RX_KIND.set(kinds[1]);
+                    register_link(r, "mymod:linked_tx", &kinds[0], |_| {
+                        Some(LinkParticipant::transmitter(LinkSlots::none(), |q| {
+                            let power = tx_signal(q);
+                            assert_eq!(power, 9, "boom");
+                            power
+                        }))
+                    })
+                    .unwrap();
+                    register_link(r, "mymod:linked_rx", &kinds[1], |_| {
+                        Some(LinkParticipant::receiver(LinkSlots::none(), |_| {
+                            panic!("boom")
+                        }))
+                    })
+                    .unwrap();
+                }
+                let (mut s, world) =
+                    TestServer::with_extra_states_and_items(&extra_states(), &[], setup);
+                with_test_world(world, || {
+                    let (tx, rx, own) = ([0, 64, 0], [12, 64, 0], [10, 64, 0]);
+                    s.place([10, 63, 0], crate::glue::trains::test_server::STONE);
+                    place_block_with_hooks(&mut s, own, CREATE_RX_OFF);
+                    place_addon(&mut s, tx, TX_9, *TX_KIND.get().unwrap(), Compound::new());
+                    place_addon(&mut s, rx, RX_OFF, *RX_KIND.get().unwrap(), Compound::new());
+                    let coal = s.stack(COAL, 1);
+                    let level = s.fake.level.level();
+                    for pos in [tx, rx, own] {
+                        assert!(set_frequency(&mut s, level, pos, true, Some(&coal)));
+                    }
+                    // Told its signal, the receiver panics; Create's own beside it lights.
+                    tick_redstone(&mut s);
+                    tick_redstone(&mut s);
+                    assert_eq!(s.blocks[&own], s.state(CREATE_RX_ON));
+                    assert_eq!(received_signal(level, rx), None);
+                    assert!(!is_link_at(0, rx));
+                    // Asked its signal, the transmitter panics: Create's receiver goes out.
+                    place_block_with_hooks(&mut s, tx, TX_HIGH);
+                    tick_redstone(&mut s);
+                    tick_redstone(&mut s);
+                    assert_eq!(transmitted_signal(level, tx), None);
+                    assert_eq!(s.blocks[&own], s.state(CREATE_RX_OFF));
+                    // Both keep the frequency they were tuned to in their saved data.
+                    let key = crate::glue::redstone::frequency_key(&s, Some(&coal));
+                    for pos in [tx, rx] {
+                        let saved = save_addon_nbt(&s, pos);
+                        let first = saved.get(&FREQUENCY_FIRST.into());
+                        assert_eq!(key_from_nbt(None, first), key, "{pos:?}");
+                    }
+                    assert!(!refresh(&mut s, level, tx));
                 });
             },
         );

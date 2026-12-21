@@ -12,6 +12,7 @@
 //! [`apply_recipe`]. An addon reads its recipes' own JSON fields with [`recipe_json`] and adds a
 //! condition of its own to its recipe type with [`register_recipe_predicate`].
 
+use crate::glue::addon_calls::Role;
 use crate::platform::{FluidStack, ItemStack, LevelRef, Registrar, ServerHost};
 use create_engine::basin::HeatReq;
 use create_engine::fan::Heat;
@@ -265,7 +266,8 @@ static PREDICATES: RwLock<Vec<(String, RecipePredicateFn)>> = RwLock::new(Vec::n
 ///
 /// It is asked last, only for a recipe that could otherwise run: once the basin's ingredients,
 /// heat and room for the outputs fit (and the basin's filter, where the caller checks it). It is
-/// never asked for a recipe whose ingredients are missing.
+/// never asked for a recipe whose ingredients are missing. If it panics it is dropped
+/// ([`crate::api`]) and the type's recipes no longer run.
 ///
 /// A recipe type has one predicate: a second call for the same `recipe_type` replaces the
 /// first. Refuses malformed ids and `create:`/`minecraft:` namespaces.
@@ -277,6 +279,7 @@ pub fn register_recipe_predicate(
     let mut list = PREDICATES.write().unwrap_or_else(|e| e.into_inner());
     list.retain(|(id, _)| id != recipe_type);
     list.push((recipe_type.to_owned(), predicate));
+    Role::BasinPredicate.registered(recipe_type);
     Ok(())
 }
 

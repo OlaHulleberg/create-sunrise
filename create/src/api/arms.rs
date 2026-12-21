@@ -1,5 +1,6 @@
 //! Mechanical arm interaction points (`ArmInteractionPointType`, `ArmInteractionPoint`).
 
+use crate::glue::addon_calls::Role;
 use crate::platform::{BlockState, ItemStack, LevelRef, ServerHost};
 use std::sync::RwLock;
 
@@ -140,6 +141,7 @@ pub fn register_point(
     let mut points = POINTS.write().unwrap_or_else(|error| error.into_inner());
     points.retain(|(id, _)| *id != block);
     points.push((block, point));
+    Role::ArmPoint.registered(block);
     Ok(())
 }
 

@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
+
+A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the
+call now, logged once with the mod, the callback and the registration, and that registration is dropped.
+
+Can it be caught there? Yes. The addon, Create and the client all need the same `libstd` (`readelf -d`), so they share one panic runtime.
+
+Played with two addons made from one source, not in the repository. In `probe` every callback panics (23 registrations), in `other` none does. Single
+player, and a dedicated server with a joined client; clicks and schedules in survival. Main `98fb7fa6` in single player for the whole
+scene; on the server only a spouting target and a goggle tooltip.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Create's own spout, basin and commands after the first panics | ten hooks of Create and the addons switched off, its level tick among them; the spout fills nothing, commands fail | go on |
+| The healthy addon's 23 registrations beside it | not working | all work |
+| Log | the hook that was switched off, not what caused it | one error for each of the 23, naming `probe`; each panicked once and was never asked again |
+| Spout over a block and a basin, depot under a machine, depot in a fan's air, arm | nothing moves | 1000 mB kept, the basin filled by the other mod's; 8 and 5 coal kept; the arm holds its 6 coal |
+| Spout target and arm point that store the goods and set a block, then panic | not played | both undone: the target and the bin are empty, no block; the healthy ones stand |
+| Kinetic part, forwarder, boiler heater, edge point | - | as not registered |
+| Basin recipe with a predicate, schematicannon with a priced block | - | rests with its ingredients, the healthy one makes 3 of 3; two printed for two of the block |
+| Setting whose `on_change` panics, tuned Redstone Links, display link | - | value 40, the frequencies and the chosen source kept |
+| Bearing with an actor, an interaction, an attached block and a barrel | - | turns on; all blocks land, or drop where another landed first; 9 coal in the barrel |
+| Train on a condition that panics | - | pauses with its schedule, and runs on with the other mod's condition |
+| World opened again with `probe` mended | - | the value, frequency, display source, edge point and schedule are back in use, and the arm puts its coal down |
+
+For the panic in a click on a moving block the game printed its own report as well ("Recovered from an error"). Create and the player went on.
+
+**The review found goods given away in three places.** A belt machine's writes stood while its stack stayed. A basin fill that ran `apply_recipe` was undone only
+in its items, not in the tanks. A recipe whose predicate panicked ran without it. "Before" is the branch at `17193cd8`, player in survival, both modes, each
+with the healthy addon's machine beside it, which did its work before and after; every item and mB counted:
+
+| `probe`'s callback writes, then panics | Before | Fix |
+| --- | --- | --- |
+| Machine over a depot with 8 coal: takes them into a bin | 8 on the depot and 8 in the bin | 8 on the depot |
+| The same, puts 3 emeralds on the depot beside | 8 coal and 3 emeralds | 8 coal |
+| The same, moves the 8 coal to the depot beside through `ITEMS` | 8, on the depot beside | 8, where they were |
+| Machine over a moving belt with 8 coal, 5 redstone and 3 flint: takes the coal into a bin | all three and 8 coal in the bin | all three, moving on |
+| The same, puts 3 emeralds on that belt and 3 on a depot beside | all three and 6 emeralds | all three, moving on |
+| Basin fill, 4 sticks, 1000 mB water: `apply_recipe` (stick and 250 mB water to a diamond and 250 mB lava) | 4 sticks, 750 mB water, 250 mB lava | 4 sticks, 1000 mB water |
+| The same on a basin whose results go out sideways | 4 sticks, 750 mB water, nothing below | 4 sticks, 1000 mB water, nothing below |
+| Saved data merged into a depot and a basin | 33 coal in each | as before the call |
+| Press over a recipe with a predicate that panics | 3 diamonds | rests, asked once |
+| World opened again with `probe` mended | both basins 250 mB water short, the one facing down 250 mB lava over | all work, nothing missing or extra |
+
+Tests: one for each kind of callback, and the helper's own. With the catch taken out 26 fail, and nothing else does. With the
+undoing taken out six fail: the spout's, the arm's, two of a belt machine and two of `apply_recipe`. With only the basin's tanks left out of the undoing those last
+two fail, and with the old answer for a panicked predicate its test fails.
+
+The whole scene above was played again on this build, 69 of 69 checks in both modes. Changes to Create's own blocks from a callback too: a cogwheel set there leaves
+nothing behind after a panic, and turns after a healthy one. Saved data merged into a fluid tank or a basin's tanks changes nothing, with or without a panic.
+
+**Not played:** a panic on a loose item in a fan's air, a spouting block entity, an arm point that gives items
+(test only), a display target whose size panics (test only), another player's client that has the panic alone. The cost was timed only outside the game:
+a trivial call takes 2.4 ns with the catch, 1.5 ns without (best of 200 runs). Once something was dropped, each call also looks through the list of
+dropped ones. The transaction round a commit was not timed.
+
 ## What removed blocks held around a save, and an anchor cloned over as its chunk loads (branch `fix/drops-before-save`, #1295, #1296), in game on Dev `814d486`
 
 - **What a removed block held** dropped after the save of its tick, so a crash then lost it. All of it drops before the save now, and also before the level's tick,
