@@ -417,6 +417,8 @@ impl Hooks for Create {
         glue::schematics::player_logged_out(event.player);
         glue::trains::player_logged_out(host, event.player);
         glue::trains::rider_logged_out(host, event.player);
+        glue::contraptions::rejoin::logged_out(host, event.player);
+        glue::trains::riding::logged_out(host, event.player);
     }
 
     fn chunk_sent(&self, host: &mut dyn ServerHost, event: &mut ChunkSentEvent) {

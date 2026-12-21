@@ -199,10 +199,50 @@ pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))
 }
 
+/// Where a player `[half their width, height]` who had the place `at` (in its blocks' space) on
+/// structure `owner` has it now ([`create_engine::rejoin::fits`]). Nobody is put on one turned on
+/// its side.
+pub fn fits(dim: usize, owner: Owner, at: [f64; 3], body: [f64; 2]) -> Option<[f64; 3]> {
+    PLACED.with_borrow(|m| {
+        let p = m.get(&(dim, owner)).filter(|p| upright(p.rotation))?;
+        let place = [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
+        let fits = create_engine::rejoin::fits(&p.shape.boxes, place, body)?;
+        Some([at[0], at[1] + fits[1] - place[1], at[2]])
+    })
+}
+
+/// Whether nothing of structure `owner` stands between its places `from` and `to`
+/// ([`create_engine::rejoin::clear`]).
+pub fn clear(dim: usize, owner: Owner, from: [f64; 3], to: [f64; 3], body: [f64; 2]) -> bool {
+    PLACED.with_borrow(|m| {
+        m.get(&(dim, owner)).is_some_and(|p| {
+            let framed = |at: [f64; 3]| [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
+            create_engine::rejoin::clear(&p.shape.boxes, framed(from), framed(to), body)
+        })
+    })
+}
+
+/// Whether a structure turned by `rotation` stands upright enough to stand on.
+pub fn upright(rotation: [f32; 4]) -> bool {
+    let [x, _, z, _] = rotation;
+    1.0 - 2.0 * (x * x + z * z) > UPRIGHT
+}
+
+/// The share of up a structure keeps that is not on its side; the steepest track's is more.
+const UPRIGHT: f32 = 0.6;
+
 /// Whether the structure an anchor keeps as `owner` (not a cart's or a carriage's) has a block at
 /// offset `local`.
 pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
     anchored_blocks(dim, owner).iter().any(|(o, _)| *o == local)
+}
+
+/// Whether the structure an anchor keeps as `owner` has a seat at offset `local`.
+pub fn anchored_seat(lv: &ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    anchored_blocks(lv.dim, owner)
+        .into_iter()
+        .filter(|(o, _)| *o == local)
+        .any(|(_, s)| super::unnum(s).is_some_and(|s| super::moving_seats::is_seat(&*lv.host, s)))
 }
 
 /// The structure the carrier `entity` (a stand-in, or a cart's rider) carries.
@@ -293,6 +333,11 @@ impl Subsystem for Colliders {
         contacts::world_closed();
         super::footing::world_closed();
         super::moving_seats::forget();
+        super::rejoin::world_closed();
+    }
+
+    fn player_joined(&self, host: &mut dyn ServerHost, player: crate::platform::PlayerRef) {
+        super::rejoin::logged_in(host, player);
     }
 
     /// A stand-in came back from its chunk's save: its structure takes it again as it places its
@@ -368,6 +413,7 @@ impl Subsystem for Colliders {
         contacts::server_pass(lv, &placing);
         super::footing::tick(lv, &placing);
         super::moving_seats::tick(lv);
+        super::rejoin::tick(lv, &placing);
         let carriers: Vec<_> = PLACED.with_borrow(|m| {
             let here = m.iter().filter(|(k, _)| k.0 == dim);
             here.map(|(k, p)| (k.1, p.entity)).collect()
@@ -793,6 +839,23 @@ fn boxes(
             max: [0, 1, 2].map(|i| b[i + 3] + shift[i]),
         })
         .collect()
+}
+
+/// The structure `carrier` carries, as the level's passes have it.
+#[cfg(test)]
+pub(super) fn placing_for_test(carrier: EntityRef) -> Placing {
+    PLACED.with_borrow(|m| {
+        let p = m.values().find(|p| p.entity == carrier).unwrap();
+        Placing {
+            carrier,
+            shape: p.shape.clone(),
+            at: p.at,
+            rotation: p.rotation,
+            before: p.before,
+            mounted: false,
+            held: None,
+        }
+    })
 }
 
 #[cfg(test)]

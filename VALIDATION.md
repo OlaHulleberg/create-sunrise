@@ -9,6 +9,115 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Leaving and coming back on something that moves (branch `fix/rejoin-riding`, #1245, #1181), in game on Dev `814d486`
+
+- **An elevator seen late was drawn where it was when it set off.** The client that joined fell through it, and the server kicked its player for floating or they
+  died of the fall. Create's client takes the live offset from the first update it gets (`ElevatorPulleyBlockEntity.read`). Ours runs the elevator on to where it is.
+- **A player's place on a structure** is kept in their own data as they log out. Back in the world their client holds them until it draws the structure, puts them on it,
+  and the server seats them again if they sat. Create does neither: who logs out gets off (`removePassenger`), and comes back to where they were in the world. We go beyond it here.
+- **If the structure is no more**, they stand on the ground below, not on a track, in lava or in a block.
+
+Played in survival, 20 health, no effects, main `98fb7fa6` against the branch, on a dedicated server with a joined client (away for 5 s and 60 s) and in single player (back at once,
+as the world stands still). Both builds logged each client tick's place, ground, vehicle and structures.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Server, standing on a gantry of 3x3 | falls through its place, the gantry gone on (5 and 60 s) | on it (5 and 60 s) |
+| Server, standing on an elevator | falls: kicked for floating (5 s, 2 of 2), dead (60 s) | on it (5 and 60 s) |
+| Server, standing on a bearing, piston, pulley | on it (5 s; the bearing also 60 s) | on it (5 and 60 s) |
+| Server, standing on a train that drives | on the rails (5 and 60 s) | on it (5 and 60 s) |
+| Server, seated on a parked train | stands on the seat | seated |
+| Server, seated on a train that drives | on the rails | seated |
+| Server, seated, the train driven off, gone through a portal, or taken apart meanwhile | on the rails | seated 100 blocks on; seated in the Nether; standing on its blocks |
+| Server, standing, the train driven off or taken apart meanwhile | on the rails; not read | on it; standing on its blocks |
+| Server, seated on a bearing | falls to their death | seated (a piston too) |
+| Single player, standing on the five machines | on them | on them |
+| Single player, standing on a train that drives | falls, 2 of 3 | on it, 2 of 2 |
+| Single player, seated on a parked train | falls to the rails, no train to be seen for 6 s, 2 of 2 | seated |
+| Single player, seated on a gantry, bearing, elevator | stands on the seat (the piston too) | seated (the piston not played) |
+| Server, the bearing, piston, gantry shaft, pulley or elevator pulley removed while away | not played | stands on the blocks it left |
+| The same, and all its blocks | not played | stands on the ground up to 100 blocks below, 20 health |
+| Online the whole time, both modes: walks and jumps on an elevator | goes up with it | the same height, to 0.1 block |
+| Online the whole time, both modes: walks and jumps on a train that drives | the jumps end on the rails behind it; walking, 2 of 8 fell off | the same; walking, 3 of 8 fell off |
+
+One early run of the seat on a bearing in single player failed as the client stopped answering before it left the world. It did not happen again, and its cause was not found.
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1565 mod tests, 2053 engine tests, 76 `create-data` and 173 fuzzer tests pass. Twenty-eight parts of the fix
+taken out one at a time each fail a test. Only shown in game: that the game calls it as a player logs out, sitting down again on a machine's seat, the footing that keeps a server from
+kicking who waits in the air, and going along into another dimension. Neither tested nor played: a structure on its side. The table was played with debug logging
+in the build. The final build without it was played again on the gantry, elevator, driving train and seats (nine rides, both modes): the same results.
+
+**Fast structures, after review.** The place was first worked out on the server from the player's position and the structure's pose, which come from different
+ticks; at 256 rpm it came out above the floor or inside it (seen in a log of both). Now the client tells the place it draws them at, and the server keeps it if the
+structure had that place near the player within the last 40 ticks. Rounds of leaving under way and coming back at once, in survival at 20 health with no effects,
+standing in the middle, at an edge, on a slab or stairs, and seated; single player (sp) and a dedicated server with 0, 50 or 150 ms each way. Held means back on
+the structure at their place, or seated again, with full health. Branch: a build with debug logging made while `bdad1d25` was written, before its last change to the hand-off; main `b47dc94c`:
+
+| Structure, speed | Branch | Main |
+| --- | --- | --- |
+| Elevator, 256 rpm | sp 10/10, server 0, 50, 150 ms 10/10 each | sp 0/10, server 1/10, 150 ms 1/10 |
+| Rope pulley, 256 rpm | sp 10/10, server 0, 50, 150 ms 10/10 each | sp 1/6, server 0/7, 150 ms 0/9 |
+| Bearing, 256 rpm | sp 6/6, server 0, 50, 150 ms 6/6 each | sp 0/6, server 0/6 |
+| Gantry, 256 rpm | sp 6/6, server 5/6 at each delay | sp 0/6, server 0/6, 50 ms 0/6 |
+| Train, driving | sp 2/4, server 2/4, 50 and 150 ms 4/4 | sp 2/4, server 0/4, 50 ms 0/4 |
+| Elevator, pulley, gantry, bearing, 4 rpm | sp 4/4 each; server elevator and gantry 4/4, bearing 3/4, 3/4, 2/4 | bearing on a server 0/4 |
+
+The rounds that did not hold: the gantry seat on a server reached its end and was taken apart while away (they stood on its blocks); on the train they came back 0.4
+to 1.3 blocks further back on it, for one to three ticks after the server's last word the client is not carried, cause not found; on a 4 rpm bearing
+they were on it, 0.5 to 1.6 blocks from their place, not traced. Not counted, as the rig missed: the player off the structure or dead before leaving, or no log of
+the round (the 4 rpm pulley and piston on a server, the horizontal piston on a server, which arrived and became blocks before they came back, leaving them on
+the ground below at full health). The vertical piston: sp 9/10; on a server riding it up for over 4 seconds kicks the player for floating, on main as here, so it
+was not played. A gantry on its side was not played. The horizontal piston has no scored round on a server. Online the whole time, on `f5b5e8c8`: walking and
+jumping on an elevator ends the same as on main to 0.03; jumping on a driving train ends on the rails on both; walking on it 3 of 8 fell off here, 2 of 8 on
+main, each time about a block aside, so a difference is not shown either way.
+
+The machine taken away with all its blocks while away, on `f49eb619`: over lava they stand beside it; over nothing (water from around flowing in, hanging
+over the void) and on a track in a tunnel a train would hit, they go to their respawn point, at 20 health. While the respawn point has no ground they are held
+and the reason is logged once. Also on `f49eb619`, on a server: seated on each of the five machines after 60 s away, seated again; an elevator left with its
+chunk unloaded for 25 s, on it; five rides of a 64 rpm elevator left under way, on it. `3b71b7c4` after that only moves the hand-off height into the engine,
+the same expression; it was not played.
+
+**After the second review.** The server took the place a client told without having seen the player on that structure or
+in that level: a modified client was taken along by a lift it never stood on, into a closed room, and a client sent to
+the overworld by a command came back on its train in the Nether. Now the server keeps its own record: the structure whose
+pose of the last 40 ticks had its floor at the player's feet, give or take a tick of its way, in their level (a floor a
+jump's height under them is not enough). The client's place is taken only on that
+structure, in that level, within 1.5 blocks of its way, on a floor, with nothing of it between that place and the
+server's own, finite and within 4096 blocks, at up to ten words at once and one a tick after; otherwise the server's own
+place stands while it still has them on it. A change of level, death or spectating forgets both. Two more faults, found by
+debug logs: leaving in the first blocks of a fast lift's way down, the floor drops away faster than the player falls, so
+their client no longer said it carried them and the server dropped the place; the server's own record now keeps it.
+And in the 6-wide tunnel the seat put their head in the ceiling, and the search for ground only lifted them, so every
+spot failed and they went to the world spawn; now it goes down from there, to the floor beside the rails (the train taken
+apart, a cabin's width counts as its lane).
+
+Played on a build of the fix with debug logging, then again on the final commit with only a review-only hook (never
+committed) that makes the client tell a place at an offset from its feet, or nothing more, and a line logging the
+client's place for the rig; survival, 20 health, no effects. After: the debug build, then the final commit.
+
+| Scene | Before (`4510078c`) | After |
+| --- | --- | --- |
+| Forged: standing outside a glass room on an elevator, the client tells a place inside, 1.47 blocks off (server: the lift called up meanwhile too; single player) | not played here (review: inside the room) | outside, 20 hp, nothing kept: server honest, forged, and forged with the lift called up 50 blocks; single player honest and forged; final: server forged with the lift called, single player forged |
+| Server: standing on a train in the Nether, a command to the same place in the overworld, kicked, back; honest client and a client that tells nothing more | back on the train in the Nether (honest; the silent client not played here) | in the overworld where they were, 20 hp, both, on both builds |
+| Elevator 256 rpm, left 4 to 9 blocks into its way down | dead: single player 2/2, server 50 ms 2/2 | on it at the floor, 20 hp: single player 3/3, server 0, 50 and 150 ms 3/3 each; final: 3/3 each |
+| The same, going up | on it 2/2 each | on it 3/3 each; final: 3/3 each |
+| Tunnel 6 wide, train taken apart while away (server) | world spawn, 180 blocks off | on the floor beside the rails, 20 hp, there 20 s later, on both builds |
+
+The earlier table again, short, on the final commit with the same hook and line (survival, 256 rpm, leaving under way): elevator (middle, edge) single player 4/4, server 50 ms 4/4;
+pulley single player 4/4, server 50 ms 4/4; bearing (middle, seated) 4/4 and 4/4; gantry (middle, seated) 4/4 and 4/4;
+driving train, single player and server: seated 2/2 each, standing back on it 0.5 to 0.9 blocks further back and 0.5 up,
+2/2 each, as before this round (cause not found). No round lost health on return; on the train, health sampled for 12 s
+after return stayed what it was as they left. In single player the rig's train rounds start at 19.5 and then 17 health,
+lost before they leave, as on main.
+
+Checks on the commit: the SDK check, formatting, Clippy for mod, engine and fuzzer clean; 1571 mod tests, 2059 engine, 76 `create-data` and 173 + 1 fuzzer tests pass. Each of the 26 parts of
+this round taken out in turn fails a test. Not done: whether the server keeps an online player out of a structure's walls;
+a forged place through a wall from a player standing on the structure (unit tests only); the Nether hop in single player (the rig drives it with server commands); the tunnel in single player, where nothing
+takes the train apart while the player is away; a train other than
+the rig's (its lane came from the cabin's width, as the train was taken apart).
+
+**Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
+
 ## A broken railway curve came back after the world was reopened (branch `fix/curve-kept`, #1305), in game on Dev `814d486`
 
 - **Not written.** The railway's file (`railway.nbt`) was written only when something had built the track graph since the last save: trains, signals, or a right

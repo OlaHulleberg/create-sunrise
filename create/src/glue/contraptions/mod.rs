@@ -126,6 +126,7 @@ pub(crate) use mounted_menu::opened as container_opened;
 pub(crate) mod moving_seats;
 pub(crate) mod poles;
 pub(crate) mod recorded;
+pub(crate) mod rejoin;
 pub(crate) mod ropes;
 mod seated_view;
 pub mod seats;
@@ -431,6 +432,14 @@ impl Subsystem for Contraptions {
         channel: &str,
         data: &[u8],
     ) -> bool {
+        if channel == rejoin::PLACED {
+            rejoin::answered(player.uuid());
+            return true;
+        }
+        if channel == rejoin::STANDS {
+            rejoin::said(&*host, player, data);
+            return true;
+        }
         if channel != draw::CONTROLS_CHANNEL && channel != draw::CART_CHANNEL {
             return false;
         }
@@ -489,6 +498,10 @@ impl Subsystem for Contraptions {
         }
         if channel == contacts::TELEPORT {
             contacts::teleported();
+            return true;
+        }
+        if channel == rejoin::PLACE {
+            contacts::comes_back(data);
             return true;
         }
         if channel == contacts::SEAT_LEFT {
