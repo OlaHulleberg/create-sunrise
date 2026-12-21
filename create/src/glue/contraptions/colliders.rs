@@ -199,16 +199,19 @@ pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))
 }
 
-/// Whether a player `[half their width, height]` has the place `at` (in its blocks' space) on
-/// structure `owner` where it stands now. Nobody is put on one turned on its side.
-pub fn fits(dim: usize, owner: Owner, at: [f64; 3], body: [f64; 2]) -> bool {
+/// Where a player `[half their width, height]` who had the place `at` (in its blocks' space) on
+/// structure `owner` has it now ([`create_engine::rejoin::fits`]). Nobody is put on one turned on
+/// its side.
+pub fn fits(dim: usize, owner: Owner, at: [f64; 3], body: [f64; 2]) -> Option<[f64; 3]> {
     PLACED.with_borrow(|m| {
-        m.get(&(dim, owner)).is_some_and(|p| {
-            let [x, _, z, _] = p.rotation;
-            let at = [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
-            1.0 - 2.0 * (x * x + z * z) > UPRIGHT
-                && create_engine::rejoin::fits(&p.shape.boxes, at, body)
-        })
+        let p = m.get(&(dim, owner))?;
+        let [x, _, z, _] = p.rotation;
+        if 1.0 - 2.0 * (x * x + z * z) <= UPRIGHT {
+            return None;
+        }
+        let place = [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
+        let fits = create_engine::rejoin::fits(&p.shape.boxes, place, body)?;
+        Some([at[0], at[1] + fits[1] - place[1], at[2]])
     })
 }
 

@@ -406,6 +406,12 @@ impl Structure<'_> {
         [x, y + spot.up, z]
     }
 
+    /// The place of world point `p` in its blocks' space: `spot_at` the other way.
+    pub fn spot_of(&self, p: V) -> V {
+        let at = self.place_of(p);
+        [0, 1, 2].map(|i| at[i] - self.shift[i] + 0.5)
+    }
+
     /// Whether its boxes keep a player with the box `bounds` from floating, as blocks at their
     /// place would (`ServerGamePacketListenerImpl.noBlocksAround`).
     pub fn holds_up(&self, bounds: Aabb) -> bool {
@@ -1327,6 +1333,17 @@ const FARTHEST_STEP: f64 = 0.3;
 
 /// What goes by less in a tick stands still: the rounding on a level track comes to about 1.0e-10.
 const STILL: f64 = 1.0e-5;
+
+/// The velocity of a body that stands: a tick's fall the ground took back, as the game leaves it.
+const STANDS: V = [0.0, -0.0784, 0.0];
+
+/// The velocity of a body put at `at` on structure `s`: it falls or rises with its place there and
+/// stands on it, as one that rode it. The structure takes it along sideways by itself. With less,
+/// the structure would not count it as standing on it in the next tick, and at an edge, where no
+/// block is under its middle, nothing would take it along.
+pub fn put_on(s: &Structure<'_>, at: V) -> V {
+    [0.0, s.contact_point_motion(at)[1] + STANDS[1], 0.0]
+}
 
 /// Whether a client's player meets a structure after all the others around them, `held` being that it
 /// was the last to touch them a tick ago, and `step` how far it goes in this one. Where a slope levels
@@ -3241,6 +3258,48 @@ mod tests {
             }
             let went = b.position[0] - place[0];
             assert!((went - goes).abs() < 0.01, "{x} {step} {second}: {went}");
+        }
+    }
+
+    #[test]
+    fn who_is_put_on_a_structure_stands_on_it_and_is_taken_along() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        // A train, and a platform going down, the player at its edge.
+        for (step, height, place, goes) in [
+            ([0.49, 0.0, 0.0], None, [6.0, 0.5, 1.0], [0.49, 0.0, 0.0]),
+            (
+                [0.0, -0.49, 0.0],
+                Some(0.5),
+                [6.6, 0.5, 1.0],
+                [0.0, -0.49, 0.0],
+            ),
+        ] {
+            let s = Structure {
+                boxes: &WIDE,
+                at: step,
+                rotation: level,
+                before: ([0.0; 3], level),
+                shift: [0.0; 3],
+                surface: &plain,
+            };
+            let mut b = Walker::at(place).body;
+            b.velocity = put_on(&s, place);
+            // The game moves it first.
+            b.shift(b.velocity);
+            let mut on = Stood {
+                left: s.before,
+                touching: true,
+                height,
+                taken: [0.0; 3],
+            };
+            let r = carry(&s, &mut b, &mut on, &mut |_, d| d).unwrap();
+            let went = sub(r.position, place);
+            assert!(r.surface, "{step:?}");
+            assert_eq!(r.velocity[0], 0.0);
+            assert!(
+                (0..3).all(|i| (went[i] - goes[i]).abs() < 0.01),
+                "{step:?}: {went:?}"
+            );
         }
     }
 

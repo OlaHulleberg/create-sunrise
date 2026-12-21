@@ -5,8 +5,51 @@
 //! to have it, which puts them there. If it is no more, they are put on the ground below.
 
 use crate::collider::Aabb;
+use crate::contact::Matrix;
+use crate::graph::Graph;
+use crate::trains::CarBlocks;
+use std::collections::VecDeque;
 
 type V = [f64; 3];
+
+/// How many ticks late a player's own moves and what their client says of them may come.
+const LATE: usize = 40;
+
+/// Where a structure stood in the last ticks: its carrier and unit quaternion `[x, y, z, w]`. A
+/// player's client has it where it was some ticks ago, or a tick ahead. So their place on it is
+/// not where the server has them against where it is now, but what their client says, if it was
+/// so in one of these.
+#[derive(Clone, Debug, Default)]
+pub struct Stands(VecDeque<(V, [f64; 4])>);
+
+/// How far a player may be from the place they say they have: a step and a jump.
+const BESIDE: f64 = 1.5;
+/// The farthest a place goes in a tick with someone on it: beyond, it was put elsewhere.
+const FASTEST: f64 = 4.0;
+
+impl Stands {
+    pub fn stood(&mut self, at: V, rotation: [f64; 4]) {
+        self.0.truncate(LATE);
+        self.0.push_front((at, rotation));
+    }
+
+    /// Whether a player at `feet` was at the point `place` of its frame, give or take a tick of its way.
+    pub fn had(&self, place: V, feet: V) -> bool {
+        let points: Vec<V> = self
+            .0
+            .iter()
+            .map(|&(at, turn)| {
+                let p = Matrix::of(turn).transform(place);
+                [0, 1, 2].map(|i| at[i] + p[i])
+            })
+            .collect();
+        (0..points.len()).any(|i| {
+            let step = |j: usize| points.get(j).map_or(0.0, |p| distance(*p, points[i]));
+            let way = step(i + 1).max(step(i.saturating_sub(1)));
+            distance(points[i], feet) <= BESIDE + way.min(FASTEST)
+        })
+    }
+}
 
 /// How long after a structure last carried a player in the air, as they jump on it, they still
 /// belong to it.
@@ -60,7 +103,7 @@ pub enum Step {
     Tell,
     /// They are on it.
     Done,
-    /// They are put on the ground.
+    /// They are put on the ground. If that can't be yet, they stay and it is tried again soon.
     Down,
 }
 
@@ -78,11 +121,31 @@ pub struct Waiting {
     waited: u32,
     missing: u32,
     told: u32,
+    /// Their structure is no more.
+    down: bool,
 }
 
 impl Waiting {
     /// A tick. `answered`: their client has put them on it.
     pub fn step(&mut self, found: Found, answered: bool) -> Step {
+        if self.down {
+            self.told += 1;
+            let again = self.told.is_multiple_of(TELL);
+            return if again { Step::Down } else { Step::Wait };
+        }
+        let step = self.next(found, answered);
+        if step == Step::Down {
+            (self.down, self.told) = (true, 0);
+        }
+        step
+    }
+
+    /// Whether their structure is no more and they are on their way to the ground.
+    pub fn lands(&self) -> bool {
+        self.down
+    }
+
+    fn next(&mut self, found: Found, answered: bool) -> Step {
         self.waited += 1;
         match found {
             Found::Gone | Found::Stands { fits: false } => Step::Down,
@@ -109,21 +172,110 @@ impl Waiting {
     }
 }
 
-/// How far under a player's feet the top of what bears them may be, or over them.
+/// How far under a player's feet the top of what bears them may be.
 const UNDER: f64 = 1.5;
+/// How deep in a floor their feet may be and still be put on it: a step.
+const DEEP: f64 = 0.6;
 const SUNK: f64 = 0.0625;
 
-/// Whether a player `[half their width, height]` has their place `at` on a structure, in the frame
-/// of its boxes: a box to stand on, and none in the way.
-pub fn fits(boxes: &[Aabb], at: V, [half, height]: [f64; 2]) -> bool {
+/// Where a player `[half their width, height]` who had the place `at` on a structure, in the frame of
+/// its boxes, has it now: there, or on top of the floor their feet are in. None without a
+/// floor, or with something built there.
+pub fn fits(boxes: &[Aabb], at: V, [half, height]: [f64; 2]) -> Option<V> {
     let over = |b: &Aabb, half: f64| {
         at[0] + half > b[0] && at[0] - half < b[3] && at[2] + half > b[2] && at[2] - half < b[5]
     };
-    let bears = |b: &Aabb| over(b, half) && b[4] <= at[1] + SUNK && b[4] >= at[1] - UNDER;
     // Turned, a player's box is not the structure's way round.
     let blocks =
-        |b: &Aabb| over(b, half * 0.5) && b[1] < at[1] + height - SUNK && b[4] > at[1] + SUNK;
-    boxes.iter().any(bears) && !boxes.iter().any(blocks)
+        |b: &&Aabb, y: f64| over(b, half * 0.5) && b[1] < y + height - SUNK && b[4] > y + SUNK;
+    let top = boxes
+        .iter()
+        .filter(|b| blocks(b, at[1]) && b[4] <= at[1] + DEEP)
+        .map(|b| b[4])
+        .fold(at[1], f64::max);
+    let bears = |b: &Aabb| over(b, half) && b[4] <= top + SUNK && b[4] >= top - UNDER;
+    let free = !boxes.iter().any(|b| blocks(&b, top));
+    (boxes.iter().any(bears) && free).then_some([at[0], top, at[2]])
+}
+
+/// Where trains go near a place: the pieces of track there, and the room the widest and tallest
+/// train of the world takes over them.
+#[derive(Clone, Debug)]
+pub struct Lanes {
+    /// Each with the room to its sides.
+    pieces: Vec<([V; 2], f64)>,
+    /// The room down and up from the track.
+    down: f64,
+    up: f64,
+}
+
+/// A train nobody has built yet is as wide and tall as one of plain bogeys with a cabin.
+const CABIN: [f64; 3] = [1.5, 0.0, 5.0];
+/// How far the middle of a long carriage leaves the track to the side in a turn.
+const SWINGS: f64 = 1.5;
+
+impl Lanes {
+    /// Those within `reach` sideways of `near` in level `dim`. `cars`: the world's carriages,
+    /// each with the way its train ran as it was built.
+    pub fn near<'a>(
+        graph: &Graph,
+        cars: impl Iterator<Item = ([i32; 2], &'a CarBlocks)>,
+        dim: usize,
+        near: V,
+        reach: f64,
+    ) -> Lanes {
+        let [mut side, mut down, mut up] = CABIN;
+        for (heading, blocks) in cars {
+            for (o, _) in blocks {
+                // From the track's middle, which a bogey's block stands a block over.
+                let across = f64::from(o[0] * heading[1].abs() + o[2] * heading[0].abs());
+                side = side.max(across.abs() + 0.5);
+                down = down.max(-1.0 - f64::from(o[1]));
+                up = up.max(f64::from(o[1]) + 2.0);
+            }
+        }
+        let mut pieces = Vec::new();
+        // An edge and its reverse are one piece of track.
+        for (e, edge) in graph.edges.iter().enumerate().step_by(2) {
+            if edge.interdimensional || graph.dims[edge.from] != dim {
+                continue;
+            }
+            let steps = edge
+                .turn
+                .as_ref()
+                .map_or(1, |_| graph.length(e).ceil().max(1.0) as u32);
+            let at = |i: u32| graph.position(e, f64::from(i) / f64::from(steps));
+            let side = side + if edge.turn.is_some() { SWINGS } else { 0.0 };
+            let close = |[a, b]: &[V; 2]| {
+                [0, 2].iter().all(|&i| {
+                    a[i].min(b[i]) - near[i] < reach + side
+                        && near[i] - a[i].max(b[i]) < reach + side
+                })
+            };
+            let here = (0..steps).map(|i| [at(i), at(i + 1)]).filter(close);
+            pieces.extend(here.map(|piece| (piece, side)));
+        }
+        Lanes { pieces, down, up }
+    }
+
+    /// Whether a train there would hit a player `[half their width, height]` at `feet`.
+    pub fn hit(&self, feet: V, [half, height]: [f64; 2]) -> bool {
+        self.pieces.iter().any(|([a, b], side)| {
+            let along = [b[0] - a[0], b[2] - a[2]];
+            let to = [feet[0] - a[0], feet[2] - a[2]];
+            let length = along[0] * along[0] + along[1] * along[1];
+            let t = if length == 0.0 {
+                0.0
+            } else {
+                ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0)
+            };
+            let track = a[1] + (b[1] - a[1]) * t;
+            let beside = (to[0] - along[0] * t).hypot(to[1] - along[1] * t);
+            beside < side + half
+                && feet[1] < track + self.up
+                && feet[1] + height > track - self.down
+        })
+    }
 }
 
 /// A block a player may land in or on.
@@ -131,7 +283,7 @@ pub fn fits(boxes: &[Aabb], at: V, [half, height]: [f64; 2]) -> bool {
 pub enum Cell {
     Open,
     Water,
-    /// Lava, fire, a track: nobody is put there.
+    /// Lava, fire: nobody is put there.
     Harm,
 }
 
@@ -141,10 +293,12 @@ pub trait Ground {
     fn boxes(&mut self, bounds: Aabb) -> Vec<Aabb>;
     fn cell(&mut self, at: [i32; 3]) -> Cell;
     fn bottom(&self) -> i32;
+    /// Whether a train may hit who stands at `feet`.
+    fn in_the_way(&self, feet: V, body: [f64; 2]) -> bool;
 }
 
 /// How far around a player is looked for ground, and how far they are lifted out of blocks.
-const AROUND: i32 = 8;
+pub const AROUND: i32 = 8;
 const LIFT: i32 = 4;
 
 /// Where a player `[half their width, height]` at `feet` is put on the ground: on the first floor
@@ -202,7 +356,7 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
     while at[1] > f64::from(world.bottom()) {
         match world.cell(cell(at)) {
             Cell::Open => {}
-            Cell::Water => return Some(at),
+            Cell::Water => return (!world.in_the_way(at, body)).then_some(at),
             Cell::Harm => return None,
         }
         let to = (at[1] - 1.0e-4).floor();
@@ -220,7 +374,7 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
             let on = world.cell(cell(at));
             let harm =
                 on == Cell::Harm || world.cell(cell([at[0], at[1] - 0.01, at[2]])) == Cell::Harm;
-            return (!harm).then_some(at);
+            return (!harm && !world.in_the_way(at, body)).then_some(at);
         }
         at[1] = to;
     }
@@ -265,27 +419,180 @@ mod tests {
             let mut w = Waiting::default();
             (1..).find(|_| w.step(found, false) == Step::Down).unwrap()
         };
+        assert_eq!(after(Found::Gone), 1);
         assert_eq!(after(Found::Missing { ticking: true }), MISSING);
         assert_eq!(after(Found::Missing { ticking: false }), WAIT);
         assert_eq!(after(Found::Away), WAIT);
     }
 
     #[test]
-    fn a_place_needs_a_floor_and_room() {
-        let floor = [-1.0, -0.5, -1.0, 2.0, 0.5, 2.0];
-        assert!(fits(&[floor], [0.0, 0.5, 0.0], BODY));
-        assert!(fits(&[floor], [0.0, 1.6, 0.0], BODY), "in a jump");
-        assert!(!fits(&[floor], [4.0, 0.5, 0.0], BODY), "beside it");
-        assert!(!fits(&[], [0.0, 0.5, 0.0], BODY));
-        let wall = [-0.5, 0.5, -0.5, 0.5, 1.5, 0.5];
-        assert!(!fits(&[floor, wall], [0.0, 0.5, 0.0], BODY));
+    fn who_cannot_be_put_down_yet_waits_and_it_is_tried_again() {
+        let mut w = Waiting::default();
+        assert!(!w.lands());
+        assert_eq!(w.step(Found::Gone, false), Step::Down);
+        for _ in 0..3 {
+            assert!(w.lands());
+            for _ in 1..TELL {
+                assert_eq!(w.step(Found::Stands { fits: true }, true), Step::Wait);
+            }
+            assert_eq!(w.step(Found::Stands { fits: true }, true), Step::Down);
+        }
     }
 
-    struct Blocks(Vec<[i32; 3]>, Vec<([i32; 3], Cell)>);
+    #[test]
+    fn a_place_needs_a_floor_and_room() {
+        let floor = [-1.0, -0.5, -1.0, 2.0, 0.5, 2.0];
+        let same = |boxes: &[Aabb], at| assert_eq!(fits(boxes, at, BODY), Some(at));
+        same(&[floor], [0.0, 0.5, 0.0]);
+        same(&[floor], [0.0, 1.6, 0.0]);
+        same(&[floor], [2.2, 0.5, 0.0]);
+        assert_eq!(fits(&[floor], [4.0, 0.5, 0.0], BODY), None, "beside it");
+        assert_eq!(fits(&[], [0.0, 0.5, 0.0], BODY), None);
+        let wall = [-0.5, 0.5, -0.5, 0.5, 1.5, 0.5];
+        assert_eq!(fits(&[floor, wall], [0.0, 0.5, 0.0], BODY), None);
+        // A stair's upper half beside their feet is none.
+        let half = [0.3, 0.5, -0.5, 0.8, 1.0, 0.5];
+        same(&[floor, half], [0.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn who_is_a_little_in_the_floor_is_put_on_top_of_it() {
+        let floor = [-1.0, -0.5, -1.0, 2.0, 0.5, 2.0];
+        let on = Some([0.0, 0.5, 0.0]);
+        assert_eq!(fits(&[floor], [0.0, 0.0, 0.0], BODY), on);
+        assert_eq!(fits(&[floor], [0.0, 0.375, 0.0], BODY), on);
+        let low = [-0.5, 1.8, -0.5, 0.5, 2.5, 0.5];
+        assert_eq!(fits(&[floor, low], [0.0, 0.0, 0.0], BODY), None, "no room");
+    }
+
+    const LEVEL: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+
+    #[test]
+    fn a_place_is_theirs_if_the_structure_had_it_there_of_late() {
+        // Up a block a tick, as an elevator at 256 rpm.
+        let mut s = Stands::default();
+        for y in 0..100 {
+            s.stood([0.0, f64::from(y), 0.0], LEVEL);
+        }
+        let place = [0.5, 1.0, 0.5];
+        let feet = |y: f64| [0.5, y + 1.0, 0.5];
+        for y in [100.0, 99.0, 93.0, 60.0] {
+            assert!(s.had(place, feet(y)), "{y}");
+        }
+        assert!(!s.had(place, feet(50.0)), "long ago");
+        assert!(!s.had(place, feet(110.0)), "ahead of it");
+        assert!(!s.had([4.5, 1.0, 0.5], feet(93.0)), "another place on it");
+        // Standing still, no more than a step away.
+        let mut s = Stands::default();
+        (0..5).for_each(|_| s.stood([0.0; 3], LEVEL));
+        assert!(s.had(place, feet(0.0)));
+        assert!(!s.had(place, feet(2.0)));
+        assert!(!Stands::default().had(place, feet(0.0)));
+    }
+
+    #[test]
+    fn a_place_on_one_that_turned_is_theirs_too() {
+        let mut s = Stands::default();
+        for tick in 0..10 {
+            let half = (f64::from(tick) * 76.8 / 2.0).to_radians();
+            s.stood([0.0; 3], [0.0, half.sin(), 0.0, half.cos()]);
+        }
+        // Six ticks late: turned by three.
+        let (sin, cos) = (3.0f64 * 76.8).to_radians().sin_cos();
+        let feet = [2.5 * cos, 1.0, -2.5 * sin];
+        assert!(s.had([2.5, 1.0, 0.0], feet));
+        assert!(!s.had([2.5, 8.0, 0.0], feet));
+    }
+
+    /// Track along x at y 10, z 0.5.
+    fn track() -> Graph {
+        let mut g = Graph::default();
+        let a = g.node(0, [-50.0, 10.0, 0.5]);
+        let b = g.node(0, [50.0, 10.0, 0.5]);
+        g.connect(a, b, None);
+        g
+    }
+
+    #[test]
+    fn beside_a_track_is_ground_but_not_where_a_train_passes() {
+        let g = track();
+        let lanes = Lanes::near(&g, std::iter::empty(), 0, [0.5, 12.0, 0.5], 9.0);
+        assert!(lanes.hit([0.5, 10.0, 0.5], BODY), "on the rails");
+        assert!(lanes.hit([0.5, 10.0, 2.0], BODY));
+        assert!(!lanes.hit([0.5, 10.0, 2.5], BODY), "beside them");
+        assert!(!lanes.hit([0.5, 15.0, 0.5], BODY), "over them");
+        assert!(!lanes.hit([0.5, 8.0, 0.5], BODY), "under the bridge");
+        let other = Lanes::near(&g, std::iter::empty(), 1, [0.5, 12.0, 0.5], 9.0);
+        assert!(!other.hit([0.5, 10.0, 0.5], BODY), "another level's");
+        // A tunnel 5 wide, and one of only its track.
+        for (width, to) in [(2, Some(2)), (1, None)] {
+            let floor = (-9..=9).flat_map(|x| (-width..=width).map(move |z| [x, 9, z]));
+            let mut w = Blocks {
+                lanes: Some(lanes.clone()),
+                ..Blocks::of(floor.collect())
+            };
+            let wall = (-9..=9)
+                .flat_map(|x| [-width - 1, width + 1].map(|z| (9..30).map(move |y| [x, y, z])));
+            w.solid.extend(wall.flatten());
+            let at = ground(&mut w, [0.5, 12.0, 0.5], BODY);
+            assert_eq!(
+                at.map(|at| (at[1], (at[2] - 0.5).abs() as i32)),
+                to.map(|z| (10.0, z))
+            );
+        }
+    }
+
+    #[test]
+    fn a_wide_train_and_a_turn_take_more_room() {
+        let car = vec![([0, 0, 0], 1), ([3, 5, -3], 1), ([0, -2, 0], 1)];
+        let cars = [([1, 0], &car)];
+        let g = track();
+        let lanes = Lanes::near(&g, cars.into_iter(), 0, [0.5, 12.0, 0.5], 9.0);
+        assert!(lanes.hit([0.5, 10.0, 4.0], BODY));
+        assert!(!lanes.hit([0.5, 10.0, 4.5], BODY));
+        assert!(lanes.hit([0.5, 16.5, 0.5], BODY), "tall");
+        assert!(lanes.hit([0.5, 8.0, 0.5], BODY), "hangs down");
+        let mut g = Graph::default();
+        let a = g.node(0, [0.0, 10.0, 0.0]);
+        let b = g.node(0, [20.0, 10.0, 20.0]);
+        let up = [0.0, 1.0, 0.0];
+        let axes = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]];
+        let turn = crate::bezier::Curve::new([[0.0, 10.0, 0.0], [20.0, 10.0, 20.0]], axes, [up; 2]);
+        let mid = turn.position(0.5);
+        g.connect(a, b, Some(turn));
+        let lanes = Lanes::near(&g, std::iter::empty(), 0, mid, 9.0);
+        let off = |d: f64| [mid[0] + d * 0.7071, mid[1], mid[2] - d * 0.7071];
+        assert!(lanes.hit(off(0.0), BODY));
+        assert!(lanes.hit(off(3.0), BODY));
+        assert!(!lanes.hit(off(4.0), BODY));
+    }
+
+    #[derive(Default)]
+    struct Blocks {
+        solid: Vec<[i32; 3]>,
+        cells: Vec<([i32; 3], Cell)>,
+        lanes: Option<Lanes>,
+    }
+
+    impl Blocks {
+        fn of(solid: Vec<[i32; 3]>) -> Blocks {
+            Blocks {
+                solid,
+                ..Blocks::default()
+            }
+        }
+
+        fn with(solid: &[[i32; 3]], at: [i32; 3], cell: Cell) -> Blocks {
+            Blocks {
+                cells: vec![(at, cell)],
+                ..Blocks::of(solid.to_vec())
+            }
+        }
+    }
 
     impl Ground for Blocks {
         fn boxes(&mut self, b: Aabb) -> Vec<Aabb> {
-            self.0
+            self.solid
                 .iter()
                 .map(|c| c.map(f64::from))
                 .map(|[x, y, z]| [x, y, z, x + 1.0, y + 1.0, z + 1.0])
@@ -294,18 +601,22 @@ mod tests {
         }
 
         fn cell(&mut self, at: [i32; 3]) -> Cell {
-            let cell = self.1.iter().find(|c| c.0 == at);
+            let cell = self.cells.iter().find(|c| c.0 == at);
             cell.map_or(Cell::Open, |c| c.1)
         }
 
         fn bottom(&self) -> i32 {
             -64
         }
+
+        fn in_the_way(&self, feet: V, body: [f64; 2]) -> bool {
+            self.lanes.as_ref().is_some_and(|l| l.hit(feet, body))
+        }
     }
 
     #[test]
     fn they_stand_on_the_first_floor_below_however_deep() {
-        let mut w = Blocks(vec![[0, 10, 0], [0, 3, 0]], vec![]);
+        let mut w = Blocks::of(vec![[0, 10, 0], [0, 3, 0]]);
         assert_eq!(
             ground(&mut w, [0.4, 80.3, 0.5], BODY),
             Some([0.4, 11.0, 0.5])
@@ -319,7 +630,7 @@ mod tests {
 
     #[test]
     fn who_is_in_a_block_comes_out_on_top_of_it() {
-        let mut w = Blocks(vec![[0, 10, 0], [0, 11, 0]], vec![]);
+        let mut w = Blocks::of(vec![[0, 10, 0], [0, 11, 0]]);
         assert_eq!(
             ground(&mut w, [0.5, 10.5, 0.5], BODY),
             Some([0.5, 12.0, 0.5])
@@ -328,26 +639,23 @@ mod tests {
 
     #[test]
     fn nobody_is_put_in_harm_or_over_nothing() {
-        let floor = vec![[0, 10, 0], [2, 10, 0]];
-        let mut w = Blocks(floor.clone(), vec![([0, 11, 0], Cell::Harm)]);
+        let floor = [[0, 10, 0], [2, 10, 0]];
+        let mut w = Blocks::with(&floor, [0, 11, 0], Cell::Harm);
         assert_eq!(
             ground(&mut w, [0.5, 20.0, 0.5], BODY),
             Some([2.5, 11.0, 0.5])
         );
-        let mut w = Blocks(floor.clone(), vec![([0, 15, 0], Cell::Harm)]);
+        let mut w = Blocks::with(&floor, [0, 15, 0], Cell::Harm);
         assert_eq!(
             ground(&mut w, [0.5, 20.0, 0.5], BODY),
             Some([2.5, 11.0, 0.5]),
             "through lava"
         );
-        let mut w = Blocks(floor, vec![([0, 15, 0], Cell::Water)]);
+        let mut w = Blocks::with(&floor, [0, 15, 0], Cell::Water);
         assert_eq!(
             ground(&mut w, [0.5, 20.0, 0.5], BODY),
             Some([0.5, 15.0, 0.5])
         );
-        assert_eq!(
-            ground(&mut Blocks(vec![], vec![]), [0.5, 20.0, 0.5], BODY),
-            None
-        );
+        assert_eq!(ground(&mut Blocks::default(), [0.5, 20.0, 0.5], BODY), None);
     }
 }

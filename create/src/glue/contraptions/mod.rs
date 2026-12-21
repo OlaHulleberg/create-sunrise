@@ -436,6 +436,10 @@ impl Subsystem for Contraptions {
             rejoin::answered(player.uuid());
             return true;
         }
+        if channel == rejoin::STANDS {
+            rejoin::said(player.uuid(), data);
+            return true;
+        }
         if channel != draw::CONTROLS_CHANNEL && channel != draw::CART_CHANNEL {
             return false;
         }

@@ -595,6 +595,8 @@ thread_local! {
     static OFF: Cell<Option<Off>> = const { Cell::new(None) };
     /// The structure the client's player comes back to.
     static BACK: Cell<Option<Back>> = const { Cell::new(None) };
+    /// The place on a structure the client last told its server its player has.
+    static TOLD: Cell<Option<(u32, [f64; 3])>> = const { Cell::new(None) };
     /// The client's: where its player is and their velocity, while they take a tick on the way there.
     /// What they run into on the way is not theirs to feel.
     static ONWARD: Cell<Option<([f64; 3], [f64; 3])>> = const { Cell::new(None) };
@@ -753,7 +755,9 @@ fn kinds(host: &dyn Host) -> Rc<Kinds> {
 
 /// `living_fall`: a body touching a structure, or landing on one, takes no fall damage.
 pub fn fall(side: LoopSide, entity: u32, distance: &mut f64) {
-    if side == LoopSide::Server && SAFE.with_borrow(|s| s.values().any(|ids| ids.contains(&entity)))
+    if side == LoopSide::Server
+        && (SAFE.with_borrow(|s| s.values().any(|ids| ids.contains(&entity)))
+            || super::rejoin::spares_fall(entity))
     {
         *distance = 0.0;
     }
@@ -1165,20 +1169,37 @@ pub fn leaves_seat(data: &[u8]) {
     }));
 }
 
+/// Tells the server the place its client's player has on a structure as it is drawn (none: no
+/// structure carries them), if it is another one.
+fn tell_place(host: &mut dyn ClientHost, on: Option<(u32, [f64; 3])>) {
+    let same = match (TOLD.get(), on) {
+        (Some((a, was)), Some((b, at))) => {
+            a == b && (0..3).all(|i| (at[i] - was[i]).abs() < 1.0 / 64.0)
+        }
+        (was, on) => was == on,
+    };
+    if same {
+        return;
+    }
+    let data = on.map_or(Vec::new(), |(carrier, at)| {
+        super::rejoin::encode(carrier, at)
+    });
+    if crate::glue::net::send_to_server(host, super::rejoin::STANDS, &data) {
+        TOLD.set(on);
+    }
+}
+
 /// The server tells of its client's player's place on a structure they come back to
 /// (`rejoin::PLACE`), or that they wait for none any more.
 pub fn comes_back(data: &[u8]) {
-    let Some((carrier, place)) = data.split_first_chunk::<4>() else {
+    let Some((carrier, place)) = super::rejoin::decode(data) else {
         BACK.set(None);
-        return;
-    };
-    let (&[x, y, z], []) = place.as_chunks::<8>() else {
         return;
     };
     let last = BACK.get();
     BACK.set(Some(Back {
-        carrier: Some(u32::from_le_bytes(*carrier)).filter(|c| *c != 0),
-        place: [x, y, z].map(f64::from_le_bytes),
+        carrier: Some(carrier).filter(|c| *c != 0),
+        place,
         held: last.and_then(|b| b.held),
         put: last.and_then(|b| b.put),
         ticks: HELD_BACK,
@@ -1327,6 +1348,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let Some((shape_key, turn_key, carriers_key, boats_key, seats_key)) = keys() else {
         return;
     };
+    let now = level.game_time(&*host).unwrap_or(0);
     let ids = carriers_key
         .get_existing(&mut *host, Holder::Level, |v| v.map(|c| c.0.clone()))
         .ok()
@@ -1335,16 +1357,15 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let mut near: Vec<(EntityRef, Source)> = ids
         .into_iter()
         .filter_map(|(id, source)| Some((host.entity(id)?, source)))
-        .filter(|(c, _)| {
-            c.position(&*host)
-                .is_some_and(|at| (0..3).all(|i| (at[i] - feet[i]).abs() <= SEARCH))
+        .filter(|(c, source)| {
+            let drawn = || source.pose(now, 1.0).map(|p| p.centre);
+            is_near(feet, c.position(&*host), drawn)
         })
         .collect();
     ACTIVE.set(!near.is_empty());
     let kinds = kinds(&*host);
     let projectile =
         |_, kind: Option<EntityTypeKey>| kind.is_some_and(|k| kinds.projectiles.contains(&k));
-    let now = level.game_time(&*host).unwrap_or(0);
     let vehicle = me.vehicle(&*host);
     let own = vehicle.unwrap_or(me);
     if own.on_ground(&*host) == Some(true)
@@ -1366,6 +1387,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let mut stood = STOOD.take();
     let mut seen = HashMap::new();
     let mut taken: HashMap<_, [f64; 3]> = HashMap::new();
+    let mut stands = None;
     for (carrier, source) in near {
         let holder = Holder::Entity(carrier.id());
         let Ok(Some(shape)) = shape_key.get_existing(&mut *host, holder, |v| v.cloned().flatten())
@@ -1440,13 +1462,16 @@ pub fn client_pass(host: &mut dyn ClientHost) {
             }
         }
         let back = drawn.and_then(|_| put_back(carrier.id(), &s, walks));
-        if let Some((at, first)) = back {
-            let _ = me.set_pos(&mut *host, at);
-            let _ = me.set_delta_movement(&mut *host, [0.0; 3]);
+        if let Some((put, first)) = back {
+            let _ = me.set_pos(&mut *host, put);
+            let _ = me.set_delta_movement(&mut *host, contact::put_on(&s, put));
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
             TRAIL.take();
+            // Or it goes down without them once they are let go.
+            height = translating.then_some(put[1] - at[1]);
+            stands = Some((carrier.id(), s.spot_of(put)));
             if first {
                 crate::glue::net::send_to_server(host, super::rejoin::PLACED, &[]);
             }
@@ -1511,6 +1536,9 @@ pub fn client_pass(host: &mut dyn ClientHost) {
                     if e == own {
                         HELD.set(Some(carrier.id()));
                     }
+                    if mine {
+                        stands = Some((carrier.id(), s.spot_of(r.position)));
+                    }
                 }
                 if mine && r.on_ground && translating {
                     height = Some(r.position[1] - at[1]);
@@ -1542,6 +1570,7 @@ pub fn client_pass(host: &mut dyn ClientHost) {
     let told = if BACK.get().is_some() { left } else { told };
     TRAIL.with_borrow_mut(|t| t.went(told, left, carried));
     STOOD.set(seen);
+    tell_place(host, stands.filter(|_| !spectating));
     forget_moves(true);
 }
 
@@ -1631,6 +1660,17 @@ fn next_float() -> f32 {
 /// How far from the client's player carriers are looked for, in blocks.
 const SEARCH: f64 = 96.0;
 
+/// Whether a carrier `told` to be there, of a structure `drawn` there, is near a player at `feet`.
+/// The game tells who joins where the carrier was when it last told anyone.
+fn is_near(
+    feet: [f64; 3],
+    told: Option<[f64; 3]>,
+    drawn: impl FnOnce() -> Option<[f64; 3]>,
+) -> bool {
+    let near = |at: [f64; 3]| (0..3).all(|i| (at[i] - feet[i]).abs() <= SEARCH);
+    told.is_some_and(|told| near(told) || drawn().is_some_and(near))
+}
+
 /// Tells a player's client of a command's teleport, ahead of it: to the client it looks like being
 /// put back.
 pub fn teleporting(host: &mut dyn ServerHost, entity: u32) {
@@ -1647,6 +1687,7 @@ pub fn teleported() {
 
 pub fn client_reset() {
     BACK.set(None);
+    TOLD.set(None);
     ACTIVE.set(false);
     KINDS.with_borrow_mut(|k| *k = None);
     STOOD.with_borrow_mut(HashMap::clear);
@@ -1701,6 +1742,16 @@ mod tests {
     }
 
     #[test]
+    fn a_structure_gone_on_since_its_carrier_was_told_of_is_near_where_it_is_drawn() {
+        let (feet, old) = ([0.0, 285.0, 0.0], Some([0.0, 186.0, 0.0]));
+        assert!(!is_near(feet, old, || None));
+        assert!(is_near(feet, old, || Some([0.0, 286.0, 0.0])));
+        assert!(!is_near(feet, old, || Some([97.0, 286.0, 0.0])));
+        assert!(is_near([0.0, 186.0, 0.0], old, || None));
+        assert!(!is_near(feet, None, || None));
+    }
+
+    #[test]
     fn who_comes_back_to_a_structure_is_held_until_it_is_there_and_put_on_it() {
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
         use crate::platform::prelude::PlayersHost as _;
@@ -1738,6 +1789,7 @@ mod tests {
                 told(7);
                 assert_eq!(put_back(8, &structure, false), None, "another's");
                 let on = [31.5, 73.0, 0.5];
+                assert_eq!(structure.spot_of(on), place, "as it is told back");
                 assert_eq!(put_back(7, &structure, false), Some((on, true)));
                 assert_eq!(put_back(7, &structure, false), Some((on, false)));
                 assert_eq!(put_back(7, &structure, true), None, "walks");

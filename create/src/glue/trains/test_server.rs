@@ -404,7 +404,9 @@ pub(in crate::glue) struct TestServer {
     pub(super) motions: Vec<(EntityRef, [f64; 3])>,
     pub(in crate::glue) teleports: Vec<EntityRef>,
     /// The entities sent to another level: which, the level's id, where and the look they were given.
-    pub(super) level_teleports: Vec<Teleport>,
+    pub(in crate::glue) level_teleports: Vec<Teleport>,
+    /// Where a player respawns; none while the chunks there load.
+    pub(in crate::glue) respawn: Option<[f64; 3]>,
     /// The yaw and pitch of the entities a test gave one.
     pub(super) rotations: Vec<(EntityRef, [f32; 2])>,
     /// The mod criteria triggers fired, in order: the player and the trigger's id.
@@ -591,6 +593,7 @@ impl TestServer {
             motions: Vec::new(),
             teleports: Vec::new(),
             level_teleports: Vec::new(),
+            respawn: None,
             rotations: Vec::new(),
             criteria: Vec::new(),
             entity_data: HashMap::new(),
@@ -1469,6 +1472,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
     except(
         level_dimension,
         player_session,
+        player_world,
         block_entities,
         level_chunks,
         level_datapacks,
@@ -1810,6 +1814,25 @@ impl PlayerSessionBackendMut for TestServer {
 impl PlayerFakesBackend for TestServer {
     fn player_is_fake(&self, player: PlayerRef) -> Option<bool> {
         Some(self.fakes.contains_key(&player.uuid()))
+    }
+}
+
+impl crate::platform::prelude::PlayerWorldBackendMut for TestServer {
+    fn player_respawn_target(
+        &mut self,
+        _: PlayerRef,
+    ) -> Result<crate::platform::RespawnTarget, crate::platform::RespawnTargetUnavailable> {
+        let position = self
+            .respawn
+            .ok_or(crate::platform::RespawnTargetUnavailable::Loading)?;
+        Ok(crate::platform::__private::built::RespawnTarget {
+            level: self.fake.level.level(),
+            position,
+            yaw: 0.0,
+            pitch: 0.0,
+            missing_respawn_block: false,
+        }
+        .into())
     }
 }
 
