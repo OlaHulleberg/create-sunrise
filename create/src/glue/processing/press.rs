@@ -282,11 +282,11 @@ pub(crate) fn press_turn(lv: &mut ServerLevel<'_>, at: [i32; 3]) {
                     // `tryProcessInBasin`: crumbs of what is left in the basin's inputs.
                     let basin = [at[0], at[1] - 2, at[2]];
                     let left: Vec<String> = lv
-                        .read_slots(basin, 0, create_engine::basin::INPUTS.end)
+                        .slots(basin, create_engine::basin::INPUTS.end)
                         .unwrap_or_default()
-                        .into_iter()
+                        .iter()
                         .flatten()
-                        .map(|(i, _)| i)
+                        .map(|s| stacks::id(&*lv.host, s))
                         .collect();
                     tell_pressed(lv, at, Mode::Basin, left);
                 }

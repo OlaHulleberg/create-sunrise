@@ -94,7 +94,8 @@ impl<'a> ProcessingQuery<'a> {
     /// say. What it changes is in place before the answer is applied; an answer for a depot that
     /// no longer holds the item it was asked about is not applied. A stack it puts on the belt it
     /// is asked about through `ITEMS` goes on as `insertItem` puts it, from the belt's next tick;
-    /// that belt's own stacks are out of the world while it is asked, so `ITEMS` finds none.
+    /// that belt's own stacks are out of the world while it is asked, so `ITEMS` finds none. If
+    /// the function panics, what it changed here is undone.
     pub fn host_mut(&mut self) -> &mut dyn ServerHost {
         self.host
     }

@@ -77,7 +77,7 @@ fn tell_heard(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
             let input = c
                 .entity
                 .is_none()
-                .then(|| c.slots.first().map(|s| s.0.clone()));
+                .then(|| c.slots.first().map(|s| items::base(&s.0).to_owned()));
             (c.audible(), *speed, input.flatten())
         })
     })
@@ -375,91 +375,133 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let Some(facing) = lv.facing_of(pos, Block::CrushingWheelController) else {
         return;
     };
-    let Some((mut c, speed)) = with_world(|w| w.dims[dim].crushers.get(&pos).cloned()).flatten()
-    else {
+    // One with an entity or nothing holds no stacks; the other keeps them where they are while it
+    // waits, as an item's name can be long.
+    let Some((stacked, speed)) = with_world(|w| {
+        w.dims[dim]
+            .crushers
+            .get(&pos)
+            .map(|(c, v)| (!c.slots.is_empty(), *v))
+    })
+    .flatten() else {
         return;
     };
     if speed == 0.0 {
         return;
     }
-    let before = c.slots.clone();
-    if let Some(id) = c.entity {
-        tick_entity(lv, pos, facing, speed, &mut c, id);
-    } else if !c.occupied() {
-        c.entity = crushable(lv, pos, &touching.unwrap_or_default());
-    } else {
-        match crusher::tick_inventory(&mut c, speed) {
-            crusher::Step::Wait => {}
-            crusher::Step::Apply => {
-                let host = &*lv.host;
-                let max = |i: &str| stacks::limit(host, i);
-                let mut rng = processing::Rng::new(lv.seed_at(pos));
-                let item = c.slots[0].0.clone();
-                // The input's crafting remainder comes out with the results.
-                let left = stacks::remainder(host, &item);
-                recipes::with(|r| {
-                    let recipe = crusher::recipe(&r.crushing, &r.milling, &item);
-                    crusher::apply(&mut c, recipe, max, &mut rng, left.as_deref());
-                });
+    let changed = if stacked {
+        let step = with_world(|w| {
+            let (c, _) = w.dims[dim].crushers.get_mut(&pos)?;
+            match crusher::tick_inventory(c, speed) {
+                crusher::Step::Wait => None,
+                step => Some((step, c.clone())),
             }
-            crusher::Step::Output => {
-                // Facing anywhere but up: a belt or depot below (and on, past a sideways
-                // facing) takes the results from that side; what it doesn't take waits.
-                let side = if facing.axis() == Axis::Y {
-                    [0, 0, 0]
-                } else {
-                    facing.offset()
-                };
-                let next = [pos[0] + side[0], pos[1] - 1, pos[2] + side[2]];
-                if facing != Dir::Up && crate::glue::logistics::direct_input_at(lv, next) {
-                    // `canInsertFromSide`: what it takes nothing from this side waits.
-                    if !crate::glue::logistics::direct_input_accepts(lv, next, facing) {
-                        return;
-                    }
-                    let mut left = Vec::new();
-                    for (item, count) in std::mem::take(&mut c.slots) {
-                        let up = upright(&*lv.host, &item);
-                        let one = belt::Item::new(&item, count, random_angle(lv, pos), up);
-                        let n = insert_into_from(lv, next, facing, &one, false).unwrap_or(count);
-                        if n > 0 {
-                            left.push((item, n));
-                        }
-                    }
-                    c.slots = left;
-                } else {
-                    // Results thrown out past the facing side (`outPos`, `outSpeed`), tagged
-                    // `BypassCrushingWheel`.
-                    let (at, v) = crusher::output(pos, facing);
-                    for (item, count) in crusher::ejected(&mut c) {
-                        let Some(stack) = stacks::stack(&*lv.host, &item, u32::from(count)) else {
-                            continue;
-                        };
-                        for stack in items::full_stacks(&*lv.host, &stack) {
-                            if let Ok(Some(entity)) = lv.level.spawn_item_with_motion(
-                                &mut *lv.host,
-                                at[0],
-                                at[1],
-                                at[2],
-                                stack,
-                                v,
-                                0,
-                            ) {
-                                bypass(&mut *lv.host, entity.id(), pos);
-                            }
-                        }
-                    }
+        });
+        let Some((step, mut c)) = step.flatten() else {
+            return;
+        };
+        let changed = match step {
+            crusher::Step::Output => let_out(lv, pos, facing, &mut c),
+            _ => {
+                apply(lv, pos, &mut c);
+                true
+            }
+        };
+        put_back(dim, pos, c);
+        changed
+    } else {
+        let Some(mut c) = with_world(|w| Some(w.dims[dim].crushers.get(&pos)?.0.clone())).flatten()
+        else {
+            return;
+        };
+        match c.entity {
+            Some(id) => tick_entity(lv, pos, facing, speed, &mut c, id),
+            None => c.entity = crushable(lv, pos, &touching.unwrap_or_default()),
+        }
+        let took = !c.slots.is_empty();
+        put_back(dim, pos, c);
+        took
+    };
+    if changed {
+        with_world(|w| w.mark_unsaved(dim, pos));
+    }
+}
+
+/// The controller's state back after its tick.
+fn put_back(dim: usize, pos: [i32; 3], c: crusher::Crusher) {
+    with_world(|w| {
+        if let Some(e) = w.dims[dim].crushers.get_mut(&pos) {
+            e.0 = c;
+        }
+    });
+}
+
+/// `applyRecipe`: the input crushed into its results, its crafting remainder with them.
+fn apply(lv: &ServerLevel<'_>, pos: [i32; 3], c: &mut crusher::Crusher) {
+    let host = &*lv.host;
+    let max = |i: &str| stacks::limit(host, i);
+    let mut rng = processing::Rng::new(lv.seed_at(pos));
+    let item = c.slots[0].0.clone();
+    let left = stacks::remainder(host, &item);
+    recipes::with(|r| {
+        let recipe = crusher::recipe(&r.crushing, &r.milling, items::base(&item));
+        crusher::apply(c, recipe, max, &mut rng, left.as_deref());
+    });
+}
+
+/// The results out of the controller: whether any left it.
+fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: Dir, c: &mut crusher::Crusher) -> bool {
+    // Facing anywhere but up: a belt or depot below (and on, past a sideways
+    // facing) takes the results from that side; what it doesn't take waits.
+    let side = if facing.axis() == Axis::Y {
+        [0, 0, 0]
+    } else {
+        facing.offset()
+    };
+    let next = [pos[0] + side[0], pos[1] - 1, pos[2] + side[2]];
+    if facing != Dir::Up && crate::glue::logistics::direct_input_at(lv, next) {
+        // `canInsertFromSide`: what it takes nothing from this side waits.
+        if !crate::glue::logistics::direct_input_accepts(lv, next, facing) {
+            return false;
+        }
+        let mut left = Vec::new();
+        let mut any = false;
+        for (item, count) in std::mem::take(&mut c.slots) {
+            let up = upright(&*lv.host, &item);
+            let one = belt::Item::new(&item, count, random_angle(lv, pos), up);
+            let n = insert_into_from(lv, next, facing, &one, false).unwrap_or(count);
+            any |= n < count;
+            if n > 0 {
+                left.push((item, n));
+            }
+        }
+        c.slots = left;
+        any
+    } else {
+        // Results thrown out past the facing side (`outPos`, `outSpeed`), tagged
+        // `BypassCrushingWheel`.
+        let (at, v) = crusher::output(pos, facing);
+        for (item, count) in crusher::ejected(c) {
+            let Some(stack) = stacks::stack(&*lv.host, &item, u32::from(count)) else {
+                continue;
+            };
+            for stack in items::full_stacks(&*lv.host, &stack) {
+                if let Ok(Some(entity)) =
+                    lv.level
+                        .spawn_item_with_motion(&mut *lv.host, at[0], at[1], at[2], stack, v, 0)
+                {
+                    bypass(&mut *lv.host, entity.id(), pos);
                 }
             }
         }
+        true
     }
-    with_world(|w| {
-        if let Some(e) = w.dims[dim].crushers.get_mut(&pos) {
-            e.0 = c.clone();
-        }
-        if c.slots != before {
-            w.mark_unsaved(dim, pos);
-        }
-    });
+}
+
+/// The time the recipe of the stack named `name` takes, if it has one.
+fn crushing_time(name: &str) -> Option<i32> {
+    let item = items::base(name);
+    recipes::with(|r| crusher::recipe(&r.crushing, &r.milling, item).map(|x| x.time)).flatten()
 }
 
 /// The controller's inventory taking `count` of `item` from a belt, a saw or another crusher
@@ -467,8 +509,7 @@ fn tick_crusher(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// draws in no entity. Whether it took them.
 pub fn crusher_put(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, count: u8) -> bool {
     let dim = lv.dim;
-    let time =
-        recipes::with(|r| crusher::recipe(&r.crushing, &r.milling, item).map(|x| x.time)).flatten();
+    let time = crushing_time(item);
     with_world(|w| {
         let (c, _) = w.dims[dim].crushers.get_mut(&pos)?;
         if c.occupied() {
@@ -529,7 +570,7 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
         resource: Option<&crate::platform::ItemResource>,
     ) -> u32 {
         resource.map_or(64, |r| {
-            u32::from(stacks::limit(&*host, &stacks::id(&*host, r.as_stack())))
+            u32::from(stacks::limit(&*host, &items::key_of(&*host, r.as_stack())))
         })
     }
     fn is_valid(
@@ -555,16 +596,12 @@ impl crate::platform::ResourceHandler<crate::platform::ItemResource> for Crusher
         resource: &crate::platform::ItemResource,
         amount: u32,
     ) -> Result<u32, crate::platform::TransactionError<crate::platform::Overanswered>> {
-        let stack = resource.as_stack();
-        // The engine keeps items by id: a stack with components stays out.
-        if stack.components().is_some() || stack.damage() != 0 || amount == 0 {
+        if amount == 0 || !self.is_valid(host, index, resource) {
             return Ok(0);
         }
-        let item = stacks::id(&*host, stack);
+        let item = items::key_of(&*host, resource.as_stack());
         let max = stacks::limit(&*host, &item);
-        let time =
-            recipes::with(|r| crusher::recipe(&r.crushing, &r.milling, &item).map(|x| x.time))
-                .flatten();
+        let time = crushing_time(&item);
         let count = amount.min(255) as u8;
         let (dim, pos) = (self.dim, self.pos);
         let takes = with_world(|w| {
@@ -678,13 +715,12 @@ fn tick_entity(
         let _ = entity.set_delta_movement(&mut *lv.host, motion);
         let _ = item.set_pickup_delay(&mut *lv.host, 20);
         if taken && let Some(stack) = item.stack(&*lv.host) {
-            let item = stacks::id(&*lv.host, &stack);
+            let item = items::key_of(&*lv.host, &stack);
             let count = stack.count().min(255) as u8;
-            let time =
-                recipes::with(|r| crusher::recipe(&r.crushing, &r.milling, &item).map(|x| x.time))
-                    .flatten();
+            let time = crushing_time(&item);
             crusher::intake(c, &item, count, time);
             entity.discard(&mut *lv.host);
+            c.entity = None;
         }
         return;
     }

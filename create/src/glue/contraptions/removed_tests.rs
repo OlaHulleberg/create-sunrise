@@ -887,6 +887,39 @@ fn an_anchor_gone_before_its_data_was_read_leaves_its_structure_once() {
     );
 }
 
+/// #1296: another of the same state is cloned over an anchor as its column comes in, which the game
+/// tells no change of. `/data` on the anchor itself takes nothing away.
+#[test]
+fn an_anchor_copied_over_as_its_column_comes_in_leaves_its_structure_once() {
+    use crate::glue::entity_data::copied_over;
+    const SOURCE: [i32; 3] = [9, 64, 9];
+    run(
+        "an_anchor_copied_over_as_its_column_comes_in_leaves_its_structure_once",
+        |s| {
+            let none = Compound::new();
+            s.set_entity_kind(SOURCE, crate::glue::kinetics::kind().unwrap());
+            for (name, offset) in ALL {
+                let back = untold(s, name, offset, false);
+                copied_over(&s.level(), AT, AT);
+                assert_eq!(with_world(|w| w.dims[0].removed_anchors.len()), Some(0));
+                copied_over(&s.level(), AT, SOURCE);
+                let disk = written(s, [0, 0], &none);
+                assert!(!disk.is_empty(), "{name}: written before it lands");
+                for _ in 0..2 {
+                    crate::glue::load_entities(&mut s.level());
+                    put_back_removed(&mut s.level());
+                }
+                assert_eq!(block(s, back), STONE, "{name}");
+                assert_eq!(s.dropped_items.len(), 2, "{name}: its stone holds nothing");
+                assert_ne!(block(s, AT), AIR, "{name}: the copy stands");
+                assert_eq!(written(s, [0, 0], &none), none, "{name} landed");
+                set(s, back, AIR);
+                set(s, AT, AIR);
+            }
+        },
+    );
+}
+
 /// The structure saved for a bearing that turns has the angle of the save, whatever was published.
 #[test]
 fn a_bearing_is_saved_at_the_angle_it_has_turned_to() {
@@ -979,7 +1012,7 @@ fn what_a_deployer_leaves_is_dropped_before_a_save() {
                         assert_eq!(fell(s), left, "read: {read}");
                         crate::glue::load_entities(&mut s.level());
                         crate::glue::processing::Processing.level_tick(&mut s.level());
-                        crate::glue::items::filters::level_tick(&mut s.level());
+                        crate::glue::items::filters::drop_gone(&mut s.level());
                         assert_eq!(fell(s), [""; 0], "read: {read}, once");
                     }
                 }

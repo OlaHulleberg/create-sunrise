@@ -6,6 +6,7 @@
 //! Call [`notify_source_changed`] when an addon source block's displayed data changes so adjacent
 //! Create display links refresh immediately.
 
+use crate::glue::addon_calls::{Id, Role};
 use crate::platform::{BlockState, LevelRef, ServerHost};
 use std::sync::RwLock;
 
@@ -171,6 +172,7 @@ pub fn register_target(block: &str, target: DisplayTarget) -> Result<(), Display
     let mut list = TARGETS.write().unwrap_or_else(|e| e.into_inner());
     list.retain(|(id, _)| id != block);
     list.push((block.to_owned(), target));
+    Role::DisplayTarget.registered(block);
     Ok(())
 }
 
@@ -191,6 +193,7 @@ pub fn register_source(block: &str, source: DisplaySource) -> Result<(), Display
     } else {
         list.push((block.to_owned(), source));
     }
+    Role::DisplaySource.registered(Id::on(source.id, block));
     Ok(())
 }
 
@@ -205,17 +208,17 @@ pub(crate) fn target_of(block: &str) -> Option<DisplayTarget> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(id, _)| id == block)
+        .find(|(id, _)| id == block && !Role::DisplayTarget.dropped(block))
         .map(|(_, t)| *t)
 }
 
-/// Every source registered for `block`, in registration order.
+/// Every source registered for `block` that is not dropped, in registration order.
 pub(crate) fn sources_of(block: &str) -> Vec<DisplaySource> {
     SOURCES
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter(|(id, _)| id == block)
+        .filter(|(id, s)| id == block && !Role::DisplaySource.dropped(Id::on(s.id, block)))
         .map(|(_, s)| *s)
         .collect()
 }

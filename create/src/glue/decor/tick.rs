@@ -18,10 +18,13 @@ use create_engine::filter::Filter;
 use create_engine::kinetics::Dir;
 
 /// The blocks placed, changed and removed since.
-pub(in crate::glue) fn settle(lv: &mut ServerLevel<'_>) {
-    for (pos, old, new, held) in with(lv.dim, |d| std::mem::take(&mut d.changes)) {
+pub(in crate::glue) fn settle(lv: &mut ServerLevel<'_>) -> bool {
+    let changes = with(lv.dim, |d| std::mem::take(&mut d.changes));
+    let any = !changes.is_empty();
+    for (pos, old, new, held) in changes {
         changed(lv, pos, old, new, held);
     }
+    any
 }
 
 pub(super) fn tick(lv: &mut ServerLevel<'_>) {

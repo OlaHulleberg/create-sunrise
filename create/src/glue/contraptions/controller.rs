@@ -552,6 +552,10 @@ impl Subsystem for Controller {
         });
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_gone(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         level_tick(lv);
     }
@@ -1532,6 +1536,24 @@ fn spawn_controller(lv: &mut ServerLevel<'_>, pos: [i32; 3], facing: &str, l: &L
     mark_pos_unsaved(lv.dim, pos);
 }
 
+/// The users of lecterns that are gone stop, and their controllers drop.
+fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let gone: Vec<_> = CHANGES.with_borrow_mut(|c| {
+        let mine = c.iter_mut().filter(|x| x.0 == lv.dim);
+        mine.filter_map(|(_, pos, _, old, l)| Some((*pos, *old, l.take()?)))
+            .collect()
+    });
+    let any = !gone.is_empty();
+    for (pos, old, (mut l, drops)) in gone {
+        stop_lectern(lv, pos, &mut l);
+        if drops {
+            let facing = facing_of(lv, old);
+            spawn_controller(lv, pos, &facing, &l);
+        }
+    }
+    any
+}
+
 /// The level's tick: lecterns placed (by a command: an empty one) or removed (the controller
 /// drops), lecterns' users out of range or gone stop (`LecternControllerBlockEntity.tick`),
 /// held frequencies count down (`LinkedControllerServerHandler.tick`). Nothing runs with none
@@ -1541,16 +1563,10 @@ fn level_tick(lv: &mut ServerLevel<'_>) {
         return;
     }
     let dim = lv.dim;
+    drop_gone(lv);
     let changes: Vec<Change> =
         CHANGES.with_borrow_mut(|c| c.extract_if(.., |x| x.0 == dim).collect());
-    for (_, pos, placed, old, gone) in changes {
-        if let Some((mut l, drops)) = gone {
-            stop_lectern(lv, pos, &mut l);
-            if drops {
-                let facing = facing_of(lv, old);
-                spawn_controller(lv, pos, &facing, &l);
-            }
-        }
+    for (_, pos, placed, old, _) in changes {
         let here = lv.create_block(pos) == Some(Block::LecternController);
         if placed && here {
             with_world(|w| {

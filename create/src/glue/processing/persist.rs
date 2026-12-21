@@ -312,7 +312,7 @@ pub fn save_entities(dim: usize, chunk: [i32; 2], out: &mut Entities) {
                 .iter()
                 .map(|(id, n)| {
                     Tag::Compound(Compound::from([
-                        ("id".into(), Tag::String(id.as_str().into())),
+                        ("id".into(), names::saved(id)),
                         ("count".into(), Tag::Int(i32::from(*n))),
                     ]))
                 })
@@ -450,10 +450,8 @@ pub fn load_entity(dim: usize, pos: [i32; 3], block: Block, tag: &Compound) {
                     .iter()
                     .filter_map(|t| {
                         let Tag::Compound(s) = t else { return None };
-                        let Some(Tag::String(id)) = s.get(&"id".into()) else {
-                            return None;
-                        };
-                        Some((id.to_string_lossy(), slot_count(int(s, "count"))))
+                        let id = names::read(s.get(&"id".into()))?;
+                        Some((id, slot_count(int(s, "count"))))
                     })
                     .collect(),
                 _ => Vec::new(),

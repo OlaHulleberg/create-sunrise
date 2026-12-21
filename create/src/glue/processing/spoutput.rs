@@ -11,7 +11,7 @@
 //! are not drawn (`visualizedOutputFluids`).
 
 use super::stacks;
-use crate::glue::logistics::{self, items};
+use crate::glue::logistics::{self, items, names};
 use crate::glue::server::{ServerLevel, update_all};
 use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
@@ -21,7 +21,7 @@ use create_engine::tank::{Codes, Fluid};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// Where a basin keeps the results waiting to go out (`Overflow`), by id and count.
+/// Where a basin keeps the results waiting to go out (`Overflow`), by name and count.
 const OVERFLOW_KEY: &str = "Overflow";
 /// Where it keeps the fluid results waiting to go out (`FluidOverflow`): fluid (`tank::Codes`,
 /// its keys beside it) and amount, in turn.
@@ -163,7 +163,7 @@ pub(super) fn overflow_items(data: &Compound) -> Vec<(String, u8)> {
     overflow(data)
 }
 
-/// Takes the items waiting at the spout of the basin at `pos`, by id and count; none of any other
+/// Takes the items waiting at the spout of the basin at `pos`, by name and count; none of any other
 /// block. [`route`] puts them back.
 pub(crate) fn take_spout(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Vec<(String, u8)> {
     if lv.create_block(pos) != Some(create_engine::Block::Basin) {
@@ -183,13 +183,11 @@ fn overflow(data: &Compound) -> Vec<(String, u8)> {
     list.iter()
         .filter_map(|t| {
             let Tag::Compound(c) = t else { return None };
-            let Some(Tag::String(id)) = c.get(&"id".into()) else {
-                return None;
-            };
+            let name = names::read(c.get(&"id".into()))?;
             let Some(Tag::Int(n)) = c.get(&"count".into()) else {
                 return None;
             };
-            Some((id.to_string().ok()?, (*n).clamp(0, 255) as u8))
+            Some((name, (*n).clamp(0, 255) as u8))
         })
         .collect()
 }
@@ -199,7 +197,7 @@ fn overflow_tag(list: &[(String, u8)]) -> Tag {
         list.iter()
             .map(|(id, n)| {
                 Tag::Compound(Compound::from([
-                    ("id".into(), Tag::String(id.as_str().into())),
+                    ("id".into(), names::saved(id)),
                     ("count".into(), Tag::Int(i32::from(*n))),
                 ]))
             })
@@ -543,7 +541,7 @@ fn clear_overflow(lv: &mut ServerLevel<'_>, pos: [i32; 3], now: i64) -> bool {
             continue;
         }
         if seen.len() < 3 {
-            seen.push((item.clone(), now));
+            seen.push((super::basin::shown(&item).into_owned(), now));
         }
         let took = insert(lv, pos, facing, &item, n, false);
         if took >= n {
@@ -647,5 +645,10 @@ mod tests {
         data.insert(OVERFLOW_KEY.into(), Tag::List(list));
         assert_eq!(overflow(&data), vec![("minecraft:stone".to_owned(), 3)]);
         assert!(overflow(&Compound::new()).is_empty());
+
+        // The game's own encoding, whose strings end at 65,535 bytes.
+        let book = vec![(names::testing::book(), 1)];
+        let data = Compound::from([(OVERFLOW_KEY.into(), overflow_tag(&book))]);
+        assert_eq!(overflow(&names::testing::written(&data)), book);
     }
 }

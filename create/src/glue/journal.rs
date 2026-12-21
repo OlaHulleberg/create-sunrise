@@ -4,7 +4,8 @@
 
 use super::world::with_world;
 use crate::platform::{
-    Overanswered, ServerHost, SnapshotJournal, TransactionContext, TransactionError,
+    HostTransaction as _, Overanswered, ServerHost, SnapshotJournal, TransactionContext,
+    TransactionError,
 };
 use create_engine::journal::{Snapshot, Store};
 use std::cell::RefCell;
@@ -45,6 +46,28 @@ impl StoreJournal {
     ) -> Result<(), TransactionError<Overanswered>> {
         Self::of(dim, store, pos).update_snapshots(host, tx)?;
         Ok(())
+    }
+
+    /// `write`, which writes to `store` at `pos` itself, so that a transaction open around it puts
+    /// the store back with the rest when it aborts. None when the host refused to keep the writes.
+    pub(crate) fn within<R>(
+        host: &mut dyn ServerHost,
+        dim: usize,
+        store: Store,
+        pos: [i32; 3],
+        write: impl FnOnce(&mut dyn ServerHost) -> R,
+    ) -> Option<R> {
+        let mut write = Some(write);
+        let done = host.transaction(|host, tx| {
+            Self::enlist(host, tx, dim, store, pos).map_err(|_| ())?;
+            Ok::<_, ()>(write.take().ok_or(())?(host))
+        });
+        match (done, write) {
+            (Ok(answer), _) => Some(answer),
+            // No transaction can be opened here, so there is none around it either.
+            (Err(_), Some(write)) => Some(write(host)),
+            (Err(_), None) => None,
+        }
     }
 }
 

@@ -412,6 +412,13 @@ pub trait Subsystem: Sync {
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 
+    /// Drops what blocks gone since held, whether there was any. It runs before the level's tick
+    /// and before a save, either of which can write the column without the block, and maybe again
+    /// for what that breaks.
+    fn drop_gone(&self, _lv: &mut ServerLevel<'_>) -> bool {
+        false
+    }
+
     /// Instead of `level_tick` in a server tick in which the game doesn't tick the level (nobody
     /// is there and nothing is force-loaded): what Create runs from `LevelTickEvent.Post`, which
     /// vanilla posts for every level all the same. The level can be read, not written.

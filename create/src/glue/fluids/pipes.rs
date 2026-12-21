@@ -991,4 +991,32 @@ pub(in crate::glue) mod tests {
             },
         );
     }
+
+    #[test]
+    fn a_panicking_heater_leaves_the_block_to_creates_own_rule() {
+        use crate::api::boiler::{find_heat, register_heater};
+        isolated_assembly(
+            "glue::fluids::pipes::tests::a_panicking_heater_leaves_the_block_to_creates_own_rule",
+            || {
+                let (mut server, world) = TestServer::with_extra_states(
+                    &[],
+                    &[(TAGGED, 0), (HEATER_LIT, 0)],
+                    heater_blocks,
+                );
+                server.tag_block("create:passive_boiler_heaters", TAGGED);
+                server.place([0, 64, 0], TAGGED);
+                server.place([1, 64, 0], HEATER_LIT);
+                register_heater("mymod:test_hot_plate", |_| panic!("boom")).unwrap();
+                register_heater("mymod:test_heater", |_| 1.5).unwrap();
+                with_test_world(world, || {
+                    for _ in 0..2 {
+                        let level = server.level();
+                        let heat = |pos| find_heat(&*level.host, level.level, pos);
+                        assert_eq!(heat([0, 64, 0]), 0.0, "passive, by its tag");
+                        assert_eq!(heat([1, 64, 0]), 1.5);
+                    }
+                });
+            },
+        );
+    }
 }

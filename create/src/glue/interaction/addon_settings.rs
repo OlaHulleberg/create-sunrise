@@ -8,6 +8,7 @@
 //! pick or a short click runs the registered callbacks. The value box is a centred side box like
 //! `CenteredSideValueBoxTransform`, with a configurable south offset, scale and side predicate.
 
+use super::super::addon_calls::Role;
 use super::super::items;
 use super::super::server::ServerLevel;
 use super::super::states;
@@ -594,6 +595,7 @@ impl ScrollValueSpec {
 
 /// A registered scroll value setting, shared between lookups.
 pub(crate) struct Registered {
+    block: String,
     pub(crate) spec: ScrollValueSpec,
     /// The block entity type the block was registered with.
     pub(crate) kind: BlockEntityTypeKey,
@@ -621,8 +623,27 @@ impl Registered {
     }
 
     pub(crate) fn text(&self, settings: Settings) -> String {
-        let value = self.spec.value_at_column(settings.value);
-        self.spec.format_value(value)
+        self.format(self.spec.value_at_column(settings.value))
+    }
+
+    /// Calls one of the spec's callbacks. The setting is one registration: a panic in any of them
+    /// drops it whole.
+    fn call<R>(&self, name: &str, callback: impl FnOnce() -> R) -> Option<R> {
+        Role::ScrollValue.call(&*self.block, name, callback)
+    }
+
+    /// [`ScrollValueSpec::format_value`], Create's own number once the setting is dropped.
+    pub(crate) fn format(&self, value: i32) -> String {
+        self.call("formatter", || self.spec.format_value(value))
+            .unwrap_or_else(|| create_engine::board::number(value))
+    }
+
+    fn is_active(&self, query: &ValueQuery<'_>) -> bool {
+        self.call("active", || self.spec.is_active(query)) == Some(true)
+    }
+
+    fn side_ok(&self, side: Dir, query: &ValueQuery<'_>) -> bool {
+        self.call("side_active", || self.spec.placement.side_ok(side, query)) == Some(true)
     }
 }
 
@@ -718,6 +739,7 @@ pub fn register_scroll_value(
         });
     }
     let entry = Arc::new(Registered {
+        block: block.to_owned(),
         columns: spec.columns(),
         spec,
         kind: *kind,
@@ -725,6 +747,7 @@ pub fn register_scroll_value(
     let mut list = SETTINGS.write().unwrap_or_else(|e| e.into_inner());
     list.retain(|(id, _)| id != block);
     list.push((block.to_owned(), entry));
+    Role::ScrollValue.registered(block);
     ANY.store(true, Ordering::Release);
     Ok(())
 }
@@ -758,7 +781,8 @@ fn entry_for_state(host: &dyn Host, state: BlockState) -> Option<(Arc<Registered
         return None;
     }
     let text = host.block_state_string(state)?;
-    let entry = entry_of(states::split(&text).0)?;
+    let block = states::split(&text).0;
+    let entry = entry_of(block).filter(|_| !Role::ScrollValue.dropped(block))?;
     Some((entry, text))
 }
 
@@ -806,7 +830,7 @@ fn write_value(
             old_value: old,
             new_value: new,
         };
-        callback(&mut change);
+        entry.call("on_change", || callback(&mut change));
     }
     let _ = entity.sync(host);
     Ok(new)
@@ -855,13 +879,13 @@ pub(crate) fn server_box_hit(
     let value = stored_value(&data, &entry.spec);
     let (_, properties) = states::split(&text);
     let query = ValueQuery::new(state, &properties, &data, value);
-    if !entry.spec.is_active(&query) {
+    if !entry.is_active(&query) {
         return false;
     }
     if entry.spec.requires_wrench && !wrench {
         return false;
     }
-    if !entry.spec.placement.side_ok(side, &query) {
+    if !entry.side_ok(side, &query) {
         return false;
     }
     let slot = entry.spec.placement.slot(side);
@@ -887,13 +911,13 @@ fn client_box(host: &dyn ClientHost, pos: [i32; 3], side: Dir, wrench: bool) -> 
     let value = known_value(pos, &data, &entry.spec);
     let (_, properties) = states::split(&text);
     let query = ValueQuery::new(state, &properties, &data, value);
-    if !entry.spec.is_active(&query) {
+    if !entry.is_active(&query) {
         return None;
     }
     if entry.spec.requires_wrench && !wrench {
         return None;
     }
-    if !entry.spec.placement.side_ok(side, &query) {
+    if !entry.side_ok(side, &query) {
         return None;
     }
     Some(ClientBox {
@@ -975,7 +999,7 @@ pub(crate) fn settings_at(
     let current = stored_value(&data, &entry.spec);
     let (_, properties) = states::split(&text);
     let query = ValueQuery::new(state, &properties, &data, current);
-    if !entry.spec.is_active(&query) {
+    if !entry.is_active(&query) {
         return None;
     }
     if let Some(pick) = pick {
@@ -1000,7 +1024,7 @@ pub(crate) fn settings_at(
                 value: current,
                 wrench,
             };
-            callback(&mut click);
+            entry.call("on_short_interact", || callback(&mut click));
             let updated = lv
                 .host
                 .block_entity(lv.level, pos)
@@ -1066,7 +1090,7 @@ fn fake_short_interact_with(
             value: current,
             wrench,
         };
-        callback(&mut event);
+        entry.call("on_short_interact", || callback(&mut event));
         return;
     }
     block_use(&mut *lv.host, state);

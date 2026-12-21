@@ -8,6 +8,7 @@
 //!   current and coloured, with their extra flame, lava, smoke, soul flame and bubble particles
 //!   (`morphAirFlow`), by the processing type of the segment they cross.
 
+use crate::glue::addon_calls::Role;
 use crate::platform::{
     ClientHost, CustomParticle, ParticleKey, ParticleOptions, ParticleProvider, ParticleSpawn,
     ParticleTickView, Registrar, SoundPlay, SoundRef, SoundSource, SoundState,
@@ -399,8 +400,10 @@ impl CustomParticle for AirFlowParticle {
                 let speed = |m: f64| motion.map(|v| v * m);
                 match kind {
                     Kind::Custom(id) => {
-                        if let Some(handler) = crate::api::fan::lookup(id) {
-                            rgba = sanitize_rgba(handler.morph_air_flow(t));
+                        if let Some(colour) = crate::api::fan::lookup(id).and_then(|handler| {
+                            Role::FanType.call(id, "morph_air_flow", || handler.morph_air_flow(t))
+                        }) {
+                            rgba = sanitize_rgba(colour);
                         }
                     }
                     Kind::Blasting => {

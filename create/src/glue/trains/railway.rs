@@ -11,6 +11,7 @@ use super::super::subsystem::Subsystem;
 use super::super::world::{level_id, level_index, with_world};
 use super::super::{kinetics, persist, states};
 use super::{assembly, railway_data, riding, saved, tracks};
+use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
 use crate::platform::{
     BlockClick, BlockPart, BlockSignalEvent, ClientHost, Compound, Flow, Host, InteractionResult,
@@ -348,6 +349,10 @@ impl Subsystem for Trains {
     fn idle_tick(&self, lv: &mut ServerLevel<'_>) {
         run_trains(lv);
         riding::idle_tick(lv);
+    }
+
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        super::conductor::drop_schedules(lv) | tracks::drop_curves(lv)
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
@@ -1260,7 +1265,9 @@ fn probe_schedules(
                     };
                     // Asked while the railway is held: a read of `create::api::trains` from the
                     // callback answers `None`, never this tick's half-measured state.
-                    let Some(wait) = with_world(|_| callback(&ctx, &data)) else {
+                    let ask =
+                        || Role::Condition.call(&*part.id, "condition", || callback(&ctx, &data));
+                    let Some(wait) = with_world(|_| ask()).flatten() else {
                         continue;
                     };
                     match wait {
@@ -2217,6 +2224,70 @@ mod tests {
                     tick(&mut s);
                     assert_eq!(runtime(), (0, true, vec![(0, 40)]));
                     assert_eq!(asked(), 4);
+                });
+            },
+        );
+    }
+
+    /// A condition that panics pauses its train as an unregistered one does, its progress kept;
+    /// the railway goes on, and a train waiting on another condition with it.
+    #[test]
+    fn a_panicking_schedule_condition_pauses_its_train_only() {
+        use super::super::railway_data::tests::straight;
+        use super::super::test_server::{TestServer, isolated_assembly};
+        use crate::api::trains::schedule::{Wait, register_condition};
+        use crate::glue::world::{with_test_world, with_world};
+        use create_engine::schedule::{Condition, Entry, Part, Schedule, State};
+        isolated_assembly(
+            "glue::trains::railway::tests::a_panicking_schedule_condition_pauses_its_train_only",
+            || {
+                register_condition("tick_test:bad", |ctx, _| {
+                    assert!(ctx.elapsed_ticks < 2, "boom");
+                    Wait::Pending
+                })
+                .unwrap();
+                register_condition("tick_test:watch", watched::watch).unwrap();
+                watched::ANSWER.set(Wait::Pending);
+                let (mut s, world) = TestServer::with_create(&[], &[]);
+                with_test_world(world, || {
+                    straight(0.0);
+                    let wait_on = |id: &str| {
+                        with_world(|w| {
+                            let t = &mut w.railway.trains[0];
+                            t.cars.clear();
+                            let wait = Condition::Addon(Part::new(id, watched::data(0)));
+                            t.schedule = Some(Schedule {
+                                entries: vec![Entry::station("Alpha", vec![vec![wait]])],
+                                cyclic: false,
+                                saved_progress: 0,
+                            });
+                            t.runtime.current = 0;
+                            t.runtime.state = State::PostTransit;
+                            t.runtime.paused = false;
+                            t.runtime.progress = vec![(0, 0)];
+                        });
+                    };
+                    let runtime = || {
+                        with_world(|w| {
+                            let r = &w.railway.trains[0].runtime;
+                            (r.paused, r.progress.clone())
+                        })
+                        .unwrap()
+                    };
+                    let run = |s: &mut TestServer| {
+                        for _ in 0..5 {
+                            s.server_tick(true, &["minecraft:overworld"]);
+                        }
+                    };
+                    wait_on("tick_test:bad");
+                    run(&mut s);
+                    let (paused, progress) = runtime();
+                    assert!(paused);
+                    assert_eq!(progress[0].0, 0, "not taken as complete");
+                    assert!(progress[0].1 >= 2);
+                    wait_on("tick_test:watch");
+                    run(&mut s);
+                    assert_eq!(runtime(), (false, vec![(0, 5)]));
                 });
             },
         );

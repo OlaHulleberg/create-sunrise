@@ -45,7 +45,7 @@ pub fn offer(
     }
 }
 
-fn provide(
+pub(in crate::glue) fn provide(
     side: BlockSide,
     state: crate::platform::BlockState,
 ) -> Option<Box<dyn ResourceHandler<ItemResource>>> {
