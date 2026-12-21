@@ -6,7 +6,7 @@ use crate::bezier::{Curve, Vec3};
 use crate::block_entity::SmartBlockEntity;
 use crate::schematic::{Mirror, Rotation};
 use crate::track::{STOCK_MATERIAL, curve_material};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// `TrackBlock.getRequiredItems`: the block's own `item` (one for the block itself), plus one
 /// more for every two sleeper segments of each primary curve of the block's own material, and
@@ -205,6 +205,12 @@ pub struct Curves {
     /// Each loaded track block holding a primary curve's `SmartBlockEntity` lazy tick (rate 100,
     /// `TrackBlockEntity`'s `setLazyTickRate`), for `lazyTick`'s fake track.
     pub lazy: HashMap<[i32; 3], SmartBlockEntity>,
+    /// The tracks of `at` by column, kept with it.
+    columns: HashMap<[i32; 2], HashSet<[i32; 3]>>,
+}
+
+fn column_of(pos: [i32; 3]) -> [i32; 2] {
+    [pos[0] >> 4, pos[2] >> 4]
 }
 
 /// `manageFakeTracksAlong`: the blocks a curve's fake track takes, a block above each column it
@@ -242,6 +248,10 @@ impl Curves {
         for (here, there, curve, primary) in
             [(s.from, s.to, curve, true), (s.to, s.from, back, false)]
         {
+            self.columns
+                .entry(column_of(here))
+                .or_default()
+                .insert(here);
             let list = self.at.entry(here).or_default();
             if list
                 .iter()
@@ -268,6 +278,24 @@ impl Curves {
         }
     }
 
+    /// Takes the track at `pos` out of `at` and its column.
+    fn take(&mut self, pos: [i32; 3]) -> Option<Vec<Connection>> {
+        let list = self.at.remove(&pos)?;
+        let column = column_of(pos);
+        if let Some(held) = self.columns.get_mut(&column) {
+            held.remove(&pos);
+            if held.is_empty() {
+                self.columns.remove(&column);
+            }
+        }
+        Some(list)
+    }
+
+    /// The tracks holding curves in column (cx, cz).
+    pub fn tracks_in(&self, cx: i32, cz: i32) -> impl Iterator<Item = [i32; 3]> + '_ {
+        self.columns.get(&[cx, cz]).into_iter().flatten().copied()
+    }
+
     /// `TrackBlockEntity.getConnections().containsKey`: whether the track at `from` holds a
     /// curve to the track at `to`.
     pub fn connected(&self, from: [i32; 3], to: [i32; 3]) -> bool {
@@ -280,7 +308,7 @@ impl Curves {
     /// and their other ends' copies go too; the other ends, for the caller to update. Each gone
     /// curve is recorded once in `dropped` from its primary end, with its material.
     pub fn remove_at(&mut self, pos: [i32; 3]) -> Vec<[i32; 3]> {
-        let Some(list) = self.at.remove(&pos) else {
+        let Some(list) = self.take(pos) else {
             return Vec::new();
         };
         let others: Vec<[i32; 3]> = list.iter().map(|c| c.to).collect();
@@ -312,7 +340,7 @@ impl Curves {
             if let Some(l) = self.at.get_mut(o) {
                 l.retain(|c| c.to != pos);
                 if l.is_empty() {
-                    self.at.remove(o);
+                    self.take(*o);
                 }
             }
         }
@@ -322,6 +350,27 @@ impl Curves {
         self.lazy
             .retain(|p, _| self.at.get(p).is_some_and(|l| l.iter().any(|c| c.primary)));
         others
+    }
+
+    /// `TrackBlockEntity.read`: the track at `pos` draws the curves its saved data lists and no
+    /// others (`connections.clear()` first). One it no longer lists goes without dropping, its
+    /// fake track taken up. The far ends of those that went.
+    pub fn load(&mut self, pos: [i32; 3], listed: Vec<Saved>) -> Vec<[i32; 3]> {
+        let gone: Vec<[i32; 3]> = self
+            .at
+            .get(&pos)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.primary && !listed.iter().any(|s| s.from == pos && s.to == c.to))
+            .map(|c| c.to)
+            .collect();
+        for to in &gone {
+            self.remove_curve(pos, *to);
+        }
+        for s in listed {
+            self.add(s);
+        }
+        gone
     }
 
     /// The curves that start at `pos` go and drop nothing: what its data says of them is newer.
@@ -355,7 +404,7 @@ impl Curves {
             if let Some(l) = self.at.get_mut(&here) {
                 l.retain(|c| c.to != there);
                 if l.is_empty() {
-                    self.at.remove(&here);
+                    self.take(here);
                 }
             }
             self.changed.push(here);
@@ -404,20 +453,8 @@ impl Curves {
     /// The curves whose primary end is in column (cx, cz), to save with it.
     pub fn column(&self, cx: i32, cz: i32) -> Vec<Saved> {
         let mut out: Vec<Saved> = self
-            .at
-            .iter()
-            .filter(|(p, _)| (p[0] >> 4, p[2] >> 4) == (cx, cz))
-            .flat_map(|(p, list)| {
-                list.iter().filter(|c| c.primary).map(move |c| Saved {
-                    from: *p,
-                    to: c.to,
-                    starts: c.curve.starts,
-                    axes: c.curve.axes,
-                    normals: c.curve.normals,
-                    girder: c.girder,
-                    material: c.material.clone(),
-                })
-            })
+            .tracks_in(cx, cz)
+            .flat_map(|p| self.drawn_from(p))
             .collect();
         out.sort_by_key(|s| (s.from, s.to));
         out
@@ -695,6 +732,79 @@ mod tests {
         assert!(!c.fake.is_empty() && c.fake.iter().all(|f| !f.1));
         assert_eq!(c.revision, revision + 1);
         assert!(c.changed.contains(&[0, 0, 0]) && c.changed.contains(&[8, 0, 8]));
+    }
+
+    /// #1305: a track read from its save draws what its data lists, whatever the railway's
+    /// older copy put there; the curves it doesn't list go without drops.
+    #[test]
+    fn a_track_read_from_its_save_draws_only_the_curves_it_lists() {
+        let mut c = Curves::default();
+        let other = Saved {
+            to: [-8, 0, 8],
+            starts: [[0.5, 0.0, 0.5], [-7.5, 0.0, 8.5]],
+            ..turn()
+        };
+        c.restore(turn());
+        c.restore(other.clone());
+        let revision = c.revision;
+        c.load([0, 0, 0], vec![other.clone()]);
+        assert_eq!(c.column(0, 0), vec![other.clone()]);
+        assert!(!c.at.contains_key(&[8, 0, 8]));
+        assert!(c.dropped.is_empty());
+        assert!(!c.fake.is_empty() && c.fake.iter().all(|f| !f.1));
+        assert!(c.revision > revision);
+        // Read again as it is, nothing changes.
+        let revision = c.revision;
+        c.load([0, 0, 0], vec![other]);
+        assert_eq!(c.revision, revision);
+        // A curve drawn from its far end isn't the track's to forget.
+        c.restore(turn().secondary());
+        c.load([0, 0, 0], Vec::new());
+        assert_eq!(c.drawn_from([8, 0, 8]), vec![turn().secondary()]);
+        assert!(c.drawn_from([0, 0, 0]).is_empty());
+    }
+
+    /// The tracks by column follow every way a curve comes and goes.
+    #[test]
+    fn the_tracks_by_column_follow_the_curves() {
+        let mut c = Curves::default();
+        let by_scan = |c: &Curves, cx: i32, cz: i32| {
+            let mut v: Vec<[i32; 3]> = (c.at.keys().copied())
+                .filter(|p| column_of(*p) == [cx, cz])
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let by_index = |c: &Curves, cx: i32, cz: i32| {
+            let mut v: Vec<[i32; 3]> = c.tracks_in(cx, cz).collect();
+            v.sort_unstable();
+            v
+        };
+        let far = Saved {
+            to: [-8, 0, 8],
+            starts: [[0.5, 0.0, 0.5], [-7.5, 0.0, 8.5]],
+            ..turn()
+        };
+        c.add(turn());
+        c.restore(far.clone());
+        let check = |c: &Curves| {
+            for (cx, cz) in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
+                assert_eq!(by_index(c, cx, cz), by_scan(c, cx, cz), "{cx} {cz}");
+            }
+        };
+        check(&c);
+        assert_eq!(by_index(&c, -1, 0), vec![[-8, 0, 8]]);
+        assert_eq!(c.column(0, 0), vec![far.clone(), turn()]);
+        assert_eq!(c.load([0, 0, 0], vec![far.clone()]), vec![[8, 0, 8]]);
+        check(&c);
+        c.remove_curve([-8, 0, 8], [0, 0, 0]);
+        check(&c);
+        assert!(c.columns.is_empty());
+        c.add(turn());
+        c.add(far);
+        c.remove_at([0, 0, 0]);
+        check(&c);
+        assert!(c.columns.is_empty() && c.at.is_empty());
     }
 
     #[test]

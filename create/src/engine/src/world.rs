@@ -1709,6 +1709,13 @@ impl CreateWorld {
         railway.ensure(dims.iter().enumerate().map(|(i, d)| (i, &d.track_curves)))
     }
 
+    /// `Railway::stale` over every level's curves.
+    pub fn railway_stale(&self) -> bool {
+        let curves = self.dims.iter().enumerate();
+        self.railway
+            .stale(curves.map(|(i, d)| (i, &d.track_curves)))
+    }
+
     /// `Railway::idle` over every level's curves.
     pub fn railway_idle(&self) -> bool {
         self.railway.idle(

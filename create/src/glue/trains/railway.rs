@@ -218,7 +218,8 @@ impl Subsystem for Trains {
 
     /// A column saved before the railway was kept with the level (`trains`, `station_names`,
     /// `track_curves`): moved into it once, the column then written without them.
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        tracks::validate_column(lv, chunk);
         let dim = lv.dim;
         let trains = saved::trains_from_nbt(&*lv.host, dim, data);
         let names = saved::stations_of(data.get(&"station_names".into()));
@@ -344,6 +345,11 @@ impl Subsystem for Trains {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         railway_data::open(overworld);
+        // Track and curves changed since the graph was last built (`markTracksDirty` as
+        // `TrackPropagator` adds or removes a rail): built now, which marks the railway.
+        if railway_data::loaded() {
+            railway_ready();
+        }
         super::changes::save_starts();
         railway_data::flush(overworld);
     }
@@ -1447,8 +1453,11 @@ pub(in crate::glue) fn use_observer(
     Some(InteractionResult::Success)
 }
 
-/// `TrackBlockEntity.read`, then `validateConnections` for a track that was `placed`: its curves
-/// need a track at their other end. That of a track loaded with its chunk may not be loaded yet.
+/// `TrackBlockEntity.read`, then `validateConnections`. A track loaded with its chunk draws the
+/// curves its data lists and no others, each kept by both its ends ([`tracks::keeps_curve`]); one
+/// that isn't, or one the railway had and it no longer lists, goes and its column is written
+/// again. A track that was `placed` takes the curves its other end takes
+/// ([`tracks::take_placed_curve`]).
 /// A printed track's copy of a curve drawn from the other end (`Primary` false) joins it there.
 fn load_track(
     lv: &mut ServerLevel<'_>,
@@ -1461,27 +1470,30 @@ fn load_track(
         return;
     }
     let dim = lv.dim;
-    let track = |p| {
-        lv.info(p)
-            .is_some_and(|(b, _)| b == create_engine::Block::Track)
-    };
     let listed = tag.get(&CONNECTIONS.into());
-    let mut curves: Vec<_> = saved::curves_of(listed)
-        .into_iter()
-        .filter_map(|c| {
-            let from = c.from;
-            let here = c.read_at(pos);
-            (!placed && from == pos || track(here.to)).then_some(here)
-        })
-        .collect();
+    let mut left = Vec::new();
+    let mut curves = Vec::new();
+    for c in saved::curves_of(listed).into_iter().map(|c| c.read_at(pos)) {
+        let keep = if placed {
+            tracks::take_placed_curve(lv, &c)
+        } else {
+            tracks::keeps_curve(lv, pos) && tracks::keeps_curve(lv, c.to)
+        };
+        if keep {
+            curves.push(c);
+        } else {
+            left.push(c.to);
+        }
+    }
     // A curve printed from its other end: that track holds it once both are there.
-    curves.extend(
-        saved::secondaries_of(listed)
-            .into_iter()
-            .map(|c| c.read_at(pos))
-            .filter(|c| track(c.to))
-            .map(create_engine::track_curves::Saved::secondary),
-    );
+    for c in saved::secondaries_of(listed)
+        .into_iter()
+        .map(|c| c.read_at(pos))
+    {
+        if tracks::take_placed_curve(lv, &c) {
+            curves.push(c.secondary());
+        }
+    }
     let bound = match (
         tag.get(&BOUND_LOCATION.into()),
         tag.get(&BOUND_DIMENSION.into()),
@@ -1494,8 +1506,19 @@ fn load_track(
         _ => None,
     };
     with_world(|w| {
-        for c in curves {
-            w.dims[dim].track_curves.add(c);
+        let have = &mut w.dims[dim].track_curves;
+        if placed {
+            for c in curves {
+                have.add(c);
+            }
+        } else {
+            left.extend(have.load(pos, curves));
+        }
+        if !placed && !left.is_empty() {
+            w.mark_unsaved(dim, pos);
+            for to in left {
+                w.mark_unsaved(dim, to);
+            }
         }
         if let Some((to_pos, to)) = bound {
             w.railway.set_portal(
