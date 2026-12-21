@@ -47,6 +47,33 @@ taken out one at a time each fail a test. Only shown in game: that the game call
 kicking who waits in the air, and going along into another dimension. Neither tested nor played: a structure on its side. The table was played with debug logging
 in the build. The final build without it was played again on the gantry, elevator, driving train and seats (nine rides, both modes): the same results.
 
+**Fast structures, after review.** The place was first worked out on the server from the player's position and the structure's pose, which come from different
+ticks; at 256 rpm it came out above the floor or inside it (seen in a log of both). Now the client tells the place it draws them at, and the server keeps it if the
+structure had that place near the player within the last 40 ticks. Rounds of leaving under way and coming back at once, in survival at 20 health with no effects,
+standing in the middle, at an edge, on a slab or stairs, and seated; single player (sp) and a dedicated server with 0, 50 or 150 ms each way. Held means back on
+the structure at their place, or seated again, with full health. Branch: a build with debug logging from before the last three commits; main `b47dc94c`:
+
+| Structure, speed | Branch | Main |
+| --- | --- | --- |
+| Elevator, 256 rpm | sp 10/10, server 0, 50, 150 ms 10/10 each | sp 0/10, server 1/10, 150 ms 1/10 |
+| Rope pulley, 256 rpm | sp 10/10, server 0, 50, 150 ms 10/10 each | sp 1/6, server 0/7, 150 ms 0/9 |
+| Bearing, 256 rpm | sp 6/6, server 0, 50, 150 ms 6/6 each | sp 0/6, server 0/6 |
+| Gantry, 256 rpm | sp 6/6, server 5/6 at each delay | sp 0/6, server 0/6, 50 ms 0/6 |
+| Train, driving | sp 2/4, server 2/4, 50 and 150 ms 4/4 | sp 2/4, server 0/4, 50 ms 0/4 |
+| Elevator, pulley, gantry, bearing, 4 rpm | sp 4/4 each; server elevator and gantry 4/4, bearing 3/4, 3/4, 2/4 | bearing on a server 0/4 |
+
+The rounds that did not hold: the gantry seat on a server reached its end and was taken apart while away (they stood on its blocks); on the train they came back 0.4
+to 1.3 blocks further back on it, for one to three ticks after the server's last word the client is not carried, cause not found; on a 4 rpm bearing
+they were on it, 0.5 to 1.6 blocks from their place, not traced. Not counted, as the rig missed: the player off the structure or dead before leaving, or no log of
+the round (the 4 rpm pulley and piston on a server, the horizontal piston on a server, which arrived and became blocks before they came back, leaving them on
+the ground below at full health). The vertical piston: sp 9/10; on a server riding it up for over 4 seconds kicks the player for floating, on main as here, so it
+was not played. A gantry on its side was not played. Online the whole time on the final build: walking and jumping on an elevator ends the same as on main to
+0.03; jumping on a driving train ends on the rails on both; walking on it 3 of 8 fell off here, 2 of 8 on main, each time about a block aside.
+
+The machine taken away with all its blocks while away, on the final build: over lava they stand beside it; over nothing (water from around flowing in, hanging
+over the void) and on a track in a tunnel a train would hit, they go to their respawn point, at 20 health. While the respawn point has no ground they are held
+and the reason is logged once.
+
 **Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
 
 ## Items and water that carry data in the machines (branch `fix/machines-take-data`, #1234, #1280), in game on Dev `814d486`
