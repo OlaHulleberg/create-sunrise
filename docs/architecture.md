@@ -38,6 +38,7 @@ Core glue modules:
 | `glue/entity_data.rs` | Create's block entity fields (`write`/`read`) through `saveAdditional` and `loadAdditional`. |
 | `glue/net.rs` | One payload, `create:net`, with named channels; an outbox for backpressure. A client takes it on the network thread and runs it on the main one, as the game runs one main-thread handler a frame. |
 | `glue/kinetics.rs` | The `create:kinetic` block entity type and what is attached to it (`kinetics::on_kind`), the network solve, speeds to clients, part drawing. |
+| `glue/addon_calls.rs` | The one way to call another mod's callback (`Role::call`): a panic in it is caught, logged once with the mod, and drops that registration; `Role::commit` also undoes what it wrote ([addon-api.md](addon-api.md#a-callback-that-panics)). Every new callback in `create::api` goes through it. |
 | `glue/addon_parts.rs` | Other mods' blocks registered with `create::api::kinetics::register_part`: their parts placed, changed and removed with their states, set again as their block entities load. |
 | `glue/chain_drives.rs` | The shape of encased chain drives and chain gearshifts (`part`, `axis_along_first`): as they are placed, and when a neighbour changes. The game asks for that inside a player's, a command's or its own `setBlock`, but only after the mod's pass for one the mod makes. So the mod's own writes (`ServerLevel::set_state`, `replace_state`, `destroy_block`) shape the drives beside them themselves and give the engine both as they are made. |
 | `glue/outline.rs` | Catnip's outlines (`Outliner.showCluster`, `showAABB`) as world quads, shared by the worldshaper, the chassis range and the linked blocks; when one shows and fades is `create_engine::outline`. |
@@ -90,9 +91,12 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    flush immediately, without advancing simulation. What Create keeps as the overworld's `SavedData` (the railway,
    the logistics networks, the station ports, the cart couplings) is written to files in the world's folder
    (`glue/world_data.rs`), when it changed, as the server starts a world save (`world_save_start`).
+   What a gone block held drops from `Subsystem::drop_gone`, before the level's tick and before a save as well as in the
+   level's turn, so that no save has the block gone and the items not there yet. The blocks around it are published again then.
    The game also writes a column by itself, in the middle of a tick. One written while the structure of an anchor that went
    waits to land has that structure put in its record alone (the game's `chunk_data_save`, `contraptions/kept.rs`), and a
    column written after the landing names it, so that a game that dies in between neither loses nor doubles it.
+   What moved on an anchor that went before its saved data was read, or before its block was told of, waits and lands the same way.
 
 ## Adding a block
 

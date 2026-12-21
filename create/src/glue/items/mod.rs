@@ -448,14 +448,19 @@ impl Subsystem for Items {
         event: &mut crate::platform::PlayerTickPostEvent,
     ) {
         if let crate::platform::HostSide::Server(host) = host {
+            crate::glue::close_dead_players_menu(host, event.player);
             filters::player_tick(host, event.player);
         }
+    }
+
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        filters::drop_gone(lv)
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         symmetry::settle(lv);
         if crate::glue::world::running() {
-            filters::level_tick(lv);
+            filters::drop_gone(lv);
             symmetry::level_tick(lv);
         }
     }

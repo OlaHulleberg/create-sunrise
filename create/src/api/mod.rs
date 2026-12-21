@@ -4,6 +4,16 @@
 //! A mod reaches it by declaring `create` under `[dependencies]` in its `sunrise-mod.toml` and
 //! calling `create::api`. Each item names the Create method it ports. An addition keeps
 //! [`VERSION`]; a change that breaks a caller raises it.
+//!
+//! # A callback that panics
+//!
+//! Create catches a panic in any callback registered here, logs it once at error level with the
+//! mod, the registration and the callback, and drops that registration until the game restarts,
+//! as if it had never been registered. The mod's other registrations, and Create, go on. What was
+//! in hand (an item, a fluid, a setting) stays as it was before the call. What the callback itself
+//! wrote to the world before it panicked is undone only where Create holds goods for it: a
+//! spouting target's commit, an arm point's `insert` and `extract`, a belt machine's `process`.
+//! Create hears of block changes made in one of these once it returned.
 
 pub mod arms;
 pub mod basin;

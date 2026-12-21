@@ -34,7 +34,9 @@ pub(crate) mod client;
 mod containers;
 pub(super) use containers::deployer_overflow;
 mod crafter;
-mod crusher;
+pub(crate) mod crusher;
+#[cfg(test)]
+mod data_tests;
 mod deployer;
 mod fan;
 mod grid_stacks;
@@ -87,8 +89,9 @@ pub(crate) use spoutput::{route as put_spout, take_spout};
 // or depot runs a sequenced assembly's filling step, pumps reach basins' tanks), logistics (a
 // stack's sequenced progress onto and off a belt).
 pub use press::{sequenced_for, sequenced_on_belt, sequenced_on_depot, sequenced_step_on_depot};
-pub use stacks::{sequenced_progress, set_sequenced_progress};
+pub use stacks::{name_of, set_sequenced_progress};
 
+use super::logistics::belt_stack;
 use super::server::ServerLevel;
 use super::subsystem::Subsystem;
 use super::world::with_world;
@@ -322,6 +325,25 @@ pub(crate) fn spill_removed(
         }
         None => {}
     }
+}
+
+/// What the deployers held that a removal without side effects
+/// (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) took.
+pub(crate) fn drop_left(lv: &mut ServerLevel<'_>) -> bool {
+    let left = with_world(|w| {
+        let d = &mut w.dims[lv.dim];
+        let removed = &mut d.removed_deployers;
+        std::mem::take(&mut d.deployers_left)
+            .into_iter()
+            .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    let any = !left.is_empty();
+    for (pos, facing, gone) in left {
+        throw_out(lv, pos, facing, &gone);
+    }
+    any
 }
 
 /// `DeployerBlockEntity.discardPlayer` of a deployer that a command replaced: its removal effects
@@ -718,25 +740,22 @@ impl Subsystem for Processing {
         persist::live_fields(dim, pos, block, fields);
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_left(lv) | crafter::drop_removed(lv)
+    }
+
     /// What comes before the level's block entities tick: the deployers' redstone, the drops of
     /// gone crafters, nozzles whose fan went, the controllers of crushing wheels placed or
     /// removed, burners, and what the basins kept for ones that are gone. The machines
     /// themselves work at their own turns in logistics' block-entity walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        // What a removal without side effects (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) left.
-        let left = with_world(|w| {
+        THROWN.with_borrow_mut(Vec::clear);
+        drop_left(lv);
+        with_world(|w| {
             let d = &mut w.dims[lv.dim];
             d.removed_inventories.clear();
-            let mut removed = std::mem::take(&mut d.removed_deployers);
-            std::mem::take(&mut d.deployers_left)
-                .into_iter()
-                .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
-                .collect::<Vec<_>>()
+            d.removed_deployers.clear();
         });
-        THROWN.with_borrow_mut(Vec::clear);
-        for (pos, facing, gone) in left.into_iter().flatten() {
-            throw_out(lv, pos, facing, &gone);
-        }
         deployer::redstone_updates(lv);
         crafter::drop_removed(lv);
         fan::begin_tick(lv);
@@ -1141,9 +1160,7 @@ fn provide_items(
 
 /// The basin, the saw and the millstone taking an item that lands on them
 /// (`updateEntityAfterFallOn`): a basin puts it into its inputs, a saw
-/// facing up takes it to cut, a millstone into its input when it can mill it. Stacks with
-/// components stay entities, but on a saw a sequenced assembly's transitional item (its
-/// progress with it).
+/// facing up takes it to cut, a millstone into its input when it can mill it.
 struct Landing;
 
 #[crate::platform::sunrise_part]
@@ -1176,17 +1193,7 @@ fn landing_take(
     _at: [f64; 3],
     stack: &mut Option<crate::platform::ItemStack>,
 ) {
-    let Some(s) = stack.as_ref() else {
-        return;
-    };
-    let block = lv.info(pos).map(|(b, _)| b);
-    let carried = block == Some(Block::MechanicalSaw)
-        && s.damage() == 0
-        && stacks::sequenced_progress(s).is_some();
-    if (s.components().is_some() || s.damage() != 0) && !carried {
-        return;
-    }
-    match block {
+    match lv.info(pos).map(|(b, _)| b) {
         Some(Block::Basin) => basin::basin_take(lv, pos, stack),
         Some(Block::MechanicalSaw) => saw::saw_take(lv, pos, stack),
         Some(Block::Millstone) => millstone::millstone_take(lv, pos, stack),
@@ -1532,7 +1539,6 @@ pub(crate) fn belt_input_sim(
         return Some(belt_input_room(lv, next, block, info, side, item));
     }
     let count = item.count;
-    let stack = || stacks::stack(&*lv.host, &item.item, u32::from(count));
     let left =
         |s: &Option<crate::platform::ItemStack>| s.as_ref().map_or(0, |s| s.count().min(255) as u8);
     match block {
@@ -1551,12 +1557,18 @@ pub(crate) fn belt_input_sim(
             )
         }
         Block::Basin => {
-            let mut s = stack();
+            let mut s = belt_stack(lv, item);
+            if s.is_none() {
+                return Some(count);
+            }
             basin::basin_take(lv, next, &mut s);
             Some(left(&s))
         }
         Block::Millstone => {
-            let mut s = stack();
+            let mut s = belt_stack(lv, item);
+            if s.is_none() {
+                return Some(count);
+            }
             millstone::millstone_take(lv, next, &mut s);
             Some(left(&s))
         }
@@ -1566,7 +1578,14 @@ pub(crate) fn belt_input_sim(
             if info.facing != Some(Dir::Down) && info.facing != Some(side) {
                 return Some(count);
             }
-            Some(if crusher::crusher_put(lv, next, &item.item, count) {
+            // A sequenced assembly's progress stays in the name here.
+            let name = item
+                .progress
+                .as_ref()
+                .and_then(|_| belt_stack(lv, item))
+                .map(|s| crate::glue::logistics::items::key_of(&*lv.host, &s));
+            let name = name.as_deref().unwrap_or(&item.item);
+            Some(if crusher::crusher_put(lv, next, name, count) {
                 0
             } else {
                 count
@@ -1587,12 +1606,15 @@ fn belt_input_room(
 ) -> u8 {
     let count = item.count;
     let dim = lv.dim;
-    let stacked = |lv: &ServerLevel<'_>, slots: std::ops::Range<usize>| {
-        let max = stacks::limit(&*lv.host, &item.item);
-        let Some(mut inputs) = lv.read_slots(pos, slots.start, slots.end) else {
+    let id = crate::glue::logistics::items::base(&item.item);
+    type Insert = fn(&mut [create_engine::processing::Slot], &str, u8, u8) -> u8;
+    let stacked = |lv: &ServerLevel<'_>, inputs: usize, insert: Insert| {
+        let host = &*lv.host;
+        let (Some(stack), Some(held)) = (belt_stack(lv, item), lv.slots(pos, inputs)) else {
             return count;
         };
-        create_engine::processing::insert_stacked(&mut inputs, &item.item, count, max)
+        let mut slots = stacks::beside(host, &held, &stack);
+        insert(&mut slots, id, count, stacks::limit(host, id))
     };
     match block {
         Block::MechanicalSaw => {
@@ -1609,12 +1631,20 @@ fn belt_input_room(
                 count - 1
             }
         }
-        Block::Basin => stacked(lv, create_engine::basin::INPUTS),
+        Block::Basin => stacked(
+            lv,
+            create_engine::basin::INPUTS.end,
+            create_engine::basin::insert_one_stack,
+        ),
         Block::Millstone => {
-            let mills = recipes::with(|r| r.milling.find_single(&item.item))
+            let mills = recipes::with(|r| r.milling.find_single(id))
                 .flatten()
                 .is_some();
-            if mills { stacked(lv, 0..1) } else { count }
+            if mills {
+                stacked(lv, 1, create_engine::processing::insert_stacked)
+            } else {
+                count
+            }
         }
         Block::CrushingWheelController => {
             if info.facing != Some(Dir::Down) && info.facing != Some(side) {

@@ -14,8 +14,8 @@ use crate::glue::trains::test_server::{
 use crate::glue::world::{note_level, with_test_world, with_world};
 use crate::platform::prelude::BlockStatesHost as _;
 use crate::platform::{
-    BlockPos, Compound, LevelDimension, dispatch_block_changed, dispatch_chunk_load,
-    dispatch_server_stopping, dispatch_world_save_start,
+    BlockPos, BlockUpdateFlags, Compound, LevelDimension, Tag, dispatch_block_changed,
+    dispatch_chunk_load, dispatch_server_stopping, dispatch_world_save_start,
 };
 use create_engine::bearing::Turn;
 use create_engine::gantry::key;
@@ -796,6 +796,227 @@ fn a_column_written_after_the_landing_gets_nothing_twice() {
             assert_eq!(written(s, [0, 0], &live), live);
             let live = persist::read(&mut s.level(), [1, 0]);
             assert_eq!(written(s, [1, 0], &live), none);
+        },
+    );
+}
+
+/// `name` at [`AT`] with its stone in its saved data, as its column has just come in with it and
+/// the mod is yet to be told of its blocks, and of the column too unless `told`.
+fn untold(s: &mut TestServer, name: &str, offset: [i32; 3], told: bool) -> [i32; 3] {
+    let back = loaded(s, name, offset);
+    // A bearing lands as saved, not a third of a turn on: it stood while its column was away.
+    with_world(|w| {
+        for m in w.dims[0].windmills.values_mut() {
+            (m.turn.since, m.turn.rpm) = (-1000, 16.0);
+        }
+    });
+    let mut lists = Compound::new();
+    super::bearings::chunk_save(&s.level(), [0, 0], &mut lists);
+    super::lifts::chunk_save(&s.level(), [0, 0], &mut lists);
+    let mut saved = crate::glue::entity_data::Entities::new();
+    crate::glue::entity_data::split(&lists, "pos", &super::STRUCTURES, &mut saved);
+    let mut fields = saved.remove(&AT).unwrap();
+    fields.insert("create:fields".into(), Tag::Byte(1));
+    with_world(|w| w.dims[0] = Default::default());
+    actors::retain_storage(0, |_| false);
+    s.dropped_items.clear();
+    crate::glue::forget_column(0, [0, 0]);
+    if told {
+        let block = with_world(|w| w.table.get(s.level().block(AT)).unwrap().0).unwrap();
+        crate::glue::entity_data::note_loaded(s.level().level, AT, block, fields);
+        crate::glue::load_entities(&mut s.level());
+        return back;
+    }
+    s.set_entity_kind(AT, crate::glue::kinetics::kind().unwrap());
+    s.set_entity_data(AT, fields);
+    crate::glue::entity_data::arrive_at(&s.level_view(), 0, AT);
+    back
+}
+
+/// #1270: an anchor gone as its column comes in, before the mod reads what it moves.
+#[test]
+fn an_anchor_gone_before_its_data_was_read_leaves_its_structure_once() {
+    run(
+        "an_anchor_gone_before_its_data_was_read_leaves_its_structure_once",
+        |s| {
+            let none = Compound::new();
+            let items = |s: &TestServer| {
+                let dropped = s.dropped_items.iter().map(|d| d.1.clone());
+                dropped.collect::<Vec<_>>()
+            };
+            for (name, offset) in ALL {
+                // It lands in the save of that tick, or in the tick.
+                for (told, saves) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let back = untold(s, name, offset, told);
+                    goes(s, name, AT);
+                    if saves {
+                        s.whole_transactions = true;
+                        dispatch_world_save_start(s, true);
+                        s.whole_transactions = false;
+                    }
+                    for _ in 0..2 {
+                        crate::glue::load_entities(&mut s.level());
+                        put_back_removed(&mut s.level());
+                    }
+                    assert_eq!(block(s, back), STONE, "{name}");
+                    assert_eq!(items(s), ITEMS[..2], "{name}: its stone holds nothing");
+                    assert_eq!(written(s, [0, 0], &none), none, "{name} landed");
+                    set(s, back, AIR);
+                }
+
+                // The game writes the column first, and dies.
+                let back = untold(s, name, offset, false);
+                goes(s, name, AT);
+                let disk = written(s, [0, 0], &none);
+                dies(s, &[([0, 0], &disk)]);
+                put_back_removed(&mut s.level());
+                assert_eq!(block(s, back), STONE, "{name}");
+                assert_eq!(items(s), ITEMS[..2], "{name}");
+                set(s, back, AIR);
+
+                // The next command writes where it lands.
+                let back = untold(s, name, offset, false);
+                goes(s, name, AT);
+                set(s, back, SLIME);
+                with_world(|w| w.removed_anchor_written(0, back));
+                put_back_removed(&mut s.level());
+                assert_eq!(block(s, back), SLIME, "{name}");
+                set(s, back, AIR);
+            }
+        },
+    );
+}
+
+/// #1296: another of the same state is cloned over an anchor as its column comes in, which the game
+/// tells no change of. `/data` on the anchor itself takes nothing away.
+#[test]
+fn an_anchor_copied_over_as_its_column_comes_in_leaves_its_structure_once() {
+    use crate::glue::entity_data::copied_over;
+    const SOURCE: [i32; 3] = [9, 64, 9];
+    run(
+        "an_anchor_copied_over_as_its_column_comes_in_leaves_its_structure_once",
+        |s| {
+            let none = Compound::new();
+            s.set_entity_kind(SOURCE, crate::glue::kinetics::kind().unwrap());
+            for (name, offset) in ALL {
+                let back = untold(s, name, offset, false);
+                copied_over(&s.level(), AT, AT);
+                assert_eq!(with_world(|w| w.dims[0].removed_anchors.len()), Some(0));
+                copied_over(&s.level(), AT, SOURCE);
+                let disk = written(s, [0, 0], &none);
+                assert!(!disk.is_empty(), "{name}: written before it lands");
+                for _ in 0..2 {
+                    crate::glue::load_entities(&mut s.level());
+                    put_back_removed(&mut s.level());
+                }
+                assert_eq!(block(s, back), STONE, "{name}");
+                assert_eq!(s.dropped_items.len(), 2, "{name}: its stone holds nothing");
+                assert_ne!(block(s, AT), AIR, "{name}: the copy stands");
+                assert_eq!(written(s, [0, 0], &none), none, "{name} landed");
+                set(s, back, AIR);
+                set(s, AT, AIR);
+            }
+        },
+    );
+}
+
+/// The structure saved for a bearing that turns has the angle of the save, whatever was published.
+#[test]
+fn a_bearing_is_saved_at_the_angle_it_has_turned_to() {
+    run("a_bearing_is_saved_at_the_angle_it_has_turned_to", |s| {
+        use crate::glue::subsystem::Subsystem as _;
+        moving(s, BEARING_UP, AT);
+        let mut lists = Compound::new();
+        super::bearings::chunk_save(&s.level(), [0, 0], &mut lists);
+        let mut saved = crate::glue::entity_data::Entities::new();
+        crate::glue::entity_data::split(&lists, "pos", &super::STRUCTURES, &mut saved);
+        let mut fields = saved.remove(&AT).unwrap();
+        let turn = Turn {
+            angle: 200.0,
+            since: (1 << 40) + 7,
+            rpm: 4.0,
+            limit: Some(30.0),
+        };
+        with_world(|w| w.dims[0].windmills.get_mut(&AT).unwrap().turn = turn);
+        let block = create_engine::Block::MechanicalBearing;
+        super::Contraptions.live_fields(0, 0, AT, block, &mut fields);
+        let data = crate::glue::entity_data::join(&fields, AT, "pos", &super::STRUCTURES);
+        let mut read = super::bearings::windmills_from_nbt(&s.level(), &data);
+        let was = Turn { since: 0, ..turn };
+        assert_eq!(read.pop().map(|(_, w)| w.turn), Some(was));
+    });
+}
+
+/// #1270: a save in the tick a deployer goes finds its filter in the level, and what it held where
+/// a command took it; once.
+#[test]
+fn what_a_deployer_leaves_is_dropped_before_a_save() {
+    use crate::glue::entity_data::note_loaded;
+    use crate::glue::subsystem::Subsystem as _;
+    const DEPLOYER: &str = "create:deployer[facing=down,axis_along_first=false]";
+    const FILTER: &str = "create:filter";
+    const COAL: &str = "minecraft:coal";
+    isolated_assembly(
+        "glue::contraptions::removed_tests::what_a_deployer_leaves_is_dropped_before_a_save",
+        || {
+            let (mut s, world) = TestServer::with_create(&[(DEPLOYER, 0)], &[FILTER, COAL]);
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let s = &mut s;
+                crate::glue::processing::stacks::publish_test_items(s, &[COAL]);
+                let coal = Tag::compound([
+                    ("Values", Tag::IntArray(vec![1, 3, 0])),
+                    ("Item", Tag::String(COAL.into())),
+                ]);
+                let state = Tag::compound([
+                    ("Values", Tag::IntArray(vec![0; 7])),
+                    ("Inventory", Tag::List(vec![coal])),
+                ]);
+                let filter = s.stack_of(FILTER, 1).to_nbt(s).unwrap();
+                let set_only = BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                for read in [true, false] {
+                    // Nothing here runs the block's removal effects, which drop the coal in game.
+                    let broken: &[&str] = &[COAL, FILTER];
+                    for (flags, left) in [(update_all(), broken), (set_only, &[COAL])] {
+                        set(s, AT, DEPLOYER);
+                        crate::glue::load_entities(&mut s.level());
+                        let fields = Compound::from([
+                            ("Filter".into(), Tag::Compound(filter.clone())),
+                            ("DeployerState".into(), state.clone()),
+                        ]);
+                        let block = create_engine::Block::Deployer;
+                        note_loaded(s.level().level, AT, block, fields);
+                        if read {
+                            crate::glue::load_entities(&mut s.level());
+                        }
+                        s.dropped_items.clear();
+                        let [was, air] = [DEPLOYER, AIR].map(|n| s.state(n));
+                        s.place(AT, AIR);
+                        let at = BlockPos::new(AT[0], AT[1], AT[2]);
+                        let told = &s.level_view();
+                        dispatch_block_changed(
+                            told,
+                            LevelDimension::Overworld,
+                            at,
+                            was,
+                            air,
+                            flags,
+                        );
+                        s.whole_transactions = true;
+                        dispatch_world_save_start(s, true);
+                        s.whole_transactions = false;
+                        let fell = |s: &mut TestServer| {
+                            let fell = s.dropped_items.drain(..).map(|d| d.1);
+                            fell.collect::<Vec<_>>()
+                        };
+                        assert_eq!(fell(s), left, "read: {read}");
+                        crate::glue::load_entities(&mut s.level());
+                        crate::glue::processing::Processing.level_tick(&mut s.level());
+                        crate::glue::items::filters::drop_gone(&mut s.level());
+                        assert_eq!(fell(s), [""; 0], "read: {read}, once");
+                    }
+                }
+            });
         },
     );
 }

@@ -786,7 +786,7 @@ pub(crate) fn drop_filter(dim: usize, pos: [i32; 3], filter: Option<Filter>) {
 }
 
 /// `FilteringBehaviour.destroy`: filter items of broken blocks drop at their centre.
-pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
+pub(crate) fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let dropped = with_world(|w| {
         let d = &mut w.dims[dim];
@@ -798,6 +798,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
         v
     })
     .unwrap_or_default();
+    let any = !dropped.is_empty();
     for (pos, f) in dropped {
         let at = pos.map(|v| f64::from(v) + 0.5);
         if let Some(stack) = filter_stack(&*lv.host, &f) {
@@ -812,6 +813,7 @@ pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
             );
         }
     }
+    any
 }
 
 pub(super) fn register_commands(commands: &mut Vec<crate::platform::Command>) {
@@ -1253,6 +1255,22 @@ pub(crate) fn set_schedule_ghosts(
         .collect();
     show_ghosts(host, player.uuid(), &session, None);
     SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
+}
+
+/// The open schedule menu's ghost slots: what they hold, and what the player is shown of it; none
+/// without one.
+pub(crate) fn schedule_ghosts(
+    host: &dyn Host,
+    player: PlayerRef,
+) -> Option<[Vec<Option<ItemStack>>; 2]> {
+    SESSIONS.with_borrow(|m| {
+        let session = m
+            .get(&player.uuid())
+            .filter(|s| s.menu.kind == ghost_menu::Kind::Schedule)?;
+        let held = session.menu.ghost.iter();
+        let held = held.map(|g| g.as_ref().map(|g| g.stack.clone())).collect();
+        Some([held, shown_ghosts(host, session)])
+    })
 }
 
 /// Opens the mod menu `menu` over the held stack and keeps `session` for its clicks and its
@@ -1964,6 +1982,18 @@ pub(crate) mod testing {
     pub(crate) fn open_schedule(player: PlayerRef, stack: ItemStack) {
         let session = schedule_session(stack, 0);
         SESSIONS.with_borrow_mut(|m| m.insert(player.uuid(), session));
+    }
+
+    /// The schedule's menu is closed, which saves nothing (`menu_removed`).
+    pub(crate) fn close_schedule(player: PlayerRef) {
+        SESSIONS
+            .with_borrow_mut(|m| m.remove(&player.uuid()))
+            .unwrap();
+    }
+
+    /// A filter's menu saves a setting into `stack`.
+    pub(crate) fn save(stack: &mut ItemStack, deny: Tag) {
+        set_custom(stack, &[(BLACKLIST_KEY, Some(deny))]);
     }
 
     /// `stack` in the first ghost slot, as a click puts it there.

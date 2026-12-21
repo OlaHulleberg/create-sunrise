@@ -529,6 +529,21 @@ impl Schedule {
     pub fn addon_parts(&self) -> impl Iterator<Item = &Part> {
         self.entries.iter().flat_map(Entry::addon_parts)
     }
+
+    /// The condition at `place` (its entry, column and row) takes `stacks` in its ghost slots;
+    /// nothing changes where there is none, or one without slots.
+    pub fn set_items(&mut self, place: [usize; 3], stacks: &[Stack]) {
+        let [entry, col, row] = place;
+        let column = self
+            .entries
+            .get_mut(entry)
+            .and_then(|e| e.conditions.get_mut(col));
+        if let Some(condition) = column.and_then(|c| c.get_mut(row)) {
+            for (i, stack) in stacks.iter().enumerate() {
+                condition.set_item(i, stack.clone());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1302,6 +1317,33 @@ mod tests {
 
     fn none() -> Probes {
         Probes::default()
+    }
+
+    #[test]
+    fn stacks_go_into_the_condition_at_their_place_or_nowhere() {
+        let mut s = Schedule {
+            entries: vec![Entry::station(
+                "A",
+                vec![
+                    vec![Condition::of("delay").unwrap()],
+                    vec![
+                        Condition::of("delay").unwrap(),
+                        Condition::of("redstone_link").unwrap(),
+                    ],
+                ],
+            )],
+            ..Schedule::default()
+        };
+        let (before, stacks) = (s.clone(), [vec![1], vec![2], vec![3]].map(Stack::from));
+        for place in [[1, 0, 0], [0, 2, 0], [0, 1, 2], [0, 1, 0], [usize::MAX; 3]] {
+            s.set_items(place, &stacks);
+            assert_eq!(s, before, "{place:?}");
+        }
+        s.set_items([0, 1, 1], &stacks);
+        let link = &s.entries[0].conditions[1][1];
+        let got = [0, 1, 2].map(|i| link.item(i));
+        assert_eq!(got, [Some(&stacks[0]), Some(&stacks[1]), None]);
+        assert_eq!(s.entries[0].conditions[0], before.entries[0].conditions[0]);
     }
 
     fn idle(n: i32) -> Inputs {

@@ -54,8 +54,9 @@ It gets a `PointQuery`: the block's state, its properties by name (`q.property("
 when the block entity loads (its chunk, a placement, a structure, a reload), when the block is placed or its state
 changes, when a structure puts its data back, and on `refresh`; never during a route search, which reads only the cost
 kept on the railway's graph. The first ask after a placement may come with empty data, before the block entity holds
-its own. It must be pure and quick, must not panic, change the world or call Create's API. `None` means no edge point
-now: no mark, no cost, `bound` answers `Some(false)`.
+its own. It must be pure and quick, and must not change the world or call Create's API. `None` means no edge point
+now: no mark, no cost, `bound` answers `Some(false)`. If it panics it is [dropped](addon-api.md#a-callback-that-panics):
+`refresh` answers `NotRegistered`, and each block's last answer stands until the block is next asked.
 
 ## Where it stands
 

@@ -64,6 +64,315 @@ Not tested in game: saving/reloading mid-cycle (the engine test checks the owner
 `ProcessingTicks` kept), re-registering mid-cycle (unit-tested), a potion fluid (unit-tested
 `fluid_key`), depot output slots overflowing to a dropped stack, a dedicated server with a joined
 client, and `./run.sh fuzz check` against a running server.
+## Items and water that carry data in the machines (branch `fix/machines-take-data`, #1234, #1280), in game on Dev `814d486`
+
+- **Dropped items with data were refused.** A basin, millstone and saw left a worn, named, enchanted or dyed item lying, and so did a belt that ended at one. A saw refused it from a
+  hopper or funnel too, crushing wheels from a hopper, and a millstone from an arm. They take it now, as Create does, and it comes out with its data.
+- **Data was lost without a word** in two places: a recipe that took some of a named stack in a basin left the rest without its name (shown by a test), and an arm put an item on a saw or
+  into crushing wheels without its data (from the code).
+- **A saw and crushing wheels save the whole stack.** A saw keeps it on a moving structure too. Older saves read as before.
+- **A recipe uses such an item** as any other of its kind, as in Create. The rest of the stack in a basin keeps its name.
+- **A saw cuts a package open**, as in Create.
+- **A hose pulley stopped after three buckets of water with data.** It took the plain water it had placed for another fluid. Drawing up, the bottomless rule and open pipe ends were right already; tests now cover them.
+
+"Before" is main `b47dc94c`. Survival, single player and a dedicated server with a joined client; the same result in both modes unless noted. The items: a named, worn, enchanted sword; a dyed, worn chestplate; a shulker box of
+27 books of 45 long pages; named wheat, logs and snowballs. Each was compared with the original, component by component, and counted.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Sword, chestplate, shulker box and 5 wheat dropped on a basin, then the basin broken | all stay lying | all taken, all back whole |
+| 5 named wheat on a millstone, broken after one was milled | stays lying | 4 left with their name, the fifth milled |
+| Sword on a millstone (nothing mills it) | stays lying | stays lying |
+| Sword, chestplate, shulker box on a turning saw | stay lying | taken, thrown out whole |
+| 3 named logs on a saw | stay lying | 3 stripped logs |
+| Package with 7 named diamonds and 12 dirt on a saw | stays lying | cut open: 7 named diamonds, 12 dirt |
+| Sword thrown on a saw by the player; the saw broken, or taken with a wrench | stays lying | taken, back whole both ways |
+| Shulker box and sword through a hopper into a basin and out below; by funnel in and out | whole | whole |
+| Shulker box by hopper into a saw, sword by funnel | refused | taken, out whole |
+| 6 named snowballs in a basin under a press | stay lying | 1 snow block, 2 left with their name |
+| 5 named wheat on crushing wheels | crushed | crushed |
+| 5 named wheat by hopper into crushing wheels (server) | refused | crushed |
+| Sword and shulker box on a depot, then broken; the same across an item drain (server) | whole | whole |
+| Shulker box and sword on a belt into a basin, sword into a saw | not taken | taken, whole |
+| Saw holding the sword, pushed by a piston, broken after | not taken | rides along, back whole |
+| Shulker box in a saw, with chestplate in a basin, wheat in a millstone; closed and opened, then broken | not taken | all back whole |
+| 8,000 mB of water with data into a trench, slow pump | 3 sources, 5,000 mB stays | 8 sources, nothing left |
+| The same in a 3 by 3 pool with a fast pump | 8 sources | 8 sources |
+| 8,000 mB of plain water into both; 8 sources drawn up | 8,000 mB | 8,000 mB |
+
+A client on the server drew the sword on a saw and items in a basin (looked at once), and no client was thrown out. The wheels' last change came after the full run; wheels, belts and reopening were played again in single player, wheels on the server.
+
+Covered by tests only: an arm onto a basin, millstone and saw, a basin's results waiting at its spout, a sequenced assembly's progress on a named item, crushing wheels saved with such an item, and saves from before.
+Not played or tested: a press's results on a depot beside a named stack. Drawing plain water up into a tank of water with data, and the bottomless rule, were tested in the engine but not played.
+
+## Motors and other blocks that lost their settings beside a moving gantry (branch `fix/motor-speed`, #1250), in game on Dev `814d486`
+
+- **Lost in the save, not on reading.** The mod reads a chunk's data as it comes and hears of its block entities later. A save in between found no block in the engine and
+  wrote each block without its settings. A debug log showed it: a motor read at -8, saved with nothing, the engine without the block.
+- **Why a gantry.** A save loads the chunk a moving gantry started in again if it is away, and saves it at once. Without a moving gantry nothing was lost. Closing soon after placing doesn't matter.
+- **When.** On a server at an ordinary close, as the player's chunks go first. In both modes at a save with the player far off. In single player also when the game is killed in the first seconds after opening.
+- **What.** 16 of the 35 values compared: motors, also one set by hand, speed controller, pulse repeater, extender and timer, a brass tunnel's mode, threshold switch, content observer's filter, redstone link's
+  frequencies, analog lever. Not lost: sequenced and chain gearshift, chassis, bearing and windmill options, roller, funnel, chute, deployer, vault, depot, contraption controls, crate.
+- **Now** a block the engine doesn't have yet keeps the data it was read with, as does what an older version kept in the chunk for its blocks. A setting already lost has to be set again.
+
+The scene: five gantries driven by motors at -8, five rope pulleys, and 26 blocks with settings in the gantries' chunks, one motor set with the value box. Survival, creative while far off; single player and a dedicated server with
+a joined client. 35 values compared, on disk after each close and in the world after each opening. "Before" is main `b47dc94c`.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Closed and opened | single player keeps all; server loses 16, also when closed 60 s after placing | all kept, 6 times in a row, both modes |
+| Killed after a save, player near | single player keeps all | all kept, both modes |
+| Killed right after opening | single player loses 16 | all kept, both modes |
+| Saved with the player 1000 blocks off, killed, opened, closed, opened | loses 16 for good and the gantries run back, both modes | all kept, both modes |
+| The same blocks, no gantry moving: closed, killed after a save, killed right after opening | all kept, both modes | not played |
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1529 mod tests, 2031 engine tests, 76 `create-data` and 173 fuzzer tests pass. The part for a block's own data, the one for a removed block
+and the one for an older version's data taken out one at a time each fail a test. The build played has the final commit's code.
+
+The review played it again with its own counted scene, in both modes: all kept over ten rounds of leaving, saving, killing and opening, with gantry and player in different dimensions, with the game's own autosave, and
+with a world of 0.2.6. It found that an addon's railway track got its old curves back at every save, since the engine never has a state for one. A block the game has told the mod of isn't waited for any more; a test
+holds an addon's track and Create's own to it.
+
+**Not played:** a LAN game.
+
+## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
+
+A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the
+call now, logged once with the mod, the callback and the registration, and that registration is dropped.
+
+Can it be caught there? Yes. The addon, Create and the client all need the same `libstd` (`readelf -d`), so they share one panic runtime.
+
+Played with two addons made from one source, not in the repository. In `probe` every callback panics (23 registrations), in `other` none does. Single
+player, and a dedicated server with a joined client; clicks and schedules in survival. Main `98fb7fa6` in single player for the whole
+scene; on the server only a spouting target and a goggle tooltip.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Create's own spout, basin and commands after the first panics | ten hooks of Create and the addons switched off, its level tick among them; the spout fills nothing, commands fail | go on |
+| The healthy addon's 23 registrations beside it | not working | all work |
+| Log | the hook that was switched off, not what caused it | one error for each of the 23, naming `probe`; each panicked once and was never asked again |
+| Spout over a block and a basin, depot under a machine, depot in a fan's air, arm | nothing moves | 1000 mB kept, the basin filled by the other mod's; 8 and 5 coal kept; the arm holds its 6 coal |
+| Spout target and arm point that store the goods and set a block, then panic | not played | both undone: the target and the bin are empty, no block; the healthy ones stand |
+| Kinetic part, forwarder, boiler heater, edge point | - | as not registered |
+| Basin recipe with a predicate, schematicannon with a priced block | - | rests with its ingredients, the healthy one makes 3 of 3; two printed for two of the block |
+| Setting whose `on_change` panics, tuned Redstone Links, display link | - | value 40, the frequencies and the chosen source kept |
+| Bearing with an actor, an interaction, an attached block and a barrel | - | turns on; all blocks land, or drop where another landed first; 9 coal in the barrel |
+| Train on a condition that panics | - | pauses with its schedule, and runs on with the other mod's condition |
+| World opened again with `probe` mended | - | the value, frequency, display source, edge point and schedule are back in use, and the arm puts its coal down |
+
+For the panic in a click on a moving block the game printed its own report as well ("Recovered from an error"). Create and the player went on.
+
+**The review found goods given away in three places.** A belt machine's writes stood while its stack stayed. A basin fill that ran `apply_recipe` was undone only
+in its items, not in the tanks. A recipe whose predicate panicked ran without it. "Before" is the branch at `17193cd8`, player in survival, both modes, each
+with the healthy addon's machine beside it, which did its work before and after; every item and mB counted:
+
+| `probe`'s callback writes, then panics | Before | Fix |
+| --- | --- | --- |
+| Machine over a depot with 8 coal: takes them into a bin | 8 on the depot and 8 in the bin | 8 on the depot |
+| The same, puts 3 emeralds on the depot beside | 8 coal and 3 emeralds | 8 coal |
+| The same, moves the 8 coal to the depot beside through `ITEMS` | 8, on the depot beside | 8, where they were |
+| Machine over a moving belt with 8 coal, 5 redstone and 3 flint: takes the coal into a bin | all three and 8 coal in the bin | all three, moving on |
+| The same, puts 3 emeralds on that belt and 3 on a depot beside | all three and 6 emeralds | all three, moving on |
+| Basin fill, 4 sticks, 1000 mB water: `apply_recipe` (stick and 250 mB water to a diamond and 250 mB lava) | 4 sticks, 750 mB water, 250 mB lava | 4 sticks, 1000 mB water |
+| The same on a basin whose results go out sideways | 4 sticks, 750 mB water, nothing below | 4 sticks, 1000 mB water, nothing below |
+| Saved data merged into a depot and a basin | 33 coal in each | as before the call |
+| Press over a recipe with a predicate that panics | 3 diamonds | rests, asked once |
+| World opened again with `probe` mended | both basins 250 mB water short, the one facing down 250 mB lava over | all work, nothing missing or extra |
+
+Tests: one for each kind of callback, and the helper's own. With the catch taken out 26 fail, and nothing else does. With the
+undoing taken out six fail: the spout's, the arm's, two of a belt machine and two of `apply_recipe`. With only the basin's tanks left out of the undoing those last
+two fail, and with the old answer for a panicked predicate its test fails.
+
+The whole scene above was played again on this build, 69 of 69 checks in both modes. Changes to Create's own blocks from a callback too: a cogwheel set there leaves
+nothing behind after a panic, and turns after a healthy one. Saved data merged into a fluid tank or a basin's tanks changes nothing, with or without a panic.
+
+**Not played:** a panic on a loose item in a fan's air, a spouting block entity, an arm point that gives items
+(test only), a display target whose size panics (test only), another player's client that has the panic alone. The cost was timed only outside the game:
+a trivial call takes 2.4 ns with the catch, 1.5 ns without (best of 200 runs). Once something was dropped, each call also looks through the list of
+dropped ones. The transaction round a commit was not timed.
+
+## What removed blocks held around a save, and an anchor cloned over as its chunk loads (branch `fix/drops-before-save`, #1295, #1296), in game on Dev `814d486`
+
+- **What a removed block held** dropped after the save of its tick, so a crash then lost it. All of it drops before the save now, and also before the level's tick,
+  for what was removed between two ticks. This goes for every block that drops something of its own, not only those #1295 names.
+- **A bearing or windmill cloned over a moving one of the same state as its chunk loads** lost the old structure. The game tells of no change there, and the mod knew
+  the old one only from reading the chunk itself. It now notices that another block entity stands there, and the old structure lands.
+- **A schedule a removed train conductor held** could drop in the wrong dimension, if that one ticked first (from the code and a test, not played).
+
+"Before" is main `b47dc94c`. Single player and a dedicated server with a joined client, the player in survival, every item counted. The 20 blocks: item drain, arm, ejector,
+crafter, three crafters in a chain, belt, depot, copycat panel, lectern controller, placard, bracket, item hatch, packager, chain conveyor, stock ticker, factory gauge,
+table cloth, deployer, saw, brass tunnel. Each stood twice, one removed in the tick of the save and one a tick earlier.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| A function runs `setblock air destroy` on all 20 in the tick of a save; killed right after, the disk read, opened again | 16 of 20 lost what they held, both modes. Depot, deployer, saw and tunnel kept it | all there once, both modes |
+| The same with plain `setblock air`, which drops only what Create drops then | 8 of 20 lost it, both modes: ejector, crafter, crafter chain, belt, lectern, placard, bracket, gauge | the same as in a tick without a save, both modes |
+| Broken by hand while saves ran, the first save without the block read from the disk | no loss of this kind hit: server 14 of 14 blocks good, single player 13 of 14 (see below) | server 14 of 14. Single player 19 of 20: the factory gauge couldn't be aimed at |
+| A function removes all 20 and ends the forceload of their chunks in one tick, nobody near; loaded again | nothing lost (single player) | nothing lost (server) |
+| Another anchor of the same state cloned over a moving bearing, windmill, elevator, rope pulley, piston and gantry shaft by a tick function as their chunks load; closed (single player) or killed (server), opened, broken | bearing and windmill lose the structure with its chest, both modes. The other four keep it | all six keep it, 7 diamonds each, both modes |
+| The same six with nothing cloned: their chunks leave and come back, then closed or killed and opened | not played | all six still move, both modes |
+| Bearing, windmill, elevator and clockwork bearing removed as their chunks load, a structure moved by `/clone`, an anchor replaced | - | nothing lost or doubled (single player) |
+
+By hand, one ejector in single player on main had neither its items nor the ejector itself on the disk. The game drops the ejector itself, so that was most likely the moment between the
+game's writes of blocks and of items, not this bug. A placard gives its item to the player who hits it, as in Create, so nothing lies there.
+
+**Left:** in a dimension the server isn't in at the save, what a gone block held still waits for that dimension's next tick (API_GAPS.md, sunrise#8413). An anchor that the console's
+command replaces before the first tick of its chunk still loses its structure (sunrise-org/sunrise#8427). The game writes a save's blocks before the items on the ground, so a kill in between
+can still lose a drop. What goes within a level's own tick (a command block, an explosion), in a column the game writes before that tick ends, isn't covered by the new step.
+The review logged that the game does write columns then (19 of 30 removals by a command block). A kill then loses the blocks' own drops too, as items are written later still.
+
+**From the review:** a packager or chain conveyor placed, destroyed and saved in one tick lost its package for good, even without a crash: the save settled the block before its data was read.
+The data is read first now. That has a test, on 8 kinds of block. The reviewer also played, with nothing lost or doubled: six moving anchors reloaded 20 times with nothing cloned, both modes; 17 kinds of block
+taken up and put down by bearings while the world saved, on the server; a running base saved every 0.1 to 0.3 s for 40 s, both modes.
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1498 mod tests, 2030 engine tests, 76 `create-data` and 173 fuzzer tests pass. The call before a save, the one before the tick,
+the publishing after a drop, each subsystem's part and the check for a clone, taken out one at a time, each fail a test. The build played by the author differs from the final commit in tests, docs and the reading before a save.
+
+## Bearings that stood still after reopening, and anchors removed as their chunk loads (branch `fix/bearing-reopen`, #1289, #1270), in game on Dev `814d486`
+
+- **A bearing stood still after reopening.** An actor that is held up, such as a drill on a block, stops the structure. The save kept that as a speed of
+  zero, and nothing set it going again. Create saves the stop apart and turns whatever isn't held. The bearing goes on at the speed it finds now, also in a world
+  saved by an older version. Its angle in the save is that of the save; it was the last one shown to clients.
+- **"Stops at 323 degrees" was no stop.** The bearing turned on. `/data get` shows the angle clients were last told, which stays until the speed changes.
+- **"12 wheat for 11 plants" was the count.** The scene's own `/fill` broke one plant that stood on glass, so its wheat lay on the ground. The chest held one for each plant cut.
+- **A bearing, windmill, rope pulley, clockwork bearing or elevator removed by a function as its chunk loads** lost its structure. The command ran before the mod had
+  read what it moved, or before it knew of the block. Its structure now waits and lands like that of any other.
+- **A deployer's filter** dropped after the save of its tick, so a crash then lost it. It drops before the save, as do filters of other blocks and what a deployer held.
+
+"Before" is main `2ac21716` with a debug log added. Single player and a dedicated server with a joined client, normal reopening unless noted, every block and item counted.
+The scenes with a drill were in survival; in those that remove machines the player only watched, in spectator.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Six machines (bearing, windmill, piston, gantry, rope pulley, elevator) with a drill on cobblestone, closed and opened | bearing and windmill stand for the 42 s watched, both modes | all six go on, nothing lost, both modes |
+| The same, server killed after a save | not played | all six go on, nothing lost |
+| Bearing and windmill saved at speed 0 by the unfixed build, opened with the fix | - | both turn, nothing lost, both modes |
+| Bearing and windmill held by their drill, closed and opened, then their chunks left and came back | not played | both turn, nothing lost, both modes |
+| Harvester, drill and deployer on one bearing, closed twice (the scene of #1289) | stood still from the first closing on: 2 wheat cut, 6 dirt drilled (single player) | 18 cut, 85 (single player) and 89 (server) drilled, nothing lost or doubled |
+| Six machines with 7 diamonds in their chest, removed by a tick function as their chunks load, in two orders | bearing, windmill, pulley and elevator lost (one order); piston and gantry land | all six land, 7 diamonds each, both orders, both modes |
+| Then closed (single player) or killed (server), and opened | - | the same blocks and items, both modes |
+| Bearing and deployer removed as their chunks load, a save asked for in every tick, killed once the drops are on disk | bearing's structure lost | everything there once, both modes |
+| Bearing and deployer removed by the console, saved in that tick, killed once the drops are on disk | the filter lost, 3 of 3, both modes | everything there once, both modes |
+| Bearing and deployer removed by a command a player types as their chunks come | bearing's structure lost (single player); the server didn't hit the moment | everything there once, both modes |
+| The same by the console's command | bearing's structure lost, single player with its control tool; the server didn't hit the moment | the same: no hook comes before it (API_GAPS.md) |
+
+Killed after the game wrote the blocks of a save and before it wrote the items on the ground (up to 0.35 s later), single player lost all a deployer dropped, the
+deployer's own drop too.
+
+**Left:** a structure held up as the world closes turns one more tick each time it opens, and its drill starts its block again. What a gone drain, arm, ejector, crafter, belt or depot
+held still drops after a save in the same tick, so a crash just then loses it (from the code, not played). The structure of a bearing, windmill, pulley or elevator that the
+console's command removes before the first tick of its chunk is lost. So may be that of one whose chunk was last saved by a version that didn't mark its data, removed as the chunk loads (from the code, not played).
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1493 mod tests, 2027 engine tests, 76 `create-data` and 173 fuzzer tests pass. Thirteen parts of the fix taken out one at a time each fail a test, and so does landing a bearing at any but its saved angle.
+The build played differs from the final commit only in tests and docs. The old worlds, and the drill scene closed and opened on the server, were played before the engine's part for
+blocks not known yet was added.
+
+**Not played:** a clockwork bearing removed as its chunk loads (by test only), the server killed as an actor held a bearing, single player killed in the drill scene or with all six machines removed, other dimensions, a LAN game.
+
+## A cut belt after reopening, and loading many belts (branch `fix/belts-reopen-and-load`, #1290, #1284), in game on Dev `814d486`
+
+**#1290.** The cuts were saved and read back right. As a column came, the rest of the belt broke up to its far edge, and a new cut was kept there. The
+mod's own write takes a segment out of its engine at once; the host's notice of it comes later. For each broken segment that notice found the data kept
+while the mod was not yet told of the column (`ARRIVED`), and read the segment into the engine again. When the next column came, the guard "a belt built
+across an old cut stands" saw a belt at the cut and dropped the cut. The data goes now once the engine has the block entity. The same cut world
+opened three times in single player, with logging:
+
+| Build | Left of each of 5 cut belts | Segments read in again |
+|---|---|---|
+| main | 24 to 56 cells | 80 |
+| main without the guard | none | 144 |
+| the data goes once the engine has it | none | 0 |
+
+It needs the next column to come soon after the last. A server has it too when the player walks along the belt.
+
+Played in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 with 31 items each, cut by `/setblock`,
+`/setblock ... destroy`, hand, wrench and TNT, every item counted and 41 cells of each belt looked at. "Main" is `2ac21716`.
+
+| Scene | Main | Fix |
+|---|---|---|
+| Cut at the end, closed, opened, walked to the start | 5 of 5 stand in part: 2 to 3 cells looked at (single player), 15 (server) | gone, 31 of 31, also after opening once more |
+| The same, straight to the start | single player: 5 of 5 stand in part; server: gone | gone, 31 of 31 |
+| Cut at the start, closed, opened, walked to the end | not played | gone, 31 of 31 |
+| Cut at the end, walked to the start without closing | not played | gone, 31 of 31 |
+| Cut at the end, killed after a save | not played | gone, 31 of 31 |
+| Left with "Save and Quit to Title" (single player) | stands in part (playtest of 0.2.6) | gone, 31 of 31 |
+| A world main cut and saved, opened with the fix (single player) | stands in part | gone, 31 of 31 |
+| Cut beside a column in its first tick | not played | gone, 31 of 31 |
+| Cut by a function in the first tick a chunk is there (server) | not played | gone, 31 of 31 |
+| 30 uncut belts, ten rounds of leaving and coming back, opened again | all 778 segments, same items (single player) | the same, both modes |
+
+- `/setblock` with air on the start leaves 0 of 31, as in Create.
+- A piece main has already left standing, with its cut dropped, stays. It has its start, so it can't be told from a good belt. Breaking it drops its items.
+
+**#1284.** Measured in the engine while 1,000 belts of 64 loaded: of a tick of 56 s, 50 s went into trying every waiting belt again for each segment
+restored (40.7 million tries), 3 s into finding them, and 0.1 s into the segment's own belt. A waiting belt is now kept under the cell its chain
+stops at, and tried when a segment comes there. Longest tick, server without a client, belts over four columns, two columns and then the two between, builds
+in turns:
+
+| Belts | Main | Fix |
+|---|---|---|
+| 100 | 0.52 to 1.03 s, median 0.80 (6 rounds) | 0.23 to 0.41 s, median 0.35 (6 rounds) |
+| 1,000 | 36 and 56 s | 3.1 to 4.2 s (3 rounds) |
+
+The load average was 1.4 to 2.8 as each run began, so the machine was not fully idle. An earlier set at a load of 3 to 7 gave the same picture (1,000 belts: 32 and 33 s
+against 3.2 to 4.2 s). What is left is not the belts': 64,000 plain shafts loaded the same way take 2.3 to 2.9 s.
+
+In a throwaway test the old scan and the new index ran side by side on 20,000 random runs (columns coming and going, breaks, placed and turned segments,
+belts joined from the side, damaged lengths). The old one's order is a hash map's, so it can differ from itself; the new one never gave a result the old one doesn't.
+
+Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1490 mod tests, 2028 engine tests, the `create-data` and fuzzer tests pass. Four tests are new:
+one in the mod, three in the engine. Taking out any one of the seven parts of the change makes one fail.
+
+Not played: vertical belts, belts with funnels or tunnels, `/clone` or structures over a cut, a LAN game, many belts loaded with a client joined.
+
+## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
+
+- **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's
+  inventory, which is gone at the respawn. A menu of ours is closed as the death ends now, and what the inventory got back goes on the ground at the end of that tick, as from a chest.
+- **A condition confirmed before its filter showed** took the filter of the one open before. The screen read the slots, which are the server's and follow a
+  round trip later. It takes what the editor was opened with when the slots show that, and asks the server otherwise. Create's screen keeps its own copy.
+
+Played with the real screens and clicks, in survival, in single player and on a dedicated server with a joined client, main `ee9fedab` as noted. The link's
+delay is each way, from a TCP proxy.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Died with 5 emeralds on the cursor: schedule, filter, attribute filter, linked controller, toolbox, schematicannon, postbox, a chest on a turning bearing | lost in single player; on the server too for the filters, toolbox and cannon, the postbox dropped it, the other three not played there | 5 lie on the ground, both modes and with 150 ms (the chest on a bearing: single player only) |
+| The same with `keep_inventory` | in the inventory | 5 lie on the ground, as from a chest |
+| Closed, walked off, held item gone or swapped, another dimension, left the game | 5 in the inventory or on the ground | the same |
+| Killed by another player's sword, and by their `/kill`, with a filter or toolbox open (server) | the sword: on the ground; `/kill`: lost | on the ground |
+| Conditions A, B, A opened and confirmed at once; after 0.2 s | 0 of 6; 6 of 6 | 6 of 6; 6 of 6 |
+| The same with 100 ms, after 0, 0.2 and 0.6 s | 0, 0 and 6 of 6 | 6 of 6 after 0 and 0.2 s; 0.6 s not played |
+| The same with 300 ms and a box of 27 long books as the second filter | not played | 4 of 4 after 0 and 0.2 s |
+| Filter replaced and confirmed at once; confirmed and closed at once; the next opened straight after (0 and 100 ms) | mostly wrong or empty filters | right, 6 of 6 each |
+
+**Left:** with 300 ms and the box of books, clicks made about a second after the editor opened left the filter empty or as it was, on main (9 of 10) and
+the branch (10 of 10). After 5 s the branch is right, 10 of 10. The cause was not looked for.
+
+**The review of #1269** found two losses on the branch that 0.2.5 did not have. An explosion destroyed the item it made the player drop. And a schedule confirmed and
+closed before the server's answer left the client late, so opening it again or giving it to a conductor at once lost the session's edits. Fixed, and played
+again (5 emeralds on the cursor; schedule, filter and toolbox beside a chest; with and without `keep_inventory`; every item counted):
+
+| Scene | 0.2.5 | Reviewed `03b22188` | Now |
+| --- | --- | --- | --- |
+| TNT | lost; kept in the inventory with `keep_inventory` | destroyed | on the ground, as from the chest: single player, server with 0, 100 and 300 ms |
+| Creeper | on the ground | destroyed | on the ground, as from the chest |
+| A ghast's fireball (`mob_griefing` off, or its fire burns a chest's item too) | on the ground (single player) | not played | on the ground, as from the chest |
+| Respawn anchor in the Overworld, water on the floor against its fire (server) | on the ground | not played | on the ground, as from the chest |
+| Fall, `/kill` | fall: on the ground | on the ground | on the ground |
+| Lava | burnt; kept in the inventory with `keep_inventory` | not played | burnt, as from the chest |
+| A filter in hand, the same plain filter on the cursor, `keep_inventory`, a setting changed | not played | the held filter lost the setting | it keeps it, one plain filter on the ground |
+| Two filters set slowly, OK, Escape, schedule opened again 0.03, 0.24, 0.44 and 0.61 s after OK | kept | 100 ms: lost up to 0.24 s; 300 ms: lost in all four | kept, 3 of 3 each in single player and with 0, 100 and 300 ms |
+| The same, given to a conductor at once | kept (300 ms) | old filters (300 ms) | both new filters, the train at station B: single player, 0, 100 and 300 ms |
+| Conditions confirmed at once, after 0.2 s, replaced, closed at once, the next opened at once | not played again | right | right, 4 of 4 each in single player and with 0, 100 and 300 ms |
+
+The server ran one main-thread message a tick, and a player's other packets overtook the second: with the question and the schedule in one tick, using the
+schedule still came first in some runs, at 0.03 s. Messages are handed over from the network thread now, on the server as on the client.
+
+The reviewed build's column is from the review, but for the filter row, played here. Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1453 mod tests, 2017 engine tests, 76
+`create-data` and 173 fuzzer tests pass. Nineteen parts of the fix taken out one at a time each fail a test; the server's hand-over is only shown in game.
+
+**Not played:** the stock keeper's request menu with an item on the cursor, other addons' menus, a LAN game.
 
 ## Issue #1271: a belt cut while its other part is unloaded (branch `fix/belt-cut-at-edge`)
 

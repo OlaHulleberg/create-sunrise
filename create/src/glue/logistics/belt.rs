@@ -414,20 +414,13 @@ pub fn use_belt(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> bool {
     true
 }
 
-/// How a belt names `stack` (`belt_stack` turns it back): a sequenced assembly's transitional
-/// item by its id with its progress apart, any other by `items::key_of`,
-/// its components kept (a package, a potion, a named or damaged item).
+/// How a belt names `stack` (`belt_stack` turns it back): by `items::key_of`, its components kept
+/// (a package, a potion, a named or damaged item), a sequenced assembly's progress apart.
 pub fn belt_name(
     host: &dyn crate::platform::Host,
     stack: &ItemStack,
 ) -> (String, Option<create_engine::sequenced::Progress>) {
-    let progress = (!stack.is_damaged())
-        .then(|| crate::glue::processing::sequenced_progress(stack))
-        .flatten();
-    match progress {
-        Some(p) => (items::id_of(host, stack), Some(p)),
-        None => (items::key_of(host, stack), None),
-    }
+    crate::glue::processing::name_of(host, stack)
 }
 
 /// A belt item as a stack, its sequenced assembly progress with it.
@@ -981,12 +974,23 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
                 .then(|| lv.block(p))
         });
     });
+    break_belts(lv);
+    with_world(|w| w.settle_belt_copies(dim));
+}
+
+/// The part of [`break_pass`] that belts broken since call for: the rest of them goes, and their
+/// items drop. Whether there were any.
+pub(super) fn break_belts(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let broken = with_world(|w| {
+        let d = &w.dims[dim];
+        !d.belt_breaks.is_empty() || !d.belt_drops.is_empty()
+    })
+    .unwrap_or(false);
     belt::break_cascade(&mut BeltBreakWorld(lv));
-    with_world(|w| {
-        w.settle_belt_copies(dim);
-        w.settle_moves();
-    });
+    with_world(|w| w.settle_moves());
     flush_belt_drops(lv);
+    broken
 }
 
 /// The column's key for the belts cut in it ([`create_engine::world::BeltCut`]), six numbers each.

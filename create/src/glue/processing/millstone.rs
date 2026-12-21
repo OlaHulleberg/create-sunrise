@@ -166,19 +166,13 @@ pub fn millstone_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Optio
         return;
     }
     let max = stacks::limit(host, &item);
-    let Some(before) = lv.read_slots(pos, 0, 1) else {
+    let Some(held) = lv.slots(pos, 1) else {
         return;
     };
-    let mut input = before.clone();
+    let mut input = stacks::beside(host, &held, s);
     let count = s.count().min(255) as u8;
     let left = processing::insert_stacked(&mut input, &item, count, max);
-    if left == count {
-        return;
-    }
-    let Some(put) = stacks::from_slot(&*lv.host, &input[0]) else {
-        return;
-    };
-    if lv.set_slots(pos, &[(0, Some(put))]) {
+    if left < count && lv.put_beside(pos, 0, held[0].as_ref(), s, count - left) {
         *stack = stack.take().and_then(|s| s.shrink(u32::from(count - left)));
     }
 }

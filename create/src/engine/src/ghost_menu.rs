@@ -114,6 +114,75 @@ enum At {
     Ghost(usize),
 }
 
+/// The ghost stacks of the part a schedule's editor has open, as its client knows them
+/// (`ScheduleScreen.startEditing` puts them in its own `ghostInventory`, `stopEditing` reads them
+/// there). The slots a client shows are the server's, and those follow a round trip after the
+/// editor opens or a click: what the player confirms before that is asked of the server.
+#[derive(Clone, Debug)]
+pub struct Edited<S> {
+    number: i32,
+    stacks: Vec<S>,
+    clicked: bool,
+    asked: bool,
+}
+
+/// What confirming an editor takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Confirm<S> {
+    /// These stacks, at once.
+    Take(Vec<S>),
+    /// The server's answer to this number.
+    Ask(i32),
+    /// The answer already asked for.
+    Wait,
+}
+
+impl<S: Clone + PartialEq> Edited<S> {
+    /// The editor `number` opens on a part with `stacks`.
+    pub fn new(number: i32, stacks: Vec<S>) -> Edited<S> {
+        Edited {
+            number,
+            stacks,
+            clicked: false,
+            asked: false,
+        }
+    }
+
+    /// A click or key went to the menu, which may change its slots.
+    pub fn clicked(&mut self) {
+        self.clicked = true;
+    }
+
+    /// The player confirmed, and the server's answer is still to come.
+    pub fn waiting(&self) -> bool {
+        self.asked
+    }
+
+    /// The menu closes: the question whose answer is still to come, with the stacks the part has
+    /// until the server puts in those it answered. None when nothing is asked.
+    pub fn unanswered(&self) -> Option<(i32, &[S])> {
+        self.asked.then_some((self.number, &self.stacks))
+    }
+
+    /// The player confirms, the menu's slots showing `shown`.
+    pub fn confirm(&mut self, shown: &[S]) -> Confirm<S> {
+        if self.asked {
+            return Confirm::Wait;
+        }
+        if !self.clicked && self.stacks == shown {
+            return Confirm::Take(self.stacks.clone());
+        }
+        self.asked = true;
+        Confirm::Ask(self.number)
+    }
+
+    /// The server's answer to `number`: what its slots held, none when the menu was closed
+    /// already, which leaves the part its stacks. None when this editor doesn't wait for it.
+    pub fn answered(&self, number: i32, held: Option<Vec<S>>) -> Option<Vec<S>> {
+        (self.asked && self.number == number).then(|| held.unwrap_or_else(|| self.stacks.clone()))
+    }
+}
+
 /// The inventory index of the player's menu slot `index` (`addPlayerSlots`).
 pub fn inventory_index(index: usize) -> usize {
     if index < 27 { index + 9 } else { index - 27 }
@@ -803,5 +872,42 @@ mod tests {
         m.click(0, 0, Click::QuickMove);
         m.clear();
         assert!(m.ghost.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_part_confirmed_before_its_slots_show_asks_for_them() {
+        // The slots still show the part that was open before.
+        let mut e = Edited::new(2, vec!["book", ""]);
+        assert_eq!(e.confirm(&["gem", ""]), Confirm::Ask(2));
+        assert!(e.waiting());
+        assert_eq!(e.confirm(&["book", ""]), Confirm::Wait);
+        assert_eq!(e.answered(1, Some(vec!["gem", ""])), None);
+        let held = Some(vec!["book", ""]);
+        assert_eq!(e.answered(2, held.clone()), held);
+    }
+
+    #[test]
+    fn a_menu_closed_before_the_answer_names_the_question() {
+        let mut e = Edited::new(4, vec!["book", ""]);
+        assert_eq!(e.unanswered(), None);
+        e.clicked();
+        e.confirm(&["book", ""]);
+        assert_eq!(e.unanswered(), Some((4, &["book", ""][..])));
+    }
+
+    #[test]
+    fn a_part_whose_slots_show_it_is_confirmed_at_once() {
+        let mut e = Edited::new(2, vec!["book", ""]);
+        assert_eq!(e.confirm(&["book", ""]), Confirm::Take(vec!["book", ""]));
+        assert_eq!(e.answered(2, Some(vec!["gem", ""])), None);
+    }
+
+    #[test]
+    fn a_click_may_have_changed_what_the_slots_still_show() {
+        let mut e = Edited::new(3, vec!["book", ""]);
+        e.clicked();
+        assert_eq!(e.confirm(&["book", ""]), Confirm::Ask(3));
+        // The server closed the menu first: the part keeps what it had.
+        assert_eq!(e.answered(3, None), Some(vec!["book", ""]));
     }
 }

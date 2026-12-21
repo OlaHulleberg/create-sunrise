@@ -361,6 +361,20 @@ pub(in crate::glue) struct TestServer {
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
+    /// Item entities a test put in the fake level: the entity, where it stands, its stack.
+    pub(in crate::glue) loose_items: Vec<(EntityRef, [f64; 3], ItemStack)>,
+    /// The player with a menu open, and what its cursor carries.
+    pub(in crate::glue) menu: Option<(PlayerRef, Option<ItemStack>)>,
+    /// That menu's kind.
+    pub(in crate::glue) menu_kind: &'static str,
+    /// What the menu saves in an inventory slot once its cursor is given back.
+    pub(in crate::glue) menu_saves: Option<fn(&mut ItemStack)>,
+    /// A closed menu's cursor is given back later, as in a projectile's tick: it waits here.
+    pub(in crate::glue) returned_late: Option<Vec<ItemStack>>,
+    /// Where the client's open menu shows its slots.
+    pub(in crate::glue) screen_slots: HashMap<usize, [f32; 2]>,
+    /// The players who died and have not respawned.
+    pub(in crate::glue) dead: Vec<EntityRef>,
     pub(super) carts: Vec<FakeCart>,
     /// The mobs and stand-ins of seat tests ([`TestServer::mob`], [`LevelRef::summon`]).
     pub(super) mobs: Vec<FakeMob>,
@@ -554,6 +568,13 @@ impl TestServer {
             dropped_items: Vec::new(),
             dropped_stacks: Vec::new(),
             item_entities: None,
+            loose_items: Vec::new(),
+            menu: None,
+            menu_kind: "create:filter",
+            menu_saves: None,
+            returned_late: None,
+            screen_slots: HashMap::new(),
+            dead: Vec::new(),
             carts: Vec::new(),
             mobs: Vec::new(),
             summons: Vec::new(),
@@ -938,6 +959,10 @@ impl TestServer {
         self.entity_kinds.insert(pos, kind);
     }
 
+    pub(in crate::glue) fn set_entity_data(&mut self, pos: [i32; 3], data: Compound) {
+        self.entity_data.insert(pos, data);
+    }
+
     /// Removes the block entity at `pos` (its kind and saved data), as breaking it does.
     pub(in crate::glue) fn remove_entity(&mut self, pos: [i32; 3]) {
         self.fake.level.remove_block_entity(pos);
@@ -1090,6 +1115,10 @@ impl TestServer {
     /// Player `uuid` online in the level.
     pub(in crate::glue) fn join(&mut self, uuid: u128) {
         self.fake.join(uuid, 100);
+    }
+
+    pub(in crate::glue) fn everyone_leaves(&mut self) {
+        self.fake.players = Default::default();
     }
 
     pub(in crate::glue) fn set_game_mode(&mut self, uuid: u128, mode: crate::platform::GameMode) {
@@ -1414,8 +1443,10 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_riding,
         entity_sight,
         entity_stance,
+        item_entities,
         items,
         keys,
+        menus,
         level_blocks,
         level_chunks,
         level_collision,
@@ -1443,6 +1474,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_dimension,
         player_session,
         block_entities,
+        item_entities,
         level_chunks,
         level_datapacks,
         entity_damage,
@@ -1452,6 +1484,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         entity_physics,
         entity_position,
         entity_riding,
+        menus,
         level_block_updates,
         level_blocks,
         level_effects,
@@ -1676,8 +1709,101 @@ impl EntitiesHost for TestServer {
 
 /// The fake level holds no item entities: what it drops is only recorded.
 impl ItemEntitiesHost for TestServer {
-    fn item_entity(&self, _: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+    fn item_entity(&self, entity: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+        self.loose(entity)
+            .map(|_| crate::platform::ItemEntityRef::new(entity))
+    }
+}
+
+impl ItemEntitiesBackend for TestServer {
+    fn item_entity_stack(
+        &self,
+        item: crate::platform::ItemEntityRef,
+        read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+    ) -> Option<()> {
+        let (_, stack) = self.loose(item.entity())?;
+        read(ItemStackView::from_stack(stack));
+        Some(())
+    }
+
+    fn item_entity_pickup_delay(&self, _: crate::platform::ItemEntityRef) -> Option<i32> {
         None
+    }
+
+    fn item_entity_age(&self, _: crate::platform::ItemEntityRef) -> Option<i32> {
+        None
+    }
+
+    fn item_entity_target(&self, _: crate::platform::ItemEntityRef) -> Option<u128> {
+        None
+    }
+
+    fn item_entity_owner(&self, _: crate::platform::ItemEntityRef) -> Option<EntityRef> {
+        None
+    }
+}
+
+impl ItemEntitiesBackendMut for TestServer {
+    fn item_entity_set_stack(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        stack: Option<ItemStack>,
+    ) -> Result<bool, StackWriteError> {
+        let Some(loose) = self.loose_items.iter_mut().find(|l| l.0 == item.entity()) else {
+            return Ok(false);
+        };
+        let Some(stack) = stack else {
+            return Ok(false);
+        };
+        loose.2 = stack;
+        Ok(true)
+    }
+
+    fn item_entity_set_pickup_delay(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        _: i32,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_default_pickup_delay(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_no_pickup_delay(&mut self, item: crate::platform::ItemEntityRef) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_never_pickup(&mut self, item: crate::platform::ItemEntityRef) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_target(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        _: Option<u128>,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn player_touch_item(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::ItemEntityRef,
+    ) -> Result<u32, crate::platform::PickupError> {
+        Ok(0)
+    }
+
+    fn player_touch_orb(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::ExperienceOrbRef,
+    ) -> Result<bool, crate::platform::PickupError> {
+        Ok(false)
     }
 }
 
@@ -1795,10 +1921,60 @@ impl PlayerWorldBackend for TestServer {
     }
 }
 
-/// No player has a menu open.
 impl PlayerMenusBackend for TestServer {
-    fn player_container_menu(&self, _: PlayerRef) -> Option<crate::platform::MenuRef> {
-        None
+    fn player_container_menu(&self, player: PlayerRef) -> Option<crate::platform::MenuRef> {
+        let (owner, _) = self.menu.as_ref()?;
+        (*owner == player).then(|| crate::platform::__private::game::menu_ref(player, 1, 1))
+    }
+}
+
+impl MenusBackend for TestServer {
+    fn menu_carried(&self, _: crate::platform::MenuRef) -> Option<Option<ItemStack>> {
+        Some(self.menu.as_ref()?.1.clone())
+    }
+
+    fn menu_kind(&self, _: crate::platform::MenuRef) -> Option<Option<String>> {
+        Some(Some(self.menu_kind.into()))
+    }
+}
+
+impl MenusClientBackend for TestServer {}
+
+impl MenusBackendMut for TestServer {
+    /// The carried stack goes to the inventory, a dead player's too, as the game does: into the
+    /// stacks like it, then an empty slot.
+    fn menu_close_container(&mut self, _: crate::platform::MenuRef) -> bool {
+        let Some((player, carried)) = self.menu.take() else {
+            return false;
+        };
+        let carried = match &mut self.returned_late {
+            Some(late) => {
+                late.extend(carried);
+                None
+            }
+            None => carried,
+        };
+        let slots = &mut self.fake.players.get_mut(player.uuid()).unwrap().slots;
+        if let Some(mut carried) = carried {
+            let mut left = carried.count();
+            for slot in 0..36 {
+                let like = slots.get_mut(&slot);
+                let Some(stack) = like.filter(|s| s.is_stackable_with(&carried)) else {
+                    continue;
+                };
+                let moved = left.min(64 - stack.count());
+                stack.set_count(stack.count() + moved).unwrap();
+                left -= moved;
+            }
+            if carried.set_count(left).is_ok() {
+                let empty = (0..36).find(|i| !slots.contains_key(i)).unwrap();
+                slots.insert(empty, carried);
+            }
+        }
+        if let Some(save) = self.menu_saves {
+            save(slots.get_mut(&0).unwrap());
+        }
+        true
     }
 }
 
@@ -2837,6 +3013,17 @@ impl crate::platform::prelude::MenusClientHost for TestServer {
     }
 }
 
+/// Its client's screen shows the slots a test put there.
+impl crate::platform::prelude::ScreensClientHost for TestServer {
+    fn screen_slot(&self, _: &str, slot: usize) -> Option<[f32; 2]> {
+        self.screen_slots.get(&slot).copied()
+    }
+
+    fn mod_screen(&self) -> Option<&str> {
+        None
+    }
+}
+
 /// Its client's particles are kept for the test; the rest of its effects do nothing.
 impl crate::platform::prelude::EffectsClientHost for TestServer {
     fn add_particle(
@@ -2847,6 +3034,14 @@ impl crate::platform::prelude::EffectsClientHost for TestServer {
     ) -> bool {
         self.thrown.push((options.clone(), at));
         true
+    }
+
+    fn play_local_sound(
+        &self,
+        _: &crate::platform::SoundPlay,
+        _: u32,
+    ) -> Option<crate::platform::SoundRef> {
+        None
     }
 }
 
@@ -3430,6 +3625,9 @@ impl EntityPhysicsBackend for TestServer {
     }
 
     fn entity_bounding_box(&self, entity: EntityRef) -> Option<[[f64; 3]; 2]> {
+        if let Some(([x, y, z], _)) = self.loose(entity) {
+            return Some([[x - 0.125, y, z - 0.125], [x + 0.125, y + 0.25, z + 0.125]]);
+        }
         let [x, y, z] = self.standing_at(entity)?;
         Some([[x - 0.3, y, z - 0.3], [x + 0.3, y + 1.8, z + 0.3]])
     }
@@ -3517,6 +3715,7 @@ impl EntityPositionBackend for TestServer {
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.pos)
             .or_else(|| self.standing_at(entity))
+            .or_else(|| self.loose(entity).map(|(at, _)| at))
     }
 
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
@@ -3543,6 +3742,13 @@ impl TestServer {
                     .is_some_and(|p| p.entity() == entity)
             })
             .copied()
+    }
+
+    fn loose(&self, entity: EntityRef) -> Option<([f64; 3], &ItemStack)> {
+        self.loose_items
+            .iter()
+            .find(|(e, _, _)| *e == entity)
+            .map(|(_, at, stack)| (*at, stack))
     }
 
     fn standing_at(&self, entity: EntityRef) -> Option<[f64; 3]> {
@@ -3662,6 +3868,10 @@ impl PlayerCooldownsBackendMut for TestServer {
 
 /// A player's eyes are 1.62 above their feet (`Player.STANDING_DIMENSIONS`).
 impl EntitySightBackend for TestServer {
+    fn entity_view_vector(&self, _: EntityRef) -> Option<[f64; 3]> {
+        Some([0.0, 0.0, 1.0])
+    }
+
     fn entity_eye_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
         self.standing_at(entity).map(|[x, y, z]| [x, y + 1.62, z])
     }
@@ -3974,6 +4184,9 @@ impl EntityRidingBackendMut for TestServer {
 
 impl EntityLifetimeBackend for TestServer {
     fn entity_is_alive(&self, entity: EntityRef) -> Option<bool> {
+        if self.dead.contains(&entity) {
+            return Some(false);
+        }
         Some(
             self.carts.iter().any(|c| c.entity == entity)
                 || self.mobs.iter().any(|m| m.entity == entity && !m.gone)
@@ -4012,6 +4225,11 @@ impl EntityLifetimeBackendMut for TestServer {
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool {
         if let Some(i) = self.carts.iter().position(|c| c.entity == entity) {
             self.carts.remove(i);
+            self.removed.push((entity, reason));
+            return true;
+        }
+        if let Some(i) = self.loose_items.iter().position(|l| l.0 == entity) {
+            self.loose_items.remove(i);
             self.removed.push((entity, reason));
             return true;
         }

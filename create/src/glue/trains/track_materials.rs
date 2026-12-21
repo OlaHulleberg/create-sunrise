@@ -1793,4 +1793,63 @@ mod tests {
             },
         );
     }
+
+    /// A curve laid from a track that came in with its column is saved, and one taken off is not:
+    /// the engine never has a state for an addon's track.
+    #[test]
+    fn a_loaded_track_saves_the_curves_it_has() {
+        use crate::glue::entity_data::{note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const B: [i32; 3] = [8, 64, 8];
+        const C: [i32; 3] = [8, 64, -8];
+        material_world(
+            "glue::trains::track_materials::tests::a_loaded_track_saves_the_curves_it_has",
+            |s| {
+                for (block, kind) in [
+                    ("create:track", "create:kinetic"),
+                    (COPPER_BLOCK, "mymod:track_kind"),
+                ] {
+                    resolve_block_entity_types([kind], |_| Some(())).unwrap();
+                    let id = block_entity_type_key(kind).unwrap();
+                    s.place(A, &state_name(block, "xo", true));
+                    s.place(B, &state_name(block, "zo", true));
+                    s.place(C, &state_name(block, "zo", true));
+                    with_world(|w| w.dims[0] = Default::default());
+                    s.set_entity_kind(A, id);
+                    let first = curve(COPPER, false);
+                    let second = Saved {
+                        to: C,
+                        ..first.clone()
+                    };
+                    let data = Compound::from([
+                        ("Connections".into(), saved::curves_to_nbt(&[first])),
+                        ("create:fields".into(), Tag::Byte(1)),
+                    ]);
+                    s.entity_data.insert(A, data.clone());
+                    let level = s.level().level;
+                    note_loaded(level, A, create_engine::Block::Track, data);
+                    crate::glue::load_entities(&mut s.level());
+                    crate::glue::told::tests::tell(s, A, id);
+                    let mut saved_curves = || {
+                        persist::mark_unsaved(0, [0, 0]);
+                        persist::publish(&mut s.level());
+                        let track = create_engine::Block::Track;
+                        let tag = read_keys(level, A, track, &["Connections"], 1 << 20).unwrap();
+                        let curves = saved::curves_of(tag.get(&"Connections".into()));
+                        let mut ends: Vec<_> = curves.iter().map(|c| c.to).collect();
+                        ends.sort_unstable();
+                        ends
+                    };
+                    assert_eq!(saved_curves(), [B], "{block}");
+                    with_world(|w| w.dims[0].track_curves.add(second));
+                    assert_eq!(saved_curves(), [C, B], "{block}");
+                    with_world(|w| w.dims[0].track_curves.remove_curve(A, B));
+                    assert_eq!(saved_curves(), [C], "{block}");
+                }
+            },
+        );
+    }
 }

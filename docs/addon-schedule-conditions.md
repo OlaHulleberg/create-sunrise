@@ -96,8 +96,9 @@ out as for an entry of Create's own conditions (from its columns made only of de
 - The callback is a plain function pointer that must be pure: it reads only its context and
   `Data`. It is asked while the railway is held, so `create::api::trains` reads made from it answer
   `None`. It must not change the world.
-- The callback must not panic. A panic switches off Create's level tick for the rest of the
-  session, so every train stops, not only the one waiting on it.
+- If the callback panics it is [dropped](addon-api.md#a-callback-that-panics): trains whose
+  schedule holds its id pause as for an unregistered condition, their progress kept, and go on
+  when they are started again after the game restarts. Other trains run on.
 - Nothing is loaded for it: no chunk is loaded to answer `station_entity_ticking`, and no
   callback is asked for a train that isn't waiting.
 - Re-registering an id replaces its callback, for trains already waiting too. Ids in `create:`

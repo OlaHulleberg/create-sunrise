@@ -43,6 +43,7 @@ use super::server::{ServerLevel, UPDATE_CLIENTS, update_all};
 use super::states;
 use super::subsystem::Subsystem;
 use super::world::with_world;
+use crate::glue::addon_calls::{Id, Role};
 use crate::glue::names::Named as _;
 use crate::glue::subsystem::CommandCall;
 use crate::platform::{
@@ -749,7 +750,13 @@ fn stats_of(lv: &ServerLevel<'_>, link: [i32; 3], pos: [i32; 3], target: Target)
                 link,
                 state,
             };
-            let s = (target.stats)(&query);
+            let Some(s) = Role::DisplayTarget.call(&*name, "stats", || (target.stats)(&query))
+            else {
+                return Stats {
+                    rows: 1,
+                    columns: 1,
+                };
+            };
             Stats {
                 rows: s.rows.clamp(1, crate::api::display::MAX_ROWS),
                 columns: s.columns.clamp(1, crate::api::display::MAX_COLUMNS),
@@ -936,7 +943,9 @@ fn read_source(
                         state,
                         stats,
                     };
-                    Some((src.provide_text)(&query))
+                    Role::DisplaySource.call(Id::on(src.id, &name), "provide_text", || {
+                        (src.provide_text)(&query)
+                    })
                 })
                 .unwrap_or_default();
             Reading::Addon(lines)
@@ -1387,6 +1396,15 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         return;
     }
     let target = target_at(lv, target_pos);
+    // The link's source panicked: the link keeps it, and its target what it shows.
+    let source_dropped = |lv: &ServerLevel<'_>| {
+        link.addon_source
+            .as_deref()
+            .is_some_and(|id| Role::DisplaySource.dropped(Id::on(id, &block_name(lv, source_pos))))
+    };
+    if source_dropped(lv) {
+        return;
+    }
     // The source is gone from the block it reads: forgotten with its settings.
     if let Some(s) = link.source
         && !available_sources(lv, source_pos)
@@ -1417,6 +1435,9 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
         link.addon_source.as_deref(),
         stats,
     );
+    if source_dropped(lv) || target == Target::Addon && target_at(lv, target_pos).is_none() {
+        return;
+    }
     // `StationSummaryDisplaySource.provideFlapDisplayText`: departures shown on a board.
     if let Reading::Summary(a) = &reading
         && !a.is_empty()
@@ -1504,7 +1525,9 @@ fn update(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
                     line: link.target_line,
                     text: &text,
                 };
-                (addon_target.accept_text)(&mut query);
+                Role::DisplayTarget.call(&*name, "accept_text", || {
+                    (addon_target.accept_text)(&mut query);
+                });
             }
         }
         Target::Board => {
@@ -3849,6 +3872,120 @@ mod tests {
                 with_test_world(world, || {
                     assert_eq!(target_at(&s.level(), alias_pos), Some(Target::Addon));
                     assert_eq!(target_at(&s.level(), sign_pos), Some(Target::Addon));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_source_or_target_leaves_the_link_and_what_is_shown() {
+        use super::*;
+        use crate::api::display::{
+            DisplaySource, DisplayStats, DisplayTarget, register_source, register_target,
+        };
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::glue::world::with_test_world;
+        use std::sync::Mutex;
+
+        isolated_assembly(
+            "glue::display::tests::a_panicking_source_or_target_leaves_the_link_and_what_is_shown",
+            || {
+                static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+                static PANICS: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                let boom = || PANICS.load(std::sync::atomic::Ordering::Relaxed);
+                let set = |on| PANICS.store(on, std::sync::atomic::Ordering::Relaxed);
+                assert!(!boom());
+                let target = DisplayTarget::new(
+                    |_| DisplayStats::new(2, 20),
+                    |q| *SHOWN.lock().unwrap() = q.text.to_vec(),
+                );
+                register_target("mymod:board", target).unwrap();
+                register_target(
+                    "mymod:bad_stats",
+                    DisplayTarget::new(|_| panic!("boom"), |_| panic!("asked again")),
+                )
+                .unwrap();
+                register_target(
+                    "mymod:bad_text",
+                    DisplayTarget::new(|_| DisplayStats::new(2, 20), |_| panic!("boom")),
+                )
+                .unwrap();
+                register_source(
+                    "mymod:meter",
+                    DisplaySource::new("mymod:bad", "Bad", |_| {
+                        assert!(!PANICS.load(std::sync::atomic::Ordering::Relaxed), "boom");
+                        vec!["shown".into()]
+                    }),
+                )
+                .unwrap();
+                register_source(
+                    "mymod:meter",
+                    DisplaySource::new("mymod:good", "Good", |_| vec!["good".into()]),
+                )
+                .unwrap();
+                const LINK: &str = "create:display_link[facing=east,powered=false]";
+                const BLOCKS: [&str; 4] = [
+                    "mymod:meter",
+                    "mymod:board",
+                    "mymod:bad_stats",
+                    "mymod:bad_text",
+                ];
+                let mut states = BLOCKS.map(|block| (block, 0)).to_vec();
+                states.push((LINK, 0));
+                let (mut s, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key("create:display_link");
+                    for block in BLOCKS {
+                        r.block_key(block);
+                    }
+                });
+                let (source, link, to) = ([0, 64, 0], [1, 64, 0], [3, 64, 0]);
+                s.place(source, "mymod:meter");
+                s.place(link, LINK);
+                s.place(to, "mymod:board");
+                with_test_world(world, || {
+                    let choose = |id: &str| {
+                        with_world(|w| {
+                            let made = create_engine::display::Link {
+                                target_offset: [2, 0, 0],
+                                source: Some(Source::Addon),
+                                addon_source: Some(id.into()),
+                                ..Default::default()
+                            };
+                            w.dims[0].displays.links.insert(link, made);
+                        });
+                    };
+                    let chosen = || {
+                        with_world(|w| w.dims[0].displays.links[&link].addon_source.clone())
+                            .flatten()
+                    };
+                    let shown = || SHOWN.lock().unwrap().clone();
+                    choose("mymod:bad");
+                    update(&mut s.level(), link);
+                    assert_eq!(shown(), ["shown"]);
+                    set(true);
+                    for _ in 0..2 {
+                        update(&mut s.level(), link);
+                        assert_eq!(shown(), ["shown"], "not blanked");
+                        assert_eq!(chosen().as_deref(), Some("mymod:bad"));
+                    }
+                    let offered = available_sources(&s.level(), source);
+                    let offered: Vec<_> = offered.iter().filter_map(|a| a.addon).collect();
+                    assert_eq!(
+                        offered.iter().map(|a| a.id).collect::<Vec<_>>(),
+                        ["mymod:good"]
+                    );
+                    choose("mymod:good");
+                    update(&mut s.level(), link);
+                    assert_eq!(shown(), ["good"]);
+                    for bad in ["mymod:bad_stats", "mymod:bad_text"] {
+                        s.place(to, bad);
+                        for _ in 0..2 {
+                            update(&mut s.level(), link);
+                            assert_eq!(target_at(&s.level(), to), None, "{bad}");
+                        }
+                        assert_eq!(chosen().as_deref(), Some("mymod:good"));
+                    }
                 });
             },
         );

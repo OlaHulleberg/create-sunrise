@@ -44,6 +44,12 @@ pub(super) fn begin(dim: usize, positions: &HashSet<[i32; 3]>) {
     });
 }
 
+/// Whether a block of level `dim` is gone that [`settle`] is yet to take.
+pub(super) fn any_gone(dim: usize) -> bool {
+    let any = |c: &Vec<Change>| c.iter().any(|x| x.0 == dim && x.2.is_some());
+    GONE_UNREAD.with_borrow(any) || CHANGES.with_borrow(any)
+}
+
 /// The blocks placed and removed since, those at `at` or all the level's.
 pub(super) fn settle(lv: &mut ServerLevel<'_>, at: Option<[i32; 3]>) {
     let dim = lv.dim;

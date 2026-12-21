@@ -11,8 +11,9 @@
 
 use super::subsystem::Subsystem;
 use crate::platform::{
-    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadHandleError,
-    PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost, Text,
+    ClientHost, HandlerThread, IPayloadContext, IPayloadHandler, PayloadBytes, PayloadDirection,
+    PayloadHandleError, PayloadId, PayloadSendError, PayloadWork, PlayerRef, Registrar, ServerHost,
+    Text,
     wire::{Reader, Writer},
 };
 use std::cell::RefCell;
@@ -22,8 +23,8 @@ use std::sync::Arc;
 /// The one payload's id.
 pub const PAYLOAD: &str = "create:net";
 
-/// Its schema version: bump when a message's layout changes.
-const VERSION: &str = "3";
+/// Its schema version: bump when a message's layout changes or one side needs an answer an older one does not give.
+const VERSION: &str = "4";
 
 /// The largest message body.
 const MAX_BODY: usize = 1 << 20;
@@ -60,47 +61,17 @@ pub(super) fn decode(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
     r.rest().is_empty().then_some((channel, data))
 }
 
-/// The server's receiver: hands each message to the subsystem that owns its channel.
-struct FromClient(&'static [&'static dyn Subsystem]);
+/// Either side's receiver. The game runs one main-thread payload handler a frame or server tick.
+/// A client keeps every packet behind it waiting, so one that draws fewer frames a second than it
+/// is sent messages falls behind until it times out (#1007); on a server the player's other packets
+/// overtake the second message of a tick. Work handed over from the network thread runs on the main
+/// thread too, at the message's place among the other packets, as much at once as has come.
+struct Receiver(&'static [&'static dyn Subsystem]);
 
-impl IPayloadHandler for FromClient {
-    fn handle(
-        &self,
-        payload: PayloadBytes,
-        cx: &mut dyn IPayloadContext,
-    ) -> Result<(), PayloadHandleError> {
-        let Some((channel, data)) = decode(&payload.0) else {
-            return Err(PayloadHandleError::Failed(
-                "malformed create:net message".into(),
-            ));
-        };
-        let player = cx
-            .player()
-            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))?;
-        let host = cx
-            .server_host()
-            .map_err(|e| PayloadHandleError::Failed(format!("{e:?}")))?;
-        if super::world::is_open() {
-            for s in self.0 {
-                if s.client_message(host, player, &channel, &data) {
-                    break;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The client's receiver. The game runs one main-thread payload handler a frame and keeps every
-/// packet behind it waiting, so a client that draws fewer frames a second than it is sent messages
-/// falls behind until it times out (#1007). Work handed over from the network thread runs on the main
-/// thread too, at the message's place among the other packets, as much a frame as has come.
-struct FromServer(&'static [&'static dyn Subsystem]);
-
-/// A message from the server on its way to the main thread.
+/// A message on its way to the main thread.
 struct Arrived(&'static [&'static dyn Subsystem], PayloadBytes);
 
-impl IPayloadHandler for FromServer {
+impl IPayloadHandler for Receiver {
     fn handle(
         &self,
         payload: PayloadBytes,
@@ -112,14 +83,100 @@ impl IPayloadHandler for FromServer {
     }
 }
 
+/// The most of a player's messages that run in one server tick: the rest wait for the next ticks,
+/// in order, so a client that sends many at once can't hold up the server.
+const MOST_A_TICK: usize = 8;
+
+/// The most messages that may wait for one player; past it the player is disconnected.
+const MOST_WAITING: usize = 512;
+
+/// A player's messages in this tick.
+#[derive(Default)]
+struct Received {
+    ran: usize,
+    waiting: VecDeque<(String, Vec<u8>)>,
+}
+
+thread_local! {
+    static RECEIVED: RefCell<HashMap<u128, Received>> = RefCell::new(HashMap::new());
+}
+
+/// Whether `player`'s message runs now; it waits otherwise. An error for one too many waiting.
+fn admit(player: u128, message: (String, Vec<u8>)) -> Result<Option<(String, Vec<u8>)>, String> {
+    RECEIVED.with_borrow_mut(|r| {
+        let p = r.entry(player).or_default();
+        if p.waiting.is_empty() && p.ran < MOST_A_TICK {
+            p.ran += 1;
+            Ok(Some(message))
+        } else if p.waiting.len() < MOST_WAITING {
+            p.waiting.push_back(message);
+            Ok(None)
+        } else {
+            Err("too many create:net messages".into())
+        }
+    })
+}
+
+/// A new server tick: runs what waits, up to [`MOST_A_TICK`] for each player still there.
+fn run_waiting(there: impl Fn(u128) -> bool, mut run: impl FnMut(u128, &str, &[u8])) {
+    let players: Vec<u128> = RECEIVED.with_borrow_mut(|r| {
+        r.retain(|uuid, p| {
+            p.ran = 0;
+            !p.waiting.is_empty() && there(*uuid)
+        });
+        r.keys().copied().collect()
+    });
+    for uuid in players {
+        let next = || {
+            RECEIVED.with_borrow_mut(|r| {
+                let p = r.get_mut(&uuid).filter(|p| p.ran < MOST_A_TICK)?;
+                let message = p.waiting.pop_front()?;
+                p.ran += 1;
+                Some(message)
+            })
+        };
+        while let Some((channel, data)) = next() {
+            run(uuid, &channel, &data);
+        }
+    }
+}
+
+/// The server tick starts.
+pub fn begin_tick(host: &mut dyn ServerHost, systems: &[&dyn Subsystem]) {
+    if RECEIVED.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let present: Vec<u128> = RECEIVED.with_borrow(|r| {
+        let there = |uuid: &&u128| host.player(**uuid).is_some();
+        r.keys().filter(there).copied().collect()
+    });
+    run_waiting(
+        |uuid| present.contains(&uuid),
+        |uuid, channel, data| {
+            if let Some(player) = host.player(uuid) {
+                let _ = systems
+                    .iter()
+                    .any(|s| s.client_message(host, player, channel, data));
+            }
+        },
+    );
+}
+
+/// Hands each message to the subsystem that owns its channel.
 impl PayloadWork for Arrived {
     fn run(&self, cx: &mut dyn IPayloadContext) -> Result<(), String> {
         let (channel, data) = decode(&self.1.0).ok_or("malformed create:net message")?;
-        let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
-        for s in self.0 {
-            if s.server_message(host, &channel, &data) {
-                break;
+        if cx.flow() == PayloadDirection::ToServer {
+            let player = cx.player().map_err(|e| format!("{e:?}"))?;
+            let host = cx.server_host().map_err(|e| format!("{e:?}"))?;
+            if super::world::is_open()
+                && let Some((channel, data)) = admit(player.uuid(), (channel, data))?
+            {
+                let _ = (self.0.iter()).any(|s| s.client_message(host, player, &channel, &data));
             }
+        } else {
+            let host = cx.client_host().map_err(|e| format!("{e:?}"))?;
+            let _ = (self.0.iter()).any(|s| s.server_message(host, &channel, &data));
         }
         Ok(())
     }
@@ -127,15 +184,14 @@ impl PayloadWork for Arrived {
 
 /// Declares `create:net` with its two receivers.
 pub fn register(r: &mut dyn Registrar, systems: &'static [&'static dyn Subsystem]) {
-    r.payload_handlers().registrar(VERSION).play_bidirectional(
-        id(),
-        Arc::new(FromClient(systems)),
-        None,
-    );
+    r.payload_handlers()
+        .registrar(VERSION)
+        .executes_on(HandlerThread::Network)
+        .play_bidirectional(id(), Arc::new(Receiver(systems)), None);
     r.client_payload_handlers().register_on(
         &id(),
         HandlerThread::Network,
-        Arc::new(FromServer(systems)),
+        Arc::new(Receiver(systems)),
     );
 }
 
@@ -346,11 +402,13 @@ pub fn flush(host: &mut dyn ServerHost) {
 /// `player` joined: what waits for them was for the client they had before.
 pub fn joined(player: u128) {
     OUTBOX.with_borrow_mut(|o| o.remove(&player));
+    RECEIVED.with_borrow_mut(|r| r.remove(&player));
 }
 
 /// Forgets what waits (the world closed).
 pub fn clear() {
     OUTBOX.with_borrow_mut(HashMap::clear);
+    RECEIVED.with_borrow_mut(HashMap::clear);
 }
 
 /// Sends `data` on `channel` to the server, from the client. False when it was not taken.
@@ -395,6 +453,41 @@ pub fn configurable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_players_messages_beyond_a_ticks_share_wait_in_order() {
+        clear();
+        let message = |n: u8| (CHANNEL_FOR_TESTS.to_owned(), vec![n]);
+        let ran: Vec<u8> = (0..20)
+            .filter_map(|n| admit(1, message(n)).unwrap())
+            .map(|(_, d)| d[0])
+            .collect();
+        assert_eq!(ran, (0..8).collect::<Vec<_>>());
+        assert_eq!(admit(2, message(0)).unwrap(), Some(message(0)));
+        let mut later = Vec::new();
+        for _ in 0..2 {
+            run_waiting(|_| true, |p, _, d| later.push((p, d[0])));
+        }
+        let expected: Vec<_> = (8..20).map(|n| (1, n)).collect();
+        assert_eq!(later, expected);
+        // The last tick ran four of them: four more run at once, then they wait again.
+        for n in 20..24 {
+            assert_eq!(admit(1, message(n)).unwrap(), Some(message(n)));
+        }
+        assert_eq!(admit(1, message(24)).unwrap(), None);
+        run_waiting(|_| true, |_, _, _| {});
+        assert_eq!(admit(1, message(25)).unwrap(), Some(message(25)));
+        // Past what may wait, the player is refused; one who left is forgotten.
+        for n in 0..MOST_A_TICK + MOST_WAITING {
+            let _ = admit(3, message(n as u8)).unwrap();
+        }
+        assert!(admit(3, message(0)).is_err());
+        run_waiting(|p| p != 3, |p, _, _| assert_ne!(p, 3));
+        assert!(RECEIVED.with_borrow(|r| !r.contains_key(&3)));
+        clear();
+    }
+
+    const CHANNEL_FOR_TESTS: &str = "create:test";
     use crate::platform::__private::game::{BackendMutRefOf, BackendRefOf};
     use crate::platform::prelude::*;
     use crate::platform::testing::FakeHost;

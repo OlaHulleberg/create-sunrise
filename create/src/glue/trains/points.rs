@@ -15,6 +15,7 @@ use super::super::world::{
 };
 use super::tracks::{data_target, data_turned};
 use crate::api::trains::points::{PointFn, PointQuery, PointSpec, RefreshError, RegisterError};
+use crate::glue::addon_calls::Role;
 use crate::platform::{
     BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityPartError, BlockEntityTypeKey, BlockPart,
     BlockState, BlockUpdateFlags, Compound, LevelHost, LevelRef, Registrar, ServerHost,
@@ -68,6 +69,7 @@ pub(crate) fn register(
         .write()
         .unwrap_or_else(|e| e.into_inner())
         .push((block.to_owned(), point));
+    Role::EdgePoint.registered(block);
     ANY.store(true, Ordering::Release);
     Ok(())
 }
@@ -127,10 +129,12 @@ fn state_point(host: &dyn ServerHost, state: BlockState) -> Option<(String, Poin
     Some((text, f))
 }
 
-/// What `f` answers for the block `state` (named `text`) whose block entity holds `data`.
+/// What `f` answers for the block `state` (named `text`) whose block entity holds `data`: no edge
+/// point once `f` panicked.
 fn ask(f: PointFn, state: BlockState, text: &str, data: &Compound) -> Option<PointSpec> {
-    let (_, properties) = crate::glue::states::split(text);
-    f(&PointQuery::new(state, &properties, data))
+    let (block, properties) = crate::glue::states::split(text);
+    let query = PointQuery::new(state, &properties, data);
+    Role::EdgePoint.call(block, "point", || f(&query))?
 }
 
 fn penalty(spec: PointSpec) -> PointPenalty {
@@ -320,9 +324,13 @@ pub(crate) fn refresh(
         .and_then(|e| e.data(host))
         .unwrap_or_default();
     let spec = ask(f, state, &text, &data);
+    let dropped = Role::EdgePoint.dropped(block);
     let place = Place { dim, pos };
     let (target, turned) = (data_target(pos, &data), data_turned(&data));
     apply(place, block, target, turned, spec).ok_or(RefreshError::Unavailable)?;
+    if dropped {
+        return Err(RefreshError::NotRegistered);
+    }
     if spec.is_none() {
         return Ok(());
     }
@@ -1118,6 +1126,73 @@ mod tests {
                     Err(RefreshError::Unavailable)
                 );
                 assert_eq!(bound(level, [-30, 64, 1]), None);
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_callback_takes_its_points_off_the_track() {
+        isolated_assembly(
+            "glue::trains::points::tests::a_panicking_callback_takes_its_points_off_the_track",
+            || {
+                fn bad(q: &PointQuery<'_>) -> Option<PointSpec> {
+                    assert_eq!(q.property("cost"), Some("low"), "boom");
+                    Some(PointSpec::new(100, false))
+                }
+                let (mut s, world) = TestServer::with_extra_states(&[], &STATES, |r| {
+                    for block in ["mymod:penalty_anchor", "mymod:toll", "mymod:switch_point"] {
+                        r.block_key(block);
+                    }
+                    let kind = r
+                        .block_entity_type("mymod:penalty_anchor")
+                        .blocks(&["mymod:penalty_anchor", "mymod:toll"])
+                        .build();
+                    let _ = KIND.set(kind);
+                    register(r, "mymod:penalty_anchor", &kind, bad).unwrap();
+                    register(r, "mymod:toll", &kind, toll).unwrap();
+                });
+                with_test_world(world, || {
+                    crate::glue::trains::mark_railway_loaded();
+                    let level = s.fake.level.level();
+                    let stations = line();
+                    let (p, other) = ([-30, 64, 1], [10, 64, 1]);
+                    set(&mut s, p, ANCHOR_LOW, Some(Compound::new()));
+                    set(&mut s, other, TOLL, Some(Compound::new()));
+                    ready();
+                    assert_eq!(charged(p), Some(100));
+                    set(&mut s, p, ANCHOR_HIGH, Some(Compound::new()));
+                    ready();
+                    assert_eq!(bound(level, p), Some(false));
+                    assert_eq!(bound(level, other), Some(true));
+                    assert!(behind(stations), "only the toll ahead still costs");
+                    // Not registered any more, also for a state it would have answered.
+                    set(&mut s, p, ANCHOR_LOW, Some(Compound::new()));
+                    assert_eq!(refresh(&s, level, p), Err(RefreshError::NotRegistered));
+                    assert_eq!(bound(level, p), Some(false));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_dropped_points_block_still_takes_its_point_with_it() {
+        isolated_assembly(
+            "glue::trains::points::tests::a_dropped_points_block_still_takes_its_point_with_it",
+            || {
+                let (mut s, world) = server();
+                with_test_world(world, || {
+                    crate::glue::trains::mark_railway_loaded();
+                    line();
+                    let p = [-30, 64, 1];
+                    set(&mut s, p, ANCHOR_LOW, Some(Compound::new()));
+                    ready();
+                    assert_eq!(charged(p), Some(100));
+                    // Another block of its registration panics: this one's last answer stands.
+                    Role::EdgePoint.call("mymod:penalty_anchor", "point", || panic!("boom"));
+                    assert_eq!(charged(p), Some(100));
+                    set(&mut s, p, STONE, None);
+                    assert!(with_world(|w| w.railway.points.is_empty()).unwrap());
+                });
             },
         );
     }

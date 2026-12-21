@@ -5,6 +5,7 @@
 //! (or on both sides) so Create's schematicannon and material checklist know what items an addon
 //! block costs when printed.
 
+use crate::glue::addon_calls::Role;
 use crate::platform::{BlockState, Compound, Host};
 use std::sync::RwLock;
 
@@ -105,6 +106,7 @@ pub fn register_item_requirement(
     let mut list = REQUIREMENTS.write().unwrap_or_else(|e| e.into_inner());
     list.retain(|(id, _)| id != block);
     list.push((block.to_owned(), requirement));
+    Role::ItemRequirement.registered(block);
     Ok(())
 }
 
