@@ -74,6 +74,9 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    the trains change in its blocks waits for its own tick (`railway.rs`, `Changes`).
 4. **Clients.** The server writes what clients draw into block entity data (synced keys) or sends it on
    `create:net`; client hooks and block entity parts draw it.
+   Where a player stands or sits on a moving structure goes into their own data as they log out. Back in the world, their
+   client holds them until it draws the structure and puts them at that place on it (`contraptions/rejoin.rs`,
+   `create_engine::rejoin`); a structure that is no more leaves them on the ground below.
 5. **Saving.** After all subsystem ticks, `write_entities` publishes live entity state (including
    mutations made by later subsystems) into its attachments, whose codecs encode it when the holder
    is saved (a cart's contraption, `glue/trains/carts.rs`). Then each changed column is

@@ -148,6 +148,9 @@ pub struct Elevator {
 /// `LinearActuatorBlockEntity`: `setLazyTickRate(3)`.
 pub const LAZY_TICK_RATE: i32 = 3;
 
+/// More ticks than the slowest elevator travels its longest rope in.
+const MOST_TICKS: i64 = 200_000;
+
 /// What a tick did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tick {
@@ -252,6 +255,17 @@ impl Elevator {
         Tick {
             reached,
             moved: self.y - before,
+        }
+    }
+
+    /// Runs it on by `ticks` ticks, or until it stands at its floor: a client that comes to see it
+    /// hears where it was as it was last told of, `ticks` ago.
+    pub fn run_on(&mut self, ticks: i64, pulley_y: i32, rpm: f32, target: Option<i32>) {
+        for _ in 0..ticks.min(MOST_TICKS) {
+            if self.settled(target) || (rpm == 0.0 && self.prev == 0.0 && !self.arrived) {
+                break;
+            }
+            self.tick(pulley_y, rpm, target);
         }
     }
 
@@ -563,6 +577,20 @@ mod tests {
             contact_y,
             vec![([0, 0, 0], 1), ([0, -1, 0], 2)],
         )
+    }
+
+    #[test]
+    fn who_comes_to_see_it_later_has_it_where_it_is() {
+        for ticks in [0, 1, 30, 100_000] {
+            let mut seen = elevator();
+            seen.arrived = false;
+            let mut on = seen.clone();
+            for _ in 0..ticks {
+                on.tick(20, 64.0, Some(4));
+            }
+            seen.run_on(ticks, 20, 64.0, Some(4));
+            assert!((seen.y - on.y).abs() < 1.0e-6, "{ticks}");
+        }
     }
 
     #[test]

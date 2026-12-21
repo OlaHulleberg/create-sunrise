@@ -1815,6 +1815,24 @@ pub(crate) fn submit_carried_boards(
     }
 }
 
+/// A client that first sees an elevator has it where it is `now`, as
+/// `ElevatorPulleyBlockEntity.read` takes the offset of the first update it receives: here that
+/// tells where the elevator was as it last set off, was called or stopped.
+fn come_upon(shape: &mut Shape, told: &Compound, pulley_y: i32, now: i64) {
+    if let Shape::Elevator {
+        e,
+        rpm,
+        target,
+        prev_y,
+        ..
+    } = shape
+        && let Some(Tag::Long(since)) = told.get(&"Since".into())
+    {
+        e.run_on(now - since, pulley_y, *rpm, *target);
+        *prev_y = e.y;
+    }
+}
+
 /// Draws the anchor's structure `key`, of which it tells `data`, `c` how it stands, and its
 /// bearing top, if it has one.
 fn submit(
@@ -1829,10 +1847,13 @@ fn submit(
     let rev = int(c, "Rev").unwrap_or(0);
     let fresh = SHOWN.with_borrow(|s| s.get(&key).is_none_or(|x| x.rev != rev));
     if fresh {
-        let Some(shape) = parse(host, c) else {
+        let Some(mut shape) = parse(host, c) else {
             draw_bearing_top(host, draw, top);
             return;
         };
+        if SHOWN.with_borrow(|s| !s.contains_key(&key)) {
+            come_upon(&mut shape, c, pos[1], draw.game_time());
+        }
         let carries_board = shape_blocks(&shape)
             .iter()
             .any(|b| b.create.map(|(block, _)| block) == Some(Block::DisplayBoard));
@@ -3283,6 +3304,41 @@ mod carried_draw_tests {
         ("powered", &["true", "false"]),
         ("visible", &["true", "false"]),
     ];
+
+    #[test]
+    fn a_client_that_comes_upon_an_elevator_draws_it_where_it_is() {
+        let told = Compound::from([("Since".into(), Tag::Long(100))]);
+        let column = ColumnKey {
+            x: 1,
+            z: 0,
+            side: Dir::West,
+        };
+        let range = create_engine::pulley::extension_range(60, -64);
+        let e = Elevator::new(60, [0, 15, 0], 44, range, column, -1, Vec::new());
+        let mut shape = Shape::Elevator {
+            blocks: Vec::new(),
+            rpm: 64.0,
+            target: Some(54),
+            prev_y: e.y,
+            e: Elevator {
+                arrived: false,
+                ..e.clone()
+            },
+        };
+        let mut on = Elevator {
+            arrived: false,
+            ..e
+        };
+        (100..160).for_each(|_| {
+            on.tick(60, 64.0, Some(54));
+        });
+        come_upon(&mut shape, &told, 60, 160);
+        let Shape::Elevator { e, prev_y, .. } = shape else {
+            unreachable!()
+        };
+        assert!(on.y > 20.0, "under way");
+        assert_eq!((e.y, prev_y), (on.y, on.y));
+    }
 
     /// What a structure of `names` draws at client tick `now`, and whether it is still moving.
     fn drawn(s: &TestServer, names: &[(&str, [i32; 3])], now: i64) -> (Vec<String>, bool) {

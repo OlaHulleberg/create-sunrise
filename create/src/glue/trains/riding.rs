@@ -646,6 +646,21 @@ pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
     seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
 }
 
+/// Where the point `place` of carriage `at.car` (in its blocks' space, over the block `at.local`) is,
+/// and in which level: of two, the one that shows that block.
+pub fn place_in(at: Target, place: [f64; 3]) -> Option<(usize, [f64; 3])> {
+    let dims = with_world(|w| {
+        let t = w.railway.trains.iter().find(|t| t.id == at.train)?;
+        let c = usize::from(at.car);
+        let block = block_coord(t.heading, at.local);
+        let mut dims: Vec<usize> = t.train.presence.get(c)?.iter().map(|d| d.dim).collect();
+        dims.sort_by_key(|d| !t.train.level_range(c, *d).contains(block));
+        Some(dims)
+    });
+    let mut dims = dims.flatten()?.into_iter();
+    dims.find_map(|dim| Some((dim, frame(dim, at)?.to_world(place))))
+}
+
 /// The seats of carriage `car` in use in level `dim`.
 pub fn seats_of(dim: usize, train: u32, car: usize) -> Vec<create_engine::contact::Seat> {
     SEATS.with_borrow(|s| {
@@ -979,7 +994,7 @@ fn fate(leaves: bool, in_level: bool, across: Option<(usize, [f64; 3])>) -> Fate
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::glue) mod tests {
     use super::super::test_server::{TestServer, VILLAGER, isolated_assembly};
     use super::*;
     use crate::glue::world::with_test_world;
@@ -1224,9 +1239,7 @@ pub(super) mod tests {
     }
 
     /// A one-carriage train standing on a straight track in the test world: its id.
-    pub(in crate::glue::trains) fn one_car_train(
-        world: &mut create_engine::world::CreateWorld,
-    ) -> u32 {
+    pub(in crate::glue) fn one_car_train(world: &mut create_engine::world::CreateWorld) -> u32 {
         one_car_train_in(world, 0)
     }
 

@@ -9,7 +9,7 @@ use super::super::server::ServerLevel;
 use super::contacts::Placing;
 use crate::platform::{
     Collider, ColliderBox, Dist, EntityRef, EntitySpawn, GeneralEntityCategory, GeneralSavePolicy,
-    PlayerRef, Registrar, RemovalReason, SpawnBody,
+    PlayerRef, Registrar, RemovalReason, ServerHost, SpawnBody,
 };
 use create_engine::collider::Aabb;
 use create_engine::contact::{Afloat, LATE};
@@ -205,6 +205,19 @@ fn stands(lv: &ServerLevel<'_>, player: EntityRef, structures: &[Placing]) -> Op
         takes,
         down,
     })
+}
+
+/// The footing under a player held in the air `at`, `last` if there was one.
+pub(super) fn hold(
+    lv: &mut ServerLevel<'_>,
+    last: Option<EntityRef>,
+    at: [f64; 3],
+) -> Option<EntityRef> {
+    put(lv, last, at, &Afloat::at(at).footing(&[]))
+}
+
+pub(super) fn remove(host: &mut dyn ServerHost, footing: EntityRef) {
+    footing.remove(host, RemovalReason::Discarded);
 }
 
 /// The footing `boxes` under a player `at`, `last` if there was one. Its collider is set anew where

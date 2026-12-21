@@ -199,6 +199,22 @@ pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
     PLACED.with_borrow(|m| m.get(&(dim, owner)).map(|p| p.pose))
 }
 
+/// Whether a player `[half their width, height]` has the place `at` (in its blocks' space) on
+/// structure `owner` where it stands now. Nobody is put on one turned on its side.
+pub fn fits(dim: usize, owner: Owner, at: [f64; 3], body: [f64; 2]) -> bool {
+    PLACED.with_borrow(|m| {
+        m.get(&(dim, owner)).is_some_and(|p| {
+            let [x, _, z, _] = p.rotation;
+            let at = [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
+            1.0 - 2.0 * (x * x + z * z) > UPRIGHT
+                && create_engine::rejoin::fits(&p.shape.boxes, at, body)
+        })
+    })
+}
+
+/// The share of up a structure keeps that is not on its side; the steepest track's is more.
+const UPRIGHT: f32 = 0.6;
+
 /// Whether the structure an anchor keeps as `owner` (not a cart's or a carriage's) has a block at
 /// offset `local`.
 pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
@@ -293,6 +309,11 @@ impl Subsystem for Colliders {
         contacts::world_closed();
         super::footing::world_closed();
         super::moving_seats::forget();
+        super::rejoin::world_closed();
+    }
+
+    fn player_joined(&self, host: &mut dyn ServerHost, player: crate::platform::PlayerRef) {
+        super::rejoin::logged_in(host, player);
     }
 
     /// A stand-in came back from its chunk's save: its structure takes it again as it places its
@@ -368,6 +389,7 @@ impl Subsystem for Colliders {
         contacts::server_pass(lv, &placing);
         super::footing::tick(lv, &placing);
         super::moving_seats::tick(lv);
+        super::rejoin::tick(lv, &placing);
         let carriers: Vec<_> = PLACED.with_borrow(|m| {
             let here = m.iter().filter(|(k, _)| k.0 == dim);
             here.map(|(k, p)| (k.1, p.entity)).collect()
@@ -793,6 +815,23 @@ fn boxes(
             max: [0, 1, 2].map(|i| b[i + 3] + shift[i]),
         })
         .collect()
+}
+
+/// The structure `carrier` carries, as the level's passes have it.
+#[cfg(test)]
+pub(super) fn placing_for_test(carrier: EntityRef) -> Placing {
+    PLACED.with_borrow(|m| {
+        let p = m.values().find(|p| p.entity == carrier).unwrap();
+        Placing {
+            carrier,
+            shape: p.shape.clone(),
+            at: p.at,
+            rotation: p.rotation,
+            before: p.before,
+            mounted: false,
+            held: None,
+        }
+    })
 }
 
 #[cfg(test)]
