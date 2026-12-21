@@ -2498,6 +2498,87 @@ mod tests {
         );
     }
 
+    /// A block gone before the mod read its data: what it held lies there before the save, once.
+    #[test]
+    fn what_a_block_held_that_went_unread_lies_there_before_the_save() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::dispatch_world_save_start;
+        const AT: [i32; 3] = [4, 64, 4];
+        let blocks: [(&'static str, Block); 8] = [
+            ("create:item_drain", Block::ItemDrain),
+            ("create:mechanical_arm[ceiling=false]", Block::MechanicalArm),
+            (
+                "create:weighted_ejector[facing=east]",
+                Block::WeightedEjector,
+            ),
+            ("create:stock_ticker[facing=north]", Block::StockTicker),
+            (
+                "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+                Block::Placard,
+            ),
+            (
+                "create:item_hatch[facing=north,open=false,waterlogged=false]",
+                Block::ItemHatch,
+            ),
+            (
+                "create:packager[facing=north,linked=false,powered=false]",
+                Block::Packager,
+            ),
+            (
+                "create:copycat_panel[facing=up,waterlogged=false]",
+                Block::CopycatPanel,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::what_a_block_held_that_went_unread_lies_there_before_the_save",
+            || {
+                let names = blocks.map(|b| (b.0, 0));
+                let items = [STONE, FILTER, BOX, "minecraft:gold_ingot"];
+                let (mut s, world) = TestServer::with_create(&names, &items);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let mut fell = |name, block, arrived: bool, saves: bool| {
+                        let data = held(&s, block);
+                        let mut c = Commands {
+                            s: &mut s,
+                            name,
+                            block,
+                            data: HashMap::new(),
+                        };
+                        c.s.whole_transactions = true;
+                        if arrived {
+                            c.come_untold(AT, data);
+                        } else {
+                            c.place(AT, data);
+                        }
+                        c.s.dropped_items.clear();
+                        c.destroy(AT);
+                        if saves {
+                            dispatch_world_save_start(c.s, true);
+                        }
+                        let saved = c.s.dropped_items.len();
+                        for _ in 0..2 {
+                            let level = c.s.level().level;
+                            crate::platform::dispatch_level_tick_pre(
+                                crate::platform::HostSide::Server(c.s),
+                                level,
+                            );
+                        }
+                        (saved, std::mem::take(&mut c.s.dropped_items).len())
+                    };
+                    for (name, block) in blocks {
+                        for arrived in [false, true] {
+                            let (_, want) = fell(name, block, arrived, false);
+                            assert!(want > 0, "{name} {arrived}");
+                            let got = fell(name, block, arrived, true);
+                            assert_eq!(got, (want, want), "{name} {arrived}");
+                        }
+                    }
+                });
+            },
+        );
+    }
+
     /// A belt cut and a crafter of a chain broken before a save: what they and the ones beside them
     /// held lies there, and the save has those without it. What waits in another level stays.
     #[test]

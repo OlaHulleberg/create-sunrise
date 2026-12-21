@@ -37,10 +37,14 @@ game's writes of blocks and of items, not this bug. A placard gives its item to 
 **Left:** in a dimension the server isn't in at the save, what a gone block held still waits for that dimension's next tick (API_GAPS.md, sunrise#8413). An anchor that the console's
 command replaces before the first tick of its chunk still loses its structure (sunrise-org/sunrise#8427). The game writes a save's blocks before the items on the ground, so a kill in between
 can still lose a drop. What goes within a level's own tick (a command block, an explosion), in a column the game writes before that tick ends, isn't covered by the new step.
-Whether the game ever writes one then wasn't found out.
+The review logged that the game does write columns then (19 of 30 removals by a command block). A kill then loses the blocks' own drops too, as items are written later still.
 
-Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1497 mod tests, 2030 engine tests, 76 `create-data` and 173 fuzzer tests pass. The call before a save, the one before the tick,
-the publishing after a drop, each subsystem's part and the check for a clone, taken out one at a time, each fail a test. The build played differs from the final commit only in tests and docs.
+**From the review:** a packager or chain conveyor placed, destroyed and saved in one tick lost its package for good, even without a crash: the save settled the block before its data was read.
+The data is read first now. That has a test, on 8 kinds of block. The reviewer also played, with nothing lost or doubled: six moving anchors reloaded 20 times with nothing cloned, both modes; 17 kinds of block
+taken up and put down by bearings while the world saved, on the server; a running base saved every 0.1 to 0.3 s for 40 s, both modes.
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1498 mod tests, 2030 engine tests, 76 `create-data` and 173 fuzzer tests pass. The call before a save, the one before the tick,
+the publishing after a drop, each subsystem's part and the check for a clone, taken out one at a time, each fail a test. The build played by the author differs from the final commit in tests, docs and the reading before a save.
 
 ## Bearings that stood still after reopening, and anchors removed as their chunk loads (branch `fix/bearing-reopen`, #1289, #1270), in game on Dev `814d486`
 
