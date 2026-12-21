@@ -1235,6 +1235,27 @@ pub(super) fn keeps_curve(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
     })
 }
 
+/// `validateConnections` as a track is placed with data (`setPlacedBy`: a print, a structure
+/// landing, `/data`): curve `c`, read at its placed end, is taken when its far end is a track
+/// holding curves, or a plain one along the curve's end axis, which is made to hold it.
+pub(super) fn take_placed_curve(lv: &mut ServerLevel<'_>, c: &Saved) -> bool {
+    let Some(state) = lv.block_state(c.to) else {
+        return false;
+    };
+    if lv.info(c.to).is_none_or(|(b, _)| b != Block::Track) {
+        return false;
+    }
+    let Some(shape) = shape_of(&*lv.host, state) else {
+        return true;
+    };
+    if shape.is_portal() || super::property(&*lv.host, state, "turn").as_deref() == Some("true") {
+        return true;
+    }
+    shape.takes_curve_end(c.axes[1])
+        && super::with_props(&*lv.host, state, &[("turn", "true")])
+            .is_some_and(|s| place_state(lv, c.to, s))
+}
+
 /// The curves drawn from the track at `pos` and the tracks it is connected to, into its block
 /// entity's data (sent to clients).
 fn set_curves(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {

@@ -1456,7 +1456,8 @@ pub(in crate::glue) fn use_observer(
 /// `TrackBlockEntity.read`, then `validateConnections`. A track loaded with its chunk draws the
 /// curves its data lists and no others, each kept by both its ends ([`tracks::keeps_curve`]); one
 /// that isn't, or one the railway had and it no longer lists, goes and its column is written
-/// again. A track that was `placed` takes the curves with a track at their other end.
+/// again. A track that was `placed` takes the curves its other end takes
+/// ([`tracks::take_placed_curve`]).
 /// A printed track's copy of a curve drawn from the other end (`Primary` false) joins it there.
 fn load_track(
     lv: &mut ServerLevel<'_>,
@@ -1469,35 +1470,30 @@ fn load_track(
         return;
     }
     let dim = lv.dim;
-    let track = |p| {
-        lv.info(p)
-            .is_some_and(|(b, _)| b == create_engine::Block::Track)
-    };
     let listed = tag.get(&CONNECTIONS.into());
     let mut left = Vec::new();
-    let mut curves: Vec<_> = saved::curves_of(listed)
+    let mut curves = Vec::new();
+    for c in saved::curves_of(listed).into_iter().map(|c| c.read_at(pos)) {
+        let keep = if placed {
+            tracks::take_placed_curve(lv, &c)
+        } else {
+            tracks::keeps_curve(lv, pos) && tracks::keeps_curve(lv, c.to)
+        };
+        if keep {
+            curves.push(c);
+        } else {
+            left.push(c.to);
+        }
+    }
+    // A curve printed from its other end: that track holds it once both are there.
+    for c in saved::secondaries_of(listed)
         .into_iter()
         .map(|c| c.read_at(pos))
-        .filter(|c| {
-            let keep = if placed {
-                track(c.to)
-            } else {
-                tracks::keeps_curve(lv, pos) && tracks::keeps_curve(lv, c.to)
-            };
-            if !keep {
-                left.push(c.to);
-            }
-            keep
-        })
-        .collect();
-    // A curve printed from its other end: that track holds it once both are there.
-    curves.extend(
-        saved::secondaries_of(listed)
-            .into_iter()
-            .map(|c| c.read_at(pos))
-            .filter(|c| track(c.to))
-            .map(create_engine::track_curves::Saved::secondary),
-    );
+    {
+        if tracks::take_placed_curve(lv, &c) {
+            curves.push(c.secondary());
+        }
+    }
     let bound = match (
         tag.get(&BOUND_LOCATION.into()),
         tag.get(&BOUND_DIMENSION.into()),

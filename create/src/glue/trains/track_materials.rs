@@ -2158,4 +2158,91 @@ mod tests {
             },
         );
     }
+
+    /// #1305: a track placed with data (a print, a structure landing, `/data`) takes a curve to a
+    /// plain track along the curve's end axis and makes it hold the curve (`setPlacedBy` →
+    /// `validateConnections`), so the same data read again as its column loads keeps it.
+    #[test]
+    fn a_placed_track_makes_a_plain_far_end_along_its_axis_hold_the_curve() {
+        use crate::glue::entity_data::{merged, note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const FAR: [i32; 3] = [24, 64, 8];
+        const FAR_COLUMN: [i32; 2] = [1, 0];
+        material_world(
+            "glue::trains::track_materials::tests::a_placed_track_makes_a_plain_far_end_along_its_axis_hold_the_curve",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                let track = create_engine::Block::Track;
+                let laid = Saved {
+                    to: FAR,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let listing = Compound::from([
+                    (
+                        "Connections".into(),
+                        saved::curves_to_nbt(std::slice::from_ref(&laid)),
+                    ),
+                    ("create:fields".into(), Tag::Byte(1)),
+                ]);
+                let fresh = || {
+                    with_world(|w| {
+                        w.railway = Default::default();
+                        w.dims[0] = Default::default();
+                    });
+                    super::super::railway_data::forget();
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    persist::clear();
+                };
+                let turned = |s: &mut TestServer| {
+                    let lv = s.level();
+                    let state = lv.block_state(FAR).unwrap();
+                    super::super::property(&*lv.host, state, "turn").as_deref() == Some("true")
+                };
+                // The curve's far end axis is north-south.
+                let ends = [
+                    ("a plain track along it", stock("zo", false), true),
+                    ("a plain track across it", stock("xo", false), false),
+                    ("a track holding curves across it", stock("xo", true), true),
+                    ("nothing", AIR.to_owned(), false),
+                ];
+                for (end, state, kept) in ends {
+                    fresh();
+                    s.place(A, &stock("xo", true));
+                    s.set_entity_kind(A, id);
+                    s.place(FAR, &state);
+                    crate::glue::ensure_column_in(&mut s.level(), FAR_COLUMN);
+                    merged(&s.level(), A, track, &listing);
+                    crate::glue::load_entities(&mut s.level());
+                    let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                    assert_eq!(have, Some(kept), "{end}");
+                    if !kept {
+                        continue;
+                    }
+                    assert!(turned(s), "{end}: the far end holds it");
+                    // The world reopened: the same data read as its column loads keeps it.
+                    fresh();
+                    crate::glue::ensure_column_in(&mut s.level(), FAR_COLUMN);
+                    note_loaded(level, A, track, listing.clone());
+                    crate::glue::load_entities(&mut s.level());
+                    let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                    assert_eq!(have, Some(true), "{end}: reopened");
+                    let marks = with_world(|w| w.take_unsaved(0)).unwrap();
+                    assert!(marks.is_empty(), "{end}: reopened marks {marks:?}");
+                    persist::publish(&mut s.level());
+                    let tag = read_keys(level, A, track, &["Connections"], 1 << 20).unwrap();
+                    let ends: Vec<_> = saved::curves_of(tag.get(&"Connections".into()))
+                        .iter()
+                        .map(|c| c.to)
+                        .collect();
+                    assert_eq!(ends, vec![FAR], "{end}: saved");
+                }
+            },
+        );
+    }
 }
