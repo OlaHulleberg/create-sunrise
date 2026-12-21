@@ -260,6 +260,19 @@ impl TrackShape {
         self.axes().len() > 1
     }
 
+    /// `TrackBlockEntity.validateConnections`: whether a plain track of this shape at a curve's far
+    /// end is made to hold it, one of its axes (as [`Self::axes`] gives them) being the curve's
+    /// end axis `end` either way.
+    pub fn takes_curve_end(self, end: Vec3) -> bool {
+        let near = |a: Vec3, b: Vec3| {
+            let d: f64 = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum();
+            d.sqrt() < 1.0 / 1024.0
+        };
+        self.axes()
+            .iter()
+            .any(|&v| near(v, end) || near(v, end.map(|x| -x)))
+    }
+
     /// `isPortal`.
     pub fn is_portal(self) -> bool {
         matches!(
@@ -950,6 +963,17 @@ mod tests {
         preview: false,
     };
     const NORTH: Vec3 = [0.0, 0.0, -1.0];
+
+    #[test]
+    fn a_plain_track_takes_a_curve_end_along_its_axis() {
+        assert!(TrackShape::Zo.takes_curve_end(NORTH));
+        assert!(TrackShape::Zo.takes_curve_end([0.0, 0.0, 1.0]));
+        assert!(!TrackShape::Xo.takes_curve_end(NORTH));
+        assert!(TrackShape::CrO.takes_curve_end([-1.0, 0.0, 0.0]));
+        // Its axes as `getAxes` gives them: a diagonal's is not the curve's normalized one.
+        let diagonal = [0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt()];
+        assert!(!TrackShape::Pd.takes_curve_end(diagonal));
+    }
 
     fn connect(
         a: (BlockPos, TrackShape),
