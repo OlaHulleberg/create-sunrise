@@ -82,6 +82,8 @@ thread_local! {
     /// The block entity the engine's block at each place belongs to.
     static ENTITIES: RefCell<HashMap<(LevelRef, [i32; 3]), BlockEntityRef>> =
         RefCell::new(HashMap::new());
+    /// The places whose block entity the game has told the mod of (`block_entity_on_load`).
+    static TOLD: RefCell<HashSet<(LevelRef, [i32; 3])>> = RefCell::new(HashSet::new());
 }
 
 /// Adds the saved-fields part to block entity type `kind`: every type of Create's has it.
@@ -132,6 +134,7 @@ impl BlockEntityPart for SavedFields {
             && let Some(pos) = entity.position(&*host)
         {
             ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+            TOLD.with_borrow_mut(|t| t.insert((level, pos)));
         }
     }
 
@@ -187,6 +190,9 @@ fn came(level: LevelRef, pos: [i32; 3], mut record: Record, sure: bool, tag: &Co
 /// over the same block), that one is gone with what it kept. So is one the mod was not told of yet.
 fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) {
     let before = ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
+    if before != Some(entity) {
+        TOLD.with_borrow_mut(|t| t.remove(&(level, pos)));
+    }
     let Some(dim) = super::world::level_of(level) else {
         return;
     };
@@ -617,12 +623,13 @@ pub fn drop_left(lv: &mut ServerLevel<'_>) {
     }
 }
 
-/// Whether the engine is yet to have the `block` at `pos` of level `dim`, whose block entity the
-/// game has not told of (`block_entity_on_load`): its data was read with its column, and what the
-/// subsystems write for it now is not all it holds.
-fn awaited(dim: usize, pos: [i32; 3], block: Block) -> bool {
+/// Whether the engine is yet to have the `block` at `pos` of `lv`, whose block entity the game has
+/// not told of: its data was read with its column, and what the subsystems write for it now is not
+/// all it holds. An addon's track never gets a state in the engine, told of or not.
+fn awaited(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> bool {
     create_engine::world::keeps_state(block)
-        && with_world(|w| w.state_at(dim, pos).is_none()) == Some(true)
+        && !TOLD.with_borrow(|t| t.contains(&(lv.level, pos)))
+        && with_world(|w| w.state_at(lv.dim, pos).is_none()) == Some(true)
 }
 
 /// Whether a block of column `chunk` of `lv` is one the engine is yet to have.
@@ -633,10 +640,8 @@ pub fn awaits(lv: &ServerLevel<'_>, chunk: [i32; 2]) -> bool {
             .filter(|(l, p)| *l == lv.level && [p[0] >> 4, p[2] >> 4] == chunk);
         here.map(|(_, p)| *p).collect()
     });
-    mine.into_iter().any(|p| {
-        lv.info(p)
-            .is_some_and(|(block, _)| awaited(lv.dim, p, block))
-    })
+    mine.into_iter()
+        .any(|p| lv.info(p).is_some_and(|(block, _)| awaited(lv, p, block)))
 }
 
 /// Whether a block entity at `pos` of level `dim` loaded data that nothing read yet.
@@ -763,7 +768,7 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
         })
         .collect();
     let awaited = |pos, block| {
-        self::awaited(lv.dim, pos, block) && lv.info(pos).is_some_and(|(at, _)| at == block)
+        self::awaited(lv, pos, block) && lv.info(pos).is_some_and(|(at, _)| at == block)
     };
     for (pos, was) in changed(lv.level, chunk, fresh, awaited) {
         let marked = lv
@@ -1021,6 +1026,7 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     forget(|l, q, _| l == level && !outside(&q));
     HELD.with_borrow_mut(|h| h.retain(|(l, q)| *l != level || outside(q)));
     ENTITIES.with_borrow_mut(|e| e.retain(|(l, p), _| *l != level || outside(p)));
+    TOLD.with_borrow_mut(|t| t.retain(|(l, p)| *l != level || outside(p)));
     let dim = super::world::level_of(level);
     ARRIVED.with_borrow_mut(|a| a.retain(|(d, p), _| Some(*d) != dim || outside(p)));
 }
@@ -1064,6 +1070,7 @@ pub fn clear() {
     LEFT.with_borrow_mut(Vec::clear);
     HELD.with_borrow_mut(Vec::clear);
     ENTITIES.with_borrow_mut(HashMap::clear);
+    TOLD.with_borrow_mut(HashSet::clear);
 }
 
 #[cfg(test)]

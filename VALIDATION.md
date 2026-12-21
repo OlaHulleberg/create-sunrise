@@ -33,7 +33,11 @@ a joined client. 35 values compared, on disk after each close and in the world a
 Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1529 mod tests, 2031 engine tests, 76 `create-data` and 173 fuzzer tests pass. The part for a block's own data, the one for a removed block
 and the one for an older version's data taken out one at a time each fail a test. The build played has the final commit's code.
 
-**Not played:** a world of an older version (by test only), other dimensions, a LAN game, the game's own autosave (saves were by command and at the close).
+The review played it again with its own counted scene, in both modes: all kept over ten rounds of leaving, saving, killing and opening, with gantry and player in different dimensions, with the game's own autosave, and
+with a world of 0.2.6. It found that an addon's railway track got its old curves back at every save, since the engine never has a state for one. A block the game has told the mod of isn't waited for any more; a test
+holds an addon's track and Create's own to it.
+
+**Not played:** a LAN game.
 
 ## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
 

@@ -107,7 +107,7 @@ pub(super) fn forget() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::glue) mod tests {
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::world::with_test_world;
@@ -167,17 +167,25 @@ mod tests {
         });
     }
 
-    /// The block entity of `TestServer` at `AT`, as the game hands it to `block_entity_on_load`.
-    struct Coming(TestServer, BlockState);
+    /// The block entity of `TestServer` at a place, as the game hands it to `block_entity_on_load`.
+    struct Coming<'a>(&'a mut TestServer, BlockState, [i32; 3]);
 
-    impl BlockEntityAccess for Coming {
+    /// The game tells of the block entity of type `id` at `pos`.
+    pub(in crate::glue) fn tell(server: &mut TestServer, pos: [i32; 3], id: BlockEntityTypeKey) {
+        let state = server.blocks[&pos];
+        let mut coming = Coming(server, state, pos);
+        let subject = BlockEntitySideScope::Server(BlockEntityScope::new(&mut coming));
+        dispatch_block_entity_on_load(BlockEntityOnLoadCall { id, subject });
+    }
+
+    impl BlockEntityAccess for Coming<'_> {
         fn with_view(&mut self, f: &mut dyn FnMut(BlockEntityView<'_>)) {
-            let at = self.0.level_view().block_entity(AT).unwrap();
+            let at = self.0.level_view().block_entity(self.2).unwrap();
             f(BlockEntityView::new(at, self.1, &mut Bare));
         }
 
         fn host(&mut self) -> &mut dyn ServerHost {
-            &mut self.0
+            self.0
         }
     }
 
@@ -242,16 +250,12 @@ mod tests {
                 resolve_block_entity_types(kinds.map(|(kind, _)| kind), |_| Some(())).unwrap();
                 with_test_world(world, || {
                     server.place(AT, "minecraft:stone");
-                    let state = server.state("minecraft:stone");
-                    let mut coming = Coming(server, state);
                     for (kind, key) in kinds {
                         forget();
                         let id = block_entity_type_key(kind).unwrap();
-                        coming.0.set_entity_kind(AT, id);
+                        server.set_entity_kind(AT, id);
                         let mut came = || {
-                            let scope = BlockEntityScope::new(&mut coming);
-                            let subject = BlockEntitySideScope::Server(scope);
-                            dispatch_block_entity_on_load(BlockEntityOnLoadCall { id, subject });
+                            tell(&mut server, AT, id);
                             REPLACED.with_borrow_mut(std::mem::take)
                         };
                         assert_eq!(came(), [], "{kind}: none was sent");
