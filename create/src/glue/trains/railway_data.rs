@@ -128,10 +128,20 @@ pub fn put_trains(
     cargo
 }
 
-/// `SavedData.save`: writes the railway when it changed, as the world starts saving, and at once
-/// when a train takes blocks from the world or gives them back (`changes`). False when it changed
-/// and wasn't written.
+/// `SavedData.save`: writes the railway when it changed, as the world starts saving. False when
+/// it changed and wasn't written.
 pub fn flush(lv: &mut ServerLevel<'_>) -> bool {
+    write(lv, true)
+}
+
+/// Writes it at once as a train takes blocks from the world or gives them back (`changes`), in
+/// the tick: its seated mobs as their seats last kept them.
+pub fn flush_change(lv: &mut ServerLevel<'_>) -> bool {
+    write(lv, false)
+}
+
+/// Seated mobs are saved `fresh`, else as their seats kept them.
+fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     // A seated mob's only copy is the train's: written at every save while one sits.
     if !DIRTY.get() && !riding::any_seated_mob(&*lv.host) {
         return true;
@@ -147,23 +157,24 @@ pub fn flush(lv: &mut ServerLevel<'_>) -> bool {
     }) else {
         return false;
     };
-    data.insert("trains".into(), to_nbt(lv, &trains));
+    data.insert("trains".into(), to_nbt(lv, &trains, fresh));
     super::station_map::to_nbt(&mut data);
     changes::to_nbt(lv, &mut data);
     let saved = RAILWAY.save(&*lv.host, data);
     if saved {
         DIRTY.set(false);
         riding::all_saved();
+        changes::file_written(lv);
     }
     saved
 }
 
 /// `trains` as the file keeps them, with who sits on them (`Carriage.write` saves its seated mobs'
 /// data as it is now) and what they carry.
-fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack]) -> Tag {
+fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack], fresh: bool) -> Tag {
     let mut riders: std::collections::HashMap<u32, saved::Riders> = trains
         .iter()
-        .map(|t| (t.id, riding::riders_to_save(lv.host, t.id)))
+        .map(|t| (t.id, riding::riders_to_save(lv.host, t.id, fresh)))
         .collect();
     saved::trains_to_nbt(
         &*lv.host,
@@ -177,7 +188,7 @@ fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack]) -> Tag {
 pub fn train_to_nbt(lv: &mut ServerLevel<'_>, id: u32) -> Option<Compound> {
     let trains = with_world(|w| w.railway.trains_to_save().to_vec())?;
     let train = trains.into_iter().find(|t| t.id == id)?;
-    match to_nbt(lv, &[train]) {
+    match to_nbt(lv, &[train], true) {
         Tag::List(mut l) => match l.pop()? {
             Tag::Compound(c) => Some(c),
             _ => None,

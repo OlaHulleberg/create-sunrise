@@ -186,8 +186,10 @@ fn from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<([i32; 3], Structure)>
 /// turn.
 pub(crate) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
     let dim = lv.dim;
-    if let Some(Tag::LongArray(ids)) = data.get(&LANDED.into()) {
-        with_world(|w| w.dims[dim].on_disk.read_landed(chunk, ids.clone()));
+    if let Some(Tag::LongArray(ids)) = data.get(&LANDED.into())
+        && with_world(|w| w.dims[dim].on_disk.read_landed(chunk, ids.clone())) == Some(true)
+    {
+        mark_unsaved(dim, chunk);
     }
     let Some(Tag::List(list)) = data.get(&REMOVED.into()) else {
         return;
@@ -241,15 +243,17 @@ pub(crate) fn written(dim: usize, chunk: [i32; 2]) -> Option<impl FnOnce(&mut Co
             .collect();
         let waiting = (!waiting.is_empty()).then_some(Tag::List(waiting));
         crate::glue::put_or_remove(data, REMOVED, waiting);
-        if !now.landed.is_empty() {
+        if !now.landed.is_empty() || !now.unnamed.is_empty() {
             let mut ids = match data.get(&LANDED.into()) {
                 Some(Tag::LongArray(ids)) => ids.clone(),
                 _ => Vec::new(),
             };
             ids.extend(now.landed);
+            ids.retain(|id| !now.unnamed.contains(id));
             ids.sort_unstable();
             ids.dedup();
-            data.insert(LANDED.into(), Tag::LongArray(ids));
+            let ids = (!ids.is_empty()).then_some(Tag::LongArray(ids));
+            crate::glue::put_or_remove(data, LANDED, ids);
         }
     })
 }

@@ -71,6 +71,48 @@ Run on the final commit: `/root/orch/check-par.sh`: the SDK check, `cargo fmt --
 Not played: a train in the Nether, a seated player at the kill (players on seats are not counted here at all), a train over unloaded columns at taking apart. The file's cost: it is written once
 per assembly and taking apart, as at a save; not measured.
 
+**After review (#1308).** The record put a taken-apart train's riders and schedule back even when a save had already written them. After the
+game's autosave and a kill, that gave a second schedule, villagers killed since came back, and villagers that walked off were there twice. One
+driver still waiting kept every record in the file, so a clean stop put a schedule back too. Changes:
+- What a train let off (each rider, the schedule) is put back only while no save can have written it (`engine/src/train_changes.rs`). It is forgotten
+  at the first save that ends after it is in the level, flushed or not; the entities that save wrote have it, or know it died. A schedule the station
+  takes as its auto-schedule is forgotten at once.
+- Each record waits only for its own riders.
+- Columns stop naming a change the file let go of: loaded ones as they are written next, the others as they come in (the file lists them meanwhile).
+- The write in the tick saves seated mobs as their seats last kept them (a save writes them fresh and the seat keeps that), so the file never goes
+  back. With 100 trains (`railway.nbt` 34 KB, 550 KB before gzip) the write took about 12.5 ms and now about 10 ms: the riders went from about
+  4.5 ms to 1 ms. The rest is building the railway's NBT (about 4 ms), encoding (2 ms), gzip (2 ms) and the fsync (about 1 ms). Measured with
+  debug timers on a server with other games running (load 4 to 7), so the numbers are rough.
+- The level's turn reaches `changes::put_right` through the subsystems' `level_turn_begins` hook.
+
+Played on the commit before the last change (see below), survival, single player and a dedicated server with a joined client, two lanes a case (the review's `rv.py`):
+
+| Case (autosave reached with `tick sprint 6100`, killed 3 s on) | 0.2.6 (review's runs, same script) | Single player | Server |
+| --- | --- | --- | --- |
+| Taken apart, the schedule drops onto the station | 1 schedule a train | 1 a train | 1 a train |
+| Taken apart, both villagers of each lane killed | 0 villagers | 0 | 0 |
+| Taken apart, villagers sent 3000 blocks off | 4 on disk, far off | 4 on disk, 0 back at the lanes | the same |
+
+The review's waiting-driver case (`gate.py`; a train 480 blocks off with its seats put away is taken apart, another beside the player drops its
+schedule onto its station, two saves (`save-all flush` on the server, the control tool's save in single player, flush unknown), a clean stop, opened again), both modes: the file kept only the far train's record, without a schedule;
+opened again, the near station had its schedule and none lay on the ground; both villagers of each train were there.
+
+The author's kill matrix (`s1.py`, twelve cases, six trains each) and the cases taken apart by hand (`s3.py`, eleven cases):
+all right in both modes. `s1.py`: in 12 of 12 cases, single player and server, all six trains were right (32 blocks, 7 diamonds, 5 emeralds, 2 villagers, no train twice, nothing else). `s3.py`: in all 11
+cases, single player and server, there was one schedule (on the station or in the player's pack), 32 of 32 blocks, 2 villagers and nothing on the
+ground. Its three `+twice` cases were opened again, saved once (`save-all` without a flush on the server, the control tool's save in single player) and
+killed a second time 2 s on: still one schedule, so a save that doesn't flush forgets what was put back. No panics.
+
+Seen while playing the dropped schedule 40 times (debug runs included): in 4 the station didn't take it (debug logs: no landing on the station) and
+it lay as an item. Twice that item was counted on the ground after the kill; twice it was gone. Items despawn after 6000 ticks, and the sprint runs
+6100, so the item the autosave wrote is probably near its end when the world opens again. That is a guess and wasn't checked (the item's age couldn't
+be read through the harness); 0.2.6 drops the schedule the same way.
+
+Tests that fail without each part: what was let off forgotten at a save (3), a record waiting for its own riders only (1), the station taking the
+schedule (1), the columns' stale names (3 changes, 1 test), the seats' kept data (1). `/root/orch/check-par.sh` on the final commit: the SDK check, fmt and clippy with
+`-D warnings` clean; tests 1572 (mod), 2043 (engine), 76 (create-data), 173 (fuzzer), all passed. The plays ran on the build before the last
+change, which only turned two `Option::map` calls into `if let` for clippy.
+
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 
 `create::api::spouting::register_item_filling(id, callback)` registers an `ItemFillFn` (`fn(&ItemFill,

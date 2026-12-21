@@ -76,7 +76,7 @@ pub(crate) mod bogeys;
 mod cargo;
 mod carriage_draw;
 pub(super) mod carts;
-pub(crate) mod changes;
+mod changes;
 mod client;
 mod conductor;
 pub(super) mod controls;

@@ -174,6 +174,7 @@ pub(super) fn station_takes(dim: usize, pos: [i32; 3], schedule: &Schedule) -> b
         super::railway_data::mark_unsaved();
         // A train standing there takes it at once (`applyAutoSchedule` from the callback).
         super::conductor::apply_auto(dim, pos, true);
+        changes::station_took(dim, pos, schedule);
     }
     took
 }
@@ -401,13 +402,16 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     super::controls::disassembled(lv, t.id);
     super::actors::disassembled(lv, t.id);
     // One put away with its carriage is only the train's (Create takes no train apart then).
-    changes::mobs_wait(dim, super::riding::riders_of(t.id), &lands);
+    let waiting = super::riding::riders_of(t.id);
     super::riding::train_gone(lv, t.id);
     send_train_clear(lv, t.id);
-    if let Some(train) = kept {
-        let cells = landing_cells(&t, &lands);
-        let columns = cells.iter().map(|(p, _)| column(*p)).collect();
-        changes::gave_back(lv, train, lands, columns, pos, has_schedule);
+    match kept {
+        Some(train) => {
+            let cells = landing_cells(&t, &lands);
+            let columns = cells.iter().map(|(p, _)| column(*p)).collect();
+            changes::gave_back(lv, train, lands, columns, pos, has_schedule, waiting);
+        }
+        None => changes::mobs_wait_unrecorded(dim, waiting, &lands),
     }
     true
 }

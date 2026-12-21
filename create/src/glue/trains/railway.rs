@@ -348,6 +348,10 @@ impl Subsystem for Trains {
         railway_data::flush(overworld);
     }
 
+    fn level_turn_begins(&self, lv: &mut ServerLevel<'_>) {
+        super::changes::put_right(lv);
+    }
+
     fn world_saved(&self, overworld: &mut ServerLevel<'_>, flushed: bool) {
         super::changes::world_saved(overworld, flushed);
     }

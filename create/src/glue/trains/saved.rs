@@ -147,40 +147,7 @@ pub fn trains_to_nbt(
                     c.insert("name".into(), Tag::String(t.name.as_str().into()));
                 }
                 c.insert("icon".into(), Tag::Int(i32::from(t.icon)));
-                // Who sits on its seats: carriage, seat, UUID as four ints; a mob's data
-                // (`Passengers`) by its place in that list.
-                let riders = riders(t.id);
-                let kept: Vec<Tag> = riders
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, r)| {
-                        let mut p = Compound::new();
-                        p.insert("Rider".into(), Tag::Int(i as i32));
-                        p.insert("Data".into(), Tag::Compound(r.3.clone()?));
-                        Some(Tag::Compound(p))
-                    })
-                    .collect();
-                if !kept.is_empty() {
-                    c.insert("passengers".into(), Tag::List(kept));
-                }
-                let seated: Vec<i32> = riders
-                    .into_iter()
-                    .flat_map(|(car, l, u, _)| {
-                        [
-                            i32::from(car),
-                            l[0],
-                            l[1],
-                            l[2],
-                            (u >> 96) as i32,
-                            (u >> 64) as i32,
-                            (u >> 32) as i32,
-                            u as i32,
-                        ]
-                    })
-                    .collect();
-                if !seated.is_empty() {
-                    c.insert("riders".into(), Tag::IntArray(seated));
-                }
+                riders_to_nbt(&mut c, &riders(t.id));
                 // `FrontConductor` and `BackConductor` of each carriage, as bit 0 and bit 1.
                 c.insert(
                     "conductors".into(),
@@ -851,10 +818,50 @@ pub fn schedule_from_nbt(c: &Compound) -> Schedule {
     }
 }
 
+/// Who sits on a train's seats, into its saved `c`: carriage, seat, UUID as four ints; a mob's
+/// data (`Passengers`) by its place in that list.
+pub(super) fn riders_to_nbt(c: &mut Compound, riders: &[super::riding::Rider]) {
+    let kept: Vec<Tag> = riders
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let mut p = Compound::new();
+            p.insert("Rider".into(), Tag::Int(i as i32));
+            p.insert("Data".into(), Tag::Compound(r.3.clone()?));
+            Some(Tag::Compound(p))
+        })
+        .collect();
+    crate::glue::put_or_remove(
+        c,
+        "passengers",
+        (!kept.is_empty()).then_some(Tag::List(kept)),
+    );
+    let seated: Vec<i32> = riders
+        .iter()
+        .flat_map(|&(car, l, u, _)| {
+            [
+                i32::from(car),
+                l[0],
+                l[1],
+                l[2],
+                (u >> 96) as i32,
+                (u >> 64) as i32,
+                (u >> 32) as i32,
+                u as i32,
+            ]
+        })
+        .collect();
+    crate::glue::put_or_remove(
+        c,
+        "riders",
+        (!seated.is_empty()).then_some(Tag::IntArray(seated)),
+    );
+}
+
 /// A train's riders as saved: carriage, local seat, the rider's uuid and a mob's data.
 pub type Riders = Vec<super::riding::Rider>;
 
-fn riders_of(c: &Compound) -> Riders {
+pub(super) fn riders_from_nbt(c: &Compound) -> Riders {
     let mut riders: Riders = ints(c, "riders").map_or_else(Vec::new, |v| {
         v.as_chunks::<8>()
             .0
@@ -1141,7 +1148,7 @@ pub fn trains_from_nbt(
             };
             let mut train = train;
             restore_bogey_blocks(&mut train);
-            Some((train, riders_of(c), c.get(&"cargo".into()).cloned()))
+            Some((train, riders_from_nbt(c), c.get(&"cargo".into()).cloned()))
         })
         .collect()
 }

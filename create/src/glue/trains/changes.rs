@@ -2,17 +2,21 @@
 //! The game writes a column when it likes and the railway's file is written apart from it, so
 //! either can be on disk without the other after a crash: the blocks nowhere, or in both. The
 //! file is written with the change as it happens, before any column can be, and holds it until
-//! the columns are on disk; they name it (`contraptions::kept`). Once a world opens, a column
-//! that doesn't name it is as it was before: what the train took goes from it, what it gave back
-//! is put there. Java's `RailwaySavedData` is only written with a full save, so it can lose or
-//! double a train then.
+//! the world on disk has all of it (`create_engine::train_changes`); the columns name it
+//! (`contraptions::kept`). Once a world opens, a column that doesn't name it is as it was before:
+//! what the train took goes from it, what it gave back is put there, and what it let off that no
+//! save can have written is put back. Java's `RailwaySavedData` is only written with a full save,
+//! so it can lose or double a train then.
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, level_index, with_world};
+use super::riding::Rider;
 use super::{assembly, cargo, conductor, railway_data, riding, saved};
 use crate::glue::contraptions::{kept, load_columns, preflight_cells};
 use crate::platform::{Compound, EntityUuid, ServerHost, Tag};
 use create_engine::kept::column;
+use create_engine::schedule::Schedule;
+use create_engine::train_changes::{Changes, Off as Thing};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 
@@ -21,6 +25,8 @@ type Columns = BTreeSet<[i32; 2]>;
 
 /// The file's key for them, in the order they happened.
 const CHANGES: &str = "changes";
+/// The file's key for changes let go of that columns may still name.
+const UNNAMED: &str = "unnamed";
 const ID: &str = "id";
 const LEVEL: &str = "level";
 const BLOCKS: &str = "blocks";
@@ -28,6 +34,7 @@ const STATES: &str = "states";
 const TRAIN: &str = "train";
 const LANDS: &str = "lands";
 const STATION: &str = "station";
+const COLUMNS: &str = "columns";
 
 /// Ticks a mob or a schedule let off is looked for before it is put back: the game adds a
 /// chunk's entities a little after the chunk.
@@ -43,16 +50,13 @@ enum What {
 /// A train taken apart.
 #[derive(Clone)]
 struct GaveBack {
-    /// As it was before, as the file keeps a train.
+    /// As it was before, as the file keeps a train, without its riders; its schedule until that
+    /// is on disk elsewhere.
     train: Compound,
+    /// The mobs that sat on it, until each is on disk.
+    riders: Vec<Rider>,
     lands: Vec<Landing>,
     station: [i32; 3],
-    /// Who took its schedule, until their own data is saved. Never in the file: their data on
-    /// disk is older than that while it holds the schedule, so a train read back puts it back.
-    player: Option<u128>,
-    /// Its schedule was dropped again beside a station that had one, until a flushed save has
-    /// the item, or whoever picked it up, on disk.
-    dropped: bool,
 }
 
 /// Where a carriage's first bogey lands and the quarter the carriage is turned by.
@@ -78,19 +82,17 @@ struct Change {
     id: i64,
     dim: usize,
     what: What,
-    /// Read from the file, its columns not looked at yet.
-    unread: bool,
-    /// A save that may still be writing ended since its columns were written.
-    saved: bool,
 }
 
-/// What a train let off that a crash may have lost.
+/// What a train let off that only the file has.
 enum Off {
     Mob(u128, Compound),
-    Schedule(i64, create_engine::schedule::Schedule),
+    Schedule(Schedule),
 }
 
 struct Waiting {
+    /// The change whose record has it, if any.
+    change: Option<i64>,
     dim: usize,
     pos: [i32; 3],
     off: Off,
@@ -99,81 +101,132 @@ struct Waiting {
 
 thread_local! {
     static ALL: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
+    static LEDGER: RefCell<Changes> = RefCell::new(Changes::default());
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+    /// Changes let go of, which their columns name until the file is written without them.
+    static SETTLING: RefCell<Vec<(usize, i64)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub(super) fn forget() {
     ALL.with_borrow_mut(Vec::clear);
+    LEDGER.with_borrow_mut(|l| *l = Changes::default());
     WAITING.with_borrow_mut(Vec::clear);
+    SETTLING.with_borrow_mut(Vec::clear);
 }
 
-fn happened(lv: &mut ServerLevel<'_>, columns: Columns, what: What) {
+fn dim_of(id: i64) -> Option<usize> {
+    ALL.with_borrow(|l| l.iter().find(|c| c.id == id).map(|c| c.dim))
+}
+
+/// A change of level `lv` to the blocks of `columns`, for the file to hold.
+fn happened(lv: &ServerLevel<'_>, columns: Columns, what: What) -> i64 {
     let (id, dim) = (kept::new_id(), lv.dim);
     with_world(|w| w.dims[dim].on_disk.changed(id, columns));
-    ALL.with_borrow_mut(|l| {
-        l.push(Change {
-            id,
-            dim,
-            what,
-            unread: false,
-            saved: false,
-        })
-    });
+    ALL.with_borrow_mut(|l| l.push(Change { id, dim, what }));
+    LEDGER.with_borrow_mut(|l| l.happened(id, false));
+    id
+}
+
+/// The file is written with what changed, before any column can be.
+fn write_now(lv: &mut ServerLevel<'_>) {
     railway_data::mark_unsaved();
-    railway_data::flush(lv);
+    railway_data::flush_change(lv);
 }
 
 /// A train took the blocks `cells`: on disk before any column without them.
 pub(super) fn took(lv: &mut ServerLevel<'_>, cells: Vec<Cell>) {
     let columns = cells.iter().map(|(p, _)| column(*p)).collect();
     happened(lv, columns, What::Took(cells));
+    write_now(lv);
 }
 
-/// The train saved as `train` was taken apart at `station` into blocks in `columns`; `player` has
-/// its schedule.
+/// The train saved as `train` was taken apart at `station` into blocks in `columns`. Its schedule
+/// went to `player`, else lies in the level; of its riders, those `waiting` aren't in the level
+/// yet, and are put there where their seats landed once that place ticks.
 pub(super) fn gave_back(
     lv: &mut ServerLevel<'_>,
-    train: Compound,
+    mut train: Compound,
     lands: Vec<Landing>,
     columns: Columns,
     station: [i32; 3],
     player: Option<u128>,
+    waiting: Vec<Rider>,
 ) {
+    let riders: Vec<Rider> = saved::riders_from_nbt(&train)
+        .into_iter()
+        .filter(|r| r.3.is_some())
+        .collect();
+    saved::riders_to_nbt(&mut train, &[]);
+    let schedule = train.contains_key(&saved::SCHEDULE.into());
+    let mobs: Vec<u128> = riders.iter().map(|r| r.2).collect();
     let what = What::GaveBack(GaveBack {
         train,
-        lands,
+        riders,
+        lands: lands.clone(),
         station,
-        player,
-        dropped: false,
     });
-    happened(lv, columns, what);
+    let id = happened(lv, columns, what);
+    let (waits, unrecorded): (Vec<Rider>, Vec<Rider>) = waiting
+        .into_iter()
+        .filter(|r| r.3.is_some())
+        .partition(|r| mobs.contains(&r.2));
+    LEDGER.with_borrow_mut(|l| {
+        for mob in mobs {
+            match waits.iter().any(|r| r.2 == mob) {
+                true => l.waits(id, Thing::Mob(mob)),
+                false => l.out(id, Thing::Mob(mob)),
+            }
+        }
+        match (schedule, player) {
+            (false, _) => {}
+            (true, Some(player)) => l.given(id, player),
+            (true, None) => l.out(id, Thing::Schedule),
+        }
+    });
+    mobs_wait(lv.dim, waits, &lands, Some(id));
+    mobs_wait(lv.dim, unrecorded, &lands, None);
+    write_now(lv);
+}
+
+/// What change `id` let off is on disk elsewhere: the file forgets it. Whether it had it.
+fn strip(id: i64, thing: Thing) -> bool {
+    ALL.with_borrow_mut(|l| {
+        let gave = l.iter_mut().find(|c| c.id == id).map(|c| &mut c.what);
+        let Some(What::GaveBack(g)) = gave else {
+            return false;
+        };
+        match thing {
+            Thing::Mob(uuid) => {
+                let before = g.riders.len();
+                g.riders.retain(|r| r.2 != uuid);
+                g.riders.len() < before
+            }
+            Thing::Schedule => g.train.remove(&saved::SCHEDULE.into()).is_some(),
+        }
+    })
+}
+
+/// `thing` of `change` has a copy on disk, or never will: the file forgets it.
+fn resolved(change: Option<i64>, thing: Thing) {
+    let Some(id) = change else { return };
+    if LEDGER.with_borrow_mut(|l| l.on_disk(id, thing)) && strip(id, thing) {
+        railway_data::mark_unsaved();
+    }
 }
 
 /// `player`'s own data is saved: a schedule they took is in it.
 pub(super) fn player_saved(player: u128) -> bool {
-    ALL.with_borrow_mut(|l| {
-        let mut any = false;
-        for c in l.iter_mut() {
-            if let What::GaveBack(g) = &mut c.what
-                && g.player == Some(player)
-            {
-                g.player = None;
-                any |= g.train.remove(&saved::SCHEDULE.into()).is_some();
-            }
-        }
-        any
-    })
+    let had = LEDGER.with_borrow_mut(|l| l.player_saved(player));
+    let mut any = false;
+    for id in had {
+        any |= strip(id, Thing::Schedule);
+    }
+    any
 }
 
 /// A world save starts, which writes the players first.
 pub(super) fn save_starts() {
-    let players: Vec<u128> = ALL.with_borrow(|l| {
-        let gave = l.iter().filter_map(|c| match &c.what {
-            What::GaveBack(g) => g.player,
-            What::Took(_) => None,
-        });
-        gave.collect()
-    });
+    let players = LEDGER.with_borrow(Changes::players);
     let mut any = false;
     for player in players {
         any |= player_saved(player);
@@ -183,45 +236,55 @@ pub(super) fn save_starts() {
     }
 }
 
-/// A world save ended, whether or not `flushed` to the disk: the file forgets the changes whose
-/// columns are on it, one save later when they may still be on their way.
+/// A world save ended, whether or not `flushed` to the disk: the file forgets what was let off
+/// into the level, which the save wrote, and the changes the world on disk has all of.
 pub(super) fn world_saved(lv: &mut ServerLevel<'_>, flushed: bool) {
-    if flushed {
-        let dropped: Vec<i64> = ALL.with_borrow(|l| {
-            let dropped = |c: &&Change| matches!(&c.what, What::GaveBack(g) if g.dropped);
-            l.iter().filter(dropped).map(|c| c.id).collect()
-        });
-        if !dropped.is_empty() {
-            dropped.into_iter().for_each(forget_schedule);
-            railway_data::flush(lv);
-        }
+    let written = |id: i64| {
+        let dim = dim_of(id);
+        dim.and_then(|d| with_world(|w| w.dims[d].on_disk.all_written(id))) == Some(true)
+    };
+    let forget = LEDGER.with_borrow_mut(|l| l.saved(flushed, written));
+    let mut any = false;
+    for (id, thing) in forget.off {
+        any |= strip(id, thing);
     }
-    let waits = WAITING.with_borrow(|w| !w.is_empty());
-    let mut settled = Vec::new();
-    ALL.with_borrow_mut(|l| {
-        l.retain_mut(|c| {
-            let written = || with_world(|w| w.dims[c.dim].on_disk.all_written(c.id));
-            if c.unread || waits || written() != Some(true) {
-                return true;
-            }
-            if flushed || c.saved {
-                settled.push((c.dim, c.id));
-                return false;
-            }
-            c.saved = true;
-            true
-        })
+    let settled: Vec<(usize, i64)> = ALL.with_borrow_mut(|l| {
+        let gone = |c: &mut Change| forget.settled.contains(&c.id);
+        l.extract_if(.., gone).map(|c| (c.dim, c.id)).collect()
     });
-    if settled.is_empty() {
+    if !settled.is_empty() {
+        SETTLING.with_borrow_mut(|s| s.extend(settled));
+        any = true;
+    }
+    if any {
+        write_now(lv);
+    }
+}
+
+/// The file was written: the changes it let go of are no longer named by their columns. The
+/// next write has those that still do.
+pub(super) fn file_written(lv: &mut ServerLevel<'_>) {
+    let settling = SETTLING.with_borrow_mut(std::mem::take);
+    if settling.is_empty() {
         return;
     }
+    for (dim, id) in settling {
+        let columns = with_world(|w| w.dims[dim].on_disk.settled(id)).unwrap_or_default();
+        rewrite(lv, dim, &columns);
+    }
     railway_data::mark_unsaved();
-    if railway_data::flush(lv) {
-        with_world(|w| {
-            for (dim, id) in settled {
-                w.dims[dim].on_disk.settled(id);
-            }
-        });
+}
+
+/// Has the game write `columns` of level `dim` again.
+fn rewrite(lv: &mut ServerLevel<'_>, dim: usize, columns: &[[i32; 2]]) {
+    if columns.is_empty() {
+        return;
+    }
+    let Some(id) = level_id(dim) else { return };
+    if let Some(mut there) = ServerLevel::new(&mut *lv.host, &id) {
+        for c in columns {
+            crate::glue::persist::rewrite(&mut there, *c);
+        }
     }
 }
 
@@ -251,6 +314,7 @@ pub(super) fn to_nbt(lv: &ServerLevel<'_>, data: &mut Compound) {
                         t.insert(TRAIN.into(), Tag::Compound(g.train.clone()));
                         t.insert(LANDS.into(), Tag::IntArray(lands.collect()));
                         t.insert(STATION.into(), Tag::IntArray(g.station.to_vec()));
+                        saved::riders_to_nbt(&mut t, &g.riders);
                     }
                 }
                 Some(Tag::Compound(t))
@@ -260,21 +324,47 @@ pub(super) fn to_nbt(lv: &ServerLevel<'_>, data: &mut Compound) {
     if !list.is_empty() {
         data.insert(CHANGES.into(), Tag::List(list));
     }
+    let dims = with_world(|w| w.dims.len()).unwrap_or(0);
+    let mut unnamed = Vec::new();
+    for dim in 0..dims {
+        let Some(level) = level_id(dim) else { continue };
+        let gone = with_world(|w| w.dims[dim].on_disk.gone().to_vec()).unwrap_or_default();
+        for (id, columns) in gone {
+            let columns = columns.into_iter().flatten().collect();
+            unnamed.push(Tag::Compound(Compound::from([
+                (ID.into(), Tag::Long(id)),
+                (LEVEL.into(), Tag::String(level.as_str().into())),
+                (COLUMNS.into(), Tag::IntArray(columns)),
+            ])));
+        }
+    }
+    if !unnamed.is_empty() {
+        data.insert(UNNAMED.into(), Tag::List(unnamed));
+    }
 }
 
-fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
-    let ints = |key: &str| match c.get(&key.into()) {
+fn ints<'a>(c: &'a Compound, key: &str) -> Option<&'a [i32]> {
+    match c.get(&key.into()) {
         Some(Tag::IntArray(v)) => Some(v.as_slice()),
         _ => None,
-    };
+    }
+}
+
+fn id_and_level(c: &Compound) -> Option<(i64, usize)> {
     let (Some(Tag::Long(id)), Some(Tag::String(level))) = (c.get(&ID.into()), c.get(&LEVEL.into()))
     else {
         return None;
     };
+    Some((*id, level_index(&level.to_string_lossy())?))
+}
+
+fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
+    let (id, dim) = id_and_level(c)?;
     let what = match c.get(&TRAIN.into()) {
         Some(Tag::Compound(train)) => What::GaveBack(GaveBack {
             train: train.clone(),
-            lands: ints(LANDS)?
+            riders: saved::riders_from_nbt(c),
+            lands: ints(c, LANDS)?
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -283,15 +373,13 @@ fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
                     quarter,
                 })
                 .collect(),
-            station: ints(STATION)?.try_into().ok()?,
-            player: None,
-            dropped: false,
+            station: ints(c, STATION)?.try_into().ok()?,
         }),
         _ => {
             let Some(Tag::List(states)) = c.get(&STATES.into()) else {
                 return None;
             };
-            let blocks = ints(BLOCKS)?.as_chunks::<3>().0;
+            let blocks = ints(c, BLOCKS)?.as_chunks::<3>().0;
             let cells = blocks.iter().zip(states).filter_map(|(p, s)| {
                 let Tag::String(s) = s else { return None };
                 Some((*p, super::car_of_text(&*lv.host, &s.to_string_lossy())?))
@@ -299,39 +387,43 @@ fn read(lv: &ServerLevel<'_>, c: &Compound) -> Option<Change> {
             What::Took(cells.collect())
         }
     };
-    Some(Change {
-        id: *id,
-        dim: level_index(&level.to_string_lossy())?,
-        what,
-        unread: true,
-        saved: false,
-    })
+    Some(Change { id, dim, what })
 }
 
 /// What the railway's file `data` says of them, for each level's next turn ([`put_right`]).
-pub(super) fn from_nbt(lv: &ServerLevel<'_>, data: &Compound) {
-    let Some(Tag::List(list)) = data.get(&CHANGES.into()) else {
+pub(super) fn from_nbt(lv: &mut ServerLevel<'_>, data: &Compound) {
+    if let Some(Tag::List(list)) = data.get(&CHANGES.into()) {
+        for t in list {
+            let Tag::Compound(c) = t else { continue };
+            let Some(change) = read(lv, c) else {
+                crate::create_log!("[create] skipped a damaged change of a train's blocks");
+                continue;
+            };
+            LEDGER.with_borrow_mut(|l| l.happened(change.id, true));
+            ALL.with_borrow_mut(|l| l.push(change));
+        }
+    }
+    let Some(Tag::List(list)) = data.get(&UNNAMED.into()) else {
         return;
     };
     for t in list {
         let Tag::Compound(c) = t else { continue };
-        match read(lv, c) {
-            Some(change) => ALL.with_borrow_mut(|l| l.push(change)),
-            None => crate::create_log!("[create] skipped a damaged change of a train's blocks"),
-        }
+        let (Some((id, dim)), Some(columns)) = (id_and_level(c), ints(c, COLUMNS)) else {
+            continue;
+        };
+        let columns = columns.as_chunks::<2>().0.iter().copied().collect();
+        let again = with_world(|w| w.dims[dim].on_disk.read_gone(id, columns));
+        rewrite(lv, dim, &again.unwrap_or_default());
     }
 }
 
 /// As level `lv`'s turn begins: the columns of each change read from the file that were written
 /// before it are brought up to it, in the order they happened.
-pub(crate) fn put_right(lv: &mut ServerLevel<'_>) {
+pub(super) fn put_right(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let next = || {
-        ALL.with_borrow_mut(|l| {
-            let c = l.iter_mut().find(|c| c.unread && c.dim == dim)?;
-            c.unread = false;
-            Some((c.id, c.what.clone()))
-        })
+        let id = LEDGER.with_borrow_mut(|l| l.next_unread(|id| dim_of(id) == Some(dim)))?;
+        ALL.with_borrow(|l| l.iter().find(|c| c.id == id).map(|c| (id, c.what.clone())))
     };
     while let Some((id, what)) = next() {
         let columns = match what {
@@ -393,15 +485,15 @@ fn same_block(lv: &ServerLevel<'_>, p: [i32; 3], block: crate::platform::BlockKe
     lv.block_state(p).is_some_and(|s| s.block() == block)
 }
 
-/// What a train gave back lands in the columns that don't have it yet, and whoever sat on it and
-/// its schedule are looked for.
+/// What a train gave back lands in the columns that don't have it yet; the riders and the
+/// schedule the file still has, which no save wrote since, are looked for.
 fn give_back_again(lv: &mut ServerLevel<'_>, id: i64, gave: &GaveBack) -> Columns {
     let dim = lv.dim;
     let data = Compound::from([(
         "trains".into(),
         Tag::List(vec![Tag::Compound(gave.train.clone())]),
     )]);
-    let Some((mut t, riders, held)) = saved::trains_from_nbt(&*lv.host, dim, &data).pop() else {
+    let Some((mut t, _, held)) = saved::trains_from_nbt(&*lv.host, dim, &data).pop() else {
         crate::create_log!("[create] skipped a damaged train that was taken apart");
         return Columns::new();
     };
@@ -428,38 +520,51 @@ fn give_back_again(lv: &mut ServerLevel<'_>, id: i64, gave: &GaveBack) -> Column
         });
         crate::glue::persist::mark_pos_unsaved(dim, gave.station);
     }
-    mobs_wait(dim, riders, &gave.lands);
+    LEDGER.with_borrow_mut(|l| {
+        for r in &gave.riders {
+            l.waits(id, Thing::Mob(r.2));
+        }
+        if t.schedule.is_some() {
+            l.waits(id, Thing::Schedule);
+        }
+    });
+    mobs_wait(dim, gave.riders.clone(), &gave.lands, Some(id));
     if let Some(s) = t.schedule {
         let [x, y, z] = gave.station;
-        wait(dim, [x, y + 1, z], Off::Schedule(id, s));
+        wait(Some(id), dim, [x, y + 1, z], Off::Schedule(s));
     }
     columns
 }
 
-fn wait(dim: usize, pos: [i32; 3], off: Off) {
-    let ticks = 0;
+fn wait(change: Option<i64>, dim: usize, pos: [i32; 3], off: Off) {
     WAITING.with_borrow_mut(|w| {
         w.push(Waiting {
+            change,
             dim,
             pos,
             off,
-            ticks,
+            ticks: 0,
         })
     });
 }
 
 /// The mobs among `riders`, whose train was taken apart, are there where their seats landed once
-/// that place ticks.
-pub(super) fn mobs_wait(dim: usize, riders: Vec<riding::Rider>, lands: &[Landing]) {
+/// that place ticks; `change`'s record has them meanwhile.
+fn mobs_wait(dim: usize, riders: Vec<Rider>, lands: &[Landing], change: Option<i64>) {
     for (c, o, uuid, data) in riders {
         if let (Some(land), Some(data)) = (lands.get(usize::from(c)), data) {
-            wait(dim, land.place(o), Off::Mob(uuid, data));
+            wait(change, dim, land.place(o), Off::Mob(uuid, data));
         }
     }
 }
 
-/// A mob or schedule let off by a train that was taken apart, not in the level: it wasn't on
-/// disk, so it is put where it got off.
+/// The riders of train `t` with no change to hold them, as it is taken apart at `lands`.
+pub(super) fn mobs_wait_unrecorded(dim: usize, riders: Vec<Rider>, lands: &[Landing]) {
+    mobs_wait(dim, riders, lands, None);
+}
+
+/// A mob or schedule let off by a train that was taken apart, not in the level: no save wrote
+/// it, so it is put where it got off.
 fn put_off_again(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let due: Vec<Waiting> = WAITING.with_borrow_mut(|l| {
@@ -473,54 +578,70 @@ fn put_off_again(lv: &mut ServerLevel<'_>) {
     for w in due {
         match w.off {
             Off::Mob(uuid, mut data) => {
+                let mob = Thing::Mob(uuid);
                 let there = lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid));
                 if there.is_some() || riding::holds(uuid) {
+                    resolved(w.change, mob);
                     continue;
                 }
                 let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
+                    resolved(w.change, mob);
                     continue;
                 };
                 let [x, y, z] = w.pos.map(f64::from);
                 let at = [x + 0.5, y + 1.0, z + 0.5];
                 let put = lv.level.summon(lv.host, &kind.to_string_lossy(), at, data);
-                if !matches!(put, Ok(Some(_))) {
+                if matches!(put, Ok(Some(_))) {
+                    if let Some(id) = w.change {
+                        LEDGER.with_borrow_mut(|l| l.out(id, mob));
+                    }
+                } else {
                     crate::create_log!("[create] a mob let off a train wasn't put back: {put:?}");
+                    resolved(w.change, mob);
                 }
             }
-            Off::Schedule(id, s) => {
+            Off::Schedule(s) => {
                 let [x, y, z] = w.pos;
                 if schedule_near(lv, w.pos) || assembly::station_takes(dim, [x, y - 1, z], &s) {
-                    forget_schedule(id);
+                    resolved(w.change, Thing::Schedule);
                 } else {
                     conductor::drop_schedule(lv, w.pos, &s);
-                    schedule_dropped(id);
+                    if let Some(id) = w.change {
+                        LEDGER.with_borrow_mut(|l| l.out(id, Thing::Schedule));
+                    }
                 }
             }
         }
     }
 }
 
-/// Change `id`'s train no longer has a schedule to put back.
-fn forget_schedule(id: i64) {
-    let any = ALL.with_borrow_mut(|l| {
-        let gave = l.iter_mut().find(|c| c.id == id).map(|c| &mut c.what);
-        let Some(What::GaveBack(g)) = gave else {
+/// The station at `pos` of level `dim` took `schedule` as its auto-schedule: the file, which
+/// holds both, forgets a train's schedule let off there that it is (its progress aside).
+pub(super) fn station_took(dim: usize, pos: [i32; 3], schedule: &Schedule) {
+    let same = |kept: Option<&Tag>| {
+        let Some(Tag::Compound(kept)) = kept else {
             return false;
         };
-        g.dropped = false;
-        g.train.remove(&saved::SCHEDULE.into()).is_some()
+        let kept = saved::schedule_from_nbt(kept);
+        kept.entries == schedule.entries && kept.cyclic == schedule.cyclic
+    };
+    let ids: Vec<i64> = ALL.with_borrow(|l| {
+        l.iter()
+            .filter(|c| c.dim == dim)
+            .filter_map(|c| match &c.what {
+                What::GaveBack(g)
+                    if g.station == pos && same(g.train.get(&saved::SCHEDULE.into())) =>
+                {
+                    Some(c.id)
+                }
+                _ => None,
+            })
+            .collect()
     });
-    if any {
-        railway_data::mark_unsaved();
+    let out = |id: &i64| LEDGER.with_borrow(|l| l.is_out(*id, Thing::Schedule));
+    if let Some(id) = ids.into_iter().find(out) {
+        resolved(Some(id), Thing::Schedule);
     }
-}
-
-fn schedule_dropped(id: i64) {
-    ALL.with_borrow_mut(|l| {
-        if let Some(What::GaveBack(g)) = l.iter_mut().find(|c| c.id == id).map(|c| &mut c.what) {
-            g.dropped = true;
-        }
-    });
 }
 
 /// Whether a schedule lies around `pos`.
@@ -540,9 +661,8 @@ pub(super) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {
     if !player_saved(player) {
         return;
     }
-    railway_data::mark_unsaved();
     if let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") {
-        railway_data::flush(&mut lv);
+        write_now(&mut lv);
     }
 }
 
@@ -853,6 +973,176 @@ mod tests {
         });
     }
 
+    fn waiting() -> usize {
+        WAITING.with_borrow(Vec::len)
+    }
+
+    /// A train with a villager on a seat and a schedule, taken apart beside nobody: the villager
+    /// gets off and the schedule drops, into the level.
+    fn let_off(s: &mut TestServer, uuid: u128) {
+        let place = create_engine::network::Place {
+            dim: 0,
+            pos: STATION,
+        };
+        with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+        assert!(assemble(&mut s.level(), STATION));
+        let id = with_world(|w| w.railway.trains[0].id).unwrap();
+        let schedule = create_engine::schedule::Schedule {
+            entries: Vec::new(),
+            cyclic: true,
+            saved_progress: 0,
+        };
+        with_world(|w| w.railway.trains[0].schedule = Some(schedule));
+        let data = Compound::from([("id".into(), Tag::String(VILLAGER.into()))]);
+        let mob = s.mob(VILLAGER, uuid, data);
+        let at = create_engine::train_controls::Target {
+            train: id,
+            car: 0,
+            local: [0, 1, 0],
+        };
+        assert!(riding::sit_entity(s, 0, mob, at));
+        assert!(disassemble(&mut s.level(), STATION, None));
+    }
+
+    /// Before a save the villager and the schedule are only the file's; a save, flushed or not,
+    /// wrote them with the level's entities, wherever they went or if they died since.
+    #[test]
+    fn what_a_train_let_off_is_put_back_only_until_a_save_wrote_it() {
+        let test = "what_a_train_let_off_is_put_back_only_until_a_save_wrote_it";
+        run(test, |s| {
+            for (uuid, save) in [(97, None), (98, Some(false)), (99, Some(true))] {
+                let_off(s, uuid);
+                let disk = [write(FIRST), write(SECOND)];
+                if let Some(flushed) = save {
+                    save_starts();
+                    railway_data::flush(&mut s.level());
+                    world_saved(&mut s.level(), flushed);
+                }
+                let after = shot(s);
+                dies(s, &after, &[(FIRST, &disk[0]), (SECOND, &disk[1])]);
+                let expected = if save.is_none() { 2 } else { 0 };
+                assert_eq!(waiting(), expected, "save: {save:?}");
+                assert_eq!(schedules_waiting(), expected / 2, "save: {save:?}");
+                with_world(|w| w.railway.auto_schedules.clear());
+                railway_data::mark_unsaved();
+                railway_data::flush(&mut s.level());
+                forget();
+            }
+        });
+    }
+
+    /// A driver that waits for its place to tick keeps its own change in the file, not another
+    /// one: a clean stop puts back only the driver.
+    #[test]
+    fn a_waiting_driver_keeps_its_own_change_only() {
+        run("a_waiting_driver_keeps_its_own_change_only", |s| {
+            assert!(assemble(&mut s.level(), STATION));
+            let id = with_world(|w| w.railway.trains[0].id).unwrap();
+            let data = Compound::from([
+                ("id".into(), Tag::String(VILLAGER.into())),
+                ("UUID".into(), uuid_ints(99)),
+            ]);
+            riding::riders_loaded(0, id, vec![(0, [0, 1, 0], 99, Some(data))]);
+            s.not_ticking.insert(FIRST);
+            assert!(disassemble(&mut s.level(), STATION, None));
+            let taken_apart = ALL.with_borrow(|l| l.last().unwrap().id);
+            let place = create_engine::network::Place {
+                dim: 0,
+                pos: STATION,
+            };
+            with_world(|w| w.railway.assembling.insert(place, [1, 0, 0]));
+            assert!(assemble(&mut s.level(), STATION));
+            let disk = [write(FIRST), write(SECOND)];
+            // The stop's save.
+            for _ in 0..2 {
+                save_starts();
+                railway_data::flush(&mut s.level());
+                world_saved(&mut s.level(), true);
+            }
+            let ids: Vec<i64> = ALL.with_borrow(|l| l.iter().map(|c| c.id).collect());
+            assert_eq!(ids, [taken_apart]);
+            let after = shot(s);
+            s.not_ticking.clear();
+            dies(s, &after, &[(FIRST, &disk[0]), (SECOND, &disk[1])]);
+            assert_eq!(trains(), 1);
+            assert!(s.dropped.is_empty() && s.dropped_items.is_empty());
+            assert_eq!(waiting(), 1, "the driver");
+            for _ in 0..GRACE_TICKS {
+                put_right(&mut s.level());
+            }
+            assert_eq!(s.mobs_of(99), 1);
+            for _ in 0..2 {
+                save_starts();
+                railway_data::flush(&mut s.level());
+                world_saved(&mut s.level(), true);
+            }
+            assert_eq!(changes_in_file(s), 0);
+        });
+    }
+
+    /// The schedule dropped as the train was taken apart lands on the station, which takes it:
+    /// a file written after that holds it once.
+    #[test]
+    fn a_schedule_the_station_took_is_not_put_back_too() {
+        run("a_schedule_the_station_took_is_not_put_back_too", |s| {
+            let_off(s, 99);
+            // With another progress than the train had.
+            let schedule = create_engine::schedule::Schedule {
+                entries: Vec::new(),
+                cyclic: true,
+                saved_progress: 1,
+            };
+            assert!(assembly::station_takes(0, STATION, &schedule));
+            railway_data::flush(&mut s.level());
+            let after = shot(s);
+            dies(s, &after, &[]);
+            let place = create_engine::network::Place {
+                dim: 0,
+                pos: STATION,
+            };
+            let held = with_world(|w| w.railway.auto_schedules.contains_key(&place));
+            assert_eq!(held, Some(true));
+            assert_eq!(schedules_waiting(), 0);
+            assert_eq!(waiting(), 1, "the villager");
+        });
+    }
+
+    /// Once the file lets a change go, its columns stop naming it: those loaded as they are
+    /// written next, the others as they come in.
+    #[test]
+    fn columns_stop_naming_a_change_the_file_let_go() {
+        run("columns_stop_naming_a_change_the_file_let_go", |s| {
+            let landed = |data: &Compound| match data.get(&"landed".into()) {
+                Some(Tag::LongArray(ids)) => ids.clone(),
+                _ => Vec::new(),
+            };
+            assert!(assemble(&mut s.level(), STATION));
+            let id = ALL.with_borrow(|l| l[0].id);
+            let disk = [write(FIRST), write(SECOND)];
+            assert_eq!(landed(&disk[0]), [id]);
+            kept::chunk_load(&mut s.level(), FIRST, &disk[0]);
+            world_saved(&mut s.level(), true);
+            assert!(ALL.with_borrow(Vec::is_empty));
+            let written = |chunk, data: &Compound| {
+                let mut data = data.clone();
+                kept::written(0, chunk).expect("it has its say")(&mut data);
+                data
+            };
+            assert!(landed(&written(FIRST, &disk[0])).is_empty());
+            // The next save, then the game dies; SECOND comes in later, still naming it.
+            railway_data::flush(&mut s.level());
+            with_world(|w| w.dims[0].on_disk = Default::default());
+            assert_eq!(changes_in_file(s), 0);
+            kept::chunk_load(&mut s.level(), SECOND, &disk[1]);
+            assert_eq!(
+                with_world(|w| w.dims[0].on_disk.landed_in(SECOND).to_vec()),
+                Some(Vec::new())
+            );
+            assert!(landed(&written(SECOND, &disk[1])).is_empty());
+            assert!(with_world(|w| w.dims[0].on_disk.gone().is_empty()).unwrap());
+        });
+    }
+
     fn schedules_waiting() -> usize {
         let schedule = |w: &&Waiting| matches!(w.off, Off::Schedule(..));
         WAITING.with_borrow(|w| w.iter().filter(schedule).count())
@@ -894,7 +1184,7 @@ mod tests {
 
     /// A schedule put back after a crash is put back once, however often the game dies after:
     /// the station takes it as the file forgets it, or, beside a station that has one, it lies
-    /// there until a flushed save has it.
+    /// there until a save has written it.
     #[test]
     fn a_schedule_put_back_after_a_crash_is_not_put_back_again() {
         let test = "a_schedule_put_back_after_a_crash_is_not_put_back_again";
@@ -934,23 +1224,9 @@ mod tests {
                 world_saved(&mut s.level(), false);
                 let after = shot(s);
                 dies(s, &after, &[]);
+                // The item dropped beside it is in the entities that save wrote.
                 assert_eq!(held(), Some(true), "had one: {had_one}");
-                assert_eq!(
-                    schedules_waiting(),
-                    usize::from(had_one),
-                    "had one: {had_one}"
-                );
-                if had_one {
-                    // Not on disk yet, so it drops again, and a flushed save has it.
-                    for _ in 0..GRACE_TICKS {
-                        put_off_again(&mut s.level());
-                    }
-                    assert_eq!(s.dropped.len(), 1);
-                    world_saved(&mut s.level(), true);
-                    let after = shot(s);
-                    dies(s, &after, &[]);
-                    assert_eq!(schedules_waiting(), 0);
-                }
+                assert_eq!(schedules_waiting(), 0, "had one: {had_one}");
                 with_world(|w| w.railway.auto_schedules.clear());
                 railway_data::mark_unsaved();
                 railway_data::flush(&mut s.level());
@@ -970,12 +1246,11 @@ mod tests {
                     id: 1,
                     dim: 0,
                     what: What::Took(Vec::new()),
-                    unread: true,
-                    saved: false,
                 };
                 ALL.with_borrow_mut(|l| l.push(change));
+                LEDGER.with_borrow_mut(|l| l.happened(1, true));
                 s.server_tick(true, &["minecraft:overworld"]);
-                assert!(ALL.with_borrow(|l| !l[0].unread));
+                assert_eq!(LEDGER.with_borrow_mut(|l| l.next_unread(|_| true)), None);
                 forget();
             });
         });

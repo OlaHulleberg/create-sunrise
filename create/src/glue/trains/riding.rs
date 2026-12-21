@@ -178,10 +178,12 @@ pub fn riders_of(train: u32) -> Vec<Rider> {
 /// or died since the last tick. A stand-in gone with its chunk before it was put away took its
 /// mob, unsaved, with it: the data the seat kept stands for it, unless the mob is still in the
 /// seat's level (it got off). A passenger waiting for its carriage is saved with what it kept.
-pub fn riders_to_save(host: &mut dyn ServerHost, train: u32) -> Vec<Rider> {
+/// Not `fresh`, a seated mob is saved with the data its seat kept, which is at least as new as
+/// what the railway's file last had: a fresh one is kept with the seat.
+pub fn riders_to_save(host: &mut dyn ServerHost, train: u32, fresh: bool) -> Vec<Rider> {
     let seats: Vec<Seat> =
         SEATS.with_borrow(|s| s.iter().filter(|s| s.at.train == train).cloned().collect());
-    seats
+    let riders: Vec<Rider> = seats
         .into_iter()
         .filter_map(|s| {
             let data = match s.state {
@@ -194,7 +196,10 @@ pub fn riders_to_save(host: &mut dyn ServerHost, train: u32) -> Vec<Rider> {
                     Some(e) => {
                         let mob =
                             crate::glue::passengers(e, &*host).and_then(|p| p.first().copied())?;
-                        passenger_data(host, mob).or(s.data)
+                        match fresh {
+                            true => passenger_data(host, mob).or(s.data),
+                            false => s.data,
+                        }
                     }
                     None if loaded_in(&*host, s.dim, s.rider) => return None,
                     None => s.data,
@@ -203,7 +208,18 @@ pub fn riders_to_save(host: &mut dyn ServerHost, train: u32) -> Vec<Rider> {
             };
             Some((s.at.car, s.at.local, s.rider, data))
         })
-        .collect()
+        .collect();
+    if fresh {
+        SEATS.with_borrow_mut(|seats| {
+            for s in seats.iter_mut().filter(|s| s.at.train == train) {
+                let now = riders.iter().find(|r| r.2 == s.rider && r.3.is_some());
+                if let (State::Seated { .. }, Some(now)) = (s.state, now) {
+                    s.data.clone_from(&now.3);
+                }
+            }
+        });
+    }
+    riders
 }
 
 /// Whether level `dim` is the one in place, whose entities' passengers can be read now.
@@ -1648,13 +1664,13 @@ pub(super) mod tests {
                     assert!(s.mobs[0].persistent, "the mob itself is left as it was");
                     // The train is written at every save while a mob sits.
                     assert!(any_seated_mob(&s));
-                    let saved = riders_to_save(&mut s, id);
+                    let saved = riders_to_save(&mut s, id, true);
                     assert_eq!(saved.len(), 1);
                     assert!(saved[0].3.is_some(), "the train's save has the mob");
                     // Its data unreadable now: the train keeps what its seat kept, not its UUID
                     // alone.
                     s.unreadable = true;
-                    let saved = riders_to_save(&mut s, id);
+                    let saved = riders_to_save(&mut s, id, true);
                     let data = saved[0].3.clone().expect("the data kept at sitting down");
                     assert_eq!(data.get(&"UUID".into()), Some(&uuid_ints(99)));
                     s.unreadable = false;
@@ -1942,7 +1958,10 @@ pub(super) mod tests {
                     super::super::railway_data::take_unsaved();
                     dismount_rider(&mut s.level(), seated, 99, mob, (1, [41.0, 64.0, 0.5]));
                     // It is saved with its chunk in the other level, so not with the train.
-                    assert_eq!(riders_to_save(&mut s, 3), [(0, [0, 0, 1], uuid, None)]);
+                    assert_eq!(
+                        riders_to_save(&mut s, 3, true),
+                        [(0, [0, 0, 1], uuid, None)]
+                    );
                     assert!(super::super::railway_data::take_unsaved());
                     forget();
                 });
@@ -2036,10 +2055,13 @@ pub(super) mod tests {
                 with_test_world(world, || {
                     let mob = s.mob(VILLAGER, 99, Compound::new());
                     assert!(sit_entity(&mut s, 0, mob, at));
-                    assert_eq!(riders_to_save(&mut s, id).len(), 1);
+                    assert_eq!(riders_to_save(&mut s, id, true).len(), 1);
                     // It died: its stand-in still stands, carrying no one, until the next tick.
                     s.mobs[0].gone = true;
-                    assert!(riders_to_save(&mut s, id).is_empty(), "not saved again");
+                    assert!(
+                        riders_to_save(&mut s, id, true).is_empty(),
+                        "not saved again"
+                    );
                     super::super::railway_data::take_unsaved();
                     follow(&mut s.level());
                     assert!(riders_of(id).is_empty(), "the seat went");
@@ -2047,6 +2069,42 @@ pub(super) mod tests {
                         super::super::railway_data::take_unsaved(),
                         "the train is written without it"
                     );
+                    forget();
+                });
+            },
+        );
+    }
+
+    /// Written as a train changes, in the tick, a seated mob is as its seat kept it; a save
+    /// writes it as it is now and its seat keeps that, so the file never goes back.
+    #[test]
+    fn a_seated_mob_is_written_fresh_at_a_save_and_as_kept_in_between() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_seated_mob_is_written_fresh_at_a_save_and_as_kept_in_between",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train(&mut world);
+                let at = Target {
+                    train: id,
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                let named =
+                    |name: &str| Compound::from([("CustomName".into(), Tag::String(name.into()))]);
+                let name = |s: &mut TestServer, fresh| {
+                    let saved = riders_to_save(s, id, fresh);
+                    let data = saved[0].3.clone().expect("with its data");
+                    data.get(&"CustomName".into()).cloned()
+                };
+                with_test_world(world, || {
+                    let mob = s.mob(VILLAGER, 99, named("Nina"));
+                    assert!(sit_entity(&mut s, 0, mob, at));
+                    s.mobs[0].nbt = named("Nina the conductor");
+                    let was = Some(Tag::String("Nina".into()));
+                    let now = Some(Tag::String("Nina the conductor".into()));
+                    assert_eq!(name(&mut s, false), was);
+                    assert_eq!(name(&mut s, true), now);
+                    assert_eq!(name(&mut s, false), now, "kept with its seat");
                     forget();
                 });
             },
@@ -2073,11 +2131,11 @@ pub(super) mod tests {
                     let stand = s.mobs.iter().position(|m| m.uuid != 99).unwrap();
                     s.mobs[stand].gone = true;
                     s.mobs[0].vehicle = None;
-                    assert!(riders_to_save(&mut s, id).is_empty(), "it got off");
+                    assert!(riders_to_save(&mut s, id, true).is_empty(), "it got off");
                     // Both went with their chunk before it was put away: the kept data stands
                     // for it.
                     s.mobs[0].gone = true;
-                    let saved = riders_to_save(&mut s, id);
+                    let saved = riders_to_save(&mut s, id, true);
                     let data = saved[0].3.clone().expect("its kept data");
                     assert_eq!(
                         data.get(&"CustomName".into()),
@@ -2113,7 +2171,7 @@ pub(super) mod tests {
                     assert_eq!(seat_of(&s, mob), Some(at), "still seated");
                     // The world saves with the overworld in place and the Nether parked.
                     s.parked = true;
-                    let saved = riders_to_save(&mut s, id);
+                    let saved = riders_to_save(&mut s, id, true);
                     assert_eq!(saved.len(), 1, "the seat is saved");
                     let data = saved[0].3.clone().expect("with its mob");
                     assert_eq!(data.get(&"UUID".into()), Some(&uuid_ints(99)));

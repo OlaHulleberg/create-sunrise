@@ -99,8 +99,10 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    What moved on an anchor that went before its saved data was read, or before its block was told of, waits and lands the same way.
    A train takes its blocks out of columns that are written apart from the railway's file. That file is therefore also written as
    a train is assembled or taken apart, with the change in it (`glue/trains/changes.rs`), and columns written after name the
-   change. As the world opens, a column that doesn't name it is brought up to it: the blocks go, or are put back. The file
-   forgets the change after a save that wrote all of its columns.
+   change. As the world opens, a column that doesn't name it is brought up to it: the blocks go, or are put back. What a train
+   taken apart let off (its riders, its schedule) is put back only while no save can have written it. The rules of when the file
+   forgets a change are `engine/src/train_changes.rs`; it forgets it once all of its columns are on disk and nothing it let off
+   waits, and those columns then stop naming it.
 
 ## Adding a block
 
