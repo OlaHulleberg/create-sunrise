@@ -233,6 +233,10 @@ impl Subsystem for Arms {
         wake_on_speed(lv.dim, pos);
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_gone(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick_arms(lv);
         entities_on_ejectors(lv);
@@ -1325,7 +1329,8 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
             w.dims[dim].arms.absorb(interim);
         });
     }
-    let (drops, changes) = with_world(|w| {
+    drop_gone(lv);
+    let changes = with_world(|w| {
         let d = &mut w.dims[dim];
         let mut changes = std::mem::take(&mut d.arms.changes);
         changes.sort();
@@ -1335,13 +1340,9 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
                 d.unsaved.push((c[0] >> 4, c[2] >> 4));
             }
         }
-        (std::mem::take(&mut d.arm_drops), changes)
+        changes
     })
     .unwrap_or_default();
-    for (pos, item, n) in drops {
-        let at = pos.map(|v| f64::from(v) + 0.5);
-        items::drop_item(lv, at, [0.0; 3], &item, u32::from(n), 0);
-    }
     if !changes.is_empty() {
         let players = lv.players();
         send_arms(lv, &players, &changes);
@@ -1731,21 +1732,40 @@ pub(crate) fn tick_ejector(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     });
 }
 
+/// What gone arms held and the stacks gone ejectors had in flight drop.
+fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let (held, flying) = with_world(|w| {
+        let d = &mut w.dims[dim];
+        (
+            std::mem::take(&mut d.arm_drops),
+            std::mem::take(&mut d.ejector_drops),
+        )
+    })
+    .unwrap_or_default();
+    let any = !held.is_empty() || !flying.is_empty();
+    for (pos, item, n) in held {
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        items::drop_item(lv, at, [0.0; 3], &item, u32::from(n), 0);
+    }
+    for (at, v, item, n) in flying {
+        items::drop_item(lv, at, v, &item, u32::from(n), 10);
+    }
+    any
+}
+
 /// Ejectors after the walk: stacks of removed ones drop, clients see those whose plate or
 /// flight changed.
 pub(super) fn flush_ejectors(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let (drops, changes) = with_world(|w| {
-        let d = &mut w.dims[dim];
-        let mut c = std::mem::take(&mut d.ejector_changes);
+    drop_gone(lv);
+    let changes = with_world(|w| {
+        let mut c = std::mem::take(&mut w.dims[dim].ejector_changes);
         c.sort();
         c.dedup();
-        (std::mem::take(&mut d.ejector_drops), c)
+        c
     })
     .unwrap_or_default();
-    for (at, v, item, n) in drops {
-        items::drop_item(lv, at, v, &item, u32::from(n), 10);
-    }
     if !changes.is_empty() {
         let players = lv.players();
         send_ejectors(lv, &players, &changes);

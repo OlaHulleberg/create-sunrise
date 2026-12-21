@@ -602,6 +602,10 @@ impl<P: Clone> Packaging<P> {
             .collect()
     }
 
+    pub fn has_spilled(&self) -> bool {
+        !self.spilled.is_empty()
+    }
+
     pub fn tick(&mut self, out: &mut Vec<Out<P>>) {
         for (at, parcel) in self.take_spilled() {
             out.push(Out::Drop(at, parcel));

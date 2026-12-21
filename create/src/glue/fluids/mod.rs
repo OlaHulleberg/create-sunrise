@@ -386,6 +386,10 @@ impl Subsystem for Fluids {
         saved::live_fields(dim, pos, block, fields);
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        machines::drop_drained(lv)
+    }
+
     /// Prepare pipes, boilers, valves and tanks before the shared transport walk.
     /// Pumps, drains and spouts run on their registration turn in that walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {

@@ -981,12 +981,23 @@ pub fn break_pass(lv: &mut ServerLevel<'_>) {
                 .then(|| lv.block(p))
         });
     });
+    break_belts(lv);
+    with_world(|w| w.settle_belt_copies(dim));
+}
+
+/// The part of [`break_pass`] that belts broken since call for: the rest of them goes, and their
+/// items drop. Whether there were any.
+pub(super) fn break_belts(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let broken = with_world(|w| {
+        let d = &w.dims[dim];
+        !d.belt_breaks.is_empty() || !d.belt_drops.is_empty()
+    })
+    .unwrap_or(false);
     belt::break_cascade(&mut BeltBreakWorld(lv));
-    with_world(|w| {
-        w.settle_belt_copies(dim);
-        w.settle_moves();
-    });
+    with_world(|w| w.settle_moves());
     flush_belt_drops(lv);
+    broken
 }
 
 /// The column's key for the belts cut in it ([`create_engine::world::BeltCut`]), six numbers each.

@@ -1933,6 +1933,149 @@ mod tests {
         }
     }
 
+    const FILTER: &str = "create:filter";
+    const STONE: &str = "minecraft:stone";
+    const BOX: &str = "create:cardboard_package_12x12";
+
+    /// The data of a `block` that holds something.
+    fn held(s: &crate::glue::trains::test_server::TestServer, block: Block) -> Compound {
+        let stack = |s: &crate::glue::trains::test_server::TestServer, id: &str, n: u32| {
+            Tag::Compound(s.stack_of(id, n).to_nbt(s).unwrap())
+        };
+        let filter = || stack(s, FILTER, 1);
+        let text = |t: &str| Tag::String(t.into());
+        let list = |c| Tag::List(vec![c]);
+        let gold = || text("minecraft:gold_ingot");
+        let coal = Tag::compound([
+            ("Values", Tag::IntArray(vec![1, 3, 0])),
+            ("Item", text("minecraft:coal")),
+        ]);
+        let data: Vec<(&str, Tag)> = match block {
+            Block::Deployer => vec![
+                ("Filter", filter()),
+                (
+                    "DeployerState",
+                    Tag::compound([
+                        ("Values", Tag::IntArray(vec![0, 0, 0, 5, 0, 0, 0])),
+                        ("HeldItem", gold()),
+                        ("Inventory", list(coal)),
+                    ]),
+                ),
+            ],
+            Block::ItemDrain => vec![(
+                "DrainTank",
+                Tag::compound([(
+                    "HeldItem",
+                    Tag::compound([("Item", gold()), ("Count", Tag::Int(5))]),
+                )]),
+            )],
+            Block::MechanicalArm => vec![(
+                "ArmState",
+                Tag::compound([
+                    ("v", Tag::IntArray(vec![0, 0, 0, 0, -1, 0, 0, 0, 5, 0])),
+                    ("held", gold()),
+                ]),
+            )],
+            Block::MechanicalSaw => vec![
+                ("Filter", filter()),
+                (
+                    "Inventory",
+                    Tag::compound([(
+                        "Items",
+                        list(Tag::compound([
+                            ("Slot", Tag::Byte(0)),
+                            ("id", gold()),
+                            ("count", Tag::Int(5)),
+                        ])),
+                    )]),
+                ),
+            ],
+            Block::CrushingWheelController => {
+                vec![(
+                    "CrusherState",
+                    Tag::compound([(
+                        "Items",
+                        list(Tag::compound([("id", gold()), ("count", Tag::Int(5))])),
+                    )]),
+                )]
+            }
+            Block::MechanicalCrafter => vec![
+                ("Phase", text("WAITING")),
+                ("CountDown", Tag::Int(100)),
+                ("Cover", Tag::Byte(1)),
+                (
+                    "GroupedItems",
+                    Tag::compound([(
+                        "Grid",
+                        list(Tag::compound([
+                            ("x", Tag::Int(0)),
+                            ("y", Tag::Int(0)),
+                            (
+                                "item",
+                                Tag::compound([("id", gold()), ("count", Tag::Int(1))]),
+                            ),
+                        ])),
+                    )]),
+                ),
+            ],
+            Block::WeightedEjector => vec![(
+                "EjectorState",
+                Tag::compound([
+                    ("v", Tag::IntArray(vec![0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 5])),
+                    ("flying", list(gold())),
+                ]),
+            )],
+            Block::Belt => vec![(
+                "Inventory",
+                Tag::compound([
+                    ("items", Tag::IntArray(vec![1_056_964_608, 0, 0, 5, 0])),
+                    ("ids", list(gold())),
+                    ("positive", Tag::IntArray(vec![1])),
+                ]),
+            )],
+            Block::BrassTunnel => vec![(
+                "Filters",
+                list(Tag::compound([("Side", Tag::Int(4)), ("Filter", filter())])),
+            )],
+            Block::SmartFluidPipe => {
+                vec![("SmartPipe", Tag::compound([("Item", filter())]))]
+            }
+            Block::StockTicker => vec![(
+                "StockTicker",
+                list(Tag::compound([
+                    ("ReceivedPayments", list(stack(s, "minecraft:stone", 5))),
+                    ("Categories", list(filter())),
+                ])),
+            )],
+            Block::FactoryGauge => vec![(
+                "GaugePanels",
+                Tag::List(
+                    (0..3)
+                        .map(|i| Tag::compound([("Slot", Tag::Byte(i))]))
+                        .collect(),
+                ),
+            )],
+            Block::Placard => vec![("PlacardItem", stack(s, STONE, 1))],
+            Block::ItemHatch => vec![("HatchFilter", filter())],
+            Block::Clipboard => vec![("ClipboardItem", stack(s, "create:clipboard", 1))],
+            Block::Shaft => {
+                let bracket = [("Wooden", Tag::Byte(1)), ("Kind", Tag::Int(2))];
+                vec![("BracketState", Tag::compound(bracket))]
+            }
+            Block::Packager => {
+                let held = Tag::compound([("Item", stack(s, BOX, 1))]);
+                vec![("Packager", list(Tag::compound([("HeldBox", held)])))]
+            }
+            Block::LecternController => {
+                let blank = vec![Tag::String("".into()); 12];
+                vec![("ControllerData", Tag::List(blank))]
+            }
+            Block::CopycatPanel => vec![("CopycatItem", stack(s, STONE, 1))],
+            _ => vec![("Filter", filter())],
+        };
+        data.into_iter().map(|(k, t)| (k.into(), t)).collect()
+    }
+
     /// A block set with its data and gone in the same tick: what it held drops once, or goes as
     /// the command cleared it, and the next one there has none of it.
     #[test]
@@ -1941,10 +2084,6 @@ mod tests {
         use crate::glue::stock::dropping;
         use crate::glue::trains::test_server::{BELT_EAST, TestServer, isolated_assembly};
         const AT: [i32; 3] = [4, 64, 4];
-        const FILTER: &str = "create:filter";
-        fn stack(s: &TestServer, id: &str, n: u32) -> Tag {
-            Tag::Compound(s.stack_of(id, n).to_nbt(s).unwrap())
-        }
         /// All that waits to drop in the level, taken. With `effects` a removal's side effects run
         /// (`spill_removed`); without, only the deployers a command left drop.
         fn falls(effects: bool) -> usize {
@@ -2088,128 +2227,7 @@ mod tests {
                     crate::glue::world::note_level(s.level().level, 0);
                     crate::glue::load_entities(&mut s.level());
                     for (name, block, broken, set) in blocks {
-                        let filter = || stack(&s, FILTER, 1);
-                        let text = |t: &str| Tag::String(t.into());
-                        let list = |c| Tag::List(vec![c]);
-                        let gold = || text("minecraft:gold_ingot");
-                        let coal = Tag::compound([
-                            ("Values", Tag::IntArray(vec![1, 3, 0])),
-                            ("Item", text("minecraft:coal")),
-                        ]);
-                        let data: Vec<(&str, Tag)> = match block {
-                            Block::Deployer => vec![
-                                ("Filter", filter()),
-                                (
-                                    "DeployerState",
-                                    Tag::compound([
-                                        ("Values", Tag::IntArray(vec![0, 0, 0, 5, 0, 0, 0])),
-                                        ("HeldItem", gold()),
-                                        ("Inventory", list(coal)),
-                                    ]),
-                                ),
-                            ],
-                            Block::ItemDrain => vec![(
-                                "DrainTank",
-                                Tag::compound([(
-                                    "HeldItem",
-                                    Tag::compound([("Item", gold()), ("Count", Tag::Int(5))]),
-                                )]),
-                            )],
-                            Block::MechanicalArm => vec![(
-                                "ArmState",
-                                Tag::compound([
-                                    ("v", Tag::IntArray(vec![0, 0, 0, 0, -1, 0, 0, 0, 5, 0])),
-                                    ("held", gold()),
-                                ]),
-                            )],
-                            Block::MechanicalSaw => vec![
-                                ("Filter", filter()),
-                                (
-                                    "Inventory",
-                                    Tag::compound([(
-                                        "Items",
-                                        list(Tag::compound([
-                                            ("Slot", Tag::Byte(0)),
-                                            ("id", gold()),
-                                            ("count", Tag::Int(5)),
-                                        ])),
-                                    )]),
-                                ),
-                            ],
-                            Block::CrushingWheelController => {
-                                vec![(
-                                    "CrusherState",
-                                    Tag::compound([(
-                                        "Items",
-                                        list(Tag::compound([
-                                            ("id", gold()),
-                                            ("count", Tag::Int(5)),
-                                        ])),
-                                    )]),
-                                )]
-                            }
-                            Block::MechanicalCrafter => vec![
-                                ("Phase", text("WAITING")),
-                                ("CountDown", Tag::Int(100)),
-                                ("Cover", Tag::Byte(1)),
-                                (
-                                    "GroupedItems",
-                                    Tag::compound([(
-                                        "Grid",
-                                        list(Tag::compound([
-                                            ("x", Tag::Int(0)),
-                                            ("y", Tag::Int(0)),
-                                            (
-                                                "item",
-                                                Tag::compound([
-                                                    ("id", gold()),
-                                                    ("count", Tag::Int(1)),
-                                                ]),
-                                            ),
-                                        ])),
-                                    )]),
-                                ),
-                            ],
-                            Block::WeightedEjector => vec![(
-                                "EjectorState",
-                                Tag::compound([
-                                    ("v", Tag::IntArray(vec![0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 5])),
-                                    ("flying", list(gold())),
-                                ]),
-                            )],
-                            Block::Belt => vec![(
-                                "Inventory",
-                                Tag::compound([
-                                    ("items", Tag::IntArray(vec![1_056_964_608, 0, 0, 5, 0])),
-                                    ("ids", list(gold())),
-                                    ("positive", Tag::IntArray(vec![1])),
-                                ]),
-                            )],
-                            Block::BrassTunnel => vec![(
-                                "Filters",
-                                list(Tag::compound([("Side", Tag::Int(4)), ("Filter", filter())])),
-                            )],
-                            Block::SmartFluidPipe => {
-                                vec![("SmartPipe", Tag::compound([("Item", filter())]))]
-                            }
-                            Block::StockTicker => vec![(
-                                "StockTicker",
-                                list(Tag::compound([
-                                    ("ReceivedPayments", list(stack(&s, "minecraft:stone", 5))),
-                                    ("Categories", list(filter())),
-                                ])),
-                            )],
-                            Block::FactoryGauge => vec![(
-                                "GaugePanels",
-                                Tag::List(
-                                    (0..3)
-                                        .map(|i| Tag::compound([("Slot", Tag::Byte(i))]))
-                                        .collect(),
-                                ),
-                            )],
-                            _ => vec![("Filter", filter())],
-                        };
-                        let data: Compound = data.into_iter().map(|(k, t)| (k.into(), t)).collect();
+                        let data = held(&s, block);
                         let mut c = Commands {
                             s: &mut s,
                             name,
@@ -2288,15 +2306,287 @@ mod tests {
         );
     }
 
+    /// What a block held lies in the level before the save of the tick it went in, before the level
+    /// ticks (the game may write the column then) and as the server stops, once.
+    #[test]
+    fn what_gone_blocks_held_lies_there_before_anything_is_written() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use crate::platform::{dispatch_server_stopping, dispatch_world_save_start};
+        type End = fn(&mut TestServer);
+        const AT: [i32; 3] = [4, 64, 4];
+        let blocks: [(&'static str, Block, usize, usize); 13] = [
+            ("create:item_drain", Block::ItemDrain, 1, 0),
+            (
+                "create:mechanical_arm[ceiling=false]",
+                Block::MechanicalArm,
+                1,
+                0,
+            ),
+            (
+                "create:mechanical_crafter[facing=south,pointing=up]",
+                Block::MechanicalCrafter,
+                2,
+                2,
+            ),
+            (
+                "create:weighted_ejector[facing=east]",
+                Block::WeightedEjector,
+                1,
+                1,
+            ),
+            (
+                "create:brass_tunnel[axis=x,shape=straight]",
+                Block::BrassTunnel,
+                1,
+                1,
+            ),
+            (
+                "create:stock_ticker[facing=north]",
+                Block::StockTicker,
+                2,
+                0,
+            ),
+            (
+                "create:factory_gauge[face=floor,facing=north,powered=false]",
+                Block::FactoryGauge,
+                1,
+                1,
+            ),
+            (
+                "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+                Block::Placard,
+                1,
+                1,
+            ),
+            (
+                "create:item_hatch[facing=north,open=false,waterlogged=false]",
+                Block::ItemHatch,
+                1,
+                0,
+            ),
+            ("create:shaft[axis=x,waterlogged=false]", Block::Shaft, 1, 1),
+            (
+                "create:packager[facing=north,linked=false,powered=false]",
+                Block::Packager,
+                1,
+                0,
+            ),
+            (
+                "create:copycat_panel[facing=up,waterlogged=false]",
+                Block::CopycatPanel,
+                1,
+                0,
+            ),
+            (
+                "create:lectern_controller[facing=north,has_book=true,powered=false]",
+                Block::LecternController,
+                1,
+                1,
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::what_gone_blocks_held_lies_there_before_anything_is_written",
+            || {
+                let names = blocks.map(|b| (b.0, 0));
+                let items = [
+                    STONE,
+                    FILTER,
+                    BOX,
+                    "minecraft:gold_ingot",
+                    "create:crafter_slot_cover",
+                    "create:factory_gauge",
+                    "create:wooden_bracket",
+                    "create:linked_controller",
+                ];
+                let (mut s, world) = TestServer::with_create(&names, &items);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let ends: [(&str, End); 4] = [
+                        ("tick", |s| {
+                            let level = s.level().level;
+                            crate::platform::dispatch_level_tick_pre(
+                                crate::platform::HostSide::Server(s),
+                                level,
+                            );
+                        }),
+                        ("frozen tick", |s| {
+                            crate::glue::world::set_running(false);
+                            let level = s.level().level;
+                            crate::platform::dispatch_level_tick_pre(
+                                crate::platform::HostSide::Server(s),
+                                level,
+                            );
+                            crate::glue::world::set_running(true);
+                        }),
+                        ("save", |s| dispatch_world_save_start(s, true)),
+                        ("stop", |s| dispatch_server_stopping(s, true)),
+                    ];
+                    for (name, block, broken, set) in blocks {
+                        let data = held(&s, block);
+                        for (how, end) in ends {
+                            for (breaks, want) in [(true, broken), (false, set)] {
+                                let mut c = Commands {
+                                    s: &mut s,
+                                    name,
+                                    block,
+                                    data: HashMap::new(),
+                                };
+                                c.s.whole_transactions = true;
+                                if block == Block::CopycatPanel {
+                                    // Its material is the game's to look up.
+                                    c.place(AT, Compound::new());
+                                    crate::glue::load_entities(&mut c.s.level());
+                                    let stone = c.s.stack_of(STONE, 1);
+                                    crate::glue::copycat::fill_copycat(AT, stone);
+                                } else {
+                                    c.place(AT, data.clone());
+                                    crate::glue::load_entities(&mut c.s.level());
+                                }
+                                c.s.dropped_items.clear();
+                                if breaks {
+                                    c.destroy(AT);
+                                } else {
+                                    c.clear(AT, false);
+                                }
+                                assert_eq!(c.s.dropped_items.len(), 0, "{name} {how} {breaks}");
+                                end(c.s);
+                                let fell = std::mem::take(&mut c.s.dropped_items);
+                                assert_eq!(fell.len(), want, "{name} {how} {breaks}: {fell:?}");
+                                end(c.s);
+                                assert_eq!(c.dropped(), fell.len(), "{name} {how}: once");
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// A belt cut and a crafter of a chain broken before a save: what they and the ones beside them
+    /// held lies there, and the save has those without it. What waits in another level stays.
+    #[test]
+    fn what_goes_with_a_gone_block_is_saved_without_what_it_dropped() {
+        use crate::glue::trains::test_server::{
+            BELT_EAST, BELT_END_EAST, BELT_MIDDLE_EAST, TestServer, isolated_assembly,
+        };
+        use crate::platform::dispatch_world_save_start as save;
+        use create_engine::network::Place;
+        const CRAFTER: &str = "create:mechanical_crafter[facing=south,pointing=left]";
+        const GOLD: &str = "minecraft:gold_ingot";
+        isolated_assembly(
+            "glue::entity_data::tests::what_goes_with_a_gone_block_is_saved_without_what_it_dropped",
+            || {
+                let items = [GOLD, "create:crafter_slot_cover", "create:schedule"];
+                let shaft = "create:shaft[axis=z,waterlogged=false]";
+                let (mut s, world) = TestServer::with_create(&[(CRAFTER, 0), (shaft, 0)], &items);
+                crate::glue::world::with_test_world(world, || {
+                    crate::glue::world::note_level(s.level().level, 0);
+                    let at = |x: i32| [x, 64, 0];
+                    let kind = || crate::glue::kinetics::kind().unwrap();
+                    let fell = |s: &mut TestServer| {
+                        let fell = s.dropped_items.drain(..).map(|d| d.1);
+                        fell.collect::<Vec<_>>()
+                    };
+                    let states: Vec<u32> = (0..)
+                        .zip([BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST])
+                        .map(|(x, name)| {
+                            s.place(at(x), name);
+                            s.set_entity_kind(at(x), kind());
+                            s.level().block(at(x))
+                        })
+                        .collect();
+                    with_world(|w| {
+                        for (x, state) in (0..).zip(&states) {
+                            w.apply_block_change(0, at(x), 0, *state, false);
+                        }
+                        let mut turns = w.block_entity_ticks(0, 0);
+                        while turns.next(w).is_some() {}
+                        let belt = w.dims[0].belts.get_mut(&at(0)).unwrap();
+                        let item = create_engine::belt::Item::new(GOLD, 3, 0, false);
+                        belt.items.items.push(item);
+                    });
+                    s.whole_transactions = true;
+                    let set = crate::platform::BlockUpdateFlags::SKIP_BLOCK_ENTITY_SIDE_EFFECTS;
+                    s.place(at(1), crate::glue::trains::test_server::AIR);
+                    crate::glue::block_changed(0, at(1), states[1], 0, set);
+                    save(&mut s, true);
+                    assert_eq!(fell(&mut s), [GOLD], "the belt");
+                    let left = |s: &mut TestServer| [0, 2].map(|x| s.level().block(at(x)));
+                    assert!(left(&mut s).iter().all(|b| !states.contains(b)));
+                    save(&mut s, true);
+                    assert_eq!(fell(&mut s), [""; 0]);
+
+                    let data = Compound::from([
+                        ("Cover".into(), Tag::Byte(0)),
+                        ("Phase".into(), Tag::String("WAITING".into())),
+                        ("CountDown".into(), Tag::Int(100)),
+                        (
+                            "GroupedItems".into(),
+                            held(&s, Block::MechanicalCrafter)
+                                .remove(&"GroupedItems".into())
+                                .unwrap(),
+                        ),
+                    ]);
+                    let mut c = Commands {
+                        s: &mut s,
+                        name: CRAFTER,
+                        block: Block::MechanicalCrafter,
+                        data: HashMap::new(),
+                    };
+                    c.place(at(8), data.clone());
+                    c.place(at(9), data);
+                    crate::glue::load_entities(&mut c.s.level());
+                    crate::glue::persist::publish(&mut c.s.level());
+                    let grid = |c: &mut Commands| {
+                        let level = c.s.level().level;
+                        let record = RECORDS.with_borrow(|r| r.get(&(level, at(9))).cloned());
+                        match record.unwrap().fields.get(&"GroupedItems".into()) {
+                            Some(Tag::Compound(items)) => {
+                                matches!(items.get(&"Grid".into()), Some(Tag::List(l)) if !l.is_empty())
+                            }
+                            _ => false,
+                        }
+                    };
+                    assert!(grid(&mut c));
+                    c.s.dropped_items.clear();
+                    c.destroy(at(8));
+                    save(c.s, true);
+                    assert_eq!(fell(c.s), [GOLD, GOLD], "both grids");
+                    assert!(!grid(&mut c), "the other crafter is saved without its own");
+                    save(c.s, true);
+                    assert_eq!(fell(c.s), [""; 0]);
+
+                    let schedule = create_engine::schedule::Schedule {
+                        entries: Vec::new(),
+                        cyclic: true,
+                        saved_progress: 0,
+                    };
+                    with_world(|w| {
+                        for dim in [0, 1] {
+                            let place = Place { dim, pos: at(3) };
+                            let waits = &mut w.railway.dropped_schedules;
+                            waits.push((place, schedule.clone()));
+                        }
+                        let d = &mut w.dims[0];
+                        d.depot_drops.push((at(3), GOLD.to_owned(), 2));
+                    });
+                    save(&mut s, true);
+                    let mut there = fell(&mut s);
+                    there.sort();
+                    assert_eq!(there, ["create:schedule", GOLD]);
+                    let waits = with_world(|w| w.railway.dropped_schedules.len());
+                    assert_eq!(waits, Some(1), "the other level's");
+                });
+            },
+        );
+    }
+
     /// Every step is a command of the same tick: what a block holds is never there twice after it,
     /// nor gone with a block broken before its data was read.
     #[test]
     fn what_several_commands_move_in_one_tick_is_there_once() {
         use crate::glue::kinetics::register_kinetics;
         use crate::glue::trains::test_server::{TestServer, isolated_assembly};
-        const STONE: &str = "minecraft:stone";
-        const FILTER: &str = "create:filter";
-        const BOX: &str = "create:cardboard_package_12x12";
         const COPYCAT: &str = "create:copycat_panel[facing=up,waterlogged=false]";
         const A: [i32; 3] = [4, 64, 4];
         const B: [i32; 3] = [4, 64, 8];
@@ -2344,38 +2634,7 @@ mod tests {
                     crate::glue::world::note_level(s.level().level, 0);
                     crate::glue::load_entities(&mut s.level());
                     for (name, block) in blocks {
-                        let stack = |s: &TestServer, id| {
-                            Tag::Compound(s.stack_of(id, 1).to_nbt(s).unwrap())
-                        };
-                        let data = match block {
-                            Block::Placard => {
-                                Compound::from([("PlacardItem".into(), stack(&s, STONE))])
-                            }
-                            Block::ItemHatch => {
-                                Compound::from([("HatchFilter".into(), stack(&s, FILTER))])
-                            }
-                            Block::Clipboard => {
-                                let item = stack(&s, "create:clipboard");
-                                Compound::from([("ClipboardItem".into(), item)])
-                            }
-                            Block::Shaft => {
-                                let bracket = Compound::from([
-                                    ("Wooden".into(), Tag::Byte(1)),
-                                    ("Kind".into(), Tag::Int(2)),
-                                ]);
-                                Compound::from([("BracketState".into(), Tag::Compound(bracket))])
-                            }
-                            Block::Packager => {
-                                let held = Tag::compound([("Item", stack(&s, BOX))]);
-                                let own = Tag::compound([("HeldBox", held)]);
-                                Compound::from([("Packager".into(), Tag::List(vec![own]))])
-                            }
-                            Block::LecternController => {
-                                let items = vec![Tag::String("".into()); 12];
-                                Compound::from([("ControllerData".into(), Tag::List(items))])
-                            }
-                            _ => Compound::from([("CopycatItem".into(), stack(&s, STONE))]),
-                        };
+                        let data = held(&s, block);
                         let mut c = Commands {
                             s: &mut s,
                             name,

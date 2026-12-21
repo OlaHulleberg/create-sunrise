@@ -394,6 +394,10 @@ impl Subsystem for Logistics {
         }
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        belt::break_belts(lv) | depot::drop_incoming(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         // The belt break cascade first: `BeltBlock.onRemove` runs at block-change time in
         // Java, before every block entity tick, and `BeltTunnelBlock.neighborChanged` breaks

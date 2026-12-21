@@ -325,7 +325,7 @@ API, and remove it once the API has it and the port uses it.
   sunrise#5286.
 - **A write to another level as the world is saved**: `world_save_start` runs in one level, and a write to any other is
   refused. A bearing, piston, pulley or elevator that goes while it moves has its structure put back at its level's next
-  turn, or in a save before it. In a level the server isn't in, a gone block's filter and what a command took with a deployer drop after that save, and the structure waits on after it, kept in its
+  turn, or in a save before it. In a level the server isn't in, what a gone block held drops after that save, and the structure waits on after it, kept in its
   column's record on disk (`chunk_data_save`), and goes back once that column is loaded again. A gantry moving in any level but the one in
   place at the save or stop is saved as it was when its start's column last went, if that column isn't loaded: its data is
   a chunk attachment, which reaches only the level in place. Create uses: `BlockEntity.remove`, which puts it back inside the

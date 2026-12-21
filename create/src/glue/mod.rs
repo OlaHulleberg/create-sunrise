@@ -942,34 +942,35 @@ pub fn drop_carried(host: &mut dyn crate::platform::ServerHost) {
     }
 }
 
-/// Before the world is saved: what a gone deployer held, and the filters set in gone blocks, lie in
-/// the level, as the save no longer has the blocks.
-pub fn drop_before_save(host: &mut dyn crate::platform::ServerHost) {
-    let waiting = world::with_world(|w| {
-        let dims = w.dims.iter().enumerate();
-        dims.map(|(dim, d)| {
-            let filters = !d.dropped_filters.is_empty() || !d.detectors.dropped.is_empty();
-            (dim, filters || !d.deployers_left.is_empty())
-        })
-        .collect::<Vec<_>>()
-    });
-    for (dim, waits) in waiting.unwrap_or_default() {
-        let unread = || world::level_handle(dim).is_some_and(entity_data::any_left);
-        if !waits && !unread() {
-            continue;
+/// What the blocks of `lv` that went held lies in the level, and the blocks around them are
+/// published without it.
+pub fn drop_gone(lv: &mut ServerLevel<'_>) {
+    let mut dropped = entity_data::any_left(lv.level);
+    entity_data::drop_left(lv);
+    loop {
+        for s in SUBSYSTEMS {
+            dropped |= s.drop_gone(lv);
         }
+        if !std::mem::take(&mut dropped) {
+            return;
+        }
+        persist::publish(lv);
+    }
+}
+
+/// Before the world is saved: what gone blocks held lies in the level, as the save no longer has
+/// the blocks.
+pub fn drop_before_save(host: &mut dyn crate::platform::ServerHost) {
+    for dim in 0..world::with_world(|w| w.dims.len()).unwrap_or(0) {
         let Some(id) = world::level_id(dim) else {
             continue;
         };
         let Some(mut lv) = ServerLevel::new(host, &id) else {
             continue;
         };
-        if !lv.level.in_place(&*lv.host) {
-            continue;
+        if lv.level.in_place(&*lv.host) {
+            drop_gone(&mut lv);
         }
-        entity_data::drop_left(&mut lv);
-        processing::drop_left(&mut lv);
-        items::filters::level_tick(&mut lv);
     }
 }
 

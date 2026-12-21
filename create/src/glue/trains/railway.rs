@@ -350,6 +350,10 @@ impl Subsystem for Trains {
         riding::idle_tick(lv);
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        super::conductor::drop_schedules(lv) | tracks::drop_curves(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         run_trains(lv);
         apply_changes(lv);

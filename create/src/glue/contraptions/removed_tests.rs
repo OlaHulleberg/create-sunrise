@@ -979,7 +979,7 @@ fn what_a_deployer_leaves_is_dropped_before_a_save() {
                         assert_eq!(fell(s), left, "read: {read}");
                         crate::glue::load_entities(&mut s.level());
                         crate::glue::processing::Processing.level_tick(&mut s.level());
-                        crate::glue::items::filters::level_tick(&mut s.level());
+                        crate::glue::items::filters::drop_gone(&mut s.level());
                         assert_eq!(fell(s), [""; 0], "read: {read}, once");
                     }
                 }
