@@ -786,7 +786,7 @@ pub(crate) fn drop_filter(dim: usize, pos: [i32; 3], filter: Option<Filter>) {
 }
 
 /// `FilteringBehaviour.destroy`: filter items of broken blocks drop at their centre.
-pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
+pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     let dropped = with_world(|w| {
         let d = &mut w.dims[dim];

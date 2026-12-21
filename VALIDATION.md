@@ -49,6 +49,103 @@ in the build. The final build without it was played again on the gantry, elevato
 
 **Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
 
+## Bearings that stood still after reopening, and anchors removed as their chunk loads (branch `fix/bearing-reopen`, #1289, #1270), in game on Dev `814d486`
+
+- **A bearing stood still after reopening.** An actor that is held up, such as a drill on a block, stops the structure. The save kept that as a speed of
+  zero, and nothing set it going again. Create saves the stop apart and turns whatever isn't held. The bearing goes on at the speed it finds now, also in a world
+  saved by an older version. Its angle in the save is that of the save; it was the last one shown to clients.
+- **"Stops at 323 degrees" was no stop.** The bearing turned on. `/data get` shows the angle clients were last told, which stays until the speed changes.
+- **"12 wheat for 11 plants" was the count.** The scene's own `/fill` broke one plant that stood on glass, so its wheat lay on the ground. The chest held one for each plant cut.
+- **A bearing, windmill, rope pulley, clockwork bearing or elevator removed by a function as its chunk loads** lost its structure. The command ran before the mod had
+  read what it moved, or before it knew of the block. Its structure now waits and lands like that of any other.
+- **A deployer's filter** dropped after the save of its tick, so a crash then lost it. It drops before the save, as do filters of other blocks and what a deployer held.
+
+"Before" is main `2ac21716` with a debug log added. Single player and a dedicated server with a joined client, normal reopening unless noted, every block and item counted.
+The scenes with a drill were in survival; in those that remove machines the player only watched, in spectator.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Six machines (bearing, windmill, piston, gantry, rope pulley, elevator) with a drill on cobblestone, closed and opened | bearing and windmill stand for the 42 s watched, both modes | all six go on, nothing lost, both modes |
+| The same, server killed after a save | not played | all six go on, nothing lost |
+| Bearing and windmill saved at speed 0 by the unfixed build, opened with the fix | - | both turn, nothing lost, both modes |
+| Bearing and windmill held by their drill, closed and opened, then their chunks left and came back | not played | both turn, nothing lost, both modes |
+| Harvester, drill and deployer on one bearing, closed twice (the scene of #1289) | stood still from the first closing on: 2 wheat cut, 6 dirt drilled (single player) | 18 cut, 85 (single player) and 89 (server) drilled, nothing lost or doubled |
+| Six machines with 7 diamonds in their chest, removed by a tick function as their chunks load, in two orders | bearing, windmill, pulley and elevator lost (one order); piston and gantry land | all six land, 7 diamonds each, both orders, both modes |
+| Then closed (single player) or killed (server), and opened | - | the same blocks and items, both modes |
+| Bearing and deployer removed as their chunks load, a save asked for in every tick, killed once the drops are on disk | bearing's structure lost | everything there once, both modes |
+| Bearing and deployer removed by the console, saved in that tick, killed once the drops are on disk | the filter lost, 3 of 3, both modes | everything there once, both modes |
+| Bearing and deployer removed by a command a player types as their chunks come | bearing's structure lost (single player); the server didn't hit the moment | everything there once, both modes |
+| The same by the console's command | bearing's structure lost, single player with its control tool; the server didn't hit the moment | the same: no hook comes before it (API_GAPS.md) |
+
+Killed after the game wrote the blocks of a save and before it wrote the items on the ground (up to 0.35 s later), single player lost all a deployer dropped, the
+deployer's own drop too.
+
+**Left:** a structure held up as the world closes turns one more tick each time it opens, and its drill starts its block again. What a gone drain, arm, ejector, crafter, belt or depot
+held still drops after a save in the same tick, so a crash just then loses it (from the code, not played). The structure of a bearing, windmill, pulley or elevator that the
+console's command removes before the first tick of its chunk is lost. So may be that of one whose chunk was last saved by a version that didn't mark its data, removed as the chunk loads (from the code, not played).
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1493 mod tests, 2027 engine tests, 76 `create-data` and 173 fuzzer tests pass. Thirteen parts of the fix taken out one at a time each fail a test, and so does landing a bearing at any but its saved angle.
+The build played differs from the final commit only in tests and docs. The old worlds, and the drill scene closed and opened on the server, were played before the engine's part for
+blocks not known yet was added.
+
+**Not played:** a clockwork bearing removed as its chunk loads (by test only), the server killed as an actor held a bearing, single player killed in the drill scene or with all six machines removed, other dimensions, a LAN game.
+
+## A cut belt after reopening, and loading many belts (branch `fix/belts-reopen-and-load`, #1290, #1284), in game on Dev `814d486`
+
+**#1290.** The cuts were saved and read back right. As a column came, the rest of the belt broke up to its far edge, and a new cut was kept there. The
+mod's own write takes a segment out of its engine at once; the host's notice of it comes later. For each broken segment that notice found the data kept
+while the mod was not yet told of the column (`ARRIVED`), and read the segment into the engine again. When the next column came, the guard "a belt built
+across an old cut stands" saw a belt at the cut and dropped the cut. The data goes now once the engine has the block entity. The same cut world
+opened three times in single player, with logging:
+
+| Build | Left of each of 5 cut belts | Segments read in again |
+|---|---|---|
+| main | 24 to 56 cells | 80 |
+| main without the guard | none | 144 |
+| the data goes once the engine has it | none | 0 |
+
+It needs the next column to come soon after the last. A server has it too when the player walks along the belt.
+
+Played in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 with 31 items each, cut by `/setblock`,
+`/setblock ... destroy`, hand, wrench and TNT, every item counted and 41 cells of each belt looked at. "Main" is `2ac21716`.
+
+| Scene | Main | Fix |
+|---|---|---|
+| Cut at the end, closed, opened, walked to the start | 5 of 5 stand in part: 2 to 3 cells looked at (single player), 15 (server) | gone, 31 of 31, also after opening once more |
+| The same, straight to the start | single player: 5 of 5 stand in part; server: gone | gone, 31 of 31 |
+| Cut at the start, closed, opened, walked to the end | not played | gone, 31 of 31 |
+| Cut at the end, walked to the start without closing | not played | gone, 31 of 31 |
+| Cut at the end, killed after a save | not played | gone, 31 of 31 |
+| Left with "Save and Quit to Title" (single player) | stands in part (playtest of 0.2.6) | gone, 31 of 31 |
+| A world main cut and saved, opened with the fix (single player) | stands in part | gone, 31 of 31 |
+| Cut beside a column in its first tick | not played | gone, 31 of 31 |
+| Cut by a function in the first tick a chunk is there (server) | not played | gone, 31 of 31 |
+| 30 uncut belts, ten rounds of leaving and coming back, opened again | all 778 segments, same items (single player) | the same, both modes |
+
+- `/setblock` with air on the start leaves 0 of 31, as in Create.
+- A piece main has already left standing, with its cut dropped, stays. It has its start, so it can't be told from a good belt. Breaking it drops its items.
+
+**#1284.** Measured in the engine while 1,000 belts of 64 loaded: of a tick of 56 s, 50 s went into trying every waiting belt again for each segment
+restored (40.7 million tries), 3 s into finding them, and 0.1 s into the segment's own belt. A waiting belt is now kept under the cell its chain
+stops at, and tried when a segment comes there. Longest tick, server without a client, belts over four columns, two columns and then the two between, builds
+in turns:
+
+| Belts | Main | Fix |
+|---|---|---|
+| 100 | 0.52 to 1.03 s, median 0.80 (6 rounds) | 0.23 to 0.41 s, median 0.35 (6 rounds) |
+| 1,000 | 36 and 56 s | 3.1 to 4.2 s (3 rounds) |
+
+The load average was 1.4 to 2.8 as each run began, so the machine was not fully idle. An earlier set at a load of 3 to 7 gave the same picture (1,000 belts: 32 and 33 s
+against 3.2 to 4.2 s). What is left is not the belts': 64,000 plain shafts loaded the same way take 2.3 to 2.9 s.
+
+In a throwaway test the old scan and the new index ran side by side on 20,000 random runs (columns coming and going, breaks, placed and turned segments,
+belts joined from the side, damaged lengths). The old one's order is a hash map's, so it can differ from itself; the new one never gave a result the old one doesn't.
+
+Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1490 mod tests, 2028 engine tests, the `create-data` and fuzzer tests pass. Four tests are new:
+one in the mod, three in the engine. Taking out any one of the seven parts of the change makes one fail.
+
+Not played: vertical belts, belts with funnels or tunnels, `/clone` or structures over a cut, a LAN game, many belts loaded with a client joined.
+
 ## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
 
 - **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's

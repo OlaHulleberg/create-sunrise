@@ -282,7 +282,7 @@ impl Subsystem for Contraptions {
         }
     }
 
-    /// Where a moving piston, rope pulley or elevator is now, and what is left of its sequenced
+    /// Where a bearing, moving piston, rope pulley or elevator is now, and what is left of its sequenced
     /// limit (the rest of its record is published now and then while it moves), and whether an
     /// anchor still has to answer `assembleNextTick`.
     fn live_fields(
@@ -306,6 +306,7 @@ impl Subsystem for Contraptions {
                 live(dim, pos, c);
             }
         };
+        patch(STRUCTURES[0].1, bearings::live_turn);
         patch(STRUCTURES[1].1, bearings::live_piston);
         patch(STRUCTURES[2].1, lifts::live_lift);
     }
@@ -917,6 +918,9 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
             return;
         }
         for mut r in removed {
+            if !kept::read_unread(lv, &mut r) {
+                continue;
+            }
             kept::landing(lv, &mut r);
             match r.structure {
                 Structure::Piston(m) => bearings::land_removed_piston(lv, r.pos, m, &r.written),
@@ -924,6 +928,7 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
                     bearings::land_removed(lv, r.pos, facing, w, &r.written);
                 }
                 Structure::Lift(held) => lifts::land_removed(lv, r.pos, &held, &r.written),
+                Structure::Unread => {}
             }
         }
     }

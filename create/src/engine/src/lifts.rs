@@ -256,6 +256,13 @@ impl Lifts {
             }
             _ => None,
         };
+        // Its column may have come in and its block not been told of yet.
+        let anchor = matches!(
+            was,
+            Block::ClockworkBearing | Block::RopePulley | Block::ElevatorPulley
+        );
+        let waited = anchor.then(|| self.saved.remove(&pos)).flatten();
+        let held = held.or(waited);
         if held.is_some() {
             self.changes.push(pos);
         }
@@ -500,6 +507,12 @@ mod tests {
         assert!(l.pulleys.is_empty());
         let back = held.map(|h| h.put_back([0, 10, 0]));
         assert_eq!(back, Some(vec![([0, 5, 0], 9)]));
+        // One broken before its block was told of has it too, and leaves none for the next (#1270).
+        l.load([([0, 10, 0], Held::Pulley(p.clone()))].into_iter());
+        let changed = |l: &mut Lifts| l.changed([0, 10, 0], Some((Block::RopePulley, &info)), None);
+        assert_eq!(changed(&mut l), Some(Held::Pulley(p)));
+        assert_eq!(changed(&mut l), None);
+        assert!(l.column(0, 0).is_empty());
     }
 
     #[test]

@@ -124,6 +124,7 @@ impl Hooks for Create {
         glue::drop_carried(host);
         // The last save loads no column any more.
         glue::contraptions::save_moving(host);
+        glue::drop_before_save(host);
         for s in SUBSYSTEMS {
             s.server_stopping();
         }
@@ -914,6 +915,7 @@ impl Hooks for Create {
     fn world_save_start(&self, host: &mut dyn ServerHost, _event: &mut WorldSaveStartEvent) {
         glue::drop_carried(host);
         glue::contraptions::save_moving(host);
+        glue::drop_before_save(host);
         let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
             return;
         };

@@ -956,6 +956,10 @@ impl TestServer {
         self.entity_kinds.insert(pos, kind);
     }
 
+    pub(in crate::glue) fn set_entity_data(&mut self, pos: [i32; 3], data: Compound) {
+        self.entity_data.insert(pos, data);
+    }
+
     /// Removes the block entity at `pos` (its kind and saved data), as breaking it does.
     pub(in crate::glue) fn remove_entity(&mut self, pos: [i32; 3]) {
         self.fake.level.remove_block_entity(pos);

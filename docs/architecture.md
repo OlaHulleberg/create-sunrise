@@ -96,6 +96,7 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    The game also writes a column by itself, in the middle of a tick. One written while the structure of an anchor that went
    waits to land has that structure put in its record alone (the game's `chunk_data_save`, `contraptions/kept.rs`), and a
    column written after the landing names it, so that a game that dies in between neither loses nor doubles it.
+   What moved on an anchor that went before its saved data was read, or before its block was told of, waits and lands the same way.
 
 ## Adding a block
 

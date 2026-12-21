@@ -484,6 +484,7 @@ pub(crate) fn read_entity(
     state: u32,
     data: &Compound,
 ) -> Option<Block> {
+    super::entity_data::told_of(dim, pos);
     let moved = w.take_moved(dim, pos);
     w.block_loaded(dim, pos, state);
     // `WaterWheelBlockEntity.read` and `PoweredShaftBlockEntity.read`: the fields are
