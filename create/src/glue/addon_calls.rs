@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// What a mod registered a callback as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
+    AirSource,
     ArmPoint,
     Attachment,
     BasinPredicate,
@@ -43,6 +44,7 @@ pub(crate) enum Role {
 impl Role {
     fn name(self) -> &'static str {
         match self {
+            Self::AirSource => "air current source",
             Self::ArmPoint => "mechanical arm point",
             Self::Attachment => "contraption attachment",
             Self::BasinPredicate => "basin recipe predicate",

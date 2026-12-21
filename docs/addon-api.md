@@ -9,7 +9,7 @@ Create exports a public Rust API in `create::api` for other native Sunrise mods,
 - **Anchors:** Each item's rustdoc names the upstream Create class or method it ports.
 
 See also [mechanical arm points](addon-arms.md), [moving blocks](addon-contraptions.md),
-[fan processing types](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
+[fan processing types and air current sources](addon-fan.md), [goggles](addon-goggles.md), [display link targets and
 sources](addon-display.md), [filter matching](addon-filter.md), [schematic item
 requirements](addon-schematics.md), [schedule wait conditions](addon-schedule-conditions.md),
 [railway edge points](addon-edge-points.md), [railway bogeys](addon-bogeys.md), [railway track
@@ -64,6 +64,7 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   after a `None`.
 - **A basin predicate** holds its recipe back: the recipes of its type rest until the game restarts, as if it answered
   `false`.
+- **An air current source** counts as `None`: its block stops blowing at once.
 - **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
   nothing is made, and the item goes on.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that

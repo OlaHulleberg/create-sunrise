@@ -356,6 +356,10 @@ pub struct Dimension {
     /// Encased fans, and the ones turning: only those tick.
     pub fans: HashMap<[i32; 3], Fan>,
     pub running_fans: HashSet<[i32; 3]>,
+    /// Which of `fans` are other mods' air sources (`create::api::fan::register_air_source`):
+    /// they blow while their callback answers a current, not by kinetic speed, and tick before
+    /// the level's block entities.
+    pub addon_fans: HashSet<[i32; 3]>,
     /// Nozzles (`NozzleBlockEntity`): they act only while the fan behind them ticks; those whose
     /// neighbour changed look at their fan after the tick (`neighborChanged`, `canSurvive`).
     pub nozzles: HashMap<[i32; 3], crate::nozzle::Nozzle>,
@@ -1051,6 +1055,9 @@ impl Windmill {
 pub struct Fan {
     pub facing: Option<crate::kinetics::Dir>,
     pub speed: f32,
+    /// How far another mod's air source reaches by its own `getMaxDistance`; an encased fan's
+    /// goes by its speed.
+    pub max_distance: Option<f32>,
     pub current: crate::fan::Current,
     /// `airCurrentUpdateCooldown`: ticks until the current is looked at again.
     pub cooldown: u32,
@@ -3518,6 +3525,21 @@ impl CreateWorld {
         if !d.link_shown.is_empty() {
             d.link_shown.retain(|p| (p[0] >> 4, p[2] >> 4) != (cx, cz));
         }
+        // Other mods' air sources are not in `columns`: theirs go here; the glue asks their
+        // block entities again when the column loads.
+        if !d.addon_fans.is_empty() {
+            let gone: Vec<[i32; 3]> = d
+                .addon_fans
+                .iter()
+                .filter(|p| (p[0] >> 4, p[2] >> 4) == (cx, cz))
+                .copied()
+                .collect();
+            for p in gone {
+                d.addon_fans.remove(&p);
+                d.fans.remove(&p);
+                d.running_fans.remove(&p);
+            }
+        }
         if let Some(list) = d.columns.remove(&(cx, cz)) {
             for pos in list {
                 d.kinetics.unload(pos);
@@ -3786,6 +3808,61 @@ impl CreateWorld {
         // it loads again (`LevelChunkTicks`), as the port's pending lists do.
     }
 
+    /// Another mod's air source at `pos` as its callback answers now: blowing from `facing` at
+    /// signed `speed` ([`crate::fan::signed_speed`]) as far as `reach` says, or no longer (`None`,
+    /// or a speed of 0), its current gone. A changed answer has its current looked at again at
+    /// its next turn. Nothing for a block the world keeps as one of Create's (an encased fan, or
+    /// a block acting as one).
+    pub fn set_addon_air_source(
+        &mut self,
+        dim: usize,
+        pos: [i32; 3],
+        source: Option<(crate::kinetics::Dir, f32, Option<f32>)>,
+    ) {
+        let d = &mut self.dims[dim];
+        if d.states.contains_key(&pos) {
+            return;
+        }
+        match source {
+            Some((facing, speed, reach)) if speed != 0.0 => {
+                let fan = d.fans.entry(pos).or_default();
+                if fan.facing != Some(facing) || fan.speed != speed || fan.max_distance != reach {
+                    fan.facing = Some(facing);
+                    fan.speed = speed;
+                    fan.max_distance = reach;
+                    fan.rebuild = true;
+                    fan.changed = true;
+                }
+                d.running_fans.insert(pos);
+                d.addon_fans.insert(pos);
+            }
+            _ => {
+                if d.addon_fans.remove(&pos) {
+                    d.running_fans.remove(&pos);
+                    d.fans.remove(&pos);
+                }
+            }
+        }
+    }
+
+    /// The air sources of other mods in `dim` whose turn it is this tick (`fan_turn`), in order
+    /// of position, each with whether its current is due to be looked at again.
+    pub fn addon_fan_turns(&mut self, dim: usize) -> Vec<([i32; 3], bool)> {
+        let d = &mut self.dims[dim];
+        if d.addon_fans.is_empty() {
+            return Vec::new();
+        }
+        let mut positions: Vec<[i32; 3]> = d.addon_fans.iter().copied().collect();
+        positions.sort_unstable();
+        let mut turns = Vec::new();
+        for p in positions {
+            if d.fan_turn(p) {
+                turns.push((p, d.fans.get(&p).is_some_and(|f| f.rebuild)));
+            }
+        }
+        turns
+    }
+
     /// A block entity setting that changes a part (a motor's speed), then re-places the block.
     pub fn set_settings(&mut self, dim: usize, pos: [i32; 3], state: u32, settings: Settings) {
         self.dims[dim].settings.insert(pos, settings);
@@ -4005,6 +4082,7 @@ impl CreateWorld {
         }
         if let Some(speed) = d.kinetics.speed(pos)
             && speed != 0.0
+            && !d.addon_fans.contains(&pos)
             && let Some(fan) = d.fans.get_mut(&pos)
         {
             fan.speed = speed;
@@ -8050,7 +8128,8 @@ impl CreateWorld {
                 operator.on_speed_changed();
             }
             // `EncasedFanBlockEntity.onSpeedChanged`: `updateAirFlow`.
-            if let Some(fan) = d.fans.get_mut(&pos)
+            if !d.addon_fans.contains(&pos)
+                && let Some(fan) = d.fans.get_mut(&pos)
                 && fan.speed != speed
             {
                 fan.speed = speed;
@@ -15358,6 +15437,75 @@ mod tests {
         assert_eq!(walk_turns(&mut w), [EntityTurn::Fan(fan)]);
         assert_eq!(w.dims[0].fans[&fan].speed, speed);
         assert!(w.dims[0].fans[&fan].rebuild);
+    }
+
+    #[test]
+    fn another_mods_air_source_blows_until_it_stops_and_leaves_create_fans_alone() {
+        use crate::kinetics::Dir;
+        let names: Vec<(&str, Vec<(&str, &str)>)> = vec![
+            ("create:creative_motor", vec![("facing", "north")]),
+            ("create:encased_fan", vec![("facing", "north")]),
+        ];
+        let mut w = CreateWorld::new(StateTable::new(
+            10,
+            names.iter().map(|(n, p)| (*n, p.iter().copied())),
+        ));
+        let (motor, fan, source) = ([0, 8, 1], [0, 8, 0], [5, 8, 5]);
+        w.block_changed(0, fan, 0, 11);
+        w.block_changed(0, motor, 0, 10);
+        w.set_motor(0, motor, 64.0);
+        w.tick(0, &mut Vec::new());
+        let speed = w.speed(0, fan).unwrap();
+        // An encased fan stays Create's, whatever a mod answers for its place.
+        w.set_addon_air_source(0, fan, Some((Dir::East, 32.0, Some(5.0))));
+        assert_eq!(w.dims[0].fans[&fan].speed, speed);
+        assert_eq!(w.dims[0].fans[&fan].max_distance, None);
+        assert!(w.dims[0].addon_fans.is_empty());
+
+        w.set_addon_air_source(0, source, Some((Dir::East, -32.0, Some(5.0))));
+        let f = &w.dims[0].fans[&source];
+        assert_eq!(
+            (f.facing, f.speed, f.max_distance, f.rebuild, f.changed),
+            (Some(Dir::East), -32.0, Some(5.0), true, true)
+        );
+        assert!(w.dims[0].running_fans.contains(&source));
+        // It takes its turns with the glue's tick, not in the block-entity walk.
+        assert!(!walk_turns(&mut w).contains(&EntityTurn::Fan(source)));
+        assert_eq!(w.addon_fan_turns(0), [(source, true)]);
+        let f = w.dims[0].fans.get_mut(&source).unwrap();
+        (f.rebuild, f.changed) = (false, false);
+        // The same answer again looks at nothing; a new one does, at once.
+        w.set_addon_air_source(0, source, Some((Dir::East, -32.0, Some(5.0))));
+        assert_eq!(w.addon_fan_turns(0), [(source, false)]);
+        w.set_addon_air_source(0, source, Some((Dir::East, -32.0, Some(9.0))));
+        assert_eq!(w.addon_fan_turns(0), [(source, true)]);
+        // Every `fanBlockCheckRate` its current is due again.
+        w.dims[0].fans.get_mut(&source).unwrap().rebuild = false;
+        let due = (0..crate::fan::CHECK_RATE + 1)
+            .filter(|_| {
+                let due = w.addon_fan_turns(0) == [(source, true)];
+                w.dims[0].fans.get_mut(&source).unwrap().rebuild = false;
+                due
+            })
+            .count();
+        assert_eq!(due, 1);
+
+        // A speed of 0 or no answer stops it, its current gone.
+        w.set_addon_air_source(0, source, Some((Dir::East, 0.0, None)));
+        assert!(!w.dims[0].fans.contains_key(&source));
+        assert!(!w.dims[0].running_fans.contains(&source));
+        assert!(w.dims[0].addon_fans.is_empty());
+        assert!(w.addon_fan_turns(0).is_empty());
+        w.set_addon_air_source(0, source, Some((Dir::Up, 8.0, None)));
+        w.set_addon_air_source(0, source, None);
+        assert!(!w.dims[0].fans.contains_key(&source));
+
+        // Its column unloading takes it, as it does the encased fan.
+        w.set_addon_air_source(0, source, Some((Dir::Up, 8.0, None)));
+        w.column_unloaded(0, 0, 0);
+        assert!(w.dims[0].addon_fans.is_empty());
+        assert!(w.dims[0].running_fans.is_empty());
+        assert!(w.dims[0].fans.is_empty());
     }
 
     /// The level's walk of one tick, the host looking at a wheel's flow (`flow`) and recording

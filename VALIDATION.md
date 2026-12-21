@@ -321,6 +321,77 @@ schedule (1), the columns' stale names (3 changes, 1 test), the seats' kept data
 `-D warnings` clean; tests 1572 (mod), 2043 (engine), 76 (create-data), 173 (fuzzer), all passed. The plays ran on the build before the last
 change, which only turned two `Option::map` calls into `if let` for clippy.
 
+## Addon API: air current sources and catalyst direction (branch `feat/api-fan-air-sources`, cs-bes.3), in game on Dev `814d486`
+
+`create::api::fan::register_air_source(block, callback)` makes another mod's non-kinetic block a
+Create `AirCurrent` source (`IAirCurrentSource`) without a kinetic network: `AirSourceQuery` gives the
+server, level, position, state, properties and block entity data; `AirCurrentSource::new(facing, speed)`
+blows outward, `.pulling()` pulls inward and `.with_max_distance(blocks)` overrides the reach in
+`0..=MAX_AIR_DISTANCE` (64). `refresh_air_source(host, level, pos)` queues a re-check before the next
+tick for changes Create cannot see in the block state. Registration refuses malformed ids and the
+`create:` and `minecraft:` namespaces with `RegisterAirSourceError`; re-registering replaces the callback.
+Callbacks run through `Role::AirSource` ("air current source", callback `air_source`): a panic counts
+as `None` and drops that registration. `Catalyst.direction` is now the way air flows through a block:
+the source's facing when pushing, the opposite when pulling (the engine's `fan::flow_direction` and
+`signed_speed`; `reach` clamps custom distances and treats a non-finite distance as 0). Addon fans live
+in `Dimension::addon_fans` beside Create fans, take their turn before block entities, are removed with
+their column, cannot replace a Create block (including an `acts_as` alias), ignore kinetic speed updates,
+and share Create's current processing, item processing on loose items/depots/belts, entity pushing and
+client `create:air` sync, without a nozzle or fan advancements. Block placement/state changes and breaks
+are noticed in the top-level `block_changed` hook (removal stops the current at once, placement/change
+queues a check); `chunk_load` scans the chunk's block entities for registered air sources so a source
+with a block entity resumes after unload/reload; blocks without a block entity need `refresh_air_source`
+on load, as documented in `docs/addon-fan.md` and `docs/addon-api.md`.
+
+Checks on this worktree at main `0be01410` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
+(`--all-targets --locked -- -D warnings`), test --locked (1599 passed, 4 doctests passed, 8 ignored) and
+`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
+(`--locked`, 2071 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
+-- -D warnings`) and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are
+untouched and were not rerun. Tests cover API id/namespace validation and the builder (`api::fan::tests`),
+reach/flow-direction/signed-speed for every face and non-finite/zero values (`engine::fan::tests`),
+`addon_fans` turns, stopping, created-block protection, chunk unload and rebuild timing
+(`engine::world::tests`), and a glue test for current reach and client encoding, catalyst direction East
+when pushing and West when pulling, state-change and break stopping, unload/reload through the block
+entity, a stray refresh, a panicking callback being dropped and registering again (`glue::processing::fan::tests`);
+another checks block changes and refreshes do nothing with no registered sources. The `TestServer` gained
+a no-fluid `LevelFluidsBackend` and a `level_block_entities` read for these tests.
+
+The in-game build predates the rebase onto main `0be01410`; every branch hunk is unchanged by the
+rebase, which only brought in three upstream train and contraption commits.
+
+In game on build `native-814d486-a969d6d2f074`, single-player creative world `FanProbeSP` (temporary
+uncommitted `fanprobe` mod declaring three `minecraft:stone`-templated blocks with `facing` and
+`powered` properties, a probe fan type matching `minecraft:torch` with flow `East` to turn one dirt
+into a diamond, and the three air-source callbacks): registration logged `fanprobe:fan`,
+`fanprobe:fan_pull` and `fanprobe:broken` as `Ok(())`; `create:encased_fan` and `minecraft:observer`
+as `ReservedNamespace`; and `bad` as `InvalidId`. With a floor at y=70, a powered east-facing
+`fanprobe:fan` at `[0, 71, 0]`, a torch at `[1, 71, 0]` and a depot holding dirt at `[2, 71, 0]`, the
+callback logged `facing=East powered=true`, the catalyst log reported
+`minecraft:torch direction=Some(East) pos=[1, 71, 0]` (and `create:depot direction=Some(East)`), and
+the dirt became a diamond on the depot after the fan processing time. A `fanprobe:fan_pull` at
+`[0, 71, 2]` facing east powered true with torch `[1, 71, 2]` and dirt on depot `[2, 71, 2]` reported
+`direction=Some(West)` at every cell and left the dirt unprocessed after 9 s (the probe type accepts
+only `East`). Turning the pulling fan's state to `powered=false` logged the callback once with
+`powered=false` and stopped callbacks and catalyst checks for that position; breaking it to air stopped
+them without another callback. At `[500, 71, 500]` an east-facing powered `fanprobe:fan` (with torch at
+`[501, 71, 500]` and air beyond) pushed a `NoGravity` pig from `x=503.92` to `x=510.00` in 1.2 s and
+pushed the player from `x=504.26` to `x=507.46` when teleported into the current, while a powered-off
+pig stayed at its position (the single-player client received the air current). Teleporting the player
+away to `[900, 71, 900]` let the `[500, 71, 500]` chunk unload (no callbacks while away); returning to
+`[506, 71, 504]` logged the callback and catalyst at `[500, 71, 500]` again without any
+`refresh_air_source` call, from the chunk load's block-entity scan. Placing `fanprobe:broken` at
+`[0, 71, -2]` logged one `broken called` and one Create error naming `fanprobe` panicked in `air_source`
+of its air current source `fanprobe:broken`, and the callback count stayed at one over the next 3 s.
+The client ran without errors and quit with no crash report.
+
+Not tested in game: a direct `refresh_air_source` call after block-entity data changes (unit-tested),
+an addon block without a block entity reloading its column (documented to need refresh), an addon block
+`acts_as` a Create fan (engine-tested), nozzle and advancement exclusion on an addon source (unit/code
+tested), evidence of air particles/wind sound on the client beyond the current being received and
+pushing the player, a dedicated server with a joined client, and `./run.sh fuzz check` against a
+running server.
+
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 
 `create::api::spouting::register_item_filling(id, callback)` registers an `ItemFillFn` (`fn(&ItemFill,
