@@ -47,9 +47,13 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **What was in hand stays:** the spout keeps its fluid, the arm, depot and belt their stack, the block its last
   setting, the link its frequency, the schedule its progress.
 - **What your callback wrote before it panicked** is undone where Create holds goods for it: a spouting target's commit,
-  and an arm point's `insert` and `extract`. Create runs these in a transaction of the host, so what the host refuses in
-  one (`player_touch_item`, a fake player's `perform_action`) is refused there. Elsewhere it stands, so check first and
-  write last.
+  an arm point's `insert` and `extract`, and a belt machine's `process`. That covers blocks, block entity data, items,
+  fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of the host, so what the host
+  refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there. Elsewhere it stands, so check
+  first and write last.
+- **Not undone, there either:** what your mod keeps in its own memory, and calls that change what Create knows but no
+  goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
+- **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
 - **The whole registration goes**, not only the callback that panicked: an arm point with its input, a fan type, a
   display target, a link, a settings widget with its formatter. A display source is dropped for the block it panicked on.
   Registrations of another kind on the same block stay.
@@ -58,7 +62,8 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
 - **Saved data is kept** (a train's condition, a link's frequency, a display link's source, an arm's points), so a fixed
   mod finds it after a restart. Only a stack a fan type panicked on is passed over by that type until it is moved, as
   after a `None`.
-- **A basin predicate** no longer holds its recipe back: the recipe runs as one without a predicate.
+- **A basin predicate** holds its recipe back: the recipes of its type rest until the game restarts, as if it answered
+  `false`.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that
   client only. In single player both are one game, so a drop counts for both.
 - **Registering the same id again** brings it back.
