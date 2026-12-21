@@ -869,3 +869,112 @@ fn registration_checks_ids_and_spec_and_replaces_spec_type_and_label() {
         },
     );
 }
+
+#[test]
+fn a_panicking_setting_keeps_its_value_and_is_gone() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_panicking_setting_keeps_its_value_and_is_gone",
+        || {
+            const BLOCKS: [&str; 5] = [
+                "setprobe:change",
+                "setprobe:active",
+                "setprobe:side",
+                "setprobe:short",
+                "setprobe:good",
+            ];
+            static KIND: OnceLock<BlockEntityTypeKey> = OnceLock::new();
+            fn setup(r: &mut dyn Registrar) {
+                for block in BLOCKS {
+                    r.block_key(block);
+                }
+                let kind = r
+                    .block_entity_type("setprobe:gauge")
+                    .blocks(&BLOCKS)
+                    .build();
+                let _ = KIND.set(kind);
+                let spec = || ScrollValueSpec::new("Price", 0, 100, 10, 5);
+                let sides =
+                    ValueBoxPlacement::centred().with_side_active(|_, _| panic!("side boom"));
+                for (block, spec) in BLOCKS.into_iter().zip([
+                    spec().with_on_change(|_| panic!("change boom")),
+                    spec().with_active(|_| panic!("active boom")),
+                    spec().with_placement(sides),
+                    spec().with_on_short_interact(|_| panic!("short boom")),
+                    spec(),
+                ]) {
+                    register_scroll_value(r, block, &kind, spec).unwrap();
+                }
+            }
+            let states = BLOCKS.map(|block| (block, 0));
+            let (mut s, world) = TestServer::with_extra_states(&[], &states, setup);
+            let kind = *KIND.get().unwrap();
+            with_test_world(world, || {
+                s.join(PLAYER);
+                for (x, block) in (0..).zip(BLOCKS) {
+                    s.with_entity([x, 65, 2], block, kind, Compound::new());
+                }
+                let mut lv = TestServer::level(&mut s);
+                let level = lv.level;
+                let player = lv.host.player(PLAYER).unwrap();
+                let stored = |lv: &ServerLevel<'_>, x: i32| {
+                    lv.host
+                        .block_entity(level, [x, 65, 2])
+                        .and_then(|e| e.data(&*lv.host))
+                        .and_then(|data| data.get(&DATA_KEY.into()).cloned())
+                };
+                // The value a pick wrote stays; the setting is then as if it were not registered.
+                let pick = Some(Settings { row: 0, value: 4 });
+                let picked = settings_at(&mut lv, player, [0, 65, 2], pick, false);
+                assert_eq!(picked, Some(20));
+                assert_eq!(stored(&lv, 0), Some(Tag::Int(20)));
+                assert_eq!(settings_at(&mut lv, player, [1, 65, 2], pick, false), None);
+                assert_eq!(stored(&lv, 1), None);
+                let hit = |lv: &ServerLevel<'_>, x| {
+                    server_box_hit(&*lv.host, level, [x, 65, 2], Dir::Up, false, None)
+                };
+                assert!(!hit(&lv, 2));
+                let short = settings_at(&mut lv, player, [3, 65, 2], None, true);
+                assert_eq!(short, Some(10));
+                for x in 0..4 {
+                    let pos = [x, 65, 2];
+                    assert_eq!(get_value(&*lv.host, level, pos), None, "{x}");
+                    assert_eq!(
+                        set_value(&mut *lv.host, level, pos, 50),
+                        Err(SettingsError::NotRegistered),
+                        "{x}"
+                    );
+                }
+                assert!(hit(&lv, 4));
+                assert_eq!(set_value(&mut *lv.host, level, [4, 65, 2], 50), Ok(50));
+            });
+        },
+    );
+}
+
+#[test]
+fn a_panicking_formatter_leaves_creates_number() {
+    isolated_assembly(
+        "glue::interaction::addon_settings::tests::a_panicking_formatter_leaves_creates_number",
+        || {
+            let _ = TestServer::with_extra_states(&[], &[("setprobe:format", 0)], |r| {
+                r.block_key("setprobe:format");
+                let kind = r
+                    .block_entity_type("setprobe:format")
+                    .blocks(&["setprobe:format"])
+                    .build();
+                let spec = ScrollValueSpec::new("Price", 0, 5000, 0, 1000);
+                register_scroll_value(
+                    r,
+                    "setprobe:format",
+                    &kind,
+                    spec.with_formatter(|_| panic!("boom")),
+                )
+                .unwrap();
+            });
+            let entry = entry_of("setprobe:format").unwrap();
+            for _ in 0..2 {
+                assert_eq!(entry.text(Settings { row: 0, value: 3 }), "3,000");
+            }
+        },
+    );
+}

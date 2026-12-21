@@ -294,7 +294,7 @@ pub(super) fn addon_values(
     let Some(value) = super::board::seen(pos) else {
         return;
     };
-    let text = box_.entry.spec.format_value(box_.entry.spec.clamp(value));
+    let text = box_.entry.format(box_.entry.spec.clamp(value));
     let Some(frame) = super::hud::BoxFrame::of(host, pos, side, box_.slot, box_.scale) else {
         return;
     };

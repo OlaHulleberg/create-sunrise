@@ -2,6 +2,8 @@ use crate::api::contraptions::{
     AttachmentFn, InteractionFn, MovementContext, MovementEvent, MovementFn, MovingInteraction,
     RegisterError,
 };
+use crate::glue::addon_calls::Role;
+use crate::glue::names::Named as _;
 use crate::glue::server::ServerLevel;
 use crate::platform::{BlockState, Direction, Hand, Host, PlayerRef};
 use create_engine::actors::{Actor, Kind};
@@ -43,13 +45,20 @@ pub(super) fn reset() {
         .clear();
 }
 
+/// What is registered for block `name`, without what was dropped for a panic.
 pub(super) fn entry(name: &str) -> Entry {
-    BLOCKS
+    let mut entry = BLOCKS
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .get(name)
         .copied()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    entry.movement = entry.movement.filter(|_| !Role::Movement.dropped(name));
+    entry.interaction = entry
+        .interaction
+        .filter(|_| !Role::MovingInteraction.dropped(name));
+    entry.attached = entry.attached.filter(|_| !Role::Attachment.dropped(name));
+    entry
 }
 
 pub(super) fn of(host: &dyn Host, state: BlockState) -> Entry {
@@ -60,10 +69,21 @@ pub(super) fn attached(name: &str, props: &[(String, String)]) -> u8 {
     let Some(check) = entry(name).attached else {
         return 0;
     };
+    let towards = |dir: Dir| {
+        Role::Attachment.call(name, "attached", || {
+            check(props, Direction::ALL[dir as usize])
+        })
+    };
     Dir::ALL
         .into_iter()
-        .filter(|dir| check(props, Direction::ALL[*dir as usize]))
-        .fold(0, |mask, dir| mask | dir.bit())
+        .try_fold(0, |mask, dir| {
+            Some(if towards(dir)? {
+                mask | dir.bit()
+            } else {
+                mask
+            })
+        })
+        .unwrap_or(0)
 }
 
 pub(crate) fn interact(
@@ -83,7 +103,9 @@ pub(crate) fn interact(
         state,
         local,
     };
-    if !callback(lv.host, &query) {
+    let block = state.block().name(&*lv.host);
+    let used = Role::MovingInteraction.call(&*block, "interaction", || callback(lv.host, &query));
+    if used != Some(true) {
         return false;
     }
     if let Some(living) = lv.host.living(player.entity()) {
@@ -92,14 +114,31 @@ pub(crate) fn interact(
     true
 }
 
-fn context(lv: &ServerLevel<'_>, actor: &Actor) -> Option<(MovementFn, MovementContext)> {
+/// An addon actor's movement callback, with its block's id for [`Role::Movement`].
+struct Movement {
+    block: String,
+    callback: MovementFn,
+    query: MovementContext,
+}
+
+impl Movement {
+    fn call(&self, lv: &mut ServerLevel<'_>, event: MovementEvent) {
+        Role::Movement.call(&*self.block, "movement", || {
+            (self.callback)(lv.host, &self.query, event);
+        });
+    }
+}
+
+fn context(lv: &ServerLevel<'_>, actor: &Actor) -> Option<Movement> {
     let Kind::Addon { state } = actor.kind else {
         return None;
     };
     let state = super::unnum(state)?;
-    Some((
-        of(&*lv.host, state).movement?,
-        MovementContext {
+    let block = state.block().name(&*lv.host);
+    Some(Movement {
+        callback: entry(&block).movement?,
+        block,
+        query: MovementContext {
             level: lv.level,
             state,
             local: actor.local,
@@ -107,29 +146,29 @@ fn context(lv: &ServerLevel<'_>, actor: &Actor) -> Option<(MovementFn, MovementC
             motion: actor.motion,
             relative_motion: actor.relative_motion,
         },
-    ))
+    })
 }
 
 pub(super) fn tick(lv: &mut ServerLevel<'_>, actor: &mut Actor, position: [f64; 3]) {
     let Some((start, visit)) = actor.tick_addon(position) else {
         return;
     };
-    let Some((callback, query)) = context(lv, actor) else {
+    let Some(movement) = context(lv, actor) else {
         return;
     };
     if start {
-        callback(lv.host, &query, MovementEvent::StartMoving);
+        movement.call(lv, MovementEvent::StartMoving);
     }
     if let Some(cell) = visit {
-        callback(lv.host, &query, MovementEvent::VisitNewPosition(cell));
+        movement.call(lv, MovementEvent::VisitNewPosition(cell));
     }
-    callback(lv.host, &query, MovementEvent::Tick);
+    movement.call(lv, MovementEvent::Tick);
 }
 
 pub(super) fn stop(lv: &mut ServerLevel<'_>, actor: &mut Actor) {
-    if let Some((callback, query)) = context(lv, actor) {
+    if let Some(movement) = context(lv, actor) {
         actor.stop(&mut Vec::new());
-        callback(lv.host, &query, MovementEvent::StopMoving);
+        movement.call(lv, MovementEvent::StopMoving);
     }
 }
 
@@ -242,6 +281,69 @@ mod tests {
                     actors::release_storage(&mut level, origin, |_| destination, |_| true);
                     assert_eq!(server.barrel_slot(origin), None);
                     assert_eq!(server.barrel_slot(destination), Some(&stack));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_callback_leaves_the_contraption_and_the_blocks_other_registrations() {
+        isolated_assembly(
+            "glue::contraptions::addon::tests::a_panicking_callback_leaves_the_contraption_and_the_blocks_other_registrations",
+            || {
+                const GOOD: &str = "example:good";
+                let states = [(STATE, 0), (GOOD, 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    r.block_key(BLOCK);
+                    r.block_key(GOOD);
+                    api::register_movement_behaviour(r, BLOCK, |_, _, event| {
+                        EVENTS.with_borrow_mut(|events| events.push(event));
+                        assert_eq!(event, MovementEvent::StartMoving, "boom");
+                    })
+                    .unwrap();
+                    api::register_movement_behaviour(r, GOOD, |_, _, event| {
+                        EVENTS.with_borrow_mut(|events| events.push(event));
+                    })
+                    .unwrap();
+                    api::register_seat(r, BLOCK).unwrap();
+                    api::register_moving_interaction(r, BLOCK, |_, _| true).unwrap();
+                    api::register_moving_interaction(r, GOOD, |_, _| panic!("boom")).unwrap();
+                    api::register_attachment(r, BLOCK, |_, face| {
+                        assert_ne!(face, Direction::West, "boom");
+                        true
+                    })
+                    .unwrap();
+                });
+                server.join(42);
+                let [bad, good] = [STATE, GOOD].map(|state| server.state(state));
+                with_test_world(world, || {
+                    let mut level = server.level();
+                    let player = level.host.player(42).unwrap();
+                    let blocks = [([0; 3], num(bad)), ([1, 0, 0], num(good))];
+                    let mut carried = actors::structure_actors(&*level.host, &blocks, unnum);
+                    assert_eq!(carried.actors.len(), 2);
+                    let origin = [5, 64, 5];
+                    for _ in 0..2 {
+                        let at = origin.map(f64::from);
+                        actors::tick_actors(&mut level, origin, &mut carried, at);
+                    }
+                    actors::cancel_actors(&mut level, origin, &mut carried);
+                    use MovementEvent::{StartMoving, StopMoving, Tick};
+                    EVENTS.with_borrow(|events| {
+                        assert_eq!(
+                            *events,
+                            [StartMoving, Tick, StartMoving, Tick, Tick, StopMoving]
+                        )
+                    });
+                    let assembled = actors::structure_actors(&*level.host, &blocks, unnum);
+                    assert_eq!(assembled.actors.len(), 1, "no actor on a new contraption");
+                    // Each registration of a block is its own.
+                    assert_eq!(attached(BLOCK, &[]), 0);
+                    assert!(Role::Attachment.dropped(BLOCK));
+                    assert!(moving_seats::is_seat(&*level.host, bad));
+                    assert!(interact(&mut level, player, Hand::Main, bad, [0; 3]));
+                    assert!(!interact(&mut level, player, Hand::Main, good, [0; 3]));
+                    assert!(of(&*level.host, good).interaction.is_none());
                 });
             },
         );

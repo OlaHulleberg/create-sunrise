@@ -69,6 +69,7 @@ use super::states;
 use super::subsystem::Subsystem;
 use super::world::level_index;
 use super::{finite_f32, finite_f64};
+use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::glue::owned::OwnedInventory as _;
@@ -1434,7 +1435,7 @@ impl Asked {
     }
 
     /// `getRequiredItems` of the block with the cell's block entity `data`: none where the
-    /// callback leaves it to Create's own price.
+    /// callback leaves it to Create's own price, or panicked.
     fn price(&self, host: &dyn Host, data: Option<&Compound>) -> Option<Requirement> {
         use crate::api::schematics::RequirementQuery;
         let props: Vec<(&str, &str)> = self
@@ -1449,7 +1450,9 @@ impl Asked {
             properties: &props,
             data,
         };
-        Some(addon_cost((self.callback)(&query)?))
+        Role::ItemRequirement
+            .call(&*self.name, "requirement", || (self.callback)(&query))?
+            .map(addon_cost)
     }
 }
 
@@ -6089,6 +6092,39 @@ mod hardening_tests {
                     assert_eq!(cost(3), &diamonds);
                     assert!(printer.ignored.values().all(|ignored| !ignored));
                 });
+            },
+        );
+    }
+
+    /// As one that answers none: a cell whose callback panicked costs Create's own price, and so
+    /// does every later cell of its block.
+    #[test]
+    fn a_panicking_callback_leaves_its_cells_to_create_s_price() {
+        use crate::api::schematics::{ItemRequirement, register_item_requirement};
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+
+        isolated_assembly(
+            "glue::schematics::hardening_tests::a_panicking_callback_leaves_its_cells_to_create_s_price",
+            || {
+                const BAD: &str = "mymod:bad";
+                const GOOD: &str = "mymod:good";
+                let (s, _) = TestServer::with_extra_states_and_items(
+                    &[(BAD, 0), (GOOD, 0)],
+                    &[BAD, GOOD],
+                    |r| {
+                        r.block_key(BAD);
+                        r.block_key(GOOD);
+                    },
+                );
+                register_item_requirement(BAD, |_| panic!("boom")).unwrap();
+                register_item_requirement(GOOD, |_| Some(ItemRequirement::Items(Vec::new())))
+                    .unwrap();
+                let price = |state: &str| Asked::of(&s, s.state(state)).unwrap().price(&s, None);
+                for _ in 0..2 {
+                    assert_eq!(price(BAD), None);
+                    assert!(price(GOOD).is_some());
+                }
+                assert!(Role::ItemRequirement.dropped(BAD));
             },
         );
     }

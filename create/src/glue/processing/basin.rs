@@ -4,6 +4,7 @@
 
 use super::{recipes, stacks};
 use crate::api::basin::{BasinRecipe, summary};
+use crate::glue::addon_calls::Role;
 use crate::glue::items;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{try_with_world_mut, with_world};
@@ -1099,9 +1100,9 @@ pub(crate) fn api_contents(
 
 /// Whether the predicate of `recipe`'s own addon recipe type (`register_recipe_predicate`) lets
 /// it run in the basin at `basin_pos`; `true` for a recipe of no addon type, or of one without a
-/// predicate. The type is the recipe's own wherever it was found (the press's compacting book,
-/// or an API query by `create:compacting`). Asked last, once everything else about the recipe
-/// fits.
+/// predicate or whose predicate panicked. The type is the recipe's own wherever it was found
+/// (the press's compacting book, or an API query by `create:compacting`). Asked last, once
+/// everything else about the recipe fits.
 fn predicate_allows(
     host: &dyn ServerHost,
     level: LevelRef,
@@ -1116,13 +1117,16 @@ fn predicate_allows(
             return true;
         };
         let info = summary(&addon.recipe_type, recipe);
-        predicate(&crate::api::basin::RecipeCheck {
+        let check = crate::api::basin::RecipeCheck {
             host,
             level,
             pos: basin_pos,
             recipe: &info,
             raw_json: Some(&addon.json),
-        })
+        };
+        Role::BasinPredicate
+            .call(&*addon.recipe_type, "predicate", || predicate(&check))
+            .unwrap_or(true)
     })
     .unwrap_or(true)
 }
@@ -3552,6 +3556,28 @@ mod addon_basin_tests {
                     let bottle = CompiledFilter::compile(&s, &bottle);
                     assert!(bottle.test_fluid(&s, &c.output_fluids[0]));
                     assert!(!bottle.test_fluid(&s, &c.input_fluids[0]));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_recipe_runs_without_the_predicate_that_panicked() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_recipe_runs_without_the_predicate_that_panicked",
+            || {
+                crate::api::basin::register_recipe_predicate(MOLDING, |_| panic!("boom")).unwrap();
+                with_molding(|s| {
+                    put_molding_inputs(s, 1);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..400 {
+                        step_press(s);
+                        if s.level().slot(BASIN_POS, 0).is_none() && !press_running() {
+                            break;
+                        }
+                    }
+                    assert_eq!(plates(s), 1);
+                    assert!(Role::BasinPredicate.dropped(MOLDING));
                 });
             },
         );

@@ -8,6 +8,7 @@
 //! (`BeltPressingCallbacks.whenItemHeld`): fan processing cleared; what stays held keeps the
 //! item's motion and angle, unlocked; the outputs locked, at a new angle (upright ones at 180).
 
+use super::super::addon_calls::Role;
 use super::super::logistics::{self, items};
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
@@ -30,6 +31,7 @@ pub fn register(block: &str, side: ProcessorSide, process: ProcessFn) {
     let mut processors = PROCESSORS.write().unwrap_or_else(|e| e.into_inner());
     processors.retain(|(name, ..)| name != block);
     processors.push((block.to_owned(), side, process));
+    Role::BeltProcessing.registered(block);
     ABOVE.store(
         processors
             .iter()
@@ -62,6 +64,7 @@ fn registration(block: &str) -> Option<(ProcessorSide, ProcessFn)> {
 }
 
 pub(crate) struct Processor {
+    block: String,
     pos: [i32; 3],
     process: ProcessFn,
 }
@@ -72,9 +75,13 @@ pub(crate) fn processor(lv: &ServerLevel<'_>, space: [i32; 3]) -> Option<Process
     }
     let find = |side: ProcessorSide| {
         let pos = side.position(space)?;
-        let id = lv.block_state(pos)?.block().name(&*lv.host);
-        let (registered, process) = registration(&id)?;
-        (side == registered).then_some(Processor { pos, process })
+        let block = lv.block_state(pos)?.block().name(&*lv.host);
+        let (registered, process) = registration(&block)?;
+        (side == registered && !Role::BeltProcessing.dropped(&*block)).then_some(Processor {
+            block,
+            pos,
+            process,
+        })
     };
     ABOVE
         .load(Ordering::Acquire)
@@ -88,6 +95,7 @@ pub(crate) fn processor(lv: &ServerLevel<'_>, space: [i32; 3]) -> Option<Process
         })
 }
 
+/// The machine's answer: [`Process::Pass`], as without a machine, when it panicked.
 fn ask(
     lv: &mut ServerLevel<'_>,
     pos: [i32; 3],
@@ -96,7 +104,9 @@ fn ask(
     locked: bool,
 ) -> Process {
     let mut query = ProcessingQuery::new(&mut *lv.host, lv.level, pos, machine.pos, stack, locked);
-    (machine.process)(&mut query)
+    Role::BeltProcessing
+        .call(&*machine.block, "process", || (machine.process)(&mut query))
+        .unwrap_or(Process::Pass)
 }
 
 /// The angle a machine's output comes to rest at: 180 for an upright item, else a random one
@@ -981,6 +991,74 @@ mod tests {
                         Some(s.stack(COAL, 1))
                     );
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_machine_leaves_the_stack_to_the_next_one() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_panicking_machine_leaves_the_stack_to_the_next_one",
+            || {
+                static ASKED: AtomicBool = AtomicBool::new(false);
+                machine(
+                    |_| {
+                        assert!(!ASKED.swap(true, Ordering::Relaxed), "asked again");
+                        panic!("boom")
+                    },
+                    3,
+                    |s| {
+                        with_world(|w| {
+                            w.dims[0].depots.insert(
+                                DEPOT,
+                                Some(depot::Held {
+                                    locked: true,
+                                    ..depot::Held::new(0, false)
+                                }),
+                            )
+                        });
+                        let locked = || {
+                            let held = with_world(|w| w.dims[0].depots[&DEPOT]).flatten();
+                            held.unwrap().locked
+                        };
+                        depot_process(&mut s.level(), DEPOT);
+                        assert!(ASKED.load(Ordering::Relaxed));
+                        assert!(!locked(), "let go, as by a machine that passes");
+                        assert_eq!(items::slot(&s.level(), DEPOT, 0), Some(s.stack(DIAMOND, 3)));
+                        s.place([0, 63, 0], "mymod:cutter");
+                        register_belt_processing_below("mymod:cutter", |_| Process::Hold).unwrap();
+                        depot_process(&mut s.level(), DEPOT);
+                        assert!(locked(), "the machine below has its turn");
+                    },
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_machine_lets_a_moving_belt_carry_on() {
+        isolated_assembly(
+            "glue::processing::addon::tests::a_panicking_machine_lets_a_moving_belt_carry_on",
+            || {
+                static ASKED: AtomicBool = AtomicBool::new(false);
+                belt_under_machine(
+                    ProcessorSide::Below,
+                    |_| {
+                        ASKED.store(true, Ordering::Relaxed);
+                        panic!("boom")
+                    },
+                    true,
+                    &ASKED,
+                    |_, start| {
+                        let items = with_world(|w| w.dims[0].belts[&start].items.to_save().items);
+                        let items: Vec<_> = items
+                            .unwrap()
+                            .into_iter()
+                            .map(|item| (item.item, item.count, item.locked))
+                            .collect();
+                        assert_eq!(items, [(DIAMOND.to_owned(), 2, false)]);
+                    },
+                );
             },
         );
     }

@@ -9,6 +9,40 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
+
+A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the
+call now, logged once with the mod, the callback and the registration, and that registration is dropped.
+
+Can it be caught there? Yes. The addon, Create and the client all need the same `libstd` (`readelf -d`), so they share one panic runtime.
+
+Played with two addons made from one source, not in the repository. In `probe` every callback panics (23 registrations), in `other` none does. Single
+player, and a dedicated server with a joined client; clicks and schedules in survival. Main `98fb7fa6` in single player for the whole
+scene; on the server only a spouting target and a goggle tooltip.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Create's own spout, basin and commands after the first panics | ten hooks of Create and the addons switched off, its level tick among them; the spout fills nothing, commands fail | go on |
+| The healthy addon's 23 registrations beside it | not working | all work |
+| Log | the hook that was switched off, not what caused it | one error for each of the 23, naming `probe`; each panicked once and was never asked again |
+| Spout over a block and a basin, depot under a machine, depot in a fan's air, arm | nothing moves | 1000 mB kept, the basin filled by the other mod's; 8 and 5 coal kept; the arm holds its 6 coal |
+| Spout target and arm point that store the goods and set a block, then panic | not played | both undone: the target and the bin are empty, no block; the healthy ones stand |
+| Kinetic part, forwarder, boiler heater, edge point | - | as not registered |
+| Basin recipe with a predicate, schematicannon with a priced block | - | 3 of 3 pressed; two printed for two of the block |
+| Setting whose `on_change` panics, tuned Redstone Links, display link | - | value 40, the frequencies and the chosen source kept |
+| Bearing with an actor, an interaction, an attached block and a barrel | - | turns on; all blocks land, or drop where another landed first; 9 coal in the barrel |
+| Train on a condition that panics | - | pauses with its schedule, and runs on with the other mod's condition |
+| World opened again with `probe` mended | - | the value, frequency, display source, edge point and schedule are back in use, and the arm puts its coal down |
+
+For the panic in a click on a moving block the game printed its own report as well ("Recovered from an error"). Create and the player went on.
+
+Tests: one for each kind of callback, and the helper's own. With the catch taken out 22 fail, and nothing else does. With the undoing taken out the spout's and the arm's fail.
+
+**Not played:** a panic on a moving belt or on a loose item in a fan's air (the belt has a test), a spouting block entity, an arm point that gives items
+(test only), a display target whose size panics (test only), another player's client that has the panic alone. The cost was timed only outside the game:
+a trivial call takes 2.4 ns with the catch, 1.5 ns without (best of 200 runs). Once something was dropped, each call also looks through the list of
+dropped ones. The transaction round a commit was not timed.
+
 ## Bearings that stood still after reopening, and anchors removed as their chunk loads (branch `fix/bearing-reopen`, #1289, #1270), in game on Dev `814d486`
 
 - **A bearing stood still after reopening.** An actor that is held up, such as a drill on a block, stops the structure. The save kept that as a speed of
