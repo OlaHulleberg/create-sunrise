@@ -412,6 +412,11 @@ pub trait Subsystem: Sync {
     /// After a server level's tick.
     fn level_tick(&self, _lv: &mut ServerLevel<'_>) {}
 
+    /// As a server level's turn begins, once the data of its columns come in is read, before
+    /// anything of it ticks: what the files say happened since the columns were written is made
+    /// so.
+    fn level_turn_begins(&self, _lv: &mut ServerLevel<'_>) {}
+
     /// Drops what blocks gone since held, whether there was any. It runs before the level's tick
     /// and before a save, either of which can write the column without the block, and maybe again
     /// for what that breaks.
@@ -426,6 +431,10 @@ pub trait Subsystem: Sync {
 
     /// `Hooks::world_save_start`, with the overworld: `SavedData` written in this save.
     fn world_save_start(&self, _overworld: &mut ServerLevel<'_>) {}
+
+    /// `Hooks::world_saved`, with the overworld: the save ended, `flushed` when all of it is on
+    /// the disk.
+    fn world_saved(&self, _overworld: &mut ServerLevel<'_>, _flushed: bool) {}
 
     /// Publish live entity state after every subsystem has finished mutating the level.
     /// Like Create's BlockEntity.write, this must observe the final state, including
