@@ -9,6 +9,47 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Items and water that carry data in the machines (branch `fix/machines-take-data`, #1234, #1280), in game on Dev `814d486`
+
+- **Dropped items with data were refused.** A basin, millstone and saw left a worn, named, enchanted or dyed item lying, and so did a belt that ended at one. A saw refused it from a
+  hopper or funnel too, crushing wheels from a hopper, and a millstone from an arm. They take it now, as Create does, and it comes out with its data.
+- **Data was lost without a word** in two places: a recipe that took some of a named stack in a basin left the rest without its name (shown by a test), and an arm put an item on a saw or
+  into crushing wheels without its data (from the code).
+- **A saw and crushing wheels save the whole stack.** A saw keeps it on a moving structure too. Older saves read as before.
+- **A recipe uses such an item** as any other of its kind, as in Create. The rest of the stack in a basin keeps its name.
+- **A saw cuts a package open**, as in Create.
+- **A hose pulley stopped after three buckets of water with data.** It took the plain water it had placed for another fluid. Drawing up, the bottomless rule and open pipe ends were right already; tests now cover them.
+
+"Before" is main `b47dc94c`. Survival, single player and a dedicated server with a joined client; the same result in both modes unless noted. The items: a named, worn, enchanted sword; a dyed, worn chestplate; a shulker box of
+27 books of 45 long pages; named wheat, logs and snowballs. Each was compared with the original, component by component, and counted.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Sword, chestplate, shulker box and 5 wheat dropped on a basin, then the basin broken | all stay lying | all taken, all back whole |
+| 5 named wheat on a millstone, broken after one was milled | stays lying | 4 left with their name, the fifth milled |
+| Sword on a millstone (nothing mills it) | stays lying | stays lying |
+| Sword, chestplate, shulker box on a turning saw | stay lying | taken, thrown out whole |
+| 3 named logs on a saw | stay lying | 3 stripped logs |
+| Package with 7 named diamonds and 12 dirt on a saw | stays lying | cut open: 7 named diamonds, 12 dirt |
+| Sword thrown on a saw by the player; the saw broken, or taken with a wrench | stays lying | taken, back whole both ways |
+| Shulker box and sword through a hopper into a basin and out below; by funnel in and out | whole | whole |
+| Shulker box by hopper into a saw, sword by funnel | refused | taken, out whole |
+| 6 named snowballs in a basin under a press | stay lying | 1 snow block, 2 left with their name |
+| 5 named wheat on crushing wheels | crushed | crushed |
+| 5 named wheat by hopper into crushing wheels (server) | refused | crushed |
+| Sword and shulker box on a depot, then broken; the same across an item drain (server) | whole | whole |
+| Shulker box and sword on a belt into a basin, sword into a saw | not taken | taken, whole |
+| Saw holding the sword, pushed by a piston, broken after | not taken | rides along, back whole |
+| Shulker box in a saw, with chestplate in a basin, wheat in a millstone; closed and opened, then broken | not taken | all back whole |
+| 8,000 mB of water with data into a trench, slow pump | 3 sources, 5,000 mB stays | 8 sources, nothing left |
+| The same in a 3 by 3 pool with a fast pump | 8 sources | 8 sources |
+| 8,000 mB of plain water into both; 8 sources drawn up | 8,000 mB | 8,000 mB |
+
+A client on the server drew the sword on a saw and items in a basin (looked at once), and no client was thrown out. The wheels' last change came after the full run; wheels, belts and reopening were played again in single player, wheels on the server.
+
+Covered by tests only: an arm onto a basin, millstone and saw, a basin's results waiting at its spout, a sequenced assembly's progress on a named item, crushing wheels saved with such an item, and saves from before.
+Not played or tested: a press's results on a depot beside a named stack. Drawing plain water up into a tank of water with data, and the bottomless rule, were tested in the engine but not played.
+
 ## Motors and other blocks that lost their settings beside a moving gantry (branch `fix/motor-speed`, #1250), in game on Dev `814d486`
 
 - **Lost in the save, not on reading.** The mod reads a chunk's data as it comes and hears of its block entities later. A save in between found no block in the engine and

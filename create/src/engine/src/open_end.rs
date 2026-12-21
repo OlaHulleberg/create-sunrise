@@ -474,6 +474,29 @@ mod tests {
         assert_eq!(end.fill(&mut s, Fluid::Water, 40, true), 0);
     }
 
+    /// `OpenEndedPipe` compares the world's fluid with the stack's fluid alone, and its tank and
+    /// what is asked of it as stacks.
+    #[test]
+    fn water_with_data_goes_out_of_an_open_end_as_water() {
+        let water = Fluid::of_key("minecraft:water#0a00").unwrap();
+        let mut end = OpenEnd::default();
+        let mut s = air();
+        s.fluid = Some((Some(Fluid::Water), false));
+        assert_eq!(end.fill(&mut s, water, 1000, true), 1);
+        assert_eq!(end.fill(&mut s, water, 1000, true), 999);
+        assert_eq!(end.tank, None);
+        assert!(s.log.iter().all(|l| !l.starts_with("spill")), "{:?}", s.log);
+        assert!(s.fluid.is_some_and(|f| f.1));
+        let mut log = Spot {
+            waterlogged: Some(false),
+            ..Spot::default()
+        };
+        end.fill(&mut log, water, 1000, true);
+        end.fill(&mut log, water, 1000, true);
+        assert_eq!(log.waterlogged, Some(true));
+        assert_eq!(end.drain(&mut log, 1000, Some(water), true), None);
+    }
+
     #[test]
     fn two_open_ends_keep_their_own_tanks() {
         let (mut a, mut b) = (OpenEnd::default(), OpenEnd::default());
