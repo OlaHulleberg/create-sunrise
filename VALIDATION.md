@@ -9,6 +9,68 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Trains and drivers around a crash (branch `fix/trains-kept`, #1282, #1002), in game on Dev `814d486`
+
+**#1282.** The game writes a column by itself about every ten seconds, mid-tick and when it unloads. The railway's file was only
+written when a world save started. A train assembled since then had its blocks gone from the columns but was in no file. One taken
+apart had its blocks back in the columns and was still in the file, so it came back twice. Create's Java has the same gap
+(`RailwaySavedData` is plain `SavedData`).
+
+Played on main `1684c286` and on the branch, single player and a dedicated server with a joined client, the player in survival. Four
+trains of 32 blocks each, with a chest of 7 diamonds, a barrel of 5 emeralds and two villagers on the seats. The world was saved, a
+train assembled or taken apart, and the game killed (SIGKILL) after the time given. Then it was opened and every block, item and
+villager counted; a train still there was taken apart for the count.
+
+| Kill | Main, single player | Main, server | Branch, both |
+| --- | --- | --- | --- |
+| 3 s and 14 s after assembling | 0 of 4: train, blocks and goods gone, villagers left | 0 of 4, the same | 4 of 4 |
+| 2 s after assembling, the player far off | 0 of 4: villagers gone too | 0 of 4 | 4 of 4 |
+| During a save started right after assembling | 4 of 4 | 2 of 4: two trains twice, 14 diamonds | 4 of 4 |
+| 14 s after taking apart | 0 of 4: blocks and train, everything twice | 0 of 4, twice | 4 of 4 |
+| 2 s after taking apart, the player far off | 0 of 4, twice | 0 of 4, twice | 4 of 4 |
+| During a save started right after taking apart | 4 of 4 | 0 of 4: the whole train and its villagers gone | 4 of 4 |
+| Assembled, taken apart 0.6 s later, killed 12 s on | 4 of 4 | 4 of 4 | 4 of 4 |
+| At once after assembling, at once after taking apart, and assembled again 0.4 s after taking apart | not played | not played | 4 of 4 each |
+
+Played again on `08f801d4`, six trains a case: 72 of 72 in single player and 72 of 72 on the server, with eight seconds after assembling
+added. (The final commits change only how the schedule is put back, played below.)
+
+Taken apart by hand with the station's screen, one train, the player in survival beside it, then killed. "Full" is a pack with no room, so
+the schedule drops at the station. A schedule that drops at the station lands on it and becomes its auto-schedule, as in Create
+(`SharedDepotBlockMethods.onLanded`); that was counted as kept. Eight cases each: killed 1 s and 14 s after, with the pack full or not, after
+a save, and 2 s after with the player gone far off. On the final commit three more: killed, opened, saved and killed again, after 1 s, 14 s, and
+1 s with the pack full. On the server the save was `save-all`, which doesn't flush. In single player it was the control tool's save, which
+may or may not flush. (A first single-player run used `save-all`, which single player doesn't have, so it saved nothing; it was run again.)
+
+| | Main | Branch |
+| --- | --- | --- |
+| Single player | 3 of 8: the train back as well as its blocks, goods twice, in the other 5 | 8 of 8, and 11 of 11 on the final commit |
+| Server | 4 of 8, the same twice in the other 4 | 8 of 8, and 11 of 11 on the final commit |
+
+The schedule the player got back is in no save after a kill. On the branch the station takes it as its auto-schedule once its chunk has
+ticked for two seconds, in the same file write that forgets it, so a second kill doesn't give it again. Next to a station that has one, it drops
+as an item, and is forgotten once a flushed save has the item. It isn't put back if the player was saved holding it. Every case had exactly one
+schedule, in the pack, on the ground or on the station, on both builds. A unit test plays the second kill; the earlier build gave the schedule
+twice there.
+
+**#1002.** Not reproduced. Ten trains with a villager at each end, the even ones driving a schedule between two stations and the odd ones
+standing, were stopped and opened again ten times. Each time the player was beside them, far off (their chunks unloaded and the drivers
+put away), leaving, or coming back. Main, single player and server: 0 of 200 drivers lost or off their seat. With a kill instead of a stop,
+eight times after a save: 0 of 160. The branch gives the same, and again on `08f801d4`, killed four times with the player beside, far off, leaving and coming back: 0 of 80. Two ways a driver was lost were found by reading, and are fixed with tests:
+- A driver kept as data, whose summon the game refused or whose seat someone else had taken, was dropped.
+- A driver put away with a carriage that had left the ticking chunks was dropped when the train was taken apart.
+
+Tests: each part taken out fails its tests: the assembly's record (6), the taking apart's (2), the level's turn (1), the same-block check (1),
+letting go of the record after a save (3), marking the file when a save starts (1), keeping a driver who boarded since the file was written (1),
+refusing a villager whose old chunk comes back (1), forgetting a schedule once it is put back (1), a driver who can't sit yet (1), a waiting
+driver at taking apart (1).
+
+Run on the final commit: `/root/orch/check-par.sh`: the SDK check, `cargo fmt --check`, `cargo clippy --all-targets`, the mod's tests (1541, 2032,
+4 and 1), the data tests (76) and the fuzzer's fmt and tests (173 and 1). All passed.
+
+Not played: a train in the Nether, a seated player at the kill (players on seats are not counted here at all), a train over unloaded columns at taking apart. The file's cost: it is written once
+per assembly and taking apart, as at a save; not measured.
+
 ## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
 
 A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the

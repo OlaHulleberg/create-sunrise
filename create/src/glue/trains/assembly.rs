@@ -400,6 +400,8 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     super::super::persist::mark_pos_unsaved(dim, pos);
     super::controls::disassembled(lv, t.id);
     super::actors::disassembled(lv, t.id);
+    // One put away with its carriage is only the train's (Create takes no train apart then).
+    changes::mobs_wait(dim, super::riding::riders_of(t.id), &lands);
     super::riding::train_gone(lv, t.id);
     send_train_clear(lv, t.id);
     if let Some(train) = kept {

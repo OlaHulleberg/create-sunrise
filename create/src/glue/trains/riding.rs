@@ -314,7 +314,8 @@ fn carried(lv: &ServerLevel<'_>, at: Target) -> Option<[f64; 3]> {
 /// once the carriage's entity would be back (`createEntity`, its anchor in an entity-ticking
 /// chunk) and the seat is within the part of it here, a saved mob is spawned again where the
 /// carriage stands (`EntityType.loadEntityRecursive`, `moveTo(positionAnchor)`) and seated, and
-/// its entry goes, as Create's does whether or not it loaded. A player sits down when online, else waits for them to join. A rider saved by UUID
+/// its entry goes; one that couldn't be spawned or seated waits on (in Create it is gone). A player
+/// sits down when online, else waits for them to join. A rider saved by UUID
 /// alone (an older save) is found by it anywhere in the level; its entry goes once the
 /// carriage has been back `GRACE_TICKS` ticks without it. Those of a train gone are forgotten.
 /// Whichever level shows the seat has its rider: a train can stand in two.
@@ -344,22 +345,25 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
             continue;
         }
         if let Some(mut data) = seat.data.clone() {
-            remove(&seat);
-            let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
+            // Someone else sits there: it waits for them to get off.
+            if occupied(at) {
                 continue;
-            };
-            let Ok(kind) = kind.to_string() else {
-                continue;
-            };
-            let spawned = lv
+            }
+            // Back with its chunk already (saved there as the world saved): that one sits.
+            let mob = lv
                 .level
-                .summon(lv.host, &kind, spawn_at, data)
-                .ok()
-                .flatten()
-                // Back with its chunk already (saved there as the world saved): that one sits.
-                .or_else(|| lv.level.entity_by_uuid(&*lv.host, EntityUuid(uuid)));
-            if let Some(mob) = spawned {
-                sit_entity(lv.host, dim, mob, at);
+                .entity_by_uuid(&*lv.host, EntityUuid(uuid))
+                .or_else(|| {
+                    let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
+                        return None;
+                    };
+                    let kind = kind.to_string().ok()?;
+                    let spawned = lv.level.summon(lv.host, &kind, spawn_at, data);
+                    spawned.ok().flatten()
+                });
+            // The only copy of it: refused, it waits and is asked for again.
+            if mob.is_some_and(|mob| sit_entity(lv.host, dim, mob, at)) {
+                remove(&seat);
             }
             continue;
         }
@@ -606,14 +610,17 @@ pub fn sit(host: &mut dyn ServerHost, dim: usize, player: u128, at: Target) {
     sit_entity(host, dim, p.entity(), at);
 }
 
+fn occupied(at: Target) -> bool {
+    SEATS.with_borrow(|s| {
+        s.iter()
+            .any(|s| s.at == at && matches!(s.state, State::Seated { .. }))
+    })
+}
+
 /// `rider` (a player, or a mob a train took along from a seat) sits on the carriage's seat
 /// `at`. Whether it sat.
 pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: Target) -> bool {
-    let taken = SEATS.with_borrow(|s| {
-        s.iter()
-            .any(|s| s.at == at && matches!(s.state, State::Seated { .. }))
-    });
-    if taken {
+    if occupied(at) {
         return false;
     }
     let Some(f) = frame(dim, at) else {
@@ -1314,7 +1321,7 @@ pub(super) mod tests {
         [pos[0] >> 4, pos[2] >> 4]
     }
 
-    fn uuid_ints(u: u128) -> Tag {
+    pub(in crate::glue::trains) fn uuid_ints(u: u128) -> Tag {
         Tag::IntArray(vec![
             (u >> 96) as i32,
             (u >> 64) as i32,
@@ -1779,6 +1786,64 @@ pub(super) mod tests {
                 });
             },
         );
+    }
+
+    /// The game refuses to spawn it, or someone else sits there: it waits on, and sits once it can.
+    #[test]
+    fn a_mob_that_can_t_sit_down_yet_is_not_lost() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_that_can_t_sit_down_yet_is_not_lost",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train(&mut world);
+                let at = Target {
+                    train: id,
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                with_test_world(world, || {
+                    let data = Compound::from([
+                        ("id".into(), Tag::String(VILLAGER.into())),
+                        ("UUID".into(), uuid_ints(99)),
+                    ]);
+                    riders_loaded(0, id, vec![(0, [0; 3], 99, Some(data.clone()))]);
+                    let waits = [(0, [0; 3], 99, Some(data))];
+
+                    s.refuses_summons = true;
+                    seat_pending(&mut s.level());
+                    assert_eq!(riders_of(id), waits);
+                    s.refuses_summons = false;
+
+                    let other = s.mob(VILLAGER, 7, Compound::new());
+                    assert!(sit_entity(&mut s, 0, other, at));
+                    seat_pending(&mut s.level());
+                    assert_eq!(riders_of(id)[..1], waits);
+                    assert_eq!(s.mobs_of(99), 0, "not on the track");
+
+                    train_seat_freed(&mut s, at);
+                    for _ in 0..2 {
+                        seat_pending(&mut s.level());
+                        let mob = s.mobs.iter().find(|m| m.uuid == 99).unwrap().entity;
+                        assert_eq!(seat_of(&s, mob), Some(at));
+                        assert_eq!((s.mobs_of(99), riders_of(id).len()), (1, 1));
+                    }
+                    forget();
+                });
+            },
+        );
+    }
+
+    /// Who sits on `at` gets off.
+    fn train_seat_freed(s: &mut TestServer, at: Target) {
+        let seats = SEATS.with_borrow(Clone::clone);
+        let Some(State::Seated { stand }) = seats.iter().find_map(|v| {
+            (v.at == at && matches!(v.state, State::Seated { .. })).then_some(v.state)
+        }) else {
+            panic!("no one sits");
+        };
+        let stand = s.level().host.entity(stand).unwrap();
+        stand.eject_passengers(&mut *s.level().host);
+        follow(&mut s.level());
     }
 
     #[test]

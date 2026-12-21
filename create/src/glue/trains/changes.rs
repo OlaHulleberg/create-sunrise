@@ -428,21 +428,34 @@ fn give_back_again(lv: &mut ServerLevel<'_>, id: i64, gave: &GaveBack) -> Column
         });
         crate::glue::persist::mark_pos_unsaved(dim, gave.station);
     }
-    let mobs = riders.into_iter().filter_map(|(c, o, uuid, data)| {
-        let pos = gave.lands.get(usize::from(c))?.place(o);
-        Some((pos, Off::Mob(uuid, data?)))
-    });
-    let [x, y, z] = gave.station;
-    let schedule = t.schedule.map(|s| ([x, y + 1, z], Off::Schedule(id, s)));
+    mobs_wait(dim, riders, &gave.lands);
+    if let Some(s) = t.schedule {
+        let [x, y, z] = gave.station;
+        wait(dim, [x, y + 1, z], Off::Schedule(id, s));
+    }
+    columns
+}
+
+fn wait(dim: usize, pos: [i32; 3], off: Off) {
+    let ticks = 0;
     WAITING.with_borrow_mut(|w| {
-        w.extend(mobs.chain(schedule).map(|(pos, off)| Waiting {
+        w.push(Waiting {
             dim,
             pos,
             off,
-            ticks: 0,
-        }));
+            ticks,
+        })
     });
-    columns
+}
+
+/// The mobs among `riders`, whose train was taken apart, are there where their seats landed once
+/// that place ticks.
+pub(super) fn mobs_wait(dim: usize, riders: Vec<riding::Rider>, lands: &[Landing]) {
+    for (c, o, uuid, data) in riders {
+        if let (Some(land), Some(data)) = (lands.get(usize::from(c)), data) {
+            wait(dim, land.place(o), Off::Mob(uuid, data));
+        }
+    }
 }
 
 /// A mob or schedule let off by a train that was taken apart, not in the level: it wasn't on
@@ -539,7 +552,8 @@ mod tests {
         KEPT, PLACARD, SIGN, SIGN_AT, STATION, give_kept, kept, kept_rig, sign_text, take_kept,
     };
     use super::super::assembly::{assemble, disassemble};
-    use super::super::test_server::{AIR, TestServer, isolated_assembly};
+    use super::super::riding::tests::uuid_ints;
+    use super::super::test_server::{AIR, TestServer, VILLAGER, isolated_assembly};
     use super::*;
     use crate::glue::contraptions::actors;
     use crate::glue::world::{note_level, with_test_world};
@@ -808,6 +822,34 @@ mod tests {
                 );
                 nothing_dropped(s);
             }
+        });
+    }
+
+    /// A driver put away with its carriage, which doesn't tick, when the train is taken apart.
+    #[test]
+    fn a_waiting_driver_is_where_its_seat_landed() {
+        run("a_waiting_driver_is_where_its_seat_landed", |s| {
+            assert!(assemble(&mut s.level(), STATION));
+            let id = with_world(|w| w.railway.trains[0].id).unwrap();
+            let data = Compound::from([
+                ("id".into(), Tag::String(VILLAGER.into())),
+                ("UUID".into(), uuid_ints(99)),
+            ]);
+            riding::riders_loaded(0, id, vec![(0, [0, 1, 0], 99, Some(data))]);
+            s.not_ticking.insert(FIRST);
+            assert!(disassemble(&mut s.level(), STATION, None));
+            let ticks = |s: &mut TestServer| {
+                for _ in 0..2 * GRACE_TICKS {
+                    riding::tick(&mut s.level());
+                    put_right(&mut s.level());
+                }
+            };
+            ticks(s);
+            assert_eq!(s.mobs_of(99), 0);
+            s.not_ticking.clear();
+            ticks(s);
+            assert_eq!(s.mobs_of(99), 1);
+            assert_eq!(riding::riders_of(id), []);
         });
     }
 
