@@ -909,6 +909,9 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
             return;
         }
         for mut r in removed {
+            if !kept::read_unread(lv, &mut r) {
+                continue;
+            }
             kept::landing(lv, &mut r);
             match r.structure {
                 Structure::Piston(m) => bearings::land_removed_piston(lv, r.pos, m, &r.written),
@@ -916,6 +919,7 @@ pub(crate) fn put_back_removed(lv: &mut ServerLevel<'_>) {
                     bearings::land_removed(lv, r.pos, facing, w, &r.written);
                 }
                 Structure::Lift(held) => lifts::land_removed(lv, r.pos, &held, &r.written),
+                Structure::Unread => {}
             }
         }
     }

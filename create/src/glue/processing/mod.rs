@@ -324,6 +324,22 @@ pub(crate) fn spill_removed(
     }
 }
 
+/// What the deployers held that a removal without side effects
+/// (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) took.
+pub(crate) fn drop_left(lv: &mut ServerLevel<'_>) {
+    let left = with_world(|w| {
+        let d = &mut w.dims[lv.dim];
+        let removed = &mut d.removed_deployers;
+        std::mem::take(&mut d.deployers_left)
+            .into_iter()
+            .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
+            .collect::<Vec<_>>()
+    });
+    for (pos, facing, gone) in left.into_iter().flatten() {
+        throw_out(lv, pos, facing, &gone);
+    }
+}
+
 /// `DeployerBlockEntity.discardPlayer` of a deployer that a command replaced: its removal effects
 /// didn't run, and its overflow went with the block entity (`API_GAPS.md`).
 fn throw_out(
@@ -723,20 +739,13 @@ impl Subsystem for Processing {
     /// removed, burners, and what the basins kept for ones that are gone. The machines
     /// themselves work at their own turns in logistics' block-entity walk.
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
-        // What a removal without side effects (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) left.
-        let left = with_world(|w| {
+        THROWN.with_borrow_mut(Vec::clear);
+        drop_left(lv);
+        with_world(|w| {
             let d = &mut w.dims[lv.dim];
             d.removed_inventories.clear();
-            let mut removed = std::mem::take(&mut d.removed_deployers);
-            std::mem::take(&mut d.deployers_left)
-                .into_iter()
-                .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
-                .collect::<Vec<_>>()
+            d.removed_deployers.clear();
         });
-        THROWN.with_borrow_mut(Vec::clear);
-        for (pos, facing, gone) in left.into_iter().flatten() {
-            throw_out(lv, pos, facing, &gone);
-        }
         deployer::redstone_updates(lv);
         crafter::drop_removed(lv);
         fan::begin_tick(lv);
