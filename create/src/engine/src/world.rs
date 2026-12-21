@@ -989,6 +989,26 @@ pub struct Windmill {
     pub extras: crate::actors::Carried,
 }
 
+impl Windmill {
+    /// `getAngularSpeed` ([`crate::bearing::angular_speed`]) at the bearing's `speed`.
+    pub fn angular_speed(&self, speed: f32) -> f32 {
+        let generated = crate::contraption::windmill_speed(self.sails, self.clockwise);
+        crate::bearing::angular_speed(self.kind == BearingKind::Windmill, generated, speed)
+    }
+
+    /// `MechanicalBearingBlockEntity.tick` turns whatever no actor holds, each tick at the speed
+    /// it finds. A save made while one held the structure has it at none: from its first tick
+    /// after, at `now`, it goes on at that of `speed`. Whether it stood so.
+    pub fn goes_on(&mut self, now: i64, speed: f32) -> bool {
+        let rpm = self.angular_speed(speed);
+        let stood = !self.stalled && self.turn.rpm == 0.0 && rpm != 0.0;
+        if stood {
+            self.turn.rebase(now - 1, rpm);
+        }
+        stood
+    }
+}
+
 /// An encased fan (`EncasedFanBlockEntity`): its facing, speed and air current, and the depots
 /// and belt segments in the current with the processing each gets.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -8022,11 +8042,7 @@ impl CreateWorld {
             return;
         };
         let windmill = m.kind == BearingKind::Windmill;
-        let angular = crate::bearing::angular_speed(
-            windmill,
-            crate::contraption::windmill_speed(m.sails, m.clockwise),
-            speed,
-        );
+        let angular = m.angular_speed(speed);
         m.turn.speed_changed(previous, speed, angular, m.stalled);
         if crate::bearing::sign_changed(previous, speed) {
             d.turned_structures.push(pos);
@@ -16358,6 +16374,43 @@ mod tests {
         assert_eq!(m.turn.rpm, 2.0);
         assert!((m.turn.angle_at(125) - 15.0).abs() < 1e-3);
         assert!((m.turn.angle_at(150) - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_structure_saved_as_an_actor_held_it_goes_on_from_its_angle() {
+        use crate::bearing::Turn;
+        for (kind, speed, stalled, rpm) in [
+            (BearingKind::Mechanical, 4.0, false, 4.0),
+            (BearingKind::Mechanical, -4.0, false, -4.0),
+            (BearingKind::Windmill, 1.0, false, 2.0),
+            // Stopped or overstressed, and held in its first tick already.
+            (BearingKind::Mechanical, 0.0, false, 0.0),
+            (BearingKind::Mechanical, 4.0, true, 0.0),
+        ] {
+            let mut w = Windmill {
+                blocks: vec![],
+                sails: 16,
+                clockwise: true,
+                kind,
+                turn: Turn {
+                    angle: 90.0,
+                    since: 100,
+                    rpm: 0.0,
+                    limit: Some(45.0),
+                },
+                stalled,
+                extras: Default::default(),
+            };
+            assert_eq!(w.goes_on(500, speed), rpm != 0.0, "{kind:?} {speed}");
+            assert_eq!(w.turn.angle_at(499), 90.0);
+            let turned = crate::kinetics::convert_to_angular(rpm);
+            assert_eq!(w.turn.angle_at(500), 90.0 + turned, "{kind:?} {speed}");
+            assert_eq!(w.turn.limit, Some(45.0));
+            // One that turns is left alone.
+            let turn = w.turn;
+            assert!(rpm == 0.0 || !w.goes_on(510, 9.0));
+            assert_eq!(w.turn, turn);
+        }
     }
 
     #[test]

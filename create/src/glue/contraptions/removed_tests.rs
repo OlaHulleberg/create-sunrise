@@ -799,3 +799,30 @@ fn a_column_written_after_the_landing_gets_nothing_twice() {
         },
     );
 }
+
+/// The structure saved for a bearing that turns has the angle of the save, whatever was published.
+#[test]
+fn a_bearing_is_saved_at_the_angle_it_has_turned_to() {
+    run("a_bearing_is_saved_at_the_angle_it_has_turned_to", |s| {
+        use crate::glue::subsystem::Subsystem as _;
+        moving(s, BEARING_UP, AT);
+        let mut lists = Compound::new();
+        super::bearings::chunk_save(&s.level(), [0, 0], &mut lists);
+        let mut saved = crate::glue::entity_data::Entities::new();
+        crate::glue::entity_data::split(&lists, "pos", &super::STRUCTURES, &mut saved);
+        let mut fields = saved.remove(&AT).unwrap();
+        let turn = Turn {
+            angle: 200.0,
+            since: (1 << 40) + 7,
+            rpm: 4.0,
+            limit: Some(30.0),
+        };
+        with_world(|w| w.dims[0].windmills.get_mut(&AT).unwrap().turn = turn);
+        let block = create_engine::Block::MechanicalBearing;
+        super::Contraptions.live_fields(0, 0, AT, block, &mut fields);
+        let data = crate::glue::entity_data::join(&fields, AT, "pos", &super::STRUCTURES);
+        let mut read = super::bearings::windmills_from_nbt(&s.level(), &data);
+        let was = Turn { since: 0, ..turn };
+        assert_eq!(read.pop().map(|(_, w)| w.turn), Some(was));
+    });
+}
