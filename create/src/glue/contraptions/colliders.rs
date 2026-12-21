@@ -204,15 +204,28 @@ pub fn pose(dim: usize, owner: Owner) -> Option<Pose> {
 /// its side.
 pub fn fits(dim: usize, owner: Owner, at: [f64; 3], body: [f64; 2]) -> Option<[f64; 3]> {
     PLACED.with_borrow(|m| {
-        let p = m.get(&(dim, owner))?;
-        let [x, _, z, _] = p.rotation;
-        if 1.0 - 2.0 * (x * x + z * z) <= UPRIGHT {
-            return None;
-        }
+        let p = m.get(&(dim, owner)).filter(|p| upright(p.rotation))?;
         let place = [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
         let fits = create_engine::rejoin::fits(&p.shape.boxes, place, body)?;
         Some([at[0], at[1] + fits[1] - place[1], at[2]])
     })
+}
+
+/// Whether nothing of structure `owner` stands between its places `from` and `to`
+/// ([`create_engine::rejoin::clear`]).
+pub fn clear(dim: usize, owner: Owner, from: [f64; 3], to: [f64; 3], body: [f64; 2]) -> bool {
+    PLACED.with_borrow(|m| {
+        m.get(&(dim, owner)).is_some_and(|p| {
+            let framed = |at: [f64; 3]| [0, 1, 2].map(|i| at[i] - 0.5 + p.shift[i]);
+            create_engine::rejoin::clear(&p.shape.boxes, framed(from), framed(to), body)
+        })
+    })
+}
+
+/// Whether a structure turned by `rotation` stands upright enough to stand on.
+pub fn upright(rotation: [f32; 4]) -> bool {
+    let [x, _, z, _] = rotation;
+    1.0 - 2.0 * (x * x + z * z) > UPRIGHT
 }
 
 /// The share of up a structure keeps that is not on its side; the steepest track's is more.

@@ -77,6 +77,45 @@ and the reason is logged once. Also on `f49eb619`, on a server: seated on each o
 chunk unloaded for 25 s, on it; five rides of a 64 rpm elevator left under way, on it. `3b71b7c4` after that only moves the hand-off height into the engine,
 the same expression; it was not played.
 
+**After the second review.** The server took the place a client told without having seen the player on that structure or
+in that level: a modified client was taken along by a lift it never stood on, into a closed room, and a client sent to
+the overworld by a command came back on its train in the Nether. Now the server keeps its own record: the structure whose
+pose of the last 40 ticks had its floor at the player's feet, give or take a tick of its way, in their level (a floor a
+jump's height under them is not enough). The client's place is taken only on that
+structure, in that level, within 1.5 blocks of its way, on a floor, with nothing of it between that place and the
+server's own, finite and within 4096 blocks, at up to ten words at once and one a tick after; otherwise the server's own
+place stands while it still has them on it. A change of level, death or spectating forgets both. Two more faults, found by
+debug logs: leaving in the first blocks of a fast lift's way down, the floor drops away faster than the player falls, so
+their client no longer said it carried them and the server dropped the place; the server's own record now keeps it.
+And in the 6-wide tunnel the seat put their head in the ceiling, and the search for ground only lifted them, so every
+spot failed and they went to the world spawn; now it goes down from there, to the floor beside the rails (the train taken
+apart, a cabin's width counts as its lane).
+
+Played on a build of the fix with debug logging, then again on the final commit with only a review-only hook (never
+committed) that makes the client tell a place at an offset from its feet, or nothing more, and a line logging the
+client's place for the rig; survival, 20 health, no effects. After: the debug build, then the final commit.
+
+| Scene | Before (`4510078c`) | After |
+| --- | --- | --- |
+| Forged: standing outside a glass room on an elevator, the client tells a place inside, 1.47 blocks off (server: the lift called up meanwhile too; single player) | not played here (review: inside the room) | outside, 20 hp, nothing kept: server honest, forged, and forged with the lift called up 50 blocks; single player honest and forged; final: server forged with the lift called, single player forged |
+| Server: standing on a train in the Nether, a command to the same place in the overworld, kicked, back; honest client and a client that tells nothing more | back on the train in the Nether (honest; the silent client not played here) | in the overworld where they were, 20 hp, both, on both builds |
+| Elevator 256 rpm, left 4 to 9 blocks into its way down | dead: single player 2/2, server 50 ms 2/2 | on it at the floor, 20 hp: single player 3/3, server 0, 50 and 150 ms 3/3 each; final: 3/3 each |
+| The same, going up | on it 2/2 each | on it 3/3 each; final: 3/3 each |
+| Tunnel 6 wide, train taken apart while away (server) | world spawn, 180 blocks off | on the floor beside the rails, 20 hp, there 20 s later, on both builds |
+
+The earlier table again, short, on the final commit with the same hook and line (survival, 256 rpm, leaving under way): elevator (middle, edge) single player 4/4, server 50 ms 4/4;
+pulley single player 4/4, server 50 ms 4/4; bearing (middle, seated) 4/4 and 4/4; gantry (middle, seated) 4/4 and 4/4;
+driving train, single player and server: seated 2/2 each, standing back on it 0.5 to 0.9 blocks further back and 0.5 up,
+2/2 each, as before this round (cause not found). No round lost health on return; on the train, health sampled for 12 s
+after return stayed what it was as they left. In single player the rig's train rounds start at 19.5 and then 17 health,
+lost before they leave, as on main.
+
+Checks on the commit: the SDK check, formatting, Clippy for mod, engine and fuzzer clean; 1571 mod tests, 2059 engine, 76 `create-data` and 173 + 1 fuzzer tests pass. Each of the 26 parts of
+this round taken out in turn fails a test. Not done: whether the server keeps an online player out of a structure's walls;
+a forged place through a wall from a player standing on the structure (unit tests only); the Nether hop in single player (the rig drives it with server commands); the tunnel in single player, where nothing
+takes the train apart while the player is away; a train other than
+the rig's (its lane came from the cabin's width, as the train was taken apart).
+
 **Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
 
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`

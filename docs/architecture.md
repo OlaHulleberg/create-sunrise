@@ -75,9 +75,12 @@ ambience), packages, stock, schematics, decor, copycats, items and equipment, ad
    the trains change in its blocks waits for its own tick (`railway.rs`, `Changes`).
 4. **Clients.** The server writes what clients draw into block entity data (synced keys) or sends it on
    `create:net`; client hooks and block entity parts draw it.
-   Where a player stands or sits on a moving structure goes into their own data as they log out. Their client tells the
-   place they stand at, as it draws the structure some ticks ahead of the server or behind it; the server takes it if the
-   structure had that place where the player is within the last two seconds. Back in the world, their
+   Where a player stands or sits on a moving structure goes into their own data as they log out. The server keeps which
+   structure it had each player on: one whose pose of the last two seconds had its floor at their feet, give or take a
+   tick of its way, in their level.
+   Their client tells the place it draws them at, as it draws the structure some ticks ahead of the server or behind it.
+   The server takes that only on the structure it had them on, near them, on a floor and with nothing between it and its
+   own place, and else its own place; a change of level or a death forgets both. Back in the world, their
    client holds them until it draws the structure and puts them at that place on it (`contraptions/rejoin.rs`,
    `create_engine::rejoin`); a structure that is no more leaves them on the ground below.
 5. **Saving.** After all subsystem ticks, `write_entities` publishes live entity state (including

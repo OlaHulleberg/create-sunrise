@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 type V = [f64; 3];
 
 /// How many ticks late a player's own moves and what their client says of them may come.
-const LATE: usize = 40;
+pub const LATE: u32 = 40;
 
 /// Where a structure stood in the last ticks: its carrier and unit quaternion `[x, y, z, w]`. A
 /// player's client has it where it was some ticks ago, or a tick ahead. So their place on it is
@@ -22,6 +22,8 @@ const LATE: usize = 40;
 #[derive(Clone, Debug, Default)]
 pub struct Stands(VecDeque<(V, [f64; 4])>);
 
+/// How far over a floor a player's feet may be and touch it (`Structure::carries`).
+const TOUCH: f64 = 0.25;
 /// How far a player may be from the place they say they have: a step and a jump.
 const BESIDE: f64 = 1.5;
 /// The farthest a place goes in a tick with someone on it: beyond, it was put elsewhere.
@@ -29,7 +31,7 @@ const FASTEST: f64 = 4.0;
 
 impl Stands {
     pub fn stood(&mut self, at: V, rotation: [f64; 4]) {
-        self.0.truncate(LATE);
+        self.0.truncate(LATE as usize);
         self.0.push_front((at, rotation));
     }
 
@@ -44,10 +46,125 @@ impl Stands {
             })
             .collect();
         (0..points.len()).any(|i| {
-            let step = |j: usize| points.get(j).map_or(0.0, |p| distance(*p, points[i]));
-            let way = step(i + 1).max(step(i.saturating_sub(1)));
-            distance(points[i], feet) <= BESIDE + way.min(FASTEST)
+            // Its way to the next and from the last, as far as it goes in a tick.
+            let way = |j: usize| {
+                let (a, b) = (points[i], points.get(j).copied().unwrap_or(points[i]));
+                let part = FASTEST / distance(a, b).max(FASTEST);
+                off_way(feet, a, [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * part))
+            };
+            way(i + 1).min(way(i.saturating_sub(1))) <= BESIDE
         })
+    }
+
+    /// Where a player at `feet` stood on it in one of these ticks, in its frame: the latest point
+    /// of a pose with a floor under their feet (`floor`), as close as the floor went in a tick.
+    /// Only poses within `reach` of them count: its blocks are no farther from it.
+    pub fn under(&self, feet: V, reach: f64, floor: impl Fn(V) -> Option<V>) -> Option<V> {
+        let poses = &self.0;
+        let world = |i: usize, p: V| {
+            let (at, turn) = poses[i];
+            let p = Matrix::of(turn).transform(p);
+            [0, 1, 2].map(|k| at[k] + p[k])
+        };
+        (0..poses.len()).find_map(|i| {
+            let (at, turn) = poses[i];
+            let from = [0, 1, 2].map(|k| feet[k] - at[k]);
+            if from.iter().any(|v| v.abs() > reach) {
+                return None;
+            }
+            let local = Matrix::of(turn).transform_transposed(from);
+            let on = floor(local)?;
+            let went = |j: usize| (j < poses.len()).then(|| distance(world(i, on), world(j, on)));
+            let way = [went(i + 1), i.checked_sub(1).and_then(went)];
+            let way = way.into_iter().flatten().fold(0.0, f64::max);
+            (local[1] - on[1] <= TOUCH + way.min(FASTEST)).then_some(on)
+        })
+    }
+}
+
+/// How far `p` is from the way from `a` to `b`.
+fn off_way(p: V, a: V, b: V) -> f64 {
+    let ab = [0, 1, 2].map(|i| b[i] - a[i]);
+    let length = (0..3).map(|i| ab[i] * ab[i]).sum::<f64>();
+    let t = if length == 0.0 {
+        0.0
+    } else {
+        ((0..3).map(|i| (p[i] - a[i]) * ab[i]).sum::<f64>() / length).clamp(0.0, 1.0)
+    };
+    distance(p, [0, 1, 2].map(|i| a[i] + ab[i] * t))
+}
+
+/// What a player's client says of the structure that carries them: its carrier, the place in its
+/// blocks' space, and the level the player was in as it was said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Said {
+    pub carrier: u32,
+    pub at: V,
+    pub dim: usize,
+}
+
+/// The server's own record of a player on a structure: its carrier and level, how many ticks ago
+/// one of its poses last had a floor under their feet, and the place there in its blocks' space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touched {
+    pub carrier: u32,
+    pub dim: usize,
+    pub ago: u32,
+    pub at: V,
+}
+
+/// The farthest from its middle a place in a structure's blocks' space is taken from a client.
+const FARTHEST: f64 = 4096.0;
+
+/// Whether a place a client tells can be one on a structure at all.
+pub fn sound(at: V) -> bool {
+    at.iter().all(|v| v.is_finite() && v.abs() <= FARTHEST)
+}
+
+/// The place a player in level `dim` has on a structure, by its carrier: only one the server
+/// itself had them on there in the last ticks. What their client `said` refines it, if it is of
+/// that structure and level and `near` takes it (the structure had it by them, on a floor, with
+/// nothing between it and the server's own place). Else the server's own place, while it still
+/// has them on it (`ago` 0) and `near` takes that.
+pub fn taken(
+    touched: Option<Touched>,
+    said: Option<Said>,
+    dim: usize,
+    near: impl Fn(V, V) -> bool,
+) -> Option<(u32, V)> {
+    let t = touched.filter(|t| t.dim == dim && t.ago <= LATE)?;
+    let said = said.filter(|s| s.carrier == t.carrier && s.dim == dim && sound(s.at));
+    if let Some(s) = said.filter(|s| near(s.at, t.at)) {
+        return Some((t.carrier, s.at));
+    }
+    (t.ago == 0 && near(t.at, t.at)).then_some((t.carrier, t.at))
+}
+
+/// How many words of its place a client may send at once: one a tick, and those its connection
+/// held back.
+const SAYS: u8 = 10;
+
+/// How many more words a client may send.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget(u8);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget(SAYS)
+    }
+}
+
+impl Budget {
+    /// A tick: one word more.
+    pub fn tick(&mut self) {
+        self.0 = (self.0 + 1).min(SAYS);
+    }
+
+    /// Whether a word may be heard now.
+    pub fn spend(&mut self) -> bool {
+        let ok = self.0 > 0;
+        self.0 = self.0.saturating_sub(1);
+        ok
     }
 }
 
@@ -198,6 +315,44 @@ pub fn fits(boxes: &[Aabb], at: V, [half, height]: [f64; 2]) -> Option<V> {
     (boxes.iter().any(bears) && free).then_some([at[0], top, at[2]])
 }
 
+/// Whether a body `[half its width, height]` goes from the place `from` on a structure to `to`, in
+/// the frame of its boxes, without going through them: a step's height over its floor.
+pub fn clear(boxes: &[Aabb], from: V, to: V, [half, height]: [f64; 2]) -> bool {
+    // Turned, a player's box is not the structure's way round, as in `fits`.
+    let half = half * 0.5;
+    let steps = (distance(from, to) / half).ceil().max(1.0) as u32;
+    (0..=steps).all(|n| {
+        let t = f64::from(n) / f64::from(steps);
+        let p = [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * t);
+        let y = p[1] + DEEP;
+        !boxes.iter().any(|b| {
+            p[0] + half > b[0]
+                && p[0] - half < b[3]
+                && p[2] + half > b[2]
+                && p[2] - half < b[5]
+                && b[1] < y + height - DEEP - SUNK
+                && b[4] > y + SUNK
+        })
+    })
+}
+
+/// Where a player `[half their width, height]` at `at` in the frame of a structure's boxes stands on
+/// it: on its floor a step and a jump under them, where [`fits`] has them.
+pub fn floor_under(boxes: &[Aabb], at: V, body: [f64; 2]) -> Option<V> {
+    let on = fits(boxes, at, body)?;
+    let half = body[0];
+    let over = |b: &&Aabb| {
+        at[0] + half > b[0] && at[0] - half < b[3] && at[2] + half > b[2] && at[2] - half < b[5]
+    };
+    let floor = boxes
+        .iter()
+        .filter(over)
+        .map(|b| b[4])
+        .filter(|top| *top <= on[1] + SUNK && *top >= on[1] - UNDER)
+        .fold(f64::MIN, f64::max);
+    fits(boxes, [at[0], floor, at[2]], body)
+}
+
 /// Where trains go near a place: the pieces of track there, and the room the widest and tallest
 /// train of the world takes over them.
 #[derive(Clone, Debug)]
@@ -342,16 +497,19 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
             .boxes([x0 + e, y0 + e, z0 + e, x1 - e, y1 - e, z1 - e])
             .is_empty()
     };
+    // Out of the block their feet are in; else down from where they are, a ceiling over them or
+    // not.
+    let [x0, y, z0, x1, _, z1] = bounds(feet, body);
+    let e = 1.0e-4;
+    let stuck = !world
+        .boxes([x0 + e, y + e, z0 + e, x1 - e, y + DEEP, z1 - e])
+        .is_empty();
     let mut at = feet;
-    for up in 0..=LIFT {
-        at = [feet[0], feet[1] + f64::from(up), feet[2]];
-        if free(world, at) {
-            break;
-        }
-        if up == LIFT {
-            return None;
-        }
+    if stuck {
+        let lifted = (1..=LIFT).map(|up| [feet[0], feet[1] + f64::from(up), feet[2]]);
+        at = lifted.into_iter().find(|at| free(world, *at))?;
     }
+    let room = |world: &mut dyn Ground, at: V| free(world, at) && !world.in_the_way(at, body);
     let cell = |at: V| at.map(|v| (v + 1.0e-4).floor() as i32);
     let mut wet = None;
     while at[1] > f64::from(world.bottom()) {
@@ -372,13 +530,13 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
             .reduce(f64::max);
         if let Some(top) = top.filter(|top| *top >= to) {
             if let Some(wet) = wet {
-                return (!world.in_the_way(wet, body)).then_some(wet);
+                return room(world, wet).then_some(wet);
             }
             at[1] = top;
             let on = world.cell(cell(at));
             let harm =
                 on == Cell::Harm || world.cell(cell([at[0], at[1] - 0.01, at[2]])) == Cell::Harm;
-            return (!harm && !world.in_the_way(at, body)).then_some(at);
+            return (!harm && room(world, at)).then_some(at);
         }
         at[1] = to;
     }
@@ -460,6 +618,19 @@ mod tests {
     }
 
     #[test]
+    fn who_was_over_a_floor_stood_on_it() {
+        let floor = [-1.0, -0.5, -1.0, 2.0, 0.5, 2.0];
+        let on = Some([0.0, 0.5, 0.0]);
+        for y in [0.0, 0.5, 1.2, 1.9] {
+            assert_eq!(floor_under(&[floor], [0.0, y, 0.0], BODY), on, "{y}");
+        }
+        assert_eq!(floor_under(&[floor], [0.0, 2.1, 0.0], BODY), None);
+        let step = [-1.0, 0.5, -1.0, 2.0, 1.0, 2.0];
+        let on = Some([0.0, 1.0, 0.0]);
+        assert_eq!(floor_under(&[floor, step], [0.0, 1.9, 0.0], BODY), on);
+    }
+
+    #[test]
     fn who_is_a_little_in_the_floor_is_put_on_top_of_it() {
         let floor = [-1.0, -0.5, -1.0, 2.0, 0.5, 2.0];
         let on = Some([0.0, 0.5, 0.0]);
@@ -486,6 +657,7 @@ mod tests {
         assert!(!s.had(place, feet(50.0)), "long ago");
         assert!(!s.had(place, feet(110.0)), "ahead of it");
         assert!(!s.had([4.5, 1.0, 0.5], feet(93.0)), "another place on it");
+        assert!(!s.had([2.9, 1.0, 0.5], feet(93.0)), "beside its way");
         // Standing still, no more than a step away.
         let mut s = Stands::default();
         (0..5).for_each(|_| s.stood([0.0; 3], LEVEL));
@@ -514,6 +686,153 @@ mod tests {
         // Drawn between two ticks' places, 2.3 from each.
         let (sin, cos) = 280.8f64.to_radians().sin_cos();
         assert!(s.had([5.0, 1.0, 0.0], [5.0 * cos, 1.0, -5.0 * sin]));
+    }
+
+    fn floor_fits(at: V) -> Option<V> {
+        floor_under(&[[-1.0, -0.5, -1.0, 2.0, 0.5, 2.0]], at, BODY)
+    }
+
+    #[test]
+    fn the_server_finds_where_it_had_a_player_late_on_a_structure() {
+        // Up a block a tick; the server has their feet six ticks late.
+        let mut s = Stands::default();
+        for y in 0..20 {
+            s.stood([0.0, f64::from(y), 0.0], LEVEL);
+        }
+        assert_eq!(
+            s.under([0.5, 14.5, 0.5], 20.0, floor_fits),
+            Some([0.5, 0.5, 0.5])
+        );
+        assert_eq!(
+            s.under([0.5, 13.9, 0.5], 20.0, floor_fits),
+            Some([0.5, 0.5, 0.5])
+        );
+        assert_eq!(
+            s.under([4.5, 14.5, 0.5], 20.0, floor_fits),
+            None,
+            "beside it"
+        );
+        assert_eq!(s.under([0.5, 30.5, 0.5], 20.0, floor_fits), None, "over it");
+        // Over a floor that stands still, a jump's height up: not on it.
+        let mut s = Stands::default();
+        (0..5).for_each(|_| s.stood([0.0; 3], LEVEL));
+        assert_eq!(
+            s.under([0.5, 0.7, 0.5], 20.0, floor_fits),
+            Some([0.5, 0.5, 0.5])
+        );
+        assert_eq!(
+            s.under([0.5, 1.7, 0.5], 20.0, floor_fits),
+            None,
+            "a jump over it"
+        );
+        // Left behind by one that goes down a block a tick: it passed their feet.
+        let mut s = Stands::default();
+        for y in 0..10 {
+            s.stood([0.0, -f64::from(y), 0.0], LEVEL);
+        }
+        for y in [-5.0, -5.2] {
+            let on = s.under([0.5, y, 0.5], 20.0, floor_fits);
+            assert_eq!(on, Some([0.5, 0.5, 0.5]), "{y}");
+        }
+        // Turned a quarter: what was its x is now its -z.
+        let mut s = Stands::default();
+        let quarter = std::f64::consts::FRAC_1_SQRT_2;
+        s.stood([10.0, 0.0, 0.0], [0.0, quarter, 0.0, quarter]);
+        let at = s.under([10.0, 0.5, -1.5], 20.0, floor_fits).unwrap();
+        assert!(distance(at, [1.5, 0.5, 0.0]) < 1.0e-9, "{at:?}");
+    }
+
+    const FLOOR: u32 = 7;
+
+    fn touched(ago: u32) -> Option<Touched> {
+        Some(Touched {
+            carrier: FLOOR,
+            dim: 0,
+            ago,
+            at: [0.5, 0.5, 0.5],
+        })
+    }
+
+    fn said(carrier: u32, at: V, dim: usize) -> Option<Said> {
+        Some(Said { carrier, at, dim })
+    }
+
+    #[test]
+    fn a_client_is_taken_at_its_word_only_on_a_structure_the_server_had_it_on() {
+        let here = [1.5, 0.5, 0.5];
+        let near = |at: V, _| at[0] < 2.0;
+        let take = |t, s, dim| taken(t, s, dim, near);
+        assert_eq!(
+            take(touched(0), said(FLOOR, here, 0), 0),
+            Some((FLOOR, here))
+        );
+        assert_eq!(
+            take(touched(LATE), said(FLOOR, here, 0), 0),
+            Some((FLOOR, here))
+        );
+        assert_eq!(take(None, said(FLOOR, here, 0), 0), None, "never on it");
+        let late = touched(LATE + 1);
+        assert_eq!(take(late, said(FLOOR, here, 0), 0), None, "long ago");
+        assert_eq!(
+            take(touched(0), said(FLOOR, here, 0), 1),
+            None,
+            "another level now"
+        );
+        // Refused, the server's own place stands while it has them on it.
+        let own = Some((FLOOR, [0.5, 0.5, 0.5]));
+        assert_eq!(
+            take(touched(0), said(FLOOR + 1, here, 0), 0),
+            own,
+            "another structure"
+        );
+        assert_eq!(
+            take(touched(0), said(FLOOR, here, 1), 0),
+            own,
+            "said in another level"
+        );
+        assert_eq!(
+            take(touched(0), said(FLOOR, [3.5, 0.5, 0.5], 0), 0),
+            own,
+            "not by them"
+        );
+        for wild in [f64::NAN, f64::INFINITY, 1.0e9] {
+            let said = said(FLOOR, [wild, 0.5, 0.5], 0);
+            assert_eq!(taken(touched(0), said, 0, |_, _| true), own, "{wild}");
+        }
+        assert_eq!(take(touched(0), None, 0), own, "the client says nothing");
+        assert_eq!(take(touched(1), None, 0), None, "off it");
+        assert_eq!(
+            taken(touched(0), None, 0, |_, _| false),
+            None,
+            "not by them either"
+        );
+    }
+
+    #[test]
+    fn a_client_says_its_place_a_word_a_tick_and_a_few_held_back() {
+        let mut b = Budget::default();
+        assert_eq!((0..20).filter(|_| b.spend()).count(), usize::from(SAYS));
+        b.tick();
+        assert!(b.spend());
+        assert!(!b.spend());
+        (0..100).for_each(|_| b.tick());
+        assert_eq!((0..20).filter(|_| b.spend()).count(), usize::from(SAYS));
+    }
+
+    #[test]
+    fn nobody_goes_through_a_wall_to_a_place() {
+        let floor = [-4.0, -0.5, -4.0, 4.0, 0.5, 4.0];
+        let wall = [1.0, 0.5, -4.0, 2.0, 3.5, 4.0];
+        let slab = [-3.0, 0.5, -4.0, -2.0, 1.0, 4.0];
+        let boxes = [floor, wall, slab];
+        let (inside, outside) = ([0.0, 0.5, 0.0], [2.6, 0.5, 0.0]);
+        assert!(!clear(&boxes, outside, inside, BODY), "through the wall");
+        assert!(clear(&boxes, inside, [-0.5, 0.5, 1.0], BODY));
+        assert!(
+            clear(&boxes, inside, [-2.5, 1.0, 0.0], BODY),
+            "onto the slab"
+        );
+        assert!(clear(&boxes, inside, inside, BODY));
     }
 
     /// Track along x at y 10, z 0.5.
@@ -625,6 +944,30 @@ mod tests {
         fn in_the_way(&self, feet: V, body: [f64; 2]) -> bool {
             self.lanes.as_ref().is_some_and(|l| l.hit(feet, body))
         }
+    }
+
+    #[test]
+    fn who_sat_under_a_low_ceiling_comes_down_to_the_floor_beside_the_track() {
+        let lanes = Lanes::near(&track(), std::iter::empty(), 0, [0.5, 12.0, 0.5], 9.0);
+        // A tunnel 6 wide, its ceiling 4 over its floor, and a seat's height 2.5 over it.
+        let floor = (-9..=9).flat_map(|x| (-2..=3).map(move |z| [x, 9, z]));
+        let ceiling = (-9..=9).flat_map(|x| (-2..=3).map(move |z| [x, 14, z]));
+        let mut w = Blocks {
+            lanes: Some(lanes),
+            ..Blocks::of(floor.chain(ceiling).collect())
+        };
+        let walls = (-9..=9).flat_map(|x| [-3, 4].map(|z| (9..15).map(move |y| [x, y, z])));
+        w.solid.extend(walls.flatten());
+        assert_eq!(
+            ground(&mut w, [0.5, 12.5, 1.5], BODY),
+            Some([0.5, 10.0, 2.5])
+        );
+        // A floor with no room over it: none.
+        let mut w = Blocks::of(vec![[0, 9, 0], [0, 11, 0]]);
+        assert_eq!(below(&mut w, [0.5, 10.2, 0.5], BODY), None);
+        // Inside a block with no room over it: none.
+        let mut w = Blocks::of((9..20).map(|y| [0, y, 0]).collect());
+        assert_eq!(ground(&mut w, [0.5, 12.5, 0.5], BODY).map(|at| at[1]), None);
     }
 
     #[test]
