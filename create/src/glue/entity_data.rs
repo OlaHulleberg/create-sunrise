@@ -553,6 +553,9 @@ pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bo
     for s in SUBSYSTEMS {
         s.forget_held(dim, pos, block);
     }
+    if !super::column_told(dim, [pos[0] >> 4, pos[2] >> 4]) {
+        super::contraptions::kept::unread_gone(dim, pos, &fields);
+    }
     // The original of a belt moved here drops what it held itself (`CreateWorld::settle_moves`).
     if !drops || with_world(|w| w.is_moved_copy(dim, pos)).unwrap_or(false) {
         return;
@@ -564,6 +567,11 @@ pub fn leaving(dim: usize, pos: [i32; 3], block: Block, cleared: bool, drops: bo
     if stays {
         LEFT.with_borrow_mut(|l| l.push((level, pos, Record { block, fields }, cleared)));
     }
+}
+
+/// Whether [`drop_left`] has any to drop in `level`.
+pub fn any_left(level: LevelRef) -> bool {
+    LEFT.with_borrow(|l| l.iter().any(|(at, ..)| *at == level))
 }
 
 /// Drops the rest of what the blocks of `lv` held that went before their data was read.

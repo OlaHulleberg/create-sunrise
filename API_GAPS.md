@@ -325,7 +325,7 @@ API, and remove it once the API has it and the port uses it.
   sunrise#5286.
 - **A write to another level as the world is saved**: `world_save_start` runs in one level, and a write to any other is
   refused. A bearing, piston, pulley or elevator that goes while it moves has its structure put back at its level's next
-  turn, or in a save before it. In a level the server isn't in, the structure waits on after that save, kept in its
+  turn, or in a save before it. In a level the server isn't in, a gone block's filter and what a command took with a deployer drop after that save, and the structure waits on after it, kept in its
   column's record on disk (`chunk_data_save`), and goes back once that column is loaded again. A gantry moving in any level but the one in
   place at the save or stop is saved as it was when its start's column last went, if that column isn't loaded: its data is
   a chunk attachment, which reaches only the level in place. Create uses: `BlockEntity.remove`, which puts it back inside the
@@ -379,7 +379,7 @@ API, and remove it once the API has it and the port uses it.
 - **What a block holds in the moment its chunk comes in**: a chunk is in its level before `block_entity_load_additional` and
   `chunk_load` tell of it, and what runs in between can change its blocks: commands queued after the last tick's end, and
   the tick's functions (Dev `814d486`, by a log of the order). The port reads the chunk itself: as the tick starts, before a
-  player's command and as a block breaks (`entity_data::arrive`). Still lost: what a block held that a command of the
+  player's command and as a block breaks (`entity_data::arrive`). Still lost: what a block held, or the structure it moved, that a command of the
   server's console sets another over in that moment, as no hook comes before it and the old block entity is gone by
   `block_changed`. A chunk told of as it enters its level, or the old block entity lent to `block_changed` (above), would
   close this. Asked for in sunrise-org/sunrise#8427.

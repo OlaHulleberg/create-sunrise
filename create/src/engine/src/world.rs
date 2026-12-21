@@ -867,6 +867,14 @@ impl Dimension {
         });
     }
 
+    /// The anchor at `pos` went before the host read its saved data, which holds the structure
+    /// `id` it moved.
+    pub fn unread_anchor_removed(&mut self, id: i64, pos: [i32; 3]) {
+        self.anchor_removed(pos, Structure::Unread);
+        self.removed_anchors.last_mut().expect("just pushed").id = id;
+        self.on_disk.waits(id, crate::kept::column(pos));
+    }
+
     /// The anchors that went and have no number yet, given theirs from `first` on.
     pub fn number_removed(&mut self, first: i64) -> Vec<RemovedAnchor> {
         let unnumbered = self.removed_anchors.iter_mut().filter(|r| r.id == 0);
@@ -947,6 +955,8 @@ pub enum Structure {
     /// A mechanical or windmill bearing's, and the way the bearing faced.
     Bearing(Option<crate::kinetics::Dir>, Windmill),
     Lift(crate::lifts::Held),
+    /// Still in the anchor's saved data, which the host reads before it lands.
+    Unread,
 }
 
 /// A piston's moving structure (`ControlledContraptionEntity` of a `PistonContraption`): its
@@ -1013,6 +1023,26 @@ pub struct Windmill {
     /// What it carries besides its blocks, storage and actors (its actors are found again from
     /// its blocks): its contraption controls, the kinds they turned off and its glue.
     pub extras: crate::actors::Carried,
+}
+
+impl Windmill {
+    /// `getAngularSpeed` ([`crate::bearing::angular_speed`]) at the bearing's `speed`.
+    pub fn angular_speed(&self, speed: f32) -> f32 {
+        let generated = crate::contraption::windmill_speed(self.sails, self.clockwise);
+        crate::bearing::angular_speed(self.kind == BearingKind::Windmill, generated, speed)
+    }
+
+    /// `MechanicalBearingBlockEntity.tick` turns whatever no actor holds, each tick at the speed
+    /// it finds. A save made while one held the structure has it at none: from its first tick
+    /// after, at `now`, it goes on at that of `speed`. Whether it stood so.
+    pub fn goes_on(&mut self, now: i64, speed: f32) -> bool {
+        let rpm = self.angular_speed(speed);
+        let stood = !self.stalled && self.turn.rpm == 0.0 && rpm != 0.0;
+        if stood {
+            self.turn.rebase(now - 1, rpm);
+        }
+        stood
+    }
 }
 
 /// An encased fan (`EncasedFanBlockEntity`): its facing, speed and air current, and the depots
@@ -3237,7 +3267,9 @@ impl CreateWorld {
         if let Some(m) = d.pistons.remove(&pos) {
             d.anchor_removed(pos, Structure::Piston(m));
         }
-        if let Some(w) = d.windmills.remove(&pos) {
+        // Its column may have come in and its block not been told of yet.
+        let waited = d.windmill_saved.remove(&pos);
+        if let Some(w) = d.windmills.remove(&pos).or(waited) {
             d.anchor_removed(pos, Structure::Bearing(facing, w));
             d.windmill_changes.push(pos);
             d.unsaved.push(column);
@@ -8074,11 +8106,7 @@ impl CreateWorld {
             return;
         };
         let windmill = m.kind == BearingKind::Windmill;
-        let angular = crate::bearing::angular_speed(
-            windmill,
-            crate::contraption::windmill_speed(m.sails, m.clockwise),
-            speed,
-        );
+        let angular = m.angular_speed(speed);
         m.turn.speed_changed(previous, speed, angular, m.stalled);
         if crate::bearing::sign_changed(previous, speed) {
             d.turned_structures.push(pos);
@@ -11712,6 +11740,37 @@ mod tests {
         let unloaded = [8, 8, 0];
         w.read_windmill(0, unloaded, saved(45.0));
         assert!(w.dims[0].windmill_saved.contains_key(&unloaded));
+    }
+
+    /// #1270: a command can take a bearing between its column coming in and its block being told of.
+    #[test]
+    fn a_bearing_gone_before_its_block_was_found_leaves_its_saved_structure() {
+        let state = (
+            "create:mechanical_bearing",
+            [("facing", "east")].into_iter(),
+        );
+        let mut w = CreateWorld::new(StateTable::new(2, [state].into_iter()));
+        let pos = [0, 8, 0];
+        let saved = Windmill {
+            blocks: vec![([1, 0, 0], 10)],
+            sails: 0,
+            clockwise: true,
+            kind: BearingKind::Mechanical,
+            turn: Default::default(),
+            stalled: false,
+            extras: Default::default(),
+        };
+        w.read_windmill(0, pos, saved.clone());
+        w.apply_block_change(0, pos, 2, 0, false);
+        let removed = std::mem::take(&mut w.dims[0].removed_anchors);
+        assert_eq!(removed.len(), 1);
+        let facing = Some(crate::kinetics::Dir::East);
+        assert!(
+            matches!(&removed[0].structure, super::Structure::Bearing(f, w) if *f == facing && *w == saved)
+        );
+        // The next one there has none of it.
+        w.apply_block_change(0, pos, 0, 2, false);
+        assert!(w.dims[0].windmills.is_empty());
     }
 
     #[test]
@@ -16516,6 +16575,43 @@ mod tests {
         assert_eq!(m.turn.rpm, 2.0);
         assert!((m.turn.angle_at(125) - 15.0).abs() < 1e-3);
         assert!((m.turn.angle_at(150) - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_structure_saved_as_an_actor_held_it_goes_on_from_its_angle() {
+        use crate::bearing::Turn;
+        for (kind, speed, stalled, rpm) in [
+            (BearingKind::Mechanical, 4.0, false, 4.0),
+            (BearingKind::Mechanical, -4.0, false, -4.0),
+            (BearingKind::Windmill, 1.0, false, 2.0),
+            // Stopped or overstressed, and held in its first tick already.
+            (BearingKind::Mechanical, 0.0, false, 0.0),
+            (BearingKind::Mechanical, 4.0, true, 0.0),
+        ] {
+            let mut w = Windmill {
+                blocks: vec![],
+                sails: 16,
+                clockwise: true,
+                kind,
+                turn: Turn {
+                    angle: 90.0,
+                    since: 100,
+                    rpm: 0.0,
+                    limit: Some(45.0),
+                },
+                stalled,
+                extras: Default::default(),
+            };
+            assert_eq!(w.goes_on(500, speed), rpm != 0.0, "{kind:?} {speed}");
+            assert_eq!(w.turn.angle_at(499), 90.0);
+            let turned = crate::kinetics::convert_to_angular(rpm);
+            assert_eq!(w.turn.angle_at(500), 90.0 + turned, "{kind:?} {speed}");
+            assert_eq!(w.turn.limit, Some(45.0));
+            // One that turns is left alone.
+            let turn = w.turn;
+            assert!(rpm == 0.0 || !w.goes_on(510, 9.0));
+            assert_eq!(w.turn, turn);
+        }
     }
 
     #[test]
