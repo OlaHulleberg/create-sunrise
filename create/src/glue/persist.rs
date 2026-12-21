@@ -39,7 +39,7 @@ pub fn register(r: &mut dyn Registrar) {
 }
 
 /// The issued column key, once the mod has registered.
-fn column_key() -> Option<AttachmentKey<Compound>> {
+pub(in crate::glue) fn column_key() -> Option<AttachmentKey<Compound>> {
     COLUMN.read().ok().and_then(|slot| slot.clone())
 }
 
@@ -144,6 +144,21 @@ pub fn holds_legacy(data: &Compound) -> bool {
     LEGACY_KEYS.iter().any(|k| data.contains_key(&(*k).into()))
 }
 
+/// What an older version kept in column `chunk` for its block entities stays in `data` until the
+/// engine has them all: only then do they save it themselves.
+fn keep_legacy(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &mut Compound) {
+    let mut saved = read(lv, chunk);
+    if !holds_legacy(&saved) || !super::entity_data::awaits(lv, chunk) {
+        return;
+    }
+    for key in LEGACY_KEYS {
+        if let Some(tag) = saved.remove(&(*key).into()) {
+            data.entry((*key).into()).or_insert(tag);
+        }
+    }
+    mark_unsaved(lv.dim, chunk);
+}
+
 /// The game writes column `chunk` of level `dim`, whose saved data is `saved`: what it holds only
 /// on disk goes in (`contraptions::kept`).
 pub fn written(dim: usize, chunk: [i32; 2], saved: &mut crate::platform::ChunkDiskData) {
@@ -207,6 +222,7 @@ pub fn flush(lv: &mut ServerLevel<'_>, systems: &[&dyn Subsystem]) {
         for s in systems {
             s.chunk_data_save(lv, chunk, &mut data);
         }
+        keep_legacy(lv, chunk, &mut data);
         let result = if data.is_empty() {
             key.remove(&mut *lv.host, Holder::Chunk(chunk)).map(|_| ())
         } else {
