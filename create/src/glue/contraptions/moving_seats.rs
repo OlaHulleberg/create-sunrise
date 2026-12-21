@@ -10,8 +10,9 @@
 //! on the seats placed (`addPassengersToWorld`), the others getting off.
 //!
 //! Riders are not saved with the structure (`seatMapping`): a stand-in that comes back with its
-//! chunk or a player's file is discarded, its rider let off. A mob's own vehicle attachment can't
-//! be read, so a mob on a turned seat sits as one whose attachment is at its feet.
+//! chunk or a player's file is discarded, its rider let off. A player who logged out on a seat takes
+//! it again (`rejoin`). A mob's own vehicle attachment can't be read, so a mob on a turned seat sits
+//! as one whose attachment is at its feet.
 
 use super::super::server::ServerLevel;
 use super::colliders::{self, Owner};
@@ -204,6 +205,34 @@ pub(super) fn click(
     }
     let rider = super::seats::leashed(lv, me).unwrap_or(me);
     sit(lv, owner, local, rider)
+}
+
+/// The seat player `rider` sits on: its structure and offset.
+pub(super) fn seat_of(rider: u128) -> Option<(Owner, [i32; 3])> {
+    SEATED.with_borrow(|s| {
+        let s = s.iter().find(|s| s.player == Some(rider))?;
+        Some((s.owner, s.local))
+    })
+}
+
+/// Whether structure `owner` has a seat at `local` nobody sits on.
+pub(super) fn is_free(lv: &ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    let taken = SEATED.with_borrow(|s| {
+        s.iter()
+            .any(|s| s.dim == lv.dim && s.owner == owner && s.local == local)
+    });
+    !taken && colliders::anchored_seat(lv, owner, local)
+}
+
+/// A player who comes back to the seat at `local` of structure `owner` sits down on it, if it is
+/// free still.
+pub(super) fn sit_back(
+    lv: &mut ServerLevel<'_>,
+    owner: Owner,
+    local: [i32; 3],
+    player: EntityRef,
+) -> bool {
+    is_free(lv, owner, local) && sit(lv, owner, local, player)
 }
 
 /// `addSittingPassenger`: `rider` sits on the seat at `local` of structure `owner`. Whether it sat.

@@ -1,13 +1,14 @@
 //! Players who leave on a moving structure and come back (`create_engine::rejoin`): their structure
-//! and place on it are kept in their own data as they log out. Back in the
+//! and place on it, standing or on a seat, are kept in their own data as they log out. Back in the
 //! world, their client holds them where they are until it has the structure and puts them on it as
-//! it is drawn; the server takes them along if it went on. Create forgets both. A cart's structure is not kept: the game sends the cart itself.
+//! it is drawn; the server takes them along if it went on, and seats them once the client says they
+//! are there. Create forgets both. A cart's structure is not kept: the game sends the cart itself.
 
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
 use super::colliders::{self, Owner};
 use super::contacts::{self, Placing};
-use super::footing;
+use super::{footing, moving_seats};
 use crate::glue::names::Named as _;
 use crate::glue::trains::{riding, tracks};
 use crate::platform::{
@@ -53,6 +54,7 @@ struct Place {
     on: On,
     /// Their feet, in the structure's blocks' space.
     at: [f64; 3],
+    seat: Option<[i32; 3]>,
     /// Where that was in the world.
     left: [f64; 3],
 }
@@ -113,6 +115,9 @@ fn save(p: &Place) -> Tag {
     c.insert("Structure".into(), Tag::IntArray(id));
     c.insert("Place".into(), doubles(p.at));
     c.insert("Left".into(), doubles(p.left));
+    if let Some(seat) = p.seat {
+        c.insert("Seat".into(), Tag::IntArray(seat.to_vec()));
+    }
     Tag::Compound(c)
 }
 
@@ -151,15 +156,33 @@ fn load(tag: &Tag) -> Option<Place> {
     Some(Place {
         on,
         at: doubles("Place")?,
+        seat: ints("Seat").and_then(|v| v.try_into().ok()),
         left: doubles("Left")?,
     })
 }
 
-/// Where `player` is on one of the structures `placed`, if one carries them.
+/// The place of a player who sits on the seat at `seat`: on top of it.
+fn on_seat(seat: [i32; 3]) -> [f64; 3] {
+    seat.map(|v| f64::from(v) + 0.5)
+}
+
+/// Where `player` is on one of the structures `placed`, if one carries or seats them.
 fn place(lv: &ServerLevel<'_>, player: PlayerRef, placed: &[Placing]) -> Option<Place> {
     let host = &*lv.host;
     let e = player.entity();
     let left = e.position(host)?;
+    if e.is_passenger(host) == Some(true) {
+        let (owner, seat) = match riding::seat_of(host, e) {
+            Some(t) => (Owner::Carriage(t.train, usize::from(t.car)), t.local),
+            None => moving_seats::seat_of(player.uuid())?,
+        };
+        return Some(Place {
+            on: On::of(owner)?,
+            at: on_seat(seat),
+            seat: Some(seat),
+            left,
+        });
+    }
     placed
         .iter()
         .filter(|p| p.held.is_none() && contacts::rides(lv.dim, p.carrier, e))
@@ -167,7 +190,12 @@ fn place(lv: &ServerLevel<'_>, player: PlayerRef, placed: &[Placing]) -> Option<
             let on = On::of(colliders::owner_of(p.carrier.id())?.1)?;
             let at = p.standing(&|_| None).place_of(left);
             let at = [0, 1, 2].map(|i| at[i] - p.shape.shift[i] + 0.5);
-            Some(Place { on, at, left })
+            Some(Place {
+                on,
+                at,
+                seat: None,
+                left,
+            })
         })
 }
 
@@ -242,6 +270,24 @@ pub fn logged_in(host: &mut dyn ServerHost, player: PlayerRef) {
     }
 }
 
+/// A train saved `player` on its seat `at`, as they were seated when the game last saved and never
+/// logged out, or in a version that kept no places: they sit down again.
+pub fn seated_on(host: &mut dyn ServerHost, player: PlayerRef, at: Target) {
+    let owner = Owner::Carriage(at.train, usize::from(at.car));
+    if BACK.with_borrow(|b| b.contains_key(&player.uuid())) {
+        return;
+    }
+    if let (Some(on), Some(left)) = (On::of(owner), player.entity().position(&*host)) {
+        let place = Place {
+            on,
+            at: on_seat(at.local),
+            seat: Some(at.local),
+            left,
+        };
+        waits(host, player, place, left);
+    }
+}
+
 fn waits(host: &mut dyn ServerHost, player: PlayerRef, place: Place, put: [f64; 3]) {
     tell(host, player, 0, place.at);
     let back = Back {
@@ -311,7 +357,15 @@ fn find(lv: &ServerLevel<'_>, place: &Place, player: EntityRef) -> (Found, Optio
     if there.dim != lv.dim || colliders::carrier(there.dim, there.owner).is_none() {
         return (Found::Away, Some(there));
     }
-    let fits = colliders::fits(there.dim, there.owner, place.at, BODY);
+    let free = place.seat.is_some_and(|seat| match there.owner {
+        Owner::Carriage(train, car) => riding::is_free(Target {
+            train,
+            car: car as u16,
+            local: seat,
+        }),
+        owner => moving_seats::is_free(lv, owner, seat),
+    });
+    let fits = free || colliders::fits(there.dim, there.owner, place.at, BODY);
     (Found::Stands { fits }, Some(there))
 }
 
@@ -370,6 +424,21 @@ fn comes_back(lv: &mut ServerLevel<'_>, player: PlayerRef, mut back: Back) -> Op
     }
     if step == Step::Done {
         done(lv);
+        if let (Some(seat), Some(there)) = (back.place.seat, &there) {
+            match there.owner {
+                Owner::Carriage(train, car) => {
+                    let at = Target {
+                        train,
+                        car: car as u16,
+                        local: seat,
+                    };
+                    riding::sit_entity(&mut *lv.host, lv.dim, e, at);
+                }
+                owner => {
+                    moving_seats::sit_back(lv, owner, seat, e);
+                }
+            }
+        }
         return None;
     }
     if step == Step::Tell
@@ -462,6 +531,7 @@ mod tests {
         Place {
             on,
             at: [0.25, 1.0, -3.5],
+            seat: None,
             left: [1.0e7 / 3.0, 64.0, -0.1],
         }
     }
@@ -469,8 +539,11 @@ mod tests {
     #[test]
     fn a_place_on_a_structure_is_saved_with_its_player() {
         let anchor = there(On::Anchor([-3, 70, 1_000_000], 1));
-        let train = there(On::Carriage(u128::MAX - 3, 2));
-        for place in [anchor, there(On::Gantry([1, -2, 3])), train] {
+        let seat = Place {
+            seat: Some([-2, 1, 0]),
+            ..there(On::Carriage(u128::MAX - 3, 2))
+        };
+        for place in [anchor, there(On::Gantry([1, -2, 3])), seat] {
             assert_eq!(load(&save(&place)), Some(place));
         }
         let Tag::Compound(mut broken) = save(&anchor) else {
@@ -578,6 +651,68 @@ mod tests {
                     r.tick();
                     assert_eq!(r.told(), Some(Vec::new()), "let go");
                     assert!(BACK.with_borrow(HashMap::is_empty));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn who_comes_back_to_a_train_far_on_is_taken_to_it() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_comes_back_to_a_train_far_on_is_taken_to_it",
+            || {
+                riding(|r| {
+                    let on = r.at();
+                    let left = on.map(|v| v - 30.0);
+                    r.s.standing[0].1 = left;
+                    let place = Place {
+                        on: On::Carriage(TRAIN, 0),
+                        at: [0.5, 1.0, 0.5],
+                        seat: None,
+                        left,
+                    };
+                    r.s.player_data.insert(KEY.into(), save(&place));
+                    let player = r.s.player(1).unwrap();
+                    logged_in(&mut r.s, player);
+                    r.tick();
+                    assert_eq!(r.at(), on);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn who_left_seated_sits_down_once_their_client_is_there() {
+        isolated_assembly(
+            "glue::contraptions::rejoin::tests::who_left_seated_sits_down_once_their_client_is_there",
+            || {
+                riding(|r| {
+                    let player = r.s.player(1).unwrap();
+                    let at = Target {
+                        train: r.train,
+                        car: 0,
+                        local: [1, 0, 0],
+                    };
+                    let left = r.at();
+                    let on = On::Carriage(TRAIN, 0);
+                    let seat = Some(at.local);
+                    let place = Place {
+                        on,
+                        at: on_seat(at.local),
+                        seat,
+                        left,
+                    };
+                    r.s.player_data.insert(KEY.into(), save(&place));
+                    logged_in(&mut r.s, player);
+                    r.tick();
+                    assert!(riding::is_free(at), "not before");
+                    answered(1);
+                    r.tick();
+                    assert!(!riding::is_free(at));
+                    // Leaving again frees it, and the train saves nothing of them.
+                    riding::logged_out(&mut r.s, 1);
+                    assert!(riding::is_free(at));
+                    assert!(riding::riders_of(r.train).is_empty());
                 });
             },
         );

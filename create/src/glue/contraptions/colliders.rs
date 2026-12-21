@@ -221,6 +221,14 @@ pub fn anchored_has(dim: usize, owner: Owner, local: [i32; 3]) -> bool {
     anchored_blocks(dim, owner).iter().any(|(o, _)| *o == local)
 }
 
+/// Whether the structure an anchor keeps as `owner` has a seat at offset `local`.
+pub fn anchored_seat(lv: &ServerLevel<'_>, owner: Owner, local: [i32; 3]) -> bool {
+    anchored_blocks(lv.dim, owner)
+        .into_iter()
+        .filter(|(o, _)| *o == local)
+        .any(|(_, s)| super::unnum(s).is_some_and(|s| super::moving_seats::is_seat(&*lv.host, s)))
+}
+
 /// The structure the carrier `entity` (a stand-in, or a cart's rider) carries.
 pub fn owner_of(entity: u32) -> Option<(usize, Owner)> {
     CARRIERS.with_borrow(|c| c.get(&entity).copied())

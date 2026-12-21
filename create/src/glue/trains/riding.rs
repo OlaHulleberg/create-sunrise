@@ -9,7 +9,8 @@
 //! with them (`EntityRef::set_persistent(false)`), as Create's carriage entity is not
 //! (`CarriageContraptionEntity.shouldBeSaved`): the train's save is a seated mob's only copy. One
 //! saved by an older version that comes back with its chunk or a player's file is discarded
-//! (`entity_join_level`), its rider let off.
+//! (`entity_join_level`), its rider let off. A player who logs out leaves the seat; where they sat is
+//! kept with them (`contraptions::rejoin`).
 //!
 //! A rider, player or mob, whose seat a portal's cutoff takes out of the level they ride in, or
 //! whose carriage has left it, is let off and taken to where the carriage is in the other level
@@ -63,7 +64,7 @@ enum State {
     /// Waiting for its carriage to be back (`Carriage.serialisedPassengers`): a mob saved with the
     /// train or put away when its carriage left the ticking chunks, or a rider saved by UUID.
     /// Sits down again once the carriage is in an entity-ticking chunk
-    /// (`updatePassengerLoadout`), a player when they join.
+    /// (`updatePassengerLoadout`).
     Pending,
     /// Let off to cross into the other level, waiting to sit down again there
     /// (`Carriage.serialisedPassengers`). `player` tells a player, who is found among the
@@ -288,9 +289,10 @@ fn carried(lv: &ServerLevel<'_>, at: Target) -> Option<[f64; 3]> {
 /// once the carriage's entity would be back (`createEntity`, its anchor in an entity-ticking
 /// chunk) and the seat is within the part of it here, a saved mob is spawned again where the
 /// carriage stands (`EntityType.loadEntityRecursive`, `moveTo(positionAnchor)`) and seated, and
-/// its entry goes, as Create's does whether or not it loaded. A player sits down when online, else waits for them to join. A rider saved by UUID
-/// alone (an older save) is found by it anywhere in the level; its entry goes once the
-/// carriage has been back `GRACE_TICKS` ticks without it. Those of a train gone are forgotten.
+/// its entry goes, as Create's does whether or not it loaded. A player saved here (the game
+/// closed without their logging out) comes back as one who did (`contraptions::rejoin`). A rider
+/// saved by UUID alone (an older save) is found by it anywhere in the level; its entry goes once
+/// the carriage has been back `GRACE_TICKS` ticks without it. Those of a train gone are forgotten.
 /// Whichever level shows the seat has its rider: a train can stand in two.
 fn seat_pending(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
@@ -308,15 +310,14 @@ fn seat_pending(lv: &mut ServerLevel<'_>) {
             remove(&seat);
             continue;
         }
+        if let Some(p) = lv.host.player(uuid) {
+            remove(&seat);
+            crate::glue::contraptions::rejoin::seated_on(lv.host, p, at);
+            continue;
+        }
         let Some(spawn_at) = carried(lv, at) else {
             continue;
         };
-        if let Some(p) = lv.host.player(uuid) {
-            if sit_entity(lv.host, dim, p.entity(), at) {
-                remove(&seat);
-            }
-            continue;
-        }
         if let Some(mut data) = seat.data.clone() {
             remove(&seat);
             let Some(Tag::String(kind)) = data.remove(&"id".into()) else {
@@ -646,6 +647,14 @@ pub fn seat_of(host: &dyn ServerHost, rider: EntityRef) -> Option<Target> {
     seat_on(rider.vehicle(host)?.id()).map(|s| s.at)
 }
 
+/// Whether nobody sits on the carriage seat `at`.
+pub fn is_free(at: Target) -> bool {
+    SEATS.with_borrow(|s| {
+        !s.iter()
+            .any(|s| s.at == at && matches!(s.state, State::Seated { .. }))
+    })
+}
+
 /// Where the point `place` of carriage `at.car` (in its blocks' space, over the block `at.local`) is,
 /// and in which level: of two, the one that shows that block.
 pub fn place_in(at: Target, place: [f64; 3]) -> Option<(usize, [f64; 3])> {
@@ -659,6 +668,23 @@ pub fn place_in(at: Target, place: [f64; 3]) -> Option<(usize, [f64; 3])> {
     });
     let mut dims = dims.flatten()?.into_iter();
     dims.find_map(|dim| Some((dim, frame(dim, at)?.to_world(place))))
+}
+
+/// A player logs out: their seat is free, and the train saves nothing of them.
+pub fn logged_out(host: &mut dyn ServerHost, player: u128) {
+    let left =
+        SEATS.with_borrow_mut(|s| s.extract_if(.., |s| s.rider == player).collect::<Vec<_>>());
+    if left.is_empty() {
+        return;
+    }
+    super::railway_data::mark_unsaved();
+    for seat in left {
+        if let State::Seated { stand } = seat.state
+            && let Some(stand) = host.entity(stand)
+        {
+            stand.discard(host);
+        }
+    }
 }
 
 /// The seats of carriage `car` in use in level `dim`.
@@ -1333,6 +1359,31 @@ pub(in crate::glue) mod tests {
                     assert_eq!(
                         SEATS.with_borrow(|v| v[0].state),
                         State::Seated { stand: stand.id() }
+                    );
+                    forget();
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_player_a_train_saved_waits_for_it_as_one_who_left_on_it() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_player_a_train_saved_waits_for_it_as_one_who_left_on_it",
+            || {
+                let (mut s, mut world) = TestServer::with_carts(&[], |_| {});
+                let id = one_car_train(&mut world);
+                with_test_world(world, || {
+                    s.fake.join(1, 101);
+                    s.standing.push((1, [0.5, 70.0, 0.5]));
+                    seat_for_test(id, 0, [0, 0, 0], 1, true);
+                    seat_pending(&mut s.level());
+                    assert!(SEATS.with_borrow(Vec::is_empty));
+                    let told = crate::glue::contraptions::rejoin::PLACE;
+                    assert!(
+                        s.sent
+                            .iter()
+                            .any(|(to, c, _)| (*to, c.as_str()) == (1, told))
                     );
                     forget();
                 });

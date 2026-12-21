@@ -9,6 +9,46 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Leaving and coming back on something that moves (branch `fix/rejoin-riding`, #1245, #1181), in game on Dev `814d486`
+
+- **An elevator seen late was drawn where it was when it set off.** The client that joined fell through it, and the server kicked its player for floating or they
+  died of the fall. Create's client takes the live offset from the first update it gets (`ElevatorPulleyBlockEntity.read`). Ours runs the elevator on to where it is.
+- **A player's place on a structure** is kept in their own data as they log out. Back in the world their client holds them until it draws the structure, puts them on it,
+  and the server seats them again if they sat. Create does neither: who logs out gets off (`removePassenger`), and comes back to where they were in the world. We go beyond it here.
+- **If the structure is no more**, they stand on the ground below, not on a track, in lava or in a block.
+
+Played in survival, 20 health, no effects, main `98fb7fa6` against the branch, on a dedicated server with a joined client (away for 5 s and 60 s) and in single player (back at once,
+as the world stands still). Both builds logged each client tick's place, ground, vehicle and structures.
+
+| Scene | Main | Branch |
+| --- | --- | --- |
+| Server, standing on a gantry of 3x3 | falls through its place, the gantry gone on (5 and 60 s) | on it (5 and 60 s) |
+| Server, standing on an elevator | falls: kicked for floating (5 s, 2 of 2), dead (60 s) | on it (5 and 60 s) |
+| Server, standing on a bearing, piston, pulley | on it (5 s; the bearing also 60 s) | on it (5 and 60 s) |
+| Server, standing on a train that drives | on the rails (5 and 60 s) | on it (5 and 60 s) |
+| Server, seated on a parked train | stands on the seat | seated |
+| Server, seated on a train that drives | on the rails | seated |
+| Server, seated, the train driven off, gone through a portal, or taken apart meanwhile | on the rails | seated 100 blocks on; seated in the Nether; standing on its blocks |
+| Server, standing, the train driven off or taken apart meanwhile | on the rails; not read | on it; standing on its blocks |
+| Server, seated on a bearing | falls to their death | seated (a piston too) |
+| Single player, standing on the five machines | on them | on them |
+| Single player, standing on a train that drives | falls, 2 of 3 | on it, 2 of 2 |
+| Single player, seated on a parked train | falls to the rails, no train to be seen for 6 s, 2 of 2 | seated |
+| Single player, seated on a gantry, bearing, elevator | stands on the seat (the piston too) | seated (the piston not played) |
+| Server, the bearing, piston, gantry shaft, pulley or elevator pulley removed while away | not played | stands on the blocks it left |
+| The same, and all its blocks | not played | stands on the ground up to 100 blocks below, 20 health |
+| Online the whole time, both modes: walks and jumps on an elevator | goes up with it | the same height, to 0.1 block |
+| Online the whole time, both modes: walks and jumps on a train that drives | walking stays; the jumps end on the rails behind it | the same place along it, to 0.1 block |
+
+One early run of the seat on a bearing in single player failed as the client stopped answering before it left the world. It did not happen again, and its cause was not found.
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1498 mod tests, 2033 engine tests, 76 `create-data` and 173 fuzzer tests pass. Nineteen parts of the fix
+taken out one at a time each fail a test. Only shown in game: that the game calls it as a player logs out, sitting down again on a machine's seat, the footing that keeps a server from
+kicking who waits in the air, and going along into another dimension. Neither tested nor played: a structure on its side. The table was played with debug logging
+in the build. The final build without it was played again on the gantry, elevator, driving train and seats (nine rides, both modes): the same results.
+
+**Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
+
 ## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
 
 - **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's

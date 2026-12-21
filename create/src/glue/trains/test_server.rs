@@ -4051,6 +4051,10 @@ impl EntityRidingBackendMut for TestServer {
             m.vehicle = Some(vehicle);
             return Ok(());
         }
+        if force && self.standing(entity).is_some() {
+            self.mounted = Some((entity, vehicle));
+            return Ok(());
+        }
         assert_eq!(self.rider, Some(entity));
         assert!(!force);
         assert_eq!(self.mounted.replace((entity, vehicle)), None);
