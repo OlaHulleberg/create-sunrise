@@ -9,6 +9,39 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## What removed blocks held around a save, and an anchor cloned over as its chunk loads (branch `fix/drops-before-save`, #1295, #1296), in game on Dev `814d486`
+
+- **What a removed block held** dropped after the save of its tick, so a crash then lost it. All of it drops before the save now, and also before the level's tick,
+  for what was removed between two ticks. This goes for every block that drops something of its own, not only those #1295 names.
+- **A bearing or windmill cloned over a moving one of the same state as its chunk loads** lost the old structure. The game tells of no change there, and the mod knew
+  the old one only from reading the chunk itself. It now notices that another block entity stands there, and the old structure lands.
+- **A schedule a removed train conductor held** could drop in the wrong dimension, if that one ticked first (from the code and a test, not played).
+
+"Before" is main `b47dc94c`. Single player and a dedicated server with a joined client, the player in survival, every item counted. The 20 blocks: item drain, arm, ejector,
+crafter, three crafters in a chain, belt, depot, copycat panel, lectern controller, placard, bracket, item hatch, packager, chain conveyor, stock ticker, factory gauge,
+table cloth, deployer, saw, brass tunnel. Each stood twice, one removed in the tick of the save and one a tick earlier.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| A function runs `setblock air destroy` on all 20 in the tick of a save; killed right after, the disk read, opened again | 16 of 20 lost what they held, both modes. Depot, deployer, saw and tunnel kept it | all there once, both modes |
+| The same with plain `setblock air`, which drops only what Create drops then | 8 of 20 lost it, both modes: ejector, crafter, crafter chain, belt, lectern, placard, bracket, gauge | the same as in a tick without a save, both modes |
+| Broken by hand while saves ran, the first save without the block read from the disk | no loss of this kind hit: server 14 of 14 blocks good, single player 13 of 14 (see below) | server 14 of 14. Single player 19 of 20: the factory gauge couldn't be aimed at |
+| A function removes all 20 and ends the forceload of their chunks in one tick, nobody near; loaded again | nothing lost (single player) | nothing lost (server) |
+| Another anchor of the same state cloned over a moving bearing, windmill, elevator, rope pulley, piston and gantry shaft by a tick function as their chunks load; closed (single player) or killed (server), opened, broken | bearing and windmill lose the structure with its chest, both modes. The other four keep it | all six keep it, 7 diamonds each, both modes |
+| The same six with nothing cloned: their chunks leave and come back, then closed or killed and opened | not played | all six still move, both modes |
+| Bearing, windmill, elevator and clockwork bearing removed as their chunks load, a structure moved by `/clone`, an anchor replaced | - | nothing lost or doubled (single player) |
+
+By hand, one ejector in single player on main had neither its items nor the ejector itself on the disk. The game drops the ejector itself, so that was most likely the moment between the
+game's writes of blocks and of items, not this bug. A placard gives its item to the player who hits it, as in Create, so nothing lies there.
+
+**Left:** in a dimension the server isn't in at the save, what a gone block held still waits for that dimension's next tick (API_GAPS.md, sunrise#8413). An anchor that the console's
+command replaces before the first tick of its chunk still loses its structure (sunrise-org/sunrise#8427). The game writes a save's blocks before the items on the ground, so a kill in between
+can still lose a drop. What goes within a level's own tick (a command block, an explosion), in a column the game writes before that tick ends, isn't covered by the new step.
+Whether the game ever writes one then wasn't found out.
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1497 mod tests, 2030 engine tests, 76 `create-data` and 173 fuzzer tests pass. The call before a save, the one before the tick,
+the publishing after a drop, each subsystem's part and the check for a clone, taken out one at a time, each fail a test. The build played differs from the final commit only in tests and docs.
+
 ## Bearings that stood still after reopening, and anchors removed as their chunk loads (branch `fix/bearing-reopen`, #1289, #1270), in game on Dev `814d486`
 
 - **A bearing stood still after reopening.** An actor that is held up, such as a drill on a block, stops the structure. The save kept that as a speed of

@@ -52,7 +52,13 @@ type Loaded = (LevelRef, [i32; 3], Record, bool);
 type Left = (LevelRef, [i32; 3], Record, bool);
 
 /// A block entity the mod was not told of yet: its state's id, its block and its saved data.
-type Arrived = (u32, Block, Compound);
+#[derive(Clone)]
+struct Arrived {
+    entity: BlockEntityRef,
+    state: u32,
+    block: Block,
+    data: Compound,
+}
 
 thread_local! {
     /// The columns whose saved data was read and that [`arrive`] has not seen in the level.
@@ -178,15 +184,22 @@ fn came(level: LevelRef, pos: [i32; 3], mut record: Record, sure: bool, tag: &Co
 
 /// `entity` is the one at `pos` of `level` now, with the block `state` there. Where the engine
 /// still has the block of another, or decor a placard's item, which no change told of (a copy put
-/// over the same block), that one is gone with what it kept.
+/// over the same block), that one is gone with what it kept. So is one the mod was not told of yet.
 fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) {
     let before = ENTITIES.with_borrow_mut(|e| e.insert((level, pos), entity));
-    if before.is_none_or(|before| before == entity) {
-        return;
-    }
     let Some(dim) = super::world::level_of(level) else {
         return;
     };
+    let arrived = ARRIVED.with_borrow(|a| {
+        let a = a.get(&(dim, pos)).filter(|a| !told(dim, pos, a.block))?;
+        Some(a.entity)
+    });
+    if before.or(arrived).is_none_or(|before| before == entity) {
+        return;
+    }
+    if arrived.is_some_and(|arrived| arrived != entity) {
+        untold(dim, pos);
+    }
     let engine_has = || with_world(|w| w.block_at(dim, pos)).flatten().is_some();
     if !unread(dim, pos)
         && !super::decor::holds_placard(dim, pos)
@@ -205,6 +218,13 @@ fn attached(level: LevelRef, pos: [i32; 3], state: u32, entity: BlockEntityRef) 
     if let Some(record) = held {
         LEFT.with_borrow_mut(|l| l.push((level, pos, record, true)));
     }
+}
+
+/// `/clone` puts the block entity at `source` over the one at `pos`, of a block of the same state.
+#[cfg(test)]
+pub(super) fn copied_over(lv: &ServerLevel<'_>, pos: [i32; 3], source: [i32; 3]) {
+    let entity = lv.host.block_entity(lv.level, source).unwrap();
+    attached(lv.level, pos, lv.block(pos), entity);
 }
 
 /// Where the block entity whose data `tag` is stood, if it held a belt's items or a curve's end.
@@ -398,7 +418,7 @@ pub fn arrive(host: &dyn crate::platform::Host) {
     if COMING.with_borrow(BTreeSet::is_empty) && ARRIVED.with_borrow(HashMap::is_empty) {
         return;
     }
-    ARRIVED.with_borrow_mut(|a| a.retain(|(dim, pos), (_, block, _)| !told(*dim, *pos, *block)));
+    ARRIVED.with_borrow_mut(|a| a.retain(|(dim, pos), a| !told(*dim, *pos, a.block)));
     COMING.with_borrow_mut(|c| {
         c.retain(|(dimension, chunk)| {
             let Some((dim, level)) = super::world::level_index(dimension)
@@ -434,9 +454,8 @@ fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]
     let all = level.block_entities(host, [x, i32::MIN, z], [x + 16, i32::MAX, z + 16]);
     for pos in all.into_iter().flatten().map(|e| e.pos) {
         let state = level.block_state(host, pos);
-        note_arrived(dim, pos, state, || {
-            host.block_entity(level, pos)?.data(host)
-        });
+        let entity = host.block_entity(level, pos);
+        note_arrived(dim, pos, state, entity, |entity| entity.data(host));
     }
 }
 
@@ -445,8 +464,9 @@ fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]
 pub fn arrive_at(level: &dyn LevelHost, dim: usize, pos: [i32; 3]) {
     let segment = |id| with_world(|w| w.table.belt_segment(id)).flatten();
     let see = |p: [i32; 3]| {
-        let data = || level.block_entity_data(level.block_entity(p)?);
-        note_arrived(dim, p, level.block_state(p), data).and_then(segment)
+        let data = |entity| level.block_entity_data(entity);
+        let (state, entity) = (level.block_state(p), level.block_entity(p));
+        note_arrived(dim, p, state, entity, data).and_then(segment)
     };
     let first = see(pos).or_else(|| segment(states::id(level.block_state(pos)?)?));
     let Some(first) = first else {
@@ -466,7 +486,8 @@ fn note_arrived(
     dim: usize,
     pos: [i32; 3],
     state: Option<crate::platform::BlockState>,
-    data: impl FnOnce() -> Option<Compound>,
+    entity: Option<BlockEntityRef>,
+    data: impl FnOnce(BlockEntityRef) -> Option<Compound>,
 ) -> Option<u32> {
     let id = states::id(state?)?;
     let block = with_world(|w| w.table.get(id).map(|(b, _)| b)).flatten()?;
@@ -474,8 +495,15 @@ fn note_arrived(
         return None;
     }
     keys(SUBSYSTEMS, block).any(|k| k != MARKER).then_some(())?;
-    let data = data().filter(|d| d.contains_key(&MARKER.into()))?;
-    ARRIVED.with_borrow_mut(|a| a.insert((dim, pos), (id, block, data)));
+    let entity = entity?;
+    let data = data(entity).filter(|d| d.contains_key(&MARKER.into()))?;
+    let arrived = Arrived {
+        entity,
+        state: id,
+        block,
+        data,
+    };
+    ARRIVED.with_borrow_mut(|a| a.insert((dim, pos), arrived));
     Some(id)
 }
 
@@ -487,13 +515,15 @@ pub fn untold(dim: usize, pos: [i32; 3]) {
         return;
     }
     let comes = |p: [i32; 3]| {
-        let (id, block, data) = ARRIVED.with_borrow(|a| a.get(&(dim, p)).cloned())?;
+        let Arrived {
+            state, block, data, ..
+        } = ARRIVED.with_borrow(|a| a.get(&(dim, p)).cloned())?;
         if told(dim, p, block) {
             return None;
         }
         with_world(|w| {
             w.column_loaded(dim, p[0] >> 4, p[2] >> 4);
-            super::kinetics::read_entity(w, dim, p, id, &data);
+            super::kinetics::read_entity(w, dim, p, state, &data);
         });
         Some((block, data))
     };
@@ -1873,7 +1903,13 @@ mod tests {
             data.insert(MARKER.into(), Tag::Byte(1));
             crate::glue::forget_column(0, [pos[0] >> 4, pos[2] >> 4]);
             self.s.entity_data.insert(pos, data.clone());
-            let arrived = (self.s.level().block(pos), self.block, data);
+            let lv = self.s.level();
+            let arrived = Arrived {
+                entity: lv.host.block_entity(lv.level, pos).unwrap(),
+                state: lv.block(pos),
+                block: self.block,
+                data,
+            };
             ARRIVED.with_borrow_mut(|a| a.insert((0, pos), arrived));
         }
 
