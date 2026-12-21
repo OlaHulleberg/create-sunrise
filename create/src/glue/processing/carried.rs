@@ -57,25 +57,8 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
             }
             Block::MechanicalSaw => {
                 if let Some(s) = d.saws.remove(&pos) {
-                    let items = s
-                        .slots
-                        .iter()
-                        .map(|(item, n)| {
-                            Tag::Compound(Compound::from([
-                                ("id".into(), Tag::String(item.as_str().into())),
-                                ("count".into(), Tag::Int(i32::from(*n))),
-                            ]))
-                        })
-                        .collect();
-                    out.insert(SAW.into(), Tag::List(items));
-                    out.insert(
-                        SAW_STATE.into(),
-                        Tag::IntArray(vec![
-                            s.remaining.to_bits() as i32,
-                            i32::from(s.applied),
-                            s.index as i32,
-                        ]),
-                    );
+                    let saved = super::saw::saved(dim, pos, &s);
+                    out.insert(SAW.into(), Tag::Compound(saved.into_iter().collect()));
                 }
             }
             Block::MechanicalCrafter => {
@@ -201,8 +184,11 @@ pub(super) fn carry_in(
             });
         }
         Block::MechanicalSaw => {
-            let Some(Tag::List(items)) = data.get(&SAW.into()) else {
-                return;
+            // A list from before the stacks were kept whole.
+            let items = match data.get(&SAW.into()) {
+                Some(Tag::Compound(saved)) => return super::saw::load_saw(dim, pos, saved),
+                Some(Tag::List(items)) => items,
+                _ => return,
             };
             let slots = items
                 .iter()

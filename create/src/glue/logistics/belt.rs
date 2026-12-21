@@ -414,20 +414,13 @@ pub fn use_belt(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: u128) -> bool {
     true
 }
 
-/// How a belt names `stack` (`belt_stack` turns it back): a sequenced assembly's transitional
-/// item by its id with its progress apart, any other by `items::key_of`,
-/// its components kept (a package, a potion, a named or damaged item).
+/// How a belt names `stack` (`belt_stack` turns it back): by `items::key_of`, its components kept
+/// (a package, a potion, a named or damaged item), a sequenced assembly's progress apart.
 pub fn belt_name(
     host: &dyn crate::platform::Host,
     stack: &ItemStack,
 ) -> (String, Option<create_engine::sequenced::Progress>) {
-    let progress = (!stack.is_damaged())
-        .then(|| crate::glue::processing::sequenced_progress(stack))
-        .flatten();
-    match progress {
-        Some(p) => (items::id_of(host, stack), Some(p)),
-        None => (items::key_of(host, stack), None),
-    }
+    crate::glue::processing::name_of(host, stack)
 }
 
 /// A belt item as a stack, its sequenced assembly progress with it.

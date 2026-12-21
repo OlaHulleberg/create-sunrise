@@ -5,6 +5,7 @@
 use super::{recipes, stacks};
 use crate::api::basin::{BasinRecipe, summary};
 use crate::glue::items;
+use crate::glue::logistics::{items as stack_names, names};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{try_with_world_mut, with_world};
 use crate::platform::{Compound, Host, ItemStack, LevelRef, PlayerRef, ServerHost, Tag};
@@ -177,6 +178,16 @@ pub(super) fn set_shown(lv: &mut ServerLevel<'_>, pos: [i32; 3], values: &[(&str
     }
 }
 
+/// The name of `stack` as its clients draw it.
+pub(super) fn shown_name(host: &dyn Host, stack: &ItemStack) -> String {
+    shown(&stack_names::key_of(host, stack)).into_owned()
+}
+
+/// A stack's name as clients are told it, cut to what its picture needs.
+pub(super) fn shown(name: &str) -> std::borrow::Cow<'_, str> {
+    names::shown(name, names::SHOWN_MAX)
+}
+
 /// The basins whose tanks or slots changed this tick tell their clients (`FLUIDS_KEY`,
 /// `ITEMS_KEY`).
 pub fn show_basins(lv: &mut ServerLevel<'_>) {
@@ -223,7 +234,7 @@ pub fn show_basins(lv: &mut ServerLevel<'_>) {
                 Tag::Compound(Compound::from([
                     (
                         "id".into(),
-                        Tag::String(stacks::id(host, &s).as_str().into()),
+                        Tag::String(shown_name(host, &s).as_str().into()),
                     ),
                     ("count".into(), Tag::Int(s.count() as i32)),
                 ]))
@@ -283,12 +294,22 @@ fn show_mixer(lv: &mut ServerLevel<'_>, pos: [i32; 3], m: &basin::Mixer) {
     set_shown(lv, pos, &[(MIXER_KEY, value)]);
 }
 
-/// The slots of the basin at `pos`, all 18.
+/// The slots of the basin at `pos`, all 18: the inputs by their items' ids, which is what a
+/// recipe asks of them, the outputs by their stacks' names, which is what a result stacks with.
 fn basin_slots(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<Vec<Slot>> {
-    lv.read_slots(pos, 0, basin::SLOTS)
+    let host = &*lv.host;
+    let slots = lv.slots(pos, basin::SLOTS)?;
+    let slot = |(i, s): (usize, &Option<ItemStack>)| match s {
+        Some(s) if basin::INPUTS.contains(&i) => {
+            Some((stacks::id(host, s), s.count().min(255) as u8))
+        }
+        s => stacks::slot_of(host, s),
+    };
+    Some(slots.iter().enumerate().map(slot).collect())
 }
 
-/// Writes the basin's slots back, those that changed: whether they are written.
+/// Writes the basin's slots back after a recipe, those that changed (of an input only its count):
+/// whether they are written.
 #[must_use]
 fn write_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], before: &[Slot], after: &[Slot]) -> bool {
     let host = &*lv.host;
@@ -296,7 +317,16 @@ fn write_basin(lv: &mut ServerLevel<'_>, pos: [i32; 3], before: &[Slot], after: 
         .iter()
         .enumerate()
         .filter(|(i, s)| before.get(*i) != Some(*s))
-        .map(|(i, s)| (i, stacks::from_slot(host, s)))
+        .map(|(i, s)| match s {
+            Some((_, n)) if basin::INPUTS.contains(&i) => {
+                let held = lv.slot(pos, i);
+                (
+                    i,
+                    held.and_then(|h| stack_names::with_count(&h, u32::from(*n))),
+                )
+            }
+            s => (i, stacks::from_slot(host, s)),
+        })
         .collect();
     if changes.is_empty() {
         return true;
@@ -332,19 +362,21 @@ pub fn basin_take(lv: &mut ServerLevel<'_>, pos: [i32; 3], stack: &mut Option<It
     let item = stacks::id(&*lv.host, s);
     let max = stacks::limit(&*lv.host, &item);
     let count = s.count().min(255) as u8;
-    let Some(before) = lv.read_slots(pos, 0, basin::INPUTS.end) else {
+    let Some(held) = lv.slots(pos, basin::INPUTS.end) else {
         return;
     };
+    let before = stacks::beside(&*lv.host, &held, s);
     let mut inputs = before.clone();
     let left = basin::insert_one_stack(&mut inputs, &item, count, max);
-    if left == count {
+    let Some(at) = (0..inputs.len()).find(|&i| inputs[i] != before[i]) else {
         return;
-    }
-    if !write_basin(lv, pos, &before, &inputs) {
+    };
+    if !lv.put_beside(pos, at, held[at].as_ref(), s, count - left) {
         return;
     }
     *stack = stack.take().and_then(|s| s.shrink(u32::from(count - left)));
     let dim = lv.dim;
+    basin_changed(dim, pos);
     with_world(|w| w.dims[dim].notify_basin_contents(pos));
 }
 
@@ -2633,6 +2665,52 @@ mod addon_basin_tests {
 
     /// `BasinRecipe.apply` rolls once: a real result with nowhere to put it refuses the recipe,
     /// while an empty roll still uses up the ingredients.
+    #[test]
+    fn a_recipe_takes_one_of_a_named_stack_and_leaves_the_rest_named() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_recipe_takes_one_of_a_named_stack_and_leaves_the_rest_named",
+            || {
+                let (mut s, world) = TestServer::with_create(&[(BASIN_DOWN, 0)], &[SUGAR, IRON]);
+                with_test_world(world, || {
+                    s.whole_transactions = true;
+                    note_level(s.level().level, 0);
+                    setup_basin(&mut s, BASIN_DOWN);
+                    install_recipes(Vec::new(), Vec::new(), HashMap::new());
+                    let recipe = basin::Recipe {
+                        id: "test:mixing/iron".into(),
+                        ingredients: vec![vec![SUGAR.into()]],
+                        results: vec![Output {
+                            item: IRON.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 0,
+                        heat: basin::HeatReq::None,
+                        fluids: Vec::new(),
+                        fluid_results: Vec::new(),
+                    };
+                    let named = |s: &TestServer, id: &str, n: u32| {
+                        let mut stack = s.stack(id, n);
+                        let name = ("minecraft:custom_name".into(), Tag::String("Mine".into()));
+                        stack.set_components(Compound::from([name])).unwrap();
+                        stack
+                    };
+                    let (sugar, iron) = (named(&s, SUGAR, 3), named(&s, IRON, 2));
+                    let out = basin::OUTPUTS.start;
+                    s.put_slot(BASIN_POS, 0, Some(sugar));
+                    s.put_slot(BASIN_POS, out, Some(iron.clone()));
+                    let mut level = s.level();
+                    let done = apply_loaded_recipe(&mut level, PRESS_POS, BASIN_POS, None, &recipe);
+                    assert_eq!(done, Some(true));
+                    let slots = level.slots(BASIN_POS, basin::SLOTS).unwrap();
+                    assert_eq!(slots[0], Some(named(&s, SUGAR, 2)));
+                    assert_eq!(slots[out], Some(iron));
+                    assert_eq!(slots[out + 1], Some(s.stack(IRON, 1)));
+                });
+            },
+        );
+    }
+
     #[test]
     fn a_low_chance_result_with_no_taker_is_refused_and_an_empty_roll_uses_the_inputs() {
         isolated_assembly(

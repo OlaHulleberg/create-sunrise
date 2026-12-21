@@ -150,6 +150,14 @@ impl Saw {
         self.progress = None;
     }
 
+    /// `applyRecipe` with a package: cut open, what was in it are the results.
+    pub fn unpack(&mut self, contents: Vec<(String, u8)>, max: impl Fn(&str) -> u8) {
+        self.slots.clear();
+        for (item, n) in contents {
+            crate::processing::add_to_list(&mut self.slots, item, n, &max);
+        }
+    }
+
     /// After ejecting: empty, waiting (`remainingTime = -1`).
     pub fn clear(&mut self) {
         self.slots.clear();

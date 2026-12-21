@@ -595,6 +595,15 @@ struct ArmWorld<'a, 'l> {
     lv: &'a mut ServerLevel<'l>,
 }
 
+/// What the point at `pos` leaves of `count` of `item`.
+#[cfg(test)]
+pub(crate) fn put_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, count: u8) -> u8 {
+    use arm::World as _;
+    let point = arm_point(lv, pos).unwrap();
+    let left = ArmWorld { lv }.insert(&point, item, count, false);
+    left.map_or(0, |l| l.1)
+}
+
 fn transfer(host: &mut dyn ServerHost, simulate: bool) -> addon::Transfer<'_> {
     if simulate {
         addon::Transfer::Simulate(host)
@@ -977,7 +986,7 @@ impl ArmWorld<'_, '_> {
             // MillstoneInventoryHandler.isItemValid: only what it can mill (`canProcess`).
             Kind::Millstone => {
                 let mills = crate::glue::processing::recipes::with(|r| {
-                    r.milling.find_single(item).is_some()
+                    r.milling.find_single(items::base(item)).is_some()
                 }) == Some(true);
                 if !mills {
                     return count;
@@ -998,18 +1007,9 @@ impl ArmWorld<'_, '_> {
                 if !empty {
                     return count;
                 }
-                if !simulate {
-                    let id = create_engine::arm::item_id(item);
-                    let time = crate::glue::processing::recipes::with(|r| {
-                        create_engine::crusher::recipe(&r.crushing, &r.milling, id).map(|x| x.time)
-                    })
-                    .flatten();
-                    with_world(|w| {
-                        if let Some((c, _)) = w.dims[dim].crushers.get_mut(&pos) {
-                            create_engine::crusher::intake(c, id, count, time);
-                        }
-                        w.mark_unsaved(dim, pos);
-                    });
+                if !simulate && !crate::glue::processing::crusher::crusher_put(lv, pos, item, count)
+                {
+                    return count;
                 }
                 0
             }
@@ -1027,10 +1027,11 @@ impl ArmWorld<'_, '_> {
                     return count;
                 }
                 // One at a time (`ProcessingInventory`'s slot limit without bulk cutting).
-                let id = create_engine::arm::item_id(item);
-                let progress = items::stack_of(&*lv.host, item, 1)
-                    .and_then(|s| crate::glue::processing::sequenced_progress(&s));
-                if !simulate && !crate::glue::processing::saw::saw_put(lv, pos, id, progress) {
+                let Some(one) = items::stack_of(&*lv.host, item, 1) else {
+                    return count;
+                };
+                let (name, progress) = crate::glue::processing::name_of(&*lv.host, &one);
+                if !simulate && !crate::glue::processing::saw::saw_put(lv, pos, &name, progress) {
                     return count;
                 }
                 count - 1

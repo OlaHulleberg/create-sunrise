@@ -219,6 +219,11 @@ fn machine_below(lv: &ServerLevel<'_>, pos: [i32; 3]) -> bool {
     })
 }
 
+/// Whether a belt funnel on top of `pos` faces `side`.
+pub(crate) fn exports_up(lv: &ServerLevel<'_>, pos: [i32; 3], side: Dir) -> bool {
+    funnel_at(lv, [pos[0], pos[1] + 1, pos[2]]).is_some_and(|f| f.facing == side)
+}
+
 /// `DirectBeltInputBehaviour.tryExportingToBeltFunnel(stack, side, false)` of the saw or drain
 /// at `pos`: None unless a pulling belt funnel on top faces `side`; else what is left of `stack`
 /// once its inventory took what it takes and its filter passes.
@@ -228,11 +233,11 @@ pub(crate) fn export_up(
     side: Dir,
     stack: &crate::platform::ItemStack,
 ) -> Option<u32> {
-    let above = [pos[0], pos[1] + 1, pos[2]];
-    let f = funnel_at(lv, above)?;
-    if f.facing != side {
+    if !exports_up(lv, pos, side) {
         return None;
     }
+    let above = [pos[0], pos[1] + 1, pos[2]];
+    let f = funnel_at(lv, above)?;
     super::arms::export_to_belt_funnel(lv, above, f, stack, false)
 }
 

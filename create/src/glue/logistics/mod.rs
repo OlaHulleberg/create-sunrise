@@ -73,7 +73,7 @@ pub(crate) use belt::{
 pub(crate) use casing::{Taken as CasingTaken, add as add_casing};
 // `BeltBlock.getDrops`, wherever a segment drops.
 pub(crate) use belt::{register_drops as register_belt_drops, shaft_item};
-pub(crate) use funnel::{export_up, funnel_at, funnel_passes};
+pub(crate) use funnel::{export_up, exports_up, funnel_at, funnel_passes};
 pub(crate) use items::{random_angle, upright};
 pub(crate) use tunnel::set_brass_mode;
 
