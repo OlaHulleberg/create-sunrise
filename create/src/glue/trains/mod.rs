@@ -76,6 +76,7 @@ pub(crate) mod bogeys;
 mod cargo;
 mod carriage_draw;
 pub(super) mod carts;
+mod changes;
 mod client;
 mod conductor;
 pub(super) mod controls;
@@ -127,7 +128,8 @@ pub(crate) use structure::turned_state;
 pub(crate) use structure_renderer::cart_facing;
 pub(crate) use tracks::signal_state_of;
 
-pub(crate) fn player_logged_out(player: u128) {
+pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player: u128) {
+    changes::player_logged_out(host, player);
     tracks::player_logged_out(player);
     schedule_screen::player_logged_out(player);
 }

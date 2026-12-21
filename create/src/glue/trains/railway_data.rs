@@ -6,12 +6,13 @@
 //!
 //! Create encodes the data when the level saves (`RailwaySavedData.java:33`; `markTracksDirty`,
 //! `GlobalRailwayManager.java:110-113`, every train tick at `Train.java:290`); the port writes it
-//! when the server starts a world save.
+//! when the server starts a world save, and as a train takes blocks from the world or gives them
+//! back (`changes`).
 
 use super::super::server::ServerLevel;
 use super::super::world::with_world;
 use super::super::world_data::WorldData;
-use super::{cargo, riding, saved};
+use super::{cargo, changes, riding, saved};
 use crate::platform::{Compound, Registrar, Tag};
 use create_engine::trains::TrainOnTrack;
 use std::cell::Cell;
@@ -99,6 +100,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     for (id, c) in ids {
         cargo::from_nbt(lv, id, c.as_ref());
     }
+    changes::from_nbt(lv, &data);
     true
 }
 
@@ -126,40 +128,72 @@ pub fn put_trains(
     cargo
 }
 
-/// `SavedData.save`: writes the railway when it changed, as the world starts saving.
-pub fn flush(lv: &mut ServerLevel<'_>) {
+/// `SavedData.save`: writes the railway when it changed, as the world starts saving. False when
+/// it changed and wasn't written.
+pub fn flush(lv: &mut ServerLevel<'_>) -> bool {
+    write(lv, true)
+}
+
+/// Writes it at once as a train takes blocks from the world or gives them back (`changes`), in
+/// the tick: its seated mobs as their seats last kept them.
+pub fn flush_change(lv: &mut ServerLevel<'_>) -> bool {
+    write(lv, false)
+}
+
+/// Seated mobs are saved `fresh`, else as their seats kept them.
+fn write(lv: &mut ServerLevel<'_>, fresh: bool) -> bool {
     // A seated mob's only copy is the train's: written at every save while one sits.
-    let dirty = DIRTY.get() || riding::any_seated_mob(&*lv.host);
-    if !dirty || !LOADED.get() || lv.dimension != "minecraft:overworld" {
-        return;
+    if !DIRTY.get() && !riding::any_seated_mob(&*lv.host) {
+        return true;
     }
-    // `Carriage.write` saves its seated mobs' data as it is now.
-    let ids: Vec<u32> = with_world(|w| w.railway.trains_to_save().iter().map(|t| t.id).collect())
-        .unwrap_or_default();
-    let mut riders: std::collections::HashMap<u32, saved::Riders> = ids
-        .into_iter()
-        .map(|id| (id, riding::riders_to_save(lv.host, id)))
-        .collect();
+    if !LOADED.get() {
+        return false;
+    }
     let Some((trains, mut data)) = with_world(|w| {
         (
             w.railway.trains_to_save().to_vec(),
             saved::structure_to_nbt(w),
         )
     }) else {
-        return;
+        return false;
     };
-    data.insert(
-        "trains".into(),
-        saved::trains_to_nbt(
-            &*lv.host,
-            &trains,
-            &mut |id| riders.remove(&id).unwrap_or_default(),
-            &|t| cargo::to_nbt(lv, t.id, t.cars.len()),
-        ),
-    );
+    data.insert("trains".into(), to_nbt(lv, &trains, fresh));
     super::station_map::to_nbt(&mut data);
-    if RAILWAY.save(&*lv.host, data) {
+    changes::to_nbt(lv, &mut data);
+    let saved = RAILWAY.save(&*lv.host, data);
+    if saved {
         DIRTY.set(false);
+        riding::all_saved();
+        changes::file_written(lv);
+    }
+    saved
+}
+
+/// `trains` as the file keeps them, with who sits on them (`Carriage.write` saves its seated mobs'
+/// data as it is now) and what they carry.
+fn to_nbt(lv: &mut ServerLevel<'_>, trains: &[TrainOnTrack], fresh: bool) -> Tag {
+    let mut riders: std::collections::HashMap<u32, saved::Riders> = trains
+        .iter()
+        .map(|t| (t.id, riding::riders_to_save(lv.host, t.id, fresh)))
+        .collect();
+    saved::trains_to_nbt(
+        &*lv.host,
+        trains,
+        &mut |id| riders.remove(&id).unwrap_or_default(),
+        &|t| cargo::to_nbt(lv, t.id, t.cars.len()),
+    )
+}
+
+/// Train `id` as the file keeps it.
+pub fn train_to_nbt(lv: &mut ServerLevel<'_>, id: u32) -> Option<Compound> {
+    let trains = with_world(|w| w.railway.trains_to_save().to_vec())?;
+    let train = trains.into_iter().find(|t| t.id == id)?;
+    match to_nbt(lv, &[train], true) {
+        Tag::List(mut l) => match l.pop()? {
+            Tag::Compound(c) => Some(c),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

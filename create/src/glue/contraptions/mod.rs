@@ -1117,7 +1117,7 @@ pub(crate) fn unbreakable(host: &dyn Host, state: BlockState) -> bool {
 }
 
 /// The columns of `cells`, loaded: `Level.setBlock` loads the chunk it writes to.
-fn load_columns(lv: &mut ServerLevel<'_>, cells: &[Cell]) {
+pub(crate) fn load_columns(lv: &mut ServerLevel<'_>, cells: &[Cell]) {
     for (p, _) in cells {
         if !lv.is_loaded(*p) {
             let _ = lv.level.load_chunk(&mut *lv.host, [p[0] >> 4, p[2] >> 4]);
@@ -1508,7 +1508,7 @@ fn blocked_at_start(
     })
 }
 
-pub(super) fn preflight_cells(
+pub(crate) fn preflight_cells(
     lv: &ServerLevel<'_>,
     cells: impl IntoIterator<Item = [i32; 3]>,
 ) -> Option<BlockState> {
