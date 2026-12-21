@@ -1171,47 +1171,68 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
 }
 
 /// `TrackBlockEntity.validateConnections` for the curves with an end in column `chunk` of `lv`, as
-/// it comes in: each end needs a track that holds curves (`HAS_BE`: `turn`, or a portal's). One
-/// without went while the other end's column was away, or in a version that didn't save the
-/// railway after it; it goes without dropping.
+/// it comes in: each end needs to [keep](keeps_curve) it. One that doesn't went while the other
+/// end's column was away, or in a version that didn't save the railway after it; it goes without
+/// dropping.
 pub(super) fn validate_column(lv: &ServerLevel<'_>, chunk: [i32; 2]) {
-    validate(lv, |p| [p[0] >> 4, p[2] >> 4] == chunk);
+    let held: Vec<[i32; 3]> = with_world(|w| {
+        let c = &w.dims[lv.dim].track_curves;
+        c.tracks_in(chunk[0], chunk[1]).collect()
+    })
+    .unwrap_or_default();
+    validate(lv, held);
 }
 
 /// [`validate_column`] for every column of `lv` the subsystems have had, once the railway's saved
 /// curves are back.
 pub(super) fn validate_loaded(lv: &ServerLevel<'_>) {
     let dim = lv.dim;
-    validate(lv, |p| {
-        crate::glue::column_told(dim, [p[0] >> 4, p[2] >> 4])
-    });
-}
-
-fn validate(lv: &ServerLevel<'_>, at: impl Fn([i32; 3]) -> bool) {
-    let dim = lv.dim;
-    let curves: Vec<([i32; 3], [i32; 3])> = with_world(|w| {
-        let held = &w.dims[dim].track_curves.at;
-        let here = held.iter().filter(|(p, _)| at(**p));
-        here.flat_map(|(p, list)| list.iter().map(move |c| (*p, c.to)))
-            .collect()
+    let held: Vec<[i32; 3]> = with_world(|w| {
+        let c = &w.dims[dim].track_curves;
+        let told = |p: &[i32; 3]| crate::glue::column_told(dim, [p[0] >> 4, p[2] >> 4]);
+        c.at.keys().copied().filter(told).collect()
     })
     .unwrap_or_default();
-    let holds = |p: [i32; 3]| {
-        if !lv.is_loaded(p) {
-            return true;
+    validate(lv, held);
+}
+
+fn validate(lv: &ServerLevel<'_>, held: Vec<[i32; 3]>) {
+    let dim = lv.dim;
+    let curves: Vec<([i32; 3], [i32; 3])> = with_world(|w| {
+        let at = &w.dims[dim].track_curves.at;
+        let ends = |p: [i32; 3]| at.get(&p).into_iter().flatten().map(move |c| (p, c.to));
+        held.into_iter().flat_map(ends).collect()
+    })
+    .unwrap_or_default();
+    for (here, there) in curves {
+        if !keeps_curve(lv, here) || !keeps_curve(lv, there) {
+            with_world(|w| {
+                if w.dims[dim].track_curves.remove_curve(here, there).is_some() {
+                    w.mark_unsaved(dim, here);
+                    w.mark_unsaved(dim, there);
+                }
+            });
         }
-        lv.block_state(p).is_some_and(|state| {
-            shape_of(&*lv.host, state).is_some_and(|shape| {
+    }
+}
+
+/// Whether the block at `p` of `lv` keeps a curve read from a save (`HAS_BE`), the one rule for
+/// every load whichever comes in first: a track that holds curves (`turn`, or a portal's), a block
+/// of an addon material inactive in this game (its curves wait for it), or a place whose column
+/// isn't in yet ([`validate_column`] looks at it then). Create's `validateConnections` would turn
+/// a matching plain track into one that holds it; at a load that would bring back the curves
+/// broken in a version that didn't save the railway after it.
+pub(super) fn keeps_curve(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
+    if !crate::glue::column_told(lv.dim, [p[0] >> 4, p[2] >> 4]) || !lv.is_loaded(p) {
+        return true;
+    }
+    lv.block_state(p).is_none_or(|state| {
+        super::track_materials::is_inactive_block(state)
+            || shape_of(&*lv.host, state).is_some_and(|shape| {
                 shape.is_portal()
                     || super::property(&*lv.host, state, "turn").as_deref() == Some("true")
             })
-        })
-    };
-    for (here, there) in curves {
-        if !holds(here) || !holds(there) {
-            with_world(|w| w.dims[dim].track_curves.remove_curve(here, there));
-        }
-    }
+    })
 }
 
 /// The curves drawn from the track at `pos` and the tracks it is connected to, into its block

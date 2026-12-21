@@ -337,6 +337,15 @@ pub(crate) fn is_track_state(_host: &dyn Host, state: BlockState) -> bool {
                 .any(|m| m.active && m.block_key == block)
 }
 
+/// Whether `state` is the block of a registered material that is inactive in this game.
+pub(crate) fn is_inactive_block(state: BlockState) -> bool {
+    let block = state.block();
+    any()
+        && (MATERIALS.read().unwrap_or_else(|e| e.into_inner()))
+            .iter()
+            .any(|m| !m.active && m.block_key == block)
+}
+
 /// The material id of a placing/refund item: stock for `create:track`, or a registered
 /// material's item. Unknown track-tagged items fall back to stock as Java's `fromItem` does.
 pub(crate) fn material_of_item(_host: &dyn Host, item: ItemKey) -> Option<String> {
@@ -2004,7 +2013,7 @@ mod tests {
                     w.dims[0].track_curves.restore(stale.clone());
                     w.dims[0].track_curves.restore(kept.clone());
                 });
-                Trains.chunk_load(&mut s.level(), [0, 0], &Compound::new());
+                crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
                 with_world(|w| {
                     let c = &w.dims[0].track_curves;
                     assert!(!c.connected(A, B) && !c.connected(B, A));
@@ -2038,6 +2047,114 @@ mod tests {
                 super::super::railway_data::forget();
                 Trains.world_save_start(&mut s.level());
                 with_world(|w| assert!(!w.dims[0].track_curves.connected(A, B)));
+            },
+        );
+    }
+
+    /// #1305: a curve read from a save is kept by both its ends or by neither, whichever of the
+    /// track's data, its far end and the railway's copy comes in first; one dropped at a load is
+    /// written out of the track's data, and that data read again changes nothing.
+    #[test]
+    fn a_curve_s_ends_keep_it_whichever_comes_in_first() {
+        use crate::glue::entity_data::{note_loaded, read_keys};
+        use crate::glue::persist;
+        use crate::platform::__private::{block_entity_type_key, resolve_block_entity_types};
+        use crate::platform::Compound;
+        const A: [i32; 3] = [0, 64, 0];
+        const FAR: [i32; 3] = [24, 64, 8];
+        const FAR_COLUMN: [i32; 2] = [1, 0];
+        material_world(
+            "glue::trains::track_materials::tests::a_curve_s_ends_keep_it_whichever_comes_in_first",
+            |s| {
+                resolve_block_entity_types(["create:kinetic"], |_| Some(())).unwrap();
+                let id = block_entity_type_key("create:kinetic").unwrap();
+                let level = s.level().level;
+                let track = create_engine::Block::Track;
+                let laid = Saved {
+                    to: FAR,
+                    ..curve(STOCK_MATERIAL, false)
+                };
+                let listing = |curves: &[Saved]| {
+                    Compound::from([
+                        ("Connections".into(), saved::curves_to_nbt(curves)),
+                        ("create:fields".into(), Tag::Byte(1)),
+                    ])
+                };
+                let saved_ends = || {
+                    let tag = read_keys(level, A, track, &["Connections"], 1 << 20).unwrap();
+                    let curves = saved::curves_of(tag.get(&"Connections".into()));
+                    curves.iter().map(|c| c.to).collect::<Vec<_>>()
+                };
+                let fresh = |s: &mut TestServer| {
+                    with_world(|w| {
+                        w.railway = Default::default();
+                        w.dims[0] = Default::default();
+                    });
+                    super::super::railway_data::forget();
+                    crate::glue::entity_data::clear();
+                    crate::glue::forget_columns();
+                    persist::clear();
+                    s.unloaded.clear();
+                };
+                let ends = [
+                    ("nothing", Some(AIR.to_owned()), false),
+                    ("a plain track", Some(stock("zo", false)), false),
+                    ("a track holding curves", Some(stock("zo", true)), true),
+                    (
+                        "an inactive material's plain track",
+                        Some(state_name(MISSING_TRACK, "zo", false)),
+                        true,
+                    ),
+                    ("an unloaded place", None, true),
+                ];
+                for (end, state, kept) in ends {
+                    // The railway's copy, then the far end, then the track; the track, then the far
+                    // end; the far end, then the track, the railway without it.
+                    for order in ["railway first", "track first", "far end first"] {
+                        let when = format!("{end}, {order}");
+                        fresh(s);
+                        s.place(A, &stock("xo", true));
+                        s.set_entity_kind(A, id);
+                        s.place(FAR, &state.clone().unwrap_or_else(|| stock("zo", true)));
+                        if state.is_none() {
+                            s.unloaded.insert(FAR_COLUMN);
+                        }
+                        let far_comes_in = |s: &mut TestServer| {
+                            if state.is_some() {
+                                crate::glue::ensure_column_in(&mut s.level(), FAR_COLUMN);
+                            }
+                        };
+                        s.entity_data
+                            .insert(A, listing(std::slice::from_ref(&laid)));
+                        if order == "railway first" {
+                            with_world(|w| w.dims[0].track_curves.restore(laid.clone()));
+                        }
+                        if order != "track first" {
+                            far_comes_in(s);
+                        }
+                        note_loaded(level, A, track, listing(std::slice::from_ref(&laid)));
+                        crate::glue::load_entities(&mut s.level());
+                        if order == "track first" {
+                            far_comes_in(s);
+                        }
+                        let have = with_world(|w| w.dims[0].track_curves.connected(A, FAR));
+                        assert_eq!(have, Some(kept), "{when}");
+                        persist::publish(&mut s.level());
+                        let want = if kept { vec![FAR] } else { Vec::new() };
+                        assert_eq!(saved_ends(), want, "{when}: saved");
+                        if kept {
+                            continue;
+                        }
+                        // The data as written, read again: nothing to write.
+                        let data = read_keys(level, A, track, &["Connections"], 1 << 20).unwrap();
+                        fresh(s);
+                        note_loaded(level, A, track, data);
+                        crate::glue::load_entities(&mut s.level());
+                        far_comes_in(s);
+                        let marks = with_world(|w| w.take_unsaved(0)).unwrap();
+                        assert!(marks.is_empty(), "{when}: read again marks {marks:?}");
+                    }
+                }
             },
         );
     }

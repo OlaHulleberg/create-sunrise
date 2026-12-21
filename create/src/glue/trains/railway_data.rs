@@ -88,7 +88,7 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let key_salt = super::fresh_train_key_salt();
     let (ids, before) = with_world(|w| {
         // What came in before (a column's track) is written; the graph of what was saved isn't.
-        let before = w.ensure_railway();
+        let before = w.railway_stale();
         saved::structure_from_nbt(w, &levels, &data);
         let ids = put_trains(w, saved_trains, key_salt);
         w.ensure_railway();
@@ -140,15 +140,9 @@ pub fn put_trains(
 
 /// `SavedData.save`: writes the railway when it changed, as the world starts saving.
 pub fn flush(lv: &mut ServerLevel<'_>) {
-    if !LOADED.get() || lv.dimension != "minecraft:overworld" {
-        return;
-    }
-    // Track and curves changed since the graph was last built (`markTracksDirty` as
-    // `TrackPropagator` adds or removes a rail): built only when something needs it, it is built
-    // now, which marks the railway.
-    super::railway::railway_ready();
     // A seated mob's only copy is the train's: written at every save while one sits.
-    if !DIRTY.get() && !riding::any_seated_mob(&*lv.host) {
+    let dirty = DIRTY.get() || riding::any_seated_mob(&*lv.host);
+    if !dirty || !LOADED.get() || lv.dimension != "minecraft:overworld" {
         return;
     }
     // `Carriage.write` saves its seated mobs' data as it is now.
@@ -506,7 +500,11 @@ pub(in crate::glue) mod tests {
                             w.dims[0].track_curves.add(curve(to));
                         }
                     });
+                    // Written outside a save (a train taking blocks), the graph isn't built.
+                    flush(&mut lv);
+                    assert_eq!(with_world(|w| w.railway_stale()), Some(true));
                     Trains.world_save_start(&mut lv);
+                    assert_eq!(with_world(|w| w.railway_stale()), Some(false));
                     let mut all = ends.to_vec();
                     all.sort_unstable();
                     assert_eq!(reopened(&mut lv), all, "laid");
@@ -523,7 +521,7 @@ pub(in crate::glue) mod tests {
                                 0 => drop(c.remove_curve([0, 64, 0], [8, 64, 8])),
                                 1 => drop(c.remove_at([-8, 64, 8])),
                                 2 => drop(c.remove_curve([16, 64, 8], [0, 64, 0])),
-                                _ => c.load([0, 64, 0], Vec::new()),
+                                _ => drop(c.load([0, 64, 0], Vec::new())),
                             }
                         });
                         let left: Vec<[i32; 3]> = with_world(|w| {
@@ -548,8 +546,18 @@ pub(in crate::glue) mod tests {
                         w.dims[0].track_curves = Default::default();
                     });
                     open(&mut lv);
+                    assert_eq!(with_world(|w| w.railway_stale()), Some(false));
                     super::super::railway::railway_ready();
                     assert!(!super::take_unsaved(), "opened as saved, nothing to write");
+                    // A track read before the railway opened changed it: written.
+                    forget();
+                    with_world(|w| {
+                        w.railway = Railway::default();
+                        w.dims[0].track_curves = Default::default();
+                        w.dims[0].track_curves.add(curve(ends[1]));
+                    });
+                    open(&mut lv);
+                    assert!(super::take_unsaved(), "changed before the opening");
                 });
             },
         );

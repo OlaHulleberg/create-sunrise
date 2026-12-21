@@ -18,12 +18,18 @@ running server was not. Earlier in-game results below are historical, from the b
   junction no longer listed, so the old curve 3 came back. The junction's next save then put it back in its own data too. Logged: on a server the railway opens before
   the columns load, in single player after.
 - **Now:**
-  - A save first builds the graph if track or curves changed, which marks the railway as Create's `markTracksDirty` does. The graph of what was read at opening is
-    built there, so an unchanged railway isn't written again.
+  - A world save first builds the graph if track or curves changed, which marks the railway as Create's `markTracksDirty` does. That happens as the save
+    starts, not in the railway's write, so a write between saves never rebuilds the graph. The graph of what was read at opening is built once there, so an
+    unchanged railway isn't written again.
   - A track read from its save draws the curves its data lists and no others (`TrackBlockEntity.read` clears them first). The file's curves don't come back at a track
     already read, whichever came first.
-  - As a column comes in, and once the railway opens for the columns already in, a curve whose end has no track holding curves (`turn`) goes without drops. This is
-    `validateConnections`; it covers a far end gone while the other column was away, and a track whose only curve was broken in 0.2.6 or 0.2.7.
+  - One rule for whether an end keeps a curve read from a save, used as a track is read and as a column comes in, so the order doesn't matter: a track holding
+    curves (`turn`, or a portal's), a block of an addon material inactive in this game (its curves wait for it), or a column not in yet. Any other end drops the
+    curve without drops (`validateConnections`). Create would turn a matching plain track into one holding it; that would bring back the curves 0.2.6 and 0.2.7
+    left behind, so the port doesn't.
+  - A curve dropped while loading marks the columns of both its ends, so the track's saved data is written without it. Without that, the track kept listing it and
+    on a server it came back, and was refunded again, once a track stood at its far end.
+  - The curves are kept by column too, so a column coming in looks only at its own.
   - A track is never kept as "waited for" (#1301): the curves it saves are the ones it has, not those it loaded.
 
 The scene (`j305.py`): Create's junction with curves 1 and 2, closed and opened. Curve 3 laid, closed and opened. Curve 3 broken by its far end with a pickaxe in
@@ -41,15 +47,39 @@ a joined client. "Main" is `27fc0436` with debug logging only.
 On main `railway.nbt` kept all three curves from laying curve 3 to the end; with the fix it follows every break. Before the check at opening was added, the heal scene
 gave 21 of 28 in single player: the lone track's old curve came back with the new one.
 
+Worlds made with the 0.2.6 and 0.2.7 release builds, then opened with the fix (after review; `/root/orch/rig-fx1305b`, single player and a server with a joined
+client each). In the old build a moving gantry stood in the junction's chunk as a curve was broken by its far end in survival (13 track items back), so the curve
+came back stale, listed in the junction's data on disk and in the engine. The gantry was then taken away, the world closed, and opened with the fix:
+
+| Scene | Single player | Server |
+| --- | --- | --- |
+| 0.2.6 world, curve 2's far end in another column: opened, closed, a plain track set at that far end, closed, opened (`stale2.py`) | 7 of 7 | 7 of 7 |
+| The same in a 0.2.7 world | 7 of 7 | 7 of 7 |
+| 0.2.6 world, curve 3's far end in the junction's column (`stale.py`, gantry taken away) | 11 of 11 (8 of 11 before this) | 11 of 11 (8 of 11 before) |
+| 0.2.6 network: junction, S-bend, slope, two stations, a signal and a train, opened, closed, saved far off, opened (`w26.py`) | all 5 curves kept live, in `railway.nbt` and in the track data; 1 train | the same |
+
+In each stale world the junction's data on disk no longer lists the broken curve after the first close, and the curve doesn't come back with a track at its far
+end. That holds where the far end no longer holds curves (air or a plain track), as played. A stale curve between two tracks that both still hold other curves
+(two junctions) is kept: nothing tells it apart from a live one. The 0.2.6 and 0.2.7 builds are the release builds; nothing was refunded twice since nothing came back. `w26.py` reports 13 of 16 because its carriage count
+reads the game's "Count: 1" as a failure; one carriage entity was there every time.
+
 Tests: the railway is written after a curve is laid, taken up, its far end goes, it is taken up from the far end, or its track's data drops it, and not when it is opened
-as saved. A track read from its save wins over the railway's older curves, read before or after. A curve without tracks holding it goes as its column comes in or as the
-railway opens. A track the game hasn't told of saves the curves it has now. Each fails without its part of the fix.
-Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1557 mod tests, 2037 engine tests, 76 `create-data` and 173 fuzzer tests pass. The build played
-has the final commit's code.
+as saved; a write of the railway alone doesn't build the graph; a change from before the opening is still written. A track read from its save wins over the railway's
+older curves, read before or after. For each kind of far end (nothing, a plain track, a track holding curves, an inactive material's plain track, an unloaded place)
+a curve is kept or dropped the same way whether the railway's copy, the track or the far end comes in first; a dropped curve is gone from the track's written data,
+and that data read again marks nothing. The curves by column follow every add and removal. Each fails without its part of the fix. Building the graph only once at
+opening has no test that fails without it (the engine counts no builds); it is by reading.
+Cost of a column coming in (a release test build, 200 loads each, noisy machine): before 0.2 µs with no curves, 2.9 µs with 1k, 28.9 µs with 10k, 139.5 µs with 50k;
+after, about 0.23 µs at each size.
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1558 mod, 2038 engine, 76 `create-data` and 173 fuzzer tests pass. The build played has the final commit's code.
 
 **Not played:** breaking the curve itself (the curve packet), `/setblock`, `/fill`, an explosion and a moving structure taking a track. The tests cover the curve packet;
-the others take the engine's path for a track that goes, which the scene plays. A curve taken up from its far end while the track that draws it is in a column that
-isn't loaded comes back with that column. Create loads the column to take it; the port can't, and the far end is still a track then.
+the others take the engine's path for a track that goes, which the scene plays. Addon track materials weren't played (no probe build at hand); the inactive
+material's end is tested. A curve taken up from its far end while the track that draws it is in a column that isn't loaded comes back with that column if the far
+end still holds other curves; when it holds none it is a plain track then and the curve is dropped (tested, not played). Create loads the column to take it; the
+port can't. Every tag from 0.1.0 sets `turn` at both ends as a curve is laid (read in its source), so the stricter end rule keeps curves of worlds made with
+them; only 0.2.6 and 0.2.7 worlds were played. A track that leaves before its data is read still re-adds its listed curves by the old rule (any track at the far
+end) to drop their items.
 
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 

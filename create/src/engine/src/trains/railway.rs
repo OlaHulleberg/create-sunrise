@@ -209,6 +209,11 @@ impl Railway {
             .filter(move |t| t.level(&self.net) == dim)
     }
 
+    /// Whether [`Railway::ensure`] would build the graph again.
+    pub fn stale<'a>(&self, curves: impl Iterator<Item = (usize, &'a Curves)>) -> bool {
+        self.dirty || self.curves_changed(curves)
+    }
+
     /// Builds the graph again if track, stations, signals, observers, addon edge points' places
     /// or picks, or `curves` (each level's, by its index) changed (`revision`): trains are found
     /// on it again, and those navigating look for their path again. An edge point's new cost
