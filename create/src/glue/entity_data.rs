@@ -617,6 +617,28 @@ pub fn drop_left(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// Whether the engine is yet to have the `block` at `pos` of level `dim`, whose block entity the
+/// game has not told of (`block_entity_on_load`): its data was read with its column, and what the
+/// subsystems write for it now is not all it holds.
+fn awaited(dim: usize, pos: [i32; 3], block: Block) -> bool {
+    create_engine::world::keeps_state(block)
+        && with_world(|w| w.state_at(dim, pos).is_none()) == Some(true)
+}
+
+/// Whether a block of column `chunk` of `lv` is one the engine is yet to have.
+pub fn awaits(lv: &ServerLevel<'_>, chunk: [i32; 2]) -> bool {
+    let mine: Vec<[i32; 3]> = ENTITIES.with_borrow(|e| {
+        let here = e
+            .keys()
+            .filter(|(l, p)| *l == lv.level && [p[0] >> 4, p[2] >> 4] == chunk);
+        here.map(|(_, p)| *p).collect()
+    });
+    mine.into_iter().any(|p| {
+        lv.info(p)
+            .is_some_and(|(block, _)| awaited(lv.dim, p, block))
+    })
+}
+
 /// Whether a block entity at `pos` of level `dim` loaded data that nothing read yet.
 pub fn unread(dim: usize, pos: [i32; 3]) -> bool {
     PENDING.with_borrow(|p| {
@@ -740,7 +762,10 @@ pub fn save(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
             Some((pos, Record { block, fields }))
         })
         .collect();
-    for (pos, was) in changed(lv.level, chunk, fresh) {
+    let awaited = |pos, block| {
+        self::awaited(lv.dim, pos, block) && lv.info(pos).is_some_and(|(at, _)| at == block)
+    };
+    for (pos, was) in changed(lv.level, chunk, fresh, awaited) {
         let marked = lv
             .host
             .block_entity(lv.level, pos)
@@ -896,11 +921,13 @@ fn keep_copy(lv: &mut ServerLevel<'_>, pos: [i32; 3], was: &Record) {
     }
 }
 
-/// The block entities of column `chunk` whose fields `fresh` changes, and what they were.
+/// The block entities of column `chunk` whose fields `fresh` changes, and what they were. One the
+/// engine is yet to have (`awaited`) keeps the fields it loaded.
 fn changed(
     level: LevelRef,
     chunk: [i32; 2],
     fresh: Vec<([i32; 3], Record)>,
+    awaited: impl Fn([i32; 3], Block) -> bool,
 ) -> Vec<([i32; 3], Record)> {
     let inside = |p: &[i32; 3]| [p[0] >> 4, p[2] >> 4] == chunk;
     let mut fresh: HashMap<[i32; 3], Record> = fresh.into_iter().collect();
@@ -909,10 +936,13 @@ fn changed(
             .iter_mut()
             .filter(|((l, p), _)| *l == level && inside(p))
             .filter_map(|((_, p), old)| {
-                let new = fresh.remove(p).unwrap_or(Record {
+                let mut new = fresh.remove(p).unwrap_or(Record {
                     block: old.block,
                     fields: Compound::new(),
                 });
+                if awaited(*p, old.block) {
+                    new.fields.extend(old.fields.clone());
+                }
                 (*old != new).then(|| (*p, std::mem::replace(old, new)))
             })
             .collect();
@@ -1179,6 +1209,143 @@ mod tests {
         );
         write_record(SUBSYSTEMS, level, pos, Some(Block::Shaft), &mut tag);
         assert_eq!(tag.get(&MARKER.into()), Some(&Tag::Byte(1)));
+    }
+
+    /// #1250: a column read and saved before the game tells of its block entities
+    /// (`block_entity_on_load`), as it closes or opens the world: they keep what they loaded.
+    #[test]
+    fn a_column_saved_before_its_blocks_are_told_of_keeps_their_settings() {
+        use crate::glue::kinetics::{kind, read_entity, register_kinetics};
+        use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
+        const KEPT: [(&str, &[(&str, i32)]); 6] = [
+            ("create:creative_motor[facing=west]", &[("ScrollValue", -8)]),
+            (
+                "create:rotation_speed_controller[axis=x]",
+                &[("ScrollValue", 64)],
+            ),
+            (
+                "create:pulse_repeater[facing=north,inverted=false,powered=false,powering=false]",
+                &[("ScrollValue", 40), ("State", 0)],
+            ),
+            (
+                "create:linear_chassis[axis=z,sticky_bottom=false,sticky_top=true]",
+                &[("ChassisRange", 5)],
+            ),
+            (
+                "create:mechanical_bearing[facing=up]",
+                &[("ScrollOption", 1)],
+            ),
+            (
+                "create:analog_lever[face=floor,facing=north]",
+                &[("State", 7), ("ChangeTimer", 0)],
+            ),
+        ];
+        isolated_assembly(
+            "glue::entity_data::tests::a_column_saved_before_its_blocks_are_told_of_keeps_their_settings",
+            || {
+                let names = KEPT.map(|(name, _)| (name, 0));
+                let (mut s, world) = TestServer::with_extra_states(&[], &names, |r| {
+                    register_kinetics(r);
+                    crate::glue::persist::register(r);
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let at = |i: usize| [2 * i as i32, 64, 0];
+                    let level = s.level().level;
+                    for (i, (name, fields)) in KEPT.iter().enumerate() {
+                        s.place(at(i), name);
+                        s.set_entity_kind(at(i), kind().unwrap());
+                        let mut data: Compound = fields
+                            .iter()
+                            .map(|(k, v)| ((*k).into(), Tag::Int(*v)))
+                            .collect();
+                        data.insert(MARKER.into(), Tag::Byte(1));
+                        s.entity_data.insert(at(i), data.clone());
+                        let block = s.level().info(at(i)).unwrap().0;
+                        note_loaded(level, at(i), block, data);
+                    }
+                    let saved = |s: &TestServer, when: &str| {
+                        for (i, (name, fields)) in KEPT.iter().enumerate() {
+                            let mut tag = s.entity_data[&at(i)].clone();
+                            write_record(SUBSYSTEMS, level, at(i), None, &mut tag);
+                            for (k, v) in *fields {
+                                let got = tag.get(&(*k).into());
+                                assert_eq!(got, Some(&Tag::Int(*v)), "{name} {k}, {when}");
+                            }
+                        }
+                    };
+                    let publish = |s: &mut TestServer| {
+                        crate::glue::persist::mark_unsaved(0, [0, 0]);
+                        crate::glue::persist::publish(&mut s.level());
+                    };
+                    crate::glue::load_entities(&mut s.level());
+                    publish(&mut s);
+                    saved(&s, "before they are told of");
+                    for i in 0..KEPT.len() {
+                        let state = s.level().block(at(i));
+                        let data = s.entity_data[&at(i)].clone();
+                        with_world(|w| read_entity(w, 0, at(i), state, &data));
+                    }
+                    publish(&mut s);
+                    saved(&s, "after");
+                    // One that is gone keeps nothing.
+                    with_world(|w| w.dims[0] = Default::default());
+                    s.place(at(0), AIR);
+                    publish(&mut s);
+                    let kept = [0, 1].map(|i| {
+                        RECORDS.with_borrow(|r| {
+                            let record = r.get(&(level, at(i)));
+                            record.is_some_and(|r| r.fields.contains_key(&"ScrollValue".into()))
+                        })
+                    });
+                    assert_eq!(kept, [false, true]);
+                });
+            },
+        );
+    }
+
+    /// What an older version kept in the column for its blocks stays there until the engine has
+    /// them to save it themselves.
+    #[test]
+    fn an_older_column_keeps_its_data_until_its_blocks_are_told_of() {
+        use crate::glue::kinetics::{kind, read_entity, register_kinetics};
+        use crate::glue::trains::test_server::{MOTOR, TestServer, isolated_assembly};
+        use crate::platform::Holder;
+        isolated_assembly(
+            "glue::entity_data::tests::an_older_column_keeps_its_data_until_its_blocks_are_told_of",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], |r| {
+                    register_kinetics(r);
+                    crate::glue::persist::register(r);
+                });
+                crate::glue::world::with_test_world(world, || {
+                    let at = [4, 64, 4];
+                    s.place(at, MOTOR);
+                    s.set_entity_kind(at, kind().unwrap());
+                    s.entity_data.insert(at, Compound::new());
+                    let level = s.level().level;
+                    let entity = s.level().host.block_entity(level, at).unwrap();
+                    ENTITIES.with_borrow_mut(|e| e.insert((level, at), entity));
+                    let motors = Tag::IntArray(vec![4, 64, 4, -8]);
+                    let old = Compound::from([("motors".into(), motors)]);
+                    crate::glue::trains::railway_data::mark_loaded();
+                    let key = crate::glue::persist::column_key().unwrap();
+                    key.set(&mut *s.level().host, Holder::Chunk([0, 0]), old.clone())
+                        .unwrap();
+                    crate::glue::ensure_column_in(&mut s.level(), [0, 0]);
+                    crate::glue::persist::publish(&mut s.level());
+                    assert_eq!(crate::glue::persist::read(&mut s.level(), [0, 0]), old);
+                    assert!(crate::glue::persist::marked(0, at));
+                    let state = s.level().block(at);
+                    with_world(|w| read_entity(w, 0, at, state, &Compound::new()));
+                    crate::glue::persist::publish(&mut s.level());
+                    let left = crate::glue::persist::read(&mut s.level(), [0, 0]);
+                    assert!(!crate::glue::persist::holds_legacy(&left));
+                    let mut tag = Compound::new();
+                    write_record(SUBSYSTEMS, level, at, None, &mut tag);
+                    assert_eq!(tag.get(&"ScrollValue".into()), Some(&Tag::Int(-8)));
+                });
+            },
+        );
     }
 
     const FROM: [i32; 3] = [4, 64, 4];
