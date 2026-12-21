@@ -853,7 +853,7 @@ pub(crate) fn crafter_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 /// The ingredients of crafters that went, dropped where they stood, and the grids of the
 /// crafters of their chains (`ejectWholeGrid`), thrown out in front of them (`eject`); those
 /// tell their clients they are idle again. What was kept of those that went is forgotten.
-pub fn drop_removed(lv: &mut ServerLevel<'_>) {
+pub fn drop_removed(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let (drops, ejected, removed) = with_world(|w| {
         let d = &mut w.dims[dim];
@@ -871,6 +871,7 @@ pub fn drop_removed(lv: &mut ServerLevel<'_>) {
         }
     })
     .unwrap_or_default();
+    let any = !drops.is_empty() || !ejected.is_empty();
     for p in removed {
         forget(dim, p);
     }
@@ -881,6 +882,7 @@ pub fn drop_removed(lv: &mut ServerLevel<'_>) {
         let at: [f64; 3] = std::array::from_fn(|i| f64::from(p[i]) + 0.5 + f64::from(f[i]) * 0.75);
         drop_cell(lv, at, &cell);
     }
+    any
 }
 
 /// `checkCompletedRecipe`: an idle, turning crafter holding an item (or newly powered) starts

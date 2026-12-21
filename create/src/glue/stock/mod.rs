@@ -485,12 +485,10 @@ pub fn recheck_linked(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-/// Drops what blocks of ours that went held, and tells the packagers beside links placed or
-/// removed.
-fn blocks_moved(lv: &mut ServerLevel<'_>) {
-    let (left, relink) = with(lv.dim, |n| {
-        (std::mem::take(&mut n.left), std::mem::take(&mut n.relink))
-    });
+/// Drops what blocks of ours that went held.
+fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let left = with(lv.dim, |n| std::mem::take(&mut n.left));
+    let any = !left.is_empty();
     for (pos, left) in left {
         let (at, stacks) = match left {
             // `StockTickerBlockEntity.destroy`.
@@ -513,7 +511,12 @@ fn blocks_moved(lv: &mut ServerLevel<'_>) {
                 .spawn_item(&mut *lv.host, at[0], at[1], at[2], stack, 10);
         }
     }
-    for pos in relink {
+    any
+}
+
+/// Tells the packagers beside links placed or removed.
+fn blocks_moved(lv: &mut ServerLevel<'_>) {
+    for pos in with(lv.dim, |n| std::mem::take(&mut n.relink)) {
         for d in Dir::ALL {
             recheck_linked(lv, add(pos, d.offset()));
         }
@@ -970,6 +973,10 @@ impl Subsystem for Stock {
         });
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        (present() && drop_gone(lv)) | shop::drop_gone(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         shop::level_tick(lv);
         keeper::advertise_clipboards(lv);
@@ -1247,6 +1254,7 @@ impl Subsystem for Stock {
 fn level_tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     if present() {
+        drop_gone(lv);
         blocks_moved(lv);
     }
     let checks = with(dim, |n| std::mem::take(&mut n.redstone_checks));

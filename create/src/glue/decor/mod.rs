@@ -641,6 +641,10 @@ impl Subsystem for Decor {
         });
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        tick::settle(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick::tick(lv);
         pillars::tick(lv);

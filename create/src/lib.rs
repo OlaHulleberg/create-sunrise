@@ -326,6 +326,7 @@ impl Hooks for Create {
             return;
         };
         glue::load_entities(&mut lv);
+        glue::drop_gone(&mut lv);
         glue::trains::hold_stalled(lv.host, lv.dim);
         if !world::running() {
             return;

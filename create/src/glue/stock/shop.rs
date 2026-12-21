@@ -526,6 +526,20 @@ fn occluded(lv: &ServerLevel<'_>, pos: [i32; 3], facing: Dir) -> bool {
     ) == Some(true)
 }
 
+/// What lay on the cloths that are gone drops.
+pub(super) fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let gone: Vec<[i32; 3]> = CHANGED.with_borrow_mut(|c| {
+        let cloth = |p| super::block_at(lv, p).is_some_and(is_cloth);
+        let mine = c.extract_if(.., |(d, p)| *d == dim && !cloth(*p));
+        mine.map(|(_, p)| p).collect()
+    });
+    for &pos in &gone {
+        block_moved(lv, pos, None);
+    }
+    !gone.is_empty()
+}
+
 /// Cloths changed since the last tick; then the shops' `lazyTick` (`SmartBlockEntity`'s, rate
 /// 10): their tags follow what is beside them.
 pub(super) fn level_tick(lv: &mut ServerLevel<'_>) {
