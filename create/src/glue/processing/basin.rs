@@ -1102,9 +1102,9 @@ pub(crate) fn api_contents(
 
 /// Whether the predicate of `recipe`'s own addon recipe type (`register_recipe_predicate`) lets
 /// it run in the basin at `basin_pos`; `true` for a recipe of no addon type, or of one without a
-/// predicate, `false` once its predicate panicked: its condition can't be told any more. The type is the recipe's own wherever it was found
-/// (the press's compacting book, or an API query by `create:compacting`). Asked last, once
-/// everything else about the recipe fits.
+/// predicate, `false` once its predicate panicked: its condition can't be told any more. The type
+/// is the recipe's own wherever it was found (the press's compacting book, or an API query by
+/// `create:compacting`). Asked last, once everything else about the recipe fits.
 fn predicate_allows(
     host: &dyn ServerHost,
     level: LevelRef,
