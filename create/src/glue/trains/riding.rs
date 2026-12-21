@@ -43,7 +43,8 @@ use crate::glue::names::Named as _;
 use crate::platform::{Compound, EntityRef, EntityUuid, ServerHost, Tag};
 use create_engine::train_controls::{Frame, Target};
 use create_engine::trains::block_coord;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
 /// The tag on the stand-ins.
 pub const TAG: &str = "create.carriage_seat";
@@ -104,11 +105,17 @@ const SAVED_FROM: &str = "minecraft:overworld";
 thread_local! {
     static SEATS: RefCell<Vec<Seat>> = const { RefCell::new(Vec::new()) };
     static JOINED: RefCell<Vec<Joined>> = const { RefCell::new(Vec::new()) };
+    /// The mobs the railway's file has on its seats.
+    static SAVED: RefCell<HashSet<u128>> = RefCell::new(HashSet::new());
+    /// A mob it doesn't have sat down.
+    static BOARDED: Cell<bool> = const { Cell::new(false) };
     /// The stand-ins by level whose mobs went on without them (`idle_tick`).
     static LEFT_BEHIND: RefCell<Vec<(usize, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn forget() {
+    SAVED.with_borrow_mut(HashSet::clear);
+    BOARDED.set(false);
     SEATS.with_borrow_mut(Vec::clear);
     JOINED.with_borrow_mut(Vec::clear);
     LEFT_BEHIND.with_borrow_mut(Vec::clear);
@@ -223,6 +230,22 @@ pub fn any_seated_mob(host: &dyn ServerHost) -> bool {
     })
 }
 
+/// The railway's file was written with every mob that sits.
+pub fn all_saved() {
+    BOARDED.set(false);
+    SAVED.with_borrow_mut(|saved| {
+        *saved = SEATS.with_borrow(|s| {
+            let with_data = s.iter().filter(|s| s.data.is_some());
+            with_data.map(|s| s.rider).collect()
+        });
+    });
+}
+
+/// Whether mob `uuid` is a train's, which has its only copy (`Carriage.serialisedPassengers`).
+pub fn holds(uuid: u128) -> bool {
+    SEATS.with_borrow(|s| s.iter().any(|s| s.rider == uuid && s.data.is_some()))
+}
+
 /// `Entity.saveAsPassenger`: the mob's type and data, its passengers included.
 fn passenger_data(host: &mut dyn ServerHost, mob: EntityRef) -> Option<Compound> {
     let kind = mob.kind(&*host)?.name(&*host);
@@ -236,6 +259,9 @@ fn passenger_data(host: &mut dyn ServerHost, mob: EntityRef) -> Option<Compound>
 
 /// Riders of a train loaded as `train` in level `dim`, to sit down again.
 pub fn riders_loaded(dim: usize, train: u32, riders: Vec<Rider>) {
+    SAVED.with_borrow_mut(|saved| {
+        saved.extend(riders.iter().filter(|r| r.3.is_some()).map(|r| r.2));
+    });
     SEATS.with_borrow_mut(|s| {
         s.extend(riders.into_iter().map(|(car, local, rider, data)| Seat {
             dim,
@@ -627,6 +653,9 @@ pub fn sit_entity(host: &mut dyn ServerHost, dim: usize, rider: EntityRef, at: T
         Some(_) => None,
         None => passenger_data(host, rider),
     };
+    if data.is_some() && !SAVED.with_borrow(|s| s.contains(&uuid)) {
+        BOARDED.set(true);
+    }
     SEATS.with_borrow_mut(|s| {
         s.push(Seat {
             dim,
@@ -925,7 +954,14 @@ fn snapshot(host: &mut dyn ServerHost, stand: u32, mob: EntityRef) {
 /// Chunk `chunk` of level `lv` stops ticking entities (its ticket level left entity ticking, told
 /// before the game unloads its entities): each carriage seat there is put away now, as the tick
 /// would (`leftTickingChunks`, `removeAndSaveEntity`).
+///
+/// A mob that sat down since the railway's file was written is in no file once the game writes
+/// the chunk it came from without it: the railway's is written first.
 pub fn chunk_left_ticking(lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {
+    if BOARDED.get() {
+        super::railway_data::mark_unsaved();
+        super::railway_data::flush(lv);
+    }
     let dim = lv.dim;
     let seated: Vec<(Seat, u32)> = SEATS.with_borrow(|s| {
         s.iter()
@@ -1659,6 +1695,86 @@ pub(super) mod tests {
                     seat_pending(&mut s.level());
                     let again = s.mobs.iter().find(|m| m.uuid == 99 && !m.gone).unwrap();
                     assert_eq!(seat_of(&s, again.entity), Some(at), "seated again");
+                    forget();
+                });
+            },
+        );
+    }
+
+    /// A mob the railway's file doesn't have yet is in it before the game writes the chunk it
+    /// came from without it.
+    #[test]
+    fn a_mob_that_boarded_is_in_the_file_before_a_chunk_goes() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_that_boarded_is_in_the_file_before_a_chunk_goes",
+            || {
+                use super::super::railway_data;
+                let (mut s, mut world) = TestServer::with_carts(&[], railway_data::register);
+                let id = one_car_train(&mut world);
+                let at = Target {
+                    train: id,
+                    car: 0,
+                    local: [0, 0, 0],
+                };
+                with_test_world(world, || {
+                    railway_data::mark_loaded();
+                    let mob = s.mob(VILLAGER, 99, Compound::new());
+                    assert!(sit_entity(&mut s, 0, mob, at));
+                    let chunk = anchor_chunk(at);
+                    chunk_left_ticking(&mut s.level(), [chunk[0] + 3, chunk[1]]);
+                    // Once: it is in it now.
+                    super::super::railway_data::take_unsaved();
+                    assert!(!BOARDED.get());
+                    // The game dies.
+                    forget();
+                    railway_data::forget();
+                    with_world(|w| w.railway = Default::default());
+                    assert!(railway_data::open(&mut s.level()));
+                    let id = with_world(|w| w.railway.trains[0].id).unwrap();
+                    let riders = riders_of(id);
+                    assert_eq!((riders.len(), riders[0].2), (1, 99));
+                    assert!(riders[0].3.is_some(), "with its data");
+                    // Back on its seat, it is in the file already.
+                    seat_pending(&mut s.level());
+                    assert!(!BOARDED.get());
+                    forget();
+                });
+            },
+        );
+    }
+
+    /// A chunk last written before a mob on it went with a train still has it: the train's is the
+    /// one there is.
+    #[test]
+    fn a_mob_a_train_has_does_not_come_in_with_its_old_chunk_too() {
+        isolated_assembly(
+            "glue::trains::riding::tests::a_mob_a_train_has_does_not_come_in_with_its_old_chunk_too",
+            || {
+                let (mut s, mut world) = TestServer::with_create(&[], &[]);
+                let id = one_car_train(&mut world);
+                with_test_world(world, || {
+                    let data = Compound::from([("id".into(), Tag::String(VILLAGER.into()))]);
+                    let rider = |uuid, data| (0, [0, 0, 0], uuid, data);
+                    riders_loaded(0, id, vec![rider(99, Some(data)), rider(98, None)]);
+                    let mut comes = |uuid, from_disk| {
+                        let mob = s.mob(VILLAGER, uuid, Compound::new());
+                        let mut canceled = false;
+                        let (level, at) = ("minecraft:overworld", [0.5, 65.0, 0.5]);
+                        crate::platform::dispatch_entity_join_level(
+                            &mut s,
+                            level,
+                            VILLAGER,
+                            at,
+                            from_disk,
+                            mob,
+                            &mut canceled,
+                        );
+                        !canceled
+                    };
+                    assert!(!comes(99, true));
+                    assert!(comes(99, false), "spawned from the train's data");
+                    assert!(comes(98, true), "the train has only its UUID");
+                    assert!(comes(97, true), "another");
                     forget();
                 });
             },

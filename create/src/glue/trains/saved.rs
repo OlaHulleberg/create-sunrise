@@ -19,6 +19,9 @@ use create_engine::trains::{
 };
 use create_engine::world::CreateWorld;
 
+/// A train's schedule.
+pub(super) const SCHEDULE: &str = "schedule2";
+
 fn ints<'a>(c: &'a Compound, k: &str) -> Option<&'a Vec<i32>> {
     match c.get(&k.into()) {
         Some(Tag::IntArray(v)) => Some(v),
@@ -223,7 +226,7 @@ pub fn trains_to_nbt(
                     ),
                 );
                 if let Some(s) = &t.schedule {
-                    c.insert("schedule2".into(), Tag::Compound(schedule_to_nbt(s)));
+                    c.insert(SCHEDULE.into(), Tag::Compound(schedule_to_nbt(s)));
                     c.insert(
                         "runtime".into(),
                         Tag::IntArray(vec![
@@ -1007,7 +1010,7 @@ pub fn trains_from_nbt(
                         .collect()
                 })
                 .collect();
-            let schedule = match c.get(&"schedule2".into()) {
+            let schedule = match c.get(&SCHEDULE.into()) {
                 Some(Tag::Compound(s)) => Some(schedule_from_nbt(s)),
                 _ => None,
             };

@@ -8,6 +8,7 @@ use crate::glue::persist::{mark_unsaved, rewrite};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use crate::platform::{CodecContext, Compound, ItemStack, LevelHost, Tag};
+use create_engine::actors::Carried;
 use create_engine::contraption;
 use create_engine::glue::Glue;
 use create_engine::kept::column;
@@ -74,6 +75,13 @@ fn first_free() -> i64 {
     clock.map_or(0, |t| t.as_nanos() as i64).max(LAST.get() + 1)
 }
 
+/// A number of its own for a train's change, which columns name as they do a structure.
+pub(crate) fn new_id() -> i64 {
+    let id = first_free();
+    LAST.set(id);
+    id
+}
+
 /// The block at `pos` of level `dim` goes before the mod was told of its column: what it moved is
 /// in the `fields` it saved, and waits like that of any other anchor that went.
 pub(crate) fn unread_gone(dim: usize, pos: [i32; 3], fields: &Compound) {
@@ -88,8 +96,7 @@ pub(crate) fn unread_gone(dim: usize, pos: [i32; 3], fields: &Compound) {
         };
         record.insert(LIFTS.into(), lift);
     }
-    let id = first_free();
-    LAST.set(id);
+    let id = new_id();
     let facing = with_world(|w| {
         w.dims[dim].unread_anchor_removed(id, pos);
         w.table.get(w.state_at(dim, pos)?)?.1.facing
@@ -177,7 +184,7 @@ fn from_nbt(lv: &ServerLevel<'_>, c: &Compound) -> Option<([i32; 3], Structure)>
 
 /// Column `chunk` came in with saved data `data`: what waits in it goes back at the level's next
 /// turn.
-pub(super) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+pub(crate) fn chunk_load(lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
     let dim = lv.dim;
     if let Some(Tag::LongArray(ids)) = data.get(&LANDED.into()) {
         with_world(|w| w.dims[dim].on_disk.read_landed(chunk, ids.clone()));
@@ -286,6 +293,21 @@ fn place(r: &RemovedAnchor) -> Box<dyn Fn([i32; 3]) -> [i32; 3]> {
     Box::new(move |o| add(origin, o))
 }
 
+/// `carried`, whose offsets land at `place`, no longer has what is in the columns `there`.
+pub(crate) fn leave_out(
+    carried: &mut Carried,
+    place: impl Fn([i32; 3]) -> [i32; 3],
+    there: &BTreeSet<[i32; 2]>,
+) {
+    let stays = |o: [i32; 3]| !there.contains(&column(place(o)));
+    carried.rollers.retain(|(o, _)| stays(*o));
+    carried.controls.retain(|(o, _)| stays(*o));
+    carried.glue.retain(|g| {
+        let (x, z) = Glue::span(place(g.min), place(g.max)).column();
+        !there.contains(&[x, z])
+    });
+}
+
 /// Before `r` lands: the columns it lands in have their say. Where one was written with it
 /// landed there already, the rest lands.
 pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
@@ -322,14 +344,7 @@ pub(super) fn landing(lv: &mut ServerLevel<'_>, r: &mut RemovedAnchor) {
             l.retain(|(o, _)| !gone(*o));
         }
         actors::forget_carried(dim, r.pos, gone);
-        let extras = |c: &mut create_engine::actors::Carried| {
-            c.rollers.retain(|(o, _)| !gone(*o));
-            c.controls.retain(|(o, _)| !gone(*o));
-            c.glue.retain(|g| {
-                let (x, z) = Glue::span(place(g.min), place(g.max)).column();
-                !there.contains(&[x, z])
-            });
-        };
+        let extras = |c: &mut Carried| leave_out(c, &place, &there);
         match &mut r.structure {
             Structure::Piston(m) => extras(&mut m.carried),
             Structure::Bearing(_, w) => extras(&mut w.extras),

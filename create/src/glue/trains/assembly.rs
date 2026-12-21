@@ -7,6 +7,7 @@
 use super::super::server::{ServerLevel, update_all};
 use super::super::states;
 use super::super::world::with_world;
+use super::changes::{self, Landing};
 use super::railway::{railway_ready, send_train_clear, send_trains};
 use super::structure::{found_carrying, turned_state};
 use crate::glue::contraptions::{Exception, exception};
@@ -17,9 +18,10 @@ use crate::platform::{
 };
 use create_engine::Block;
 use create_engine::block_use;
+use create_engine::kept::column;
 use create_engine::kinetics::{Axis, Dir};
 use create_engine::network::Place;
-use create_engine::schedule::Runtime;
+use create_engine::schedule::{Runtime, Schedule};
 use create_engine::track::TrackShape;
 use create_engine::trains::{
     AssemblyError, BogeySize, Layout, MAX_ASSEMBLY_LENGTH, MAX_BOGEY_COUNT, Structure, Train,
@@ -148,25 +150,32 @@ impl BlockPart for Station {
         let Some(lv) = ServerLevel::new(host, event.dimension) else {
             return crate::platform::Flow::Continue;
         };
-        let (dim, pos) = (lv.dim, event.block_pos);
-        let took = with_world(|w| {
-            let r = &mut w.railway;
-            let place = Place { dim, pos };
-            if !r.stations.contains_key(&place) || r.auto_schedules.contains_key(&place) {
-                return false;
-            }
-            r.auto_schedules.insert(place, schedule);
-            true
-        })
-        .unwrap_or(false);
-        if took {
-            super::super::persist::mark_pos_unsaved(dim, pos);
+        if station_takes(lv.dim, event.block_pos, &schedule) {
             *event.stack = None;
-            // A train standing there takes it at once (`applyAutoSchedule` from the callback).
-            super::conductor::apply_auto(dim, pos, true);
         }
         crate::platform::Flow::Continue
     }
+}
+
+/// The station at `pos`, if it has no auto-schedule, takes `schedule` as it.
+pub(super) fn station_takes(dim: usize, pos: [i32; 3], schedule: &Schedule) -> bool {
+    let took = with_world(|w| {
+        let r = &mut w.railway;
+        let place = Place { dim, pos };
+        if !r.stations.contains_key(&place) || r.auto_schedules.contains_key(&place) {
+            return false;
+        }
+        r.auto_schedules.insert(place, schedule.clone());
+        true
+    })
+    .unwrap_or(false);
+    if took {
+        super::super::persist::mark_pos_unsaved(dim, pos);
+        super::railway_data::mark_unsaved();
+        // A train standing there takes it at once (`applyAutoSchedule` from the callback).
+        super::conductor::apply_auto(dim, pos, true);
+    }
+    took
 }
 
 /// The size of the bogey whose state is engine id `state`, if it is one.
@@ -329,6 +338,9 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
     if !can_disassemble(dim, pos) || tracked != Some(true) {
         return false;
     }
+    // As it is now, for the railway's file to keep until the blocks are on disk.
+    let kept = present_train(dim, pos).and_then(|id| super::railway_data::train_to_nbt(lv, id));
+    let mut has_schedule = None;
     // `dropSchedule`: the train's schedule to the player's empty hand, else dropped above the
     // station.
     if let Some(train) = present_train(dim, pos)
@@ -339,7 +351,10 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
                 .is_none_or(|s| s.count() == 0)
         });
         match player {
-            Some(p) if empty_hand => super::conductor::give_schedule(lv.host, p, &s),
+            Some(p) if empty_hand => {
+                super::conductor::give_schedule(lv.host, p, &s);
+                has_schedule = Some(p.uuid());
+            }
             _ => super::conductor::drop_schedule(lv, [pos[0], pos[1] + 1, pos[2]], &s),
         }
     }
@@ -355,8 +370,16 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         // bogey lands in, counted in whole blocks from the station's track
         // (`Train.disassemble`).
         let cells = train.disassembly_cells(g, track);
-        let poses: Vec<_> = (0..train.carriages.len())
-            .map(|c| (cells[c], train.carriage_pose(g, c).1))
+        let heading = r.trains[i].heading;
+        let lands: Vec<Landing> = (0..train.carriages.len())
+            .map(|c| {
+                let front = train.carriage_pose(g, c).1;
+                let (yaw, _) = create_engine::trains::yaw_pitch(front, heading);
+                Landing {
+                    cell: cells[c],
+                    quarter: ((yaw / 90.0).round() as i32 * 90).rem_euclid(360),
+                }
+            })
             .collect();
         let t = r.trains.remove(i);
         if t.name.is_empty() {
@@ -364,26 +387,45 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
         } else {
             r.prev_train_names.insert(place, t.name.clone());
         }
-        Some((t, poses))
+        Some((t, lands))
     })
     .flatten();
-    let Some((t, poses)) = stopped else {
+    let Some((t, lands)) = stopped else {
         return false;
     };
     // A train taken apart here: its comparators read `trainPresent` again.
     crate::glue::redstone::analog_touched(dim, pos);
-    for (c, (car, (cell, front))) in t.cars.iter().zip(poses).enumerate() {
-        let (yaw, _) = create_engine::trains::yaw_pitch(front, t.heading);
-        let quarter = ((yaw / 90.0).round() as i32 * 90).rem_euclid(360);
-        let place = |o: [i32; 3]| {
-            let r = create_engine::contraption::rotate([o[0], 0, o[2]], quarter, Axis::Y);
-            [cell[0] + r[0], cell[1] + o[1], cell[2] + r[2]]
-        };
+    land(lv, &t, &lands);
+    super::railway_data::mark_unsaved();
+    super::super::persist::mark_pos_unsaved(dim, pos);
+    super::controls::disassembled(lv, t.id);
+    super::actors::disassembled(lv, t.id);
+    super::riding::train_gone(lv, t.id);
+    send_train_clear(lv, t.id);
+    if let Some(train) = kept {
+        let cells = landing_cells(&t, &lands);
+        let columns = cells.iter().map(|(p, _)| column(*p)).collect();
+        changes::gave_back(lv, train, lands, columns, pos, has_schedule);
+    }
+    true
+}
+
+/// Where each block of `t` lands.
+pub(super) fn landing_cells(t: &TrainOnTrack, lands: &[Landing]) -> Vec<([i32; 3], u32)> {
+    let cars = t.cars.iter().zip(lands);
+    cars.flat_map(|(car, land)| car.iter().map(|(o, s)| (land.place(*o), *s)))
+        .collect()
+}
+
+/// The carriages of `t`, which left the railway, go back into the world (`Train.disassemble`).
+pub(super) fn land(lv: &mut ServerLevel<'_>, t: &TrainOnTrack, lands: &[Landing]) {
+    for (c, (car, land)) in t.cars.iter().zip(lands).enumerate() {
+        let place = |o: [i32; 3]| land.place(o);
         // Each block from its leading bogey's cell, turned about it.
         let blocks: Vec<([i32; 3], u32)> = car
             .iter()
             .filter_map(|(o, s)| {
-                let state = turned_state(&*lv.host, super::car_state(*s)?, quarter, Axis::Y);
+                let state = turned_state(&*lv.host, super::car_state(*s)?, land.quarter, Axis::Y);
                 Some((place(*o), crate::glue::contraptions::num(state)))
             })
             .collect();
@@ -415,13 +457,6 @@ pub fn disassemble(lv: &mut ServerLevel<'_>, pos: [i32; 3], player: Option<Playe
             }
         }
     }
-    super::railway_data::mark_unsaved();
-    super::super::persist::mark_pos_unsaved(dim, pos);
-    super::controls::disassembled(lv, t.id);
-    super::actors::disassembled(lv, t.id);
-    super::riding::train_gone(lv, t.id);
-    send_train_clear(lv, t.id);
-    true
 }
 
 /// Whether the station is in assembly mode.
@@ -809,6 +844,12 @@ fn commit_assembly(
         };
         super::riding::sit_entity(lv.host, dim, mob, at);
     }
+    let taken = laid.carriages.iter().zip(&cars).flat_map(|(shape, car)| {
+        let b = bogeys[shape.first].pos;
+        car.iter()
+            .map(move |(o, s)| ([b[0] + o[0], b[1] + o[1], b[2] + o[2]], *s))
+    });
+    changes::took(lv, taken.collect());
     true
 }
 
@@ -1064,7 +1105,7 @@ fn bogey_clicked(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::test_server::{HEIGHT, MIN_Y, TestServer};
     use super::super::{car_id, cargo};
     use super::*;
@@ -1086,6 +1127,7 @@ mod tests {
         ("minecraft:barrel", 4),
     ];
 
+    pub(in crate::glue::trains) const STATION: [i32; 3] = TARGET.station;
     const TARGET: AssemblyTarget = AssemblyTarget {
         station: [14, 64, 1],
         track: [14, 64, 0],
@@ -1523,12 +1565,12 @@ mod tests {
     const BOGEY: &str = "create:small_bogey[axis=x,waterlogged=false]";
     const TRAIN_CONTROLS: &str =
         "create:controls[facing=east,open=false,virtual=false,waterlogged=false]";
-    const SIGN: &str = "minecraft:oak_sign";
-    const PLACARD: &str = "create:placard";
+    pub(in crate::glue::trains) const SIGN: &str = "minecraft:oak_sign";
+    pub(in crate::glue::trains) const PLACARD: &str = "create:placard";
     const HATCH: &str = "create:item_hatch";
     const COPYCAT: &str = "create:copycat_panel";
-    const SIGN_AT: [i32; 3] = [15, 67, 0];
-    const KEPT: [([i32; 3], &str, Block); 3] = [
+    pub(in crate::glue::trains) const SIGN_AT: [i32; 3] = [15, 67, 0];
+    pub(in crate::glue::trains) const KEPT: [([i32; 3], &str, Block); 3] = [
         ([16, 66, 0], PLACARD, Block::Placard),
         ([17, 66, 0], HATCH, Block::ItemHatch),
         ([18, 66, 0], COPYCAT, Block::CopycatPanel),
@@ -1538,12 +1580,12 @@ mod tests {
     static OWN_KIND: std::sync::OnceLock<crate::platform::BlockEntityTypeKey> =
         std::sync::OnceLock::new();
 
-    fn sign_text() -> Compound {
+    pub(in crate::glue::trains) fn sign_text() -> Compound {
         Compound::from([("front_text".into(), Tag::String("Platform 9".into()))])
     }
 
     /// What the subsystems keep for each block of [`KEPT`], as a structure takes it.
-    fn kept(i: usize) -> Compound {
+    pub(in crate::glue::trains) fn kept(i: usize) -> Compound {
         let stack = || Tag::Compound(diamonds(1));
         match i {
             0 => Compound::from([("PlacardItem".into(), stack())]),
@@ -1558,7 +1600,7 @@ mod tests {
         }
     }
 
-    fn give_kept(lv: &mut ServerLevel<'_>) {
+    pub(in crate::glue::trains) fn give_kept(lv: &mut ServerLevel<'_>) {
         for (i, (p, _, block)) in KEPT.into_iter().enumerate() {
             for s in crate::glue::SUBSYSTEMS {
                 let turn = create_engine::contraption::Transform::NONE;
@@ -1567,7 +1609,7 @@ mod tests {
         }
     }
 
-    fn take_kept(lv: &mut ServerLevel<'_>) -> Vec<Compound> {
+    pub(in crate::glue::trains) fn take_kept(lv: &mut ServerLevel<'_>) -> Vec<Compound> {
         KEPT.into_iter()
             .map(|(p, _, block)| {
                 let mut out = Compound::new();
@@ -1581,9 +1623,8 @@ mod tests {
 
     /// A station in assembly mode, and on its track a carriage of a bogey, controls, a written
     /// sign and the blocks of [`KEPT`] with what they hold.
-    fn kept_rig() -> (TestServer, CreateWorld) {
-        let (mut s, mut world) = TestServer::with_extra_states(
-            &[],
+    pub(in crate::glue::trains) fn kept_rig() -> (TestServer, CreateWorld) {
+        let (mut s, mut world) = TestServer::with_extra_states_and_items(
             &[
                 (BOGEY, 0),
                 (TRAIN_CONTROLS, 0),
@@ -1592,6 +1633,7 @@ mod tests {
                 (HATCH, 0),
                 (COPYCAT, 0),
             ],
+            &["create:schedule"],
             |r| {
                 r.block_key(SIGN);
                 let _ = SIGN_KIND.set(r.block_entity_type("mymod:sign").blocks(&[SIGN]).build());

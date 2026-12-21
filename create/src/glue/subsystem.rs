@@ -427,6 +427,10 @@ pub trait Subsystem: Sync {
     /// `Hooks::world_save_start`, with the overworld: `SavedData` written in this save.
     fn world_save_start(&self, _overworld: &mut ServerLevel<'_>) {}
 
+    /// `Hooks::world_saved`, with the overworld: the save ended, `flushed` when all of it is on
+    /// the disk.
+    fn world_saved(&self, _overworld: &mut ServerLevel<'_>, _flushed: bool) {}
+
     /// Publish live entity state after every subsystem has finished mutating the level.
     /// Like Create's BlockEntity.write, this must observe the final state, including
     /// transfers from subsystems that run later than the entity's own tick.
