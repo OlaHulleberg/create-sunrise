@@ -573,7 +573,8 @@ mod tests {
         let mid = turn.position(0.5);
         g.connect(a, b, Some(turn));
         let lanes = Lanes::near(&g, std::iter::empty(), 0, mid, 9.0);
-        let off = |d: f64| [mid[0] + d * 0.7071, mid[1], mid[2] - d * 0.7071];
+        let side = std::f64::consts::FRAC_1_SQRT_2;
+        let off = |d: f64| [mid[0] + d * side, mid[1], mid[2] - d * side];
         assert!(lanes.hit(off(0.0), BODY));
         assert!(lanes.hit(off(3.0), BODY));
         assert!(!lanes.hit(off(4.0), BODY));
