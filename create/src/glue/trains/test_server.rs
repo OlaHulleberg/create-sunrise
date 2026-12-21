@@ -361,6 +361,8 @@ pub(in crate::glue) struct TestServer {
     /// When set, each item spawned in the level is also an entity of the fake level, handed
     /// back to the spawner and listed here; otherwise the spawn hands back none.
     pub(in crate::glue) item_entities: Option<Vec<EntityRef>>,
+    /// Item entities a test put in the fake level: the entity, where it stands, its stack.
+    pub(in crate::glue) loose_items: Vec<(EntityRef, [f64; 3], ItemStack)>,
     /// The player with a menu open, and what its cursor carries.
     pub(in crate::glue) menu: Option<(PlayerRef, Option<ItemStack>)>,
     /// That menu's kind.
@@ -566,6 +568,7 @@ impl TestServer {
             dropped_items: Vec::new(),
             dropped_stacks: Vec::new(),
             item_entities: None,
+            loose_items: Vec::new(),
             menu: None,
             menu_kind: "create:filter",
             menu_saves: None,
@@ -1440,6 +1443,7 @@ crate::platform::__mod_api_impl_backend_areas!(
         entity_riding,
         entity_sight,
         entity_stance,
+        item_entities,
         items,
         keys,
         menus,
@@ -1470,6 +1474,7 @@ crate::platform::__mod_api_impl_backend_mut_areas!(
         level_dimension,
         player_session,
         block_entities,
+        item_entities,
         level_chunks,
         level_datapacks,
         entity_damage,
@@ -1704,8 +1709,101 @@ impl EntitiesHost for TestServer {
 
 /// The fake level holds no item entities: what it drops is only recorded.
 impl ItemEntitiesHost for TestServer {
-    fn item_entity(&self, _: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+    fn item_entity(&self, entity: EntityRef) -> Option<crate::platform::ItemEntityRef> {
+        self.loose(entity)
+            .map(|_| crate::platform::ItemEntityRef::new(entity))
+    }
+}
+
+impl ItemEntitiesBackend for TestServer {
+    fn item_entity_stack(
+        &self,
+        item: crate::platform::ItemEntityRef,
+        read: &mut dyn for<'a> FnMut(ItemStackView<'a>),
+    ) -> Option<()> {
+        let (_, stack) = self.loose(item.entity())?;
+        read(ItemStackView::from_stack(stack));
+        Some(())
+    }
+
+    fn item_entity_pickup_delay(&self, _: crate::platform::ItemEntityRef) -> Option<i32> {
         None
+    }
+
+    fn item_entity_age(&self, _: crate::platform::ItemEntityRef) -> Option<i32> {
+        None
+    }
+
+    fn item_entity_target(&self, _: crate::platform::ItemEntityRef) -> Option<u128> {
+        None
+    }
+
+    fn item_entity_owner(&self, _: crate::platform::ItemEntityRef) -> Option<EntityRef> {
+        None
+    }
+}
+
+impl ItemEntitiesBackendMut for TestServer {
+    fn item_entity_set_stack(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        stack: Option<ItemStack>,
+    ) -> Result<bool, StackWriteError> {
+        let Some(loose) = self.loose_items.iter_mut().find(|l| l.0 == item.entity()) else {
+            return Ok(false);
+        };
+        let Some(stack) = stack else {
+            return Ok(false);
+        };
+        loose.2 = stack;
+        Ok(true)
+    }
+
+    fn item_entity_set_pickup_delay(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        _: i32,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_default_pickup_delay(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_no_pickup_delay(&mut self, item: crate::platform::ItemEntityRef) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_never_pickup(&mut self, item: crate::platform::ItemEntityRef) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn item_entity_set_target(
+        &mut self,
+        item: crate::platform::ItemEntityRef,
+        _: Option<u128>,
+    ) -> bool {
+        self.loose(item.entity()).is_some()
+    }
+
+    fn player_touch_item(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::ItemEntityRef,
+    ) -> Result<u32, crate::platform::PickupError> {
+        Ok(0)
+    }
+
+    fn player_touch_orb(
+        &mut self,
+        _: PlayerRef,
+        _: crate::platform::ExperienceOrbRef,
+    ) -> Result<bool, crate::platform::PickupError> {
+        Ok(false)
     }
 }
 
@@ -3527,6 +3625,9 @@ impl EntityPhysicsBackend for TestServer {
     }
 
     fn entity_bounding_box(&self, entity: EntityRef) -> Option<[[f64; 3]; 2]> {
+        if let Some(([x, y, z], _)) = self.loose(entity) {
+            return Some([[x - 0.125, y, z - 0.125], [x + 0.125, y + 0.25, z + 0.125]]);
+        }
         let [x, y, z] = self.standing_at(entity)?;
         Some([[x - 0.3, y, z - 0.3], [x + 0.3, y + 1.8, z + 0.3]])
     }
@@ -3614,6 +3715,7 @@ impl EntityPositionBackend for TestServer {
             .find(|cart| cart.entity == entity)
             .map(|cart| cart.pos)
             .or_else(|| self.standing_at(entity))
+            .or_else(|| self.loose(entity).map(|(at, _)| at))
     }
 
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
@@ -3640,6 +3742,13 @@ impl TestServer {
                     .is_some_and(|p| p.entity() == entity)
             })
             .copied()
+    }
+
+    fn loose(&self, entity: EntityRef) -> Option<([f64; 3], &ItemStack)> {
+        self.loose_items
+            .iter()
+            .find(|(e, _, _)| *e == entity)
+            .map(|(_, at, stack)| (*at, stack))
     }
 
     fn standing_at(&self, entity: EntityRef) -> Option<[f64; 3]> {
@@ -4116,6 +4225,11 @@ impl EntityLifetimeBackendMut for TestServer {
     fn entity_remove(&mut self, entity: EntityRef, reason: RemovalReason) -> bool {
         if let Some(i) = self.carts.iter().position(|c| c.entity == entity) {
             self.carts.remove(i);
+            self.removed.push((entity, reason));
+            return true;
+        }
+        if let Some(i) = self.loose_items.iter().position(|l| l.0 == entity) {
+            self.loose_items.remove(i);
             self.removed.push((entity, reason));
             return true;
         }

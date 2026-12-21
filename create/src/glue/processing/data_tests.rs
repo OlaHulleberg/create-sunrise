@@ -403,3 +403,22 @@ fn older_saves_of_saws_and_wheels_still_read() {
         assert_eq!(crushed(s), [s.stack(FLOUR, 2)]);
     });
 }
+
+/// `CrushingWheelControllerBlockEntity.tick`: an item the wheels take is gone from them, so its
+/// clients are told what they crush.
+#[test]
+fn wheels_let_go_of_the_item_they_take() {
+    machines("wheels_let_go_of_the_item_they_take", |s| {
+        use crate::platform::prelude::EntitiesHost as _;
+        let id = 7500;
+        s.fake.level.entity(id, "minecraft:item");
+        let entity = s.fake.entity(id).unwrap();
+        let wheat = s.stack(WHEAT, 64);
+        s.loose_items.push((entity, [11.5, 64.2, 2.5], wheat));
+        with_world(|w| w.dims[0].crushers.get_mut(&CRUSHER_AT).unwrap().0.entity = Some(id));
+        crusher_turn(&mut s.level(), CRUSHER_AT);
+        let c = with_world(|w| w.dims[0].crushers[&CRUSHER_AT].0.clone()).unwrap();
+        assert_eq!(c.slots, [(WHEAT.to_owned(), 64)]);
+        assert_eq!(c.entity, None);
+    });
+}
