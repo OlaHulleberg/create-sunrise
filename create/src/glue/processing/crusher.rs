@@ -720,6 +720,7 @@ fn tick_entity(
             let time = crushing_time(&item);
             crusher::intake(c, &item, count, time);
             entity.discard(&mut *lv.host);
+            c.entity = None;
         }
         return;
     }

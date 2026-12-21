@@ -630,6 +630,7 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
             })
             .collect::<Vec<_>>();
         let mut left = Vec::new();
+        let held = saw.slots.clone();
         for ((item, count), progress) in std::mem::take(&mut saw.slots).into_iter().zip(progress) {
             let up = upright(&*lv.host, &item);
             let mut one = belt::Item::new(&item, count, random_angle(lv, pos), up);
@@ -639,12 +640,13 @@ fn let_out(lv: &mut ServerLevel<'_>, pos: [i32; 3], saw: &mut saw::Saw, m: [i32;
                 left.push((item, n));
             }
         }
+        let moved = left != held;
         if left.is_empty() {
             saw.clear();
         } else {
             saw.slots = left;
         }
-        return true;
+        return moved;
     }
     let at = [
         f64::from(pos[0]) + 0.5 + f64::from(m[0]) * 0.5,

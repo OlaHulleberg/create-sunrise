@@ -227,7 +227,8 @@ pub(super) fn spout_on_belt(
     if !recipes::ready() {
         return Some(Process::Pass);
     }
-    let sequenced = sequenced_filling(&item.item, item.progress.as_ref());
+    let id = create_engine::arm::item_id(&item.item);
+    let sequenced = sequenced_filling(id, item.progress.as_ref());
     let before = s;
     let result = recipes::with(|r| match &sequenced {
         Some((a, fluid, amount)) => {
