@@ -353,10 +353,11 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
         }
     }
     let cell = |at: V| at.map(|v| (v + 1.0e-4).floor() as i32);
+    let mut wet = None;
     while at[1] > f64::from(world.bottom()) {
         match world.cell(cell(at)) {
-            Cell::Open => {}
-            Cell::Water => return (!world.in_the_way(at, body)).then_some(at),
+            Cell::Open => wet = None,
+            Cell::Water => wet = wet.or(Some(at)),
             Cell::Harm => return None,
         }
         let to = (at[1] - 1.0e-4).floor();
@@ -370,6 +371,9 @@ fn below(world: &mut dyn Ground, feet: V, body: [f64; 2]) -> Option<V> {
             .filter(|top| *top <= at[1] + e)
             .reduce(f64::max);
         if let Some(top) = top.filter(|top| *top >= to) {
+            if let Some(wet) = wet {
+                return (!world.in_the_way(wet, body)).then_some(wet);
+            }
             at[1] = top;
             let on = world.cell(cell(at));
             let harm =
@@ -651,11 +655,25 @@ mod tests {
             Some([2.5, 11.0, 0.5]),
             "through lava"
         );
+        assert_eq!(ground(&mut Blocks::default(), [0.5, 20.0, 0.5], BODY), None);
+    }
+
+    #[test]
+    fn water_is_landed_in_only_where_it_reaches_a_floor() {
+        let floor = [[0, 10, 0], [2, 10, 0]];
         let mut w = Blocks::with(&floor, [0, 15, 0], Cell::Water);
+        w.cells.extend((11..15).map(|y| ([0, y, 0], Cell::Water)));
         assert_eq!(
             ground(&mut w, [0.5, 20.0, 0.5], BODY),
             Some([0.5, 15.0, 0.5])
         );
-        assert_eq!(ground(&mut Blocks::default(), [0.5, 20.0, 0.5], BODY), None);
+        let mut w = Blocks::with(&floor, [0, 15, 0], Cell::Water);
+        assert_eq!(
+            ground(&mut w, [0.5, 20.0, 0.5], BODY),
+            Some([0.5, 11.0, 0.5]),
+            "through water hanging over air"
+        );
+        let mut w = Blocks::with(&[], [0, 15, 0], Cell::Water);
+        assert_eq!(ground(&mut w, [0.5, 20.0, 0.5], BODY), None, "over nothing");
     }
 }

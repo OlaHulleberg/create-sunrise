@@ -7,7 +7,7 @@
 use super::super::server::ServerLevel;
 use super::super::world::{level_id, with_world};
 use super::colliders::{self, Owner};
-use super::contacts::{self, Placing};
+use super::contacts::Placing;
 use super::{footing, moving_seats};
 use crate::glue::names::Named as _;
 use crate::glue::trains::riding;
@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The server to a client: its player's place on a structure they come back to
-/// ([`contacts::comes_back`]).
+/// ([`super::contacts::comes_back`]).
 pub const PLACE: &str = "create:contraption_place";
 /// A client to the server: its player is there.
 pub const PLACED: &str = "create:contraption_placed";
@@ -674,6 +674,7 @@ impl rejoin::Ground for Blocks<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::contacts;
     use super::*;
     use crate::glue::trains::test_server::{TestServer, isolated_assembly};
     use crate::glue::trains::{railway_loaded_for_test, riding::tests::one_car_train};
