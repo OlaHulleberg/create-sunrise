@@ -64,6 +64,8 @@ create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: 
   after a `None`.
 - **A basin predicate** holds its recipe back: the recipes of its type rest until the game restarts, as if it answered
   `false`.
+- **A spout's item-filling callback** counts as `None`: the callbacks after it are asked. At a commit nothing drains and
+  nothing is made, and the item goes on.
 - **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that
   client only. In single player both are one game, so a drop counts for both.
 - **Registering the same id again** brings it back.
@@ -1016,7 +1018,7 @@ or `create:compacting`. It is asked last, only about a recipe whose ingredients,
 
 ---
 
-## 11. Spouting targets (`create::api::spouting`)
+## 11. Spouting targets and dynamic item filling (`create::api::spouting`)
 
 For a block or block entity two below a `create:spout` that takes the spout's fluid
 (`BlockSpoutingBehaviour`), the path Create uses for cauldrons, farmland and mud. Register with
@@ -1030,6 +1032,20 @@ its own.
 See [Addon spouting](addon-spouting.md) for the callback contract: the callback runs with
 `simulate = true` to start a cycle (any answer above `0`), then 15 ticks later with
 `simulate = false` to commit and drain the answered amount capped to what is in the tank.
+
+For items on belts and depots under a spout, `register_item_filling(id, callback)` adds callbacks
+asked in registration order after Create's `create:filling` and sequenced assembly recipes pass
+an item. `ItemFill` gives the full stack (components included), fluid id and whole `fluid_key`,
+`available` and `spout`/`level`/`host`; `callback(..., simulate)` returns an
+`ItemFillResult::new(drain, output)` with a one-item output. The first well-formed answer holds
+the item, as it arrives whatever the spout is doing and for as long as the tank holds less than
+`drain`, and starts the 20-tick cycle once it is locked under an idle spout with enough fluid. At
+the commit tick the callbacks are asked in order again, the first to answer then with
+`simulate = false`; nothing remembers which started the cycle, so a restart or a re-registered
+`id` mid-cycle still fills the item. Results with `drain == 0`, another output count or air output
+are ignored; a panic counts as `None`. Callbacks are server-only and read-only, and need a fluid
+to be asked: an empty spout lets items only they can fill pass. See
+[Dynamic item spouting](addon-spout-items.md).
 
 ---
 

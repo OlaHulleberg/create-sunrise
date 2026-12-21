@@ -71,6 +71,147 @@ Run on the final commit: `/root/orch/check-par.sh`: the SDK check, `cargo fmt --
 Not played: a train in the Nether, a seated player at the kill (players on seats are not counted here at all), a train over unloaded columns at taking apart. The file's cost: it is written once
 per assembly and taking apart, as at a save; not measured.
 
+## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
+
+`create::api::spouting::register_item_filling(id, callback)` registers an `ItemFillFn` (`fn(&ItemFill,
+bool) -> Option<ItemFillResult>`) under a namespaced id outside `create:` and `minecraft:`, asked in
+registration order on belts and depots under a `create:spout` after Create's `create:filling`,
+sequenced assembly filling steps, bottles and buckets pass an item. `ItemFill` gives the full stack
+(components kept), fluid registry id, whole `fluid_key` (a potion as its filled bottle), `available`,
+`level`, `spout` and read-only `host`. `ItemFillResult::new(drain, output)` supplies the fluid to drain
+and one replacement item (components kept). Callbacks are asked through `Role::SpoutItem` (a panic
+counts as `None` and drops that registration) in registration order until one gives a well-formed
+answer; `drain == 0`, another output count or air are skipped. As Create's `SpoutBlockEntity` does,
+that answer holds the item as it arrives whatever the spout's timer says, and while the tank holds
+less than its `drain` (at the start or at the commit); a locked item under an idle spout with enough
+fluid starts the 20-tick cycle, and at tick 5 the callbacks are asked in order again, the first
+answering then with `simulate = false`. Nothing remembers which callback started a cycle, so a
+reload mid-cycle or a re-registered id still fills the item. An empty spout lets items only a
+callback can fill pass (the callbacks need a fluid; see `docs/addon-spout-items.md`). One item of
+a stack is replaced; belt items carry the output's components in their key, depot rest stacks keep
+their components, depot outputs stack or drop above the depot, and the depot
+rest/recentre/fan-clearing, spout sound, splash, comparator and spout advancement are shared with
+Create's filling. Full contract and limits are in `docs/addon-spout-items.md` and
+`docs/addon-api.md` §11.
+
+Checks on this worktree with `origin/main` `f4cc38d4` merged (Rust 1.99.1; Dev `814d486`):
+`create/` fmt, clippy (`--all-targets --locked -- -D warnings`), test --locked (1553 passed, 4 doctests
+passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D
+warnings`) and tests (`--locked`, 2036 + 1 passed); `tools/create-fuzz/rust` fmt, clippy
+(`--release --all-targets --locked -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed);
+`create-data` and generated data are untouched and were not rerun. Tests cover API id/namespace
+validation (`api::spouting::tests`), registry order/replacement and panics dropping that registration
+(`glue::fluids::spouting::tests`), Create-like holding, starting at idle and committing at tick 5
+including a saved spout (`spout::tests`), and in `glue::fluids::machines::addon_fill_tests`: depot and
+belt fills preserving input and output components, a potion `fluid_key`, items arriving mid-cycle held
+on belt and depot (and passing an empty spout), a callback needing more than the tank holds at start
+and commit, a cycle loaded at `ProcessingTicks` 19 committing through the callbacks, replacement
+mid-cycle keeping order, ill-formed answers skipped, Create's bucket filling taking precedence, a
+panicking callback dropped and counting as `None` at simulate and commit, and a commit returning
+`None` leaving item and fluid. Depot rest stacks use the original held stack minus one (`with_count`),
+so components survive consuming one of several.
+
+In game on final build `native-814d486-42be8045c68f`, single-player creative world `SpoutProbeSP`
+(temporary uncommitted `spoutprobe` mod): registration logged `spoutprobe:panic_once`,
+`spoutprobe:sandwich`, `spoutprobe:big`, `spoutprobe:commit_big` and `spoutprobe:other` as `Ok(())`,
+`bad` as `InvalidId`, and `create:filling`/`minecraft:filling` as `ReservedNamespace`. On a depot at
+`[0, 71, 0]` under a spout at `[0, 73, 0]` with `300` mB water, a diamond `{spoutprobe:3b}` whose
+callback asks `400` mB was asked with `simulate=true` each tick at `available=300` and stayed on the
+depot with `ProcessingTicks: -1`; raising the tank to `400` started the cycle and committed `400`,
+leaving `{spoutprobe:4}` and an empty tank. A `{spoutprobe:5b}` diamond (asking `250` at simulate and
+`400` at commit) was lowered from `1000` to `300` mB mid-cycle (`ProcessingTicks: 15`); at commit both
+`simulate=true` and `simulate=false` saw `available=300`, nothing drained, the diamond stayed
+`{spoutprobe:5b}` and its cycle ran out; it retried and held until the tank was raised to `400`, then
+committed `{spoutprobe:6}` and emptied the tank. On a five-segment belt at `[21, 71, 0..4]` driven at
+`256` rpm by a creative motor at `[20, 71, 0]` (`ScrollValue: 256`), with the spout at `[21, 73, 2]`
+holding `1000` mB water, four separate summoned `{spoutprobe:1b}` diamonds all filled over four cycles
+(commits at `available` 1000, 750, 500 and 250), ending with the tank empty and one item entity stack
+of `4` `{spoutprobe:2}` diamonds. For a restart, a `{spoutprobe:1b}` diamond on the depot with the
+spout at `ProcessingTicks: 16` and `1000` mB was saved by quitting; reopening the world
+(`KEEP_WORLD=1 NO_BUILD=1`) logged `simulate=true` then `simulate=false` after load and left
+`{spoutprobe:2}` on the depot with `750` mB. A `{spoutprobe:9b}` diamond made `panic_once` panic in
+`simulate`: Create logged "the mod `spoutprobe` panicked in `fill_item` of its spout item filling
+`spoutprobe:panic_once`" once, left the diamond and `1000` mB untouched, and did not ask it again.
+An empty bucket on the depot under the water spout still filled to `minecraft:water_bucket` with the
+tank at `0` and no callback log. The world quit with no uncaught panic or crash report.
+
+Not tested in game: a potion fluid (unit-tested `fluid_key`), depot output slots overflowing to a
+dropped stack, re-registering mid-cycle (unit-tested), a dedicated server with a joined client, and
+`./run.sh fuzz check` against a running server. An empty spout still lets addon-only items pass,
+because callbacks need a fluid to be asked; that limit is documented in `docs/addon-spout-items.md`
+and covered by a unit test.
+
+## Items and water that carry data in the machines (branch `fix/machines-take-data`, #1234, #1280), in game on Dev `814d486`
+
+- **Dropped items with data were refused.** A basin, millstone and saw left a worn, named, enchanted or dyed item lying, and so did a belt that ended at one. A saw refused it from a
+  hopper or funnel too, crushing wheels from a hopper, and a millstone from an arm. They take it now, as Create does, and it comes out with its data.
+- **Data was lost without a word** in two places: a recipe that took some of a named stack in a basin left the rest without its name (shown by a test), and an arm put an item on a saw or
+  into crushing wheels without its data (from the code).
+- **A saw and crushing wheels save the whole stack.** A saw keeps it on a moving structure too. Older saves read as before.
+- **A recipe uses such an item** as any other of its kind, as in Create. The rest of the stack in a basin keeps its name.
+- **A saw cuts a package open**, as in Create.
+- **A hose pulley stopped after three buckets of water with data.** It took the plain water it had placed for another fluid. Drawing up, the bottomless rule and open pipe ends were right already; tests now cover them.
+
+"Before" is main `b47dc94c`. Survival, single player and a dedicated server with a joined client; the same result in both modes unless noted. The items: a named, worn, enchanted sword; a dyed, worn chestplate; a shulker box of
+27 books of 45 long pages; named wheat, logs and snowballs. Each was compared with the original, component by component, and counted.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Sword, chestplate, shulker box and 5 wheat dropped on a basin, then the basin broken | all stay lying | all taken, all back whole |
+| 5 named wheat on a millstone, broken after one was milled | stays lying | 4 left with their name, the fifth milled |
+| Sword on a millstone (nothing mills it) | stays lying | stays lying |
+| Sword, chestplate, shulker box on a turning saw | stay lying | taken, thrown out whole |
+| 3 named logs on a saw | stay lying | 3 stripped logs |
+| Package with 7 named diamonds and 12 dirt on a saw | stays lying | cut open: 7 named diamonds, 12 dirt |
+| Sword thrown on a saw by the player; the saw broken, or taken with a wrench | stays lying | taken, back whole both ways |
+| Shulker box and sword through a hopper into a basin and out below; by funnel in and out | whole | whole |
+| Shulker box by hopper into a saw, sword by funnel | refused | taken, out whole |
+| 6 named snowballs in a basin under a press | stay lying | 1 snow block, 2 left with their name |
+| 5 named wheat on crushing wheels | crushed | crushed |
+| 5 named wheat by hopper into crushing wheels (server) | refused | crushed |
+| Sword and shulker box on a depot, then broken; the same across an item drain (server) | whole | whole |
+| Shulker box and sword on a belt into a basin, sword into a saw | not taken | taken, whole |
+| Saw holding the sword, pushed by a piston, broken after | not taken | rides along, back whole |
+| Shulker box in a saw, with chestplate in a basin, wheat in a millstone; closed and opened, then broken | not taken | all back whole |
+| 8,000 mB of water with data into a trench, slow pump | 3 sources, 5,000 mB stays | 8 sources, nothing left |
+| The same in a 3 by 3 pool with a fast pump | 8 sources | 8 sources |
+| 8,000 mB of plain water into both; 8 sources drawn up | 8,000 mB | 8,000 mB |
+
+A client on the server drew the sword on a saw and items in a basin (looked at once), and no client was thrown out. The wheels' last change came after the full run; wheels, belts and reopening were played again in single player, wheels on the server.
+
+Covered by tests only: an arm onto a basin, millstone and saw, a basin's results waiting at its spout, a sequenced assembly's progress on a named item, crushing wheels saved with such an item, and saves from before.
+Not played or tested: a press's results on a depot beside a named stack. Drawing plain water up into a tank of water with data, and the bottomless rule, were tested in the engine but not played.
+
+## Motors and other blocks that lost their settings beside a moving gantry (branch `fix/motor-speed`, #1250), in game on Dev `814d486`
+
+- **Lost in the save, not on reading.** The mod reads a chunk's data as it comes and hears of its block entities later. A save in between found no block in the engine and
+  wrote each block without its settings. A debug log showed it: a motor read at -8, saved with nothing, the engine without the block.
+- **Why a gantry.** A save loads the chunk a moving gantry started in again if it is away, and saves it at once. Without a moving gantry nothing was lost. Closing soon after placing doesn't matter.
+- **When.** On a server at an ordinary close, as the player's chunks go first. In both modes at a save with the player far off. In single player also when the game is killed in the first seconds after opening.
+- **What.** 16 of the 35 values compared: motors, also one set by hand, speed controller, pulse repeater, extender and timer, a brass tunnel's mode, threshold switch, content observer's filter, redstone link's
+  frequencies, analog lever. Not lost: sequenced and chain gearshift, chassis, bearing and windmill options, roller, funnel, chute, deployer, vault, depot, contraption controls, crate.
+- **Now** a block the engine doesn't have yet keeps the data it was read with, as does what an older version kept in the chunk for its blocks. A setting already lost has to be set again.
+
+The scene: five gantries driven by motors at -8, five rope pulleys, and 26 blocks with settings in the gantries' chunks, one motor set with the value box. Survival, creative while far off; single player and a dedicated server with
+a joined client. 35 values compared, on disk after each close and in the world after each opening. "Before" is main `b47dc94c`.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Closed and opened | single player keeps all; server loses 16, also when closed 60 s after placing | all kept, 6 times in a row, both modes |
+| Killed after a save, player near | single player keeps all | all kept, both modes |
+| Killed right after opening | single player loses 16 | all kept, both modes |
+| Saved with the player 1000 blocks off, killed, opened, closed, opened | loses 16 for good and the gantries run back, both modes | all kept, both modes |
+| The same blocks, no gantry moving: closed, killed after a save, killed right after opening | all kept, both modes | not played |
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1529 mod tests, 2031 engine tests, 76 `create-data` and 173 fuzzer tests pass. The part for a block's own data, the one for a removed block
+and the one for an older version's data taken out one at a time each fail a test. The build played has the final commit's code.
+
+The review played it again with its own counted scene, in both modes: all kept over ten rounds of leaving, saving, killing and opening, with gantry and player in different dimensions, with the game's own autosave, and
+with a world of 0.2.6. It found that an addon's railway track got its old curves back at every save, since the engine never has a state for one. A block the game has told the mod of isn't waited for any more; a test
+holds an addon's track and Create's own to it.
+
+**Not played:** a LAN game.
+
 ## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
 
 A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the

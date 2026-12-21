@@ -656,7 +656,7 @@ impl Filler {
         }
         let evaporate = ultra_warm && fluid.water_tagged();
         if (!FILL_INFINITE && self.infinite) || evaporate || !PLACE_SOURCES {
-            let same = level.space(root).fluid().map(|f| f.0) == Some(fluid.without_components());
+            let same = level.space(root).fluid().map(|f| f.0) == Some(fluid);
             if !same && !evaporate && PLACE_SOURCES {
                 return false;
             }
@@ -972,9 +972,11 @@ impl Hose {
         let mut deposited = false;
         if !self.moving && total >= i64::from(BUCKET) {
             let root = self.root(pos);
+            // `tryDeposit(resource.getFluid())`: the world has the fluid without its data.
+            let placed = fluid.without_components();
             if self
                 .filler
-                .try_deposit(level, pos, fluid, root, simulate, ultra_warm, now)
+                .try_deposit(level, pos, placed, root, simulate, ultra_warm, now)
             {
                 self.drainer.counterpart_acted();
                 remaining = remaining.saturating_sub(BUCKET);
@@ -1326,6 +1328,102 @@ mod tests {
             .filter(|p| w.space(*p) == Space::Liquid(Fluid::Water, true))
             .count();
         assert_eq!(left, 101 * 101, "no block taken");
+    }
+
+    /// `FluidFillingBehaviour.getAtPos` compares fluids, not stacks: water with data fills up to
+    /// and past the sources it placed, and waterlogs; the tank still keeps the two apart.
+    #[test]
+    fn water_with_data_fills_a_pool_as_water_does() {
+        for simulated in [false, true] {
+            let water = Fluid::of_key("minecraft:water#0a00").unwrap();
+            let mut w = World::default();
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    w.blocks.insert([x, -5, z], Space::Replaceable);
+                }
+            }
+            w.blocks
+                .insert([1, -5, 1], Space::Liquid(Fluid::Water, true));
+            w.blocks.insert([1, -5, 0], Space::Waterloggable(false));
+            for y in -4..0 {
+                w.blocks.insert([0, y, 0], Space::Replaceable);
+            }
+            let (mut h, mut now) = lower(&mut w, 256.0);
+            let (mut poured, mut left) = (0, 12_000);
+            for _ in 0..400 {
+                now += 1;
+                if h.busy() {
+                    h.tick(&mut w, [0, 0, 0], now);
+                }
+                let mut n = left.min(1000);
+                if simulated {
+                    n = h.fill_action(&mut w, [0, 0, 0], water, n, false, now, true);
+                }
+                let took = h.fill(&mut w, [0, 0, 0], water, n, false, now);
+                poured += took;
+                left -= took;
+            }
+            assert_eq!(poured, 8 * BUCKET + h.tank.amount);
+            assert_eq!(h.tank.fluid, Some(water));
+            assert_eq!(w.space([1, -5, 0]), Space::Waterloggable(true));
+            let sources = w
+                .blocks
+                .values()
+                .filter(|s| **s == Space::Liquid(Fluid::Water, true))
+                .count();
+            assert_eq!(sources, 8, "the one there and seven more");
+            assert_eq!(h.fill(&mut w, [0, 0, 0], Fluid::Water, 100, false, now), 0);
+        }
+    }
+
+    /// `HosePulleyFluidHandler.drainInternal` compares stacks: water of the world does not join
+    /// water with data in the tank, nor is it given to who asks for water with data.
+    #[test]
+    fn water_with_data_is_not_what_a_hose_draws() {
+        let water = Fluid::of_key("minecraft:water#0a00").unwrap();
+        let mut w = pool(1);
+        let (mut h, mut now) = lower(&mut w, 256.0);
+        for _ in 0..50 {
+            now += 1;
+            h.tick(&mut w, [0, 0, 0], now);
+            assert_eq!(
+                h.drain_of(&mut w, [0, 0, 0], 1000, Some(water), true, now),
+                None
+            );
+        }
+        h.tank = Tank {
+            fluid: Some(water),
+            amount: 300,
+        };
+        assert_eq!(
+            h.drain(&mut w, [0, 0, 0], 1000, false, now),
+            Some((water, 300))
+        );
+        let got = pump_out(&mut w, &mut h, now, 2000, 100);
+        assert!(got >= 8 * BUCKET, "{got}");
+    }
+
+    /// A body over the threshold takes any water, with data or not, and no block changes.
+    #[test]
+    fn a_bottomless_body_takes_water_with_data() {
+        let water = Fluid::of_key("minecraft:water#0a00").unwrap();
+        let mut w = pool(50);
+        let (mut h, mut now) = lower(&mut w, 256.0);
+        let mut poured = 0;
+        for _ in 0..400 {
+            now += 1;
+            h.tick(&mut w, [0, 0, 0], now);
+            poured += h.fill(&mut w, [0, 0, 0], water, 1000, false, now);
+        }
+        assert!(h.filler.infinite);
+        assert!(poured > 100 * BUCKET, "{poured}");
+        let before = pool(50).blocks;
+        assert!(
+            before
+                .iter()
+                .filter(|(_, s)| matches!(s, Space::Liquid(..)))
+                .all(|(p, s)| w.space(*p) == *s)
+        );
     }
 
     #[test]

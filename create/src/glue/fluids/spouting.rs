@@ -1,21 +1,28 @@
-use crate::api::spouting::{Behaviour, Fill};
+use crate::api::spouting::{Behaviour, Fill, ItemFillFn};
 use crate::glue::addon_calls::Role;
 use crate::glue::redstone::analog_touched;
 use crate::glue::server::ServerLevel;
 use crate::glue::world::with_world;
 use create_engine::tank::Fluid;
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
 static BASIN_REGISTRY: RwLock<Vec<Entry>> = RwLock::new(Vec::new());
+static ITEM_FILLERS: RwLock<Vec<ItemFillerEntry>> = RwLock::new(Vec::new());
+static ANY_ITEM_FILLER: AtomicBool = AtomicBool::new(false);
 
 struct Entry {
     id: String,
     entity: bool,
     generation: u64,
     behaviour: Behaviour,
+}
+
+struct ItemFillerEntry {
+    id: Arc<str>,
+    callback: ItemFillFn,
 }
 
 pub(crate) fn register(id: &str, entity: bool, behaviour: Behaviour) {
@@ -79,6 +86,40 @@ fn lookup(id: &str, entity: bool) -> Option<(u64, Behaviour)> {
         .iter()
         .find(|entry| entry.entity == entity && entry.id == id)
         .map(|entry| (entry.generation, entry.behaviour))
+}
+
+/// Registers dynamic item-filling callback `id`, asked in registration order after Create's
+/// filling recipes. Registering `id` again replaces its callback where it stands, and the order
+/// of the other addons is kept. Nothing remembers which callback started a cycle: at the commit
+/// the callbacks are asked in order again, so the replacement answers it.
+pub(crate) fn register_item_filler(id: &str, callback: ItemFillFn) {
+    Role::SpoutItem.registered(id);
+    let mut entries = ITEM_FILLERS.write().unwrap_or_else(|err| err.into_inner());
+    if let Some(entry) = entries.iter_mut().find(|entry| &*entry.id == id) {
+        entry.callback = callback;
+    } else {
+        entries.push(ItemFillerEntry {
+            id: id.into(),
+            callback,
+        });
+    }
+    ANY_ITEM_FILLER.store(true, Ordering::Release);
+}
+
+/// Whether any dynamic item-filling callback is registered.
+pub(crate) fn has_item_fillers() -> bool {
+    ANY_ITEM_FILLER.load(Ordering::Acquire)
+}
+
+/// Every dynamic item-filling callback in registration order, with its id for
+/// [`Role::SpoutItem`].
+pub(crate) fn item_fillers() -> Vec<(Arc<str>, ItemFillFn)> {
+    ITEM_FILLERS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.callback))
+        .collect()
 }
 
 /// Whether `id` is registered as a spouting target (block or block entity).
@@ -619,6 +660,52 @@ mod tests {
                         Ok(())
                     );
                 });
+            },
+        );
+    }
+
+    #[test]
+    fn item_fillers_keep_order_and_replacing_one_keeps_its_place() {
+        isolated_assembly(
+            "glue::fluids::spouting::tests::item_fillers_keep_order_and_replacing_one_keeps_its_place",
+            || {
+                use crate::api::spouting::{ItemFill, ItemFillFn, ItemFillResult};
+                fn first(_: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    None
+                }
+                fn second(_: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    None
+                }
+                fn replacement(_: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+                    None
+                }
+                fn ids(entries: &[(Arc<str>, ItemFillFn)]) -> Vec<&str> {
+                    entries.iter().map(|(id, _)| &**id).collect()
+                }
+                assert!(!has_item_fillers());
+                register_item_filler("mymod:first", first);
+                register_item_filler("mymod:second", second);
+                let entries = item_fillers();
+                assert_eq!(ids(&entries), ["mymod:first", "mymod:second"]);
+                assert!(std::ptr::fn_addr_eq(entries[0].1, first as ItemFillFn));
+                assert!(std::ptr::fn_addr_eq(entries[1].1, second as ItemFillFn));
+                // A panic drops the registration; registering it again brings it back where it
+                // stood.
+                assert_eq!(
+                    Role::SpoutItem.call("mymod:first", "fill_item", || panic!("boom")),
+                    None::<()>
+                );
+                assert!(Role::SpoutItem.dropped("mymod:first"));
+                register_item_filler("mymod:first", replacement);
+                assert!(!Role::SpoutItem.dropped("mymod:first"));
+                let entries = item_fillers();
+                assert_eq!(ids(&entries), ["mymod:first", "mymod:second"]);
+                assert!(std::ptr::fn_addr_eq(
+                    entries[0].1,
+                    replacement as ItemFillFn
+                ));
+                assert!(std::ptr::fn_addr_eq(entries[1].1, second as ItemFillFn));
+                assert!(has_item_fillers());
             },
         );
     }

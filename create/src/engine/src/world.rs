@@ -8425,6 +8425,18 @@ mod tests {
         CreateWorld::new(table)
     }
 
+    /// The glue tells by it whether a block's entity came yet (#1250).
+    #[test]
+    fn every_kept_block_has_a_state_once_it_loaded() {
+        for &block in Block::ALL.iter().filter(|b| keeps_state(**b)) {
+            let name = format!("create:{}", block.name());
+            let table = StateTable::new(2, [(name.as_str(), std::iter::empty())].into_iter());
+            let mut w = CreateWorld::new(table);
+            w.block_loaded(0, [0, 64, 0], 2);
+            assert_eq!(w.state_at(0, [0, 64, 0]), Some(2), "{block:?}");
+        }
+    }
+
     /// Another mod's motor at the origin turning east into Create's shaft along x beside it.
     fn addon_motor(w: &mut CreateWorld) -> ([i32; 3], [i32; 3]) {
         use crate::kinetics::{Dir, Part};

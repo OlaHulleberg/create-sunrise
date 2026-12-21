@@ -36,6 +36,7 @@ pub(crate) enum Role {
     SpoutBasin,
     SpoutBlock,
     SpoutEntity,
+    SpoutItem,
     WearingPredicate,
 }
 
@@ -63,6 +64,7 @@ impl Role {
             Self::SpoutBasin => "basin spouting behaviour",
             Self::SpoutBlock => "spouting block",
             Self::SpoutEntity => "spouting block entity",
+            Self::SpoutItem => "spout item filling",
             Self::WearingPredicate => "goggles wearing predicate",
         }
     }
