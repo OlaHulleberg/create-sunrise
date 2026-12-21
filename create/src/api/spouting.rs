@@ -1,4 +1,6 @@
-//! Filling blocks two below a spout (`com.simibubi.create.content.fluids.spout.BlockSpoutingBehaviour`).
+//! Filling blocks two below a spout (`com.simibubi.create.content.fluids.spout.BlockSpoutingBehaviour`)
+//! and items on belts and depots whose filling depends on stack components and fluid contents
+//! (`GenericItemFilling`).
 //!
 //! Register a block or block entity type with [`register_block`] or [`register_block_entity`]
 //! from `Hooks::register` on both sides. While an idle `create:spout` holds fluid and a
@@ -6,6 +8,14 @@
 //! `simulate = true`; any answer above `0` starts a cycle. Fifteen ticks later, at the
 //! commit, the spout calls `fill` again with `simulate = false` and the fluid then in its tank,
 //! draining what the callback answers (capped to what is in the tank).
+//!
+//! Register a dynamic item-filling callback with [`register_item_filling`] on the server (or
+//! both sides). After Create's `create:filling` and sequenced assembly recipes decline an item
+//! on a belt or depot under a spout holding fluid, callbacks are asked in registration order with
+//! [`ItemFill`] and `simulate = true`; the first well-formed [`ItemFillResult`] holds the item
+//! and, once it is locked, the spout idle and the tank holding its `drain`, starts the 20-tick
+//! cycle. At the commit tick the callbacks are asked in order again, and the first to answer is
+//! asked with `simulate = false` for the replacement item and fluid to drain.
 //!
 //! ```
 //! use create::api::spouting::{Behaviour, register_block};
@@ -23,7 +33,7 @@
 //! .unwrap();
 //! ```
 
-use crate::platform::{BlockState, LevelRef, ServerHost};
+use crate::platform::{BlockState, ItemStack, LevelRef, ServerHost};
 
 /// What a spouting callback is given: the spout, the target two below it, and the fluid.
 #[non_exhaustive]
@@ -75,8 +85,8 @@ pub enum RegisterSpoutingError {
     /// path), as `mymod:mould`.
     InvalidId { target: String },
     /// The id is in Create's namespace (`create:`), which every spouting registration refuses,
-    /// or, for [`register_basin_behaviour`] only, in the game's (`minecraft:`).
-    /// [`register_block`] and [`register_block_entity`] accept `minecraft:` ids.
+    /// or, for [`register_basin_behaviour`] and [`register_item_filling`], in the game's
+    /// (`minecraft:`). [`register_block`] and [`register_block_entity`] accept `minecraft:` ids.
     ReservedNamespace { target: String },
     /// The block acts as one of Create's (`create::api::blocks::acts_as`): an aliased depot or
     /// belt would have two paths driving one spout.
@@ -91,10 +101,10 @@ impl std::fmt::Display for RegisterSpoutingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidId { target } => write!(formatter, "`{target}` is not a namespaced id"),
-            // Only `register_basin_behaviour` refuses `minecraft:` ids.
+            // Only `register_basin_behaviour` and `register_item_filling` refuse `minecraft:` ids.
             Self::ReservedNamespace { target } if target.starts_with("minecraft:") => write!(
                 formatter,
-                "`{target}` is in a namespace another mod can't register basin behaviours in"
+                "`{target}` is in a namespace another mod can't register spouting behaviours in"
             ),
             Self::ReservedNamespace { target } => write!(
                 formatter,
@@ -121,6 +131,80 @@ pub fn register_block(id: &str, behaviour: Behaviour) -> Result<(), RegisterSpou
 /// registration), replacing an earlier registration for it.
 pub fn register_block_entity(id: &str, behaviour: Behaviour) -> Result<(), RegisterSpoutingError> {
     register(id, true, behaviour)
+}
+
+/// Context passed to a dynamic item-filling callback registered with
+/// [`register_item_filling`] (`GenericItemFilling.getRequiredAmountForItem`, `fillItem`).
+#[non_exhaustive]
+pub struct ItemFill<'a> {
+    /// The server, for the other `create::api` reads.
+    pub host: &'a dyn ServerHost,
+    /// The level the spout, belt or depot is in.
+    pub level: LevelRef,
+    /// The spout's position, two blocks above the belt or depot.
+    pub spout: [i32; 3],
+    /// The stack on the belt or depot, its components kept as the game holds them.
+    pub stack: &'a ItemStack,
+    /// The fluid's registry id (`minecraft:water`, `create:potion`, ...).
+    pub fluid: &'static str,
+    /// The fluid saved whole, a potion as its filled bottle (`tank::Fluid::key`).
+    pub fluid_key: String,
+    /// Fluid in the spout's tank, in mB.
+    pub available: u32,
+}
+
+/// Result of a dynamic item-filling callback (`GenericItemFilling.fillItem`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ItemFillResult {
+    /// How much fluid in mB to drain from the spout at the commit. Must be above `0`, or the
+    /// answer is ignored. More than the tank holds keeps the item under the spout until it
+    /// holds enough.
+    pub drain: u32,
+    /// Replacement stack for the single filled item. It must hold one item (not air); its
+    /// components are kept.
+    pub output: ItemStack,
+}
+
+impl ItemFillResult {
+    /// A fill consuming `drain` mB and yielding the single-item `output`.
+    pub fn new(drain: u32, output: ItemStack) -> Self {
+        Self { drain, output }
+    }
+}
+
+/// Dynamic item-filling callback (`GenericItemFilling`), asked for a stack on a belt or depot
+/// under a spout when Create's own filling doesn't take it.
+///
+/// With `simulate = true` the callback checks whether it can fill the stack; returning `Some`
+/// holds the item and, once it is locked, the spout idle and the tank holding `drain`, starts the
+/// spout's 20-tick cycle. At the commit, fifteen ticks later, the callbacks are asked in order
+/// again, and the first to answer is asked with `simulate = false` for the replacement item and
+/// the fluid to drain. Returning `None` lets the item pass, and a panic counts as `None` and
+/// drops the registration. The callback runs on the server thread and must change nothing; it
+/// can read tags, components, recipes and other `create::api` reads through `ItemFill::host`.
+pub type ItemFillFn = fn(&ItemFill<'_>, bool) -> Option<ItemFillResult>;
+
+/// Registers dynamic item-filling callback `callback` under the namespaced `id` (`mymod:sandwich`).
+///
+/// Call it from `Hooks::register` on the server (or on both sides; clients never ask). The id
+/// must be outside `create:` and `minecraft:` and valid as a namespaced id; malformed or reserved
+/// ids are refused. Registering the same `id` again replaces its callback where it stands; a
+/// cycle already running commits through the replacement. Callbacks are asked in registration
+/// order, after Create's `create:filling` and sequenced assembly recipes decline an item.
+pub fn register_item_filling(id: &str, callback: ItemFillFn) -> Result<(), RegisterSpoutingError> {
+    if !super::is_id(id) {
+        return Err(RegisterSpoutingError::InvalidId {
+            target: id.to_owned(),
+        });
+    }
+    if matches!(id.split_once(':'), Some(("create" | "minecraft", _))) {
+        return Err(RegisterSpoutingError::ReservedNamespace {
+            target: id.to_owned(),
+        });
+    }
+    crate::glue::fluids::spouting::register_item_filler(id, callback);
+    Ok(())
 }
 
 /// Registers an addon spouting behaviour for Create's own `create:basin`
@@ -200,6 +284,31 @@ mod tests {
     }
 
     #[test]
+    fn item_filling_registration_validates_ids_and_namespaces() {
+        fn none(_: &ItemFill<'_>, _: bool) -> Option<ItemFillResult> {
+            None
+        }
+        assert_eq!(
+            register_item_filling("bad", none),
+            Err(RegisterSpoutingError::InvalidId {
+                target: "bad".into()
+            })
+        );
+        for reserved in ["create:filling", "minecraft:filling"] {
+            assert_eq!(
+                register_item_filling(reserved, none),
+                Err(RegisterSpoutingError::ReservedNamespace {
+                    target: reserved.into()
+                }),
+                "{reserved}"
+            );
+        }
+        assert_eq!(register_item_filling("mymod:sandwich_fill", none), Ok(()));
+        assert_eq!(register_item_filling("mymod:sandwich_fill", none), Ok(()));
+        assert!(crate::glue::fluids::spouting::has_item_fillers());
+    }
+
+    #[test]
     fn registration_validates_ids_and_namespaces() {
         for bad in ["mould", ":mould", "mymod:", "MyMod:mould", "a:b:c"] {
             assert_eq!(
@@ -259,8 +368,8 @@ mod tests {
                 RegisterSpoutingError::ReservedNamespace {
                     target: "minecraft:casting".into(),
                 },
-                "`minecraft:casting` is in a namespace another mod can't register basin behaviours \
-                 in",
+                "`minecraft:casting` is in a namespace another mod can't register spouting \
+                 behaviours in",
             ),
             (
                 RegisterSpoutingError::ActsAsCreate {

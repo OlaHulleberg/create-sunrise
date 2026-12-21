@@ -173,6 +173,50 @@ pub fn on_belt(s: &mut Spout, item: &str, recipes: &[Filling], locked: bool) -> 
     OnBelt::Fill(result)
 }
 
+/// What the spout does with an item an addon's dynamic item-filling callback
+/// (`create::api::spouting::register_item_filling`) can fill, Create's own filling having passed
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddonStep {
+    /// The item waits under the spout.
+    Hold,
+    /// The cycle is at its commit tick: the callbacks are asked to fill the item.
+    Commit,
+}
+
+/// [`on_belt`] for an item the first callback to answer fills with `need` mB of the spout's
+/// fluid (`onItemReceived` and `whenItemHeld` asking `GenericItemFilling`): it is held as it
+/// arrives, whatever the cycle's timer says, while the cycle runs and while the tank holds less
+/// than `need`; a locked item starts the cycle when the spout is idle; at the cycle's 5th-last
+/// tick it is to be committed.
+pub fn addon_step(s: &mut Spout, need: u32, locked: bool) -> AddonStep {
+    if !locked || (s.processing != -1 && s.processing != 5) {
+        return AddonStep::Hold;
+    }
+    if need > s.fluid.map_or(0, |(_, have)| have) {
+        return AddonStep::Hold;
+    }
+    if s.processing == -1 {
+        s.processing = FILLING_TIME;
+        return AddonStep::Hold;
+    }
+    AddonStep::Commit
+}
+
+/// Drains what an addon's callback answered at the commit tick ([`AddonStep::Commit`]). False,
+/// draining nothing, when it asks for nothing or for more than the tank holds (the item is then
+/// held until there is enough), or when the cycle is not at its commit tick.
+pub fn drain_addon_fill(s: &mut Spout, drain: u32) -> bool {
+    let Some((fluid, have)) = s.fluid else {
+        return false;
+    };
+    if s.processing != 5 || drain == 0 || drain > have {
+        return false;
+    }
+    s.fluid = (have > drain).then_some((fluid, have - drain));
+    true
+}
+
 /// DepotBehaviour.tick dispatches on the previous lock, then applies HOLD to the
 /// transported stack, including the replacement produced by convertToAndLeaveHeld: a fill
 /// leaves the held stack at the depot's centre (`applyToAllItems` puts its held output back
@@ -184,12 +228,20 @@ pub fn on_depot(
     recipes: &[Filling],
 ) -> OnBelt {
     let result = on_belt(s, item, recipes, held.locked);
+    apply_to_depot(held, &result);
+    result
+}
+
+/// Applies a belt/depot callback result to the depot's held stack (`DepotBehaviour.tick`): a
+/// fill clears its fan processing and puts it back at the centre (`applyToAllItems` /
+/// `setCenteredHeldItem`); `held.locked` follows the result. Shared by Create's filling and an
+/// addon's dynamic item-filling callback.
+pub fn apply_to_depot(held: &mut crate::depot::Held, result: &OnBelt) {
     if matches!(result, OnBelt::Fill(_)) {
         held.fan.clear();
         *held = held.centred();
     }
-    held.locked = result != OnBelt::Pass;
-    result
+    held.locked = !matches!(result, OnBelt::Pass);
 }
 
 /// Fluid put into the spout's tank: what it took.
@@ -536,5 +588,62 @@ mod tests {
         };
         assert_eq!((ticks, filled.as_str()), (15, "minecraft:water_bucket"));
         assert_eq!(s.fluid, None);
+    }
+
+    #[test]
+    fn an_addon_fill_holds_as_create_does_and_commits_at_tick_five() {
+        let mut s = Spout::default();
+        fill(&mut s, Fluid::Water, 300);
+        // Arriving, the item is held whatever the timer says.
+        for processing in [-1, 3, 5, 12] {
+            s.processing = processing;
+            assert_eq!(addon_step(&mut s, 200, false), AddonStep::Hold);
+            assert_eq!(s.processing, processing, "arriving starts nothing");
+        }
+        // Locked while a cycle runs, it waits for the cycle.
+        s.processing = 12;
+        assert_eq!(addon_step(&mut s, 200, true), AddonStep::Hold);
+        assert_eq!(s.processing, 12);
+        // Idle with too little fluid, it waits for more.
+        s.processing = -1;
+        assert_eq!(addon_step(&mut s, 400, true), AddonStep::Hold);
+        assert_eq!(s.processing, -1, "no cycle for more than the tank holds");
+        // Idle with enough, it starts the cycle.
+        assert_eq!(addon_step(&mut s, 200, true), AddonStep::Hold);
+        assert_eq!(s.processing, FILLING_TIME);
+        assert_eq!(s.block_request(), None, "not a block-spouting cycle");
+        for _ in 0..15 {
+            tick(&mut s);
+            if s.processing > 5 {
+                assert_eq!(addon_step(&mut s, 200, true), AddonStep::Hold);
+            }
+        }
+        assert_eq!(s.processing, 5);
+        // A saved spout keeps ProcessingTicks, so a loaded one commits at the same tick.
+        let mut codes = Codes::default();
+        let saved = record([0; 3], &s, &mut codes);
+        let (_, mut reloaded) = read(&saved, &codes.keys);
+        assert_eq!(reloaded, s);
+        assert_eq!(addon_step(&mut reloaded, 200, true), AddonStep::Commit);
+        // At the commit tick: too much is held, not drained.
+        assert_eq!(addon_step(&mut s, 400, true), AddonStep::Hold);
+        assert_eq!(addon_step(&mut s, 200, true), AddonStep::Commit);
+        assert!(!drain_addon_fill(&mut s, 0));
+        assert!(!drain_addon_fill(&mut s, 301), "more than the tank holds");
+        assert_eq!(s.fluid, Some((Fluid::Water, 300)));
+        assert!(drain_addon_fill(&mut s, 300));
+        assert_eq!(s.fluid, None);
+        assert!(!drain_addon_fill(&mut s, 1), "nothing left");
+        // Only at the commit tick.
+        fill(&mut s, Fluid::Water, 300);
+        tick(&mut s);
+        assert_eq!(s.processing, 4);
+        assert!(!drain_addon_fill(&mut s, 100));
+        assert_eq!(addon_step(&mut s, 100, true), AddonStep::Hold);
+        // An empty spout holds a locked item and starts nothing (the callbacks need a fluid to
+        // be asked at all).
+        let mut empty = Spout::default();
+        assert_eq!(addon_step(&mut empty, 1, true), AddonStep::Hold);
+        assert_eq!(empty.processing, -1);
     }
 }
