@@ -17,53 +17,68 @@ registration order on belts and depots under a `create:spout` after Create's `cr
 sequenced assembly filling steps, bottles and buckets pass an item. `ItemFill` gives the full stack
 (components kept), fluid registry id, whole `fluid_key` (a potion as its filled bottle), `available`,
 `level`, `spout` and read-only `host`. `ItemFillResult::new(drain, output)` supplies the fluid to drain
-and one replacement item (components kept); results with `drain == 0`, `drain > available`, another
-output count or air are ignored (at the start the next callback is asked; at the commit nothing is
-made). A valid start answer holds the item and starts the 20-tick cycle once it is locked; at tick 5
-only the callback registration that started the cycle (`item_fill` on the engine spout, not saved) is
-asked to commit. Re-registering the id replaces the callback in place and invalidates its old cycle;
-five ticks after passing tick 5 the owner is cleared. One item of a stack is replaced; belt items carry
-the output's components in their key, depot rest stacks keep their components, depot outputs stack or
-drop above the depot, and the depot rest/recentre/fan-clearing, spout sound, splash, comparator and
-spout advancement are shared with Create's filling. Full contract and limits are in
-`docs/addon-spout-items.md` and `docs/addon-api.md` §11.
+and one replacement item (components kept). Callbacks are asked through `Role::SpoutItem` (a panic
+counts as `None` and drops that registration) in registration order until one gives a well-formed
+answer; `drain == 0`, another output count or air are skipped. As Create's `SpoutBlockEntity` does,
+that answer holds the item as it arrives whatever the spout's timer says, and while the tank holds
+less than its `drain` (at the start or at the commit); a locked item under an idle spout with enough
+fluid starts the 20-tick cycle, and at tick 5 the callbacks are asked in order again, the first
+answering then with `simulate = false`. Nothing remembers which callback started a cycle, so a
+reload mid-cycle or a re-registered id still fills the item. An empty spout lets items only a
+callback can fill pass (the callbacks need a fluid; see `docs/addon-spout-items.md`). One item of
+a stack is replaced; belt items carry the output's components in their key, depot rest stacks keep
+their components, depot outputs stack or drop above the depot, and the depot
+rest/recentre/fan-clearing, spout sound, splash, comparator and spout advancement are shared with
+Create's filling. Full contract and limits are in `docs/addon-spout-items.md` and
+`docs/addon-api.md` §11.
 
-Checks on this worktree rebased onto `bcb95c9e` (Rust 1.99.1; Dev `814d486`): `create/` fmt, clippy
-(`--all-targets --locked -- -D warnings`), test --locked (1485 + 4 doctests passed, 8 ignored) and
-`cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D warnings`) and tests
-(`--locked`, 2021 + 1 passed); `tools/create-fuzz/rust` fmt, clippy (`--release --all-targets --locked
--- -D warnings`) and tests (`--release --locked`, 173 + 1 passed); `create-data` and generated data are
-untouched and were not rerun. New tests cover API id/namespace validation
-(`api::spouting::tests`), registry order/replacement generations (`glue::fluids::spouting::tests`),
-the engine cycle owner/commit/cap/save drop (`spout::tests`), depot and belt fills preserving input and
-output components, a potion `fluid_key`, skipping zero/too-large/two-item/air answers to a later
-callback, Create's bucket filling taking precedence, mid-cycle replacement invalidating the old cycle
-while keeping order, and a commit returning `None` leaving the item and fluid
-(`glue::fluids::machines::addon_fill_tests`). Depot rest stacks now use the original held stack minus
-one (`with_count`) rather than reconstructing from the item name, so components survive consuming one
-of several.
+Checks on this worktree with `origin/main` `f4cc38d4` merged (Rust 1.99.1; Dev `814d486`):
+`create/` fmt, clippy (`--all-targets --locked -- -D warnings`), test --locked (1553 passed, 4 doctests
+passed, 8 ignored) and `cargo sunrise-mod check`; engine fmt, clippy (`--all-targets --locked -- -D
+warnings`) and tests (`--locked`, 2036 + 1 passed); `tools/create-fuzz/rust` fmt, clippy
+(`--release --all-targets --locked -- -D warnings`) and tests (`--release --locked`, 173 + 1 passed);
+`create-data` and generated data are untouched and were not rerun. Tests cover API id/namespace
+validation (`api::spouting::tests`), registry order/replacement and panics dropping that registration
+(`glue::fluids::spouting::tests`), Create-like holding, starting at idle and committing at tick 5
+including a saved spout (`spout::tests`), and in `glue::fluids::machines::addon_fill_tests`: depot and
+belt fills preserving input and output components, a potion `fluid_key`, items arriving mid-cycle held
+on belt and depot (and passing an empty spout), a callback needing more than the tank holds at start
+and commit, a cycle loaded at `ProcessingTicks` 19 committing through the callbacks, replacement
+mid-cycle keeping order, ill-formed answers skipped, Create's bucket filling taking precedence, a
+panicking callback dropped and counting as `None` at simulate and commit, and a commit returning
+`None` leaving item and fluid. Depot rest stacks use the original held stack minus one (`with_count`),
+so components survive consuming one of several.
 
-In game on final build `native-814d486-60256dc76100`, single-player creative world `SpoutProbeSP`
-(temporary uncommitted `spoutprobe` mod): registration logged `spoutprobe:sandwich -> Ok(())`,
-`bad -> Err(InvalidId { target: "bad" })`, `create:filling` and `minecraft:filling` as
-`ReservedNamespace`, and `spoutprobe:other -> Ok(())`. With a water spout at `[0, 73, 0]` over a depot
-at `[0, 71, 0]`, a diamond with `custom_data {spoutprobe:1b}` placed on the depot logged two
-`simulate=true` calls at `available=1000`, then one `simulate=false` commit; the spout's `SpoutTank`
-went from `1000` to `750` and the depot's slot 0 held `{spoutprobe: 2}`. Repeating with three marked
-diamonds from `1000` made three cycles (`available` 1000, 750, 500): after the first cycle the depot
-held slot 0 count 2 with `{spoutprobe:1b}` and slot 1 count 1 with `{spoutprobe:2}`, and after all
-three it held slot 0 count 1 and slot 1 count 2 with `{spoutprobe:2}`, with `SpoutTank` at `250`. On a
-three-segment belt at `[10, 71, 4..6]` driven by a creative motor at `[9, 71, 4]`, with the spout at
-`[10, 73, 5]`, a summoned diamond with `{spoutprobe:1b}` on the middle segment logged two
-`simulate=true` calls and one commit, drained `1000` to `750`, and left an item entity with
-`{spoutprobe:2}` past the belt end. An empty bucket on the depot under the water spout filled to
-`minecraft:water_bucket` with the spout at `0` and no callback log, as Create's own filling comes
-first. The world quit with no panic or crash report.
+In game on final build `native-814d486-42be8045c68f`, single-player creative world `SpoutProbeSP`
+(temporary uncommitted `spoutprobe` mod): registration logged `spoutprobe:panic_once`,
+`spoutprobe:sandwich`, `spoutprobe:big`, `spoutprobe:commit_big` and `spoutprobe:other` as `Ok(())`,
+`bad` as `InvalidId`, and `create:filling`/`minecraft:filling` as `ReservedNamespace`. On a depot at
+`[0, 71, 0]` under a spout at `[0, 73, 0]` with `300` mB water, a diamond `{spoutprobe:3b}` whose
+callback asks `400` mB was asked with `simulate=true` each tick at `available=300` and stayed on the
+depot with `ProcessingTicks: -1`; raising the tank to `400` started the cycle and committed `400`,
+leaving `{spoutprobe:4}` and an empty tank. A `{spoutprobe:5b}` diamond (asking `250` at simulate and
+`400` at commit) was lowered from `1000` to `300` mB mid-cycle (`ProcessingTicks: 15`); at commit both
+`simulate=true` and `simulate=false` saw `available=300`, nothing drained, the diamond stayed
+`{spoutprobe:5b}` and its cycle ran out; it retried and held until the tank was raised to `400`, then
+committed `{spoutprobe:6}` and emptied the tank. On a five-segment belt at `[21, 71, 0..4]` driven at
+`256` rpm by a creative motor at `[20, 71, 0]` (`ScrollValue: 256`), with the spout at `[21, 73, 2]`
+holding `1000` mB water, four separate summoned `{spoutprobe:1b}` diamonds all filled over four cycles
+(commits at `available` 1000, 750, 500 and 250), ending with the tank empty and one item entity stack
+of `4` `{spoutprobe:2}` diamonds. For a restart, a `{spoutprobe:1b}` diamond on the depot with the
+spout at `ProcessingTicks: 16` and `1000` mB was saved by quitting; reopening the world
+(`KEEP_WORLD=1 NO_BUILD=1`) logged `simulate=true` then `simulate=false` after load and left
+`{spoutprobe:2}` on the depot with `750` mB. A `{spoutprobe:9b}` diamond made `panic_once` panic in
+`simulate`: Create logged "the mod `spoutprobe` panicked in `fill_item` of its spout item filling
+`spoutprobe:panic_once`" once, left the diamond and `1000` mB untouched, and did not ask it again.
+An empty bucket on the depot under the water spout still filled to `minecraft:water_bucket` with the
+tank at `0` and no callback log. The world quit with no uncaught panic or crash report.
 
-Not tested in game: saving/reloading mid-cycle (the engine test checks the owner is dropped and
-`ProcessingTicks` kept), re-registering mid-cycle (unit-tested), a potion fluid (unit-tested
-`fluid_key`), depot output slots overflowing to a dropped stack, a dedicated server with a joined
-client, and `./run.sh fuzz check` against a running server.
+Not tested in game: a potion fluid (unit-tested `fluid_key`), depot output slots overflowing to a
+dropped stack, re-registering mid-cycle (unit-tested), a dedicated server with a joined client, and
+`./run.sh fuzz check` against a running server. An empty spout still lets addon-only items pass,
+because callbacks need a fluid to be asked; that limit is documented in `docs/addon-spout-items.md`
+and covered by a unit test.
+
 ## Items and water that carry data in the machines (branch `fix/machines-take-data`, #1234, #1280), in game on Dev `814d486`
 
 - **Dropped items with data were refused.** A basin, millstone and saw left a worn, named, enchanted or dyed item lying, and so did a belt that ended at one. A saw refused it from a

@@ -11,10 +11,11 @@
 //!
 //! Register a dynamic item-filling callback with [`register_item_filling`] on the server (or
 //! both sides). After Create's `create:filling` and sequenced assembly recipes decline an item
-//! on a belt or depot under a spout, callbacks are asked in registration order with
-//! [`ItemFill`] and `simulate = true`; a valid [`ItemFillResult`] holds the item and, once it is
-//! locked and the spout is idle, starts the 20-tick cycle. At the commit tick the callback that
-//! started it is asked with `simulate = false` for the replacement item and fluid to drain.
+//! on a belt or depot under a spout holding fluid, callbacks are asked in registration order with
+//! [`ItemFill`] and `simulate = true`; the first well-formed [`ItemFillResult`] holds the item
+//! and, once it is locked, the spout idle and the tank holding its `drain`, starts the 20-tick
+//! cycle. At the commit tick the callbacks are asked in order again, and the first to answer is
+//! asked with `simulate = false` for the replacement item and fluid to drain.
 //!
 //! ```
 //! use create::api::spouting::{Behaviour, register_block};
@@ -156,8 +157,9 @@ pub struct ItemFill<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ItemFillResult {
-    /// How much fluid in mB to drain from the spout at the commit. Must be above `0` and no
-    /// more than [`ItemFill::available`]; otherwise the answer is ignored.
+    /// How much fluid in mB to drain from the spout at the commit. Must be above `0`, or the
+    /// answer is ignored. More than the tank holds keeps the item under the spout until it
+    /// holds enough.
     pub drain: u32,
     /// Replacement stack for the single filled item. It must hold one item (not air); its
     /// components are kept.
@@ -175,19 +177,20 @@ impl ItemFillResult {
 /// under a spout when Create's own filling doesn't take it.
 ///
 /// With `simulate = true` the callback checks whether it can fill the stack; returning `Some`
-/// holds the item and, once it is locked and the spout is idle, starts the spout's 20-tick cycle.
-/// At the commit, fifteen ticks later, the callback that started the cycle is asked with
-/// `simulate = false` for the replacement item and the fluid to drain. Returning `None` lets the
-/// item pass. The callback runs on the server thread and must change nothing; it can read tags,
-/// components, recipes and other `create::api` reads through `ItemFill::host`.
+/// holds the item and, once it is locked, the spout idle and the tank holding `drain`, starts the
+/// spout's 20-tick cycle. At the commit, fifteen ticks later, the callbacks are asked in order
+/// again, and the first to answer is asked with `simulate = false` for the replacement item and
+/// the fluid to drain. Returning `None` lets the item pass, and a panic counts as `None` and
+/// drops the registration. The callback runs on the server thread and must change nothing; it
+/// can read tags, components, recipes and other `create::api` reads through `ItemFill::host`.
 pub type ItemFillFn = fn(&ItemFill<'_>, bool) -> Option<ItemFillResult>;
 
 /// Registers dynamic item-filling callback `callback` under the namespaced `id` (`mymod:sandwich`).
 ///
 /// Call it from `Hooks::register` on the server (or on both sides; clients never ask). The id
 /// must be outside `create:` and `minecraft:` and valid as a namespaced id; malformed or reserved
-/// ids are refused. Registering the same `id` again replaces its callback where it stands and
-/// invalidates any cycle the earlier registration started. Callbacks are asked in registration
+/// ids are refused. Registering the same `id` again replaces its callback where it stands; a
+/// cycle already running commits through the replacement. Callbacks are asked in registration
 /// order, after Create's `create:filling` and sequenced assembly recipes decline an item.
 pub fn register_item_filling(id: &str, callback: ItemFillFn) -> Result<(), RegisterSpoutingError> {
     if !super::is_id(id) {

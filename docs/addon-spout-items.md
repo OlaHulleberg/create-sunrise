@@ -38,9 +38,14 @@ fn fill_sandwich(fill: &ItemFill<'_>, _simulate: bool) -> Option<ItemFillResult>
 register_item_filling("mymod:bread_soup_fill", fill_sandwich)?;
 ```
 
-- **Callbacks are asked in registration order**, and the first valid answer is used. Registering
-  the same `id` again replaces its callback where it stands (it isn't moved behind the others) and
-  invalidates any cycle the earlier registration started. There is no unregister call.
+- **Callbacks are asked in registration order**, and the first well-formed answer is used.
+  Registering the same `id` again replaces its callback where it stands (it isn't moved behind
+  the others); a cycle already running commits through the replacement. There is no unregister
+  call.
+- **A panic counts as `None`:** a callback that panics is logged once naming your mod, and that
+  registration is dropped until the game restarts (or the `id` is registered again); callbacks
+  after it are asked as if it had answered `None`. See
+  [A callback that panics](addon-api.md#a-callback-that-panics).
 - **Do not claim other mods' items:** answer `None` for anything that isn't yours, so callbacks
   registered after yours can answer. Between independent addons the order isn't otherwise promised.
 
@@ -62,37 +67,43 @@ stack and the fluid to drain.
 
 `ItemFillResult::new(drain, output)` carries:
 
-- **`drain`:** fluid in mB to drain from the spout at the commit, above `0` and no more than
-  `available`. Results with `drain == 0` or `drain > available` are ignored.
+- **`drain`:** fluid in mB to drain from the spout at the commit, above `0`. Results with
+  `drain == 0` are ignored. A `drain` above `available` is not ignored: the item is held under the
+  spout until the tank holds that much, as Create holds a bucket under a spout with less than a
+  bucket in it.
 - **`output`:** the replacement stack for the single filled item. It must hold exactly one item
   (and not air); its components are kept. Results with another count or air output are ignored.
 
-The callback is asked twice per cycle, like Create's filling:
+The callbacks are asked as Create asks its own filling (`SpoutBlockEntity` asking
+`GenericItemFilling`): every time, in registration order, until one gives a well-formed answer
+(`drain` above `0`, one item, not air). `None`, an ill-formed answer and a panic go on to the next
+callback. That first answer decides:
 
-1. **Start (`simulate = true`).** While the item is under a spout and Create's own filling returns
-   `Pass`, callbacks are asked in order. Returning `None` or an ignored result lets the item pass
-   to the next callback and, if none answers validly, on along the belt or off the depot. A valid
-   answer holds the item where it is; on the next tick, once the item is locked there and the
-   spout is idle, the same check starts the spout's 20-tick cycle (playing Create's spouting
-   sound). The `simulate = true` path is therefore asked again as the cycle starts, and must be
-   cheap and change nothing.
-2. **Commit (`simulate = false`).** Fifteen ticks after the cycle starts, at its 5th-last tick,
-   only the callback whose registration started the cycle is asked. Its valid answer drains
-   `drain` from the tank and replaces one item with `output`; the spout's cycle runs out over the
-   remaining ticks. If that callback returns `None` or an ignored answer, nothing drains and no
-   item is made: the item is released and the cycle runs out. The commit is asked with the fluid
-   and stack then present, so `available` can be lower than at the start; check it if the amount
-   matters.
+1. **Arriving (`simulate = true`).** An item arriving under a spout that holds fluid is held if a
+   callback answers, whatever the spout is doing: idle, in the middle of another item's cycle or
+   at its commit tick, and whether or not the tank holds `drain`. If none answers, the item
+   passes on along the belt or is left unlocked on the depot.
+2. **Held (`simulate = true`).** While a cycle runs the held item waits and no callback is asked.
+   Once the spout is idle the callbacks are asked again each tick: while the answer's `drain` is
+   more than the tank holds the item stays held; once it is not, the spout's 20-tick cycle starts
+   (playing Create's spouting sound).
+3. **Commit (`simulate = false`).** Fifteen ticks after the cycle starts, at its 5th-last tick, the
+   callbacks are asked in order again with `simulate = true`, and the first to answer is asked with
+   `simulate = false`. Its answer drains `drain` from the tank and replaces one item with `output`;
+   the spout's cycle runs out over the remaining ticks. A `drain` above what is in the tank then
+   (in either answer) drains nothing and makes nothing: the item stays held, and the next cycle
+   starts once there is enough. If the commit answers `None` or an ill-formed result (or panics),
+   nothing drains and no item is made: the item is released and the cycle runs out.
 
-Validity is checked at the start and again at the commit. A result with `drain == 0`,
-`drain > available`, an output count other than one, or an air output is skipped at the start (so
-the next callback gets a chance) and makes the commit make nothing.
+The `simulate = true` path is asked often (as an item arrives, each idle tick it is held and at
+the commit), so it must be cheap and change nothing. The commit is asked with the fluid and stack
+then present, so `available` can be lower than at the start.
 
-The spout holds the item for the whole cycle, as it does for its own fills. The cycle's callback
-owner is not saved with the spout: saving and loading (or a chunk unload) drops it, the timer
-resumes from `ProcessingTicks`, and no callback commits the old cycle. Re-registering the `id`
-mid-cycle likewise invalidates it. In both cases the item is released when the cycle passes tick
-`5`.
+Nothing remembers which callback started a cycle: the spout saves only its `ProcessingTicks`, as
+Create's does. A spout saved and loaded (or unloaded with its chunk) in the middle of a cycle
+resumes its timer, and at the commit tick the callbacks are asked in order as above, so an item
+held there is filled as it would have been without the restart. Re-registering an `id` mid-cycle
+likewise lets the replacement answer at the commit.
 
 ## On belts and depots
 
@@ -128,8 +139,14 @@ its comparator when it drains, and awards the spout advancement for the produced
   drain; it cannot change blocks or block entities itself.
 - **No client side:** callbacks run only on the server. Registering on a client is harmless but
   never asked.
-- **Not saved:** the callback owner of an in-progress cycle is dropped by a save/load, like the
-  block-spouting callback owner in [Addon spouting](addon-spouting.md). A spout moved by a
-  contraption starts idle.
+- **An empty spout lets addon items pass:** Create holds an item it can fill under a spout with
+  an empty tank (`FillingBySpout.canItemBeFilled` asks without a fluid). A callback is always
+  asked with a fluid, so with nothing in the spout there is no callback to ask and an item only a
+  callback can fill passes along the belt (or is left unlocked on a depot). Holding it there
+  would need a second, fluid-free question ("can this item be filled at all?") in the API; that
+  is left out until an addon needs it. As soon as the spout holds any fluid the callbacks are
+  asked and the item is held as above.
+- **Saved as Create saves it:** only the spout's `ProcessingTicks` is saved; the callbacks are
+  asked again at the commit tick (above). A spout moved by a contraption starts idle.
 - **No registration removal:** replacing an `id` is the only way to change a callback; the
   registry lasts for the process lifetime.
