@@ -493,9 +493,6 @@ fn drop_item(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: ItemStack) {
     persist::mark_pos_unsaved(lv.dim, pos);
 }
 
-/// Copycats placed (an empty one, unless the placement gave it a material), changed or broken
-/// (`onRemove` with another block: its item drops); then each block entity whose copycat
-/// changed shows its material. Nothing runs without a change.
 /// The items of copycats that are gone drop.
 fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
     let gone: Vec<([i32; 3], ItemStack)> = COPYCATS.with_borrow_mut(|d| {
@@ -512,6 +509,9 @@ fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
     any
 }
 
+/// Copycats placed (an empty one, unless the placement gave it a material), changed or broken
+/// (`onRemove` with another block: its item drops); then each block entity whose copycat
+/// changed shows its material. Nothing runs without a change.
 fn tick(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
     drop_gone(lv);
