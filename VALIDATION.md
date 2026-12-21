@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A cut belt after reopening, and loading many belts (branch `fix/belts-reopen-and-load`, #1290, #1284), in game on Dev `814d486`
+
+**#1290.** The cuts were saved and read back right. As a column came, the rest of the belt broke up to its far edge, and a new cut was kept there. The
+mod's own write takes a segment out of its engine at once; the host's notice of it comes later. For each broken segment that notice found the data kept
+while the mod was not yet told of the column (`ARRIVED`), and read the segment into the engine again. When the next column came, the guard "a belt built
+across an old cut stands" saw a belt at the cut and dropped the cut. The data goes now once the engine has the block entity. The same cut world
+opened three times in single player, with logging:
+
+| Build | Left of each of 5 cut belts | Segments read in again |
+|---|---|---|
+| main | 24 to 56 cells | 80 |
+| main without the guard | none | 144 |
+| the data goes once the engine has it | none | 0 |
+
+It needs the next column to come soon after the last. A server has it too when the player walks along the belt.
+
+Played in single player and on a dedicated server with a joined client, view distance 2: 15 belts of 200 with 31 items each, cut by `/setblock`,
+`/setblock ... destroy`, hand, wrench and TNT, every item counted and 41 cells of each belt looked at. "Main" is `2ac21716`.
+
+| Scene | Main | Fix |
+|---|---|---|
+| Cut at the end, closed, opened, walked to the start | 5 of 5 stand in part: 2 to 3 cells looked at (single player), 15 (server) | gone, 31 of 31, also after opening once more |
+| The same, straight to the start | single player: 5 of 5 stand in part; server: gone | gone, 31 of 31 |
+| Cut at the start, closed, opened, walked to the end | not played | gone, 31 of 31 |
+| Cut at the end, walked to the start without closing | not played | gone, 31 of 31 |
+| Cut at the end, killed after a save | not played | gone, 31 of 31 |
+| Left with "Save and Quit to Title" (single player) | stands in part (playtest of 0.2.6) | gone, 31 of 31 |
+| A world main cut and saved, opened with the fix (single player) | stands in part | gone, 31 of 31 |
+| Cut beside a column in its first tick | not played | gone, 31 of 31 |
+| Cut by a function in the first tick a chunk is there (server) | not played | gone, 31 of 31 |
+| 30 uncut belts, ten rounds of leaving and coming back, opened again | all 778 segments, same items (single player) | the same, both modes |
+
+- `/setblock` with air on the start leaves 0 of 31, as in Create.
+- A piece main has already left standing, with its cut dropped, stays. It has its start, so it can't be told from a good belt. Breaking it drops its items.
+
+**#1284.** Measured in the engine while 1,000 belts of 64 loaded: of a tick of 56 s, 50 s went into trying every waiting belt again for each segment
+restored (40.7 million tries), 3 s into finding them, and 0.1 s into the segment's own belt. A waiting belt is now kept under the cell its chain
+stops at, and tried when a segment comes there. Longest tick, server without a client, belts over four columns, two columns and then the two between, builds
+in turns:
+
+| Belts | Main | Fix |
+|---|---|---|
+| 100 | 0.52 to 1.03 s, median 0.80 (6 rounds) | 0.23 to 0.41 s, median 0.35 (6 rounds) |
+| 1,000 | 36 and 56 s | 3.1 to 4.2 s (3 rounds) |
+
+The load average was 1.4 to 2.8 as each run began, so the machine was not fully idle. An earlier set at a load of 3 to 7 gave the same picture (1,000 belts: 32 and 33 s
+against 3.2 to 4.2 s). What is left is not the belts': 64,000 plain shafts loaded the same way take 2.3 to 2.9 s.
+
+In a throwaway test the old scan and the new index ran side by side on 20,000 random runs (columns coming and going, breaks, placed and turned segments,
+belts joined from the side, damaged lengths). The old one's order is a hash map's, so it can differ from itself; the new one never gave a result the old one doesn't.
+
+Checks: the SDK check, formatting and Clippy for mod, engine and fuzzer; 1490 mod tests, 2028 engine tests, the `create-data` and fuzzer tests pass. Four tests are new:
+one in the mod, three in the engine. Taking out any one of the seven parts of the change makes one fail.
+
+Not played: vertical belts, belts with funnels or tunnels, `/clone` or structures over a cut, a LAN game, many belts loaded with a client joined.
+
 ## Dying with an item on the cursor, and a train condition confirmed at once (branch `fix/schedule-screen-items`, #1255, #1256), in game on Dev `814d486`
 
 - **Dying with an item on the cursor of one of our menus** lost it: the game closed the menu after the death and put the stack in the dead player's
