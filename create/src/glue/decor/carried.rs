@@ -67,15 +67,19 @@ pub(super) fn carry_out(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block, out: 
     }
 }
 
-/// The filter item of a crate or a hatch that could not go back.
+/// The item of a placard and the filter item of a crate or a hatch that could not go back.
 pub(super) fn carry_drops(lv: &ServerLevel<'_>, data: &Compound) -> Vec<ItemStack> {
     let host = &*lv.host;
-    [SUPPLY, HATCH]
+    let placard = match data.get(&PLACARD.into()) {
+        Some(Tag::Compound(c)) => ItemStack::from_nbt(host, c),
+        _ => None,
+    };
+    let filters = [SUPPLY, HATCH]
         .into_iter()
         .filter_map(|k| filter_from_nbt(host, data.get(&k.into())?))
         .filter(Filter::is_filter_item)
-        .filter_map(|f| filter_stack(host, &f))
-        .collect()
+        .filter_map(|f| filter_stack(host, &f));
+    placard.into_iter().chain(filters).collect()
 }
 
 pub(super) fn carry_in(

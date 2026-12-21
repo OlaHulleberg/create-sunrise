@@ -1658,8 +1658,8 @@ pub(crate) fn shown_entities_of(
 /// ([`shown_entities`]).
 pub(crate) const SHOWN_CARRIED: &str = "Carried";
 
-/// What the block entities of a cart's contraption hold (all but its storage blocks, which
-/// the cart keeps, and the anchor at offset 0), taken as it assembles and left in [`HELD`]
+/// What the block entities of a cart's contraption hold (all but the items of its storage blocks,
+/// which the cart keeps, and the anchor at offset 0), taken as it assembles and left in [`HELD`]
 /// under `key`: [`return_refused_cargo`] gives back what a refused cell held, and
 /// [`held_to_nbt`] then keeps the rest with the cart. Returns the tank blocks it took.
 pub(crate) fn carry_held(
@@ -1678,12 +1678,12 @@ pub(crate) fn carry_held(
     );
     for (o, _) in blocks.iter().filter(|(o, _)| *o != [0, 0, 0]) {
         let p = add(origin, *o);
-        if is_storage(lv, p) {
-            continue;
-        }
-        if let Some(d) = take_block_data(lv, p, &mut taken_parts) {
-            held.push((*o, d));
-        }
+        let data = if is_storage(lv, p) {
+            toolbox_data(lv, p)
+        } else {
+            take_block_data(lv, p, &mut taken_parts)
+        };
+        held.extend(data.map(|d| (*o, d)));
     }
     if !held.is_empty() {
         HELD.with_borrow_mut(|m| m.insert(home(dim, key), held));
@@ -1806,13 +1806,14 @@ fn read_create_entity(
     }
 }
 
-/// What a storage block's own block entity shows while it rides (a chest's, a barrel's): its
-/// saved data without the items the storage take keeps
-/// (`prepareBlockEntityData`'s item filter), and the type its renderer is found by.
+/// What a storage block's own block entity keeps and shows while it rides: a chest's or a
+/// barrel's saved data without the items the storage take keeps (`prepareBlockEntityData`'s item
+/// filter), and the type its renderer is found by; a toolbox's id, name and compartments
+/// (`ToolboxBlockEntity.write`). A vault's is its multiblock's, which forms anew.
 fn take_shown_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
     let e = lv.host.block_entity(lv.level, pos)?;
     if create_entity(lv, e) {
-        return None;
+        return toolbox_data(lv, pos);
     }
     let mut data = e.data(&*lv.host).unwrap_or_default();
     data.remove(&"Items".into());
@@ -1821,6 +1822,20 @@ fn take_shown_data(lv: &mut ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData>
         entity_kind: entity_kind(lv, e),
         ..BlockData::default()
     })
+}
+
+/// What the block entity of the toolbox at `pos` keeps besides its items.
+fn toolbox_data(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Option<BlockData> {
+    let block = lv
+        .create_block(pos)
+        .filter(|b| create_engine::dye::is_toolbox(*b))?;
+    let mut out = BlockData {
+        block: Some(block),
+        ..BlockData::default()
+    };
+    read_create_entity(lv, lv.host.block_entity(lv.level, pos)?, &mut out);
+    out.slots.clear();
+    (!out.is_empty()).then_some(out)
 }
 
 /// Each subsystem is told which world positions a structure at `origin` is about to take

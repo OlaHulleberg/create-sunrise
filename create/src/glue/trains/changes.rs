@@ -884,7 +884,7 @@ mod tests {
                 holds_all(s);
                 nothing_dropped(s);
             }
-            for (there, on_disk) in [(FIRST, 3), (SECOND, 3)] {
+            for (there, on_disk) in [(FIRST, 3), (SECOND, 4)] {
                 let named = write(there);
                 let mixed: Shot = after
                     .iter()
@@ -907,6 +907,21 @@ mod tests {
             dies(s, &mined, &[(SECOND, &named)]);
             assert_eq!(s.level().block_name(PLACARD_AT).as_deref(), Some(AIR));
             assert_eq!(s.level().block_name(SIGN_AT).as_deref(), Some(SIGN));
+        });
+    }
+
+    /// The game writes a column as soon as a train has landed in it: its blocks' data has what
+    /// they hold already.
+    #[test]
+    fn blocks_a_train_gave_back_are_whole_on_disk_at_once() {
+        run("blocks_a_train_gave_back_are_whole_on_disk_at_once", |s| {
+            assert!(assemble(&mut s.level(), STATION));
+            assert!(disassemble(&mut s.level(), STATION, None));
+            let keys = ["PlacardItem", "HatchFilter", "CopycatItem", "ClothState"];
+            for ((p, name, _), key) in KEPT.into_iter().zip(keys) {
+                let data = crate::glue::entity_data::written(&s.level(), p);
+                assert!(data.contains_key(&key.into()), "{name}: {data:?}");
+            }
         });
     }
 

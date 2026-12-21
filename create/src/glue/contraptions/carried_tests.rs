@@ -9,7 +9,7 @@ use crate::glue::states;
 use crate::glue::subsystem::Subsystem as _;
 use crate::glue::trains::test_server::{AIR, TestServer, isolated_assembly};
 use crate::glue::world::{note_level, with_test_world, with_world};
-use crate::platform::{BlockUpdateFlags, Compound, Tag};
+use crate::platform::{BlockUpdateFlags, Compound, ItemStack, Tag};
 use create_engine::controller::Lectern;
 use create_engine::elevator::column_of;
 use create_engine::kinetics::Dir;
@@ -256,14 +256,171 @@ const CASES: &[Case] = &[
         },
         drops: &["create:filter"],
     },
+    Case {
+        name: GOODS_CLOTH,
+        fill: |s, pos| {
+            let goods = [
+                named(s, "create:filter"),
+                full_shulker(s),
+                s.stack_of("create:linked_controller", 1),
+            ];
+            let goods = goods.iter().map(|g| nbt(s, g)).collect();
+            let cloth = [
+                ("Items".into(), Tag::List(goods)),
+                ("Facing".into(), Tag::Int(1)),
+            ];
+            load(s, pos, "ClothState", one(Tag::Compound(cloth.into())));
+        },
+        held: |s, pos| cloth(s, pos).map(|c| format!("{c:?}")),
+        drops: &["create:filter", SHULKER, "create:linked_controller"],
+    },
+    Case {
+        name: SHOP_CLOTH,
+        fill: |s, pos| {
+            let shop = shop(s, add(pos, TICKER_FROM));
+            load(s, pos, "ClothState", one(shop));
+        },
+        held: |s, pos| cloth(s, pos).map(|c| format!("{c:?}")),
+        drops: &[],
+    },
+    Case {
+        name: "create:stock_ticker[facing=north]",
+        fill: |s, pos| {
+            let list = |item: &str| Tag::List(vec![nbt(s, &named(s, item))]);
+            let ticker = [
+                ("Freq".into(), Tag::IntArray(vec![1, 2, 3, 4])),
+                ("PreviousAddress".into(), Tag::String("Depot".into())),
+                ("ReceivedPayments".into(), list("create:linked_controller")),
+                ("Categories".into(), list("create:filter")),
+            ];
+            load(s, pos, "StockTicker", one(Tag::Compound(ticker.into())));
+        },
+        held: |s, pos| saved(s, pos, "StockTicker").map(|t| format!("{t:?}")),
+        drops: &["create:linked_controller", "create:filter"],
+    },
+    Case {
+        name: "create:placard[face=wall,facing=north,powered=false,waterlogged=false]",
+        fill: |s, pos| {
+            let item = nbt(s, &named(s, "create:filter"));
+            load(s, pos, "PlacardItem", item);
+        },
+        held: |s, pos| saved(s, pos, "PlacardItem").map(|t| format!("{t:?}")),
+        drops: &["create:filter"],
+    },
+    Case {
+        name: "create:copycat_step[facing=north,half=bottom,waterlogged=false]",
+        fill: |s, pos| crate::glue::copycat::fill_copycat(pos, named(s, "create:filter")),
+        held: |s, pos| saved(s, pos, "CopycatItem").map(|t| format!("{t:?}")),
+        drops: &["create:filter"],
+    },
 ];
+
+const GOODS_CLOTH: &str = "create:white_table_cloth[entity=true]";
+const SHOP_CLOTH: &str = "create:red_table_cloth[entity=true]";
+const SHULKER: &str = "minecraft:shulker_box";
+/// Where a shop's ticker is from its cloth.
+const TICKER_FROM: [i32; 3] = [5, 0, -2];
+
+fn nbt(s: &TestServer, stack: &ItemStack) -> Tag {
+    Tag::Compound(stack.to_nbt(s).unwrap())
+}
+
+fn named(s: &TestServer, item: &str) -> ItemStack {
+    let mut stack = s.stack_of(item, 1);
+    let name = ("minecraft:custom_name".into(), Tag::String("Mine".into()));
+    stack.set_components(Compound::from([name])).unwrap();
+    stack
+}
+
+fn full_shulker(s: &TestServer) -> ItemStack {
+    let mut stack = s.stack_of(SHULKER, 1);
+    let slot = [
+        ("slot".into(), Tag::Int(4)),
+        ("item".into(), nbt(s, &named(s, "create:filter"))),
+    ];
+    let slots = Tag::List(vec![Tag::Compound(slot.into())]);
+    stack
+        .set_components(Compound::from([("minecraft:container".into(), slots)]))
+        .unwrap();
+    stack
+}
+
+/// A shop looking west that sells for the ticker at `ticker`, as its block entity saves it.
+fn shop(s: &TestServer, ticker: [i32; 3]) -> Tag {
+    let sold = Tag::compound([
+        ("item", nbt(s, &named(s, "create:filter"))),
+        ("count", Tag::Int(3)),
+    ]);
+    let order = Tag::compound([("stacks", Tag::List(vec![sold]))]);
+    let shop = [
+        ("Order", order),
+        ("Address", Tag::String("Depot".into())),
+        ("Ticker", Tag::IntArray(ticker.to_vec())),
+        ("Dim", Tag::String("minecraft:overworld".into())),
+        ("Owner", Tag::IntArray(vec![0, 0, 0, PLAYER as i32])),
+    ];
+    Tag::compound([
+        ("Facing", Tag::Int(1)),
+        ("Shop", Tag::compound(shop)),
+        ("Price", nbt(s, &named(s, "create:linked_controller"))),
+        ("PriceCount", Tag::Int(12)),
+    ])
+}
+
+/// A subsystem's column list of the one block, as its block entity keeps it.
+fn one(entry: Tag) -> Tag {
+    Tag::List(vec![entry])
+}
+
+/// The entry of [`one`].
+fn only(list: Tag) -> Compound {
+    let Tag::List(l) = list else {
+        panic!("{list:?}");
+    };
+    let [Tag::Compound(c)] = l.as_slice() else {
+        panic!("{l:?}");
+    };
+    c.clone()
+}
+
+/// What is saved of the cloth at `pos`, its ticker as far as it is from it.
+fn cloth(s: &mut TestServer, pos: [i32; 3]) -> Option<Compound> {
+    let mut c = only(saved(s, pos, "ClothState")?);
+    // `lazyTick` looks these up again.
+    c.remove(&"Occluded".into());
+    c.remove(&"Stock".into());
+    if let Some(Tag::Compound(shop)) = c.get_mut(&"Shop".into())
+        && let Some(Tag::IntArray(t)) = shop.get_mut(&"Ticker".into())
+    {
+        t.iter_mut().zip(pos).for_each(|(t, p)| *t -= p);
+    }
+    Some(c)
+}
+
+/// `value` under `key` read into the block at `pos`, as its column loads.
+fn load(s: &mut TestServer, pos: [i32; 3], key: &str, value: Tag) {
+    let block = s.level().create_block(pos).unwrap();
+    let data = Compound::from([(key.into(), value)]);
+    for system in crate::glue::SUBSYSTEMS {
+        system.load_entity(&mut s.level(), pos, block, &data);
+    }
+}
+
+/// What the column of `pos` saves under `key` for its block.
+fn saved(s: &mut TestServer, pos: [i32; 3], key: &str) -> Option<Tag> {
+    let mut out = crate::glue::entity_data::Entities::default();
+    for system in crate::glue::SUBSYSTEMS {
+        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
+    }
+    out.remove(&pos)?.remove(&key.into())
+}
 
 fn in_world(test: &str, run: impl Fn(&mut TestServer, &Case)) {
     isolated_assembly(
         &format!("glue::contraptions::carried_tests::{test}"),
         || {
             let extra: Vec<_> = CASES.iter().map(|c| (c.name, 0)).collect();
-            let items = ["create:linked_controller", "create:filter"];
+            let items = ["create:linked_controller", "create:filter", SHULKER];
             let (mut s, world) = TestServer::with_extra_states_and_items(
                 &extra,
                 &items,
@@ -292,6 +449,8 @@ fn tick(s: &mut TestServer) {
     crate::glue::fluids::drop_drained(&mut s.level());
     crate::glue::logistics::Arms.level_tick(&mut s.level());
     crate::glue::decor::Decor.level_tick(&mut s.level());
+    crate::glue::stock::Stock.drop_gone(&mut s.level());
+    crate::glue::stock::Stock.level_tick(&mut s.level());
 }
 
 /// The block placed at `pos` and filled; what it holds.
@@ -547,6 +706,17 @@ const LANDING: &[Over] = &[
         },
         drops: &["create:linked_controller"],
     },
+    Over {
+        name: GOODS_CLOTH,
+        other: SHOP_CLOTH,
+        fill: |s, pos, n| {
+            let item = ["create:filter", "create:linked_controller"][n as usize - 1];
+            let goods = Tag::List(vec![nbt(s, &s.stack_of(item, 1))]);
+            load(s, pos, "ClothState", one(Tag::compound([("Items", goods)])));
+        },
+        held: |s, pos| cloth(s, pos).map(|c| format!("{c:?}")),
+        drops: &["create:filter"],
+    },
 ];
 
 /// `Contraption.addBlocksToWorld` breaks what stands there and only then loads what the block
@@ -621,76 +791,431 @@ fn what_lands_where_a_block_stood_keeps_what_it_brings() {
     );
 }
 
+/// A block and what a player set or put in it, by the keys its block entity saves it under.
+type Setting = (&'static str, fn(&TestServer) -> Compound);
+
+const SETTINGS: &[Setting] = &[
+    (
+        "create:content_observer[facing=north,powered=false,target=wall]",
+        filter,
+    ),
+    (
+        "create:redstone_link[facing=up,powered=false,receiver=false]",
+        |s| {
+            let other = nbt(s, &s.stack_of("create:linked_controller", 1));
+            Compound::from([
+                ("FrequencyFirst".into(), filter_tag(s)),
+                ("FrequencyLast".into(), other),
+            ])
+        },
+    ),
+    (
+        "create:analog_lever[face=floor,facing=north,powered=false]",
+        |_| int("State", 7),
+    ),
+    (
+        "create:stockpile_switch[facing=north,level=0,target=wall]",
+        |s| {
+            let mut c = filter(s);
+            c.extend(int("OnAboveAmount", 77));
+            c.extend(int("OffBelowAmount", 33));
+            c
+        },
+    ),
+    ("create:rotation_speed_controller[axis=x]", |_| {
+        int("ScrollValue", 77)
+    }),
+    (
+        "create:copper_backtank[facing=north,waterlogged=false]",
+        |_| {
+            let mut c = int("Air", 500);
+            c.extend(int("CapacityEnchantment", 2));
+            c
+        },
+    ),
+    (
+        "create:mechanical_saw[axis_along_first=false,facing=up,flipped=false]",
+        filter,
+    ),
+    (
+        "create:brass_funnel[extracting=true,facing=north,powered=false,waterlogged=false]",
+        |s| {
+            let mut c = filter(s);
+            c.extend(int("FilterAmount", 5));
+            c
+        },
+    ),
+    ("create:smart_chute[powered=false]", filter),
+    ("create:basin[facing=down]", |s| {
+        let lava = Tag::compound([
+            ("FluidName", Tag::String("minecraft:lava".into())),
+            ("Amount", Tag::Int(300)),
+        ]);
+        let mut c = filter(s);
+        let tanks = Tag::compound([("Input", Tag::List(vec![lava]))]);
+        c.insert("BasinTanks".into(), tanks);
+        c
+    }),
+    ("create:deployer[axis_along_first=true,facing=north]", |s| {
+        let mut c = filter(s);
+        let hand = [
+            ("Values", Tag::IntArray(vec![0, 0, 0, 3, 0, 0, 0])),
+            ("HeldItem", Tag::String("create:linked_controller".into())),
+        ];
+        c.insert("DeployerState".into(), Tag::compound(hand));
+        c
+    }),
+    (
+        "create:pulse_repeater[facing=north,inverted=false,powered=false,powering=false]",
+        |_| int("ScrollValue", 77),
+    ),
+    ("create:blaze_burner[blaze=kindled,facing=north]", |_| {
+        let mut c = int("fuelLevel", 1);
+        c.extend(int("burnTimeRemaining", 500));
+        c
+    }),
+    (
+        "create:mechanical_crafter[facing=north,pointing=up]",
+        |_| {
+            let input = [
+                ("Controller", Tag::Byte(1)),
+                ("Data", Tag::IntArray(vec![0, 0, 0])),
+            ];
+            Compound::from([
+                ("Cover".into(), Tag::Byte(1)),
+                ("ConnectedInput".into(), Tag::compound(input)),
+            ])
+        },
+    ),
+    (
+        "create:creative_fluid_tank[bottom=true,shape=window,top=true]",
+        |_| {
+            let lava = [("FluidName", Tag::String("minecraft:lava".into()))];
+            Compound::from([("CreativeTank".into(), Tag::compound(lava))])
+        },
+    ),
+    ("create:brass_tunnel[axis=x,shape=straight]", |_| {
+        let brass = [
+            ("SelectionMode", Tag::Int(3)),
+            ("Item", Tag::String("create:filter".into())),
+            ("Count", Tag::Int(3)),
+        ];
+        Compound::from([("BrassTunnel".into(), Tag::compound(brass))])
+    }),
+    (
+        "create:weighted_ejector[facing=north,powered=false]",
+        |_| {
+            // Its lid down on the way, as it lands.
+            let v = vec![0, 0, 0, 5, 2, 2, 1f32.to_bits() as i32, 0, 12];
+            Compound::from([(
+                "EjectorState".into(),
+                Tag::compound([("v", Tag::IntArray(v))]),
+            )])
+        },
+    ),
+    ("create:display_link[facing=up,powered=false]", |_| {
+        let link = [
+            ("TargetOffset", Tag::IntArray(vec![2, 1, 0])),
+            ("TargetLine", Tag::Int(2)),
+            ("Source", Tag::String("create:item_list".into())),
+            ("Label", Tag::String("Stock".into())),
+        ];
+        Compound::from([("DisplayLink".into(), Tag::compound(link))])
+    }),
+    (
+        "create:nixie_tube[face=floor,facing=north,waterlogged=false]",
+        |_| {
+            let text = [
+                ("Text", Tag::String("Depot".into())),
+                ("Index", Tag::Int(1)),
+            ];
+            Compound::from([("NixieText".into(), Tag::compound(text))])
+        },
+    ),
+    (
+        "create:clipboard[face=wall,facing=north,waterlogged=false,written=true]",
+        |s| {
+            let written = nbt(s, &named(s, "create:clipboard"));
+            Compound::from([("ClipboardItem".into(), written)])
+        },
+    ),
+    ("create:shaft[axis=x,waterlogged=false]", |_| {
+        let bracket = [
+            ("Wooden", Tag::Byte(1)),
+            ("Facing", Tag::Int(1)),
+            ("Kind", Tag::Int(2)),
+        ];
+        let owner = Tag::IntArray(vec![0, 0, 0, PLAYER as i32]);
+        Compound::from([
+            ("BracketState".into(), Tag::compound(bracket)),
+            ("Owner".into(), owner),
+        ])
+    }),
+    ("create:mechanical_bearing[facing=up]", |_| {
+        int("ScrollOption", 1)
+    }),
+    (
+        "create:radial_chassis[axis=y,sticky_east=false,sticky_north=false,sticky_south=false,sticky_west=false]",
+        |_| int("ChassisRange", 3),
+    ),
+    (
+        "create:stock_link[face=floor,facing=north,powered=false,waterlogged=false]",
+        |_| {
+            let link = [("Freq", Tag::IntArray(vec![1, 2, 3, 4]))];
+            Compound::from([("StockLink".into(), one(Tag::compound(link)))])
+        },
+    ),
+    ("create:redstone_requester[axis=x,powered=false]", |_| {
+        let requester = [
+            ("State", Tag::IntArray(vec![0, 0, 1])),
+            ("EncodedAddress", Tag::String("Depot".into())),
+        ];
+        Compound::from([("Requester".into(), one(Tag::compound(requester)))])
+    }),
+    (
+        "create:factory_gauge[face=wall,facing=north,powered=false,waterlogged=false]",
+        |s| {
+            let panel = |slot| {
+                Tag::compound([
+                    ("Slot", Tag::Byte(slot)),
+                    ("Settings", Tag::IntArray(vec![64, 1, 1, 5])),
+                    ("RecipeAddress", Tag::String("Depot".into())),
+                    ("Filter", filter_tag(s)),
+                ])
+            };
+            let panels = Tag::List(vec![panel(0), panel(3)]);
+            Compound::from([("GaugePanels".into(), panels)])
+        },
+    ),
+    (
+        "create:display_board[down=false,facing=north,up=false,waterlogged=false]",
+        |_| {
+            let line = |colour| [colour, 1, 1, 1, 7f32.to_bits() as i32, 0, 32];
+            let nums = [&[1, 1, 2][..], &line(3), &line(-1)].concat();
+            let texts = ["a", "Depot", "b", "Stock"].map(|t| Tag::String(t.into()));
+            let board = [
+                ("nums", Tag::IntArray(nums)),
+                ("texts", Tag::List(texts.into())),
+            ];
+            Compound::from([("FlapDisplay".into(), Tag::compound(board))])
+        },
+    ),
+];
+
+fn int(key: &str, value: i32) -> Compound {
+    Compound::from([(key.into(), Tag::Int(value))])
+}
+
+fn filter_tag(s: &TestServer) -> Tag {
+    filters::filter_to_nbt(s, &filters::filter_of(s, &named(s, "create:filter"))).unwrap()
+}
+
+fn filter(s: &TestServer) -> Compound {
+    Compound::from([("Filter".into(), filter_tag(s))])
+}
+
+/// What an ejector saves, its own place taken off.
+fn from_itself(saved: Option<Tag>, pos: [i32; 3]) -> Option<Tag> {
+    let mut saved = saved;
+    if let Some(Tag::Compound(c)) = &mut saved
+        && let Some(Tag::IntArray(v)) = c.get_mut(&"v".into())
+    {
+        v.iter_mut().zip(pos).for_each(|(v, p)| *v -= p);
+    }
+    saved
+}
+
+/// What a block saves that no row of [`SETTINGS`] has: the blocks (none: all), its keys, and the
+/// test that has it or why nothing of a player's is lost with it.
+const ELSEWHERE: &[(&[&str], &[&str], &str)] = &[
+    (
+        &[],
+        &[
+            "StockTicker",
+            "ClothState",
+            "PlacardItem",
+            "CopycatItem",
+            "ControllerData",
+        ],
+        "CASES",
+    ),
+    (
+        &[],
+        &[
+            "ArmState",
+            "Schematicannon",
+            "ElevatorContact",
+            "SmartPipe",
+            "DrainTank",
+        ],
+        "CASES",
+    ),
+    (&[], &["Supply", "HatchFilter", "Inventory"], "CASES"),
+    (&["brass_tunnel"], &["Filters"], "CASES"),
+    (&["track_observer"], &["Filter"], "CASES"),
+    (&[], &["FluidTank", "SpoutTank", "HosePulley"], "LANDING"),
+    (
+        &[],
+        &["CopycatMaterial"],
+        "a_train_keeps_what_its_signs_placards_hatches_and_copycats_hold",
+    ),
+    (
+        &[],
+        &["Packager", "PackagePort", "ChainConveyor"],
+        "packages::carried_tests",
+    ),
+    (&[], &["GroupedItems"], "processing::carried"),
+    (
+        &["contraption_controls"],
+        &["Filter", "Disabled"],
+        "refused_controls_go_back_to_the_world",
+    ),
+    (
+        &["mechanical_roller"],
+        &["Filter", "ScrollValue"],
+        "a_configured_roller_keeps_its_settings_through_assembly_saving_and_put_back",
+    ),
+    // A cart assembler and a track can't be moved (`BlockMovementChecks`), and a crushing wheel
+    // controller goes with its wheels.
+    (&["cart_assembler"], &["ScrollOption"], "unmovable"),
+    (
+        &["track"],
+        &["Connections", "BoundLocation", "BoundDimension"],
+        "unmovable",
+    ),
+    (
+        &["crushing_wheel_controller"],
+        &["CrusherState"],
+        "unmovable",
+    ),
+    // How far work is, and what is worked out anew.
+    (
+        &[],
+        &[
+            "Running",
+            "Mode",
+            "Finished",
+            "Ticks",
+            "NeedsUpdate",
+            "TracksCreated",
+        ],
+        "progress",
+    ),
+    (
+        &[],
+        &[
+            "RecipeIndex",
+            "Progress",
+            "NextTick",
+            "Breaking",
+            "Timer",
+            "TurnOff",
+        ],
+        "progress",
+    ),
+    (
+        &[],
+        &[
+            "Phase",
+            "CountDown",
+            "TransferCooldown",
+            "ItemPosition",
+            "ChangeTimer",
+        ],
+        "progress",
+    ),
+    (
+        &[],
+        &["ChocolateBerries", "HoneyApple", "SweetRoll"],
+        "progress",
+    ),
+    (
+        &[],
+        &["AssembleNextTick", "Bearing", "Piston", "Lift"],
+        "a running anchor stays",
+    ),
+    (
+        &[],
+        &[
+            "Connections",
+            "ConnectionFluids",
+            "BoilerState",
+            "Powered",
+            "Transmit",
+        ],
+        "live",
+    ),
+    (&["pulse_repeater"], &["State"], "progress"),
+    (
+        &[],
+        &["CurrentAmount", "CurrentMinAmount", "CurrentMaxAmount"],
+        "live",
+    ),
+    (&[], &["PoweredAfterDelay"], "live"),
+    (
+        &["item_vault"],
+        &["Controller", "Size", "Length", "Uninitialized"],
+        "its multiblock's",
+    ),
+    (
+        &[],
+        &["isCreative", "BurnerState"],
+        "the burner's, of a creative or an older one",
+    ),
+    (
+        &["stockpile_switch"],
+        &["Inverted", "InStacks"],
+        "beside its amounts",
+    ),
+    (&[], &["UpTo", "FilterAmount"], "beside the funnel's"),
+];
+
+/// The block whose row speaks for `block`: another color, wood or half of the same.
+fn family(block: create_engine::Block) -> &'static str {
+    match block.name() {
+        n if n.ends_with("_nixie_tube") => "nixie_tube",
+        "creative_motor" => "rotation_speed_controller",
+        "netherite_backtank" => "copper_backtank",
+        "brass_belt_funnel" => "brass_funnel",
+        "chute" => "smart_chute",
+        "pulse_extender" | "pulse_timer" => "pulse_repeater",
+        n => n,
+    }
+}
+
 /// The settings of a block landed on air are its column's to save at once, and still after the
-/// host tells of it.
+/// host tells of it. Every key a block of Create saves is among them or [`ELSEWHERE`].
 #[test]
 fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
-    /// A block, the key its setting is saved under, and the setting.
-    type Setting = (&'static str, &'static str, fn(&TestServer) -> Tag);
-    const SETTINGS: &[Setting] = &[
-        (
-            "create:content_observer[facing=north,powered=false,target=wall]",
-            "Filter",
-            |s| filter_tag(s),
-        ),
-        (
-            "create:redstone_link[facing=up,powered=false,receiver=false]",
-            "FrequencyFirst",
-            |s| filter_tag(s),
-        ),
-        (
-            "create:analog_lever[face=floor,facing=north,powered=false]",
-            "State",
-            |_| Tag::Int(7),
-        ),
-        (
-            "create:stockpile_switch[facing=north,level=0,target=wall]",
-            "OnAboveAmount",
-            |_| Tag::Int(77),
-        ),
-        (
-            "create:rotation_speed_controller[axis=x]",
-            "ScrollValue",
-            |_| Tag::Int(77),
-        ),
-        (
-            "create:copper_backtank[facing=north,waterlogged=false]",
-            "Air",
-            |_| Tag::Int(500),
-        ),
-    ];
-    fn filter_tag(s: &TestServer) -> Tag {
-        let filter = filters::filter_of(s, &s.stack_of("create:filter", 1));
-        filters::filter_to_nbt(s, &filter).unwrap()
-    }
     isolated_assembly(
         "glue::contraptions::carried_tests::settings_landed_on_air_are_saved_before_and_after_the_notice",
         || {
             let extra: Vec<_> = SETTINGS.iter().map(|c| (c.0, 0)).collect();
             let (mut s, world) = TestServer::with_extra_states_and_items(
                 &extra,
-                &["create:filter"],
+                &["create:filter", "create:linked_controller"],
                 kinetics::register_kinetics,
             );
             with_test_world(world, || {
                 note_level(s.level().level, 0);
-                let saved = |s: &mut TestServer, pos: [i32; 3], key: &str| {
-                    let mut out = crate::glue::entity_data::Entities::default();
-                    for system in crate::glue::SUBSYSTEMS {
-                        system.save_entities(&s.level(), [pos[0] >> 4, pos[2] >> 4], &mut out);
-                    }
-                    out.remove(&pos)?.remove(&key.into())
-                };
-                for &(name, key, value) in SETTINGS {
+                let mut kept_keys: HashSet<(String, String)> = HashSet::new();
+                for &(name, settings) in SETTINGS {
                     s.place(A, name);
                     notice(&s, A, AIR, name);
+                    let settings = settings(&s);
                     let block = s.level().create_block(A).unwrap();
-                    let data = Compound::from([(key.into(), value(&s))]);
+                    let keys = settings.iter().map(|(k, _)| k.to_string_lossy());
+                    kept_keys.extend(keys.map(|k| (family(block).to_owned(), k)));
                     for system in crate::glue::SUBSYSTEMS {
-                        system.load_entity(&mut s.level(), A, block, &data);
+                        system.load_entity(&mut s.level(), A, block, &settings);
                     }
-                    let was = saved(&mut s, A, key);
-                    assert!(was.is_some(), "{name}");
+                    let kept = |s: &mut TestServer, pos| -> Vec<(String, Option<Tag>)> {
+                        let kept = settings.iter().map(|(k, _)| k.to_string_lossy());
+                        kept.map(|k| (k.clone(), from_itself(saved(s, pos, &k), pos)))
+                            .collect()
+                    };
+                    let was = kept(&mut s, A);
+                    assert!(was.iter().all(|(_, v)| v.is_some()), "{name} {was:?}");
                     actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
                     s.place(A, AIR);
                     notice(&s, A, name, AIR);
@@ -701,10 +1226,30 @@ fn settings_landed_on_air_are_saved_before_and_after_the_notice() {
                     let land = [(B, super::num(s.state(name)))];
                     super::put_back_blocks(&mut s.level(), &land);
                     actors::release_storage(&mut s.level(), KEY, at, |_| true);
-                    assert_eq!(saved(&mut s, B, key), was, "{name}");
+                    assert_eq!(kept(&mut s, B), was, "{name}");
                     s.release_notices();
-                    assert_eq!(saved(&mut s, B, key), was, "{name}, told");
+                    assert_eq!(kept(&mut s, B), was, "{name}, told");
+                    assert_eq!(items(&s), [""; 0], "{name}");
                     clear_at(&mut s, name, B);
+                }
+                // Every key a block saves is in a row, or `ELSEWHERE` says where it is. Those
+                // every block may save are looked for once.
+                let every = ["Owner", "BracketState", "ScrollOption", "ChassisRange"];
+                let every = [&every[..], &["StockLink", "Requester", "GaugePanels"]].concat();
+                for block in create_engine::Block::ALL {
+                    let name = family(block);
+                    let keys = crate::glue::SUBSYSTEMS
+                        .iter()
+                        .flat_map(|s| s.saved_keys(block));
+                    for key in keys {
+                        let elsewhere = ELSEWHERE.iter().any(|(blocks, keys, _)| {
+                            (blocks.is_empty() || blocks.contains(&name)) && keys.contains(key)
+                        });
+                        let row = kept_keys
+                            .iter()
+                            .any(|(b, k)| k == key && (b == name || every.contains(key)));
+                        assert!(row || elsewhere, "{name} {key}");
+                    }
                 }
             });
         },
@@ -1022,4 +1567,143 @@ fn a_lectern_in_use_rides_without_its_user() {
         let user = with_world(|w| w.dims[0].lecterns[&A].user).unwrap();
         assert_eq!(user, None);
     });
+}
+
+/// `TableClothBlockEntity.transform` and `AutoRequestData`'s offset: a shop faces another way where
+/// its structure turned about the upright axis, its ticker as far from it as it was, for its
+/// column and for its clients.
+#[test]
+fn a_shop_lands_turned_and_as_far_from_its_ticker() {
+    use create_engine::contraption::rotate;
+    use create_engine::kinetics::Axis;
+    in_world(
+        "a_shop_lands_turned_and_as_far_from_its_ticker",
+        |s, case| {
+            if case.name != SHOP_CLOTH {
+                return;
+            }
+            // West, and what a quarter turn about y makes of it (`get2DDataValue`).
+            for (axis, quarter, facing) in [(Axis::Y, 90, 0), (Axis::Y, 180, 3), (Axis::X, 90, 1)] {
+                stand(s, case, A);
+                s.set_entity_kind(A, kinetics::kind().unwrap());
+                tick(s);
+                let old = Tag::Compound(cloth(s, A).unwrap());
+                s.set_entity_data(A, Compound::from([("TableCloth".into(), old)]));
+                actors::carry_storage(&mut s.level(), KEY, A, &[([0; 3], 0)]);
+                s.remove_entity(A);
+                s.place(A, AIR);
+                notice(s, A, case.name, AIR);
+                tick(s);
+                s.place(B, case.name);
+                s.set_entity_kind(B, kinetics::kind().unwrap());
+                s.set_entity_data(B, Compound::new());
+                let at = |o| add(B, rotate(o, quarter, axis));
+                actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                notice(s, B, AIR, case.name);
+                tick(s);
+                let saved = saved(s, B, "ClothState").unwrap();
+                let c = only(saved);
+                let what = format!("{axis:?} {quarter}");
+                assert_eq!(c.get(&"Facing".into()), Some(&Tag::Int(facing)), "{what}");
+                let Some(Tag::Compound(shop)) = c.get(&"Shop".into()) else {
+                    panic!("{c:?}");
+                };
+                let ticker = Tag::IntArray(add(B, TICKER_FROM).to_vec());
+                assert_eq!(shop.get(&"Ticker".into()), Some(&ticker), "{what}");
+                let shown = s.entity_data[&B].get(&"TableCloth".into()).cloned();
+                assert_eq!(shown, Some(Tag::Compound(c)), "{what}");
+                s.remove_entity(B);
+                clear(s, case, B);
+            }
+        },
+    );
+}
+
+/// `Contraption.addBlocksToWorld` breaks a cloth with goods for a plain one.
+#[test]
+fn a_plain_cloth_landing_on_goods_drops_them() {
+    const PLAIN: &str = "create:white_table_cloth[entity=false]";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::a_plain_cloth_landing_on_goods_drops_them",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(GOODS_CLOTH, 0), (PLAIN, 1)],
+                &["create:linked_controller", SHULKER],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let case = CASES.iter().find(|c| c.name == GOODS_CLOTH).unwrap();
+                stand(&mut s, case, B);
+                s.place(B, PLAIN);
+                notice(&s, B, GOODS_CLOTH, PLAIN);
+                tick(&mut s);
+                assert_eq!(items(&s), case.drops);
+                assert_eq!((case.held)(&mut s, B), None);
+            });
+        },
+    );
+}
+
+/// `ToolboxBlockEntity.write`: a toolbox keeps its id, by which its player's slots find it, its
+/// name and what each compartment is for, on every carrier.
+#[test]
+fn a_toolbox_keeps_its_id_name_and_compartments() {
+    const TOOLBOX: &str = "create:brown_toolbox[facing=north,waterlogged=false]";
+    isolated_assembly(
+        "glue::contraptions::carried_tests::a_toolbox_keeps_its_id_name_and_compartments",
+        || {
+            let (mut s, world) = TestServer::with_extra_states_and_items(
+                &[(TOOLBOX, 0)],
+                &[],
+                kinetics::register_kinetics,
+            );
+            with_test_world(world, || {
+                note_level(s.level().level, 0);
+                let kind = kinetics::kind().unwrap();
+                let name = ("minecraft:custom_name".into(), Tag::String("Mine".into()));
+                let kinds = Tag::List(vec![nbt(&s, &s.stack_of("create:filter", 1))]);
+                let own = Compound::from([
+                    ("UniqueId".into(), Tag::IntArray(vec![1, 2, 3, 4])),
+                    ("Compartments".into(), kinds),
+                    ("components".into(), Tag::Compound(Compound::from([name]))),
+                ]);
+                let o = [1, 0, 0];
+                let (from, to) = (add(A, o), add(B, o));
+                for cart in [false, true] {
+                    s.container(from, TOOLBOX, create_engine::toolbox::SLOTS);
+                    s.set_entity_kind(from, kind);
+                    s.set_entity_data(from, own.clone());
+                    if cart {
+                        actors::carry_held(&mut s.level(), KEY, A, &[(o, 0)]);
+                    } else {
+                        actors::carry_storage(&mut s.level(), KEY, A, &[(o, 0)]);
+                    }
+                    s.remove_entity(from);
+                    s.place(from, AIR);
+                    let at = |o| add(B, o);
+                    if cart {
+                        let held = actors::held_to_nbt(&s.level(), KEY);
+                        actors::expect_cart_held(&mut s.level(), KEY, held.as_ref(), at, |_| true);
+                    } else {
+                        let saved = actors::storage_to_nbt(&s.level(), KEY);
+                        actors::storage_from_nbt(&s.level(), KEY, saved.as_ref());
+                    }
+                    s.container(to, TOOLBOX, create_engine::toolbox::SLOTS);
+                    s.set_entity_kind(to, kind);
+                    s.set_entity_data(to, Compound::new());
+                    if cart {
+                        actors::release_cart_held(&mut s.level(), KEY, at, |_| true);
+                    } else {
+                        actors::release_storage(&mut s.level(), KEY, at, |_| true);
+                    }
+                    for (key, value) in &own {
+                        assert_eq!(s.entity_data[&to].get(key), Some(value), "cart: {cart}");
+                    }
+                    s.remove_entity(to);
+                    s.place(to, AIR);
+                }
+            });
+        },
+    );
 }

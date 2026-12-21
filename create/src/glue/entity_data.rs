@@ -1042,6 +1042,14 @@ pub fn column_unloaded(level: LevelRef, chunk: [i32; 2]) {
     ARRIVED.with_borrow_mut(|a| a.retain(|(d, p), _| Some(*d) != dim || outside(p)));
 }
 
+/// What the game writes now of the fields of the block entity at `pos`.
+#[cfg(test)]
+pub fn written(lv: &ServerLevel<'_>, pos: [i32; 3]) -> Compound {
+    let mut tag = Compound::new();
+    write_record(SUBSYSTEMS, lv.level, pos, lv.create_block(pos), &mut tag);
+    tag
+}
+
 #[cfg(test)]
 pub fn record(level: LevelRef, pos: [i32; 3], block: Block, fields: Compound) {
     RECORDS.with_borrow_mut(|r| r.insert((level, pos), Record { block, fields }));

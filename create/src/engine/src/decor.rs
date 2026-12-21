@@ -533,6 +533,15 @@ pub fn vertical_gearbox_axis(shafts: &[Dir], player: Dir) -> Axis {
 // ---------------------------------------------------------------------------------------------
 // Table cloths
 
+/// `TableClothBlockEntity.transform`: the way a cloth's goods face turns with its structure about
+/// the upright axis only.
+pub fn table_cloth_turned(facing: Dir, turn: crate::contraption::Transform) -> Dir {
+    match turn.quarter_axis() {
+        Some((_, crate::kinetics::Axis::Y)) => turn.dir(facing),
+        _ => facing,
+    }
+}
+
 /// `IPlacementHelper.orderedByDistanceExceptAxis(pos, hit, Y, ..)`: the horizontal directions
 /// nearest the hit first (`hit` relative to the block's centre).
 pub fn table_cloth_directions(hit: [f64; 3]) -> Vec<Dir> {
@@ -1365,6 +1374,22 @@ mod tests {
         assert_eq!(desk_bell_signal(true, Dir::Up, Dir::North, false), 15);
         assert_eq!(desk_bell_signal(false, Dir::Up, Dir::Up, false), 0);
         assert!(haunts("minecraft:soul_campfire") && !haunts("minecraft:campfire"));
+    }
+
+    #[test]
+    fn a_cloth_s_goods_turn_about_the_upright_axis_only() {
+        use crate::contraption::{Transform, rotate};
+        use crate::kinetics::Axis;
+        for (axis, deg, to) in [
+            (Axis::Y, 90, Dir::East),
+            (Axis::Y, 180, Dir::North),
+            (Axis::X, 90, Dir::South),
+            (Axis::Z, 180, Dir::South),
+        ] {
+            let turn = Transform::from_place(|o| rotate(o, deg, axis));
+            assert_eq!(table_cloth_turned(Dir::South, turn), to, "{axis:?} {deg}");
+        }
+        assert_eq!(table_cloth_turned(Dir::East, Transform::NONE), Dir::East);
     }
 
     #[test]
