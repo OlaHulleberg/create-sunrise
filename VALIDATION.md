@@ -42,7 +42,7 @@ as the world stands still). Both builds logged each client tick's place, ground,
 
 One early run of the seat on a bearing in single player failed as the client stopped answering before it left the world. It did not happen again, and its cause was not found.
 
-Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1498 mod tests, 2033 engine tests, 76 `create-data` and 173 fuzzer tests pass. Nineteen parts of the fix
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1565 mod tests, 2053 engine tests, 76 `create-data` and 173 fuzzer tests pass. Twenty-eight parts of the fix
 taken out one at a time each fail a test. Only shown in game: that the game calls it as a player logs out, sitting down again on a machine's seat, the footing that keeps a server from
 kicking who waits in the air, and going along into another dimension. Neither tested nor played: a structure on its side. The table was played with debug logging
 in the build. The final build without it was played again on the gantry, elevator, driving train and seats (nine rides, both modes): the same results.
