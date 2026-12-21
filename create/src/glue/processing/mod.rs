@@ -326,7 +326,7 @@ pub(crate) fn spill_removed(
 
 /// What the deployers held that a removal without side effects
 /// (`UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS`) took.
-pub(crate) fn drop_left(lv: &mut ServerLevel<'_>) {
+pub(crate) fn drop_left(lv: &mut ServerLevel<'_>) -> bool {
     let left = with_world(|w| {
         let d = &mut w.dims[lv.dim];
         let removed = &mut d.removed_deployers;
@@ -334,10 +334,13 @@ pub(crate) fn drop_left(lv: &mut ServerLevel<'_>) {
             .into_iter()
             .filter_map(|(pos, facing)| Some((pos, facing, removed.remove(&pos)?)))
             .collect::<Vec<_>>()
-    });
-    for (pos, facing, gone) in left.into_iter().flatten() {
+    })
+    .unwrap_or_default();
+    let any = !left.is_empty();
+    for (pos, facing, gone) in left {
         throw_out(lv, pos, facing, &gone);
     }
+    any
 }
 
 /// `DeployerBlockEntity.discardPlayer` of a deployer that a command replaced: its removal effects
@@ -732,6 +735,10 @@ impl Subsystem for Processing {
         fields: &mut Compound,
     ) {
         persist::live_fields(dim, pos, block, fields);
+    }
+
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_left(lv) | crafter::drop_removed(lv)
     }
 
     /// What comes before the level's block entities tick: the deployers' redstone, the drops of

@@ -428,13 +428,15 @@ pub(crate) fn tick_drain(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
 }
 
 /// What lay on drains that went drops where they were (`ItemDrainBlock.onRemove`).
-pub(crate) fn drop_drained(lv: &mut ServerLevel<'_>) {
+pub(crate) fn drop_drained(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].drain_drops)).unwrap_or_default();
+    let any = !drops.is_empty();
     for (pos, item, count) in drops {
         let at = pos.map(|v| f64::from(v) + 0.5);
         crate::glue::logistics::items::drop_item(lv, at, [0.0; 3], &item, u32::from(count), 10);
     }
+    any
 }
 
 /// `insert_into_drain`, or (`simulate`) what it would leave without taking any.

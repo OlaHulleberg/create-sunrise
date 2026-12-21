@@ -343,16 +343,23 @@ fn process_held(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     }
 }
 
-/// Publish client notifications after the shared block-entity walk.
-pub fn send_changed_depots(lv: &mut ServerLevel<'_>) {
+/// `DepotBehaviour.destroy`: a removed depot's incoming stacks drop where it was.
+pub(super) fn drop_incoming(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
-    // `DepotBehaviour.destroy`: a removed depot's incoming stacks drop where it was.
     let drops = with_world(|w| std::mem::take(&mut w.dims[dim].depot_drops)).unwrap_or_default();
+    let any = !drops.is_empty();
     for (pos, item, count) in drops {
         if let Some(stack) = items::stack_of(&*lv.host, &item, u32::from(count)) {
             let _ = lv.level.pop_resource(&mut *lv.host, pos, stack);
         }
     }
+    any
+}
+
+/// Publish client notifications after the shared block-entity walk.
+pub fn send_changed_depots(lv: &mut ServerLevel<'_>) {
+    let dim = lv.dim;
+    drop_incoming(lv);
     let changed = with_world(|w| w.take_depot_changes(dim)).unwrap_or_default();
     if changed.is_empty() {
         return;

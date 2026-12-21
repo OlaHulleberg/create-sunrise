@@ -786,7 +786,7 @@ pub(crate) fn drop_filter(dim: usize, pos: [i32; 3], filter: Option<Filter>) {
 }
 
 /// `FilteringBehaviour.destroy`: filter items of broken blocks drop at their centre.
-pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
+pub(crate) fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let dropped = with_world(|w| {
         let d = &mut w.dims[dim];
@@ -798,6 +798,7 @@ pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
         v
     })
     .unwrap_or_default();
+    let any = !dropped.is_empty();
     for (pos, f) in dropped {
         let at = pos.map(|v| f64::from(v) + 0.5);
         if let Some(stack) = filter_stack(&*lv.host, &f) {
@@ -812,6 +813,7 @@ pub(crate) fn level_tick(lv: &mut ServerLevel<'_>) {
             );
         }
     }
+    any
 }
 
 pub(super) fn register_commands(commands: &mut Vec<crate::platform::Command>) {

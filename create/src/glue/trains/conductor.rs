@@ -535,12 +535,22 @@ pub fn tick(lv: &mut ServerLevel<'_>) {
             }
         }
     }
-    // The schedules of stations taken away drop where they stood.
-    let dropped =
-        with_world(|w| std::mem::take(&mut w.railway.dropped_schedules)).unwrap_or_default();
+    drop_schedules(lv);
+}
+
+/// The schedules of stations taken away drop where they stood.
+pub(super) fn drop_schedules(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let dropped: Vec<_> = with_world(|w| {
+        let all = &mut w.railway.dropped_schedules;
+        all.extract_if(.., |(place, _)| place.dim == dim).collect()
+    })
+    .unwrap_or_default();
+    let any = !dropped.is_empty();
     for (place, s) in dropped {
         drop_schedule(lv, place.pos, &s);
     }
+    any
 }
 
 /// A schedule item holding `s` dropped at block `pos` (`Containers.dropItemStack`).
