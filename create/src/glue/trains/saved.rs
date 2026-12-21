@@ -1620,7 +1620,11 @@ pub fn structure_from_nbt(w: &mut CreateWorld, levels: &[Option<usize>], data: &
     }
     for (dim, c) in levelled("Curves") {
         for curve in curves_of(c.get(&"Curves".into())) {
-            w.dims[dim].track_curves.restore(curve);
+            // A track read from its own save already draws what it holds.
+            let track = create_engine::Block::Track;
+            if !crate::glue::entity_data::known(dim, curve.from, track) {
+                w.dims[dim].track_curves.restore(curve);
+            }
         }
     }
 }

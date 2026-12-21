@@ -86,13 +86,25 @@ pub fn open(lv: &mut ServerLevel<'_>) -> bool {
     let migrated_keys = saved_trains.iter().any(|(t, _, _)| t.key == 0);
     let levels = saved::structure_levels(&data);
     let key_salt = super::fresh_train_key_salt();
-    let ids = with_world(|w| {
+    let (ids, before) = with_world(|w| {
+        // What came in before (a column's track) is written; the graph of what was saved isn't.
+        let before = w.ensure_railway();
         saved::structure_from_nbt(w, &levels, &data);
-        put_trains(w, saved_trains, key_salt)
+        let ids = put_trains(w, saved_trains, key_salt);
+        w.ensure_railway();
+        (ids, before)
     })
     .unwrap_or_default();
-    if migrated_keys {
+    if migrated_keys || before {
         mark_unsaved();
+    }
+    let levels = with_world(|w| w.dims.len()).unwrap_or(0);
+    for dim in 0..levels {
+        if let Some(id) = super::super::world::level_id(dim)
+            && let Some(at) = ServerLevel::new(&mut *lv.host, &id)
+        {
+            super::tracks::validate_loaded(&at);
+        }
     }
     super::station_map::forget_maps();
     super::station_map::from_nbt(&data);
@@ -128,9 +140,15 @@ pub fn put_trains(
 
 /// `SavedData.save`: writes the railway when it changed, as the world starts saving.
 pub fn flush(lv: &mut ServerLevel<'_>) {
+    if !LOADED.get() || lv.dimension != "minecraft:overworld" {
+        return;
+    }
+    // Track and curves changed since the graph was last built (`markTracksDirty` as
+    // `TrackPropagator` adds or removes a rail): built only when something needs it, it is built
+    // now, which marks the railway.
+    super::railway::railway_ready();
     // A seated mob's only copy is the train's: written at every save while one sits.
-    let dirty = DIRTY.get() || riding::any_seated_mob(&*lv.host);
-    if !dirty || !LOADED.get() || lv.dimension != "minecraft:overworld" {
+    if !DIRTY.get() && !riding::any_seated_mob(&*lv.host) {
         return;
     }
     // `Carriage.write` saves its seated mobs' data as it is now.
@@ -429,6 +447,109 @@ pub(in crate::glue) mod tests {
                         (loaded[0] - moved[0]).abs() < 1e-6,
                         "{moved:?} -> {loaded:?}"
                     );
+                });
+            },
+        );
+    }
+
+    /// #1305: a railway without trains or signals is written at the save after a curve is laid or
+    /// goes, whichever way it goes: taken up (`CurvedTrackDestroyPacket`), with a track at either
+    /// end (a player, `/setblock`, `/fill`, an explosion, a moving structure taking it) or forgotten
+    /// for newer data. The world opened again has the curves it had.
+    #[test]
+    fn a_curve_laid_or_gone_is_written_at_the_next_save() {
+        use create_engine::track_curves::Saved;
+        isolated_assembly(
+            "glue::trains::railway_data::tests::a_curve_laid_or_gone_is_written_at_the_next_save",
+            || {
+                let (mut s, world) = TestServer::with_carts(&[], register);
+                with_test_world(world, || {
+                    let mut lv = s.level();
+                    let curve = |to: [i32; 3]| {
+                        let mut f = [0.0; 18];
+                        f[..6].copy_from_slice(&[
+                            0.5,
+                            64.0,
+                            0.5,
+                            f64::from(to[0]) + 0.5,
+                            64.0,
+                            8.5,
+                        ]);
+                        f[6..12].copy_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.0, -1.0]);
+                        f[13] = 1.0;
+                        f[16] = 1.0;
+                        Saved::from_numbers([0, 64, 0, to[0], to[1], to[2]], f)
+                    };
+                    let ends = [[8, 64, 8], [-8, 64, 8], [16, 64, 8], [-16, 64, 8]];
+                    let reopened = |lv: &mut super::ServerLevel<'_>| {
+                        with_world(|w| {
+                            w.railway = Railway::default();
+                            w.dims[0].track_curves = Default::default();
+                        });
+                        forget();
+                        Trains.world_save_start(lv);
+                        let mut to: Vec<[i32; 3]> = with_world(|w| {
+                            w.dims[0]
+                                .track_curves
+                                .drawn_from([0, 64, 0])
+                                .iter()
+                                .map(|c| c.to)
+                                .collect()
+                        })
+                        .unwrap();
+                        to.sort_unstable();
+                        to
+                    };
+                    Trains.world_save_start(&mut lv);
+                    with_world(|w| {
+                        for to in ends {
+                            w.dims[0].track_curves.add(curve(to));
+                        }
+                    });
+                    Trains.world_save_start(&mut lv);
+                    let mut all = ends.to_vec();
+                    all.sort_unstable();
+                    assert_eq!(reopened(&mut lv), all, "laid");
+                    let ways = [
+                        "taken up",
+                        "its far end gone",
+                        "taken up from its far end",
+                        "its track's newer data",
+                    ];
+                    for (i, way) in ways.into_iter().enumerate() {
+                        with_world(|w| {
+                            let c = &mut w.dims[0].track_curves;
+                            match i {
+                                0 => drop(c.remove_curve([0, 64, 0], [8, 64, 8])),
+                                1 => drop(c.remove_at([-8, 64, 8])),
+                                2 => drop(c.remove_curve([16, 64, 8], [0, 64, 0])),
+                                _ => c.load([0, 64, 0], Vec::new()),
+                            }
+                        });
+                        let left: Vec<[i32; 3]> = with_world(|w| {
+                            let mut to: Vec<[i32; 3]> = w.dims[0]
+                                .track_curves
+                                .drawn_from([0, 64, 0])
+                                .iter()
+                                .map(|c| c.to)
+                                .collect();
+                            to.sort_unstable();
+                            to
+                        })
+                        .unwrap();
+                        Trains.world_save_start(&mut lv);
+                        assert_eq!(reopened(&mut lv), left, "{way}");
+                    }
+                    with_world(|w| w.dims[0].track_curves.add(curve(ends[0])));
+                    Trains.world_save_start(&mut lv);
+                    forget();
+                    with_world(|w| {
+                        w.railway = Railway::default();
+                        w.dims[0].track_curves = Default::default();
+                    });
+                    open(&mut lv);
+                    super::super::railway::railway_ready();
+                    assert!(!super::take_unsaved(), "opened as saved, nothing to write");
                 });
             },
         );

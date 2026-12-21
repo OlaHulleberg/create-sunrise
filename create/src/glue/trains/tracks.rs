@@ -1170,6 +1170,50 @@ pub fn sync(lv: &mut ServerLevel<'_>) {
     }
 }
 
+/// `TrackBlockEntity.validateConnections` for the curves with an end in column `chunk` of `lv`, as
+/// it comes in: each end needs a track that holds curves (`HAS_BE`: `turn`, or a portal's). One
+/// without went while the other end's column was away, or in a version that didn't save the
+/// railway after it; it goes without dropping.
+pub(super) fn validate_column(lv: &ServerLevel<'_>, chunk: [i32; 2]) {
+    validate(lv, |p| [p[0] >> 4, p[2] >> 4] == chunk);
+}
+
+/// [`validate_column`] for every column of `lv` the subsystems have had, once the railway's saved
+/// curves are back.
+pub(super) fn validate_loaded(lv: &ServerLevel<'_>) {
+    let dim = lv.dim;
+    validate(lv, |p| {
+        crate::glue::column_told(dim, [p[0] >> 4, p[2] >> 4])
+    });
+}
+
+fn validate(lv: &ServerLevel<'_>, at: impl Fn([i32; 3]) -> bool) {
+    let dim = lv.dim;
+    let curves: Vec<([i32; 3], [i32; 3])> = with_world(|w| {
+        let held = &w.dims[dim].track_curves.at;
+        let here = held.iter().filter(|(p, _)| at(**p));
+        here.flat_map(|(p, list)| list.iter().map(move |c| (*p, c.to)))
+            .collect()
+    })
+    .unwrap_or_default();
+    let holds = |p: [i32; 3]| {
+        if !lv.is_loaded(p) {
+            return true;
+        }
+        lv.block_state(p).is_some_and(|state| {
+            shape_of(&*lv.host, state).is_some_and(|shape| {
+                shape.is_portal()
+                    || super::property(&*lv.host, state, "turn").as_deref() == Some("true")
+            })
+        })
+    };
+    for (here, there) in curves {
+        if !holds(here) || !holds(there) {
+            with_world(|w| w.dims[dim].track_curves.remove_curve(here, there));
+        }
+    }
+}
+
 /// The curves drawn from the track at `pos` and the tracks it is connected to, into its block
 /// entity's data (sent to clients).
 fn set_curves(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {

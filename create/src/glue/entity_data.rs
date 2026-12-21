@@ -625,9 +625,11 @@ pub fn drop_left(lv: &mut ServerLevel<'_>) {
 
 /// Whether the engine is yet to have the `block` at `pos` of `lv`, whose block entity the game has
 /// not told of: its data was read with its column, and what the subsystems write for it now is not
-/// all it holds. An addon's track never gets a state in the engine, told of or not.
+/// all it holds. Never a track: the curves and binding it holds are the railway's, which has them
+/// as soon as its data is read, and an addon's track never gets a state in the engine.
 fn awaited(lv: &ServerLevel<'_>, pos: [i32; 3], block: Block) -> bool {
-    create_engine::world::keeps_state(block)
+    block != Block::Track
+        && create_engine::world::keeps_state(block)
         && !TOLD.with_borrow(|t| t.contains(&(lv.level, pos)))
         && with_world(|w| w.state_at(lv.dim, pos).is_none()) == Some(true)
 }
@@ -642,6 +644,15 @@ pub fn awaits(lv: &ServerLevel<'_>, chunk: [i32; 2]) -> bool {
     });
     mine.into_iter()
         .any(|p| lv.info(p).is_some_and(|(block, _)| awaited(lv, p, block)))
+}
+
+/// Whether the block entity of `block` at `pos` of level `dim` has its fields here: read from its
+/// data, or written since.
+pub fn known(dim: usize, pos: [i32; 3], block: Block) -> bool {
+    let Some(level) = super::world::level_handle(dim) else {
+        return false;
+    };
+    RECORDS.with_borrow(|r| r.get(&(level, pos)).is_some_and(|r| r.block == block))
 }
 
 /// Whether a block entity at `pos` of level `dim` loaded data that nothing read yet.

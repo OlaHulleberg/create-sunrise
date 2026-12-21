@@ -324,6 +324,26 @@ impl Curves {
         others
     }
 
+    /// `TrackBlockEntity.read`: the track at `pos` draws the curves its saved data lists and no
+    /// others (`connections.clear()` first). One it no longer lists goes without dropping, its
+    /// fake track taken up.
+    pub fn load(&mut self, pos: [i32; 3], listed: Vec<Saved>) {
+        let gone: Vec<[i32; 3]> = self
+            .at
+            .get(&pos)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.primary && !listed.iter().any(|s| s.from == pos && s.to == c.to))
+            .map(|c| c.to)
+            .collect();
+        for to in gone {
+            self.remove_curve(pos, to);
+        }
+        for s in listed {
+            self.add(s);
+        }
+    }
+
     /// The curves that start at `pos` go and drop nothing: what its data says of them is newer.
     pub fn forget_at(&mut self, pos: [i32; 3]) {
         let list = self.at.get(&pos).into_iter().flatten();
@@ -695,6 +715,36 @@ mod tests {
         assert!(!c.fake.is_empty() && c.fake.iter().all(|f| !f.1));
         assert_eq!(c.revision, revision + 1);
         assert!(c.changed.contains(&[0, 0, 0]) && c.changed.contains(&[8, 0, 8]));
+    }
+
+    /// #1305: a track read from its save draws what its data lists, whatever the railway's
+    /// older copy put there; the curves it doesn't list go without drops.
+    #[test]
+    fn a_track_read_from_its_save_draws_only_the_curves_it_lists() {
+        let mut c = Curves::default();
+        let other = Saved {
+            to: [-8, 0, 8],
+            starts: [[0.5, 0.0, 0.5], [-7.5, 0.0, 8.5]],
+            ..turn()
+        };
+        c.restore(turn());
+        c.restore(other.clone());
+        let revision = c.revision;
+        c.load([0, 0, 0], vec![other.clone()]);
+        assert_eq!(c.column(0, 0), vec![other.clone()]);
+        assert!(!c.at.contains_key(&[8, 0, 8]));
+        assert!(c.dropped.is_empty());
+        assert!(!c.fake.is_empty() && c.fake.iter().all(|f| !f.1));
+        assert!(c.revision > revision);
+        // Read again as it is, nothing changes.
+        let revision = c.revision;
+        c.load([0, 0, 0], vec![other]);
+        assert_eq!(c.revision, revision);
+        // A curve drawn from its far end isn't the track's to forget.
+        c.restore(turn().secondary());
+        c.load([0, 0, 0], Vec::new());
+        assert_eq!(c.drawn_from([8, 0, 8]), vec![turn().secondary()]);
+        assert!(c.drawn_from([0, 0, 0]).is_empty());
     }
 
     #[test]

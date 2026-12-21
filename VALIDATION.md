@@ -9,6 +9,48 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## A broken railway curve came back after the world was reopened (branch `fix/curve-kept`, #1305), in game on Dev `814d486`
+
+- **Not written.** The railway's file (`railway.nbt`) was written only when something had built the track graph since the last save: trains, signals, or a right
+  click on a track (it builds the graph for a station's assembly). With none of these, breaking a curve never got the file written. A debug log showed it: laying curve 3
+  marked the railway through its first click on the junction; its break marked nothing, and the save found nothing to write.
+- **Added back.** At opening the file's curves came back, and each track only added those its own data listed. Nothing took away a curve the file still had and the
+  junction no longer listed, so the old curve 3 came back. The junction's next save then put it back in its own data too. Logged: on a server the railway opens before
+  the columns load, in single player after.
+- **Now:**
+  - A save first builds the graph if track or curves changed, which marks the railway as Create's `markTracksDirty` does. The graph of what was read at opening is
+    built there, so an unchanged railway isn't written again.
+  - A track read from its save draws the curves its data lists and no others (`TrackBlockEntity.read` clears them first). The file's curves don't come back at a track
+    already read, whichever came first.
+  - As a column comes in, and once the railway opens for the columns already in, a curve whose end has no track holding curves (`turn`) goes without drops. This is
+    `validateConnections`; it covers a far end gone while the other column was away, and a track whose only curve was broken in 0.2.6 or 0.2.7.
+  - A track is never kept as "waited for" (#1301): the curves it saves are the ones it has, not those it loaded.
+
+The scene (`j305.py`): Create's junction with curves 1 and 2, closed and opened. Curve 3 laid, closed and opened. Curve 3 broken by its far end with a pickaxe in
+survival, closed and opened. Curve 1 broken, closed and opened, closed and opened again. Each step checks the junction live, 15 s later and on disk, and the curves in
+`railway.nbt`. Track items counted: each curve cost 12, each break gave 13 back. With a gantry: a moving gantry in the junction's chunk. The heal scene (`heal.py`) adds
+a track whose only curve is broken on main. The world is then opened with the fix, and a new curve is laid from that track. Single player and a dedicated server with
+a joined client. "Main" is `27fc0436` with debug logging only.
+
+| Scene | Main, single player | Main, server | Fix, single player | Fix, server |
+| --- | --- | --- | --- | --- |
+| No gantry | 13 of 20: curve 3 back when curve 1 is broken, live and on disk | 13 of 20, the same | 20 of 20 | 20 of 20 |
+| Moving gantry | 11 of 20: curve 3 back at the opening after its break | 11 of 20, the same | 20 of 20 | 20 of 20 |
+| A main world with the old curves, opened with the fix | | | 28 of 28 | 28 of 28 |
+
+On main `railway.nbt` kept all three curves from laying curve 3 to the end; with the fix it follows every break. Before the check at opening was added, the heal scene
+gave 21 of 28 in single player: the lone track's old curve came back with the new one.
+
+Tests: the railway is written after a curve is laid, taken up, its far end goes, it is taken up from the far end, or its track's data drops it, and not when it is opened
+as saved. A track read from its save wins over the railway's older curves, read before or after. A curve without tracks holding it goes as its column comes in or as the
+railway opens. A track the game hasn't told of saves the curves it has now. Each fails without its part of the fix.
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1557 mod tests, 2037 engine tests, 76 `create-data` and 173 fuzzer tests pass. The build played
+has the final commit's code.
+
+**Not played:** breaking the curve itself (the curve packet), `/setblock`, `/fill`, an explosion and a moving structure taking a track. The tests cover the curve packet;
+the others take the engine's path for a track that goes, which the scene plays. A curve taken up from its far end while the track that draws it is in a column that
+isn't loaded comes back with that column. Create loads the column to take it; the port can't, and the far end is still a track then.
+
 ## Addon API: dynamic item spouting (branch `feat/api-spout-items`), in game on Dev `814d486`
 
 `create::api::spouting::register_item_filling(id, callback)` registers an `ItemFillFn` (`fn(&ItemFill,

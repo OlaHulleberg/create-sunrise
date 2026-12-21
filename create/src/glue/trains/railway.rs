@@ -213,7 +213,8 @@ impl Subsystem for Trains {
 
     /// A column saved before the railway was kept with the level (`trains`, `station_names`,
     /// `track_curves`): moved into it once, the column then written without them.
-    fn chunk_load(&self, lv: &mut ServerLevel<'_>, _chunk: [i32; 2], data: &Compound) {
+    fn chunk_load(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2], data: &Compound) {
+        tracks::validate_column(lv, chunk);
         let dim = lv.dim;
         let trains = saved::trains_from_nbt(&*lv.host, dim, data);
         let names = saved::stations_of(data.get(&"station_names".into()));
@@ -1433,8 +1434,9 @@ pub(in crate::glue) fn use_observer(
     Some(InteractionResult::Success)
 }
 
-/// `TrackBlockEntity.read`, then `validateConnections` for a track that was `placed`: its curves
-/// need a track at their other end. That of a track loaded with its chunk may not be loaded yet.
+/// `TrackBlockEntity.read`, then `validateConnections`: a curve needs a track at its other end,
+/// unless that end's column isn't loaded yet for a track loaded with its own. Such a track draws
+/// the curves its data lists and no others.
 /// A printed track's copy of a curve drawn from the other end (`Primary` false) joins it there.
 fn load_track(
     lv: &mut ServerLevel<'_>,
@@ -1457,7 +1459,8 @@ fn load_track(
         .filter_map(|c| {
             let from = c.from;
             let here = c.read_at(pos);
-            (!placed && from == pos || track(here.to)).then_some(here)
+            let away = !crate::glue::column_told(dim, [here.to[0] >> 4, here.to[2] >> 4]);
+            (!placed && from == pos && away || track(here.to)).then_some(here)
         })
         .collect();
     // A curve printed from its other end: that track holds it once both are there.
@@ -1480,8 +1483,13 @@ fn load_track(
         _ => None,
     };
     with_world(|w| {
-        for c in curves {
-            w.dims[dim].track_curves.add(c);
+        let have = &mut w.dims[dim].track_curves;
+        if placed {
+            for c in curves {
+                have.add(c);
+            }
+        } else {
+            have.load(pos, curves);
         }
         if let Some((to_pos, to)) = bound {
             w.railway.set_portal(
