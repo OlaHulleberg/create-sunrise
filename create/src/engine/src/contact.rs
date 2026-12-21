@@ -1340,9 +1340,11 @@ const STANDS: V = [0.0, -0.0784, 0.0];
 /// The velocity of a body put at `at` on structure `s`: it falls or rises with its place there and
 /// stands on it, as one that rode it. The structure takes it along sideways by itself. With less,
 /// the structure would not count it as standing on it in the next tick, and at an edge, where no
-/// block is under its middle, nothing would take it along.
-pub fn put_on(s: &Structure<'_>, at: V) -> V {
-    [0.0, s.contact_point_motion(at)[1] + STANDS[1], 0.0]
+/// block is under its middle, nothing would take it along. On one that only moves
+/// (`translating`), also the height it is held at, or it goes down without them.
+pub fn put_on(s: &Structure<'_>, at: V, translating: bool) -> (V, Option<f64>) {
+    let velocity = [0.0, s.contact_point_motion(at)[1] + STANDS[1], 0.0];
+    (velocity, translating.then_some(at[1] - s.at[1]))
 }
 
 /// Whether a client's player meets a structure after all the others around them, `held` being that it
@@ -3265,14 +3267,9 @@ mod tests {
     fn who_is_put_on_a_structure_stands_on_it_and_is_taken_along() {
         let level = [0.0, 0.0, 0.0, 1.0];
         // A train, and a platform going down, the player at its edge.
-        for (step, height, place, goes) in [
-            ([0.49, 0.0, 0.0], None, [6.0, 0.5, 1.0], [0.49, 0.0, 0.0]),
-            (
-                [0.0, -0.49, 0.0],
-                Some(0.5),
-                [6.6, 0.5, 1.0],
-                [0.0, -0.49, 0.0],
-            ),
+        for (step, translating, place, goes) in [
+            ([0.49, 0.0, 0.0], false, [6.0, 0.5, 1.0], [0.49, 0.0, 0.0]),
+            ([0.0, -0.49, 0.0], true, [6.6, 0.01, 1.0], [0.0; 3]),
         ] {
             let s = Structure {
                 boxes: &WIDE,
@@ -3283,7 +3280,8 @@ mod tests {
                 surface: &plain,
             };
             let mut b = Walker::at(place).body;
-            b.velocity = put_on(&s, place);
+            let height;
+            (b.velocity, height) = put_on(&s, place, translating);
             // The game moves it first.
             b.shift(b.velocity);
             let mut on = Stood {
@@ -3300,6 +3298,42 @@ mod tests {
                 (0..3).all(|i| (went[i] - goes[i]).abs() < 0.01),
                 "{step:?}: {went:?}"
             );
+        }
+    }
+
+    #[test]
+    fn who_is_put_on_a_lift_going_down_stays_on_it_as_the_clock_skips() {
+        let level = [0.0, 0.0, 0.0, 1.0];
+        // The client's clock skips a tick at the fourth.
+        let at = |t: i32| [0.0, -0.49 * f64::from(t + i32::from(t >= 4)), 0.0];
+        let structure = |t: i32| Structure {
+            boxes: &WIDE,
+            at: at(t),
+            rotation: level,
+            before: (at(t - 1), level),
+            shift: [0.0; 3],
+            surface: &plain,
+        };
+        let place = [6.3, 0.01, 1.0];
+        let mut b = Walker::at(place).body;
+        let height;
+        (b.velocity, height) = put_on(&structure(1), place, true);
+        let mut on = Stood {
+            left: (at(1), level),
+            touching: true,
+            height,
+            taken: [0.0; 3],
+        };
+        for t in 2..8 {
+            b.shift(b.velocity);
+            b.velocity[1] = (b.velocity[1] - 0.08) * 0.98;
+            let s = structure(t);
+            if let Some(r) = carry(&s, &mut b, &mut on, &mut |_, d| d) {
+                b.shift(sub(r.position, b.position));
+                b.velocity = r.velocity;
+            }
+            let above = b.position[1] - s.at[1] - 0.5;
+            assert!(above.abs() < 0.05, "{t}: {above}");
         }
     }
 

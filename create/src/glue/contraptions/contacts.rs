@@ -1464,13 +1464,13 @@ pub fn client_pass(host: &mut dyn ClientHost) {
         let back = drawn.and_then(|_| put_back(carrier.id(), &s, walks));
         if let Some((put, first)) = back {
             let _ = me.set_pos(&mut *host, put);
-            let _ = me.set_delta_movement(&mut *host, contact::put_on(&s, put));
+            let velocity;
+            (velocity, height) = contact::put_on(&s, put, translating);
+            let _ = me.set_delta_movement(&mut *host, velocity);
             let _ = me.set_on_ground(&mut *host, true);
             touching.insert(me.id(), 0);
             HELD.set(Some(carrier.id()));
             TRAIL.take();
-            // Or it goes down without them once they are let go.
-            height = translating.then_some(put[1] - at[1]);
             stands = Some((carrier.id(), s.spot_of(put)));
             if first {
                 crate::glue::net::send_to_server(host, super::rejoin::PLACED, &[]);

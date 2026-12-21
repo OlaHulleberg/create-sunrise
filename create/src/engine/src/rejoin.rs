@@ -492,6 +492,11 @@ mod tests {
         assert!(s.had(place, feet(0.0)));
         assert!(!s.had(place, feet(2.0)));
         assert!(!Stands::default().had(place, feet(0.0)));
+        // Put 60 blocks up at once: nothing between was theirs.
+        let mut s = Stands::default();
+        s.stood([0.0; 3], LEVEL);
+        s.stood([0.0, 60.0, 0.0], LEVEL);
+        assert!(!s.had(place, feet(30.0)));
     }
 
     #[test]
@@ -506,6 +511,9 @@ mod tests {
         let feet = [2.5 * cos, 1.0, -2.5 * sin];
         assert!(s.had([2.5, 1.0, 0.0], feet));
         assert!(!s.had([2.5, 8.0, 0.0], feet));
+        // Drawn between two ticks' places, 2.3 from each.
+        let (sin, cos) = 280.8f64.to_radians().sin_cos();
+        assert!(s.had([5.0, 1.0, 0.0], [5.0 * cos, 1.0, -5.0 * sin]));
     }
 
     /// Track along x at y 10, z 0.5.

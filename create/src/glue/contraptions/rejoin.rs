@@ -866,6 +866,16 @@ mod tests {
                         let kept = r.kept().unwrap_or_else(|| panic!("{way} {late}"));
                         assert_eq!((kept.at, kept.left), (at, left), "{way} {late}");
                     }
+                    // Their last step and word come after the level's last tick.
+                    r.stands([feet[0] - 0.5, feet[1] - 1.0, feet[2] - 0.5]);
+                    r.s.standing[0].1 = feet;
+                    r.says(at);
+                    r.tick();
+                    let stepped = [feet[0] + 0.4, feet[1], feet[2]];
+                    r.s.standing[0].1 = stepped;
+                    r.says([0.9, 1.0, 0.5]);
+                    let kept = r.kept().map(|k| (k.at, k.left));
+                    assert_eq!(kept, Some(([0.9, 1.0, 0.5], stepped)));
                     // Not where it never had them, and none once they are off it.
                     r.stands([feet[0] - 0.5, feet[1] - 1.0, feet[2] - 0.5]);
                     r.s.standing[0].1 = feet;
