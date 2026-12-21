@@ -71,6 +71,8 @@ pub(crate) use belt::{
     put_on_from_above, set_casing, skipped_segment_loot,
 };
 pub(crate) use casing::{Taken as CasingTaken, add as add_casing};
+#[cfg(test)]
+pub(in crate::glue) use handlers::provide as item_handler;
 // `BeltBlock.getDrops`, wherever a segment drops.
 pub(crate) use belt::{register_drops as register_belt_drops, shaft_item};
 pub(crate) use funnel::{export_up, exports_up, funnel_at, funnel_passes};
@@ -392,6 +394,10 @@ impl Subsystem for Logistics {
             }
             None => {}
         }
+    }
+
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        belt::break_belts(lv) | depot::drop_incoming(lv)
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {

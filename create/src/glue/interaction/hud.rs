@@ -1288,6 +1288,20 @@ pub(super) mod tests {
                     text_strings(&lines),
                     vec!["    Capacitor Info:", "     Stored: 420 FE"]
                 );
+
+                // One that panics shows none of its lines, and is not asked again.
+                static ASKED: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                fn bad(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    lines.push(Text::literal("half a tooltip"));
+                    panic!("boom")
+                }
+                register_goggle_tooltip("mymod:capacitor", bad).unwrap();
+                for _ in 0..3 {
+                    assert!(collect_overlay(&client, &|s| s.len() as f32).is_none());
+                }
+                assert_eq!(ASKED.load(std::sync::atomic::Ordering::Relaxed), 1);
             },
         );
     }

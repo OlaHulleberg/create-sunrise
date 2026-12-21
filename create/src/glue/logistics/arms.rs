@@ -31,6 +31,7 @@ use super::info_at;
 use super::items::{self, face, random_angle, stack_limit, upright};
 use super::names;
 use crate::api::arms as addon;
+use crate::glue::addon_calls::Role;
 use crate::glue::names::Named as _;
 use crate::glue::owned::LevelLists as _;
 use crate::platform::{Compound, ItemStack, PlayerRef, ServerHost, Tag};
@@ -233,6 +234,10 @@ impl Subsystem for Arms {
         wake_on_speed(lv.dim, pos);
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_gone(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         tick_arms(lv);
         entities_on_ejectors(lv);
@@ -424,7 +429,10 @@ fn external_kind(
     let text = host.block_state_string(state)?;
     let (block, properties) = super::super::states::split(&text);
     if let Some(entry) = addon::registered(block) {
-        return (entry.1.can_create)(state, &properties).then(|| addon_kind(entry));
+        let can = Role::ArmPoint.call(block, "can_create", || {
+            (entry.1.can_create)(state, &properties)
+        });
+        return (can == Some(true)).then(|| addon_kind(entry));
     }
     vanilla_point_kind(block)
 }
@@ -604,11 +612,18 @@ pub(crate) fn put_for_test(lv: &mut ServerLevel<'_>, pos: [i32; 3], item: &str, 
     left.map_or(0, |l| l.1)
 }
 
-fn transfer(host: &mut dyn ServerHost, simulate: bool) -> addon::Transfer<'_> {
+/// What `block`'s point answers its arm.
+fn ask_point<R>(
+    host: &mut dyn ServerHost,
+    block: &str,
+    name: &str,
+    simulate: bool,
+    ask: impl FnOnce(addon::Transfer<'_>) -> R,
+) -> Option<R> {
     if simulate {
-        addon::Transfer::Simulate(host)
+        Role::ArmPoint.call(block, name, || ask(addon::Transfer::Simulate(host)))
     } else {
-        addon::Transfer::Commit(host)
+        Role::ArmPoint.commit(host, block, name, |host| ask(addon::Transfer::Commit(host)))
     }
 }
 
@@ -679,15 +694,14 @@ impl arm::World for ArmWorld<'_, '_> {
             Kind::Basin => create_engine::basin::SLOTS,
             Kind::Addon { block, .. } => addon::registered(block)
                 .and_then(|(_, point)| point.input)
-                .map_or(0, |input| {
-                    usize::from((input.slots)(
-                        &*self.lv.host,
-                        addon::Point {
-                            level: self.lv.level,
-                            pos: p.pos,
-                        },
-                    ))
-                }),
+                .and_then(|input| {
+                    let point = addon::Point {
+                        level: self.lv.level,
+                        pos: p.pos,
+                    };
+                    Role::ArmPoint.call(block, "slots", || (input.slots)(&*self.lv.host, point))
+                })
+                .map_or(0, usize::from),
             _ => 0,
         }
     }
@@ -705,12 +719,10 @@ impl arm::World for ArmWorld<'_, '_> {
                     level: lv.level,
                     pos,
                 };
-                let stack = (input.extract)(
-                    transfer(lv.host, simulate),
-                    point,
-                    slot.try_into().ok()?,
-                    amount,
-                )?;
+                let slot = slot.try_into().ok()?;
+                let stack = ask_point(lv.host, block, "extract", simulate, |to| {
+                    (input.extract)(to, point, slot, amount)
+                })??;
                 let count = stack.count().min(u32::from(amount)) as u8;
                 (count > 0).then(|| (items::key_of(&*lv.host, &stack), count))
             }
@@ -844,7 +856,13 @@ impl arm::World for ArmWorld<'_, '_> {
                 level: lv.level,
                 pos: p.pos,
             };
-            let rest = (handler.insert)(transfer(lv.host, simulate), point, stack)?;
+            let Some(rest) = ask_point(lv.host, block, "insert", simulate, |to| {
+                (handler.insert)(to, point, stack)
+            }) else {
+                // It panicked: the arm keeps all of it.
+                return Some((item.to_owned(), count));
+            };
+            let rest = rest?;
             let rest_count = rest.count();
             if rest_count == 0 {
                 return None;
@@ -1326,7 +1344,8 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
             w.dims[dim].arms.absorb(interim);
         });
     }
-    let (drops, changes) = with_world(|w| {
+    drop_gone(lv);
+    let changes = with_world(|w| {
         let d = &mut w.dims[dim];
         let mut changes = std::mem::take(&mut d.arms.changes);
         changes.sort();
@@ -1336,13 +1355,9 @@ fn tick_arms(lv: &mut ServerLevel<'_>) {
                 d.unsaved.push((c[0] >> 4, c[2] >> 4));
             }
         }
-        (std::mem::take(&mut d.arm_drops), changes)
+        changes
     })
     .unwrap_or_default();
-    for (pos, item, n) in drops {
-        let at = pos.map(|v| f64::from(v) + 0.5);
-        items::drop_item(lv, at, [0.0; 3], &item, u32::from(n), 0);
-    }
     if !changes.is_empty() {
         let players = lv.players();
         send_arms(lv, &players, &changes);
@@ -1732,21 +1747,40 @@ pub(crate) fn tick_ejector(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     });
 }
 
+/// What gone arms held and the stacks gone ejectors had in flight drop.
+fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let dim = lv.dim;
+    let (held, flying) = with_world(|w| {
+        let d = &mut w.dims[dim];
+        (
+            std::mem::take(&mut d.arm_drops),
+            std::mem::take(&mut d.ejector_drops),
+        )
+    })
+    .unwrap_or_default();
+    let any = !held.is_empty() || !flying.is_empty();
+    for (pos, item, n) in held {
+        let at = pos.map(|v| f64::from(v) + 0.5);
+        items::drop_item(lv, at, [0.0; 3], &item, u32::from(n), 0);
+    }
+    for (at, v, item, n) in flying {
+        items::drop_item(lv, at, v, &item, u32::from(n), 10);
+    }
+    any
+}
+
 /// Ejectors after the walk: stacks of removed ones drop, clients see those whose plate or
 /// flight changed.
 pub(super) fn flush_ejectors(lv: &mut ServerLevel<'_>) {
     let dim = lv.dim;
-    let (drops, changes) = with_world(|w| {
-        let d = &mut w.dims[dim];
-        let mut c = std::mem::take(&mut d.ejector_changes);
+    drop_gone(lv);
+    let changes = with_world(|w| {
+        let mut c = std::mem::take(&mut w.dims[dim].ejector_changes);
         c.sort();
         c.dedup();
-        (std::mem::take(&mut d.ejector_drops), c)
+        c
     })
     .unwrap_or_default();
-    for (at, v, item, n) in drops {
-        items::drop_item(lv, at, v, &item, u32::from(n), 10);
-    }
     if !changes.is_empty() {
         let players = lv.players();
         send_ejectors(lv, &players, &changes);
@@ -3675,5 +3709,93 @@ mod hardening_tests {
         player_logged_out(1);
         assert!(SELECTION.with_borrow(|s| !s.contains_key(&1) && s.contains_key(&2)));
         assert!(EJECTOR_TARGET.with_borrow(|t| !t.contains_key(&1) && t.contains_key(&2)));
+    }
+
+    #[test]
+    fn an_arm_keeps_the_stack_a_panicking_point_was_given() {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        use arm::World as _;
+
+        isolated_assembly(
+            "glue::logistics::arms::hardening_tests::an_arm_keeps_the_stack_a_panicking_point_was_given",
+            || {
+                const BLOCKS: [&str; 5] = [
+                    "test:insert",
+                    "test:extract",
+                    "test:slots",
+                    "test:create",
+                    "test:good",
+                ];
+                let (mut server, world) = TestServer::with_extra_states_and_items(
+                    &BLOCKS.map(|block| (block, 0)),
+                    &["minecraft:carrot"],
+                    |registrar| {
+                        for block in BLOCKS {
+                            registrar.block_key(block);
+                        }
+                        crate::glue::trains::test_server::game_kinds(registrar, &["test:box"]);
+                    },
+                );
+                let good = addon::InteractionPoint::new(|_, _| true, |_, _, _| None);
+                let bad = addon::InteractionPoint::new(
+                    |_, _| true,
+                    |mut to, point, _| {
+                        if let addon::Transfer::Commit(host) = &mut to {
+                            let entity = host.block_entity(point.level, point.pos).unwrap();
+                            let taken = Compound::from([("Taken".into(), Tag::Int(5))]);
+                            entity.merge_data(*host, taken).unwrap();
+                            panic!("boom");
+                        }
+                        None
+                    },
+                );
+                let extract = addon::Input::new(|_, _| 1, |_, _, _, _| panic!("boom"));
+                let slots = addon::Input::new(|_, _| panic!("boom"), |_, _, _, _| None);
+                let create = addon::InteractionPoint::new(|_, _| panic!("boom"), |_, _, _| None);
+                for (block, point) in BLOCKS.into_iter().zip([
+                    bad,
+                    good.with_input(extract),
+                    good.with_input(slots),
+                    create,
+                    good,
+                ]) {
+                    addon::register_point(block, point).unwrap();
+                }
+                crate::glue::world::with_test_world(world, || {
+                    let at = |x: i32| [x, 64, 0];
+                    for (x, block) in (0..).zip(BLOCKS) {
+                        server.place(at(x), block);
+                    }
+                    server.whole_transactions = true;
+                    server.game_entity(at(0), "test:insert", "test:box", Compound::new());
+                    let points: Vec<_> =
+                        (0..5).map(|x| arm_point(&server.level(), at(x))).collect();
+                    assert!(points[3].is_none());
+                    let point = |x: usize| points[x].unwrap();
+                    let mut machine = arm::Arm::new(false);
+                    machine.set_points([2, 64, 3], Vec::new(), vec![point(0), point(4)]);
+                    let mut level = server.level();
+                    let mut world = ArmWorld { lv: &mut level };
+                    let all = Some(("minecraft:carrot".to_owned(), 5));
+                    for (simulate, left) in [(true, None), (false, all.clone()), (true, all)] {
+                        let kept = world.insert(&point(0), "minecraft:carrot", 5, simulate);
+                        assert_eq!(kept, left);
+                    }
+                    let entity = world.lv.host.block_entity(world.lv.level, at(0)).unwrap();
+                    let data = entity.data(&*world.lv.host).unwrap_or_default();
+                    assert_eq!(data.get(&"Taken".into()), None, "what it took is undone");
+                    assert_eq!(world.extract(&point(1), 0, 5, false), None);
+                    assert_eq!(world.slots(&point(2)), 0);
+                    for x in 0..3 {
+                        assert!(!world.valid(&point(x)), "{x}");
+                    }
+                    assert!(world.valid(&point(4)));
+                    assert_eq!(world.insert(&point(4), "minecraft:carrot", 5, false), None);
+                    // A saved arm still has its points, for the next start of the game.
+                    let (_, loaded) = arm_from_tag(&arm_to_tag([2, 64, 3], &machine)).unwrap();
+                    assert_eq!(loaded.outputs, [point(0), point(4)]);
+                });
+            },
+        );
     }
 }

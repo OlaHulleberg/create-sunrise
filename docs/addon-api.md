@@ -34,6 +34,43 @@ cargo sunrise-mod check --with /path/to/create-sunrise/create
 
 Your mod's `register` hook runs after Create's because of the dependency order.
 
+## A callback that panics
+
+Create catches a panic in any callback it calls through this API. It logs the panic once at error level, naming your mod,
+the registration and the callback, and drops that registration until the game restarts, as if it had never been
+registered. Your other registrations, other mods and Create go on.
+
+```text
+create: the mod `mymod` panicked in `fill` of its spouting block `mymod:mould`: index out of bounds: ...
+```
+
+- **What was in hand stays:** the spout keeps its fluid, the arm, depot and belt their stack, the block its last
+  setting, the link its frequency, the schedule its progress.
+- **What your callback wrote before it panicked** is undone where Create holds goods for it: a spouting target's commit,
+  an arm point's `insert` and `extract`, and a belt machine's `process`. That covers blocks, block entity data, items,
+  fluids, spawned items, and `apply_recipe` in a basin. Create runs these in a transaction of the host, so what the host
+  refuses in one (`player_touch_item`, a fake player's `perform_action`) is refused there. Elsewhere it stands, so check
+  first and write last.
+- **Not undone, there either:** what your mod keeps in its own memory, and calls that change what Create knows but no
+  goods (a link's `set_frequency`, `refresh` and virtual transmitters, `refresh` of a kinetic part or an edge point).
+- **Create hears of block changes made in such a callback only once it returned.** A cogwheel set there has no speed yet.
+- **The whole registration goes**, not only the callback that panicked: an arm point with its input, a fan type, a
+  display target, a link, a settings widget with its formatter. A display source is dropped for the block it panicked on.
+  Registrations of another kind on the same block stay.
+- **What you answered before stands until the block is next asked:** a kinetic part goes on turning, a link sends its last
+  signal and an edge point keeps its cost, until the block changes, is removed or loads again.
+- **Saved data is kept** (a train's condition, a link's frequency, a display link's source, an arm's points), so a fixed
+  mod finds it after a restart. Only a stack a fan type panicked on is passed over by that type until it is moved, as
+  after a `None`.
+- **A basin predicate** holds its recipe back: the recipes of its type rest until the game restarts, as if it answered
+  `false`.
+- **A server and its clients each drop their own.** A tooltip or a formatter that panics on one client is gone on that
+  client only. In single player both are one game, so a drop counts for both.
+- **Registering the same id again** brings it back.
+
+For a panic in a click on a moving block the game logs its own report too, with a backtrace. This covers only your code
+called by Create. A panic in your mod's own hooks is Sunrise's to handle.
+
 ---
 
 ## 1. Reading Create's kinetics (`create::api::kinetics`)
@@ -730,8 +767,8 @@ tick entities, and `None` only when the train stands at no station. `Wait::Pendi
 saturating tick to its column's timer; `Wait::Complete` moves its column on and resets the timer. A train held by
 `Pending` still gives its schedule back to an empty-handed click on its conductor, as with Create's own conditions. The
 callback must be pure: it is asked while the railway is held, so reads of `create::api::trains` from it answer `None`,
-and it must not change the world. It must not panic either: a panic switches off Create's level tick for the rest of
-the session, and every train stops. A registered condition reads `available: true` and keeps its entry's `dwell`,
+and it must not change the world. If it panics it is [dropped](#a-callback-that-panics), and its trains pause as for an
+unregistered condition. A registered condition reads `available: true` and keeps its entry's `dwell`,
 `waited` and predictions; an unregistered one still pauses its train with its data and progress kept. Editor
 controls, labels and status text for addon conditions, addon instructions, metadata entries, navigation/waypoint
 routing and timed effects are left for later slices. See [Addon schedule wait conditions](addon-schedule-conditions.md)

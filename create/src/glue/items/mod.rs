@@ -453,10 +453,14 @@ impl Subsystem for Items {
         }
     }
 
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        filters::drop_gone(lv)
+    }
+
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {
         symmetry::settle(lv);
         if crate::glue::world::running() {
-            filters::level_tick(lv);
+            filters::drop_gone(lv);
             symmetry::level_tick(lv);
         }
     }

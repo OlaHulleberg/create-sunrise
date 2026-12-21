@@ -11,6 +11,7 @@
 
 use super::{recipes, stacks};
 use crate::api::fan as addon;
+use crate::glue::addon_calls::Role;
 use crate::glue::logistics::{items, random_angle, upright};
 use crate::glue::names::Named as _;
 use crate::glue::net;
@@ -100,7 +101,9 @@ fn particle_random() -> f32 {
 fn processing_particles(lv: &mut ServerLevel<'_>, kind: Kind, at: [f64; 3]) {
     if let Kind::Custom(id) = kind {
         if let Some(handler) = addon::lookup(id) {
-            handler.spawn_processing_particles(lv.host, lv.level, at);
+            Role::FanType.call(id, "spawn_processing_particles", || {
+                handler.spawn_processing_particles(lv.host, lv.level, at);
+            });
         }
         return;
     }
@@ -205,7 +208,10 @@ pub(crate) fn fan_turn(lv: &mut ServerLevel<'_>, pos: [i32; 3]) {
     let dim = lv.dim;
     let Some((rebuild, speed, facing)) = with_world(|w| {
         let f = w.dims[dim].fans.get(&pos)?;
-        Some((f.rebuild, f.speed, f.facing))
+        // A type dropped for a panic leaves the current to what is under it.
+        let dropped = |kind| matches!(kind, Some(Kind::Custom(id)) if Role::FanType.dropped(id));
+        let stale = f.current.segments.iter().any(|(_, _, kind)| dropped(*kind));
+        Some((f.rebuild || stale, f.speed, f.facing))
     })
     .flatten() else {
         return;
@@ -600,26 +606,30 @@ fn can_process(lv: &ServerLevel<'_>, kind: Kind, stack: &ItemStack) -> bool {
     let item = stacks::id(lv.host, stack);
     if let Kind::Custom(id) = kind {
         return addon::lookup(id).is_some_and(|handler| {
-            handler.can_process(&addon::FanItem {
+            let item = addon::FanItem {
                 host: lv.host,
                 level: lv.level,
                 stack,
                 item: &item,
-            })
+            };
+            Role::FanType.call(id, "can_process", || handler.can_process(&item)) == Some(true)
         });
     }
     recipes::with(|recipes| fan::can_process(kind, &item, fire_resistant(lv, stack), recipes.fan()))
         == Some(true)
 }
 
+/// None, which keeps the stack as it is, also when the handler panicked.
 fn process_custom(lv: &ServerLevel<'_>, id: &str, stack: &ItemStack) -> Option<Vec<ItemStack>> {
     let item = stacks::id(lv.host, stack);
-    let results = addon::lookup(id)?.process(&addon::FanItem {
+    let handler = addon::lookup(id)?;
+    let input = addon::FanItem {
         host: lv.host,
         level: lv.level,
         stack,
         item: &item,
-    })?;
+    };
+    let results = Role::FanType.call(id, "process", || handler.process(&input))??;
     results
         .into_iter()
         .map(|output| {
@@ -740,7 +750,9 @@ fn fan_on_entities(lv: &mut ServerLevel<'_>, pos: [i32; 3], search: bool) {
             for offset in start.min(end) + 1..=start.max(end) {
                 let at = super::step(pos, facing, offset);
                 if lv.is_loaded(at) {
-                    handler.affect_block(lv.host, lv.level, at);
+                    Role::FanType.call(id, "affect_block", || {
+                        handler.affect_block(lv.host, lv.level, at);
+                    });
                 }
             }
         }
@@ -811,7 +823,9 @@ fn affect_entity(lv: &mut ServerLevel<'_>, entity: EntityRef, kind: Kind) {
     match kind {
         Kind::Custom(id) => {
             if let Some(handler) = addon::lookup(id) {
-                handler.affect_entity(host, lv.level, entity);
+                Role::FanType.call(id, "affect_entity", || {
+                    handler.affect_entity(host, lv.level, entity);
+                });
             }
         }
         // `BlastingType`: 10 s of fire and 4 lava damage (`fanLava`), unless fire-immune.
@@ -2160,6 +2174,63 @@ mod tests {
                     assert_eq!(out.len(), 1);
                     assert_eq!(out[0].1, 16);
                     assert!(out[0].0.starts_with("minecraft:diamond#"));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_type_keeps_the_stack_and_leaves_the_current() {
+        isolated_assembly(
+            "glue::processing::fan::tests::a_panicking_type_keeps_the_stack_and_leaves_the_current",
+            || {
+                struct Bad;
+                impl addon::FanProcessingType for Bad {
+                    fn is_valid_at(&self, _: &addon::Catalyst<'_>) -> bool {
+                        true
+                    }
+                    fn can_process(&self, _: &addon::FanItem<'_>) -> bool {
+                        true
+                    }
+                    fn process(&self, _: &addon::FanItem<'_>) -> Option<Vec<ItemStack>> {
+                        panic!("boom")
+                    }
+                }
+                let kind = Kind::Custom("test:bad");
+                addon::register_fan_type("test:bad", 1000, &Bad).unwrap();
+                let (mut server, world) =
+                    TestServer::with_extra_states(&[], &[("create:depot", 0)], |_| {});
+                server.whole_transactions = true;
+                let at = [0, 64, 0];
+                with_test_world(world, || {
+                    server.container(at, "create:depot", depot::SLOTS);
+                    server.tag_block("create:fan_processing_catalysts/haunting", "create:depot");
+                    assert_eq!(catalyst_with_fluid(&server.level(), at, None), Some(kind));
+                    server.put_slot(at, 0, Some(server.stack("minecraft:coal", 3)));
+                    let fan = [0, 64, 5];
+                    with_world(|w| {
+                        let dim = &mut w.dims[0];
+                        dim.depots.insert(at, Some(depot::Held::new(0, false)));
+                        let fan = dim.fans.entry(fan).or_default();
+                        fan.rebuild = false;
+                        fan.current.segments = vec![(0, 3, Some(kind))];
+                    });
+                    for _ in 0..fan::PROCESSING_TIME + 4 {
+                        fan_on_depot(&mut server.level(), at, kind);
+                    }
+                    assert!(Role::FanType.dropped("test:bad"));
+                    assert_eq!(
+                        server.barrel_slot(at),
+                        Some(&server.stack("minecraft:coal", 3))
+                    );
+                    // The next look leaves it out, and a current that had it looks again.
+                    assert_eq!(
+                        catalyst_with_fluid(&server.level(), at, None),
+                        Some(Kind::Haunting)
+                    );
+                    fan_turn(&mut server.level(), fan);
+                    let current = with_world(|w| w.dims[0].fans[&fan].current.clone()).unwrap();
+                    assert!(current.segments.is_empty());
                 });
             },
         );

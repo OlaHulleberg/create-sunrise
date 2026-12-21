@@ -2,6 +2,7 @@
 //! wearable items (`GogglesItem`), and block-specific goggle tooltip lines
 //! (`IHaveGoggleInformation.addToGoggleTooltip`).
 
+use super::addon_calls::Role;
 use crate::api::goggles::{GoggleTooltipFn, TooltipQuery, WearingPredicateFn, WearingQuery};
 use crate::platform::{BlockState, ClientHost, EquipmentSlot, Host, LevelRef, PlayerRef, Text};
 use std::cell::Cell;
@@ -11,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static WEARING_ITEMS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 static ANY_WEARING_ITEM: AtomicBool = AtomicBool::new(false);
 
-static WEARING_PREDICATES: RwLock<Vec<WearingPredicateFn>> = RwLock::new(Vec::new());
+/// Each predicate and the number it is known by.
+static WEARING_PREDICATES: RwLock<Vec<(String, WearingPredicateFn)>> = RwLock::new(Vec::new());
 static ANY_WEARING_PREDICATE: AtomicBool = AtomicBool::new(false);
 
 static TOOLTIPS: RwLock<Vec<(String, GoggleTooltipFn)>> = RwLock::new(Vec::new());
@@ -37,9 +39,11 @@ pub(crate) fn add_wearing_predicate(predicate: WearingPredicateFn) {
         .unwrap_or_else(|e| e.into_inner());
     if !list
         .iter()
-        .any(|&existing| std::ptr::fn_addr_eq(existing, predicate))
+        .any(|(_, existing)| std::ptr::fn_addr_eq(*existing, predicate))
     {
-        list.push(predicate);
+        let id = format!("#{}", list.len() + 1);
+        Role::WearingPredicate.registered(id.as_str());
+        list.push((id, predicate));
         ANY_WEARING_PREDICATE.store(true, Ordering::Relaxed);
     }
 }
@@ -87,8 +91,10 @@ pub(crate) fn is_wearing_goggles(host: &dyn Host, player: PlayerRef) -> bool {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        for predicate in predicates {
-            if predicate(&query) {
+        for (id, predicate) in predicates {
+            if Role::WearingPredicate.call(id.as_str(), "predicate", || predicate(&query))
+                == Some(true)
+            {
                 return true;
             }
         }
@@ -101,6 +107,7 @@ pub(crate) fn register_tooltip(block: &str, tooltip: GoggleTooltipFn) {
     let mut tooltips = TOOLTIPS.write().unwrap_or_else(|e| e.into_inner());
     tooltips.retain(|(b, _)| b != block);
     tooltips.push((block.to_owned(), tooltip));
+    Role::GoggleTooltip.registered(block);
     ANY_TOOLTIP.store(true, Ordering::Relaxed);
 }
 
@@ -115,6 +122,9 @@ pub(crate) fn tooltip_of(host: &dyn Host, state: BlockState) -> Option<GoggleToo
         return None;
     }
     let id = state.block().id(host)?;
+    if Role::GoggleTooltip.dropped(id) {
+        return None;
+    }
     TOOLTIPS
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -138,11 +148,12 @@ pub(crate) fn addon_lines(
         .and_then(|e| e.data(host))
         .unwrap_or_default();
     let state_text = host.block_state_string(state).unwrap_or_default();
-    let (_, properties) = super::states::split(&state_text);
+    let (block, properties) = super::states::split(&state_text);
     let sneaking = super::items::sneaking(host, player);
     let query = TooltipQuery::new(host, level, pos, state, &properties, &data, sneaking);
     let mut lines = Vec::new();
-    if callback(&query, &mut lines) {
+    let shown = Role::GoggleTooltip.call(block, "tooltip", || callback(&query, &mut lines));
+    if shown == Some(true) {
         lines
     } else {
         Vec::new()
@@ -338,6 +349,33 @@ mod tests {
                 let widget = server.state("mymod:widget");
                 let tip = tooltip_of(&server, widget).unwrap();
                 assert!(std::ptr::fn_addr_eq(tip, second_tip as GoggleTooltipFn));
+            },
+        );
+    }
+
+    #[test]
+    fn a_panicking_predicate_leaves_the_others_asked() {
+        isolated_assembly(
+            "glue::goggles::tests::a_panicking_predicate_leaves_the_others_asked",
+            || {
+                fn bad(_: &WearingQuery<'_>) -> bool {
+                    panic!("boom")
+                }
+                let mut fake = FakeHost::new();
+                fake.join(1, 1);
+                let player = fake.player(1).unwrap();
+                let host = GogglesHost {
+                    fake,
+                    player,
+                    head: None,
+                    main_hand: None,
+                };
+                add_is_wearing_predicate(bad);
+                assert!(!api_is_wearing_goggles(&host, player));
+                add_is_wearing_predicate(always_wearing);
+                assert!(api_is_wearing_goggles(&host, player));
+                assert!(Role::WearingPredicate.dropped("#1"));
+                assert!(!Role::WearingPredicate.dropped("#2"));
             },
         );
     }

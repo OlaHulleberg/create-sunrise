@@ -1,5 +1,6 @@
 //! Create's contraptions, for other mods.
 
+use crate::glue::addon_calls::Role;
 use crate::glue::contraptions::addon;
 use crate::platform::{BlockState, Direction, Hand, LevelRef, PlayerRef, Registrar, ServerHost};
 
@@ -78,7 +79,9 @@ pub fn register_movement_behaviour(
     block: &str,
     movement: MovementFn,
 ) -> Result<(), RegisterError> {
-    addon::register(block, |entry| entry.movement = Some(movement))
+    addon::register(block, |entry| entry.movement = Some(movement))?;
+    Role::Movement.registered(block);
+    Ok(())
 }
 
 /// Register on both sides. Return true on the server to consume a use before storage opens.
@@ -87,7 +90,9 @@ pub fn register_moving_interaction(
     block: &str,
     interaction: InteractionFn,
 ) -> Result<(), RegisterError> {
-    addon::register(block, |entry| entry.interaction = Some(interaction))
+    addon::register(block, |entry| entry.interaction = Some(interaction))?;
+    Role::MovingInteraction.registered(block);
+    Ok(())
 }
 
 /// Add faces to `BlockMovementChecks.isBlockAttachedTowards` during assembly.
@@ -96,7 +101,9 @@ pub fn register_attachment(
     block: &str,
     attached: AttachmentFn,
 ) -> Result<(), RegisterError> {
-    addon::register(block, |entry| entry.attached = Some(attached))
+    addon::register(block, |entry| entry.attached = Some(attached))?;
+    Role::Attachment.registered(block);
+    Ok(())
 }
 
 /// Treat this block as a moving seat, like `#create:seats`. Does not add stationary use. A

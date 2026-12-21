@@ -7,6 +7,7 @@
 //! the speeds and the kinetic state into the block entity's data, as it does for its own, and
 //! again at each save and `refresh`: a mod that rewrites its data and drops them loses nothing.
 
+use super::addon_calls::Role;
 use super::world::{
     level_index, level_index_for_key, level_of, try_with_world, try_with_world_mut, with_world,
 };
@@ -32,6 +33,7 @@ pub fn register_forwarder(_r: &mut dyn Registrar, block: &str, axes: ForwarderFn
         .unwrap_or_else(|error| error.into_inner());
     list.retain(|(name, _)| name != block);
     list.push((block.to_owned(), axes));
+    Role::Forwarder.registered(block);
     FORWARDING.store(true, Ordering::Relaxed);
 }
 
@@ -51,7 +53,11 @@ pub fn is_forwarder(block: &str) -> bool {
 fn forwarding(state: BlockState, text: &str) -> [bool; 3] {
     let (name, properties) = super::states::split(text);
     forwarder(name)
-        .map(|axes| axes(&PartQuery::new(state, &properties, &Compound::default())))
+        .and_then(|axes| {
+            let data = Compound::default();
+            let query = PartQuery::new(state, &properties, &data);
+            Role::Forwarder.call(name, "axes", || axes(&query))
+        })
         .unwrap_or_default()
 }
 
@@ -113,6 +119,7 @@ pub fn register(
     let mut parts = PARTS.write().unwrap_or_else(|e| e.into_inner());
     parts.retain(|(b, _)| b != block);
     parts.push((block.to_owned(), part));
+    Role::KineticPart.registered(block);
     ANY.store(true, Ordering::Relaxed);
     Ok(())
 }
@@ -135,10 +142,12 @@ fn part_fn(block: &str) -> Option<PartFn> {
     parts.iter().find(|(b, _)| b == block).map(|(_, f)| *f)
 }
 
-/// What `f` makes of `state`, written as `text`, with its block entity's `data`.
+/// What `f` makes of `state`, written as `text`, with its block entity's `data`: no part once `f`
+/// panicked.
 fn ask(f: PartFn, state: BlockState, text: &str, data: &Compound) -> Option<KineticPart> {
     let (block, properties) = super::states::split(text);
-    let part = f(&PartQuery::new(state, &properties, data));
+    let query = PartQuery::new(state, &properties, data);
+    let part = Role::KineticPart.call(block, "part", || f(&query))?;
     if let Some(part) = &part {
         warn_ignored_links(block, part);
     }
@@ -908,5 +917,65 @@ mod tests {
             reloaded.dims[0].kinetics.solve(&mut Vec::new());
         }
         assert_eq!(reloaded.dims[0].kinetics.speed(load_pos), Some(0.0));
+    }
+
+    #[test]
+    fn a_panicking_part_leaves_the_network_and_no_ghost() {
+        isolated_assembly(
+            "glue::addon_parts::tests::a_panicking_part_leaves_the_network_and_no_ghost",
+            || {
+                const ON: &str = "test:motor[on=true]";
+                const OFF: &str = "test:motor[on=false]";
+                const CROSS: &str = "test:cross";
+                const AIR: &str = crate::glue::trains::test_server::AIR;
+                let states = [(ON, 0), (OFF, 1), (CROSS, 0)];
+                let (mut server, world) = TestServer::with_extra_states(&[], &states, |r| {
+                    crate::glue::kinetics::register_kinetics(r);
+                    for id in ["test:motor", CROSS] {
+                        r.block_key(id);
+                    }
+                    let motors = r
+                        .block_entity_type("test:motors")
+                        .blocks(&["test:motor"])
+                        .build();
+                    crate::api::kinetics::register_part(r, "test:motor", &motors, |q| {
+                        assert_eq!(q.property("on"), Some("true"), "boom");
+                        Some(KineticPart::shaft(Axis::X).generating(16.0, 8.0))
+                    })
+                    .unwrap();
+                    register_forwarder(r, CROSS, |_| panic!("boom")).unwrap();
+                });
+                let (motor, second, load) = ([0, 64, 0], [0, 64, 5], [1, 64, 0]);
+                with_test_world(world, || {
+                    with_world(|w| {
+                        let graph = &mut w.dims[0].kinetics;
+                        graph.set(load, engine_part(KineticPart::shaft(Axis::X)));
+                    });
+                    let turn = |server: &mut TestServer, pos, from: &str, to: &str| {
+                        server.place(pos, to);
+                        let (old, new) = (server.state(from), server.state(to));
+                        let flags = BlockUpdateFlags::CLIENTS;
+                        removed(&server.level_view(), 0, pos, old, new, flags);
+                        placed(&server.level_view(), 0, pos, old, new, flags);
+                        with_world(|w| {
+                            let graph = &mut w.dims[0].kinetics;
+                            graph.solve(&mut Vec::new());
+                            (graph.speed(load), graph.has_part(pos))
+                        })
+                        .unwrap()
+                    };
+                    assert_eq!(turn(&mut server, motor, AIR, ON), (Some(16.0), true));
+                    assert_eq!(turn(&mut server, second, AIR, ON), (Some(16.0), true));
+                    assert_eq!(turn(&mut server, motor, ON, OFF), (Some(0.0), false));
+                    assert_eq!(turn(&mut server, motor, OFF, ON), (Some(0.0), false));
+                    // The part another block of it had already goes with that block.
+                    assert_eq!(turn(&mut server, second, ON, AIR), (Some(0.0), false));
+                    // A forwarder that panicked passes nothing on.
+                    let cross = server.state(CROSS);
+                    assert_eq!(forwarding(cross, CROSS), [false; 3]);
+                    assert!(Role::Forwarder.dropped(CROSS));
+                });
+            },
+        );
     }
 }

@@ -940,16 +940,18 @@ fn pay_item(
 
 /// `BezierConnection.spawnItems` for curves taken up with their track: a track at every other
 /// sleeper segment but the last, and two metal girders beside it on a girder curve.
-fn drop_curves(lv: &mut ServerLevel<'_>) {
+pub(super) fn drop_curves(lv: &mut ServerLevel<'_>) -> bool {
     let dim = lv.dim;
     let dropped = with_world(|w| {
         w.settle_moves();
         std::mem::take(&mut w.dims[dim].track_curves.dropped)
     })
     .unwrap_or_default();
+    let any = !dropped.is_empty();
     for s in dropped {
         spawn_curve_items(lv, &s);
     }
+    any
 }
 
 /// `BezierConnection.spawnItems` of one curve, unless the level's blocks drop nothing. The

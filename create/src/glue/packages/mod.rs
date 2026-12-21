@@ -139,18 +139,34 @@ pub(crate) fn drop_spilled(host: &mut dyn ServerHost) {
     }
     let levels = PACKAGES.with_borrow(|p| p.as_ref().map_or(0, Vec::len));
     for dim in 0..levels {
-        let spilled = with(dim, |pk| pk.take_spilled());
-        if spilled.is_empty() {
+        if !with(dim, |pk| pk.has_spilled()) {
             continue;
         }
         let dimension = crate::glue::world::level_id(dim).unwrap_or_default();
-        let Some(mut lv) = ServerLevel::new(host, &dimension) else {
-            continue;
-        };
-        for (at, parcel) in spilled {
-            drop_stack(&mut lv, at, parcel.stack);
+        if let Some(mut lv) = ServerLevel::new(host, &dimension) {
+            drop_spilled_in(&mut lv);
         }
     }
+}
+
+fn drop_spilled_in(lv: &mut ServerLevel<'_>) -> bool {
+    let spilled = with(lv.dim, |pk| pk.take_spilled());
+    let any = !spilled.is_empty();
+    for (at, parcel) in spilled {
+        drop_stack(lv, at, parcel.stack);
+    }
+    any
+}
+
+/// The packages and chains of blocks that are gone drop.
+fn drop_gone(lv: &mut ServerLevel<'_>) -> bool {
+    let gone = carried::any_gone(lv.dim);
+    if gone {
+        carried::settle(lv, None);
+        let changed = flush_chains(lv);
+        mark_unsaved(lv.dim, &changed);
+    }
+    gone | (present() && drop_spilled_in(lv))
 }
 
 fn present() -> bool {
@@ -588,6 +604,10 @@ impl Subsystem for Packages {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         station_ports::world_save_start(overworld);
+    }
+
+    fn drop_gone(&self, lv: &mut ServerLevel<'_>) -> bool {
+        drop_gone(lv)
     }
 
     fn level_tick(&self, lv: &mut ServerLevel<'_>) {

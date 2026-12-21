@@ -4,7 +4,9 @@
 
 use super::{recipes, stacks};
 use crate::api::basin::{BasinRecipe, summary};
+use crate::glue::addon_calls::Role;
 use crate::glue::items;
+use crate::glue::journal::StoreJournal;
 use crate::glue::logistics::{items as stack_names, names};
 use crate::glue::server::ServerLevel;
 use crate::glue::world::{try_with_world_mut, with_world};
@@ -13,6 +15,7 @@ use create_engine::basin::{self, MixStep};
 use create_engine::basin_operator::CRAFTED;
 use create_engine::block_use::{Answer, BurnerItem, LitBurnerUse, lit_burner};
 use create_engine::fan::Heat;
+use create_engine::journal::Store;
 use create_engine::kinetics::Dir;
 use create_engine::processing::{Output, Rng, Slot};
 use create_engine::{Block, burner};
@@ -1131,9 +1134,9 @@ pub(crate) fn api_contents(
 
 /// Whether the predicate of `recipe`'s own addon recipe type (`register_recipe_predicate`) lets
 /// it run in the basin at `basin_pos`; `true` for a recipe of no addon type, or of one without a
-/// predicate. The type is the recipe's own wherever it was found (the press's compacting book,
-/// or an API query by `create:compacting`). Asked last, once everything else about the recipe
-/// fits.
+/// predicate, `false` once its predicate panicked: its condition can't be told any more. The type
+/// is the recipe's own wherever it was found (the press's compacting book, or an API query by
+/// `create:compacting`). Asked last, once everything else about the recipe fits.
 fn predicate_allows(
     host: &dyn ServerHost,
     level: LevelRef,
@@ -1148,13 +1151,16 @@ fn predicate_allows(
             return true;
         };
         let info = summary(&addon.recipe_type, recipe);
-        predicate(&crate::api::basin::RecipeCheck {
+        let check = crate::api::basin::RecipeCheck {
             host,
             level,
             pos: basin_pos,
             recipe: &info,
             raw_json: Some(&addon.json),
-        })
+        };
+        Role::BasinPredicate
+            .call(&*addon.recipe_type, "predicate", || predicate(&check))
+            .unwrap_or(false)
     })
     .unwrap_or(true)
 }
@@ -1218,7 +1224,8 @@ pub(crate) fn api_recipe_matches(
 }
 
 /// `create::api::basin::apply_recipe`: applies `recipe_id` of `recipe_type` to the basin at `pos`
-/// (`BasinRecipe.apply` + `notifyChangeOfContents`).
+/// (`BasinRecipe.apply` + `notifyChangeOfContents`). A transaction around it that aborts undoes all
+/// of it.
 pub(crate) fn api_apply_recipe(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -1231,7 +1238,18 @@ pub(crate) fn api_apply_recipe(
     }
     let recipe = recipes::find_basin_recipe(recipe_type, recipe_id)?;
     with_api_level(host, level, |lv| {
-        apply_loaded_recipe(lv, pos, pos, None, &recipe)
+        let (level, dim, dimension) = (lv.level, lv.dim, lv.dimension);
+        // The slots and the spout's buffers are the block entity's; the tanks are the engine's.
+        StoreJournal::within(&mut *lv.host, dim, Store::Basin, pos, |host| {
+            let mut lv = ServerLevel {
+                host,
+                level,
+                dim,
+                dimension,
+            };
+            apply_loaded_recipe(&mut lv, pos, pos, None, &recipe)
+        })
+        .unwrap_or(Some(false))
     })
 }
 
@@ -2663,8 +2681,6 @@ mod addon_basin_tests {
         );
     }
 
-    /// `BasinRecipe.apply` rolls once: a real result with nowhere to put it refuses the recipe,
-    /// while an empty roll still uses up the ingredients.
     #[test]
     fn a_recipe_takes_one_of_a_named_stack_and_leaves_the_rest_named() {
         isolated_assembly(
@@ -2711,6 +2727,8 @@ mod addon_basin_tests {
         );
     }
 
+    /// `BasinRecipe.apply` rolls once: a real result with nowhere to put it refuses the recipe,
+    /// while an empty roll still uses up the ingredients.
     #[test]
     fn a_low_chance_result_with_no_taker_is_refused_and_an_empty_roll_uses_the_inputs() {
         isolated_assembly(
@@ -3632,6 +3650,167 @@ mod addon_basin_tests {
                     assert!(!bottle.test_fluid(&s, &c.input_fluids[0]));
                 });
             },
+        );
+    }
+
+    #[test]
+    fn a_predicate_that_panicked_holds_its_recipe_back() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_predicate_that_panicked_holds_its_recipe_back",
+            || {
+                use std::sync::atomic::Ordering;
+                crate::api::basin::register_recipe_predicate(MOLDING, |_| {
+                    ASKED.fetch_add(1, Ordering::SeqCst);
+                    panic!("boom")
+                })
+                .unwrap();
+                with_molding(|s| {
+                    put_molding_inputs(s, 1);
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    let mut looks = 0;
+                    for _ in 0..1000 {
+                        let pending = with_world(|w| {
+                            let press = &w.dims[0].presses[&PRESS_POS];
+                            press.operator.checker.pending()
+                        });
+                        looks += usize::from(pending == Some(true));
+                        step_press(s);
+                        assert!(!press_running());
+                    }
+                    assert!(Role::BasinPredicate.dropped(MOLDING));
+                    assert_eq!(asked(), 1);
+                    // As often as over a basin no recipe fits: when it changes, and by
+                    // `recipeBackupCheck` every 21st lazy tick.
+                    assert!(looks < 10, "{looks} looks in 1000 ticks");
+                    assert_eq!(plates(s), 0);
+                    for slot in [0, 1] {
+                        assert_eq!(s.level().slot(BASIN_POS, slot).unwrap().count(), 1);
+                    }
+                    let level = s.level().level;
+                    assert_eq!(
+                        api_apply_recipe(
+                            &mut *s.level().host,
+                            level,
+                            BASIN_POS,
+                            MOLDING,
+                            MOLDING_RECIPE
+                        ),
+                        Some(false)
+                    );
+                    // Registered again, its answer counts again.
+                    crate::api::basin::register_recipe_predicate(MOLDING, |_| true).unwrap();
+                    with_world(|w| w.dims[0].notify_basin_contents(BASIN_POS));
+                    for _ in 0..400 {
+                        step_press(s);
+                    }
+                    assert_eq!(plates(s), 1);
+                });
+            },
+        );
+    }
+
+    /// `apply_recipe` in a basin fill's commit, onto a basin facing `state`; the fill then panics.
+    fn fill_applies_and_panics(state: &str) {
+        const BELOW: [i32; 3] = [3, 63, 1];
+        let extra = [(BASIN_DOWN, 0), (BASIN_EAST, 1)];
+        let (mut s, world) = TestServer::with_create(&extra, &[SUGAR, IRON]);
+        with_test_world(world, || {
+            s.whole_transactions = true;
+            let level = s.level().level;
+            note_level(level, 0);
+            setup_basin(&mut s, state);
+            let sideways = state == BASIN_EAST;
+            if sideways {
+                let taker = s.state(BASIN_DOWN);
+                assert!(s.level().set_state(BELOW, taker, update_all()));
+            }
+            s.put_slot(BASIN_POS, 0, Some(s.stack(SUGAR, 4)));
+            let tanks = basin::Tanks {
+                input: [Some((Fluid::Water, 500)), None],
+                output: [Some((Fluid::Honey, 30)), None],
+            };
+            with_world(|w| w.set_basin_fluids(0, BASIN_POS, tanks));
+            install_recipes(
+                Vec::new(),
+                Vec::new(),
+                HashMap::from([(
+                    "mymod:casting".into(),
+                    vec![basin::Recipe {
+                        id: "mymod:cast".into(),
+                        ingredients: vec![vec![SUGAR.into()]],
+                        results: vec![Output {
+                            item: IRON.into(),
+                            count: 1,
+                            chance: 1.0,
+                        }],
+                        time: 100,
+                        heat: basin::HeatReq::None,
+                        fluids: vec![(Ingredient::Fluid(Fluid::Water), 250)],
+                        fluid_results: vec![(Fluid::Honey, 100)],
+                    }],
+                )]),
+            );
+            let fill = |s: &mut TestServer, panics: bool| {
+                let lv = s.level();
+                Role::SpoutBasin.commit(&mut *lv.host, "mymod:cast", "fill", |host| {
+                    let made =
+                        api_apply_recipe(host, level, BASIN_POS, "mymod:casting", "mymod:cast");
+                    assert_eq!(made, Some(true));
+                    assert_ne!(basin_tanks(0, BASIN_POS), tanks);
+                    assert!(!panics, "boom");
+                })
+            };
+            let kept = |s: &mut TestServer| {
+                let lv = s.level();
+                (
+                    basin_slots(&lv, BASIN_POS),
+                    basin_tanks(0, BASIN_POS),
+                    lv.entity_at(BASIN_POS).unwrap().data(&*lv.host),
+                    with_world(|w| w.committed_basin(0, BASIN_POS)),
+                )
+            };
+            let before = kept(&mut s);
+            Role::SpoutBasin.registered("mymod:cast");
+            assert_eq!(fill(&mut s, true), None);
+            assert_eq!(kept(&mut s), before);
+            super::super::spoutput::turn(&mut s.level(), BASIN_POS);
+            assert_eq!(kept(&mut s), before, "nothing left to go out");
+
+            Role::SpoutBasin.registered("mymod:cast");
+            assert_eq!(fill(&mut s, false), Some(()));
+            let (slots, now, ..) = kept(&mut s);
+            let slots = slots.unwrap();
+            assert_eq!(slots[0], Some((SUGAR.to_owned(), 3)));
+            assert_eq!(now.input[0], Some((Fluid::Water, 250)));
+            let honey = if sideways { 30 } else { 130 };
+            assert_eq!(now.output[0], Some((Fluid::Honey, honey)));
+            let iron = slots[basin::OUTPUTS.start].clone();
+            assert_eq!(iron, (!sideways).then(|| (IRON.to_owned(), 1)));
+            assert_eq!(
+                api_can_continue(&*s.level().host, level, BASIN_POS),
+                Some(!sideways)
+            );
+            assert_eq!(
+                with_world(|w| w.committed_basin(0, BASIN_POS)),
+                Some(Some(now))
+            );
+            recipes::clear();
+        });
+    }
+
+    #[test]
+    fn a_recipe_a_panicking_fill_applied_is_undone() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_recipe_a_panicking_fill_applied_is_undone",
+            || fill_applies_and_panics(BASIN_DOWN),
+        );
+    }
+
+    #[test]
+    fn a_recipe_a_panicking_fill_applied_leaves_nothing_at_the_spout() {
+        isolated_assembly(
+            "glue::processing::basin::addon_basin_tests::a_recipe_a_panicking_fill_applied_leaves_nothing_at_the_spout",
+            || fill_applies_and_panics(BASIN_EAST),
         );
     }
 }

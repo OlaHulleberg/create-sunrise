@@ -1,5 +1,6 @@
 //! Addon processing types for encased fans (`FanProcessingType`).
 
+use crate::glue::addon_calls::Role;
 use crate::platform::{
     BlockState, EntityRef, FluidKey, Identifier, ItemStack, LevelRef, ServerHost,
 };
@@ -116,6 +117,7 @@ pub fn register_fan_type(
     };
     let index = types.partition_point(|entry| entry.1 >= priority);
     types.insert(index, (key, priority, processing));
+    Role::FanType.registered(id);
     Ok(())
 }
 
@@ -159,8 +161,11 @@ pub(crate) fn select<'a>(
     let Some(query) = query() else {
         return builtin;
     };
-    fan::select(builtin, types.iter().copied(), |handler| {
-        handler.is_valid_at(&query)
+    let candidates = types
+        .iter()
+        .map(|&(id, priority, handler)| (id, priority, (id, handler)));
+    fan::select(builtin, candidates, |&(id, handler)| {
+        Role::FanType.call(id, "is_valid_at", || handler.is_valid_at(&query)) == Some(true)
     })
 }
 

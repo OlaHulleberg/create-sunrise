@@ -406,8 +406,9 @@ pub mod points {
     /// with its cost, or `None` for no edge point now (no mark, no cost). Asked on the server
     /// thread when the block entity loads, when the block is placed or its state changes, when a
     /// structure puts its data back, and on [`refresh`]; never by a route search. The first ask
-    /// after a placement may come with empty data. It must be pure, quick, and must not panic,
-    /// change the world or call Create's API.
+    /// after a placement may come with empty data. It must be pure and quick, and must not
+    /// change the world or call Create's API. If it panics it is dropped ([`crate::api`]): its
+    /// blocks are then no edge points.
     pub type PointFn = fn(&PointQuery<'_>) -> Option<PointSpec>;
 
     /// Registers `block`, whose block entity type is `kind`, as an edge point whose cost `point`
@@ -924,6 +925,7 @@ pub mod track {
 /// `ScheduleInstruction`, `ScheduleWaitCondition`).
 pub mod schedule {
     use super::*;
+    use crate::glue::addon_calls::Role;
     use std::sync::RwLock;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1001,8 +1003,8 @@ pub mod schedule {
     /// head of a column, while the railway evaluates conditions (`ScheduleRuntime.tickConditions`):
     /// never while the train is paused, travelling, cooling down or on an entry holding an
     /// unregistered part. It must be pure: it is asked while the railway is held, so reads of
-    /// this module answer `None`, and it may not change the world. It must not panic: a panic
-    /// switches Create's level tick off for the rest of the session, and every train stops.
+    /// this module answer `None`, and it may not change the world. If it panics it is dropped
+    /// ([`crate::api`]), and trains whose schedule holds `id` pause as for an unregistered part.
     ///
     /// Re-registering `id` replaces the previous callback. Ids in `create:` or `minecraft:` and
     /// malformed ids are refused.
@@ -1016,19 +1018,13 @@ pub mod schedule {
         let mut list = CONDITIONS.write().unwrap_or_else(|e| e.into_inner());
         list.retain(|(existing, _)| existing != id);
         list.push((id.to_owned(), callback));
+        Role::Condition.registered(id);
         ANY_CONDITION.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     pub(crate) fn condition_registered(id: &str) -> bool {
-        if !ANY_CONDITION.load(Ordering::Relaxed) {
-            return false;
-        }
-        CONDITIONS
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|(existing, _)| existing == id)
+        condition_fn(id).is_some()
     }
 
     pub(crate) fn condition_fn(id: &str) -> Option<ConditionFn> {
@@ -1039,7 +1035,7 @@ pub mod schedule {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|(existing, _)| existing == id)
+            .find(|(existing, _)| existing == id && !Role::Condition.dropped(id))
             .map(|(_, f)| *f)
     }
 
