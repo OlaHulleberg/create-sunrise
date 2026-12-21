@@ -298,6 +298,13 @@ pub struct Dimension {
     /// walks at its controller, and the rest keep what they had (a belt joined from the side
     /// leaves its old controller running a belt of its own).
     belt_stale: HashMap<[i32; 3], crate::belt::SavedSegment>,
+    /// The controllers whose saved chain is not whole here, each behind the cell it stops at.
+    belt_awaited: std::collections::BTreeSet<([i32; 3], [i32; 3])>,
+    /// Those of them whose chain may go on since: the next segment restored tries them.
+    belt_due: std::collections::BTreeSet<[i32; 3]>,
+    /// How often a saved chain was walked to form its belt.
+    #[cfg(test)]
+    belt_walks: usize,
     /// The `inventory` a segment's block entity kept when it stopped being a controller
     /// (`clearKineticInformation`): nothing saves, moves or drops it, and it is the belt's again
     /// if `initBelt` makes the segment a controller.
@@ -637,6 +644,25 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    /// The cell at `pos` holds `segment`, `before` until now: a chain that stopped there may go on,
+    /// and one through a segment that was turned may go anywhere.
+    fn belt_segment_came(
+        &mut self,
+        pos: [i32; 3],
+        before: Option<crate::belt::Segment>,
+        segment: crate::belt::Segment,
+    ) {
+        if self.belt_awaited.is_empty() || before == Some(segment) {
+            return;
+        }
+        let here = match before {
+            Some(_) => ([i32::MIN; 3], [i32::MIN; 3])..=([i32::MAX; 3], [i32::MAX; 3]),
+            None => (pos, [i32::MIN; 3])..=(pos, [i32::MAX; 3]),
+        };
+        let due = self.belt_awaited.extract_if(here, |_| true);
+        self.belt_due.extend(due.map(|(_, controller)| controller));
+    }
+
     /// `Level.isLoaded`. A block already known here is.
     fn is_loaded(&self, pos: [i32; 3]) -> bool {
         self.states.contains_key(&pos) || self.kinetics.is_column_loaded(pos[0] >> 4, pos[2] >> 4)
@@ -2133,6 +2159,11 @@ impl CreateWorld {
                 m.tank.fluid = fluid;
             }
             self.creative_tanks_touched(dim, false);
+        }
+        if let Some(segment) = info.belt {
+            let before = self.dims[dim].states.get(&pos);
+            let before = before.and_then(|s| self.table.belt_segment(*s));
+            self.dims[dim].belt_segment_came(pos, before, segment);
         }
         let d = &mut self.dims[dim];
         // A wheel loaded with its column looks at its flow in its first turn (`initialize`).
@@ -3677,6 +3708,8 @@ impl CreateWorld {
                 .retain(|(cut, _)| (cut[0] >> 4, cut[2] >> 4) != (cx, cz));
             d.belt_stale
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
+            d.belt_awaited
+                .retain(|(_, c)| (c[0] >> 4, c[2] >> 4) != (cx, cz));
             d.belt_hidden
                 .retain(|p, _| (p[0] >> 4, p[2] >> 4) != (cx, cz));
             d.belt_landed
@@ -3708,6 +3741,7 @@ impl CreateWorld {
                         }
                     }
                     if (c[0] >> 4, c[2] >> 4) != (cx, cz) {
+                        d.belt_due.insert(c);
                         d.belt_saved_changes.insert(c);
                         d.belt_saved.insert(
                             c,
@@ -5191,7 +5225,7 @@ impl CreateWorld {
         if saved.controller != pos {
             return false;
         }
-        let Some((_, Some(next))) = self.saved_chain(dim, pos, saved.length) else {
+        let Ok((_, Some(next))) = self.saved_chain(dim, pos, saved.length) else {
             return false;
         };
         if !d.is_loaded(next) {
@@ -5208,21 +5242,22 @@ impl CreateWorld {
     }
 
     /// The `length` segments leading on from the controller at `pos`, as `getBeltChain` walks
-    /// them, and the cell after them. None unless all of them are loaded.
-    fn saved_chain(&self, dim: usize, pos: [i32; 3], length: i32) -> Option<SavedChain> {
+    /// them, and the cell after them. Unless all of them are loaded, the cell it stops at.
+    fn saved_chain(&self, dim: usize, pos: [i32; 3], length: i32) -> Result<SavedChain, [i32; 3]> {
         let d = &self.dims[dim];
         let mut chain = Vec::new();
         let mut next = Some(pos);
         while chain.len() < length as usize {
-            let p = next?;
-            let mut segment = self.table.belt_segment(*d.states.get(&p)?)?;
+            let p = next.ok_or(*chain.last().unwrap_or(&pos))?;
+            let state = d.states.get(&p);
+            let mut segment = state.and_then(|s| self.table.belt_segment(*s)).ok_or(p)?;
             if p == pos {
                 segment.part = crate::belt::Part::Start;
             }
             chain.push(p);
             next = segment.next(p, true);
         }
-        Some((chain, next))
+        Ok((chain, next))
     }
 
     /// `BeltBlock.initBelt`'s loop over the chain (`BeltBlock.java:449-468`): every segment
@@ -5632,14 +5667,19 @@ impl CreateWorld {
         self.form_restored_belt(dim, saved.controller, saved.length, false);
         // A controller still waiting may run its chain through this segment though the
         // segment names another (a belt joined from the side).
-        let waiting: Vec<([i32; 3], i32)> = self.dims[dim]
-            .belt_stale
-            .iter()
-            .filter(|(p, s)| **p == s.controller && **p != saved.controller)
-            .map(|(p, s)| (*p, s.length))
-            .collect();
-        for (controller, length) in waiting {
-            self.form_restored_belt(dim, controller, length, false);
+        for controller in std::mem::take(&mut self.dims[dim].belt_due) {
+            let d = &mut self.dims[dim];
+            let Some(own) = d.belt_stale.get(&controller) else {
+                continue;
+            };
+            let (names, length) = (own.controller, own.length);
+            if controller == saved.controller {
+                if length != saved.length {
+                    d.belt_due.insert(controller);
+                }
+            } else if names == controller {
+                self.form_restored_belt(dim, controller, length, false);
+            }
         }
         self.place(dim, pos, state, false);
     }
@@ -5650,6 +5690,10 @@ impl CreateWorld {
     /// One that leads on past its `length` waits for its controller's turn
     /// ([`Self::saved_too_short`]), which says `as_read`.
     fn form_restored_belt(&mut self, dim: usize, controller: [i32; 3], length: i32, as_read: bool) {
+        #[cfg(test)]
+        {
+            self.dims[dim].belt_walks += 1;
+        }
         let d = &self.dims[dim];
         if d.belts.contains_key(&controller)
             || d.belt_stale
@@ -5658,12 +5702,11 @@ impl CreateWorld {
         {
             return;
         }
-        let Some((chain, next)) = self.saved_chain(dim, controller, length) else {
-            return;
+        let (chain, _) = match self.saved_chain(dim, controller, length) {
+            Ok((_, Some(at))) if !as_read => return self.await_belt(dim, controller, at),
+            Ok(whole) => whole,
+            Err(at) => return self.await_belt(dim, controller, at),
         };
-        if next.is_some() && !as_read {
-            return;
-        }
         let Some(mut segment) = d
             .states
             .get(&controller)
@@ -5703,6 +5746,15 @@ impl CreateWorld {
             },
         );
         d.belt_changes.push(controller);
+    }
+
+    /// The chain of the waiting controller at `controller` stops at `at`.
+    fn await_belt(&mut self, dim: usize, controller: [i32; 3], at: [i32; 3]) {
+        let d = &mut self.dims[dim];
+        let own = d.belt_stale.get(&controller);
+        if own.is_some_and(|s| s.controller == controller) {
+            d.belt_awaited.insert((at, controller));
+        }
     }
 
     /// What the turn of the belt controlled from `controller` (`BeltInventory.tick`, its items
@@ -9916,6 +9968,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn restoring_a_segment_walks_only_the_belts_it_can_join() {
+        let mut w = SavedBelt::world("horizontal");
+        let length = 24;
+        for z in 0..100 {
+            // What is restored last is what every one of the belts waits for.
+            for x in (0..length).filter(|x| *x != 8) {
+                let part = [BELT_START, BELT_MIDDLE][usize::from(x != 0)];
+                w.block_loaded(0, [x, 8, z], if x == length - 1 { BELT_END } else { part });
+                let saved = |index| crate::belt::SavedSegment {
+                    controller: [0, 8, z],
+                    index,
+                    length,
+                };
+                w.restore_belt_segment(0, [x, 8, z], saved(x));
+            }
+        }
+        let restored = 100 * (length as usize - 1);
+        assert!(w.dims[0].belts.is_empty());
+        assert!(
+            w.dims[0].belt_walks <= 2 * restored,
+            "{}",
+            w.dims[0].belt_walks
+        );
+    }
+
+    /// The segment at `x` with `part` (11 start, 12 middle, 13 end) comes with its column.
+    fn comes(w: &mut CreateWorld, x: i32, part: u32, controller: i32, index: i32, length: i32) {
+        w.block_loaded(0, [x, 8, 0], part);
+        let saved = crate::belt::SavedSegment {
+            controller: [controller, 8, 0],
+            index,
+            length,
+        };
+        w.restore_belt_segment(0, [x, 8, 0], saved);
+    }
+
+    #[test]
+    fn a_belt_that_runs_through_anothers_segments_forms_in_any_order() {
+        // The segments from x = 16 on still name a belt that starts there.
+        fn load(w: &mut CreateWorld, x: i32) {
+            match x {
+                11 => comes(w, x, 11, 11, 0, 8),
+                12..16 => comes(w, x, 12, 11, x - 11, 8),
+                18 => comes(w, x, 13, 16, 2, 3),
+                _ => comes(w, x, 12, 16, x - 16, 3),
+            }
+        }
+        for shift in 0..8 {
+            for back in [false, true] {
+                let mut order: Vec<i32> = (11..19).collect();
+                order.rotate_left(shift);
+                if back {
+                    order.reverse();
+                }
+                let mut w = SavedBelt::world("horizontal");
+                for cx in 0..2 {
+                    w.column_loaded(0, cx, 0);
+                }
+                for &x in &order {
+                    load(&mut w, x);
+                }
+                let formed = &w.dims[0].belts[&[11, 8, 0]];
+                assert_eq!(formed.chain.len(), 8, "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_belt_whose_chain_became_whole_forms_with_the_next_segment_restored() {
+        let formed = |w: &mut CreateWorld| {
+            comes(w, 9, 12, 8, 1, 4);
+            w.dims[0].belts.get(&[0, 8, 0]).map(|b| b.chain.len())
+        };
+        // Its last segment led on, and is an end now.
+        let mut w = SavedBelt::world("horizontal");
+        for (x, part) in [(0, 11), (1, 12), (2, 12)] {
+            comes(&mut w, x, part, 0, x, 3);
+        }
+        assert_eq!(formed(&mut w), None);
+        w.block_changed(0, [2, 8, 0], 12, 13);
+        assert_eq!(formed(&mut w), Some(3));
+        // What was let go of it comes back naming another, or none.
+        let mut w = SavedBelt::world("horizontal");
+        for cx in 0..2 {
+            w.column_loaded(0, cx, 0);
+        }
+        for x in 14..18 {
+            let part = [11, 12, 12, 13][x as usize - 14];
+            comes(&mut w, x, part, 14, x - 14, 4);
+        }
+        w.column_unloaded(0, 1, 0);
+        assert!(w.dims[0].belts.is_empty());
+        w.column_loaded(0, 1, 0);
+        w.block_loaded(0, [16, 8, 0], 12);
+        comes(&mut w, 17, 13, 16, 1, 2);
+        assert_eq!(w.dims[0].belts[&[14, 8, 0]].chain.len(), 4);
+        // Its last segment names it with another length.
+        let mut w = SavedBelt::world("horizontal");
+        comes(&mut w, 0, 11, 0, 0, 3);
+        comes(&mut w, 1, 12, 0, 1, 3);
+        comes(&mut w, 2, 13, 0, 2, 5);
+        assert!(w.dims[0].belts.is_empty());
+        assert_eq!(formed(&mut w), Some(3));
     }
 
     #[test]

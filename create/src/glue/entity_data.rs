@@ -424,6 +424,12 @@ fn told(dim: usize, pos: [i32; 3], block: Block) -> bool {
         && (block != Block::Belt || with_world(|w| w.block_at(dim, pos)).flatten().is_some())
 }
 
+/// The engine has the block entity at `pos` of level `dim` from here on. Where the mod breaks it, the
+/// notice of that comes after the engine lost it: it is not one the mod is yet to be told of.
+pub fn told_of(dim: usize, pos: [i32; 3]) {
+    ARRIVED.with_borrow_mut(|a| a.remove(&(dim, pos)));
+}
+
 fn arrived(host: &dyn crate::platform::Host, dim: usize, level: LevelRef, [x, z]: [i32; 2]) {
     let all = level.block_entities(host, [x, i32::MIN, z], [x + 16, i32::MAX, z + 16]);
     for pos in all.into_iter().flatten().map(|e| e.pos) {
@@ -1539,6 +1545,49 @@ mod tests {
                         let breaks = with_world(|w| w.dims[0].belt_breaks.clone());
                         assert_eq!(breaks.unwrap(), [at(2), at(0)], "{known}");
                     }
+                });
+            },
+        );
+    }
+
+    /// The mod's own write takes a segment out of the engine at once, and the host's notice of it
+    /// comes later.
+    #[test]
+    fn a_belt_the_mod_broke_as_its_column_came_stays_gone() {
+        use crate::glue::kinetics::{kind, read_entity, register_kinetics, write_now};
+        use crate::glue::trains::test_server::{
+            AIR, BELT_EAST, BELT_END_EAST, BELT_MIDDLE_EAST, LevelView, TestServer,
+            isolated_assembly,
+        };
+        isolated_assembly(
+            "glue::entity_data::tests::a_belt_the_mod_broke_as_its_column_came_stays_gone",
+            || {
+                let (mut s, world) = TestServer::with_extra_states(&[], &[], register_kinetics);
+                crate::glue::world::with_test_world(world, || {
+                    let at = |x: i32| [x, 64, 0];
+                    let marked = Compound::from([(MARKER.into(), Tag::Byte(1))]);
+                    for (x, name) in (0..).zip([BELT_EAST, BELT_MIDDLE_EAST, BELT_END_EAST]) {
+                        s.place(at(x), name);
+                        s.set_entity_kind(at(x), kind().unwrap());
+                        s.entity_data.insert(at(x), marked.clone());
+                    }
+                    let old = [0, 1, 2].map(|x| s.level().block(at(x)));
+                    crate::glue::COLUMNS.with_borrow_mut(|c| c.insert((0, [0, 0])));
+                    arrive_at(&LevelView(&s), 0, at(1));
+                    assert_eq!(ARRIVED.with_borrow(HashMap::len), 3);
+                    for x in 0..3 {
+                        with_world(|w| read_entity(w, 0, at(x), old[x as usize], &marked));
+                    }
+                    let air = s.state(AIR);
+                    let flags = crate::glue::server::update_all();
+                    s.held_notices = Some(Vec::new());
+                    for x in 0..3 {
+                        let lv = &mut s.level();
+                        assert!(write_now(lv, at(x), |lv| lv.set_state(at(x), air, flags)));
+                    }
+                    s.release_notices();
+                    let left = with_world(|w| [0, 1, 2].map(|x| w.state_at(0, at(x))));
+                    assert_eq!(left, Some([None; 3]));
                 });
             },
         );
