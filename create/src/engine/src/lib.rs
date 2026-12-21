@@ -111,6 +111,7 @@ pub mod processing;
 pub mod psi;
 pub mod pulley;
 pub mod rail;
+pub mod rejoin;
 pub mod runtime_data;
 pub mod saw;
 pub mod schedule;
