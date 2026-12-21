@@ -582,16 +582,7 @@ fn held(lv: &mut ServerLevel<'_>, last: Option<EntityRef>, at: [f64; 3]) -> Opti
 /// would respawn if there is none. False if that can't be yet: the chunks there still load.
 fn put_down(lv: &mut ServerLevel<'_>, player: PlayerRef, at: [f64; 3], refused: &mut bool) -> bool {
     let e = player.entity();
-    let lanes = with_world(|w| {
-        let r = &w.railway;
-        let reach = f64::from(rejoin::AROUND) + 1.0;
-        let cars = r
-            .trains
-            .iter()
-            .flat_map(|t| t.cars.iter().map(|c| (t.heading, c)));
-        Lanes::near(&r.net.graph, cars, lv.dim, at, reach)
-    });
-    match rejoin::ground(&mut Blocks { lv, lanes }, at, BODY) {
+    match ground(lv, at) {
         Some(to) if to == at => return true,
         Some(to) => return e.teleport_to(&mut *lv.host, to, None),
         None => {}
@@ -600,10 +591,21 @@ fn put_down(lv: &mut ServerLevel<'_>, player: PlayerRef, at: [f64; 3], refused: 
         Ok(to) => {
             let id = to.level.dimension().id(&*lv.host).map(str::to_owned);
             let turned = Some([to.yaw, to.pitch]);
-            if id.is_some_and(|id| e.teleport_to_level(&mut *lv.host, &id, to.position, turned)) {
-                return true;
+            // There may be no ground there either: who stands on nothing falls into the void.
+            let here = id.is_some() && id == level_id(lv.dim);
+            match if here {
+                ground(lv, to.position)
+            } else {
+                Some(to.position)
+            } {
+                Some(at)
+                    if id.is_some_and(|id| e.teleport_to_level(&mut *lv.host, &id, at, turned)) =>
+                {
+                    return true;
+                }
+                Some(_) => "the game refused to take them there".to_owned(),
+                None => "no ground there".to_owned(),
             }
-            "the game refused to take them there".to_owned()
         }
         Err(why) => format!("{why:?}"),
     };
@@ -613,6 +615,21 @@ fn put_down(lv: &mut ServerLevel<'_>, player: PlayerRef, at: [f64; 3], refused: 
         );
     }
     false
+}
+
+/// Where a player at `at` in level `lv` stands: on the ground below, out of harm and of the way
+/// of trains ([`rejoin::ground`]).
+fn ground(lv: &mut ServerLevel<'_>, at: [f64; 3]) -> Option<[f64; 3]> {
+    let lanes = with_world(|w| {
+        let r = &w.railway;
+        let reach = f64::from(rejoin::AROUND) + 1.0;
+        let cars = r
+            .trains
+            .iter()
+            .flat_map(|t| t.cars.iter().map(|c| (t.heading, c)));
+        Lanes::near(&r.net.graph, cars, lv.dim, at, reach)
+    });
+    rejoin::ground(&mut Blocks { lv, lanes }, at, BODY)
 }
 
 struct Blocks<'l, 'a> {
@@ -884,10 +901,16 @@ mod tests {
                         assert_ne!(r.told(), Some(Vec::new()), "not let go");
                         assert_eq!(r.at(), left);
                     }
+                    // Their respawn point over nothing as well.
                     r.s.respawn = Some([8.5, 70.0, 8.5]);
+                    (0..20).for_each(|_| r.tick());
+                    assert!(r.s.level_teleports.is_empty(), "not into the void");
+                    assert!(BACK.with_borrow(|b| b.contains_key(&1)), "held");
+                    let stone = r.s.state("minecraft:stone");
+                    r.s.blocks.insert([8, 66, 8], stone);
                     (0..10).for_each(|_| r.tick());
                     let went = r.s.level_teleports.last().unwrap();
-                    assert_eq!(went.2, [8.5, 70.0, 8.5]);
+                    assert_eq!(went.2, [8.5, 67.0, 8.5], "on the ground there");
                     assert_eq!(r.told(), Some(Vec::new()), "let go");
                     assert!(BACK.with_borrow(HashMap::is_empty));
                 });
