@@ -44,6 +44,12 @@ pub fn rope_pulley(may_build: bool, sneaking: bool, hand_empty: bool) -> Option<
     (may_build && !sneaking && hand_empty).then_some(Answer::Success)
 }
 
+/// `SawBlock.useItemOn` once its placement helper passed: an empty hand of either side takes what
+/// lies on a saw facing up, one that holds nothing too; anything else passes.
+pub fn saw(up: bool, hand_empty: bool) -> Option<Answer> {
+    (up && hand_empty).then_some(Answer::Success)
+}
+
 /// `GantryCarriageBlock.useItemOn`: only an empty hand of a player who may build and does not
 /// sneak takes the click, which has the carriage look for its shaft and try to start again
 /// (`checkValidGantryShaft`); anything else passes.
@@ -403,6 +409,15 @@ mod tests {
         );
         assert_eq!(station(true, None), None);
         assert_eq!(station(false, Some("create:wrench")), None);
+    }
+
+    /// `SawBlock.useItemOn` gives its items to an empty hand on a saw facing up, and passes else.
+    #[test]
+    fn an_upward_saw_answers_an_empty_hand_alone() {
+        assert_eq!(saw(true, true), Some(Answer::Success));
+        assert_eq!(saw(true, false), None);
+        assert_eq!(saw(false, true), None);
+        assert_eq!(saw(false, false), None);
     }
 
     /// The bearings and the elevator pulley fail a player who may not build or sneaks, take an

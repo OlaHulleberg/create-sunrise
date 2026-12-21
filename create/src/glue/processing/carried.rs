@@ -12,6 +12,7 @@ use crate::glue::world::with_world;
 use crate::platform::{Compound, Tag};
 use create_engine::Block;
 use create_engine::contraption::Transform;
+use create_engine::processing::Stack;
 use create_engine::world::Dimension;
 use create_engine::{basin, crafter, crafter_input, tank};
 
@@ -199,7 +200,7 @@ pub(super) fn carry_in(
                     else {
                         return None;
                     };
-                    Some((id.to_string_lossy(), slot_count(*n)))
+                    Some(Stack::new(id.to_string_lossy(), slot_count(*n)))
                 })
                 .collect();
             // `[remaining's bits, applied, index]`, converted once here; `saw_from` bounds them.
@@ -211,7 +212,6 @@ pub(super) fn carry_in(
                     .map_or(0.0, |b| crate::glue::f32_from_int_bits(*b)),
                 state.get(1).is_some_and(|v| *v != 0),
                 state.get(2).copied().unwrap_or(0),
-                None,
             );
             with_world(|w| w.dims[dim].saws.insert(pos, s));
         }

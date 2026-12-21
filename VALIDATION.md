@@ -9,6 +9,55 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Items partway through a sequenced assembly, and an empty hand on a saw (branch `fix/saw-items`, #1304, #1302), in game on Dev `814d486`
+
+- **Progress lost (#1304).** The port names an item in two ways: whole, with everything it carries, or with its place in a sequenced assembly beside the name.
+  A saw kept that place once for all its stacks, and what it handed on when it was removed was names and counts only. So a saw broken or taken by a wrench,
+  broken by `/setblock … destroy` or on the structure it had landed with dropped the item as if it had never been cut.
+- **Now:** each stack in a saw carries its own progress (`processing::Stack`), and a removed inventory is handed on as those stacks, so whatever drops them has it.
+- **The same cause elsewhere:**
+  - A belt handed an item to an item drain by its name alone: the drain gave it back without its progress.
+  - A belt handing a stack to an ejector asked about it by its name alone. A stack with progress never joined the same one there, and waited on the belt.
+  - What a drain, an ejector or an arm gave a belt kept its progress inside the name, where the machines over the belt don't look. The belt now takes it out.
+  - A brass tunnel's stack taken by hand, when the game's slot doesn't have it yet.
+  - The belt, depot, deployer, press, spout, basin, crafter, arm, funnel, packager and crushing wheels were read through for it; the depot and the wheels keep the whole
+    item, and the others pass it with its progress.
+- **An empty hand on a saw (#1302).** `SawBlock.useItemOn` was missing. An empty hand on a saw facing up now takes all its stacks; what has no room falls at the player.
+  With something in the main hand and nothing in the other, the other hand takes them, as in Create. The client answers the same click, so nothing else is used.
+- **The other machines' clicks, against their Java.** Basin and crafter only looked at the main hand: an empty off hand now empties a basin, and a stack in the off hand
+  goes into a crafter. A sneaking player with something in hand no longer uses a basin or millstone. The crushing wheels have no such click in Create.
+- **No room in creative.** A stack a machine gave back to a creative player with a full inventory was deleted (the game's `/give` does that). It now falls at
+  them, as with `placeItemBackInInventory`.
+
+Played in survival (20 health; the piston and belt scenes were watched in creative), each item found by its data with `execute if entity` and `execute if items`. "Main" is `10e1b3ee`. The datapack's sequence is two cuts, twice, then a
+diamond. "Partway" is that item after one or two cuts. Scripts: `/root/orch/rig-1304`.
+
+| Scene | Main, single player | Main, server | Fix, single player | Fix, server |
+| --- | --- | --- | --- | --- |
+| Partway in a saw: broken by hand, by wrench, by `/setblock … destroy` | 0 of 3 with progress | 0 of 3 | 3 of 3 | 3 of 3 |
+| Cut, and its way out blocked, then broken: the step after the cut | lost | lost | kept | kept |
+| Carried by a piston, landed, then broken | in the saw; lost when broken | the same | kept | kept |
+| One broken saw's drop and one saw still holding, saved, the game killed, opened, the second broken | 0 of 2 with progress | 0 of 2 | 2 of 2 | 2 of 2 |
+| From a belt through an item drain | lost | lost | kept | kept |
+| Three marked ingots from a belt to an ejector, all broken | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |
+| Empty hand on a saw: partway and named, a named worn sword, one after a cut | stay in the saw | stay | all taken, saw empty, a second click gives nothing | the same |
+| A named sword in the main hand | stays in the saw | stays | taken, own sword kept | the same |
+| All 36 slots full, empty off hand | stays in the saw | stays | falls at the player | the same |
+| Spectator; a saw on its side | stays | stays | stays | stays |
+| Nine stacks (258 items) of a package, empty inventory | stay in the saw | stay | 258 in the inventory | the same |
+| The same, one slot free | stay in the saw | stay | 64 in the inventory, 194 on the ground | the same |
+| Basin: sticks in the main hand, empty off hand | stays in the basin | stays | taken, sticks kept | the same |
+| Basin: two stacks, one free slot, creative | the second deleted | not played | the second falls at the player | not played |
+| Two players clicking one saw at once, 7 times, then the second alone | | | not possible | 8 of 8 items, one player each time |
+
+A partway item taken from a saw and put back on one needed exactly the two cuts it had left before it became a diamond.
+
+Not played: the off hand on a crafter, a sneaking player with a bucket or a fuel at a basin or millstone, and a structure landing on a saw's own place; tests cover the
+crafter's off hand, the basin while sneaking, and the drops of a saw a structure lands over. That marked stacks join on an ejector was seen only with the fix (three
+ingots in one stack); a test covers it, and the progress a belt takes out of a name and the brass tunnel's stack too. Each of the new glue tests was run with its fix taken out and failed.
+
+`/setblock` without `destroy`, `/fill` and `/clone` over a saw drop nothing from it, before and after; `/clone … move` takes the item along.
+
 ## A broken railway curve came back after the world was reopened (branch `fix/curve-kept`, #1305), in game on Dev `814d486`
 
 - **Not written.** The railway's file (`railway.nbt`) was written only when something had built the track graph since the last save: trains, signals, or a right

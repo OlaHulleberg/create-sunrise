@@ -371,7 +371,7 @@ pub struct Dimension {
     pub running_crushers: Vec<[i32; 3]>,
     /// The inventories of removed crushing wheel controllers and saws, for their block entities'
     /// removal to spill (`CrushingWheelControllerBlock.onRemove`, `SawBlockEntity.destroy`).
-    pub removed_inventories: HashMap<[i32; 3], Vec<crate::processing::Slot>>,
+    pub removed_inventories: HashMap<[i32; 3], Vec<Option<crate::processing::Stack>>>,
     crusher_saved: HashMap<[i32; 3], crate::crusher::Crusher>,
     /// Blaze burners' fuel (a lit one's block entity: an empty one has none), the burning ones
     /// (the only ones that tick), and fuel saved with a column waiting for its burner.
@@ -13137,7 +13137,8 @@ mod tests {
         w.block_changed(0, at, 2, 0);
         let removed = &w.dims[0].removed_inventories[&at];
         assert_eq!(removed.len(), crate::processing::INVENTORY_SLOTS);
-        assert_eq!(removed[0], Some(("minecraft:cobblestone".to_owned(), 8)));
+        let cobblestone = crate::processing::Stack::new("minecraft:cobblestone", 8);
+        assert_eq!(removed[0], Some(cobblestone));
         assert!(removed[1..].iter().all(Option::is_none));
     }
 
@@ -13157,13 +13158,24 @@ mod tests {
         let mut w = CreateWorld::new(table);
         let at = [0, 8, 0];
         w.block_changed(0, at, 0, 2);
-        let mut s = crate::saw::Saw::default();
-        s.insert(0, "minecraft:oak_log", &[], true);
-        w.dims[0].saws.insert(at, s);
-        w.block_changed(0, at, 2, 0);
-        let removed = &w.dims[0].removed_inventories[&at];
-        assert_eq!(removed[0], Some(("minecraft:oak_log".to_owned(), 1)));
-        assert!(removed[1..].iter().all(Option::is_none));
+        let log = crate::processing::Stack::new("minecraft:oak_log", 1);
+        let partway = crate::processing::Stack {
+            progress: Some(crate::sequenced::Progress {
+                id: "x:cut".into(),
+                step: 1,
+            }),
+            ..crate::processing::Stack::new("x:incomplete", 1)
+        };
+        for stack in [log, partway] {
+            let mut s = crate::saw::Saw::default();
+            s.insert(0, stack.clone(), &[], true);
+            w.dims[0].saws.insert(at, s);
+            w.block_changed(0, at, 2, 0);
+            let removed = &w.dims[0].removed_inventories[&at];
+            assert_eq!(removed[0], Some(stack));
+            assert!(removed[1..].iter().all(Option::is_none));
+            w.block_changed(0, at, 0, 2);
+        }
     }
 
     #[test]

@@ -118,12 +118,40 @@ pub type Slot = Option<(String, u8)>;
 /// `ProcessingInventory`'s slots (`super(32)`).
 pub const INVENTORY_SLOTS: usize = 32;
 
+/// A whole stack: its name, its count, and the sequenced assembly progress it carries when the
+/// name doesn't hold it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub item: String,
+    pub count: u8,
+    pub progress: Option<crate::sequenced::Progress>,
+}
+
+impl Stack {
+    pub fn new(item: impl Into<String>, count: u8) -> Stack {
+        Stack {
+            item: item.into(),
+            count,
+            progress: None,
+        }
+    }
+}
+
+impl From<(String, u8)> for Stack {
+    fn from((item, count): (String, u8)) -> Stack {
+        Stack::new(item, count)
+    }
+}
+
 /// A crushing wheel controller's or saw's `ProcessingInventory` slot by slot, as
 /// `ItemHelper.dropContents` walks it: the input in slot 0, the results from slot 1 once applied.
-pub fn inventory_slots(slots: Vec<(String, u8)>, applied: bool) -> Vec<Slot> {
+pub fn inventory_slots(
+    stacks: impl IntoIterator<Item = impl Into<Stack>>,
+    applied: bool,
+) -> Vec<Option<Stack>> {
     let mut out = vec![None; INVENTORY_SLOTS];
-    for (slot, stack) in out.iter_mut().skip(usize::from(applied)).zip(slots) {
-        *slot = Some(stack);
+    for (slot, stack) in out.iter_mut().skip(usize::from(applied)).zip(stacks) {
+        *slot = Some(stack.into());
     }
     out
 }
@@ -220,23 +248,18 @@ pub fn tick_millstone(
     None
 }
 
-/// `ItemHelper.addToList`: `n` of `item` onto the stacks of it in `list` (up to `max` each),
-/// the rest as a new stack.
-pub fn add_to_list(
-    list: &mut Vec<(String, u8)>,
-    item: String,
-    mut n: u8,
-    max: &impl Fn(&str) -> u8,
-) {
-    for (have, m) in list.iter_mut() {
-        if n > 0 && *have == item {
-            let moved = n.min(max(have).saturating_sub(*m));
-            *m += moved;
-            n -= moved;
+/// `ItemHelper.addToList`: `stack` onto those like it in `list` (up to `max` each), the rest as a
+/// new stack.
+pub fn add_to_list(list: &mut Vec<Stack>, mut stack: Stack, max: &impl Fn(&str) -> u8) {
+    for have in list.iter_mut() {
+        if stack.count > 0 && have.item == stack.item && have.progress == stack.progress {
+            let moved = stack.count.min(max(&have.item).saturating_sub(have.count));
+            have.count += moved;
+            stack.count -= moved;
         }
     }
-    if n > 0 {
-        list.push((item, n));
+    if stack.count > 0 {
+        list.push(stack);
     }
 }
 
@@ -249,9 +272,9 @@ mod tests {
         let gravel = ("minecraft:gravel".to_owned(), 6);
         let before = inventory_slots(vec![gravel.clone()], false);
         assert_eq!(before.len(), INVENTORY_SLOTS);
-        assert_eq!(before[0], Some(gravel.clone()));
+        assert_eq!(before[0], Some(gravel.clone().into()));
         let after = inventory_slots(vec![gravel.clone()], true);
-        assert_eq!((&after[0], &after[1]), (&None, &Some(gravel)));
+        assert_eq!((&after[0], &after[1]), (&None, &Some(gravel.into())));
         assert!(after[2..].iter().all(Option::is_none));
     }
 

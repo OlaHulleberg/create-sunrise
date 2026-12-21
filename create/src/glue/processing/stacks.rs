@@ -193,6 +193,57 @@ pub fn name_of(
     }
 }
 
+/// `stack` marked with `progress`, whose recipe may be gone (then at no fraction of it).
+pub fn mark(stack: &mut ItemStack, progress: &create_engine::sequenced::Progress) {
+    let fraction = super::transitional_of(progress).map_or(0.0, |t| t.2);
+    set_sequenced_progress(stack, &progress.id, progress.step, fraction);
+}
+
+/// `s` as the game's stack, its progress on it; `make` makes one of a name and a count
+/// ([`known_stack`] or [`stack`]).
+pub fn whole(
+    s: &create_engine::processing::Stack,
+    make: impl Fn(&str, u32) -> Option<ItemStack>,
+) -> Option<ItemStack> {
+    let mut stack = make(&s.item, u32::from(s.count))?;
+    if let Some(p) = &s.progress {
+        mark(&mut stack, p);
+    }
+    Some(stack)
+}
+
+/// The name `name` and `progress` make together (`items::key_of` of the stack), for what keeps a
+/// stack by its name alone; [`split_name`] takes them apart.
+pub fn whole_name<'a>(
+    host: &dyn Host,
+    name: &'a str,
+    progress: Option<&create_engine::sequenced::Progress>,
+) -> std::borrow::Cow<'a, str> {
+    let marked = progress.and_then(|p| {
+        let mut one = stack(host, name, 1)?;
+        mark(&mut one, p);
+        Some(items::key_of(host, &one))
+    });
+    marked.map_or(name.into(), Into::into)
+}
+
+/// A name as belts, saws and brass tunnels keep it, and the sequenced assembly progress it held;
+/// None when it held none.
+pub fn split_name(name: &str) -> Option<(String, create_engine::sequenced::Progress)> {
+    static MARK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut hex = String::new();
+        names::push_hex(&mut hex, SEQUENCED_KEY.as_bytes());
+        hex
+    });
+    let (_, data) = name.split_once('#')?;
+    if !data.contains(MARK.as_str()) {
+        return None;
+    }
+    let mut nbt = names::to_nbt(name);
+    let progress = take_progress(&mut nbt)?;
+    Some((names::from_nbt(&nbt), progress))
+}
+
 /// Takes the sequenced assembly's mark off the item compound `item`.
 pub fn take_progress(item: &mut Compound) -> Option<create_engine::sequenced::Progress> {
     let components: crate::platform::JavaString = "components".into();
@@ -355,11 +406,11 @@ impl ServerLevel<'_> {
     /// a refused give is logged. False when refused: a caller that took the stack from a block
     /// clears it only once this is true.
     pub fn give(&mut self, player: PlayerRef, stack: ItemStack) -> bool {
-        let given = player.give_stack(&mut *self.host, stack);
-        if let Err(e) = &given {
-            crate::create_log!("[create] giving a stack to a player: {e:?}");
+        let given = crate::glue::items::place_back(&mut *self.host, player, stack);
+        if !given {
+            crate::create_log!("[create] a player was refused a stack given back to them");
         }
-        given.is_ok()
+        given
     }
 
     /// The stack in `player`'s main hand.
@@ -372,13 +423,6 @@ impl ServerLevel<'_> {
     #[must_use]
     pub fn set_held(&mut self, player: PlayerRef, stack: Option<ItemStack>) -> bool {
         crate::glue::items::set_held(&mut *self.host, player, Hand::Main, stack)
-    }
-
-    /// `n` of the main hand's stack used up. False when there was no stack or the hand did not
-    /// take the rest.
-    #[must_use]
-    pub fn take_held(&mut self, player: PlayerRef, n: u32) -> bool {
-        crate::glue::items::shrink_held(&mut *self.host, player, Hand::Main, n)
     }
 
     /// Whether `player` is in creative mode.

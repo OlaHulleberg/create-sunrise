@@ -361,9 +361,9 @@ impl CreateWorld {
 
 /// The pending spill of a store removed at `pos`, if not spilled yet, set to `slots`.
 fn respill(
-    removed: &mut std::collections::HashMap<[i32; 3], Vec<crate::processing::Slot>>,
+    removed: &mut std::collections::HashMap<[i32; 3], Vec<Option<crate::processing::Stack>>>,
     pos: [i32; 3],
-    slots: Option<Vec<crate::processing::Slot>>,
+    slots: Option<Vec<Option<crate::processing::Stack>>>,
 ) {
     if !removed.contains_key(&pos) {
         return;
@@ -453,7 +453,10 @@ mod tests {
 
     fn put_saw(w: &mut CreateWorld, item: &str) {
         let mut s = w.dims[0].saws.get(&SAW).cloned().unwrap_or_default();
-        assert_eq!(s.insert(0, item, &[], true), 1);
+        assert_eq!(
+            s.insert(0, crate::processing::Stack::new(item, 1), &[], true),
+            1
+        );
         w.tx_set_saw(0, SAW, s);
     }
 
@@ -625,7 +628,7 @@ mod tests {
             assert!(w.tx_commit(0, store, pos, tx));
         }
         assert_eq!(
-            w.committed_saw(0, SAW).unwrap().slots[0].0,
+            w.committed_saw(0, SAW).unwrap().slots[0].item,
             "minecraft:oak_log"
         );
         assert_eq!(w.column_crushers(0, 0, 0)[0].1.slots[0].1, 8);

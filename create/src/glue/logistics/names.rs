@@ -57,7 +57,7 @@ fn pictured(component: &str) -> bool {
 }
 
 /// `bytes` in hex, as a name holds them.
-pub(super) fn push_hex(name: &mut String, bytes: &[u8]) {
+pub(crate) fn push_hex(name: &mut String, bytes: &[u8]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     name.reserve(2 * bytes.len());
     for b in bytes {
