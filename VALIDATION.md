@@ -38,7 +38,7 @@ as the world stands still). Both builds logged each client tick's place, ground,
 | Server, the bearing, piston, gantry shaft, pulley or elevator pulley removed while away | not played | stands on the blocks it left |
 | The same, and all its blocks | not played | stands on the ground up to 100 blocks below, 20 health |
 | Online the whole time, both modes: walks and jumps on an elevator | goes up with it | the same height, to 0.1 block |
-| Online the whole time, both modes: walks and jumps on a train that drives | walking stays; the jumps end on the rails behind it | the same place along it, to 0.1 block |
+| Online the whole time, both modes: walks and jumps on a train that drives | the jumps end on the rails behind it; walking, 2 of 8 fell off | the same; walking, 3 of 8 fell off |
 
 One early run of the seat on a bearing in single player failed as the client stopped answering before it left the world. It did not happen again, and its cause was not found.
 
@@ -51,7 +51,7 @@ in the build. The final build without it was played again on the gantry, elevato
 ticks; at 256 rpm it came out above the floor or inside it (seen in a log of both). Now the client tells the place it draws them at, and the server keeps it if the
 structure had that place near the player within the last 40 ticks. Rounds of leaving under way and coming back at once, in survival at 20 health with no effects,
 standing in the middle, at an edge, on a slab or stairs, and seated; single player (sp) and a dedicated server with 0, 50 or 150 ms each way. Held means back on
-the structure at their place, or seated again, with full health. Branch: a build with debug logging from before the last three commits; main `b47dc94c`:
+the structure at their place, or seated again, with full health. Branch: a build with debug logging made while `bdad1d25` was written, before its last change to the hand-off; main `b47dc94c`:
 
 | Structure, speed | Branch | Main |
 | --- | --- | --- |
@@ -67,12 +67,15 @@ to 1.3 blocks further back on it, for one to three ticks after the server's last
 they were on it, 0.5 to 1.6 blocks from their place, not traced. Not counted, as the rig missed: the player off the structure or dead before leaving, or no log of
 the round (the 4 rpm pulley and piston on a server, the horizontal piston on a server, which arrived and became blocks before they came back, leaving them on
 the ground below at full health). The vertical piston: sp 9/10; on a server riding it up for over 4 seconds kicks the player for floating, on main as here, so it
-was not played. A gantry on its side was not played. Online the whole time on the final build: walking and jumping on an elevator ends the same as on main to
-0.03; jumping on a driving train ends on the rails on both; walking on it 3 of 8 fell off here, 2 of 8 on main, each time about a block aside.
+was not played. A gantry on its side was not played. The horizontal piston has no scored round on a server. Online the whole time, on `f5b5e8c8`: walking and
+jumping on an elevator ends the same as on main to 0.03; jumping on a driving train ends on the rails on both; walking on it 3 of 8 fell off here, 2 of 8 on
+main, each time about a block aside, so a difference is not shown either way.
 
-The machine taken away with all its blocks while away, on the final build: over lava they stand beside it; over nothing (water from around flowing in, hanging
+The machine taken away with all its blocks while away, on `f49eb619`: over lava they stand beside it; over nothing (water from around flowing in, hanging
 over the void) and on a track in a tunnel a train would hit, they go to their respawn point, at 20 health. While the respawn point has no ground they are held
-and the reason is logged once.
+and the reason is logged once. Also on `f49eb619`, on a server: seated on each of the five machines after 60 s away, seated again; an elevator left with its
+chunk unloaded for 25 s, on it; five rides of a 64 rpm elevator left under way, on it. `3b71b7c4` after that only moves the hand-off height into the engine,
+the same expression; it was not played.
 
 **Not played:** structures on carts (the game sends the cart itself, and their place is not kept), players in a boat or on a horse on a structure, leaving in the middle of a portal, mobs on the seats of machines, a server that crashed.
 
