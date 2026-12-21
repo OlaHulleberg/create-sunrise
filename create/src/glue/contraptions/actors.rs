@@ -354,7 +354,7 @@ pub(crate) fn interface_holds(dim: usize, key: [i32; 3]) -> bool {
 }
 
 /// The structure keyed at `key` no longer carries what its blocks at the offsets `gone` held.
-pub(super) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) -> bool) {
+pub(crate) fn forget_carried(dim: usize, key: [i32; 3], gone: impl Fn([i32; 3]) -> bool) {
     let home = home(dim, key);
     STORAGE.with_borrow_mut(|m| {
         if let Some(list) = m.get_mut(&home) {

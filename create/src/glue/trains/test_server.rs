@@ -394,6 +394,8 @@ pub(in crate::glue) struct TestServer {
     frozen: bool,
     /// `EntityRef::nbt` answers nothing, as for an entity whose data cannot be read.
     pub(super) unreadable: bool,
+    /// Whether the game refuses to spawn what a mod summons.
+    pub(super) refuses_summons: bool,
     /// The level's game time.
     pub(in crate::glue) game_time: i64,
     /// The level's day time (`getDayTime`).
@@ -587,6 +589,7 @@ impl TestServer {
             nether: false,
             frozen: false,
             unreadable: false,
+            refuses_summons: false,
             game_time: 0,
             day_time: 0,
             spawned: Vec::new(),
@@ -849,6 +852,12 @@ impl TestServer {
         let rider = self.mob(VILLAGER, 900, Compound::new());
         self.mobs.last_mut().unwrap().vehicle = Some(vehicle);
         rider
+    }
+
+    /// How many mobs have UUID `uuid`.
+    pub(super) fn mobs_of(&self, uuid: u128) -> usize {
+        let of = |m: &&FakeMob| m.uuid == uuid && !m.gone;
+        self.mobs.iter().filter(of).count()
     }
 
     fn live_mob(&self, entity: EntityRef) -> Option<&FakeMob> {
@@ -3580,6 +3589,9 @@ impl LevelSpawningBackendMut for TestServer {
         pos: [f64; 3],
         nbt: Compound,
     ) -> Result<Option<EntityRef>, LevelWriteError> {
+        if self.refuses_summons {
+            return Ok(None);
+        }
         self.summons.push((kind.to_owned(), pos, nbt.clone()));
         let uuid = match nbt.get(&"UUID".into()) {
             Some(crate::platform::Tag::IntArray(v)) if v.len() == 4 => v

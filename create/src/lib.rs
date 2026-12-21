@@ -24,7 +24,7 @@ use crate::platform::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, SectionVisibility, SectionVisibilityEvent,
     ServerHost, ServerStoppedEvent, ServerStoppingEvent, ShouldCheckWeakPowerEvent,
-    StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent,
+    StandaloneModelsEvent, TagsUpdatedEvent, WorldSaveStartEvent, WorldSavedEvent,
 };
 use glue::server::ServerLevel;
 use glue::{SUBSYSTEMS, persist, states, world};
@@ -326,6 +326,9 @@ impl Hooks for Create {
             return;
         };
         glue::load_entities(&mut lv);
+        for s in SUBSYSTEMS {
+            s.level_turn_begins(&mut lv);
+        }
         glue::drop_gone(&mut lv);
         glue::trains::hold_stalled(lv.host, lv.dim);
         if !world::running() {
@@ -412,7 +415,7 @@ impl Hooks for Create {
         glue::equipment::player_logged_out(event.player);
         glue::logistics::arms::player_logged_out(event.player);
         glue::schematics::player_logged_out(event.player);
-        glue::trains::player_logged_out(event.player);
+        glue::trains::player_logged_out(host, event.player);
         glue::trains::rider_logged_out(host, event.player);
         glue::contraptions::rejoin::logged_out(host, event.player);
         glue::trains::riding::logged_out(host, event.player);
@@ -922,6 +925,15 @@ impl Hooks for Create {
         };
         for s in SUBSYSTEMS {
             s.world_save_start(&mut lv);
+        }
+    }
+
+    fn world_saved(&self, host: &mut dyn ServerHost, event: &mut WorldSavedEvent) {
+        let Some(mut lv) = ServerLevel::new(host, "minecraft:overworld") else {
+            return;
+        };
+        for s in SUBSYSTEMS {
+            s.world_saved(&mut lv, event.wait);
         }
     }
 

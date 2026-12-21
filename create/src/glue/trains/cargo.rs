@@ -163,6 +163,31 @@ pub(super) fn abort(
     actors::put_glue(lv.dim, original);
 }
 
+/// What a carriage carries is forgotten.
+pub(super) fn discard(train: u32, car: usize) {
+    let k = key(train, car);
+    actors::forget_carried(0, k, |_| true);
+    EXTRAS.with_borrow_mut(|m| m.remove(&k));
+}
+
+/// A carriage whose blocks at `place(offset)` in the columns `there` landed before no longer
+/// carries anything for them.
+pub(super) fn leave_out(
+    train: u32,
+    car: usize,
+    place: impl Fn([i32; 3]) -> [i32; 3],
+    there: &std::collections::BTreeSet<[i32; 2]>,
+) {
+    let k = key(train, car);
+    let gone = |o| there.contains(&create_engine::kept::column(place(o)));
+    actors::forget_carried(0, k, gone);
+    EXTRAS.with_borrow_mut(|m| {
+        if let Some(c) = m.get_mut(&k) {
+            crate::glue::contraptions::kept::leave_out(c, &place, there);
+        }
+    });
+}
+
 /// Every stack the train's carriages hold.
 pub fn stacks(dim: usize, train: u32, cars: usize) -> Vec<ItemStack> {
     (0..cars)

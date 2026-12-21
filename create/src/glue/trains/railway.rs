@@ -138,6 +138,7 @@ impl Subsystem for Trains {
     fn world_closed(&self) {
         tracks::forget();
         railway_data::forget();
+        super::changes::forget();
         super::portal::forget();
         super::cargo::forget();
         assembly::forget();
@@ -207,6 +208,10 @@ impl Subsystem for Trains {
             } else if tags.contains(moving_seats::TAG) {
                 moving_seats::joined(dim, event.subject);
             }
+        }
+        // A chunk written before its mob went with a train (`removeAndSaveEntity`).
+        if event.loaded_from_disk && event.subject.uuid(host).is_some_and(riding::holds) {
+            return crate::platform::Flow::Cancel;
         }
         crate::platform::Flow::Continue
     }
@@ -339,7 +344,16 @@ impl Subsystem for Trains {
 
     fn world_save_start(&self, overworld: &mut ServerLevel<'_>) {
         railway_data::open(overworld);
+        super::changes::save_starts();
         railway_data::flush(overworld);
+    }
+
+    fn level_turn_begins(&self, lv: &mut ServerLevel<'_>) {
+        super::changes::put_right(lv);
+    }
+
+    fn world_saved(&self, overworld: &mut ServerLevel<'_>, flushed: bool) {
+        super::changes::world_saved(overworld, flushed);
     }
 
     fn chunk_left_ticking(&self, lv: &mut ServerLevel<'_>, chunk: [i32; 2]) {

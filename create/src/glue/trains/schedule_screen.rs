@@ -3535,7 +3535,7 @@ mod tests {
                 assert!(s.sent.is_empty());
                 // A player who left, a closed world and a closed menu have no answer.
                 ask(s, 7);
-                crate::glue::trains::player_logged_out(player.uuid());
+                crate::glue::trains::player_logged_out(s, player.uuid());
                 assert_eq!(close(s, 7, [0; 3]), schedule);
                 ask(s, 7);
                 forget();

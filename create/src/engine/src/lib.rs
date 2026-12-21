@@ -144,6 +144,7 @@ pub mod track_curves;
 pub mod track_preview;
 pub mod track_render;
 pub mod track_target;
+pub mod train_changes;
 pub mod train_controls;
 pub mod train_hud;
 pub mod trains;
