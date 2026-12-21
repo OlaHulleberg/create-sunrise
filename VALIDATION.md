@@ -50,6 +50,36 @@ A client on the server drew the sword on a saw and items in a basin (looked at o
 Covered by tests only: an arm onto a basin, millstone and saw, a basin's results waiting at its spout, a sequenced assembly's progress on a named item, crushing wheels saved with such an item, and saves from before.
 Not played or tested: a press's results on a depot beside a named stack. Drawing plain water up into a tank of water with data, and the bottomless rule, were tested in the engine but not played.
 
+## Motors and other blocks that lost their settings beside a moving gantry (branch `fix/motor-speed`, #1250), in game on Dev `814d486`
+
+- **Lost in the save, not on reading.** The mod reads a chunk's data as it comes and hears of its block entities later. A save in between found no block in the engine and
+  wrote each block without its settings. A debug log showed it: a motor read at -8, saved with nothing, the engine without the block.
+- **Why a gantry.** A save loads the chunk a moving gantry started in again if it is away, and saves it at once. Without a moving gantry nothing was lost. Closing soon after placing doesn't matter.
+- **When.** On a server at an ordinary close, as the player's chunks go first. In both modes at a save with the player far off. In single player also when the game is killed in the first seconds after opening.
+- **What.** 16 of the 35 values compared: motors, also one set by hand, speed controller, pulse repeater, extender and timer, a brass tunnel's mode, threshold switch, content observer's filter, redstone link's
+  frequencies, analog lever. Not lost: sequenced and chain gearshift, chassis, bearing and windmill options, roller, funnel, chute, deployer, vault, depot, contraption controls, crate.
+- **Now** a block the engine doesn't have yet keeps the data it was read with, as does what an older version kept in the chunk for its blocks. A setting already lost has to be set again.
+
+The scene: five gantries driven by motors at -8, five rope pulleys, and 26 blocks with settings in the gantries' chunks, one motor set with the value box. Survival, creative while far off; single player and a dedicated server with
+a joined client. 35 values compared, on disk after each close and in the world after each opening. "Before" is main `b47dc94c`.
+
+| Scene | Before | Fix |
+| --- | --- | --- |
+| Closed and opened | single player keeps all; server loses 16, also when closed 60 s after placing | all kept, 6 times in a row, both modes |
+| Killed after a save, player near | single player keeps all | all kept, both modes |
+| Killed right after opening | single player loses 16 | all kept, both modes |
+| Saved with the player 1000 blocks off, killed, opened, closed, opened | loses 16 for good and the gantries run back, both modes | all kept, both modes |
+| The same blocks, no gantry moving: closed, killed after a save, killed right after opening | all kept, both modes | not played |
+
+Checks: the SDK check, formatting, Clippy for mod, engine and fuzzer; 1529 mod tests, 2031 engine tests, 76 `create-data` and 173 fuzzer tests pass. The part for a block's own data, the one for a removed block
+and the one for an older version's data taken out one at a time each fail a test. The build played has the final commit's code.
+
+The review played it again with its own counted scene, in both modes: all kept over ten rounds of leaving, saving, killing and opening, with gantry and player in different dimensions, with the game's own autosave, and
+with a world of 0.2.6. It found that an addon's railway track got its old curves back at every save, since the engine never has a state for one. A block the game has told the mod of isn't waited for any more; a test
+holds an addon's track and Create's own to it.
+
+**Not played:** a LAN game.
+
 ## A panic in another mod's callback (branch `fix/addon-panics`, #1288), in game on Dev `814d486`
 
 A panic in a callback registered through `create::api` switched off the hook of Create it ran in, for the rest of the session. It is caught at the
