@@ -85,7 +85,7 @@ Also played with the fix: the junction with a moving gantry (`j305.py GAN=1`) 20
 assembled, killed 3 s later and opened again, then taken apart, killed and opened again, in the overworld and in the Nether (#1308's `rv.py`): 2 of 2 each time,
 33 blocks, 7 diamonds, 5 emeralds and 2 villagers a lane, nothing doubled, in both modes. In the Nether the railway's file held both trains at the kill.
 
-**Open:** `/data merge` of a curve into a track that stands there isn't the placed path: a debug log showed it read as a load (`placed=false`), so a curve to a plain
+**Open (#1315):** `/data merge` of a curve into a track that stands there isn't the placed path: a debug log showed it read as a load (`placed=false`), so a curve to a plain
 far end is dropped at once, before and after this round alike (1 of 6, `dat.py`). The 0.2.7 release build keeps it (5 of 6; its far end stays plain, as in Create),
 so this branch changes it. A moving structure can't carry a track (Create's `BlockMovementChecks`; the bearing refused it in game).
 

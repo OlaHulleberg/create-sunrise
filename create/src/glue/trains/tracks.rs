@@ -1236,7 +1236,7 @@ pub(super) fn keeps_curve(lv: &ServerLevel<'_>, p: [i32; 3]) -> bool {
 }
 
 /// `validateConnections` as a track is placed with data (`setPlacedBy`: a print, a structure
-/// landing, `/data`): curve `c`, read at its placed end, is taken when its far end is a track
+/// template): curve `c`, read at its placed end, is taken when its far end is a track
 /// holding curves, or a plain one along the curve's end axis, which is made to hold it.
 pub(super) fn take_placed_curve(lv: &mut ServerLevel<'_>, c: &Saved) -> bool {
     let Some(state) = lv.block_state(c.to) else {

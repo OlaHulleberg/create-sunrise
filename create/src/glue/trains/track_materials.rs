@@ -2159,7 +2159,7 @@ mod tests {
         );
     }
 
-    /// #1305: a track placed with data (a print, a structure landing, `/data`) takes a curve to a
+    /// #1305: a track placed with data (a print, a structure template) takes a curve to a
     /// plain track along the curve's end axis and makes it hold the curve (`setPlacedBy` →
     /// `validateConnections`), so the same data read again as its column loads keeps it.
     #[test]
