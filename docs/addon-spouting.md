@@ -73,7 +73,9 @@ saved whole, a potion as its bottle) and `available`.
 
 - **Block-spouting only:** this is the spout's `BlockSpoutingBehaviour` path for a target two
   below. Filling buckets, bottles and `create:filling` recipes on a belt or depot is the separate
-  item path (`FillingBySpout`/`GenericItemFilling`) and stays Create's own.
+  item path (`FillingBySpout`/`GenericItemFilling`), which stays Create's own; addons can add
+  dynamic item filling for component- or fluid-dependent items there with `register_item_filling`
+  (see [Dynamic item spouting](addon-spout-items.md)).
 - **Replace instead of refuse:** Java's `BlockSpoutingBehaviour` registry refuses a second
   registration for the same id; this API replaces the first.
 - **Alias check is by block id at registration:** `register_block` and `acts_as` refuse the same
