@@ -42,6 +42,9 @@ register_item_requirement("example:tweaked_lectern", lectern_controller_cost)?;
   (or a block's partial safe writer); registering a requirement does not add the block to the
   tag. An addon can't add its block to `create:safe_nbt` itself, as the mod tool refuses files
   under `data/create/`; a datapack can.
+- A track material's block is asked without its curves (`Connections`): the callback prices the
+  track alone. The port charges each curve on top of that, with whichever of its two tracks is
+  shot last, so an earlier version's callback that priced the curves itself should stop doing so.
 - Answers are asked when a schematic is loaded into a cannon (and when a creative schematic is
   placed) and kept for that load: the cannon doesn't ask again while it prints or waits for an
   item, whatever the answer was. Reload the schematic to recompute a cost that depends on changing

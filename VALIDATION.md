@@ -9,6 +9,62 @@ In game on `814d486`: see "The pin moved to Dev `814d486`", "`/create debuginfo`
 wheel or curve" below. `tools/create-fuzz/`'s Rust checks were run on `814d486`; `./run.sh fuzz check` against a
 running server was not. Earlier in-game results below are historical, from the builds named in their headings.
 
+## Tracks and curves in printed schematics (branch `fix/printed-tracks`, #1365, #1372, #1148), in game on Dev `814d486`
+
+Causes, each seen in game on main `2eca2754` first:
+
+- **#1365.** The cannon and the creative print turned a file's blocks by vanilla's properties alone, so tracks kept the shape they were saved with. `rotate_state` and `mirror_state` (`create_engine::schematic`) now also turn what Create's
+  own `rotate` and `mirror` do: tracks, controller rails and cart assemblers (`backwards`), a tank's corner window, girders, vertical belts, chain drives, encased cogwheels' shafts and chassis glue. Moving structures use the same
+  function about the vertical; they landed an encased cogwheel with its shaft at the wrong end and a controller rail pointing back. Create never moves tracks. `GirderBlock.rotate` sets both arms from `Z`, losing the ones along x: not copied.
+  Placing a structure itself (`/place template`, a structure block), the game turned only `axis` and put a Create block's other properties at their defaults: a turned track became `zo`, a motor faced north. `BlockPart::rotate` and `mirror`
+  let the block answer, and now it does.
+- **#1372.** A curve's price was fixed when the file was loaded, at the end that draws it. A skipped near end laid it for one track, and a far end that couldn't be joined was charged for a curve that never came. It is now decided at the
+  shot: whichever of its two tracks is shot last lays the curve and pays for it, unless the world holds it already. Nothing is remembered, so a stop, a reload or a restart can't lose it or charge it twice. The checklist asks the same.
+  A track whose curve's other end was printed but isn't loaded any more waits for it.
+- **#1148.** Java Create saves a curve in its own form (`BezierConnection.write`: `Positions`, `Starts`, `Axes`, `Normals`, `Smoothing`). It is read as the port's entry, and then goes through the same checks and price. The test data was
+  written by hand after the Java code.
+
+Played with `turns.py`, `crea.py`, `creaall.py`, `pays.py`, `templ.py` and `move.py` in `/root/orch/rig-print8`, in survival with full health and no effects (the creative print in creative). Checks passed in single player / on a dedicated server with a joined client:
+
+| Case | Main | Fix |
+| --- | --- | --- |
+| 56 tracks (straight, sloped, diagonal, crossing, curve ends) printed in all four turns and three mirrorings by twelve cannons, every shape and the curve read back, the cost, a train driven over each | not run / 20 of 37 | 37 of 37 / 49 of 49, killed and opened too |
+| The same from a file as Java Create writes it, with a kill | not run | 49 of 49 / not run |
+| The creative print tool, ten tracks and a curve, twelve ways, then killed and opened (single player from a Java file, server from ours) | 1 of 3 (one way) / not run | 24 of 24 / 24 of 24 |
+| What 28 prints cost, by the chest: an end that stands, turned or not, is kept, lies across, is bedrock or replaced; too few tracks; a cannon stopped at once, halfway and after; girders; a Java file. Then killed, opened, broken and counted | 34 of 56 / 37 of 56 | 56 of 56 / 56 of 56 |
+| `/place template` of every track shape, a cogwheel with one shaft and a motor, twelve ways, then killed and opened | 2 of 24 / not run | 24 of 24 / 24 of 24 |
+| Twelve blocks and a pair of chain drives on a bearing's arm, landed one, two and three quarters round, then killed and opened | 70 of 78 / not run | 78 of 78 / 78 of 78 |
+
+On main a curve cost 1 track instead of 13 where its near end stood, and 13 with no curve where its far end couldn't take it. 11 of 12 prints had wrong tracks, 4 to 54 of the 56.
+The cannon prints and trains in single player, the Java Create file and the payment table on the server were played on the build before Create's blocks turned in the game's own structures; everything else on the final one.
+Some of main's failures in the single player payment table come from the test player picking up dropped tracks, since mended in the script.
+
+Tests: 34 parts of it were taken out one at a time, and each time at least one test failed.
+On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1688 mod, 2098 engine, 76 create-data and 173 fuzz, 0 failed.
+
+**After review** (its scripts are in `/root/orch/rig-rvprint8`). Two faults of this branch, both seen in game by the reviewer and mended:
+
+| Case | Main | Before | Now |
+| --- | --- | --- | --- |
+| A track holding its curve is printed over in another state, and broken while the shot is in the air: tracks paid a round, for 13 picked up | 14, 14, 13 | 2, 2, 2 | 14, 14, 14 |
+| Gauges, a deployer, a piston, a vault and a chain drive landing off a bearing that turns about x or z | 12 of 12 | 8 of 12 | 12 of 12 |
+
+The "Now" column was played on the reviewer's patch, which does the same as the final code. The reviewer also compared every state of all 910 Create blocks, turned and mirrored, with a second version written from Create's Java, and played
+curves of 100 blocks, two cannons on one file, odd files, quill prints and a 0.2.7 print killed halfway. Each fix has a test that fails without it.
+
+**As designed:** a track whose curve's other end is nowhere costs 1 and lays no curve. A track refused as it lands has been paid for with its curve, as any refused block has. With "skip missing", a track that can't be paid with its curve is
+skipped. A print half done in 0.2.7 can charge a curve once more. Create charges a curve of another material as one item.
+Create flattens the sloped ends of curves in every print; the port keeps them, unless the file carries `Smoothing`.
+
+**Seen, not changed:**
+
+- A structure the game places came without its curve on main and here, turned or not (24 of 24 each, the same after a kill), from a file in the schematics' form. One saved by a structure block wasn't tried.
+- About a level axis, a moving structure doesn't turn a sequenced gearshift's `vertical` or a bell hung between two walls.
+- Crafters' joined inputs and some other settings Create's `writeSafe` keeps aren't printed.
+- Arms, frogports and postboxes in a turned print keep their old targets (#1067). An arm's points need turning in both saved forms, and the frogport's and postbox's targets are saved as absolute places, which needs a new save format.
+
+**Not played:** a file made by Java Create itself, addon track materials, a print whose first end unloads halfway (a test covers it), a structure turned about a level axis (a test covers it), a structure block's own screen, other dimensions.
+
 ## Exact amounts, blocked saws and belts, late filter clicks, refused hand-backs (branch `fix/slow-and-handed-back`, #1364, #1306, #1272, #1352), in game on Dev `814d486`
 
 - **An exact amount over many kinds was slow.** A brass belt funnel set to "exactly 10" looked through the whole vault once for each kind. Each kind is now counted once, for a belt funnel and for all that uses `chute::extract`. The order of the slots and all-or-nothing stay: 3,000,000 random cases gave the same as the old rule.

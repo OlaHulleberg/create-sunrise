@@ -31,6 +31,20 @@ const PISTON_EAST_ACROSS: &str =
     "create:mechanical_piston[axis_along_first=false,facing=east,state=retracted]";
 const PISTON_SOUTH: &str =
     "create:mechanical_piston[axis_along_first=true,facing=south,state=retracted]";
+const COG_X: &str = "create:andesite_encased_cogwheel[axis=x,bottom_shaft=false,top_shaft=true]";
+const COG_Z: &str = "create:andesite_encased_cogwheel[axis=z,bottom_shaft=false,top_shaft=true]";
+const COG_Z_BACK: &str =
+    "create:andesite_encased_cogwheel[axis=z,bottom_shaft=true,top_shaft=false]";
+const COG_Y_BACK: &str =
+    "create:andesite_encased_cogwheel[axis=y,bottom_shaft=true,top_shaft=false]";
+const DRIVE_Y: &str = "create:encased_chain_drive[axis=y,axis_along_first=false,part=start]";
+const DRIVE_Y_BACK: &str = "create:encased_chain_drive[axis=y,axis_along_first=true,part=end]";
+const DRIVE_X: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=start]";
+const DRIVE_X_BACK: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=end]";
+const GAUGE_X: &str = "create:speedometer[axis=y,axis_along_first=true,facing=east]";
+const GAUGE_X_ACROSS: &str = "create:speedometer[axis=y,axis_along_first=false,facing=east]";
+const TRACK_ND: &str = "create:track[shape=nd,turn=true,waterlogged=false]";
+const TRACK_PD: &str = "create:track[shape=pd,turn=true,waterlogged=false]";
 const VAULT_X: &str = "create:item_vault[axis=x,facing=north,large=false,open=false]";
 const VAULT_Z: &str = "create:item_vault[axis=z,facing=north,large=false,open=false]";
 const WET_STAIRS: &str = "test:stairs[waterlogged=true]";
@@ -49,6 +63,18 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (PISTON_UP_ACROSS, 4),
             (PISTON_EAST_ACROSS, 5),
             (PISTON_SOUTH, 6),
+            (COG_X, 0),
+            (COG_Z, 1),
+            (COG_Z_BACK, 2),
+            (COG_Y_BACK, 3),
+            (DRIVE_Y, 0),
+            (DRIVE_Y_BACK, 1),
+            (DRIVE_X, 2),
+            (DRIVE_X_BACK, 3),
+            (GAUGE_X, 0),
+            (GAUGE_X_ACROSS, 1),
+            (TRACK_ND, 60),
+            (TRACK_PD, 61),
             (VAULT_X, 0),
             (VAULT_Z, 1),
         ];
@@ -56,6 +82,7 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             r.block_key(WATER);
             r.block_key(OBSIDIAN);
             r.block_key("test:stairs");
+            crate::glue::templates::register(r);
         });
         with_test_world(world, || {
             note_level(s.level().level, 0);
@@ -213,6 +240,97 @@ fn a_piston_s_shaft_turns_with_it() {
             let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
             assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
         }
+    });
+}
+
+/// As their own `transform` turns them. A gauge's `axis` is the template's and says nothing.
+#[test]
+fn cogwheel_shafts_chains_and_tracks_turn_with_a_structure() {
+    run(
+        "cogwheel_shafts_chains_and_tracks_turn_with_a_structure",
+        |s| {
+            for (from, quarter, axis, to) in [
+                (COG_X, 270, Axis::Y, COG_Z),
+                (COG_X, 90, Axis::Y, COG_Z_BACK),
+                (COG_Z, 180, Axis::Y, COG_Z_BACK),
+                (COG_X, 270, Axis::Z, COG_Y_BACK),
+                (DRIVE_Y, 270, Axis::Y, DRIVE_Y_BACK),
+                (DRIVE_Y, 90, Axis::Z, DRIVE_X),
+                (DRIVE_Y, 270, Axis::Z, DRIVE_X),
+                (DRIVE_X, 180, Axis::Y, DRIVE_X_BACK),
+                (GAUGE_X, 90, Axis::X, GAUGE_X_ACROSS),
+                (GAUGE_X, 180, Axis::X, GAUGE_X),
+                (TRACK_ND, 90, Axis::Y, TRACK_PD),
+                (TRACK_ND, 180, Axis::Y, TRACK_ND),
+            ] {
+                let turned = super::turned_state(&*s, num(s.state(from)), quarter, axis);
+                assert_eq!(turned, num(s.state(to)), "{from} {quarter} {axis:?}");
+            }
+        },
+    );
+}
+
+/// By the game's own placement of a structure (`BlockPart::rotate` and `mirror`), which has no
+/// `Host`.
+#[test]
+fn the_games_structures_turn_creates_blocks() {
+    use crate::glue::{states, templates::Turned};
+    use crate::platform::__private::WorldgenReader;
+    use crate::platform::prelude::*;
+    use crate::platform::{BlockState, HookId, OwningWorldgen};
+    use create_engine::Block;
+    use create_engine::schematic::{Mirror, Rotation, mirror_state, rotate_state};
+    struct Nothing;
+    impl WorldgenReader for Nothing {
+        fn registry(&self, _: &str) -> Option<&[String]> {
+            None
+        }
+        fn setting(&self, _: &str, _: &str) -> Option<&str> {
+            None
+        }
+    }
+    run("the_games_structures_turn_creates_blocks", |s| {
+        let s = &*s;
+        let get = |state: BlockState, key: &str| {
+            let text = s.block_state_string(state)?;
+            let (_, props) = states::split(&text);
+            props.iter().find(|p| p.0 == key).map(|p| p.1.to_owned())
+        };
+        let set = |state: BlockState, key: &str, value: &str| {
+            let (text, was) = (s.block_state_string(state)?, get(state, key)?);
+            s.block_state_id(&text.replace(&format!("{key}={was}"), &format!("{key}={value}")))
+        };
+        let context = OwningWorldgen::new(&Nothing, &set, &get);
+        for (block, from, r, to) in [
+            (Block::Track, TRACK_ND, Rotation::Clockwise90, TRACK_PD),
+            (
+                Block::EncasedChainDrive,
+                DRIVE_X,
+                Rotation::Clockwise180,
+                DRIVE_X_BACK,
+            ),
+            (
+                Block::AndesiteEncasedCogwheel,
+                COG_X,
+                Rotation::Clockwise90,
+                COG_Z,
+            ),
+        ] {
+            let turned = Turned(block).by(&context, s.state(from), |n, p| rotate_state(n, p, r));
+            assert_eq!(turned, Some(s.state(to)), "{from} {r:?}");
+            let parts = states::recorded::<Turned>(block);
+            let hooks: Vec<_> = parts
+                .iter()
+                .flat_map(|p| p.block_subscribed())
+                .flatten()
+                .collect();
+            let turns = |h: &&&HookId| matches!(h, HookId::Rotate | HookId::Mirror);
+            assert_eq!(hooks.iter().filter(turns).count(), 2, "{block:?}");
+        }
+        let mirrored = Turned(Block::Track).by(&context, s.state(TRACK_ND), |n, p| {
+            mirror_state(n, p, Mirror::FrontBack);
+        });
+        assert_eq!(mirrored, Some(s.state(TRACK_PD)));
     });
 }
 

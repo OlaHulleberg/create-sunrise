@@ -28,7 +28,7 @@ fn length(a: Vec3) -> f64 {
     dot(a, a).sqrt()
 }
 /// `Vec3.normalize`: zero for a vector shorter than 1e-4.
-fn normalize(a: Vec3) -> Vec3 {
+pub(crate) fn normalize(a: Vec3) -> Vec3 {
     let l = length(a);
     if l < 1.0e-4 {
         [0.0; 3]
