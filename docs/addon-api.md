@@ -1162,12 +1162,12 @@ schematic printing leaves out the value for now).
 ## 16. Mounted menus for addon containers (`create::api::mounted_menus`)
 
 An addon block registered with `contraptions::register_simple_storage` opens Create's generic
-mounted menu only for 9, 18, 27, 36, 45 or 54 slots (and the dispenser's 3x3 for nine slots).
+mounted menu only for 27 or 54 slots.
 Use `mounted_menus::register_mounted_menu(r, block, MenuSpec::new("mymod:crate_menu"))` in
 `Hooks::register` on both sides, beside the storage registration, to open a content mod menu type
-declared in `data/<id>/sunrise/menu/` instead for any slot count: Create opens it, backs its first
-slots with the clicked block's carried storage, keeps it open while the structure exists and the
-player is within 8 blocks, resyncs it when the stacks change and plays the spec's opening and
+declared in `data/<namespace>/sunrise/menu/<name>.json` instead for any slot count: Create opens
+it, backs its first slots with the clicked block's carried storage, keeps it open while the
+structure exists and the player is within 8 blocks, resyncs it when the stacks change and plays the spec's opening and
 closing sounds. `MenuSpec::with_title`, `extra`, `data`, `opening_sound` and `closing_sound`
 customize the opening; leaving `title` unset uses Create's "Moving <block>" translation, and the
 default opening sound is a barrel opening with no closing sound. Registration validates the block,

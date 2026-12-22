@@ -13,8 +13,9 @@ use super::carried::{self, Source};
 use super::colliders::{self, Owner};
 use crate::glue::names::Named as _;
 use crate::platform::{
-    BlockState, EntityRef, ItemResource, ItemStack, MenuRef, MenuSlotPlace, Overanswered,
-    PlayerRef, Registrar, ResourceHandler, ServerHost, Text, TransactionContext, TransactionError,
+    BlockState, EntityRef, ItemResource, ItemStack, MenuRef, MenuSlotBackRefusal, MenuSlotPlace,
+    OpenMenuError, Overanswered, PlayerRef, Registrar, ResourceHandler, ServerHost, Text,
+    TransactionContext, TransactionError,
 };
 use create_engine::kinetics::Dir;
 use create_engine::mounted_menu::{self as mm, Carried, ChestType, Menu, Storage as Kind};
@@ -93,9 +94,19 @@ struct Opening {
     source: Source,
     menu: String,
     sounds: Sounds,
+    block: String,
     local: [i32; 3],
+    /// The block's world centre when last seen: once the structure has landed it has no pose.
+    at: Option<[f64; 3]>,
     halves: Vec<[i32; 3]>,
     places: Vec<MenuSlotPlace>,
+}
+
+impl Opening {
+    /// Where the block is, or was when the structure went away.
+    fn place(&self) -> Option<[f64; 3]> {
+        centre(self.owner.0, self.owner.1, self.local).or(self.at)
+    }
 }
 
 /// A carried container a player has open.
@@ -116,6 +127,49 @@ pub(super) fn forget() {
     OPEN.with_borrow_mut(Vec::clear);
     OPENING.with_borrow_mut(Vec::clear);
 }
+
+/// Openings no menu came for (another mod refused it) are over with the server tick: every
+/// transaction they were asked in has ended.
+pub(crate) fn tick_ended() {
+    OPENING.with_borrow_mut(Vec::clear);
+}
+
+/// Logs, once each, why the menu registered for `block` can't open.
+fn mistake(block: &str, menu: &str, why: &str) {
+    if let Some(line) = crate::api::mounted_menus::mistake(block, menu, why) {
+        log::warn!("{line}");
+    }
+}
+
+/// What the registration of a menu `open_mod_menu` refused got wrong; None for a refusal that
+/// is about the player or the moment.
+fn open_mistake(error: &OpenMenuError, data: usize) -> Option<String> {
+    Some(match error {
+        OpenMenuError::ClickInProgress | OpenMenuError::PlayerUnavailable => return None,
+        OpenMenuError::NotModMenu => NO_MENU.to_owned(),
+        OpenMenuError::DataCountMismatch => {
+            format!("its `data` has {data} value(s), not as many as the menu type's `data_slots`")
+        }
+        other => format!("the game refused it ({other:?})"),
+    })
+}
+
+/// What a menu type whose slots can't be backed got wrong; None when the player or the structure
+/// is gone.
+fn back_mistake(refusal: MenuSlotBackRefusal, slots: usize) -> Option<String> {
+    Some(match refusal {
+        MenuSlotBackRefusal::NoPlayerOrWindow | MenuSlotBackRefusal::PlaceUnresolved { .. } => {
+            return None;
+        }
+        MenuSlotBackRefusal::TooManyPlaces => {
+            format!("the block has {slots} slots, more than the menu type")
+        }
+        MenuSlotBackRefusal::UnsupportedMenu => "the menu type declares `owned_slots`".to_owned(),
+        other => format!("its slots can't show the block's ({other:?})"),
+    })
+}
+
+const NO_MENU: &str = "no mod declares that menu type";
 
 pub(super) fn register(r: &mut dyn Registrar) {
     for kind in [
@@ -365,6 +419,13 @@ fn dir(name: &str) -> Option<Dir> {
     })
 }
 
+/// Whether a client sends its click on the carried block `state`: on storage, and on a block whose
+/// menu lacks its storage, for the server to log ([`mistake`]).
+pub(super) fn takes_click(host: &dyn crate::platform::Host, state: BlockState) -> bool {
+    super::actors::vanilla_storage(host, state).is_some()
+        || crate::api::mounted_menus::menu_of(&state.block().name(host)).is_some()
+}
+
 /// `MountedItemStorage.handleInteraction`: `player` clicked the carried container at `local` of
 /// the structure `owner` carries (`carrier` its entity, `blocks` its blocks). True when a menu
 /// opened.
@@ -376,6 +437,21 @@ pub(crate) fn open(
     local: [i32; 3],
     blocks: &[([i32; 3], BlockState)],
 ) -> bool {
+    let Some(&(_, state)) = blocks.iter().find(|(at, _)| *at == local) else {
+        return false;
+    };
+    if super::actors::vanilla_storage(&*lv.host, state).is_none() {
+        let text = lv.host.block_state_string(state).unwrap_or_default();
+        let name = states::split(&text).0;
+        if let Some(spec) = crate::api::mounted_menus::menu_of(name) {
+            mistake(
+                name,
+                &spec.menu,
+                "the block isn't registered with `register_simple_storage`",
+            );
+        }
+        return false;
+    }
     let Some(source) = source_of(carrier) else {
         return false;
     };
@@ -441,14 +517,23 @@ pub(crate) fn open(
         };
     let h: &dyn crate::platform::Host = &*lv.host;
     let Some(key) = h.menu_keys().into_iter().find(|m| m.name(h) == menu) else {
+        mistake(clicked.name, &menu, NO_MENU);
         return false;
     };
     let mut request = crate::platform::ModMenuOpen::new(key, title);
     request.extra = extra;
     request.data = data;
-    let Ok(Some(_)) = player.open_mod_menu(&mut *lv.host, request) else {
-        return false;
-    };
+    let values = request.data.len();
+    match player.open_mod_menu(&mut *lv.host, request) {
+        Ok(Some(_)) => {}
+        Ok(None) => return false,
+        Err(e) => {
+            if let Some(why) = open_mistake(&e, values) {
+                mistake(clicked.name, &menu, &why);
+            }
+            return false;
+        }
+    }
     let places: Vec<MenuSlotPlace> = slots
         .iter()
         .map(|&slot| MenuSlotPlace::EntityItems {
@@ -457,9 +542,6 @@ pub(crate) fn open(
         })
         .collect();
     let dim = lv.dim;
-    if let (Some(at), Some(sound)) = (centre(dim, owner, local), sounds.0.as_ref()) {
-        play(lv, &sound.id, at, sound.volume, sound.pitch);
-    }
     let opening = Opening {
         uuid: player.uuid(),
         dimension: lv.dimension.to_owned(),
@@ -467,7 +549,9 @@ pub(crate) fn open(
         source,
         menu,
         sounds,
+        block: clicked.name.to_owned(),
         local,
+        at: centre(dim, owner, local),
         halves,
         places,
     };
@@ -479,15 +563,25 @@ pub(crate) fn open(
 }
 
 /// A menu installed for a player (`player_container_open`): an opening of theirs gets its slots
-/// backed by the structure's items, now the menu is live.
+/// backed by the structure's items, now the menu is live, and plays its opening sound. One of a
+/// block in the world is never such a menu.
 pub(crate) fn opened(
     host: &mut dyn ServerHost,
     event: &crate::platform::PlayerContainerOpenEvent<'_>,
 ) {
-    opened_for(host, event.player, event.menu_type, event.menu);
+    opened_for(host, event.player, event.menu_type, event.pos, event.menu);
 }
 
-fn opened_for(host: &mut dyn ServerHost, player: u128, menu_type: &str, menu: Option<MenuRef>) {
+fn opened_for(
+    host: &mut dyn ServerHost,
+    player: u128,
+    menu_type: &str,
+    pos: Option<[i32; 3]>,
+    menu: Option<MenuRef>,
+) {
+    if pos.is_some() {
+        return;
+    }
     let Some(of) = OPENING.with_borrow_mut(|o| {
         let i = o
             .iter()
@@ -500,11 +594,17 @@ fn opened_for(host: &mut dyn ServerHost, player: u128, menu_type: &str, menu: Op
     let Some(menu) = menu else {
         return;
     };
-    let window = menu.container_id(&*host);
-    let Some(window) = window.filter(|_| menu.back_slots(host, of.places.clone()).is_ok()) else {
+    let backed = menu.back_slots(host, of.places.clone());
+    if let Err(refusal) = backed
+        && let Some(why) = back_mistake(refusal, of.places.len())
+    {
+        mistake(&of.block, &of.menu, &why);
+    }
+    let Some(window) = menu.container_id(&*host).filter(|_| backed.is_ok()) else {
         let _ = menu.close_container(host);
         return;
     };
+    sound(host, &of, of.sounds.0.as_ref());
     let shown = contents(host, of.source, &of.halves).unwrap_or_default();
     OPEN.with_borrow_mut(|o| {
         o.retain(|o| o.of.uuid != of.uuid);
@@ -539,18 +639,14 @@ fn closed_for(host: &mut dyn ServerHost, player: u128, menu_type: &str, window: 
     let Some(closed) = closed else {
         return;
     };
-    play_closing(host, closed.of);
+    sound(host, &closed.of, closed.of.sounds.1.as_ref());
 }
 
-fn play_closing(host: &mut dyn ServerHost, closed: Opening) {
-    let Some(sound) = closed.sounds.1.as_ref() else {
-        return;
-    };
-    let (dim, owner) = closed.owner;
-    let Some(at) = centre(dim, owner, closed.local) else {
-        return;
-    };
-    if let Some(mut lv) = ServerLevel::new(host, &closed.dimension) {
+/// Plays one of `of`'s sounds where its block is.
+fn sound(host: &mut dyn ServerHost, of: &Opening, sound: Option<&Sound>) {
+    if let (Some(sound), Some(at)) = (sound, of.place())
+        && let Some(mut lv) = ServerLevel::new(host, &of.dimension)
+    {
         play(&mut lv, &sound.id, at, sound.volume, sound.pitch);
     }
 }
@@ -623,7 +719,18 @@ pub(super) fn tick(lv: &mut ServerLevel<'_>) {
             continue;
         }
         let feet = player.and_then(|p| p.entity().position(&*lv.host));
-        let valid = match (centre(dim, owner, local), feet) {
+        let at = centre(dim, owner, local);
+        if at.is_some() {
+            OPEN.with_borrow_mut(|o| {
+                if let Some(o) = o
+                    .iter_mut()
+                    .find(|o| o.of.uuid == uuid && o.window == window)
+                {
+                    o.of.at = at;
+                }
+            });
+        }
+        let valid = match (at, feet) {
             (Some(at), Some(feet)) => mm::in_reach(feet, at),
             _ => false,
         };
@@ -666,16 +773,19 @@ impl crate::platform::MenuPart for Closing {
         host: &mut dyn ServerHost,
         event: &mut crate::platform::MenuRemovedEvent<'_>,
     ) {
-        let closed = OPEN.with_borrow_mut(|o| {
-            let i = o
-                .iter()
-                .position(|o| o.of.uuid == event.uuid && o.window == event.window)?;
-            Some(o.remove(i))
-        });
-        let Some(closed) = closed else {
-            return;
-        };
-        play_closing(host, closed.of);
+        removed_for(host, event.uuid, event.window);
+    }
+}
+
+fn removed_for(host: &mut dyn ServerHost, player: u128, window: i32) {
+    let closed = OPEN.with_borrow_mut(|o| {
+        let i = o
+            .iter()
+            .position(|o| o.of.uuid == player && o.window == window)?;
+        Some(o.remove(i))
+    });
+    if let Some(closed) = closed {
+        sound(host, &closed.of, closed.of.sounds.1.as_ref());
     }
 }
 
@@ -922,12 +1032,7 @@ mod tests {
                     assert_eq!(opened[0].data, [42]);
                     assert!(opened[0].opening_hand.is_none());
                     assert_eq!(opened[0].replace, crate::platform::MenuReplace::CloseFirst);
-                    assert_eq!(
-                        s.sounds.last().map(String::as_str),
-                        Some("example:crate.open")
-                    );
-                    assert_eq!(s.sounds_volume.last().copied(), Some((0.6, 1.25)));
-                    assert_eq!(s.sounds_at.last().copied(), Some([5.5, 64.5, 5.5]));
+                    assert!(s.sounds.is_empty(), "silent until the menu is open");
                     assert!(
                         s.menu_backed.is_empty(),
                         "no slots backed before open event"
@@ -937,10 +1042,16 @@ mod tests {
                         .container_menu(&s)
                         .expect("the fake open mod menu has a handle");
                     // Another menu event does not claim the opening.
-                    super::opened_for(&mut s, player.uuid(), "example:other_menu", Some(menu));
+                    super::opened_for(
+                        &mut s,
+                        player.uuid(),
+                        "example:other_menu",
+                        None,
+                        Some(menu),
+                    );
                     assert!(s.menu_backed.is_empty());
 
-                    super::opened_for(&mut s, player.uuid(), MENU, Some(menu));
+                    super::opened_for(&mut s, player.uuid(), MENU, None, Some(menu));
                     assert_eq!(s.menu_backed.len(), 1);
                     let expected: Vec<MenuSlotPlace> = (0..12)
                         .map(|slot| MenuSlotPlace::EntityItems {
@@ -949,6 +1060,9 @@ mod tests {
                         })
                         .collect();
                     assert_eq!(s.menu_backed[0], expected);
+                    assert_eq!(s.sounds, ["example:crate.open"]);
+                    assert_eq!(s.sounds_volume.last().copied(), Some((0.6, 1.25)));
+                    assert_eq!(s.sounds_at.last().copied(), Some([5.5, 64.5, 5.5]));
 
                     // A changed carried slot is backed again on the next tick.
                     let mut changed: Vec<Option<ItemStack>> = vec![None; 12];
@@ -1007,8 +1121,9 @@ mod tests {
                     let menu = player
                         .container_menu(&s)
                         .expect("the fake refused menu has a handle");
-                    super::opened_for(&mut s, player.uuid(), MENU, Some(menu));
+                    super::opened_for(&mut s, player.uuid(), MENU, None, Some(menu));
                     assert!(s.menu_backed.is_empty(), "no slots were backed");
+                    assert_eq!(s.sounds.len(), sounds, "a refused menu is silent");
                     assert!(s.menu.is_none(), "the too-small menu closed");
                 });
             },
@@ -1095,8 +1210,289 @@ mod tests {
                         )
                     );
                     assert!(opened[0].extra.is_empty());
+                    let menu = player.container_menu(&s);
+                    super::opened_for(&mut s, player.uuid(), MENU, None, menu);
+                    assert_eq!(s.menu_backed.len(), 1);
                     assert_eq!(s.sounds.len(), sounds, "silent opening sound");
                 });
+            },
+        );
+    }
+
+    const CRATE: &str = "example:crate";
+    const MENU: &str = "example:crate_menu";
+    const KEY: [i32; 3] = [5, 63, 5];
+    const LOCAL: [i32; 3] = [0, 1, 0];
+
+    struct Rig {
+        s: crate::glue::trains::test_server::TestServer,
+        player: PlayerRef,
+        cart: EntityRef,
+        blocks: Vec<([i32; 3], u32)>,
+    }
+
+    impl Rig {
+        /// The structure drawn `east` of where it assembled.
+        fn place(&mut self, east: f64) {
+            let (cart, blocks) = (self.cart, self.blocks.clone());
+            let mut lv = self.s.level();
+            colliders::place(
+                &mut lv,
+                Owner::Anchor(KEY, 0),
+                colliders::Carrier::Entity(cart),
+                create_engine::collider::Pose::translated([5.0 + east, 63.0, 5.0]),
+                1,
+                || blocks.clone(),
+                super::super::unnum,
+            );
+        }
+        fn click(&mut self) {
+            let player = self.player;
+            let hand = crate::platform::Hand::Main;
+            let mut lv = self.s.level();
+            super::super::actors::click_moving_controls(&mut lv, player, hand, KEY, LOCAL, None);
+        }
+        /// The game's `player_container_open` for the menu now open.
+        fn installed(&mut self, menu_type: &str, pos: Option<[i32; 3]>) {
+            let menu = self.player.container_menu(&self.s);
+            opened_for(&mut self.s, self.player.uuid(), menu_type, pos, menu);
+        }
+        fn tick(&mut self) {
+            super::tick(&mut self.s.level());
+        }
+        /// The structure lands: its pose, blocks and storage are gone.
+        fn land(&mut self) {
+            with_world(|w| w.dims[0].pistons.remove(&KEY));
+            super::super::actors::lent_back(0, KEY);
+            crate::glue::subsystem::Subsystem::world_closed(&colliders::Colliders);
+        }
+    }
+
+    /// `block`, an addon's with 12 slots or the vanilla chest, on a structure beside the player.
+    fn on_structure(
+        test: &str,
+        block: &'static str,
+        register: fn(&mut dyn Registrar),
+        run: impl FnOnce(&mut Rig),
+    ) {
+        use crate::glue::trains::test_server::{TestServer, isolated_assembly};
+        isolated_assembly(
+            &format!("glue::contraptions::mounted_menu::tests::{test}"),
+            || {
+                let (mut s, world) =
+                    TestServer::with_extra_states(&[[5.0, 63.0, 5.0]], &[(block, 0)], register);
+                s.join(42);
+                s.standing = vec![(42, [5.0, 64.0, 7.0])];
+                let host: &dyn ServerHost = &s;
+                let player = host.players().server_players()[0];
+                let cart = host.entity(1).unwrap();
+                let blocks = vec![(LOCAL, super::super::num(s.state(block)))];
+                crate::glue::world::with_test_world(world, || {
+                    crate::platform::__private::resolve_menus([MENU, "create:moving_container_3"])
+                        .unwrap();
+                    let moving = create_engine::world::Moving {
+                        anchor: KEY,
+                        blocks: blocks.clone(),
+                        offset: 0.0,
+                        range: 2,
+                        carried: Default::default(),
+                        initial: 0,
+                        facing: Some(Dir::East),
+                        waiting: false,
+                        limit: None,
+                    };
+                    with_world(|w| w.dims[0].pistons.insert(KEY, moving));
+                    let slots = if block == CRATE { 12 } else { 27 };
+                    set_carried_storage(0, KEY, vec![(LOCAL, vec![None; slots].into())]);
+                    let mut rig = Rig {
+                        s,
+                        player,
+                        cart,
+                        blocks,
+                    };
+                    rig.place(0.0);
+                    run(&mut rig);
+                });
+            },
+        );
+    }
+
+    fn custom_menu(r: &mut dyn Registrar, menu: &str) {
+        use crate::api::mounted_menus::{MenuSound, MenuSpec, register_mounted_menu};
+        let mut spec = MenuSpec::new(menu);
+        spec.opening_sound = Some(MenuSound::new("example:open", 1.0, 1.0));
+        spec.closing_sound = Some(MenuSound::new("example:close", 1.0, 1.0));
+        r.block_key(CRATE);
+        register_mounted_menu(r, CRATE, spec).unwrap();
+    }
+
+    fn crate_with_menu(r: &mut dyn Registrar) {
+        crate::api::contraptions::register_simple_storage(r, CRATE).unwrap();
+        custom_menu(r, MENU);
+    }
+
+    #[test]
+    fn landing_plays_an_addon_menus_closing_sound_where_the_block_was() {
+        on_structure(
+            "landing_plays_an_addon_menus_closing_sound_where_the_block_was",
+            CRATE,
+            crate_with_menu,
+            |rig| {
+                rig.click();
+                rig.installed(MENU, None);
+                rig.place(2.0);
+                rig.tick();
+                assert_eq!(rig.s.sounds, ["example:open"]);
+                rig.land();
+                rig.tick();
+                assert!(rig.s.menu.is_none(), "closed as the structure landed");
+                closed_for(&mut rig.s, 42, MENU, Some(1));
+                closed_for(&mut rig.s, 42, MENU, Some(1));
+                assert_eq!(rig.s.sounds, ["example:open", "example:close"]);
+                assert_eq!(rig.s.sounds_at.last(), Some(&[7.5, 64.5, 5.5]));
+            },
+        );
+    }
+
+    #[test]
+    fn landing_plays_a_chests_closing_sound_where_the_block_was() {
+        const CHEST: &str = "minecraft:chest";
+        const CHEST_TAG: &str = "create:chest_mounted_storage";
+        const CHEST_MENU: &str = "create:moving_container_3";
+        on_structure(
+            "landing_plays_a_chests_closing_sound_where_the_block_was",
+            CHEST,
+            |r| {
+                r.block_key(CHEST);
+            },
+            |rig| {
+                rig.s.tag_block(CHEST_TAG, CHEST);
+                rig.click();
+                assert_eq!(rig.s.mod_menu_opens.len(), 1);
+                rig.installed(CHEST_MENU, None);
+                rig.land();
+                rig.tick();
+                removed_for(&mut rig.s, 42, 1);
+                closed_for(&mut rig.s, 42, CHEST_MENU, Some(1));
+                assert_eq!(
+                    rig.s.sounds,
+                    ["minecraft:block.chest.open", "minecraft:block.chest.close"]
+                );
+                assert_eq!(rig.s.sounds_at.last(), Some(&[5.5, 64.5, 5.5]));
+            },
+        );
+    }
+
+    #[test]
+    fn an_opening_no_menu_came_for_backs_no_later_menu() {
+        on_structure(
+            "an_opening_no_menu_came_for_backs_no_later_menu",
+            CRATE,
+            crate_with_menu,
+            |rig| {
+                rig.click();
+                rig.installed(MENU, Some([1, 64, 1]));
+                assert!(rig.s.menu_backed.is_empty(), "a standing block's own menu");
+                assert!(rig.s.menu.is_some(), "which stays open");
+                tick_ended();
+                rig.installed(MENU, None);
+                assert!(rig.s.menu_backed.is_empty(), "a menu of a later tick");
+                assert!(rig.s.sounds.is_empty());
+            },
+        );
+    }
+
+    fn mistakes() -> Vec<String> {
+        crate::api::mounted_menus::mistakes()
+    }
+
+    #[test]
+    fn a_menu_without_its_storage_is_told_once() {
+        on_structure(
+            "a_menu_without_its_storage_is_told_once",
+            CRATE,
+            |r| custom_menu(r, MENU),
+            |rig| {
+                let state = rig.s.state(CRATE);
+                assert!(takes_click(&rig.s, state), "the client sends it");
+                rig.click();
+                rig.click();
+                assert_eq!(
+                    mistakes(),
+                    [
+                        "create: the mounted menu `example:crate_menu` of `example:crate` can't \
+                         open: the block isn't registered with `register_simple_storage`"
+                    ]
+                );
+                assert!(rig.s.mod_menu_opens.is_empty() && rig.s.sounds.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn a_menu_type_nobody_declares_is_told_once() {
+        on_structure(
+            "a_menu_type_nobody_declares_is_told_once",
+            CRATE,
+            |r| {
+                crate::api::contraptions::register_simple_storage(r, CRATE).unwrap();
+                custom_menu(r, "example:missing");
+            },
+            |rig| {
+                rig.click();
+                rig.click();
+                assert_eq!(
+                    mistakes(),
+                    [
+                        "create: the mounted menu `example:missing` of `example:crate` can't \
+                         open: no mod declares that menu type"
+                    ]
+                );
+                assert!(rig.s.mod_menu_opens.is_empty() && rig.s.sounds.is_empty());
+            },
+        );
+    }
+
+    #[test]
+    fn a_refused_menu_is_told_once_and_plays_nothing() {
+        on_structure(
+            "a_refused_menu_is_told_once_and_plays_nothing",
+            CRATE,
+            crate_with_menu,
+            |rig| {
+                for error in [
+                    OpenMenuError::PlayerUnavailable,
+                    OpenMenuError::DataCountMismatch,
+                ] {
+                    rig.s.menu_open_refusal = Some(error);
+                    rig.click();
+                    rig.click();
+                }
+                rig.s.menu_open_refusal = None;
+                for refusal in [
+                    MenuSlotBackRefusal::PlaceUnresolved { index: 0 },
+                    MenuSlotBackRefusal::TooManyPlaces,
+                    MenuSlotBackRefusal::UnsupportedMenu,
+                ] {
+                    rig.s.menu_back_refusal = Some(refusal);
+                    for _ in 0..2 {
+                        rig.click();
+                        rig.installed(MENU, None);
+                        assert!(rig.s.menu.is_none(), "closed");
+                    }
+                }
+                let start = "create: the mounted menu `example:crate_menu` of `example:crate` \
+                             can't open: ";
+                assert_eq!(
+                    mistakes(),
+                    [
+                        "its `data` has 0 value(s), not as many as the menu type's `data_slots`",
+                        "the block has 12 slots, more than the menu type",
+                        "the menu type declares `owned_slots`",
+                    ]
+                    .map(|why| format!("{start}{why}"))
+                );
+                assert!(rig.s.sounds.is_empty(), "{:?}", rig.s.sounds);
             },
         );
     }

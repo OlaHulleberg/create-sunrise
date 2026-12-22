@@ -4,9 +4,8 @@
 //!
 //! A block registered with [`crate::api::contraptions::register_simple_storage`] carries its
 //! unsided `ITEMS` handler's slots on a moving structure. Clicking it opens Create's generic
-//! chest menu only for 9, 18, 27, 36, 45 or 54 slots (and the dispenser's 3x3 for nine slots of
-//! a dispenser or dropper). Register a custom menu for any slot count or custom screen with
-//! [`register_mounted_menu`]: the menu is a content menu type declared in
+//! chest menu only for 27 or 54 slots. Register a custom menu for any slot count or custom screen
+//! with [`register_mounted_menu`]: the menu is a content menu type declared in
 //! `data/<namespace>/sunrise/menu/<name>.json` (`Registrar::register_menu_screen` supplies its
 //! client screen). Create opens it, backs its first container slots with the clicked block's
 //! carried stacks, keeps it valid while the structure exists and the player stays within 8
@@ -78,12 +77,14 @@ impl MenuSound {
 ///
 /// Register it with [`register_mounted_menu`]. The menu type's first container slots show and
 /// change the block's carried storage slots; a menu type with fewer container slots than the
-/// block has storage closes again without staying open. Extra slots are not backed by Create:
-/// the addon handles clicks on them through a `MenuPart` registered for the menu type.
+/// block has storage, or one that declares `owned_slots`, closes again without staying open. Extra
+/// slots are not backed by Create: the addon handles clicks on them through a `MenuPart`
+/// registered for the menu type.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct MenuSpec {
-    /// Content menu type id (`mymod:crate`), declared in `data/<id>/sunrise/menu/`.
+    /// Content menu type id (`mymod:crate`), declared in
+    /// `data/<namespace>/sunrise/menu/<name>.json`.
     pub menu: String,
     /// Title sent to the client; `None` uses Create's `create.contraptions.moving_container`
     /// translation with the block's name, as `MountedItemStorage.getMenuName` does by default.
@@ -115,7 +116,7 @@ impl MenuSpec {
         }
     }
 
-    /// Sets the title, replacing the default "Moving <block>" translation.
+    /// Sets the title, replacing the default `Moving <block>` translation.
     pub fn with_title(mut self, title: Text) -> Self {
         self.title = Some(title);
         self
@@ -137,9 +138,10 @@ static MENUS: RwLock<Vec<(String, MenuSpec)>> = RwLock::new(Vec::new());
 /// The menu type must be one the client supports (declared by a content mod in
 /// `data/<namespace>/sunrise/menu/` and shown by a registered screen factory). Opening does
 /// nothing when the menu type does not resolve or its declared live data slot count does not
-/// match `spec.data`; a menu type with fewer container slots than the block's storage opens
-/// and is closed again without staying open. See
-/// [Mounted menus for addon containers](addon-mounted-menus.md) for the full contract.
+/// match `spec.data`; a menu type that declares `owned_slots`, or fewer container slots than the
+/// block's storage, opens and is closed again without staying open. Create logs a warning with the
+/// reason, once each, the first time a player clicks such a block. See
+/// `docs/addon-mounted-menus.md` for the full contract.
 pub fn register_mounted_menu(
     r: &mut dyn Registrar,
     block: &str,
@@ -192,8 +194,27 @@ pub(crate) fn menu_of(block: &str) -> Option<MenuSpec> {
         .map(|(_, spec)| spec.clone())
 }
 
+/// The mistakes logged since registration.
+static MISTAKES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// The line that says why the menu registered for `block` can't open, the first time it is asked.
+pub(crate) fn mistake(block: &str, menu: &str, why: &str) -> Option<String> {
+    let line = format!("create: the mounted menu `{menu}` of `{block}` can't open: {why}");
+    let mut told = MISTAKES.write().unwrap_or_else(|e| e.into_inner());
+    (!told.contains(&line)).then(|| {
+        told.push(line.clone());
+        line
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn mistakes() -> Vec<String> {
+    MISTAKES.read().unwrap().clone()
+}
+
 /// Forget the addon menu registrations, as a fresh game registration does.
 pub(crate) fn reset() {
+    MISTAKES.write().unwrap_or_else(|e| e.into_inner()).clear();
     MENUS.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 

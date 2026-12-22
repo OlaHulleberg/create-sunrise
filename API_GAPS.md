@@ -226,6 +226,13 @@ API, and remove it once the API has it and the port uses it.
   an ore its ore block and glass itself. Create uses: vanilla `Block.dropResources(state, world, targetPos, null)`
   ([`Contraption.java:1138`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/content/contraptions/Contraption.java#L1138)).
   sunrise-org/sunrise#8348; related: sunrise-org/sunrise#7684, which would collect a standing block's drops.
+- **Every kind of click on slots backed with `MenuRef::back_slots`**: only click and shift-click go to the storage behind
+  them. Number keys, the offhand key, throwing, dragging and double-click gathering do nothing there: the clicks arrive,
+  and nothing moves or is lost (tried on Dev `814d486`, single player and server). So they do nothing in the menu of a
+  carried chest, barrel, shulker box or dispenser, or of an addon's container (`create::api::mounted_menus`). Create
+  uses: vanilla's `ChestMenu` and `DispenserMenu` over the carried items, which take them all
+  ([`MountedStorageMenus.java:41-55`](https://github.com/Creators-of-Create/Create/blob/b62e837acab5e2ceeb7bfd0c9fd551c64b52dd18/src/main/java/com/simibubi/create/api/contraption/storage/item/menu/MountedStorageMenus.java#L41-L55)).
+  sunrise-org/sunrise#8500; related: sunrise-org/sunrise#1213.
 
 ## Rendering
 

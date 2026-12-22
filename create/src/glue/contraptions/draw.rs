@@ -2512,7 +2512,7 @@ pub fn use_key(
                     .blocks
                     .iter()
                     .find(|(o, _)| *o == p.local)
-                    .is_some_and(|(_, s)| super::actors::vanilla_storage(&*host, *s).is_some());
+                    .is_some_and(|(_, s)| super::mounted_menu::takes_click(&*host, *s));
                 if opens {
                     send(host, None);
                 }
