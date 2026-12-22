@@ -79,7 +79,62 @@ register_goggle_tooltip("example:capacitor", capacitor_tooltip)?;
   `true` here to keep them.
 - Registering the same block id again replaces the previous callback.
 - Blocks in `create:` or `minecraft:` and malformed ids are refused.
-- Only goggle-gated block tooltips (`IHaveGoggleInformation.addToGoggleTooltip`), `for_goggles`, and
-  wearing checks/items are included here. Non-goggle hovering tooltips
-  (`IHaveHoveringInformation`), custom overlay icons (`IHaveCustomOverlayIcon`), and proxy blocks
-  (`IProxyHoveringInformation`) are not exposed.
+
+## Un-gated hovering tooltips (`IHaveHoveringInformation.addToTooltip`)
+
+Use `register_hovering_tooltip` for blocks whose overlay lines should appear even when the player
+is not wearing engineers' goggles:
+
+```rust
+use create::api::goggles::{for_goggles, register_hovering_tooltip, TooltipQuery};
+use mod_api::Text;
+
+fn vendor_hover(q: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+    lines.push(for_goggles(Text::literal("Price: 12 Cogs"), 0));
+    true
+}
+
+register_hovering_tooltip("example:vendor", vendor_hover)?;
+```
+
+- Uses the same `TooltipQuery` and `GoggleTooltipFn` as `register_goggle_tooltip`, and works on
+  the same blocks (with or without a block entity, kinetic parts and `acts_as` blocks).
+- When the player is wearing goggles and the block also produces Create or `register_goggle_tooltip`
+  lines, a blank line and then the hovering lines are appended afterwards. Returning `false`
+  discards only the hovering callback's lines.
+- **Difference from Java:** returning `false` discards the lines this callback added, but Create's
+  or `register_goggle_tooltip` lines stay and the overlay still shows them. Java's
+  `GoggleOverlayRenderer` only returns early when both goggle and hovering information are present
+  and both said no; a Java callback that adds lines and returns `false` must return `true` here to
+  keep them.
+- Registering the same block id again replaces the previous callback; malformed ids and blocks in
+  `create:` or `minecraft:` are refused.
+
+## Custom overlay icons (`IHaveCustomOverlayIcon.getIcon`)
+
+Use `register_overlay_icon` to replace Create's corner goggles item icon with an item of the
+block's own:
+
+```rust
+use create::api::goggles::{register_overlay_icon, TooltipQuery};
+use mod_api::{Identifier, ItemKey};
+
+fn vendor_icon(q: &TooltipQuery<'_>) -> Option<ItemKey> {
+    let id = Identifier::parse("example:cog_coin").ok()?;
+    q.host().item_key(&id)
+}
+
+register_overlay_icon("example:vendor", vendor_icon)?;
+```
+
+- The callback receives the same `TooltipQuery` as tooltips (a superset of Java's boolean
+  `isPlayerSneaking`) and returns an `ItemKey`; `None` falls back to Create's default
+  `create:goggles` icon. Any item count or components are not drawn, only the item's icon.
+  Java's `getIcon` returns an `ItemStack` and is called on a block entity; here the callback works
+  for plain addon blocks too and Create draws the item key's icon.
+- Works on the same blocks as the tooltip callbacks; registering the same block id again replaces
+  the previous callback, and malformed ids or blocks in `create:` or `minecraft:` are refused.
+- Proxy hovering targets (`IProxyHoveringInformation`) are not exposed yet.
+
+A panic in any of these callbacks drops only that registration, as described under
+[a callback that panics](addon-api.md#a-callback-that-panics).

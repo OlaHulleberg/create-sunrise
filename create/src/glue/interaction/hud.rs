@@ -146,7 +146,7 @@ pub(crate) fn tooltip_box(
 /// goggle tooltip (`IHaveGoggleInformation.addToGoggleTooltip`), in a tooltip right of the
 /// crosshair; an overstressed network's warning shows with or without them.
 pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) {
-    let Some((pos, lines)) = collect_overlay(host, &|s| draw.text_width(s)) else {
+    let Some((pos, lines, icon)) = collect_overlay(host, &|s| draw.text_width(s)) else {
         HOVER.set(None);
         return;
     };
@@ -191,9 +191,10 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
     // vanilla's tooltip colours (the background at three quarters of its alpha).
     let (x, y) = (pos_x + 12.0, pos_y - 12.0);
     tooltip_box(draw, [x, y, w, h], 0xB410_0010, fade);
-    // The goggles over the box's corner (z 450 over the tooltip's 400).
-    if let Some(goggles) = items::key(Item::Goggles) {
-        draw.item(goggles, [pos_x + 10.0, pos_y - 16.0], 16.0);
+    // The block's custom icon or Create's goggles over the box's corner (z 450 over the tooltip's
+    // 400).
+    if let Some(icon) = icon.or_else(|| items::key(Item::Goggles)) {
+        draw.item(icon, [pos_x + 10.0, pos_y - 16.0], 16.0);
     }
     let text_alpha = ((255.0 * fade) as u32).max(5) << 24;
     for (i, line) in lines.iter().enumerate() {
@@ -219,7 +220,7 @@ pub(super) fn goggle_overlay(host: &dyn ClientHost, draw: &mut dyn DrawContext) 
 fn collect_overlay(
     host: &dyn ClientHost,
     text_width: &dyn Fn(&str) -> f32,
-) -> Option<([i32; 3], Vec<OverlayLine>)> {
+) -> Option<([i32; 3], Vec<OverlayLine>, Option<crate::platform::ItemKey>)> {
     let player = host.local_player()?;
     let (pos, state) = aimed(host)?;
     // A value box looked at (its outline highlighted, not passive) hides the overlay.
@@ -256,7 +257,8 @@ fn collect_overlay(
     } else {
         None
     };
-    if kinetic.is_none() && addon_tooltip.is_none() {
+    let addon_hovering = super::super::goggles::hovering_tooltip_of(host, state);
+    if kinetic.is_none() && addon_tooltip.is_none() && addon_hovering.is_none() {
         return None;
     }
     // `getTheoreticalSpeed`: what the network turns it at, overstressed or not.
@@ -430,10 +432,25 @@ fn collect_overlay(
             )]));
         }
     }
+    if let Some(callback) = addon_hovering
+        && let Some(level) = host.level(host.dimension())
+    {
+        let added =
+            super::super::goggles::addon_hovering_lines(host, player, level, pos, state, callback);
+        if !added.is_empty() {
+            if !lines.is_empty() {
+                lines.push(OverlayLine::Runs(Vec::new()));
+            }
+            lines.extend(added.into_iter().map(|t| OverlayLine::Text(Box::new(t))));
+        }
+    }
     if lines.is_empty() {
         return None;
     }
-    Some((pos, lines))
+    let icon = host
+        .level(host.dimension())
+        .and_then(|level| super::super::goggles::addon_icon(host, player, level, pos, state));
+    Some((pos, lines, icon))
 }
 
 /// `key`'s text in the client's language, or `english`.
@@ -1267,7 +1284,8 @@ pub(super) mod tests {
 
                 // Wearing custom registered item: shows addon lines with data and properties.
                 client.head = Some(brass_goggles);
-                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert!(icon.is_none());
                 assert_eq!(
                     text_strings(&lines),
                     vec!["    Capacitor Info:", "     Stored: 420 FE"]
@@ -1283,7 +1301,7 @@ pub(super) mod tests {
                 client.target = Some(block_target(pos, on_state));
                 client.head = None;
                 client.main_hand = Some(compass);
-                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                let (_, lines, _) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
                 assert_eq!(
                     text_strings(&lines),
                     vec!["    Capacitor Info:", "     Stored: 420 FE"]
@@ -1364,7 +1382,8 @@ pub(super) mod tests {
                     main_hand: None,
                     target: Some(block_target(pos, state)),
                 };
-                let (_, lines) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert!(icon.is_none());
                 let rendered = text_strings(&lines);
                 assert_eq!(rendered[0], "    Generator Stats:");
                 assert_eq!(rendered[1], "    Kinetic Stress Capacity:");
@@ -1372,6 +1391,135 @@ pub(super) mod tests {
                 assert_eq!(rendered[3], "    Extra Motor Line");
                 assert_eq!(rendered[4], "");
                 assert_eq!(rendered[5], "    Overstressed");
+            },
+        );
+    }
+
+    #[test]
+    fn addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles() {
+        use crate::api::goggles::{register_hovering_tooltip, register_overlay_icon};
+        isolated_assembly(
+            "glue::interaction::hud::tests::addon_hovering_tooltip_and_custom_overlay_icon_work_with_and_without_goggles",
+            || {
+                const VENDOR: &str = "mymod:vendor[open=true]";
+                const CLOSED: &str = "mymod:vendor[open=false]";
+
+                fn vendor_hover(
+                    q: &crate::api::goggles::TooltipQuery<'_>,
+                    lines: &mut Vec<Text>,
+                ) -> bool {
+                    if q.property("open") != Some("true") {
+                        return false;
+                    }
+                    lines.push(for_goggles(Text::literal("Price: 12 Cogs"), 0));
+                    true
+                }
+
+                fn vendor_goggles(
+                    _: &crate::api::goggles::TooltipQuery<'_>,
+                    lines: &mut Vec<Text>,
+                ) -> bool {
+                    lines.push(for_goggles(Text::literal("Stock: 4"), 0));
+                    true
+                }
+
+                fn vendor_icon(
+                    q: &crate::api::goggles::TooltipQuery<'_>,
+                ) -> Option<crate::platform::ItemKey> {
+                    if q.property("open") != Some("true") {
+                        return None;
+                    }
+                    q.host()
+                        .item_key(&Identifier::parse("mymod:cog_coin").unwrap())
+                }
+
+                let (mut server, _) = TestServer::with_extra_states_and_items(
+                    &[(VENDOR, 0), (CLOSED, 1)],
+                    &["mymod:cog_coin"],
+                    |r| {
+                        r.block_key("mymod:vendor");
+                        register_hovering_tooltip("mymod:vendor", vendor_hover).unwrap();
+                        register_goggle_tooltip("mymod:vendor", vendor_goggles).unwrap();
+                        register_overlay_icon("mymod:vendor", vendor_icon).unwrap();
+                        add_wearing_item("create:goggles").unwrap();
+                    },
+                );
+                let pos = [1, 64, 1];
+                server.place(pos, VENDOR);
+                server.fake.join(1, 1);
+                let player = server.fake.player(1).unwrap();
+                let open_state = server.state(VENDOR);
+                let closed_state = server.state(CLOSED);
+                let coin = server
+                    .item_key(&Identifier::parse("mymod:cog_coin").unwrap())
+                    .unwrap();
+                let goggles = ItemStack::of(
+                    server
+                        .item_key(&Identifier::parse("create:goggles").unwrap())
+                        .unwrap(),
+                );
+
+                let mut client = TestClient {
+                    server,
+                    player,
+                    head: None,
+                    main_hand: None,
+                    target: Some(block_target(pos, open_state)),
+                };
+
+                // Without goggles: hovering tooltip and custom icon still show.
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(text_strings(&lines), vec!["    Price: 12 Cogs"]);
+                assert_eq!(icon, Some(coin));
+
+                // With goggles: goggle lines first, then hovering lines, still with custom icon.
+                client.head = Some(goggles.clone());
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(
+                    text_strings(&lines),
+                    vec!["    Stock: 4", "", "    Price: 12 Cogs"]
+                );
+                assert_eq!(icon, Some(coin));
+
+                // When icon callback returns None and hovering returns false, goggle lines still
+                // show with default goggles icon (None).
+                client.server.place(pos, CLOSED);
+                client.target = Some(block_target(pos, closed_state));
+                let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                assert_eq!(text_strings(&lines), vec!["    Stock: 4"]);
+                assert_eq!(icon, None);
+
+                // Without goggles on the closed block, hovering returns false and nothing shows.
+                client.head = None;
+                assert!(collect_overlay(&client, &|s| s.len() as f32).is_none());
+
+                // Panicking hovering and icon callbacks drop only their own registrations;
+                // goggle lines remain and the default icon is used.
+                static HOVER_ASKS: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
+                static ICON_ASKS: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
+                fn bad_hover(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    HOVER_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    lines.push(Text::literal("half a hovering line"));
+                    panic!("boom")
+                }
+                fn bad_icon(_: &TooltipQuery<'_>) -> Option<ItemKey> {
+                    ICON_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    panic!("boom")
+                }
+                client.head = Some(goggles);
+                client.server.place(pos, VENDOR);
+                client.target = Some(block_target(pos, open_state));
+                register_hovering_tooltip("mymod:vendor", bad_hover).unwrap();
+                register_overlay_icon("mymod:vendor", bad_icon).unwrap();
+                for _ in 0..3 {
+                    let (_, lines, icon) = collect_overlay(&client, &|s| s.len() as f32).unwrap();
+                    assert_eq!(text_strings(&lines), vec!["    Stock: 4"]);
+                    assert_eq!(icon, None);
+                }
+                assert_eq!(HOVER_ASKS.load(std::sync::atomic::Ordering::Relaxed), 1);
+                assert_eq!(ICON_ASKS.load(std::sync::atomic::Ordering::Relaxed), 1);
             },
         );
     }

@@ -1,10 +1,15 @@
 //! Addon hooks for engineers' goggles (`create::api::goggles`): custom wearing predicates and
-//! wearable items (`GogglesItem`), and block-specific goggle tooltip lines
-//! (`IHaveGoggleInformation.addToGoggleTooltip`).
+//! wearable items (`GogglesItem`), block-specific goggle and hovering tooltip lines
+//! (`IHaveGoggleInformation.addToGoggleTooltip`, `IHaveHoveringInformation.addToTooltip`), and
+//! custom overlay icons (`IHaveCustomOverlayIcon.getIcon`).
 
 use super::addon_calls::Role;
-use crate::api::goggles::{GoggleTooltipFn, TooltipQuery, WearingPredicateFn, WearingQuery};
-use crate::platform::{BlockState, ClientHost, EquipmentSlot, Host, LevelRef, PlayerRef, Text};
+use crate::api::goggles::{
+    GoggleTooltipFn, OverlayIconFn, TooltipQuery, WearingPredicateFn, WearingQuery,
+};
+use crate::platform::{
+    BlockState, ClientHost, EquipmentSlot, Host, ItemKey, LevelRef, PlayerRef, Text,
+};
 use std::cell::Cell;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +23,12 @@ static ANY_WEARING_PREDICATE: AtomicBool = AtomicBool::new(false);
 
 static TOOLTIPS: RwLock<Vec<(String, GoggleTooltipFn)>> = RwLock::new(Vec::new());
 static ANY_TOOLTIP: AtomicBool = AtomicBool::new(false);
+
+static HOVERING_TOOLTIPS: RwLock<Vec<(String, GoggleTooltipFn)>> = RwLock::new(Vec::new());
+static ANY_HOVERING_TOOLTIP: AtomicBool = AtomicBool::new(false);
+
+static OVERLAY_ICONS: RwLock<Vec<(String, OverlayIconFn)>> = RwLock::new(Vec::new());
+static ANY_OVERLAY_ICON: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Guards against a wearing predicate calling `is_wearing_goggles` recursively.
@@ -111,9 +122,28 @@ pub(crate) fn register_tooltip(block: &str, tooltip: GoggleTooltipFn) {
     ANY_TOOLTIP.store(true, Ordering::Relaxed);
 }
 
-/// Whether `state`'s block has a registered addon goggle tooltip.
+/// Registers an un-gated hovering tooltip callback for `block`; a second registration replaces the
+/// first.
+pub(crate) fn register_hovering_tooltip(block: &str, tooltip: GoggleTooltipFn) {
+    let mut tooltips = HOVERING_TOOLTIPS.write().unwrap_or_else(|e| e.into_inner());
+    tooltips.retain(|(b, _)| b != block);
+    tooltips.push((block.to_owned(), tooltip));
+    Role::HoveringTooltip.registered(block);
+    ANY_HOVERING_TOOLTIP.store(true, Ordering::Relaxed);
+}
+
+/// Registers an overlay icon callback for `block`; a second registration replaces the first.
+pub(crate) fn register_overlay_icon(block: &str, icon: OverlayIconFn) {
+    let mut icons = OVERLAY_ICONS.write().unwrap_or_else(|e| e.into_inner());
+    icons.retain(|(b, _)| b != block);
+    icons.push((block.to_owned(), icon));
+    Role::OverlayIcon.registered(block);
+    ANY_OVERLAY_ICON.store(true, Ordering::Relaxed);
+}
+
+/// Whether `state`'s block has a registered addon goggle or hovering tooltip.
 pub(crate) fn has_tooltip(host: &dyn Host, state: BlockState) -> bool {
-    tooltip_of(host, state).is_some()
+    tooltip_of(host, state).is_some() || hovering_tooltip_of(host, state).is_some()
 }
 
 /// Returns the goggle tooltip callback registered for `state`'s block, if any.
@@ -133,6 +163,40 @@ pub(crate) fn tooltip_of(host: &dyn Host, state: BlockState) -> Option<GoggleToo
         .map(|(_, f)| *f)
 }
 
+/// Returns the hovering tooltip callback registered for `state`'s block, if any.
+pub(crate) fn hovering_tooltip_of(host: &dyn Host, state: BlockState) -> Option<GoggleTooltipFn> {
+    if !ANY_HOVERING_TOOLTIP.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = state.block().id(host)?;
+    if Role::HoveringTooltip.dropped(id) {
+        return None;
+    }
+    HOVERING_TOOLTIPS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(block, _)| block == id)
+        .map(|(_, f)| *f)
+}
+
+/// Returns the custom overlay icon callback registered for `state`'s block, if any.
+pub(crate) fn overlay_icon_of(host: &dyn Host, state: BlockState) -> Option<OverlayIconFn> {
+    if !ANY_OVERLAY_ICON.load(Ordering::Relaxed) {
+        return None;
+    }
+    let id = state.block().id(host)?;
+    if Role::OverlayIcon.dropped(id) {
+        return None;
+    }
+    OVERLAY_ICONS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(block, _)| block == id)
+        .map(|(_, f)| *f)
+}
+
 /// Evaluates `callback` for the block at `pos`, returning its lines or an empty vector when
 /// `callback` returns `false`. No registry lock is held while `callback` runs.
 pub(crate) fn addon_lines(
@@ -141,6 +205,47 @@ pub(crate) fn addon_lines(
     level: LevelRef,
     pos: [i32; 3],
     state: BlockState,
+    callback: GoggleTooltipFn,
+) -> Vec<Text> {
+    addon_lines_for(
+        host,
+        player,
+        level,
+        pos,
+        state,
+        Role::GoggleTooltip,
+        callback,
+    )
+}
+
+/// Evaluates the registered hovering tooltip callback for the block at `pos`, if any; returning
+/// `false` discards its lines. No registry lock is held while the callback runs.
+pub(crate) fn addon_hovering_lines(
+    host: &dyn ClientHost,
+    player: PlayerRef,
+    level: LevelRef,
+    pos: [i32; 3],
+    state: BlockState,
+    callback: GoggleTooltipFn,
+) -> Vec<Text> {
+    addon_lines_for(
+        host,
+        player,
+        level,
+        pos,
+        state,
+        Role::HoveringTooltip,
+        callback,
+    )
+}
+
+fn addon_lines_for(
+    host: &dyn ClientHost,
+    player: PlayerRef,
+    level: LevelRef,
+    pos: [i32; 3],
+    state: BlockState,
+    role: Role,
     callback: GoggleTooltipFn,
 ) -> Vec<Text> {
     let data = host
@@ -152,12 +257,36 @@ pub(crate) fn addon_lines(
     let sneaking = super::items::sneaking(host, player);
     let query = TooltipQuery::new(host, level, pos, state, &properties, &data, sneaking);
     let mut lines = Vec::new();
-    let shown = Role::GoggleTooltip.call(block, "tooltip", || callback(&query, &mut lines));
+    let shown = role.call(block, "tooltip", || callback(&query, &mut lines));
     if shown == Some(true) {
         lines
     } else {
         Vec::new()
     }
+}
+
+/// Evaluates the registered overlay icon callback for the block at `pos`, if any. No registry lock
+/// is held while the callback runs.
+pub(crate) fn addon_icon(
+    host: &dyn ClientHost,
+    player: PlayerRef,
+    level: LevelRef,
+    pos: [i32; 3],
+    state: BlockState,
+) -> Option<ItemKey> {
+    let callback = overlay_icon_of(host, state)?;
+    let block = state.block().id(host)?;
+    let data = host
+        .block_entity(level, pos)
+        .and_then(|e| e.data(host))
+        .unwrap_or_default();
+    let state_text = host.block_state_string(state).unwrap_or_default();
+    let (_, properties) = super::states::split(&state_text);
+    let sneaking = super::items::sneaking(host, player);
+    let query = TooltipQuery::new(host, level, pos, state, &properties, &data, sneaking);
+    Role::OverlayIcon
+        .call(block, "icon", || callback(&query))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -349,6 +478,47 @@ mod tests {
                 let widget = server.state("mymod:widget");
                 let tip = tooltip_of(&server, widget).unwrap();
                 assert!(std::ptr::fn_addr_eq(tip, second_tip as GoggleTooltipFn));
+            },
+        );
+    }
+
+    #[test]
+    fn hovering_tooltip_and_overlay_icon_replace_on_re_registration() {
+        isolated_assembly(
+            "glue::goggles::tests::hovering_tooltip_and_overlay_icon_replace_on_re_registration",
+            || {
+                fn first_tip(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    lines.push(Text::literal("first"));
+                    true
+                }
+                fn second_tip(_: &TooltipQuery<'_>, lines: &mut Vec<Text>) -> bool {
+                    lines.push(Text::literal("second"));
+                    true
+                }
+                fn first_icon(_: &TooltipQuery<'_>) -> Option<ItemKey> {
+                    None
+                }
+                fn second_icon(_: &TooltipQuery<'_>) -> Option<ItemKey> {
+                    None
+                }
+
+                register_hovering_tooltip("mymod:widget", first_tip);
+                register_hovering_tooltip("mymod:widget", second_tip);
+                register_overlay_icon("mymod:widget", first_icon);
+                register_overlay_icon("mymod:widget", second_icon);
+
+                let (server, _) = TestServer::with_extra_states(&[], &[("mymod:widget", 0)], |r| {
+                    r.block_key("mymod:widget");
+                });
+                let widget = server.state("mymod:widget");
+                assert!(std::ptr::fn_addr_eq(
+                    hovering_tooltip_of(&server, widget).unwrap(),
+                    second_tip as GoggleTooltipFn
+                ));
+                assert!(std::ptr::fn_addr_eq(
+                    overlay_icon_of(&server, widget).unwrap(),
+                    second_icon as OverlayIconFn
+                ));
             },
         );
     }
