@@ -41,6 +41,8 @@ const DRIVE_Y: &str = "create:encased_chain_drive[axis=y,axis_along_first=false,
 const DRIVE_Y_BACK: &str = "create:encased_chain_drive[axis=y,axis_along_first=true,part=end]";
 const DRIVE_X: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=start]";
 const DRIVE_X_BACK: &str = "create:encased_chain_drive[axis=x,axis_along_first=false,part=end]";
+const GAUGE_X: &str = "create:speedometer[axis=y,axis_along_first=true,facing=east]";
+const GAUGE_X_ACROSS: &str = "create:speedometer[axis=y,axis_along_first=false,facing=east]";
 const TRACK_ND: &str = "create:track[shape=nd,turn=true,waterlogged=false]";
 const TRACK_PD: &str = "create:track[shape=pd,turn=true,waterlogged=false]";
 const VAULT_X: &str = "create:item_vault[axis=x,facing=north,large=false,open=false]";
@@ -69,6 +71,8 @@ fn run(test: &str, body: fn(&mut TestServer)) {
             (DRIVE_Y_BACK, 1),
             (DRIVE_X, 2),
             (DRIVE_X_BACK, 3),
+            (GAUGE_X, 0),
+            (GAUGE_X_ACROSS, 1),
             (TRACK_ND, 60),
             (TRACK_PD, 61),
             (VAULT_X, 0),
@@ -239,7 +243,7 @@ fn a_piston_s_shaft_turns_with_it() {
     });
 }
 
-/// As their own `transform` turns them.
+/// As their own `transform` turns them. A gauge's `axis` is the template's and says nothing.
 #[test]
 fn cogwheel_shafts_chains_and_tracks_turn_with_a_structure() {
     run(
@@ -254,6 +258,8 @@ fn cogwheel_shafts_chains_and_tracks_turn_with_a_structure() {
                 (DRIVE_Y, 90, Axis::Z, DRIVE_X),
                 (DRIVE_Y, 270, Axis::Z, DRIVE_X),
                 (DRIVE_X, 180, Axis::Y, DRIVE_X_BACK),
+                (GAUGE_X, 90, Axis::X, GAUGE_X_ACROSS),
+                (GAUGE_X, 180, Axis::X, GAUGE_X),
                 (TRACK_ND, 90, Axis::Y, TRACK_PD),
                 (TRACK_ND, 180, Axis::Y, TRACK_ND),
             ] {

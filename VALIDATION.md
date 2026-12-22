@@ -42,6 +42,16 @@ Some of main's failures in the single player payment table come from the test pl
 Tests: 34 parts of it were taken out one at a time, and each time at least one test failed.
 On the final code: `sunrise-mod check`, fmt and clippy (mod, engine, fuzz) clean; tests 1688 mod, 2098 engine, 76 create-data and 173 fuzz, 0 failed.
 
+**After review** (its scripts are in `/root/orch/rig-rvprint8`). Two faults of this branch, both seen in game by the reviewer and mended:
+
+| Case | Main | Before | Now |
+| --- | --- | --- | --- |
+| A track holding its curve is printed over in another state, and broken while the shot is in the air: tracks paid a round, for 13 picked up | 14, 14, 13 | 2, 2, 2 | 14, 14, 14 |
+| Gauges, a deployer, a piston, a vault and a chain drive landing off a bearing that turns about x or z | 12 of 12 | 8 of 12 | 12 of 12 |
+
+The "Now" column was played on the reviewer's patch, which does the same as the final code. The reviewer also compared every state of all 910 Create blocks, turned and mirrored, with a second version written from Create's Java, and played
+curves of 100 blocks, two cannons on one file, odd files, quill prints and a 0.2.7 print killed halfway. Each fix has a test that fails without it.
+
 **As designed:** a track whose curve's other end is nowhere costs 1 and lays no curve. A track refused as it lands has been paid for with its curve, as any refused block has. With "skip missing", a track that can't be paid with its curve is
 skipped. A print half done in 0.2.7 can charge a curve once more. Create charges a curve of another material as one item.
 Create flattens the sloped ends of curves in every print; the port keeps them, unless the file carries `Smoothing`.

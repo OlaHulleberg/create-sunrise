@@ -75,6 +75,7 @@ impl Saved {
             && at(self.to, self.starts[1])
             && apart.map(|d| d * d).sum::<f64>() <= longest * longest
             && Curve::handle_between(self.starts, self.axes) <= longest
+            && self.normals.iter().flatten().all(|n| n.is_finite())
     }
 
     /// The curve as a track at `pos` reads it: `TrackBlockEntity` saves it from its own place.
@@ -728,6 +729,9 @@ mod tests {
         let mut away = quarter(8);
         away.starts[1][0] += 2000.0;
         assert!(!away.can_be_laid());
+        let mut odd = quarter(4);
+        odd.normals[1][0] = f64::NAN;
+        assert!(!odd.can_be_laid());
         for (axis, laid) in [
             ([-1.0, 0.0, 0.0], true),
             // The two ends' lines meet a very long way off.

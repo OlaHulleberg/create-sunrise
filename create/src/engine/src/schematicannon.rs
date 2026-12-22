@@ -1679,17 +1679,18 @@ impl Cannon {
             .is_some_and(|pos| self.should_place_at(w, pos, entry, l.printer.ignores(rel, entry)))
     }
 
-    /// Whether the track `entry` at `rel`, once shot, stands beside the other end of `curve`, so
-    /// that they join: whether that is still to be charged, or None where they don't.
-    fn joins(&self, w: &mut impl CannonWorld, entry: &Entry, curve: &PrintedCurve) -> Option<bool> {
+    /// Whether the track `entry`, once shot, joins the track at the other end of `curve` by it. Not
+    /// where the world holds it already: a shot that brought it would lay it again for nothing if
+    /// it is broken meanwhile.
+    fn joins(&self, w: &mut impl CannonWorld, entry: &Entry, curve: &PrintedCurve) -> bool {
         let Saved { from, to, axes, .. } = curve.curve;
         let there = w.spot(to).state;
         if !w.takes_curve(there, axes[1]) || !w.takes_curve(entry.state, axes[0]) {
-            return None;
+            return false;
         }
         // Of another block, the track that stands here takes its curves with it.
         let here = w.spot(from).state;
-        Some(!(w.same_block(here, entry.state) && w.has_curve(&curve.curve)))
+        !(w.same_block(here, entry.state) && w.has_curve(&curve.curve))
     }
 
     /// Whether the print will lay `curve` with its track at `rel`, for the checklist: once, at the
@@ -1706,7 +1707,7 @@ impl Cannon {
         if self.will_place(w, l, other) {
             return key(other) < key(rel);
         }
-        w.loaded(curve.curve.to) && self.joins(w, entry, curve) == Some(true)
+        w.loaded(curve.curve.to) && self.joins(w, entry, curve)
     }
 
     /// The curves that the track `entry` at `rel` lays when it is shot now: their places in its
@@ -1748,10 +1749,10 @@ impl Cannon {
             if later && self.will_place(w, l, other) {
                 continue;
             }
-            if let Some(charged) = self.joins(w, entry, curve) {
+            if self.joins(w, entry, curve) {
                 out.push(Lays {
                     index,
-                    charged,
+                    charged: true,
                     flying: None,
                 });
             }
@@ -4046,6 +4047,19 @@ mod tests {
         assert_eq!(c.status, Status::Finished);
         assert_eq!(f.landed, [near, [12, 0, 0]]);
         assert_eq!((f.items["item5"], f.dropped), (90 - 2 - 12, 0));
+
+        // That track goes while the new one is on its way, and its curve with it.
+        let mut f = fake_curves(90);
+        f.blocks.extend([(near, TURNED + 5), (far, 5)]);
+        f.laid.insert([near, far]);
+        let mut c = played(&mut f, mode(REPLACE_ANY), 2);
+        assert_eq!((f.items["item5"], c.flying.len()), (90 - 1, 1));
+        f.blocks.remove(&near);
+        f.laid.clear();
+        run(&mut c, &mut f, 3, 300);
+        assert_eq!(c.status, Status::Finished);
+        assert_eq!(f.laid, HashSet::from([[near, [12, 0, 0]]]));
+        assert_eq!(f.items["item5"], 90 - 2 - 12);
 
         // The first was shot with the curve to a standing track, which is gone before it lands.
         let mut f = fake_curves(90);

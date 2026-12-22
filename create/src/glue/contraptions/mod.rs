@@ -2088,8 +2088,10 @@ pub(crate) fn turned_state(host: &dyn Host, state: u32, quarter: i32, axis: Axis
             }
         }
     }
-    // `ChainDriveBlock.rotate`: its chain's axis turns too.
-    if let (Some(from), Some(to)) = (old_axis, turned_axis)
+    // `ChainDriveBlock.rotate`: its chain's axis turns too. A gauge has an `axis` as well, which is
+    // the template's.
+    if prop(&props, "part").is_some()
+        && let (Some(from), Some(to)) = (old_axis, turned_axis)
         && let Some(first) = prop(&props, "axis_along_first")
     {
         use create_engine::chain::connection_axis;
