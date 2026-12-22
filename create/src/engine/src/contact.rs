@@ -2263,7 +2263,6 @@ mod tests {
         }
     }
 
-    /// The server refuses a move into a collider that is new to them, and they would hang there.
     #[test]
     fn who_walks_through_a_rider_on_a_fast_lift_has_no_footing_in_their_way() {
         let y = |tick: u32| [0.0, 64.0 + 0.5 * f64::from(tick), 0.0];
@@ -2285,6 +2284,7 @@ mod tests {
         assert!(without <= PASSING as usize, "{without}");
     }
 
+    /// The server refuses a move into a collider that is new to them, and they would hang there.
     #[test]
     fn who_comes_down_after_a_lift_has_no_footing_in_their_way() {
         let mut at = [0.5, 64.0, 0.5];
