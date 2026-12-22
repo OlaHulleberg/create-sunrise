@@ -1661,12 +1661,14 @@ pub(crate) const SHOWN_CARRIED: &str = "Carried";
 /// What the block entities of a cart's contraption hold (all but the items of its storage blocks,
 /// which the cart keeps, and the anchor at offset 0), taken as it assembles and left in [`HELD`]
 /// under `key`: [`return_refused_cargo`] gives back what a refused cell held, and
-/// [`held_to_nbt`] then keeps the rest with the cart. Returns the tank blocks it took.
+/// [`held_to_nbt`] then keeps the rest with the cart. Nothing of the blocks at `failed`, which
+/// stay as they are with their items. Returns the tank blocks it took.
 pub(crate) fn carry_held(
     lv: &mut ServerLevel<'_>,
     key: [i32; 3],
     origin: [i32; 3],
     blocks: &[([i32; 3], u32)],
+    failed: &HashSet<[i32; 3]>,
 ) -> TakenParts {
     let dim = lv.dim;
     let mut taken_parts = TakenParts::new();
@@ -1678,8 +1680,11 @@ pub(crate) fn carry_held(
     );
     for (o, _) in blocks.iter().filter(|(o, _)| *o != [0, 0, 0]) {
         let p = add(origin, *o);
+        if failed.contains(&p) {
+            continue;
+        }
         let data = if is_storage(lv, p) {
-            toolbox_data(lv, p)
+            take_shown_data(lv, p)
         } else {
             take_block_data(lv, p, &mut taken_parts)
         };
@@ -2590,13 +2595,6 @@ pub(crate) fn return_refused_cargo(
         }
     });
     let place = |o| add(origin, o);
-    if let Some(mut list) = STORAGE.with_borrow_mut(|m| m.remove(&home(dim, key))) {
-        return_refused_stored(lv, origin, refused, &mut list);
-        if !list.is_empty() {
-            STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), list));
-        }
-    }
-
     let cleared: HashSet<[i32; 3]> = blocks.iter().map(|(o, _)| *o).collect();
     let (standing, mut refused_held) = HELD
         .with_borrow_mut(|m| {
@@ -2671,6 +2669,13 @@ pub(crate) fn return_refused_cargo(
             }
         }
         release_held_list(lv, refused_held, place, |_| true, Back::Standing);
+    }
+    // After the data of their block entities, which has no items and empties them.
+    if let Some(mut list) = STORAGE.with_borrow_mut(|m| m.remove(&home(dim, key))) {
+        return_refused_stored(lv, origin, refused, &mut list);
+        if !list.is_empty() {
+            STORAGE.with_borrow_mut(|m| m.insert(home(dim, key), list));
+        }
     }
 }
 

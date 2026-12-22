@@ -54,6 +54,11 @@ impl Door {
     }
 }
 
+/// `SlidingDoorBlock.canSurvive`: a lower half anywhere, an upper one on a door of its block.
+pub fn survives(upper: bool, on_same_door: bool) -> bool {
+    !upper || on_same_door
+}
+
 fn clockwise(d: Dir) -> Dir {
     match d {
         Dir::North => Dir::East,
@@ -216,6 +221,13 @@ mod tests {
             open,
             visible: !open,
         }
+    }
+
+    #[test]
+    fn only_an_upper_half_needs_the_door_below() {
+        assert!(survives(false, false));
+        assert!(survives(true, true));
+        assert!(!survives(true, false));
     }
 
     #[test]
